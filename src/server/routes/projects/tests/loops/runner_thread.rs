@@ -98,7 +98,8 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         let pool = &world.site.pool.clone();
         ready_input_worker(pool, node, provider).await;
         let kind = ProviderKind::from_str(provider).unwrap();
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared).unwrap().provider = kind.clone();
         let claim = || outbox::claim_pending_for_target(pool, node, provider, "consumer");
         let receive = async |id: i64, text: &str, queued: bool| {
@@ -207,7 +208,7 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         chat::session_runtime::read_thread_parent(&io, ChannelId::new(child))
             .await
             .unwrap();
-        chat::connect::owner_execution::prepare(&kind, Some(pool)).await;
+        chat::recovery::boot::owner_execution::prepare(&kind, Some(pool)).await;
         let scope = output::Scope {
             pool: pool.clone(),
             provider: provider.into(),
@@ -558,7 +559,9 @@ async fn resume_thread(fault: Option<StartFault>) {
     let _cli = claude_fixture(&root, fault.as_ref());
     let _rest = chat::test_fixtures::rest_for_test(world.discord.http.clone());
     let registry = Arc::new(chat::outbound::registry::new_registry());
-    let mut shared = chat::make_shared_data_for_tests_with_storage(Some(world.site.pool.clone()));
+    let mut shared = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+        world.site.pool.clone(),
+    ));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.health_registry = Arc::downgrade(&registry);
     data.api_port = world.port;

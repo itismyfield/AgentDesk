@@ -1,17 +1,17 @@
-use super::channel::session_reset_required_for_model_change;
+pub use self::access::{
+    feature_settings_parent, inherited_launch_role, resume_channel_labels, session_endpoint,
+    settings_store_channel,
+};
+use super::config_channel::session_reset_required_for_model_change;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
 use crate::services::chat::models::launch::{replaces_own_effort, same_model_override};
-pub use access::{
-    feature_settings_parent, inherited_launch_role, resume_channel_labels, session_endpoint,
-    settings_store_channel,
-};
 use std::io;
 use std::sync::Arc;
 #[path = "provider_settings/access"]
 mod access {
-    use super::super::channel::channel_target;
+    use super::super::config_channel::channel_target;
     use super::{ChannelId, ProviderKind, SharedData};
     use std::io;
     use std::sync::Arc;
@@ -125,7 +125,10 @@ mod access {
     }
 
     impl SharedData {
-        pub(in super::super) async fn resume_after_settings(self: &Arc<Self>, channel: ChannelId) {
+        pub(in crate::services::chat) async fn resume_after_settings(
+            self: &Arc<Self>,
+            channel: ChannelId,
+        ) {
             use crate::services::chat::queue::schedule_deferred_idle_queue_kickoff as kick;
             let Some(mailbox) = self.mailbox_peek(channel) else {
                 return;
@@ -287,13 +290,13 @@ pub async fn update_channel_fast_mode(
     let transition;
     let mut _held = None;
     if matches!(provider, ProviderKind::Claude) && endpoint.is_some() {
-        use super::super::tui_passthrough::hosted_settings;
+        use super::tui_hosted_settings;
         channel_id = settings_store_channel(runtime_channel_id, async { channel_id }).await;
         transition = shared.session_transition_locks.lock(runtime_channel_id);
         let held = transition.lock().await;
-        if !hosted_settings::dormant(shared, runtime_channel_id).await {
+        if !tui_hosted_settings::dormant(shared, runtime_channel_id).await {
             drop(held);
-            let command = hosted_settings::Command::begin(shared, runtime_channel_id).await;
+            let command = tui_hosted_settings::Command::begin(shared, runtime_channel_id).await;
             let applied = command.fast(token, channel_id, Some(enabled), None).await;
             return applied
                 .map(|(_, applied)| applied.changed)

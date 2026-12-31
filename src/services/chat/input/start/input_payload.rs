@@ -1,5 +1,5 @@
 use super::super::answer_style::{append_queued_sources, retry_prompt_context};
-pub use super::attachments::busy_inject::prepare_busy_uploads;
+pub use super::busy_inject::prepare_busy_uploads;
 #[cfg(any(test, feature = "test-support"))]
 pub use super::intake_turn::session_preparation::selected_reply;
 pub use super::intake_turn::session_preparation::{

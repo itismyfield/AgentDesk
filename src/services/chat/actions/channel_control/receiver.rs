@@ -1,11 +1,9 @@
 use super::{ChannelClearBody, Reply};
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
+use crate::services::chat::actions::move_node::verify_family;
 use crate::services::chat::{
-    actions::{
-        control::IdleClear, node::movement::verify_family, session_owner::remote_clear_owner,
-        stop::run_slash_stop,
-    },
+    actions::{control::IdleClear, session_owner::remote_clear_owner, stop::run_slash_stop},
     queue::input_owner::ingress,
     settings::author_authorized,
     status::{ChannelClearError, HealthRegistry},

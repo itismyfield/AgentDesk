@@ -6,8 +6,6 @@ use std::path::Path;
 
 use crate::services::chat::settings::channel_upload_dir;
 use crate::services::cluster::attachment_transfer::uploads::Upload;
-#[path = "../../chat/input/start/attachments/busy_inject.rs"]
-pub mod busy_inject;
 #[path = "attachments/download.rs"]
 mod download;
 pub use super::super::dispatch::AttachmentDescriptor;
@@ -111,7 +109,8 @@ mod attachment_tests {
     async fn attachment_status_on_wire(scenario: u64) -> serde_json::Value {
         use crate::services::chat::test_fixtures::recorder::Recorder;
         let api = Recorder::start().await;
-        let shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(None);
         let channel = crate::domain::ids::ChannelId::new(74_190_100 + scenario);
         let directory = crate::services::chat::settings::channel_upload_dir(channel).unwrap();
         if scenario == 1 {

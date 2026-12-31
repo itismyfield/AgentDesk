@@ -7,7 +7,8 @@ use poise::serenity_prelude as serenity;
 use super::super::clear_persist_failure_tests::seed_session;
 use super::super::{ClearReport, clear_channel_session_state};
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::{SharedData, make_shared_data_for_tests};
+use crate::services::chat::SharedData;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
@@ -643,7 +644,9 @@ async fn actual_user_default_clear_waiting(retired: bool) {
     let _boot = session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")]);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let channel = ChannelId::new(CHANNEL);
     let provider = ProviderKind::Claude;
     seed_session(&shared, channel).await;

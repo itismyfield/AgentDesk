@@ -24,7 +24,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
         if is_utility_bot {
             mark_reconcile_complete(&shared_for_tmux2);
         } else {
-            let restore = super::queued_recovery::restore_queued_work(
+            let restore = crate::services::chat::recovery::boot::queued::restore_queued_work(
                 &shared_for_tmux2,
                 &provider_for_restore,
             );
@@ -33,7 +33,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 &ctx_for_kickoff.cache,
                 &shared_for_tmux2,
                 &provider_for_restore,
-                super::queued_recovery::register_candidates,
+                crate::services::chat::recovery::boot::queued::register_candidates,
                 restore,
             )
             .await;
@@ -42,7 +42,10 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
 
             kickoff_idle_queues(&shared_for_restart_reports, &provider_for_restore, false).await;
 
-            super::queued_recovery::complete_active_reconcile(&shared_for_restart_reports).await;
+            crate::services::chat::recovery::boot::queued::complete_active_reconcile(
+                &shared_for_restart_reports,
+            )
+            .await;
         }
         crate::services::chat::outbound::answer_port::agy::recovery::recover_pending(
             &http_for_tmux,

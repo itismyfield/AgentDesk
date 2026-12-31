@@ -411,7 +411,7 @@ async fn thread_rest(
     parent: u64,
 ) -> (
     Arc<AtomicUsize>,
-    crate::services::chat::outbound::test_rest::Guard,
+    crate::services::chat::state::test_rest::Guard,
 ) {
     let reads = Arc::new(AtomicUsize::new(0));
     let counted = reads.clone();
@@ -433,7 +433,7 @@ async fn thread_rest(
         .ratelimiter_disabled(true)
         .build();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let guard = crate::services::chat::outbound::test_rest::install(Arc::new(http));
+    let guard = crate::services::chat::state::test_rest::install(Arc::new(http));
     (reads, guard)
 }
 
@@ -611,7 +611,7 @@ async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
     rig.history(&name);
     unname(&rig, id + 1_000);
     ended_markers(&name);
-    let (log, _rest) = crate::services::chat::outbound::test_rest::recording_mock(1, id).await;
+    let (log, _rest) = crate::services::chat::state::test_rest::recording_mock(1, id).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     let boot = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel)
         .await
@@ -626,7 +626,7 @@ struct RoutineThread {
     rig: Rig,
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
     _relation: crate::services::session_host::surface_policy::ForcedRelation,
-    _rest: crate::services::chat::outbound::test_rest::Guard,
+    _rest: crate::services::chat::state::test_rest::Guard,
 }
 
 async fn routine_thread(id: u64, run: Option<&str>) -> RoutineThread {

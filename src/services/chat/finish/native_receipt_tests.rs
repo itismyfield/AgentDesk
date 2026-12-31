@@ -260,8 +260,7 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
         ),
     ] {
         let message = channel + 1;
-        let _discord =
-            crate::services::chat::outbound::test_rest::recording_mock(7000, channel).await;
+        let _discord = crate::services::chat::state::test_rest::recording_mock(7000, channel).await;
         let observed = || {
             let mut reactions = BTreeSet::new();
             let mut confirmations = 0;
@@ -1380,8 +1379,7 @@ async fn accepted_stop_needs_idle_and_a_late_receipt_still_wins_once_pg() {
         (Unconfirmed, false),
     ] {
         let channel = crate::test_support::synthetic_channel_id();
-        let _discord =
-            crate::services::chat::outbound::test_rest::recording_mock(7000, channel).await;
+        let _discord = crate::services::chat::state::test_rest::recording_mock(7000, channel).await;
         let (shared, f, id, owner) = codex_primary(&pool, &root, channel).await;
         let turn = stop_before_receipt(&shared, &f, &owner, &id, stop).await;
         let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}")), true);
@@ -2681,7 +2679,7 @@ async fn stopped_joined(
     bind_channel(channel, &provider);
     let mut shared = receipt_boot(pool, root, provider.clone(), 1, channel).await;
     let discord = MockDiscord::channel_with_first_post_error(channel, false).await;
-    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+    let _http = crate::services::chat::state::test_rest::install(discord.http.clone());
     shared
         .turn_view_reconciler
         .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
@@ -2905,7 +2903,7 @@ async fn switch_notices(case: NoticeCase) {
     };
     source.offset = file.metadata().unwrap().len();
     let discord = MockDiscord::channel_with_first_post_error(channel, retry).await;
-    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+    let _http = crate::services::chat::state::test_rest::install(discord.http.clone());
     let posts = [(2, "먼저 물어본 글"), (3, "나중에 보낸 글")];
     let pending = &posts[..if stopped && !codex { 1 } else { 2 }];
     for &(n, body) in pending {
@@ -3147,7 +3145,7 @@ async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
     writeln!(file, "{last}").unwrap();
     let discord =
         crate::services::chat::test_fixtures::discord_http::MockDiscord::channel(channel).await;
-    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+    let _http = crate::services::chat::state::test_rest::install(discord.http.clone());
     let nonce = source.target["execution_nonce"].as_str().unwrap();
     for _ in 0..2 {
         restart_ended(&shared, ChannelId::new(channel), nonce)
@@ -3339,7 +3337,7 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     }
     let discord =
         crate::services::chat::test_fixtures::discord_http::MockDiscord::channel(channel).await;
-    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+    let _http = crate::services::chat::state::test_rest::install(discord.http.clone());
     if crash {
         mailbox
             .v2_request(|slot| {

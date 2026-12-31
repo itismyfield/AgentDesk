@@ -294,7 +294,7 @@ mod truthful_tests {
 
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let discord = Recorder::start().await;
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let channel = ChannelId::new(648615);
         let provider = ProviderKind::Claude;
         let local =
@@ -325,7 +325,7 @@ mod truthful_tests {
         )
         .await;
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
-        let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+        let _rest = crate::services::chat::state::test_rest::install(discord.http.clone());
         for _ in 0..3 {
             reset_provider_session_if_pending(
                 crate::services::chat::outbound::channel::turn_io(&discord.http),
@@ -399,7 +399,7 @@ mod truthful_tests {
             &root.path().join("config/agentdesk.yaml"),
         );
         std::fs::create_dir_all(root.path().join("config/bot_settings.json")).unwrap();
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let channel = ChannelId::new(64869);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

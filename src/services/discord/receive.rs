@@ -1,5 +1,6 @@
 use super::super::queue_reactions;
 use super::super::*;
+use super::busy_send;
 use super::queue_commit::{
     IntakeQueueCommitOutcome, IntakeQueueCommitSource, IntakeQueuePendingReactionPolicy,
     SoftInterventionCommitRequest, commit_soft_intervention_transaction,
@@ -10,10 +11,6 @@ use crate::services::chat::outbound::channel::turn_io;
 use crate::services::turn_summary_line::UNCONFIRMED_TITLE;
 use poise::serenity_prelude as serenity;
 
-#[path = "../chat/input/busy_send.rs"]
-pub mod busy_inject;
-#[path = "../chat/input/busy_queue.rs"]
-pub mod busy_queue;
 #[path = "receive/component_events.rs"]
 mod component_events;
 #[path = "receive/gate.rs"]
@@ -440,7 +437,7 @@ pub async fn handle_event(
             let parent = (effective_channel_id != channel_id).then_some(effective_channel_id);
             let source = Span::start(message, "source_proof");
             let taken =
-                busy_inject::already_taken(&data.provider, channel_id, parent, original);
+                busy_send::already_taken(&data.provider, channel_id, parent, original);
             source.finish(if taken { "already_taken" } else { "available" });
             if taken || match &data.shared.pg_pool {
                 Some(pool) if !stop => crate::db::turns::discord_input_recorded(pool, channel_id.get(), original.get()).await?,
@@ -542,7 +539,7 @@ pub async fn handle_event(
                 return Ok(());
             }
             if !is_allowed_bot {
-                crate::services::chat::button_cards::auto::received(data.shared.pg_pool.as_ref(), channel_id, original).await;
+                crate::services::chat::input::dispatch::local_turn::received(data.shared.pg_pool.as_ref(), channel_id, original).await;
             }
             use crate::services::cluster::intake_turn::IntakePromptOrigin;
             let prompt_origin = if is_allowed_bot_sender {
@@ -724,7 +721,7 @@ pub async fn handle_event(
             };
             let author = &new_message.author;
             let nick = new_message.member.as_ref().and_then(|member| member.nick.as_deref());
-            let live = busy_inject::LiveText {
+            let live = busy_send::LiveText {
                 channel_id,
                 message_id: original,
                 author_id: user_id,
@@ -756,7 +753,7 @@ pub async fn handle_event(
             if ordered && let Some(position) = preceding {
                 position.wait().await;
             }
-            if busy_inject::offered((receiver_data, data), &live).await {
+            if busy_send::offered((receiver_data, data), &live).await {
                 return Ok(());
             }
             if !ordered && let Some(position) = preceding {
@@ -771,7 +768,7 @@ pub async fn handle_event(
                     &mut queue_effects,
                     SoftInterventionCommitRequest {
                         source: IntakeQueueCommitSource::ReconcileGate,
-                        intervention: busy_queue::spec(&live),
+                        intervention: super::busy_queue::spec(&live),
                         pending_reaction: IntakeQueuePendingReactionPolicy::Static(
                             queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
                         ),
@@ -801,7 +798,7 @@ pub async fn handle_event(
                     &mut queue_effects,
                     SoftInterventionCommitRequest {
                         source: IntakeQueueCommitSource::DrainMode,
-                        intervention: busy_queue::spec(&live),
+                        intervention: super::busy_queue::spec(&live),
                         pending_reaction: IntakeQueuePendingReactionPolicy::QueueState,
                     },
                 )

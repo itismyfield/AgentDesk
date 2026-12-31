@@ -1518,10 +1518,10 @@ fn restarted_turns(restart: Restart) {
         ExpectedExecution, HostedState, ProcessStamp, test_support,
     };
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     use crate::services::chat::{
         agy_delivery::{LiveReplay, TranscriptSource, record_custody_scan, unfinished},
         connect::spawns::periodic_recovery_pass,
-        make_shared_data_for_tests_with_storage,
         outbound::answer_port::agy::recovery::{adopt_restarted_turns, recover_pending},
         shared_state::ChannelOwners,
         task_supervisor::spawn_observed,
@@ -1869,7 +1869,10 @@ async fn consecutive_autonomous_turns_are_each_published_once_pg() {
         (Dialect::Claude, ProviderKind::Claude),
         (Dialect::Codex, ProviderKind::Codex),
     ] {
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         Arc::get_mut(&mut shared).unwrap().provider = provider;
         let namespace = format!("{}/{}", dialect.id(), shared.token_hash);
         let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();

@@ -1,7 +1,8 @@
 use super::*;
 use crate::domain::host_observation::EffortResume;
 use crate::domain::ids::MessageId;
-use crate::services::chat::actions::restart::{self, TERMINAL_SWITCH_REFUSED};
+use crate::services::chat::actions::restart::TERMINAL_SWITCH_REFUSED;
+use crate::services::chat::actions::restart_hosted;
 use crate::services::chat::actions::{SayProbe, restart_channel_probed_for_tests};
 use crate::services::chat::actions::{
     clear_channel_session_state, probe_restart_seed_admitted_for_tests,
@@ -1609,7 +1610,7 @@ async fn clear_before_seed(
             .iter()
             .all(|text| !text.contains("새 세션으로 시작해요")
                 && !text.contains("인사말을 대기열에 등록")
-                && !text.contains(&restart::hosted::greeting(SeedStatus::Settled))),
+                && !text.contains(&restart_hosted::greeting(SeedStatus::Settled))),
         "no successful restart is reported: {response:?}"
     );
     wakes.after_reopen().await;
@@ -1975,7 +1976,7 @@ fn resume_closes_hosted_and_pins_the_exact_previous_or_named_source_pg() {
         assert_eq!(node.effects(&rig).await.closes(), 0);
 
         let archive = crate::services::chat::test_fixtures::archive_tests::ArchiveMock::start_from(CHANNEL, parent.get(), parent_name).await;
-        let archive_rest = adk_chat::services::chat::outbound::test_rest::install(archive.discord.http.clone());
+        let archive_rest = adk_chat::services::chat::state::test_rest::install(archive.discord.http.clone());
         let previous = tokio::time::timeout(WAIT, invoke(&opts))
             .await.expect("resume must not wait on its own transition lock").unwrap();
         archive.archived_once().await;
@@ -2888,7 +2889,7 @@ fn a_switched_card_input_is_offered_once_and_the_next_message_starts_pg() {
             std::future::ready(Some(response))
         })
         .await;
-        let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+        let _rest = crate::services::chat::state::test_rest::install(discord.http.clone());
         let launched = Arc::new(Mutex::new(Vec::new()));
         complete_launches(launched.clone());
         tokio::time::timeout(WAIT, writer_check(&node))

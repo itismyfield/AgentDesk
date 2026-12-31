@@ -31,7 +31,7 @@ turn.
 
 1. `owner_execution::prepare` restores execution authority before any local writer
    can resume.
-2. `queued_recovery::prepare_native_boot` loads the stored input owners of Claude,
+2. `boot_native::prepare_native_boot` loads the stored input owners of Claude,
    Codex and agy. State it cannot confirm yet is held: the step repeats before
    intake opens, and health shows `native_boot_restore_held`. State it must refuse
    stops this runtime with `native_boot_refused`. When it is ready, Claude and Codex

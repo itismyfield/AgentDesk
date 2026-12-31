@@ -34,7 +34,8 @@ fn allowall_status_reports_without_changing_public_access() {
         .build()
         .expect("allowall action runtime");
     runtime.block_on(async {
-        let shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(None);
         let owner = UserId::new(42);
         shared.settings.write().await.owner_user_id = Some(owner.get());
         let data = crate::services::chat::Data {

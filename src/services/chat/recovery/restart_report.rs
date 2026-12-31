@@ -1,5 +1,5 @@
 use super::SharedData;
-pub use super::outbound::restart_report_types::{
+pub use super::recovery::restart_report_types::{
     RestartAttempt, RestartCompletionReport, RestartFailure, RestartReportContext,
     RestartReportState,
 };

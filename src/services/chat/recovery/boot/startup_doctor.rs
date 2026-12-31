@@ -1,5 +1,5 @@
-use super::super::startup_doctor::StartupDoctorEffects;
-use super::super::*;
+use crate::services::chat::startup_doctor::StartupDoctorEffects;
+use crate::services::chat::*;
 pub struct ReconcileBarrier {
     remaining: std::sync::atomic::AtomicUsize,
     started: std::sync::atomic::AtomicBool,
@@ -81,7 +81,7 @@ impl ReconcileBarrier {
     ) -> bool {
         let ready = prepare.await;
         #[cfg(unix)]
-        if *super::boot_sigterm::watch().borrow() {
+        if *super::sigterm::watch().borrow() {
             return ready;
         }
         if !ready && !shared.restart.shutting_down.load(Ordering::Acquire) {
@@ -213,7 +213,7 @@ mod startup_doctor_rearm_tests {
         registry
             .register_standby(
                 "codex".to_string(),
-                crate::services::chat::make_shared_data_for_tests(),
+                crate::services::chat::discord_fixture::make_shared_data_for_tests(),
             )
             .await;
         assert!(registry.registration_generation() > 0);

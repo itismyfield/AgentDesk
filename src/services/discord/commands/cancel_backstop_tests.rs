@@ -379,7 +379,7 @@ async fn unauthorized_slash_actions_leave_interactions_unanswered_and_fast_mode_
     let thread = parent + 100;
     mock.add_thread(thread, parent);
     let transport = ActionTransport::new(mock).await;
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     shared.settings.write().await.owner_user_id = Some(42);
     let author = UserId::new(43);
     let fast_modes = shared.settings.read().await.channel_fast_modes.clone();
@@ -463,7 +463,10 @@ async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
     let author = UserId::new(discord_mock::USER_ID);
     let provider = ProviderKind::Antigravity;
-    let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let mut shared =
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            pool.clone(),
+        ));
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     shared.settings.write().await.owner_user_id = Some(author.get());
     shared
@@ -625,7 +628,10 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
         (ProviderKind::Claude, 60163031, false, false, false),
         (ProviderKind::Codex, 60163041, true, true, true),
     ] {
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         shared.settings.write().await.owner_user_id = Some(author.get());
         let channel = ChannelId::new(id);
@@ -835,7 +841,7 @@ mod tool_call_tests {
                 crate::config::session_hosts::force_for_test(Some("book"), &[(parent, "book")])
             });
             let data = Data {
-                shared: crate::services::chat::make_shared_data_for_tests(),
+                shared: crate::services::chat::discord_fixture::make_shared_data_for_tests(),
                 token: String::new(),
                 provider,
             };
@@ -877,7 +883,7 @@ mod tool_call_tests {
         let _boot = test_override::force_channels(&[(101, ClaudeTui)]);
         let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
         let data = Data {
-            shared: crate::services::chat::make_shared_data_for_tests(),
+            shared: crate::services::chat::discord_fixture::make_shared_data_for_tests(),
             token: String::new(),
             provider: ProviderKind::Claude,
         };

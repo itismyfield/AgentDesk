@@ -25,8 +25,9 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
     .expect("one-slot writer must reuse its owner transaction")
     .unwrap();
     assert!(matches!(first, WriteOutcome::Applied(_)));
-    let other_mac =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(source_pool.clone()));
+    let other_mac = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(source_pool.clone()),
+    );
     assert_eq!(
         channel_node_override(
             other_mac.pg_pool.as_ref().unwrap(),
@@ -55,8 +56,9 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
     ));
     pool.close().await;
     let restarted = db.connect_and_migrate().await;
-    let old_local =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(restarted.clone()));
+    let old_local = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(restarted.clone()),
+    );
     assert_eq!(
         channel_node_override(
             old_local.pg_pool.as_ref().unwrap(),
@@ -103,7 +105,9 @@ async fn node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_l
     .unwrap();
     tx.rollback().await.unwrap();
     assert_eq!(homes::read(&pool, &id).await.unwrap(), None);
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     pool.close().await;
     assert!(
         channel_node_override(
@@ -342,7 +346,8 @@ mod movement_tests {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let data = Arc::get_mut(&mut shared).unwrap();
         data.provider = provider.clone();
         data.token_hash = TOKEN.into();
@@ -478,7 +483,7 @@ mod movement_tests {
                 .unwrap();
         }
         let mut cleared = false;
-        let result = movement::apply(runtime, &pick, Some(B), direct, &mut cleared).await;
+        let result = move_node::apply(runtime, &pick, Some(B), direct, &mut cleared).await;
         if matches!(case, Engine | Broken) {
             let expected = if matches!(case, Engine) {
                 "transition"
@@ -706,7 +711,7 @@ mod movement_tests {
             let _boot = force_boot(boot);
             if here == B {
                 use crate::services::agy_acp::relay::steering_tests::enable;
-                use crate::services::chat::connect::owner_execution;
+                use crate::services::chat::recovery::boot::owner_execution;
                 let enabled = enable();
                 owner_execution::prepare(&provider, Some(&pool)).await;
                 drop(enabled);
@@ -862,7 +867,7 @@ mod movement_tests {
                     let io = turn_io(&http);
                     let idle = IdleClear(&io, &shared);
                     let switch =
-                        async || movement::apply(idle, &pick, None, false, &mut false).await;
+                        async || move_node::apply(idle, &pick, None, false, &mut false).await;
                     begin_move(child, HerdrCore, None, Some(Mode::Stream));
                     for blocked in [parent, child] {
                         let lease = shared.delivery_lease(blocked.into());
@@ -928,8 +933,7 @@ mod movement_tests {
                     return;
                 }
                 if matches!(mode, Handback::Forwarded) {
-                    let _rest =
-                        adk_chat::services::chat::outbound::test_rest::install(http.clone());
+                    let _rest = adk_chat::services::chat::state::test_rest::install(http.clone());
                     forwarded_handback(config.clone(), &shared, &pick, child, delivery).await;
                     pool.close().await;
                     db.drop().await;
@@ -943,7 +947,7 @@ mod movement_tests {
                 core.world().refuse_destroy = true;
                 let io = turn_io(&http);
                 let refused =
-                    movement::apply(IdleClear(&io, &shared), &pick, next, false, &mut cleared);
+                    move_node::apply(IdleClear(&io, &shared), &pick, next, false, &mut cleared);
                 assert!(refused.await.is_err());
                 core.world().refuse_destroy = false;
                 let report = chat::actions::control::clear_channel_session_state(
@@ -957,7 +961,7 @@ mod movement_tests {
                 assert!(report.confirmed(), "{report:?}");
                 drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
             }
-            let result = movement::apply(
+            let result = move_node::apply(
                 IdleClear(&turn_io(&http), &shared),
                 &pick,
                 next,
@@ -1210,7 +1214,7 @@ mod movement_tests {
             let boundaries = || sqlx::query_as::<_, (String, i64)>(sql).fetch_all(&rig.pool);
             let before = boundaries().await.unwrap();
             let mut cleared = false;
-            let error = movement::apply(
+            let error = move_node::apply(
                 IdleClear(&turn_io(&http), shared),
                 pick,
                 Some(B),
@@ -1225,10 +1229,12 @@ mod movement_tests {
             assert!(homes::read(&rig.pool, &id).await.unwrap().is_none());
             error
                 .downcast_ref::<IdleBlock>()
-                .map(|at| (at.channel, movement::message(&at.reason)))
+                .map(|at| (at.channel, move_node::message(&at.reason)))
         };
         if provider == Codex {
-            let mut agy = chat::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+            let mut agy = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                rig.pool.clone(),
+            ));
             Arc::get_mut(&mut agy).unwrap().provider = ProviderKind::Antigravity;
             let pick = NodePickerPending {
                 provider: agy.provider.as_str().into(),
@@ -1369,7 +1375,7 @@ mod movement_tests {
                 rig.core(kind).world().sessions[0].end(None);
             }
             let mut cleared = false;
-            let moved = movement::apply(
+            let moved = move_node::apply(
                 IdleClear(&turn_io(&http), &shared),
                 &pick,
                 Some(B),
@@ -1445,7 +1451,7 @@ mod movement_tests {
             let mut cleared = false;
             let outbound = pick.clone();
             let io = turn_io(&http);
-            let moving = movement::apply(
+            let moving = move_node::apply(
                 IdleClear(&io, &shared),
                 &outbound,
                 Some(B),
@@ -1521,7 +1527,7 @@ mod movement_tests {
                 sqlx::query("ALTER TABLE channel_home_preferences ADD CONSTRAINT reject_return CHECK(home_instance_id <> 'test-node')").execute(&rig.pool).await.unwrap();
             }
             let mut cleared = false;
-            let result = movement::apply(
+            let result = move_node::apply(
                 IdleClear(&turn_io(&http), &shared),
                 &pick,
                 Some(NODE),
@@ -1651,7 +1657,7 @@ mod movement_tests {
         let (unused_http, shared, _runtime) = runtime(&pool, &Claude);
         assert_eq!(relation(child), Relation::NotChild);
         let idle = IdleClear(&turn_io(&http), &shared);
-        let error = movement::verify_family(idle, &[parent], NODE)
+        let error = move_node::verify_family(idle, &[parent], NODE)
             .await
             .err()
             .unwrap();
@@ -1661,9 +1667,9 @@ mod movement_tests {
                 .map(|blocked| blocked.channel),
             Some(child)
         );
-        assert!(movement::verify_family(idle, &[other], B).await.is_ok());
+        assert!(move_node::verify_family(idle, &[other], B).await.is_ok());
         chat::session_runtime::remember_thread_parent_for_tests(deleted.into(), other.into());
-        let error = movement::verify_family(idle, &[other], B)
+        let error = move_node::verify_family(idle, &[other], B)
             .await
             .err()
             .unwrap();
@@ -1683,13 +1689,13 @@ mod movement_tests {
         };
         let refused = async || {
             let mut cleared = false;
-            let error = movement::apply(idle, &pick, Some(B), false, &mut cleared)
+            let error = move_node::apply(idle, &pick, Some(B), false, &mut cleared)
                 .await
                 .unwrap_err();
             assert!(!cleared);
             let blocked = error.downcast_ref::<IdleBlock>().unwrap();
             assert_eq!(blocked.channel, child);
-            movement::message(&blocked.reason)
+            move_node::message(&blocked.reason)
         };
         let registered = refused().await;
         settle_move(&pool, child, Some(HerdrCore.as_str()))
@@ -1702,7 +1708,7 @@ mod movement_tests {
         assert!(record_discord_channel_read(child, read).unwrap());
         assert_eq!(relation(child), Relation::Child { parent });
         let error =
-            movement::verify_family(IdleClear(&turn_io(&unused_http), &shared), &[parent], NODE)
+            move_node::verify_family(IdleClear(&turn_io(&unused_http), &shared), &[parent], NODE)
                 .await
                 .err()
                 .unwrap();
@@ -1748,9 +1754,9 @@ mod movement_tests {
         mailbox.finish_turn(persistence).await;
         assert_eq!(refused().await, registered);
         external_sessions::settle_ended(&shared, &pool, &Claude, None).await;
-        assert!(movement::verify_family(idle, &[other], B).await.is_ok());
+        assert!(move_node::verify_family(idle, &[other], B).await.is_ok());
         let mut cleared = false;
-        let moved = movement::apply(idle, &pick, Some(B), false, &mut cleared).await;
+        let moved = move_node::apply(idle, &pick, Some(B), false, &mut cleared).await;
         assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
         placement(&pool, &pick, parent, B).await;
         server.abort();
@@ -1798,7 +1804,7 @@ mod movement_tests {
         {
             let _unresolved = force_boot(BootChannels::validate(&config).unwrap());
             assert!(record_discord_channel_read(child, Err("unavailable".into())).is_err());
-            let error = movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
+            let error = move_node::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
                 .await
                 .unwrap_err();
             let blocked = error.downcast_ref::<IdleBlock>().unwrap();
@@ -1806,7 +1812,7 @@ mod movement_tests {
             assert_eq!(blocked.reason, "unresolved");
             assert!(!cleared);
         }
-        let result = movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
+        let result = move_node::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
             .await
             .unwrap();
         assert!(matches!(result, WriteOutcome::Applied(_)));
@@ -1830,7 +1836,7 @@ mod movement_tests {
             operation: Uuid::new_v4(),
             ..pick
         };
-        let moved = movement::apply(runtime, &pick, Some("mac-a"), false, &mut cleared).await;
+        let moved = move_node::apply(runtime, &pick, Some("mac-a"), false, &mut cleared).await;
         assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
         let request = crate::services::cluster::intake_worker::test_executor::request(&late);
         let replay = chat::input::start::worker_replay_admission(&shared, &request, true);
@@ -1953,7 +1959,7 @@ mod movement_tests {
         };
         let app = Router::new().nest("/api", router).layer(from_fn(handler));
         let mut cleared = false;
-        let refused = movement::apply(runtime, &pick, None, false, &mut cleared)
+        let refused = move_node::apply(runtime, &pick, None, false, &mut cleared)
             .await
             .unwrap_err();
         let at = refused.downcast_ref::<IdleBlock>().unwrap();
@@ -1967,7 +1973,7 @@ mod movement_tests {
             .await
             .unwrap()
         });
-        let refused = movement::apply(runtime, &pick, None, false, &mut cleared)
+        let refused = move_node::apply(runtime, &pick, None, false, &mut cleared)
             .await
             .unwrap_err();
         let at = refused.downcast_ref::<IdleBlock>().unwrap();
@@ -1978,27 +1984,27 @@ mod movement_tests {
             .unwrap();
         let notice = failure_reply(&error);
         assert!(
-            movement::message(&at.reason).contains("unverified forwarded clear")
+            move_node::message(&at.reason).contains("unverified forwarded clear")
                 && notice.contains("unverified forwarded clear"),
             "{at}, {notice}"
         );
         placement(&pool, &pick, parent, B).await;
         pick.operation = malformed;
-        let refused = movement::apply(runtime, &pick, None, false, &mut cleared)
+        let refused = move_node::apply(runtime, &pick, None, false, &mut cleared)
             .await
             .unwrap_err();
         let at = refused.downcast_ref::<IdleBlock>().unwrap();
         assert!(at.partial && at.reason == "clear_failed", "{at}");
         placement(&pool, &pick, parent, B).await;
         pick.operation = late;
-        let refused = movement::apply(runtime, &pick, None, false, &mut cleared)
+        let refused = move_node::apply(runtime, &pick, None, false, &mut cleared)
             .await
             .unwrap_err();
         let at = refused.downcast_ref::<IdleBlock>().unwrap();
         assert!(at.partial && at.reason == "unknown_result", "{at}");
         placement(&pool, &pick, parent, B).await;
         pick.operation = Uuid::new_v4();
-        let result = movement::apply(runtime, &pick, None, false, &mut cleared).await;
+        let result = move_node::apply(runtime, &pick, None, false, &mut cleared).await;
         server.abort();
         let _ = server.await;
         assert!(
@@ -2045,8 +2051,9 @@ mod movement_tests {
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         crate::config_live_reload::install(config);
         let (http, worker, _store) = runtime(&pool, &Claude);
-        let _rest = adk_chat::services::chat::outbound::test_rest::install(http.clone());
-        let mut sender = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let _rest = adk_chat::services::chat::state::test_rest::install(http.clone());
+        let mut sender =
+            chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let data = Arc::get_mut(&mut sender).unwrap();
         data.provider = Claude;
         data.token_hash = TOKEN.into();
@@ -2080,7 +2087,7 @@ mod movement_tests {
                 operation: Uuid::new_v4(),
                 ..pick.clone()
             };
-            movement::apply(idle, &attempt, None, false, &mut false).await
+            move_node::apply(idle, &attempt, None, false, &mut false).await
         };
         let rejection = |e: anyhow::Error| e.downcast::<IdleBlock>().unwrap().reason;
         assert_eq!(rejection(move_back().await.unwrap_err()), "offline");
@@ -2146,7 +2153,7 @@ mod movement_tests {
         );
         let ((), busy) = tokio::join!(biased;serve(None),move_back());
         assert_eq!(
-            movement::message(&rejection(busy.unwrap_err())),
+            move_node::message(&rejection(busy.unwrap_err())),
             "지금 답이 끝난 뒤에 다시 골라 주세요."
         );
         worker
@@ -2331,7 +2338,7 @@ mod movement_tests {
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         let _lookups = cutover::test_override::force_channel_lookups();
         let (http, shared, _runtime) = runtime(&pool, &Claude);
-        let _rest = adk_chat::services::chat::outbound::test_rest::install(http);
+        let _rest = adk_chat::services::chat::state::test_rest::install(http);
         let mailbox = shared.mailbox(child.into());
         let persistence = shared.queue_persistence_context(&Claude);
         let app = receiver(config, &shared, parent).await;
@@ -2369,7 +2376,7 @@ mod movement_tests {
         };
         assert_eq!(at.channel, child);
         assert_eq!(
-            movement::message(&at.reason),
+            move_node::message(&at.reason),
             "아직 답하지 않은 글이 있어요. 답이 끝나거나 글을 취소한 뒤에 다시 골라 주세요."
         );
         let cancelled = mailbox

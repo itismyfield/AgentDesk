@@ -1,6 +1,6 @@
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::actions::control::codex_clear_relaunch_tests::settled_owner_observation;
-use crate::services::chat::make_shared_data_for_tests_with_storage as make;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage as make;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::chat::watch::activity::unbound::live::fixture_tests::Rig;
 use crate::services::chat::watch::activity::{Activity, Watch, lock, observed};
@@ -190,8 +190,9 @@ async fn a2_s2_existing_superseded_counters_cover_saved_reading_rejections_pg() 
     let _capture = tracing::subscriber::set_default(subscriber);
 
     let reading = idle_reading(&rig).await;
-    let mut added =
-        crate::services::chat::make_shared_data_for_tests_with_storage(rig.shared.pg_pool.clone());
+    let mut added = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        rig.shared.pg_pool.clone(),
+    );
     let mutable = Arc::get_mut(&mut added).unwrap();
     mutable.provider = ProviderKind::Codex;
     mutable.token_hash = "a2-counter-added-runtime".into();

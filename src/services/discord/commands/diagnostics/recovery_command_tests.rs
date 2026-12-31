@@ -16,7 +16,7 @@ fn detail<'a>(report: &'a str, field: &str) -> &'a str {
 
 #[tokio::test]
 async fn status_shows_complete_session_cwd_and_missing_transcript() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(648_501);
     let sid = "session-with-more-than-twenty-four-characters";
     let cwd = dirs::home_dir()
@@ -58,7 +58,7 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
     use crate::services::tui_prompt_dedupe::{
         TuiRuntimeBinding, register_launched_tmux_runtime_binding,
     };
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(648_504);
     let name = "status-runtime-binding";
     crate::services::chat::host_defer_gate::tests::map_channel(&shared, channel, name).await;
@@ -268,9 +268,8 @@ async fn deferred_report(
 #[cfg(unix)]
 #[tokio::test]
 async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail() {
-    use crate::services::chat::{
-        Data, admin_host_guard::tests::Recorder, make_shared_data_for_tests,
-    };
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
+    use crate::services::chat::{Data, admin_host_guard::tests::Recorder};
     let data = Data {
         shared: make_shared_data_for_tests(),
         token: "test".into(),

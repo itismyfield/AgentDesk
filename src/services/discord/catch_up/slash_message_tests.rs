@@ -4,7 +4,7 @@ use crate::services::chat;
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_skips_registered_human_slash_and_recovers_unknown() {
     let root = scoped_runtime_root();
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(8_154_001);
     #[cfg(unix)]

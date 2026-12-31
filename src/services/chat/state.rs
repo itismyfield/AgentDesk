@@ -1,6 +1,9 @@
 use crate::services::chat::shared_state::RuntimeHttpCache;
 #[cfg(any(test, feature = "test-support"))]
-pub(super) mod test_fixture;
+pub mod test_fixture;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "state/parts_rest_hook_test_support.rs"]
+pub mod test_rest;
 
 pub type HealthRegistry =
     super::status::registry::HealthRegistry<Arc<SharedData>, shared_state::RegistryPorts>;

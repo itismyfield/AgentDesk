@@ -49,7 +49,7 @@ impl Fixture {
         }
     }
     async fn live(&self, provider: ProviderKind) -> Result<(), crate::services::chat::Error> {
-        let _rest = crate::services::chat::outbound::test_rest::install(self.discord.http.clone());
+        let _rest = crate::services::chat::state::test_rest::install(self.discord.http.clone());
         let checkpoint = self.checkpoints.clone();
         let deps = crate::services::chat::input::IntakeDeps {
             io: crate::services::chat::outbound::channel::turn_io(&self.discord.http),
@@ -559,7 +559,7 @@ async fn first_after_clear(f: &mut Fixture) {
     use crate::db::dispatched_sessions::hosted_execution::{
         self as hosted, test_support as fixture,
     };
-    use crate::services::chat::connect::owner_execution;
+    use crate::services::chat::recovery::boot::owner_execution;
     let provider = &f.shared.provider;
     let pool = f.shared.pg_pool.as_ref().unwrap();
     let mut owner = fixture::owner(&f.channel.to_string());

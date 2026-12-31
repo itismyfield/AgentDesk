@@ -60,9 +60,9 @@ pub async fn register_test_provider(
     channel: u64,
     http: std::sync::Arc<poise::serenity_prelude::Http>,
     pg: sqlx::PgPool,
-) -> super::outbound::test_rest::Guard {
-    let shared = super::make_shared_data_for_tests_with_storage(Some(pg));
+) -> super::state::test_rest::Guard {
+    let shared = super::discord_fixture::make_shared_data_for_tests_with_storage(Some(pg));
     shared.settings.write().await.allowed_channel_ids = vec![channel];
     registry.register(provider.to_string(), shared).await;
-    super::outbound::test_rest::install(http)
+    super::state::test_rest::install(http)
 }

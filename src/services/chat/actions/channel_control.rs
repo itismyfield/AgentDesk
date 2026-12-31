@@ -136,7 +136,7 @@ pub(super) async fn send(
     use crate::services::session_host::surface_policy::{Relation, relation};
     let state = ForwardCallerContext::from_live_globals(Some(pool.clone()));
     let local = state.cluster_instance_id.as_deref().ok_or("owner")?;
-    let nodes = super::node::choice::registry_nodes(Some(pool))
+    let nodes = super::node_choice::registry_nodes(Some(pool))
         .await
         .map_err(|_| "offline")?;
     let node = online(&nodes, target)?;
@@ -285,7 +285,7 @@ impl Request {
         {
             return Err("owner");
         }
-        let nodes = super::node::choice::registry_nodes(Some(pool))
+        let nodes = super::node_choice::registry_nodes(Some(pool))
             .await
             .map_err(|_| "offline")?;
         for (id, boot) in [

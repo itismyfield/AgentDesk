@@ -1,7 +1,7 @@
-use super::{NativeBoot, await_native_boot};
+use super::ReconcileBarrier;
+use super::boot_native::{NativeBoot, await_native_boot};
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
-use crate::services::chat::connect::ReconcileBarrier;
 use crate::services::chat::startup_doctor::StartupDoctorEffects;
 use crate::services::chat::status::boot_hold;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ const BUSY: &str = "native control history busy";
 const TICK: Duration = Duration::from_millis(1);
 
 fn barrier(slots: usize) -> Arc<SharedData> {
-    crate::services::chat::make_shared_data_for_tests_with_barrier(
+    crate::services::chat::discord_fixture::make_shared_data_for_tests_with_barrier(
         None,
         Arc::new(AtomicUsize::new(slots)),
     )
@@ -234,7 +234,7 @@ async fn a_ready_attempt_after_sigterm_starts_nothing() {
 }
 
 const CHILD_DIR: &str = "ADK_TEST_NATIVE_BOOT_SIGTERM_DIR";
-const TESTS: &str = "services::chat::connect::queued_recovery::native_input::tests::";
+const TESTS: &str = "services::chat::connect::boot_native_tests::";
 
 fn configure_preferred_node(root: &std::path::Path) -> (Vec<Box<dyn std::any::Any>>, String) {
     let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
@@ -279,21 +279,19 @@ fn sigterm_child(dir: std::path::PathBuf, lone: bool) {
     runtime.block_on(async move {
         let claude = barrier(if lone { 1 } else { 2 });
         let _handler = (!lone).then(|| {
-            let codex = crate::services::chat::make_shared_data_for_tests_with_barrier(
-                None,
-                claude.restart.shutdown_remaining.clone(),
-            );
-            super::super::super::shutdown::run_bot_spawn_sigterm_handler(
-                &codex,
-                ProviderKind::Codex,
-            )
+            let codex =
+                crate::services::chat::discord_fixture::make_shared_data_for_tests_with_barrier(
+                    None,
+                    claude.restart.shutdown_remaining.clone(),
+                );
+            super::shutdown::run_bot_spawn_sigterm_handler(&codex, ProviderKind::Codex)
         });
         let release = dir.join("release");
         let mut announced = false;
         let ready = await_native_boot(
             &ProviderKind::Claude,
             &claude,
-            super::super::super::boot_sigterm::watch(),
+            super::sigterm::watch(),
             Duration::from_millis(20),
             || {
                 let held = !release.exists();
@@ -405,14 +403,14 @@ fn child_mode() -> Option<std::path::PathBuf> {
 
 #[tokio::test]
 async fn real_sigterm_ends_process_after_lease_failure_in_either_release_order() {
-    use super::super::super::gateway_lease::GatewayLeaseOutcome;
-    use super::super::super::shutdown::run_bot_spawn_sigterm_handler;
+    use super::gateway_lease::GatewayLeaseOutcome;
+    use super::shutdown::run_bot_spawn_sigterm_handler;
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     const TEST: &str = "real_sigterm_ends_process_after_lease_failure_in_either_release_order";
     if let Some(dir) = child_mode() {
         let claude = barrier(2);
-        let codex = crate::services::chat::make_shared_data_for_tests_with_barrier(
+        let codex = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_barrier(
             None,
             claude.restart.shutdown_remaining.clone(),
         );
@@ -478,7 +476,7 @@ fn real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process() {
 
 #[tokio::test]
 async fn real_sigterm_stops_preferred_wait_while_peer_holds_gateway_lease_pg() {
-    use super::super::super::gateway_lease::discord_gateway_lock_id;
+    use super::gateway_lease::discord_gateway_lock_id;
     use crate::db::postgres::AdvisoryLockLease;
 
     if let Some(dir) = child_mode() {
@@ -518,8 +516,9 @@ async fn real_sigterm_stops_preferred_wait_while_peer_holds_gateway_lease_pg() {
 }
 
 async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
-    use super::super::super::shutdown::run_bot_spawn_sigterm_handler;
-    use super::super::super::{gateway_handback_breaker::GatewayHandbackBreaker, gateway_lease};
+    use super::gateway_handback_breaker::GatewayHandbackBreaker;
+    use super::gateway_lease;
+    use super::shutdown::run_bot_spawn_sigterm_handler;
     use crate::services::chat::shared_state::gateway_lease_diagnostics::LeaseResult;
     use crate::services::cluster::intake_worker_capabilities::{
         capabilities_with_runtime_state, node_awaits_gateway,
@@ -540,8 +539,12 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
     .unwrap();
     register_preferred_node(&pool, &instance).await;
     let slots = Arc::new(AtomicUsize::new(3));
-    let make_shared =
-        |pool| crate::services::chat::make_shared_data_for_tests_with_barrier(pool, slots.clone());
+    let make_shared = |pool| {
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_barrier(
+            pool,
+            slots.clone(),
+        )
+    };
     let claude = make_shared(Some(pool));
     let codex = make_shared(None);
     let handler = run_bot_spawn_sigterm_handler(&codex, ProviderKind::Codex);

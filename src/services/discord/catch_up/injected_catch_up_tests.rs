@@ -71,7 +71,7 @@ async fn retry_after_injection(
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_skips_a_message_the_ring_records_and_passes_it() {
     let root = scoped_runtime_root();
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     authorize(&shared).await;
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(5_845_301);
@@ -95,7 +95,7 @@ async fn phase1_skips_a_message_the_ring_records_and_passes_it() {
 #[tokio::test(flavor = "current_thread")]
 async fn recovery_passes_an_injected_message_unless_the_queue_also_holds_it() {
     let _root = scoped_runtime_root();
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     authorize(&shared).await;
     let provider = ProviderKind::Claude;
     for (n, also_queued) in [false, true].into_iter().enumerate() {
@@ -114,7 +114,7 @@ async fn recovery_passes_an_injected_message_unless_the_queue_also_holds_it() {
 async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
     use super::super::{SweepBotIds, SweepContext, recovery, try_channel_scan};
     let _root = scoped_runtime_root();
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     authorize(&shared).await;
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(5_845_368);
@@ -184,7 +184,7 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
 #[tokio::test(flavor = "current_thread")]
 async fn retry_refreshes_custody_without_replaying_an_answered_command() {
     let root = scoped_runtime_root();
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     authorize(&shared).await;
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(5_845_367);
@@ -258,7 +258,7 @@ pub async fn assert_bot_recovery(message: &serenity::Message, with_followup: boo
         instant: Instant::now(),
         samples: AtomicUsize::new(0),
     };
-    let mut shared = chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     authorize(&shared).await;
     shared
@@ -324,7 +324,9 @@ async fn preferred_node_pg() -> (crate::db::test_postgres_db::TestPostgresDb, sq
 async fn provisional_tenure_defers_catch_up_until_the_preferred_node_is_offline_pg() {
     let root = scoped_runtime_root();
     let (fixture, pool) = preferred_node_pg().await;
-    let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let (provider, channel_id) = (ProviderKind::Claude, ChannelId::new(8_518_001));
     super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
     let (_, held) = history_sweep_for_tests(root.path(), &shared, &provider, channel_id).await;
@@ -341,11 +343,15 @@ async fn provisional_tenure_defers_catch_up_until_the_preferred_node_is_offline_
 
 #[tokio::test(flavor = "current_thread")]
 async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
-    use chat::connect::{complete_active_reconcile, register_candidates};
+    use crate::services::chat::recovery::boot::queued::{
+        complete_active_reconcile, register_candidates,
+    };
 
     let root = scoped_runtime_root();
     let (fixture, pool) = preferred_node_pg().await;
-    let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let provider = ProviderKind::Claude;
     let (checkpoint_only, queued) = (ChannelId::new(8_518_002), ChannelId::new(8_518_003));
     let checkpoint = message_id_with_age(1, Duration::from_secs(60));
@@ -439,7 +445,10 @@ async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
     let provider = ProviderKind::Claude;
     let mut observed = Vec::new();
     for (n, age) in [86_340, 86_410].into_iter().enumerate() {
-        let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         authorize(&shared).await;
         super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
         let channel_id = ChannelId::new(8_518_031 + n as u64);

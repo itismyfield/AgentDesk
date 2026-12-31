@@ -965,7 +965,7 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
         .await
         .unwrap()
     );
-    let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
     let mailbox = shared.mailbox(child.into());
     mailbox
@@ -988,9 +988,9 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
     let _restart = cutover::test_override::force_boot(
         BootChannels::reboot_from_store_for_test(&config, &root).unwrap(),
     );
-    chat::connect::owner_execution::prepare(&provider, Some(pool)).await;
-    let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    chat::connect::restore_queued_work(&shared, &provider).await;
+    chat::recovery::boot::owner_execution::prepare(&provider, Some(pool)).await;
+    let shared = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    chat::recovery::boot::queued::restore_queued_work(&shared, &provider).await;
     assert_eq!(
         execution_of(child, &turn.provider),
         Some((node.clone(), generation))
@@ -1064,7 +1064,7 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
 async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
     use crate::domain::{ids::ChannelId, provider::ProviderKind};
     use crate::services::chat::agy_delivery::projection::execution_of;
-    use crate::services::chat::connect::owner_execution;
+    use crate::services::chat::recovery::boot::owner_execution;
     use crate::services::chat::{outbound::channel::turn_io, session_runtime::read_thread_parent};
     use crate::services::cluster::intake_router_hook::owner_record::output;
     use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};

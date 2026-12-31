@@ -51,7 +51,7 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
                 .unwrap()
                 .success());
         }
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let mut guard =
             DeferredRestartCancellationGuard::new(shared, root.to_path_buf(), nonce.clone());
         for _ in 0..2 {
@@ -85,7 +85,7 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
 #[tokio::test]
 async fn standby_marker_fences_intake_exposes_ack_and_counts_shutdown_once() {
     let registry = crate::services::chat::outbound::registry::new_registry();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     shared.restart.shutdown_remaining.store(1, Ordering::SeqCst);
     registry
         .register_standby("codex".to_string(), shared.clone())
@@ -161,7 +161,7 @@ async fn standby_marker_fences_intake_exposes_ack_and_counts_shutdown_once() {
 
 #[test]
 fn superseded_owner_releases_slot_but_preserves_fence_for_next_nonce() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     shared.restart.shutdown_remaining.store(2, Ordering::SeqCst);
     let permit = begin_deferred_restart(&shared).expect("A owns provider bookkeeping");
     assert!(!finish_deferred_restart(&shared, permit));
@@ -197,7 +197,7 @@ fn superseded_owner_releases_slot_but_preserves_fence_for_next_nonce() {
 
 #[test]
 fn stale_nonce_cannot_commit_persistence_or_remove_newer_marker() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let root = tempfile::tempdir().expect("runtime root");
     std::fs::write(
         root.path().join("restart_pending"),
@@ -226,7 +226,7 @@ fn stale_nonce_cannot_commit_persistence_or_remove_newer_marker() {
     );
 }
 
-use super::super::commit_latch::CHILD_ENV as COMMIT_LATCH_CHILD_ENV;
+use crate::services::chat::recovery::boot::commit_latch::CHILD_ENV as COMMIT_LATCH_CHILD_ENV;
 
 #[test]
 fn a_committed_restart_survives_late_cancellation_in_a_dedicated_process() {
@@ -263,7 +263,7 @@ fn commit_latch_child() {
     if std::env::var(COMMIT_LATCH_CHILD_ENV).is_err() {
         return;
     }
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     shared.restart.shutdown_remaining.store(1, Ordering::SeqCst);
     let root = tempfile::tempdir().expect("runtime root");
     let nonce = "latched-commit";
@@ -310,7 +310,7 @@ fn commit_latch_child() {
 
 #[test]
 fn an_absent_latch_defers_to_the_identity_artifact_before_rolling_back() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     shared.restart.shutdown_remaining.store(1, Ordering::SeqCst);
     let root = tempfile::tempdir().expect("runtime root");
     let nonce = "preempted-before-the-latch";
@@ -376,7 +376,7 @@ fn an_absent_latch_defers_to_the_identity_artifact_before_rolling_back() {
 
 #[test]
 fn a_commit_under_another_nonce_forbids_this_ones_rollback() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     shared.restart.shutdown_remaining.store(1, Ordering::SeqCst);
     let root = tempfile::tempdir().expect("runtime root");
     let nonce = "not-the-latched-nonce";

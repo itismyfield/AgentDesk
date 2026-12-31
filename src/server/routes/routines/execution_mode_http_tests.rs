@@ -305,7 +305,7 @@ async fn prompt_request(app: &Router, body: &Value) -> (StatusCode, Value) {
 #[tokio::test]
 async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg() {
     use crate::services::channel_roles::config_projection::remember_thread_parent;
-    use crate::services::chat::make_shared_data_for_tests;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
     use crate::services::provider::CancelToken;
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
@@ -446,7 +446,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
 async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() {
     use crate::domain::provider::ProviderKind;
     use crate::services::channel_roles::config_projection::remember_thread_parent;
-    use crate::services::chat::make_shared_data_for_tests;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     let dir = tempfile::tempdir().unwrap();
@@ -793,7 +793,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
         let mut state = conditional_state(pool.clone(), dir.path());
         Arc::make_mut(&mut state.config).cluster.enabled = false;
         let registry = crate::services::chat::outbound::registry::new_registry();
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         registry.register("claude".into(), shared.clone()).await;
         state.health_registry = Some(Arc::new(registry));
         let store = super::helpers::routine_store(&state).unwrap();
@@ -2496,7 +2496,7 @@ mod placement {
 async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::domain::provider::ProviderKind;
-    use crate::services::chat::make_shared_data_for_tests;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, QueuePersistenceContext,
@@ -2821,7 +2821,8 @@ impl StopNode {
         use std::sync::atomic::Ordering::SeqCst;
 
         let pool = Some(f.pool.clone());
-        let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(pool);
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(pool);
         if api_opens_late {
             Arc::get_mut(&mut shared).unwrap().token_hash = "global-stop-second-node".into();
         }
@@ -3161,7 +3162,7 @@ async fn a_repeated_stop_still_waits_for_an_open_input_admission_pg() {
 async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::domain::provider::ProviderKind;
-    use crate::services::chat::make_shared_data_for_tests;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
         read_channel_queue,

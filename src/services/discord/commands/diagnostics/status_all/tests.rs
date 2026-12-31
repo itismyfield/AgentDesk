@@ -28,11 +28,12 @@ fn status_all_keeps_waiting_first_in_one_discord_message() {
 }
 
 #[cfg(unix)]
+use crate::services::chat::discord_fixture::make_shared_data_for_tests;
+#[cfg(unix)]
+use crate::services::chat::state::test_rest;
+#[cfg(unix)]
 use crate::services::{
-    chat::{
-        admin_host_guard::tests::Recorder, host_defer_gate::tests::postgres,
-        make_shared_data_for_tests, outbound::test_rest,
-    },
+    chat::{admin_host_guard::tests::Recorder, host_defer_gate::tests::postgres},
     cluster::node_registry::register_boot_for_tests,
 };
 
@@ -180,10 +181,9 @@ async fn report_from(
 #[tokio::test]
 async fn crash_without_a_recoverable_turn_leaves_the_session_and_peer_idle_pg() {
     use crate::domain::{ids::ChannelId, provider::ProviderKind};
-    use crate::services::chat::{
-        actions::build_status_report, connect::native_input::prepare_native_boot,
-        mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
-    };
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::input::boot_native::prepare_native_boot;
+    use crate::services::chat::{actions::build_status_report, mailbox_try_start_turn};
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let (db, pool) = postgres().await;
     let provider = ProviderKind::Antigravity;

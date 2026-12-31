@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::chat::make_shared_data_for_tests;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 
 #[tokio::test]
 async fn membership_change_rejects_old_callback_and_current_callback_holds_lock() {

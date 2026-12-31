@@ -3,7 +3,7 @@ use super::*;
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn busy_result_warns_without_claiming_queue_reaction() {
-    use crate::services::chat::input::receive::busy_inject::test_support::open_gate;
+    use crate::services::chat::input::busy_send::test_support::open_gate;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use tracing::instrument::WithSubscriber;
 

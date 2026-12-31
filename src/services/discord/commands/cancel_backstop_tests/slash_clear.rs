@@ -113,7 +113,9 @@ fn unauthorized_slash_clear_keeps_selector_and_fence_unchanged_pg() {
     current_thread().block_on(Box::pin(async {
         let (db, pool) = postgres().await;
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         shared.settings.write().await.owner_user_id = Some(TEST_OWNER);
         let key = seed_legacy(&shared, &pool, channel).await;
         let replies = invoke_as(
@@ -158,7 +160,9 @@ fn actual_slash_resume_refuses_hosted_and_keeps_clear_fence_pg() {
     current_thread().block_on(Box::pin(async {
         let (db, pool) = postgres().await;
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         shared.settings.write().await.owner_user_id = Some(TEST_OWNER);
         let key = seed_legacy(&shared, &pool, channel).await;
         let channel_key = channel.get().to_string();

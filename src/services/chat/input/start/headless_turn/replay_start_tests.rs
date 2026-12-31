@@ -22,7 +22,7 @@ pub(crate) struct Host {
     calls: std::path::PathBuf,
     channels: Vec<ChannelId>,
     _workspace: tempfile::TempDir,
-    _rest: Option<crate::services::chat::outbound::test_rest::Guard>,
+    _rest: Option<crate::services::chat::state::test_rest::Guard>,
     vars: Vec<crate::config::TestEnvVarGuard>,
     db: TestPostgresDb,
     _legacy: crate::services::tui_o::cutover::test_override::ChannelsGuard,
@@ -128,7 +128,9 @@ impl Host {
             )
             .await;
         let mut shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         {
             let inner = Arc::get_mut(&mut shared).unwrap();
             inner.provider = provider.clone();
@@ -144,7 +146,7 @@ impl Host {
                 .unwrap();
             None
         } else {
-            Some(crate::services::chat::outbound::test_rest::install(
+            Some(crate::services::chat::state::test_rest::install(
                 ctx.http.clone(),
             ))
         };
@@ -489,7 +491,7 @@ async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks
     let mut created: serenity::model::event::GuildCreateEvent =
         serde_json::from_value(guild).unwrap();
     ctx.cache.update(&mut created);
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     test_fixtures::ready_gateway_for_test(&shared, ctx);
     let start = |channel| {
         super::owner_start_pane(&shared, ChannelId::new(channel), &serde_json::Value::Null)

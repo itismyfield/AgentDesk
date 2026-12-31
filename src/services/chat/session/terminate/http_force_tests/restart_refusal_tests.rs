@@ -5,7 +5,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
-use crate::services::chat::actions::{restart, restart_channel_for_tests};
+use crate::services::chat::actions::{restart_channel_for_tests, restart_hosted};
 use crate::services::chat::queue::cancel_backstop_test_support as wake_probe;
 use crate::services::chat::queue::input_owner::admission::{
     Admission, AdmissionTicket, TurnBind, admit, exact_turn,
@@ -140,8 +140,8 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
                 "{case}: a request that ends nothing warns of no lost turn: {replies:?}");
             assert!(replies.iter().all(|reply|
                 !reply.contains("종료를 확인했어요") && !reply.contains("Ready") &&
-                !reply.contains(&restart::hosted::greeting(SeedStatus::Queued)) &&
-                !reply.contains(&restart::hosted::greeting(SeedStatus::Settled))), "{case}: {replies:?}");
+                !reply.contains(&restart_hosted::greeting(SeedStatus::Queued)) &&
+                !reply.contains(&restart_hosted::greeting(SeedStatus::Settled))), "{case}: {replies:?}");
             let after_row: Value = sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s WHERE session_key=$1")
                 .bind(&node.key).fetch_one(&node.pool).await.unwrap();
             assert_eq!(after_row, before_row, "{case}: raw row, selector, status and dispatch are unchanged");

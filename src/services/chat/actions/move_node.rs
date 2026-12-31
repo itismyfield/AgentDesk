@@ -1,4 +1,4 @@
-use super::choice::{NodePickerPending, STREAM_REQUIRED, UNCLEAR, default_home};
+use super::node_choice::{NodePickerPending, STREAM_REQUIRED, UNCLEAR, default_home};
 use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired;
 use crate::domain::provider::ProviderKind;

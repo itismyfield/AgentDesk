@@ -189,7 +189,7 @@ impl RoutineBotHttpPort for HealthRegistry {
                 .shared_for_provider_on_channel(&provider, ChannelId::new(channel))
                 .await
                 .ok_or_else(|| anyhow!("decision_bot_unavailable"))?;
-            crate::services::chat::decisions::publication::resolve_recipient(&bot, recipient)
+            resolve_recipient(&bot, recipient)
                 .await
                 .map_err(anyhow::Error::msg)
         })
@@ -274,7 +274,7 @@ impl RoutineBotHttpPort for HealthRegistry {
                 let (shared, pool) = (owner.clone(), pool.clone());
                 Box::pin(async move {
                     use crate::services::agy_acp::steering::LANE_INPUT;
-                    use crate::services::chat::input::receive::busy_inject::acp_steer::submit;
+                    use crate::services::chat::input::busy_send::acp_steer::submit;
                     let input = (text, Some(LANE_INPUT.into()));
                     submit(&shared, (channel, &seat), &pool, message, input).await
                 })
@@ -398,6 +398,14 @@ pub(super) async fn start_routine_turn(
         status => bail!("routine turn was not accepted: {status}"),
     };
     Ok(RoutineTurnStartOutcome { turn_id, status })
+}
+
+pub async fn resolve_recipient(
+    shared: &SharedData,
+    recipient: &Recipient,
+) -> Result<Recipient, &'static str> {
+    let settings = shared.settings.read().await;
+    recipient.resolve(settings.owner_user_id, &settings.allowed_user_ids)
 }
 
 #[cfg(test)]

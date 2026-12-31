@@ -37,9 +37,10 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     use crate::services::agents::delegation::{
         CardOrigin, Click, Delegation, DelegationOrigin, DelegationTerms, parse_click,
     };
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
     use crate::services::chat::{
         delegation_card::{edit, post_accept_card},
-        gateway_context_for_test, make_shared_data_for_tests,
+        gateway_context_for_test,
         terminal::relay_e2e::discord_mock,
         test_fixtures::{
             BOT_ID,
@@ -900,8 +901,8 @@ mod subagent_card_regressions {
                 WAIT_CAP,
             )
             .await;
-            let _rest = crate::services::chat::outbound::test_rest::install(mock.http.clone());
-            let shared = crate::services::chat::make_shared_data_for_tests();
+            let _rest = crate::services::chat::state::test_rest::install(mock.http.clone());
+            let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
             let clear = actions::clear_channel_session_state(
                 crate::services::chat::outbound::channel::turn_io(&mock.http),
                 &shared,
@@ -1136,7 +1137,7 @@ mod subagent_card_regressions {
             crate::domain::ids::MessageId::new(card),
         );
         drop(old);
-        let new = crate::services::chat::make_shared_data_for_tests();
+        let new = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         assert_eq!(new.token_hash, token);
         new
     }
@@ -1165,7 +1166,7 @@ mod subagent_card_regressions {
         let (old_bot, old_token, _parent) =
             finish_first_and_launch_second_after_owner_change(channel, Some("PATCH")).await;
         assert_eq!(subagent_cards(&old_token), [(channel, 871_491)]);
-        let restarted = crate::services::chat::make_shared_data_for_tests();
+        let restarted = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let settle = drain(&old_bot.http, &restarted, &ProviderKind::Claude, &old_token);
         await_within(settle, WAIT_CAP).await;
         let calls = card_writes(old_bot.successful_requests_for(channel));
@@ -1197,9 +1198,9 @@ mod subagent_card_regressions {
 
         let old_bot = discord(channel, old_bot_failure).await;
         let new_bot = discord(channel, None).await;
-        let old_owner = crate::services::chat::make_shared_data_for_tests();
+        let old_owner = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let old_token = old_owner.token_hash.clone();
-        let mut new_owner = crate::services::chat::make_shared_data_for_tests();
+        let mut new_owner = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut new_owner)
             .unwrap()
             .set_token_hash_for_test("second-owner");
@@ -1273,7 +1274,7 @@ mod subagent_card_regressions {
         const CARD: u64 = 871_554;
         let home = if replace_parent { SOURCE } else { PARENT };
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let token = shared.token_hash.clone();
         let stored = Arc::new(std::sync::Mutex::new(message_json(
             CARD, SOURCE, 44, "", AT,
@@ -1387,7 +1388,7 @@ mod subagent_card_regressions {
         .unwrap();
         let fresh = read_events(parent.path(), None, since).unwrap();
         assert!(fresh.events.is_empty());
-        let mut other_bot = crate::services::chat::make_shared_data_for_tests();
+        let mut other_bot = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut other_bot)
             .unwrap()
             .set_token_hash_for_test("other-subagent-bot");
@@ -1652,7 +1653,7 @@ mod subagent_card_regressions {
     #[tokio::test]
     async fn subagent_unknown_card_retires_after_parent_loss_or_expiry() {
         use crate::services::chat::status_panel_orphan_store as store;
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let token = &shared.token_hash;
         for (channel, age) in [(871_462, 1), (871_463, 25)] {
             let mock = discord(channel, Some("PATCH")).await;
@@ -1696,7 +1697,7 @@ mod subagent_card_regressions {
         use crate::services::chat::status_panel_orphan_store as store;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let token = &shared.token_hash;
         let channel = 871_472;
         let message = 871_473;
@@ -1829,7 +1830,7 @@ mod subagent_card_regressions {
             &launched.to_rfc3339(),
             json!({"status":"async_launched","agentId":"child"}),
         );
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let token = &shared.token_hash;
         {
             let mut tail = Tail::for_bot(token.clone());
@@ -1923,7 +1924,7 @@ mod subagent_card_regressions {
             let dir = tempfile::tempdir().unwrap();
             let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
             launch(&mut parent);
-            let shared = crate::services::chat::make_shared_data_for_tests();
+            let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
             let rest = rest_for_test(mock.http.clone());
             let since = AT.parse().unwrap();
             assert!(observe_at(shared.clone(), channel, parent.path(), since).await);

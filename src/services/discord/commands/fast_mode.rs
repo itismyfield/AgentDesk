@@ -7,10 +7,10 @@ use crate::services::chat::outbound::channel::turn_io;
 use crate::services::session_host::surface_policy::uses_relay;
 
 use super::super::{Error, formatting::Context, models::effort::codex_supports_fast, org_schema};
-use super::config::{
-    feature_target, resolve_model_for_turn, session_toggle_reset_line, update_channel_fast_mode,
-};
-use crate::services::chat::actions::config::provider_settings::settings_store_channel;
+use super::config::{feature_target, resolve_model_for_turn};
+use super::config_channel::session_toggle_reset_line;
+use super::provider_settings::update_channel_fast_mode;
+use crate::services::chat::actions::provider_settings::settings_store_channel;
 
 use super::channel_settings::{Change, NEXT, save_failed};
 
@@ -56,7 +56,7 @@ pub(in crate::services::chat) async fn fast_save_notice(
     effective_provider: &ProviderKind,
     settings_channel: impl std::future::Future<Output = ChannelId>,
 ) -> std::io::Result<String> {
-    use crate::services::chat::actions::tui_passthrough::hosted_settings;
+    use crate::services::chat::actions::tui_hosted_settings;
     let method = effective_provider
         .session_feature(|f| f.fast)
         .map_err(std::io::Error::other)?;
@@ -81,19 +81,20 @@ pub(in crate::services::chat) async fn fast_save_notice(
     let relayed = uses_relay(effective_provider, channel_id.get());
     let command = match method {
         crate::domain::provider::TuiSetting::LiveTui if !relayed => {
-            Some(hosted_settings::Command::begin(shared, channel_id).await)
+            Some(tui_hosted_settings::Command::begin(shared, channel_id).await)
         }
         _ => None,
     };
     shared
         .check_settings_owner(effective_provider, channel_id)
         .await?;
-    let endpoint = super::config::session_endpoint(shared, effective_provider, channel_id).await;
+    let endpoint =
+        super::provider_settings::session_endpoint(shared, effective_provider, channel_id).await;
     if let Some(command) = command
         && endpoint.is_some()
     {
         let store = settings_store_channel(channel_id, settings_channel).await;
-        if !hosted_settings::dormant(shared, channel_id).await {
+        if !tui_hosted_settings::dormant(shared, channel_id).await {
             let model = resolve_model_for_turn(shared, channel_id, effective_provider).await;
             let model = cfg!(unix).then(|| model.unwrap_or("기본값".into()));
             let applied = command.fast(token, store, None, model).await;
@@ -104,11 +105,11 @@ pub(in crate::services::chat) async fn fast_save_notice(
                 let (id, said) = (uuid::Uuid::new_v4().to_string(), std::sync::OnceLock::new());
                 let (by, warn) = ((&*id, "/fast", "/fast"), async || Ok(()));
                 let say = async |text| said.set(text).map_err(Error::from);
-                let run = crate::services::chat::actions::restart::hosted::run;
+                let run = crate::services::chat::actions::restart_hosted::run;
                 let ran = run(runtime, provider.clone(), channel_id, by, None, warn, say).await;
                 ran.map_err(std::io::Error::other)?;
                 let mut notice = said.into_inner().unwrap_or_default();
-                if hosted_settings::dormant(shared, channel_id).await {
+                if tui_hosted_settings::dormant(shared, channel_id).await {
                     save(store, false).await?;
                     notice = format!(
                         "{} 새 세션 모델은 `{model}`이에요.\n{notice}",

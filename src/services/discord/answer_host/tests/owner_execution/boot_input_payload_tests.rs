@@ -68,7 +68,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
             assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
             f.shared.mailboxes.remove_fixture_for_test(channel(f));
             let _http = crate::services::chat::outbound::bot_http::context(&f.shared.http).unwrap().http.clone();
-            crate::services::chat::connect::restore_queued_work( &f.shared, &ProviderKind::Claude).await;
+            crate::services::chat::recovery::boot::queued::restore_queued_work( &f.shared, &ProviderKind::Claude).await;
             assert!(!f.shared.channel_restart_recovery_pending(channel(f)));
             assert_eq!(f.effects.load(Ordering::SeqCst), 0);
             let restored = stored_payload(f);

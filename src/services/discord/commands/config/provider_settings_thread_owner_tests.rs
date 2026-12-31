@@ -9,7 +9,9 @@ const TMUX: &str = "AgentDesk-claude-s1b-owner";
 async fn a_threads_settings_owner_follows_its_own_execution_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let (parent, thread) = (8_118_470, 8_118_471);
     let _hosts = crate::config::session_hosts::force_for_test(Some("other"), &[(parent, "other")]);
     let _thread = force_relation_for_test(thread, Relation::Child { parent });

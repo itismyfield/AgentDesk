@@ -159,7 +159,7 @@ pub(in crate::services::chat) mod native {
 
     use super::super::restart::known_conversation;
     use super::{ChannelId, Data, ProviderKind, TurnIo, UserId, ingress};
-    use crate::services::chat::actions::restart::hosted::select;
+    use crate::services::chat::actions::restart_hosted::select;
     use crate::services::chat::agy_delivery::official_ready;
     use crate::services::chat::official_range;
     use crate::services::chat::previous_provider_session::canonical_lookup;

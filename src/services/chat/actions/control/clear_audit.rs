@@ -281,10 +281,9 @@ mod command {
             channel: ChannelId,
             actor: impl std::fmt::Display,
         ) -> anyhow::Result<ClearReport> {
-            use crate::services::chat::actions::{
-                channel_control::{self, ChannelClearBody},
-                node::{choice::UNCLEAR, movement},
-            };
+            use crate::services::chat::actions::channel_control::{self, ChannelClearBody};
+            use crate::services::chat::actions::move_node;
+            use crate::services::chat::actions::node_choice::UNCLEAR;
             let forwarded = matches!(self, Self::Forwarded(_));
             let (command, reason, event) = match self {
                 Self::Slash(id) => ("/clear", None, Some(id)),
@@ -315,7 +314,7 @@ mod command {
                     };
                     let refused = |reason: &str| {
                         tracing::warn!(%channel,%owner,reason,"forwarded clear refused");
-                        let text = movement::message(reason);
+                        let text = move_node::message(reason);
                         let text = if text == UNCLEAR { reason } else { text };
                         ClearOwnerRefused(format!("노드 `{owner}` · {text}"))
                     };

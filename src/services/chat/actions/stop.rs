@@ -528,7 +528,10 @@ mod tests {
             .bind(json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}})).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id,instance_id,last_heartbeat) VALUES ('old-worker-stop','claude','turn_active','7912412','other',now())")
             .execute(&pool).await.unwrap();
-        let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         shared.settings.write().await.owner_user_id = Some(100);
         let data = Data {
             shared,
@@ -587,7 +590,10 @@ mod tests {
         let parent = ChannelId::new(7_912_400);
         chat::session_runtime::remember_thread_parent_for_tests(channel, parent);
         let user = UserId::new(100);
-        let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         shared.settings.write().await.owner_user_id = Some(user.get());
         let data = chat::Data {
             shared,
@@ -694,7 +700,7 @@ mod tests {
         let provider = ProviderKind::Claude;
         for (channel, reaped) in [(5_176_003, true), (5_176_005, false)] {
             let channel = ChannelId::new(channel);
-            let shared = crate::services::chat::make_shared_data_for_tests();
+            let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
             let token = Arc::new(CancelToken::new());
             let mailbox = shared.mailbox(channel);
             assert!(

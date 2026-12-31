@@ -505,7 +505,10 @@ pub(super) fn public_handoff(
     message: &str,
 ) -> String {
     let short = |s: &str| {
-        super::formatting::truncate_chars(&s.split_whitespace().collect::<Vec<_>>().join(" "), 40)
+        super::prompt::text_trim::truncate_chars(
+            &s.split_whitespace().collect::<Vec<_>>().join(" "),
+            40,
+        )
     };
     let source = origin.map(|name| format!(" · {name}")).unwrap_or_default();
     format!(

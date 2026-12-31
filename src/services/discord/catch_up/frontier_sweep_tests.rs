@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 
 use super::super::fixtures::new_retry_state;
 use super::*;
-use crate::services::chat::outbound::completed_turn_ledger;
+use crate::services::chat::finish::done_ledger;
 use crate::services::chat::queue::mailbox_enqueue_observed_intervention as observed_enqueue;
 use crate::services::chat::shared_state::catch_up_retry::CatchUpRetryState;
 use crate::services::chat::{self, MailboxEnqueueOutcome, SharedData};
@@ -250,7 +250,7 @@ impl Fixture {
     }
 
     async fn fresh_shared(provider: ProviderKind) -> Arc<SharedData> {
-        let mut shared = chat::make_shared_data_for_tests();
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = provider;
         {
             let mut settings = shared.settings.write().await;
@@ -560,7 +560,7 @@ mod owner_pending_recovery_tests;
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_waits_only_for_its_own_history_and_is_admitted_once_pg() {
     use crate::db::imsg_reply::read_obligation;
-    use chat::connect::{register_candidates, restore_queued_work};
+    use crate::services::chat::recovery::boot::queued::{register_candidates, restore_queued_work};
     use chat::status::{
         HumanInputRequest, hold_busy_channel, queue_texts, register_inject_runtime,
     };
@@ -958,7 +958,9 @@ pub(super) mod exhausted_recovery_tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        fx.shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        fx.shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+            Some(pool.clone()),
+        );
         {
             let mut settings = fx.shared.settings.write().await;
             settings.owner_user_id = Some(OWNER_ID);

@@ -851,7 +851,7 @@ impl SharedData {
                 })
             };
             let refresh = || async {
-                use crate::services::chat::connect::owner_execution::read_mode;
+                use crate::services::chat::recovery::boot::owner_execution::read_mode;
                 read_mode(pool, &next, channel.get())
                     .await
                     .map_err(|e| e.reason)?;

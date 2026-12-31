@@ -101,8 +101,9 @@ async fn menu_roundtrip() {
     click.data =
         serde_json::from_value(json!({"custom_id":options[1]["custom_id"],"component_type":26}))
             .unwrap();
-    let shared =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(f.pool.clone()),
+    );
     shared.settings.write().await.owner_user_id = Some(9);
     let data = Data {
         shared,
@@ -296,7 +297,8 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
             .build()
             .unwrap()
             .block_on(async {
-                use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
+                use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+use crate::services::chat::state::test_rest;
 
                 let mut config = crate::config::Config::default();
                 config.agents = serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channels: {claude: '860301'}}]").unwrap();
@@ -351,7 +353,8 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
 fn only_own_bot_posts_in_a_verified_thread_can_be_deleted_pg() {
     crate::config::snapshot_reader_support::isolated(|| {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
+            use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+use crate::services::chat::state::test_rest;
             let mut config = crate::config::Config::default();
             config.agents = serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]").unwrap();
             crate::config_live_reload::install(config);
@@ -832,7 +835,9 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         .list_accounts("fixture".into(), None)
         .await
         .unwrap();
-    let shared = super::super::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+    let shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+        f.pool.clone(),
+    ));
     f.cache.claude_turns = shared.http.claude_turns.clone();
     let mut port = port;
     port.runtime = Arc::downgrade(&shared);
@@ -1083,10 +1088,9 @@ async fn failed_codex_input(f: &Fixture, message: u64, codex_target: Value) -> (
 #[cfg(unix)]
 #[tokio::test]
 async fn expired_and_failed_notices_resend_each_surviving_input_once_after_restart_pg() {
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     use crate::services::chat::finish::test_support::native_turn::receipt_target;
-    use crate::services::chat::{
-        http, make_shared_data_for_tests_with_storage, outbound::answer_port::GatewayPort,
-    };
+    use crate::services::chat::{http, outbound::answer_port::GatewayPort};
     use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
     use poise::serenity_prelude::Permissions;
     let _guard = crate::config_live_reload::test_live_guard(
@@ -1260,7 +1264,8 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
 #[cfg(unix)]
 #[tokio::test]
 async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_restart_pg() {
-    use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::state::test_rest;
     use poise::serenity_prelude::Permissions;
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _guard = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
@@ -1691,7 +1696,7 @@ fn app_answer_reaches_the_engine_without_a_discord_connection_pg() {
             .build()
             .unwrap()
             .block_on(async {
-                use crate::services::chat::make_shared_data_for_tests_with_storage;
+                use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
 
                 let mut config = crate::config::Config::default();
                 config.agents = serde_yaml::from_str(
@@ -1711,7 +1716,7 @@ fn app_answer_reaches_the_engine_without_a_discord_connection_pg() {
                         shared.restart.restoring_inputs.store(true, Ordering::Release);
                         f.mock.lock().unwrap().patch = Some(Code::FORBIDDEN);
                     }
-                    let _http = restoring.then(|| crate::services::chat::outbound::test_rest::install(f.http.clone()));
+                    let _http = restoring.then(|| crate::services::chat::state::test_rest::install(f.http.clone()));
                     shared.settings.write().await.allowed_channel_ids = vec![41];
                     registry.register("claude".into(), shared.clone()).await;
                     let press = app::Press {
@@ -2223,9 +2228,8 @@ fn a2ui_modal_select_is_picked_on_card_and_submitted_with_form() {
 
 #[cfg(unix)]
 async fn modal_roundtrip(select: bool) {
-    use crate::services::chat::{
-        input, make_shared_data_for_tests_with_storage, terminal::relay_e2e::discord_mock,
-    };
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
     use poise::serenity_prelude::{FullEvent, Interaction};
     let mut config = crate::config::Config::default();
     config.agents = serde_yaml::from_str(
@@ -2489,7 +2493,8 @@ fn a_permission_click_counts_only_from_an_allowed_person_for_every_provider_pg()
 async fn check_permission_clicks() {
     use super::super::session_choice;
     use crate::db::postgres::shared_config::{Setting, insert_choice};
-    use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::state::test_rest;
 
     let channel = 86_030_061u64;
     let refused: [(&str, fn(&mut ComponentInteraction)); 5] = [
@@ -4402,7 +4407,8 @@ const CURRENT_EFFORT: &str = r#"Select Reasoning Level for GPT-6.2 Sol
 async fn missing_menu_inputs_offer_the_original_once_pg() {
     use crate::domain::human_input::native_source::Source;
     use crate::services::chat::finish::test_support::native_turn::*;
-    use crate::services::chat::{outbound::test_rest, queue::input_owner::drive::test_clock};
+    use crate::services::chat::queue::input_owner::drive::test_clock;
+    use crate::services::chat::state::test_rest;
     use crate::services::session_host::{
         HostKind::HerdrCore, HostMutation, hosted_turn_launch::tests::Rig, registry::CoreExecution,
     };

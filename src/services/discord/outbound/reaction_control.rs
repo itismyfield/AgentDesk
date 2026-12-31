@@ -105,7 +105,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn queue_reaction_delivery_uses_fallback_only_on_failure() {
         assert!(take_test_reply_deliveries().is_empty());
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let channel_id = ChannelId::new(455_400_000_000_301);
         let message_id = MessageId::new(455_400_000_000_302);
 

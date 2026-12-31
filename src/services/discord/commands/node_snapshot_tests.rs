@@ -20,7 +20,7 @@ fn node_choices_use_installed_lease_ttl_pg() {
             sqlx::query("INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at) VALUES ('snapshot-ttl-worker', 'online', $1, NOW() - INTERVAL '5 seconds')")
                 .bind(serde_json::json!({"intake_worker": {"enabled": true, "providers": ["claude"]}}))
                 .execute(&pool).await.unwrap();
-            let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             let before = list_online_node_choices(&shared, &ProviderKind::Claude).await.unwrap();
             let status = |nodes: &[NodeChoice]| {
                 nodes

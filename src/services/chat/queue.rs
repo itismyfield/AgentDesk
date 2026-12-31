@@ -114,9 +114,11 @@ pub(super) async fn record_cancelled(
                 std::iter::once(item.message_id).chain(item.source_message_ids.iter().copied())
             })
             .map(MessageId::get);
-        if let Err(reason) =
-            outbound::completed_turn_ledger::settle_without_turn(provider, channel.get(), ids)
-        {
+        if let Err(reason) = crate::services::chat::finish::done_ledger::settle_without_turn(
+            provider,
+            channel.get(),
+            ids,
+        ) {
             error.get_or_insert(reason);
         }
     }
