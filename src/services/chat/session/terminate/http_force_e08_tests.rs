@@ -350,6 +350,9 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
         let mut statuses = [first.0, second.0];
         statuses.sort();
         assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{first:?} {second:?}");
+        let (success, conflict) = if first.0 == StatusCode::OK { (first.1, second.1) } else { (second.1, first.1) };
+        assert_eq!(success["inflight_cleared"], true, "{success}");
+        assert_eq!(conflict["termination"]["result"], "refused", "{conflict}");
         let after = node.killed(&rig).await;
         assert_eq!(after.closes(), before.closes() + 1);
         assert_eq!(after.session, kept("disconnected", None));
