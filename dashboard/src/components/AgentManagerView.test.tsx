@@ -9,7 +9,7 @@ const api = vi.hoisted(() => ({ getAgent: vi.fn(), updateAgent: vi.fn() }));
 vi.mock("../api", async (original) => ({ ...(await original<object>()), ...api }));
 vi.mock("../api/providers", async (original) => ({
   ...(await original<object>()),
-  useProviderCatalog: () => ({ selectableIds: ["claude", "codex"], entries: [], loading: false, error: null }),
+  useProviderCatalog: () => ({ selectableIds: ["claude", "codex", "gemini"], entries: [], loading: false, error: null }),
 }));
 vi.mock("../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [], useWorkspaceAgentsRetry: () => null, useWorkspace: () => ({ sessions: [], sessionsFailed: false }) }));
 vi.mock("./agent-manager/AgentsTab", () => ({
@@ -73,6 +73,47 @@ describe("agent edit dialog", () => {
     expect(all("textarea").map((el) => (el as HTMLTextAreaElement).value)).toContain("a body");
     expect(button("저장")).toBeDefined();
     expect(document.activeElement).toBe(nameField());
+  });
+
+  it("sends the default AI only when changed, preserving the chat choice on rename", async () => {
+    const open = async () => {
+      await click('[data-testid="edit-a"]');
+      await act(async () => reads.a.resolve({ ...detail("a"), provider: "claude" }));
+    };
+    const choose = async (provider: string) => {
+      await click("#agent-provider");
+      await act(async () => all("[role=option]").find((el) => el.textContent?.trim().toLowerCase() === provider)!.click());
+    };
+
+    await open();
+    await act(async () => {
+      const name = nameField()!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Renamed");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("저장");
+    expect(api.updateAgent).toHaveBeenCalledTimes(1);
+    expect(api.updateAgent).toHaveBeenCalledWith("a", expect.objectContaining({ name: "Renamed" }));
+    expect(api.updateAgent.mock.calls[0][1]).not.toHaveProperty("cli_provider");
+
+    await open();
+    await choose("gemini");
+    await press("저장");
+    expect(api.updateAgent).toHaveBeenCalledTimes(2);
+    expect(api.updateAgent).toHaveBeenLastCalledWith("a", expect.objectContaining({ cli_provider: "gemini" }));
+
+    await open();
+    await choose("gemini");
+    await choose("claude");
+    await act(async () => {
+      const prompt = Array.from(document.querySelectorAll("textarea")).find((el) => el.value === "a body")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(prompt, "Updated body");
+      prompt.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("저장");
+    expect(api.updateAgent).toHaveBeenCalledTimes(3);
+    expect(api.updateAgent).toHaveBeenLastCalledWith("a", expect.objectContaining({ prompt_content: "Updated body" }));
+    expect(api.updateAgent.mock.calls[2][1]).not.toHaveProperty("cli_provider");
   });
 
   it("offers a retry instead of a save when the detail cannot be read", async () => {
