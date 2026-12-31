@@ -1173,6 +1173,15 @@ async fn board_lists_parallel_review_and_ci_once_after_implementation_pg() {
         project["project"]["stage_counts"],
         json!([{"board_stage":"review","count":1}])
     );
+    site.sql(
+        r#"UPDATE stage_runs SET state='consumed', started_at=NULL,
+        evidence=evidence || jsonb_build_object('error','거절','error_at',now()) WHERE stage_id='review'"#,
+    )
+    .await;
+    let item = site.item("fix").await;
+    let mut phases = item["phases"].as_array().unwrap().iter();
+    assert!(phases.any(|phase| phase["kind"] == "checking"), "{item}");
+    assert!(item["pending"].is_null(), "{item}");
     site.close().await;
 }
 
