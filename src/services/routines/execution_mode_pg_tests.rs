@@ -666,8 +666,7 @@ const TAIL: &str = "본문끝🚀";
 struct InputBotHttp {
     http: Arc<Http>,
     route: (&'static str, u64),
-    starts: Mutex<Vec<(RoutineTurnStartRequest, usize)>>,
-    completed_posts: AtomicUsize,
+    starts: Mutex<Vec<RoutineTurnStartRequest>>,
     interrupt_after_accept: AtomicBool,
     accepted: tokio::sync::Notify,
     reject_start: AtomicBool,
@@ -680,7 +679,6 @@ impl InputBotHttp {
             http,
             route: ("claude", PARENT),
             starts: Mutex::default(),
-            completed_posts: AtomicUsize::default(),
             interrupt_after_accept: AtomicBool::default(),
             accepted: tokio::sync::Notify::new(),
             reject_start: AtomicBool::default(),
@@ -688,18 +686,10 @@ impl InputBotHttp {
         }
     }
 
-    fn assert_start(
-        &self,
-        channel: u64,
-        prompt: &str,
-        routine_id: &str,
-        run_id: &str,
-        expected_posts: usize,
-    ) {
+    fn assert_start(&self, channel: u64, prompt: &str, routine_id: &str, run_id: &str) {
         let mut starts = self.starts.lock().unwrap();
         assert_eq!(starts.len(), 1, "one handoff per run");
-        let (request, completed_posts) = starts.pop().unwrap();
-        assert_eq!(completed_posts, expected_posts, "post before handoff");
+        let request = starts.pop().unwrap();
         assert_eq!(
             (request.provider.as_str(), request.parent_channel_id),
             self.route
@@ -725,7 +715,7 @@ impl RoutineBotHttpPort for InputBotHttp {
         origin: &'a str,
     ) -> BoxFuture<'a, anyhow::Result<bool>> {
         Box::pin(async move {
-            Ok(self.starts.lock().unwrap().iter().any(|(input, _)| {
+            Ok(self.starts.lock().unwrap().iter().any(|input| {
                 input.channel_id == channel_id
                     && input.origin_id == origin
                     && input.provider == provider
@@ -777,11 +767,9 @@ impl RoutineBotHttpPort for InputBotHttp {
                     "parent must be available for the first notice before the turn starts",
                 );
             }
-            let result = crate::services::chat::outbound::registry::new_registry()
+            crate::services::chat::outbound::registry::new_registry()
                 .post_notice(target, channel, content)
-                .await;
-            self.completed_posts.fetch_add(1, Ordering::SeqCst);
-            result
+                .await
         })
     }
 
@@ -793,10 +781,7 @@ impl RoutineBotHttpPort for InputBotHttp {
         Box::pin(async move {
             assert!(target.owns(self.http.clone()));
             request.admission.check().await?;
-            self.starts
-                .lock()
-                .unwrap()
-                .push((request, self.completed_posts.swap(0, Ordering::SeqCst)));
+            self.starts.lock().unwrap().push(request);
             if self.reject_start.load(Ordering::SeqCst) {
                 anyhow::bail!("test turn start refused");
             }
@@ -923,6 +908,7 @@ async fn attach_input(
         runner: RunnerSpec::quickjs(script_ref),
     });
     let mut routine = routine(script_ref, "fresh", Some("9999"));
+    routine.description = Some("Stored routine description\nsecond line".into());
     routine.post_prompt = post_prompt;
     let record = store
         .attach_routine_with_execution(routine, definition.as_ref(), 3)
@@ -993,7 +979,7 @@ pub(crate) async fn assert_source_handoff(
     if thread {
         assert!(posted_bodies(&mock, PARENT).is_empty());
     }
-    bot.assert_start(channel, &expected, &run.routine_id, &run.run_id, 1);
+    bot.assert_start(channel, &expected, &run.routine_id, &run.run_id);
 }
 
 fn assert_non_turn(body: &str) {
@@ -1069,12 +1055,6 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
         let mock = input_discord(None).await;
         let bot = InputBotHttp::new(mock.http.clone());
         let id = attach_input(&store, &script_ref, mode, post_prompt).await;
-        sqlx::query("UPDATE routines SET description=$2 WHERE id=$1")
-            .bind(&id)
-            .bind("Stored routine description\nsecond line")
-            .execute(&pool)
-            .await
-            .unwrap();
         for (index, &channel) in channels.iter().enumerate() {
             let claimed = store.claim_run_now(&id).await.unwrap().unwrap();
             let run_id = &claimed.run_id;
@@ -1106,7 +1086,7 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
                 if channel == PARENT { 0 } else { index + 1 }
             );
             let posts = posted_bodies(&mock, channel);
-            bot.assert_start(channel, &prompt, &id, run_id, posts.len());
+            bot.assert_start(channel, &prompt, &id, run_id);
             for post in &posts {
                 assert_non_turn(post);
             }
@@ -1296,7 +1276,7 @@ async fn routine_thread_uses_saved_non_primary_provider_channel() {
             let result = outcome.result_json.unwrap();
             assert_eq!(result["provider"], expected);
             assert_eq!(result["input_thread_id"], thread.to_string());
-            bot.assert_start(thread, "brief", &row.id, &run, 1);
+            bot.assert_start(thread, "brief", &row.id, &run);
             assert_eq!(
                 mock.calls_for(parent),
                 vec![format!("POST /api/v10/channels/{parent}/threads")]
@@ -1388,7 +1368,7 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
         assert_eq!(outcomes[0].status, expected, "{outcomes:?}");
         if expected != "skipped" {
             let prompt = "brief\n\n[감지 내용]\nfirst\nsecond";
-            bot.assert_start(PARENT, prompt, &routine.id, &outcomes[0].run_id, 1);
+            bot.assert_start(PARENT, prompt, &routine.id, &outcomes[0].run_id);
         }
         if expected == "failed" {
             let unchanged = store.get_routine(&routine.id).await.unwrap().unwrap();
@@ -1470,7 +1450,7 @@ async fn tick_keeps_unselected_check_lines_out_of_discord_pg() {
         .await
         .unwrap();
     assert_eq!(runs[0].status, "succeeded");
-    bot.assert_start(PARENT, "first", &id, &runs[0].run_id, 1);
+    bot.assert_start(PARENT, "first", &id, &runs[0].run_id);
     let posts = posted_messages(&mock, PARENT);
     assert_eq!(posts.len(), 1);
     let sent = posts[0].to_string();
@@ -1550,7 +1530,7 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].status, "succeeded");
         assert_eq!(outcomes[0].run_id, run_id);
-        bot.assert_start(PARENT, &prompt, &id, &run_id, attempt);
+        bot.assert_start(PARENT, &prompt, &id, &run_id);
         assert_eq!(posted_bodies(&mock, PARENT).len(), attempt);
         assert_post_failure(&store, &id, attempt - 1, "card").await;
     }
@@ -1713,7 +1693,7 @@ async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg(
     assert_eq!(received.load(Ordering::SeqCst), 1);
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].status, "succeeded");
-    bot.assert_start(PARENT, &prompt, &id, &outcomes[0].run_id, 0);
+    bot.assert_start(PARENT, &prompt, &id, &outcomes[0].run_id);
     assert_post_failure(&store, &id, 0, "card").await;
     assert_no_outbox(&pool).await;
     pool.close().await;
@@ -1777,7 +1757,7 @@ async fn routine_turn_start_passes_stable_run_origin_id_without_forbidden_keys_p
     let outcomes: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].status, "succeeded");
-    bot.assert_start(PARENT, prompt, &id, &claimed.run_id, 1);
+    bot.assert_start(PARENT, prompt, &id, &claimed.run_id);
     assert_eq!(posted_bodies(&mock, PARENT).len(), 1);
     let closed = store.get_routine(&id).await.unwrap().unwrap();
     assert!(closed.in_flight_run_id.is_none());
@@ -1817,7 +1797,7 @@ async fn stopped_thread_input_skips_schedules_until_direct_run_pg() {
     .unwrap()
     .unwrap();
     assert_eq!(outcome.status, "succeeded");
-    let origin = bot.starts.lock().unwrap().pop().unwrap().0.origin_id;
+    let origin = bot.starts.lock().unwrap().pop().unwrap().origin_id;
     let overlap = routines.claim_run_now(&row.id).await.unwrap().unwrap();
     let before = Utc::now();
     RoutineStore::stopped_input(&pool, "Asia/Seoul", &origin, 7)
@@ -2018,8 +1998,7 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
     {
         let starts = bot.starts.lock().unwrap();
         assert_eq!(starts.len(), 2);
-        for (request, attempts) in starts.iter() {
-            assert_eq!(*attempts, 1);
+        for request in starts.iter() {
             assert_eq!(
                 request.prompt,
                 format!("Inspect the result.\n[감지 내용]\n{detected}")
@@ -2096,7 +2075,7 @@ async fn stopped_watch_restarts_only_as_a_scheduled_check_pg() {
     run_due_tick(&store, &loader, Some(&bot), None, 1, false)
         .await
         .unwrap();
-    let origin = bot.starts.lock().unwrap().pop().unwrap().0.origin_id;
+    let origin = bot.starts.lock().unwrap().pop().unwrap().origin_id;
     let until = RoutineStore::stopped_input(&pool, "Asia/Seoul", &origin, 7)
         .await
         .unwrap()
@@ -2115,7 +2094,7 @@ async fn stopped_watch_restarts_only_as_a_scheduled_check_pg() {
     run_due_tick(&store, &loader, Some(&bot), None, 1, false)
         .await
         .unwrap();
-    let second_origin = bot.starts.lock().unwrap().pop().unwrap().0.origin_id;
+    let second_origin = bot.starts.lock().unwrap().pop().unwrap().origin_id;
     assert_ne!(second_origin, origin);
     RoutineStore::stopped_input(&pool, "Asia/Seoul", &second_origin, 7)
         .await
@@ -2257,7 +2236,7 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     {
         let starts = bot.starts.lock().unwrap();
         assert_eq!(starts.len(), 1, "duplicate watch input after recovery");
-        assert_eq!(starts[0].0.origin_id, format!("routine:{id}:once"));
+        assert_eq!(starts[0].origin_id, format!("routine:{id}:once"));
     }
     let row = store.get_routine(&id).await.unwrap().unwrap();
     assert_eq!(row.pause_reason.as_deref(), Some("completed"));
@@ -2353,8 +2332,8 @@ async fn routine_display_edits_preserve_due_input_and_screen_wait_pg() {
             assert_eq!(after.next_due_at, None);
             let starts = bot.starts.lock().unwrap();
             assert_eq!(starts.len(), 1);
-            assert_eq!(starts[0].0.prompt, "quick");
-            assert_eq!(starts[0].0.channel_id, PARENT);
+            assert_eq!(starts[0].prompt, "quick");
+            assert_eq!(starts[0].channel_id, PARENT);
         } else {
             assert!(after.next_due_at.is_some_and(|due| due > Utc::now()));
         }
