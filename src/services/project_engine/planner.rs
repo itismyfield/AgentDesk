@@ -49,12 +49,45 @@ async fn pick_provider(
     ask: &PickRequest,
 ) -> Option<crate::domain::provider::ProviderKind> {
     use crate::domain::provider::ProviderKind;
+    if item.starts_with('-') {
+        return None;
+    }
+    let mut args = vec![ask.role, ask.difficulty, "--key", item];
+    if let Some(writer) = &ask.writer {
+        args.extend(["--writer", writer.as_str()]);
+    }
+    let out = pick_order_command(argv, &args, None, PICK_TIMEOUT).await?;
+    let line = out.split(|byte| *byte == b'\n').next()?;
+    ProviderKind::from_str(String::from_utf8_lossy(line).split_whitespace().next()?)
+}
+
+pub async fn pick_chat(
+    argv: &[String],
+    difficulty: &str,
+    task: Option<&str>,
+    candidates: &[[String; 3]],
+    budget: Duration,
+) -> Option<[String; 3]> {
+    let input =
+        serde_json::to_vec(&serde_json::json!({ "task": task, "candidates": candidates })).ok()?;
+    let out = pick_order_command(argv, &["chat", difficulty], Some(input), budget).await?;
+    let answer = serde_json::from_slice(&out).ok()?;
+    candidates.contains(&answer).then_some(answer)
+}
+
+async fn pick_order_command(
+    argv: &[String],
+    request: &[&str],
+    input: Option<Vec<u8>>,
+    budget: Duration,
+) -> Option<Vec<u8>> {
     use crate::services::process::{
         GroupStop, capture_group_output, configure_child_process_group,
     };
+    use std::io::Write;
     use std::process::{Command, Stdio};
     let (program, args) = argv.split_first()?;
-    if program.trim().is_empty() || item.starts_with('-') {
+    if program.trim().is_empty() {
         return None;
     }
     #[cfg(windows)]
@@ -68,11 +101,7 @@ async fn pick_provider(
     let mut command = Command::new(program);
     command
         .args(args)
-        .args([ask.role, ask.difficulty, "--key", item]);
-    if let Some(writer) = &ask.writer {
-        command.args(["--writer", writer]);
-    }
-    command
+        .args(request)
         .env_clear()
         .envs(
             [
@@ -88,17 +117,24 @@ async fn pick_provider(
             .into_iter()
             .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
         )
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     configure_child_process_group(&mut command);
-    let deadline = std::time::Instant::now() + PICK_TIMEOUT;
+    let deadline = std::time::Instant::now() + budget.min(PICK_TIMEOUT);
     let task = tokio::task::spawn_blocking(move || {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
             return None;
         }
-        let child = command.spawn().ok()?;
+        let mut child = command.spawn().ok()?;
+        let write = input.zip(child.stdin.take()).map(|(data, mut pipe)| {
+            std::thread::Builder::new().spawn(move || pipe.write_all(&data))
+        });
         let out = capture_group_output(
             child,
             deadline.saturating_duration_since(std::time::Instant::now()),
@@ -109,8 +145,13 @@ async fn pick_provider(
         if out.stop != GroupStop::Exited || !out.status.success() || out.capture_incomplete {
             return None;
         }
-        let line = out.stdout.bytes.split(|byte| *byte == b'\n').next()?;
-        ProviderKind::from_str(String::from_utf8_lossy(line).split_whitespace().next()?)
+        if let Some(write) = write {
+            if out.stdout.dropped() != 0 {
+                return None;
+            }
+            write.ok()?.join().ok()?.ok()?;
+        }
+        Some(out.stdout.bytes)
     });
     tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), task)
         .await

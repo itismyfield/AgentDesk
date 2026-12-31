@@ -1692,9 +1692,9 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
     assert!(queue_texts(&host.shared, channel.get()).await.is_empty());
 
     let node = "";
-    let mut unknown = std::collections::HashMap::new();
+    let mut waits = std::collections::HashMap::new();
     let mut advance = async || {
-        let step = rotation::advance::advance_all(&host.registry, &host.pool, node, &mut unknown);
+        let step = rotation::advance::advance_all(&host.registry, &host.pool, node, &mut waits);
         Box::pin(step).await.unwrap()
     };
     let kept = async || -> Vec<String> {
@@ -1769,11 +1769,10 @@ mod rotation {
     use crate::domain::ids::ChannelId;
     use axum::{Router, http::StatusCode};
     use serde_json::{Value, json};
-    use tokio::time::Instant;
 
     use super::{Gate, post, router};
     use crate::domain::provider::ProviderKind;
-    use crate::server::routes::agents_turn_target::rotation::advance::advance_all;
+    use crate::server::routes::agents_turn_target::rotation::advance::{Waiting, advance_all};
     use crate::services::chat::admin_host_guard::tests::api_child;
     use crate::services::chat::input_mailbox_for_test;
     use crate::services::chat::status::test_support::{HeadlessHost, admit_child_thread};
@@ -1787,7 +1786,7 @@ mod rotation {
         host: HeadlessHost,
         app: Router,
         channel: u64,
-        unknown: HashMap<String, Instant>,
+        waits: HashMap<String, Waiting>,
     }
 
     impl Rotating {
@@ -1812,7 +1811,7 @@ mod rotation {
                 host,
                 app,
                 channel,
-                unknown: HashMap::new(),
+                waits: HashMap::new(),
             }
         }
 
@@ -1829,8 +1828,17 @@ mod rotation {
         }
 
         async fn advance(&mut self) -> bool {
-            let step = advance_all(&self.host.registry, &self.host.pool, "", &mut self.unknown);
+            let step = advance_all(&self.host.registry, &self.host.pool, "", &mut self.waits);
             Box::pin(step).await.unwrap()
+        }
+
+        fn elapse_minute(&mut self) {
+            for wait in self.waits.values_mut() {
+                wait.since -= Duration::from_secs(61);
+                if let Some(since) = wait.unknown_since.as_mut() {
+                    *since -= Duration::from_secs(61);
+                }
+            }
         }
 
         async fn count(&self, sql: &'static str) -> i64 {
@@ -1851,6 +1859,17 @@ mod rotation {
         async fn kept(&self) -> i64 {
             self.count("SELECT COUNT(*) FROM kv_meta WHERE starts_with(key, 'session-rotation:')")
                 .await
+        }
+
+        async fn notices(&self, origin: &str) -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT content FROM message_outbox
+                 WHERE reason_code='session_rotation.waiting' AND session_key=$1",
+            )
+            .bind(origin)
+            .fetch_all(&self.host.pool)
+            .await
+            .unwrap()
         }
 
         async fn owner_input(&self) -> String {
@@ -1913,10 +1932,20 @@ mod rotation {
             assert_eq!(answer["status"], "queued", "{answer}");
         }
         f.host.shared.restart.legacy_deferred_begin();
-        end_turn(&f.host.shared, f.channel).await;
         assert!(f.advance().await);
         assert_eq!((f.clears().await, f.kept().await), (0, 2));
         f.host.shared.restart.legacy_deferred_rollback();
+        assert!(f.advance().await);
+        assert!(f.notices("rotate-2").await.is_empty());
+        f.elapse_minute();
+        assert!(f.advance().await);
+        let active = f.notices("rotate-2").await;
+        assert_eq!(active.len(), 1);
+        assert!(active[0].contains("답변"));
+        assert_eq!(f.ask("rotate-2").await["status"], "queued");
+        assert!(f.advance().await);
+        assert_eq!(f.notices("rotate-2").await.len(), 1);
+        end_turn(&f.host.shared, f.channel).await;
 
         let writer_hold = Gate::begin(&f.host.shared, ChannelId::new(f.channel), false).unwrap();
         let check_waiting = async |f: &mut Rotating, kept: i64| {
@@ -1964,7 +1993,114 @@ mod rotation {
             .await
             .unwrap();
         check_waiting(&mut f, 2).await;
+        let mailbox = input_mailbox_for_test(&f.host.shared, f.channel);
+        mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let key = owner.active_attempt()?;
+                owner.retain_native_custody(&key, std::slice::from_ref(&key.identity), false)
+            })
+            .await
+            .unwrap();
+        assert!(f.advance().await);
+        let reasons = f.notices("rotate-2").await;
+        assert_eq!(reasons.len(), 2);
+        assert!(reasons.iter().any(|text| text.contains("글")));
+        assert!(f.notices("rotate-3").await.is_empty());
+        f.host.shared.restart.legacy_deferred_begin();
+        assert!(f.advance().await);
+        f.host.shared.restart.legacy_deferred_rollback();
+        f.elapse_minute();
+        assert!(f.advance().await);
+        assert_eq!(f.ask("rotate-2").await["status"], "queued");
+        assert!(f.advance().await);
+        assert_eq!(f.notices("rotate-2").await.len(), 2);
+        let other = f.notices("rotate-3").await;
+        assert_eq!(other.len(), 1);
+        assert!(other[0].contains("글"));
+        assert!(mailbox.try_snapshot().await.unwrap().holds_input());
+        assert!(queue_texts(&f.host.shared, f.channel).await.is_empty());
+        assert_eq!((f.clears().await, f.kept().await), (1, 2));
         drop(writer_hold);
+        f.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn new_session_recovers_an_answer_across_restart_pg() {
+        use crate::services::chat::finish::test_support::native_turn::*;
+        use crate::services::chat::shared_state::ChannelOwners;
+        use crate::services::chat::status::queue_texts;
+        use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+        use adk_chat::services::chat::input::start::test_support::owner_input::recover;
+        use std::io::Write;
+
+        if !api_child(concat!(
+            module_path!(),
+            "::new_session_recovers_an_answer_across_restart_pg"
+        )) {
+            return;
+        }
+        let mut f = Rotating::new(9_747_541, ProviderKind::Claude).await;
+        let channel = f.channel;
+        let cid = ChannelId::new(channel);
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("test-node"),
+            &[(channel, "test-node")],
+        );
+        let kind = crate::services::tui_o::cutover::intake_route::provider_kind("claude").unwrap();
+        let _admitted = admit_child_thread(cid, ChannelId::new(channel + 1), kind);
+        let root = crate::config::runtime_root()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let old = r3_boot(&root, &authority, &f.host.pool, 1);
+        let path = root.join("runtime/delayed-answer.jsonl");
+        let mut transcript = std::fs::File::create(&path).unwrap();
+        let mut pane = target(&root, "fixture-pane", NONCE);
+        pane["host"] = json!("tmux");
+        let source = R3Source {
+            origin: R3Source::origin(pane, "claude".into(), "native".into(), path.clone()),
+            file: file_id(&path),
+            offset: 0,
+            binding_watermark: None,
+        };
+        bound_in_log(channel, &source);
+        let (id, key) = reserve_receipt(&old, channel, channel + 1, &source, FRAME, false).await;
+        r3_keyed(&old, channel, &id, &key).await;
+        writeln!(transcript, "{}", user("own", FRAME)).unwrap();
+        stop_shared(old).await;
+        writeln!(transcript, "{}\n{CLOSE}", answer("answer", "done")).unwrap();
+
+        let shared = &f.host.shared;
+        let namespace = format!("claude/{}", shared.token_hash);
+        let active = ActivationRoot::activate(&authority, &root, &namespace).unwrap();
+        assert!(
+            shared
+                .restart
+                .native_channel_owners
+                .set(ChannelOwners::new(active).unwrap().enable_clear())
+                .is_ok()
+        );
+        let mailbox = shared.mailbox(cid);
+        mailbox
+            .v2_ensure_channel(&shared.queue_persistence_context(&shared.provider), cid)
+            .await
+            .unwrap();
+        assert!(mailbox.try_snapshot().await.unwrap().holds_input());
+        let request = f.ask("after-restart").await;
+        assert_eq!(request["status"], "queued");
+        assert!(Box::pin(recover(shared, cid)).await);
+        assert!(!mailbox.try_snapshot().await.unwrap().holds_input());
+        assert!(!f.advance().await);
+        assert!(!f.advance().await);
+        assert_eq!(f.ask("after-restart").await["turn_id"], request["turn_id"]);
+        assert_eq!((f.clears().await, f.kept().await), (1, 0));
+        assert_eq!(
+            queue_texts(&f.host.shared, channel).await,
+            ["handoff after-restart"]
+        );
         f.close().await;
     }
 
@@ -1980,17 +2116,38 @@ mod rotation {
         let _unknown = TestConfirmation::new(f.channel);
         let answer = f.ask("rotate-unknown").await;
         assert_eq!(answer["status"], "queued", "{answer}");
+        f.host.shared.restart.legacy_deferred_begin();
         assert!(f.advance().await);
         assert_eq!((f.clears().await, f.kept().await), (0, 1));
-        for since in f.unknown.values_mut() {
-            *since -= Duration::from_secs(61);
-        }
+        f.elapse_minute();
+        assert!(f.advance().await);
+        let first = f.notices("rotate-unknown").await;
+        assert_eq!(first.len(), 1);
+        assert!(first[0].contains("준비"));
+        f.host.shared.restart.legacy_deferred_rollback();
+        assert!(f.advance().await);
+        f.elapse_minute();
         assert!(!f.advance().await);
         assert!(!f.advance().await);
         assert_eq!((f.clears().await, f.kept().await), (0, 1));
         let notices =
             "SELECT COUNT(*) FROM message_outbox WHERE reason_code='session_rotation.kept'";
         assert_eq!(f.count(notices).await, 1);
+        let previous = f.notices("rotate-unknown").await.len();
+        assert_eq!(f.ask("rotate-unknown").await["status"], "queued");
+        f.host.shared.restart.legacy_deferred_begin();
+        assert!(f.advance().await);
+        assert_eq!(f.notices("rotate-unknown").await.len(), previous);
+        f.elapse_minute();
+        assert!(f.advance().await);
+        assert!(f.advance().await);
+        let retried = f.notices("rotate-unknown").await;
+        assert_eq!(retried.len(), previous + 1);
+        assert_eq!(
+            retried.iter().filter(|text| text.contains("준비")).count(),
+            2
+        );
+        f.host.shared.restart.legacy_deferred_rollback();
         f.close().await;
     }
 

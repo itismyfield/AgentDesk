@@ -906,7 +906,8 @@ pub async fn click_reply(
         }.into();
     }
     let answer = reply.unwrap_or_default();
-    if let Some(until) = answer["user_stopped_until"].as_i64() {
+    if let Ok(until) = chrono::DateTime::<chrono::Utc>::deserialize(&answer["user_stopped_until"]) {
+        let until = until.timestamp();
         let status = if answer["result"] == "cancelled_before_start" {
             "시작 전에 취소했습니다."
         } else {
@@ -977,6 +978,9 @@ pub trait RequesterWaker: Send + Sync {
         details: &Value,
     ) -> Result<(), String>;
     async fn wake(&self, pool: &PgPool, wake: RequesterWake) -> Result<WakeOutcome, String>;
+    async fn refresh_routine_cards(&self, _pool: &PgPool) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 fn recorded_target(action: &str) -> Option<u64> {
@@ -1157,8 +1161,34 @@ async fn wake_requester(
             .unwrap_or(&state["title"])
             .as_str()
             .unwrap_or_default();
+        let marked: bool = sqlx::query_scalar(
+            "SELECT detail->>'user_stopped_at' IS NOT NULL FROM audit_logs WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let stopped = marked
+            && matches!(state["phase"].as_str(), Some("cancelled" | "partial"))
+            && find_agent_input_receipt(
+                pool,
+                &origin.reference(),
+                &origin.worker_agent,
+                &[worker.to_string()],
+            )
+            .await?
+            .is_some_and(|receipt| {
+                receipt.terminal_outcome == "cancelled" && receipt.retained_reason.is_none()
+            });
+        let (notice, title) = if stopped {
+            (
+                "사용자가 이 일을 멈췄어요. 다시 하지 말고, 사용자가 시키면 그때 하세요.\n",
+                "멈춘 일",
+            )
+        } else {
+            ("", "맡긴 내용")
+        };
         let assignment = format!(
-            "담당 에이전트 · {}\n맡긴 내용\n{request}",
+            "{notice}담당 에이전트 · {}\n{title}\n{request}",
             origin.worker_agent
         );
         let wake = RequesterWake {
@@ -2020,7 +2050,11 @@ pub async fn result_card_loop_with_wakeup(
                 (0, true)
             })
             .1;
-        let next = if pending || !active.is_empty() {
+        let routine_pending = match waker.as_deref() {
+            Some(waker) => waker.refresh_routine_cards(&pool).await.unwrap_or(true),
+            None => false,
+        };
+        let next = if pending || routine_pending || !active.is_empty() {
             RECHECK_DELAY.min(fallback)
         } else {
             fallback

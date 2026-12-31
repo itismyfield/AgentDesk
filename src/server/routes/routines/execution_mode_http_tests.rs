@@ -207,7 +207,7 @@ struct PromptInputProbe {
     route: (&'static str, u64, bool),
     starts: std::sync::Mutex<Vec<RoutineTurnStartRequest>>,
     notices: std::sync::Mutex<Vec<u64>>,
-    texts: std::sync::Mutex<Vec<String>>,
+    payloads: std::sync::Mutex<Vec<RoutineNotice>>,
 }
 
 impl PromptInputProbe {
@@ -217,7 +217,7 @@ impl PromptInputProbe {
             route,
             starts: Default::default(),
             notices: Default::default(),
-            texts: Default::default(),
+            payloads: Default::default(),
         }
     }
 }
@@ -248,9 +248,7 @@ impl RoutineBotHttpPort for PromptInputProbe {
         Box::pin(async move {
             let mut notices = self.notices.lock().unwrap();
             notices.push(channel);
-            if let RoutineNotice::Text(text) = notice {
-                self.texts.lock().unwrap().push(text);
-            }
+            self.payloads.lock().unwrap().push(notice);
             Ok(8484080 + notices.len() as u64)
         })
     }
@@ -407,7 +405,6 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
         "attached",
         "run_attention",
     ];
-    let notices = port.texts.lock().unwrap().clone();
     assert_eq!(mine["routines"].as_array().unwrap().len(), 1);
     assert_eq!(mine["routines"][0]["id"], id);
     assert_eq!(other["routines"], json!([]));
@@ -418,9 +415,14 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
         logs,
         expected.map(|e| (String::from("channel:8484181"), format!("routine_{e}")))
     );
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].lines().count(), 1);
-    assert!(!notices[0].contains("stretch now"));
+    {
+        let notices = port.payloads.lock().unwrap();
+        let [RoutineNotice::Card(card)] = notices.as_slice() else {
+            panic!("expected one reminder card");
+        };
+        assert_eq!(card.name, "알림");
+        assert!(card.description.is_none() && card.detection.is_none());
+    }
     pool.close().await;
     db.drop().await;
 }
@@ -2926,7 +2928,7 @@ impl crate::services::automation::stop::InputStop for OneInput {
         &self,
         _node: &str,
         asked: &crate::services::automation::list::LiveInput,
-    ) -> Result<&'static str, String> {
+    ) -> Result<crate::services::automation::stop::Stopped, String> {
         use crate::services::automation::list::LiveInputKind::{QueuedInput, Turn};
         let mut live = self.0.lock().unwrap();
         if asked.kind == QueuedInput {
@@ -2934,7 +2936,7 @@ impl crate::services::automation::stop::InputStop for OneInput {
             return Err("not_waiting".into());
         }
         *live = None;
-        Ok("stopped")
+        Ok(("stopped", None))
     }
 }
 

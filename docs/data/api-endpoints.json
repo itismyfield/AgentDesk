@@ -7252,6 +7252,115 @@
   },
   {
     "category": "ops",
+    "description": "Ask the owner to connect this phone. 201 {pairing}; the bot sends the owner one DM with the device name, the two-digit display_code and two buttons. The same key asking again while it waits gets 200 with the same pairing. link_proof binds the previous key so that revoking the device ends both. 400 invalid_request or invalid_link_proof; 409 pairing_conflict, device_connected, key_ended or link_key_in_use; 429 pairing_rate_limited after three requests in ten minutes. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
+    "method": "POST",
+    "params": {
+      "device_name": {
+        "description": "1 to 64 characters shown to the owner",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "link_proof": {
+        "description": "Statement signed by the previous key that names the new key",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/mobile/v2/pairings",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Read the decision and connect. 202 {pairing} while the owner has not decided, then 200 {device, features}; repeating it returns the same device while the request is kept, at least ten minutes from when it was opened. 404 pairing_not_found for another key or a request no longer kept; if an earlier answer was lost, check GET /api/mobile/v2/device before asking again. 409 pairing_rejected; 410 pairing_expired. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
+    "method": "POST",
+    "params": {
+      "pairing_id": {
+        "description": "Pairing id from POST /api/mobile/v2/pairings",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/mobile/v2/pairings/{pairing_id}/claim",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "This phone's connection: {device: {device_id, name, linked, connected_at, expires_at}, features: {cards}}. Use extends it to 90 days at most once a day. 401 device_unknown, device_revoked or device_expired. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
+    "method": "GET",
+    "path": "/api/mobile/v2/device",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Disconnect this phone. {revoked, device_id}. Its keys never connect again. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
+    "method": "DELETE",
+    "path": "/api/mobile/v2/device",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Whether the phone holding this previous key may continue: {allow, state, device_id}. state is linked, unlinked, revoked or expired; unlinked is allowed until mobile.link_required is on. For the phone's relay process: needs the server token, or a local process on a server without one.",
+    "method": "GET",
+    "params": {
+      "key_thumbprint": {
+        "description": "RFC 7638 SHA-256 thumbprint of the phone's previous key",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/mobile/v2/bridge/keys/{key_thumbprint}",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Revoke the device linked to this previous key: {revoked, device_id}. revoked is false when no device holds it. For the phone's relay process: needs the server token, or a local process on a server without one.",
+    "method": "POST",
+    "params": {
+      "key_thumbprint": {
+        "description": "RFC 7638 SHA-256 thumbprint of the phone's previous key",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/mobile/v2/bridge/keys/{key_thumbprint}/revoke",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Every linked and ended previous key: {link_required, linked, ended}. For the phone's relay process: needs the server token, or a local process on a server without one.",
+    "method": "GET",
+    "path": "/api/mobile/v2/bridge/revocations",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Connected phones, newest first: {devices: [{device_id, name, linked, connected_at, expires_at}]}. Needs a connected owner browser (403 user_session_required or owner_required).",
+    "method": "GET",
+    "path": "/api/mobile/v2/devices",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Revoke a phone from the dashboard: {revoked, device_id}. Needs a connected owner browser and an Origin that matches Host (403 origin_mismatch).",
+    "method": "DELETE",
+    "params": {
+      "device_id": {
+        "description": "Id from GET /api/mobile/v2/devices",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/mobile/v2/devices/{device_id}",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
     "description": "Registered dashboard users, owner first: {users: [{id, name, role, color, discord_user_id, revision}]}. role is owner or member. Supports ETag with If-None-Match. At most four dashboard reads use the database at once; a read that waits 2 seconds answers 503 dashboard_busy with Retry-After: 1.",
     "method": "GET",
     "path": "/api/users",
