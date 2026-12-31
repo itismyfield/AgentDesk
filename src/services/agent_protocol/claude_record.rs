@@ -81,6 +81,16 @@ impl<'a> ClaudeRecord<'a> {
         }
     }
 
+    pub(crate) fn queued_prompt(self) -> bool {
+        let a = &self.raw["attachment"];
+        self.kind == ClaudeKind::Attachment
+            && !self.meta
+            && !self.sidechain
+            && a["type"] == "queued_command"
+            && a["commandMode"] == "prompt"
+            && (a["origin"]["kind"] == "human" || a.get("origin").is_none())
+    }
+
     pub(crate) fn session_id(self) -> Option<&'a str> {
         self.raw["sessionId"]
             .as_str()

@@ -8,6 +8,7 @@ use super::input_notices::NoticeOrigin;
 use super::pieces::{Derived, Disposed, PieceWork};
 use super::progress::{TurnInfo, stop_notice};
 use crate::domain::provider_error::{FailureCause, FailureEvidence, claude_failure};
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
 use crate::services::tui_o::shadow::identity::UnitContent;
@@ -352,10 +353,7 @@ impl TurnSummaryRun {
                 && let Some(turn) = &mut self.open
                 && turn.info.source == self.current_source
             {
-                if value["type"] == "attachment"
-                    && value["isMeta"] != true
-                    && super::input_facts::native::queued_prompt(value)
-                {
+                if value["type"] == "attachment" && ClaudeRecord::new(value).queued_prompt() {
                     turn.through_ms = timestamp(value).map(|t| t.timestamp_millis());
                     turn.answer = None;
                 }

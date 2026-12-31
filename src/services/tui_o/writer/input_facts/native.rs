@@ -126,13 +126,6 @@ pub fn receipt_input(value: &Value) -> Option<String> {
     }
 }
 
-pub(crate) fn queued_prompt(value: &Value) -> bool {
-    let a = &value["attachment"];
-    a["type"] == "queued_command"
-        && a["commandMode"] == "prompt"
-        && (a["origin"]["kind"] == "human" || a.get("origin").is_none())
-}
-
 pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {
     let record = crate::services::agent_protocol::claude_record::ClaudeRecord::new(value);
     if record.meta || record.sidechain || record.native_notification() {
@@ -149,7 +142,7 @@ pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)
         "queue-operation" if value["operation"] == "remove" && value.get("reason").is_none() => {
             ("remove", exact_body(&value["content"])?)
         }
-        "attachment" if queued_prompt(value) => {
+        "attachment" if record.queued_prompt() => {
             ("command", exact_body(&value["attachment"]["prompt"])?)
         }
         _ => return None,
