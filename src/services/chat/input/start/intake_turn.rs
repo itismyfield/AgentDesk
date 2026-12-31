@@ -1086,7 +1086,7 @@ impl TurnStart<'_> {
                 .await
                 .map(|first| (first, None))
         };
-        let recent = match history {
+        let mut recent = match history {
             Err(e) => {
                 let reason =
                     Unprepared::Retry(format!("이전 글 조회 실패로 입력을 보류했습니다. {e}"));
@@ -1107,6 +1107,23 @@ impl TurnStart<'_> {
             }
             Ok((_, history)) => history,
         };
+        if self.parent.is_none()
+            && !self.headless
+            && !skip_history
+            && crate::domain::human_input::is_real_discord_message_id_value(message.get())
+            && let (Some(input), Some(pool), Some(binding)) = (&mut recent, pool, role)
+            && let Err(reason) = input
+                .include_closed_channel(
+                    pool,
+                    crate::services::chat::outbound::bot_http::bot(&shared.http).as_deref(),
+                    &binding.role_id,
+                    channel,
+                    session.dispatch,
+                )
+                .await
+        {
+            tracing::warn!(channel_id = channel.get(), %reason, "closed channel context omitted");
+        }
         let recent_from_channel = recent.as_ref().is_some_and(|r| {
             r.audit_reason.starts_with("channel_history") && !r.rendered_context.is_empty()
         });

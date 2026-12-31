@@ -53,6 +53,62 @@ def lifecycle_fixture(channel, mid, provider, ids, prompt):
 
 
 class SwitchTests(unittest.TestCase):
+    def test_move_recall_keeps_the_lookup_outside_the_three_graded_pairs(self):
+        import tempfile
+        from tests import dev_instance_switch as switch
+        with mock.patch.object(switch.Switch, 'connect'), mock.patch.object(switch.driver, 'safe_absolute'):
+            probe = switch.Switch('fixture')
+        probe.client = mock.Mock()
+        probe.client.select_parent.side_effect = {switch.C: '22', switch.X: '11'}.__getitem__
+        probe.get = mock.Mock()
+        probe.selected = mock.Mock(return_value=switch.C)
+        probe.idle = mock.Mock(return_value=True)
+        probe.select = mock.Mock()
+        probe.session = mock.Mock(return_value=('original', 'key'))
+        probe.sent = {'outside': '9'}
+        probe.ask = mock.Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory)
+            current = {'id': switch.C, 'discord_channel_id': '22'}
+            others = [{'id': switch.X, 'discord_channel_id': '11'}]
+            probe.get.return_value = {'agents': [current, *others]}
+            probe.move_recall(switch.MOVE_SEED, report)
+            with self.assertRaises(switch.Unobserved):
+                probe.move_recall(switch.MOVE_WRITE, report)
+            current['discord_channel_id'] = '11'
+            probe.get.return_value = {'agents': [current]}
+            probe.move_recall(switch.MOVE_WRITE, report)
+            state = json.loads((report / 'move.json').read_text())
+            self.assertEqual(state['outside'], 'discord:11:9')
+            self.assertIn(state['number'], probe.ask.call_args_list[-4].args[2])
+            pairs = [call.args[2] for call in probe.ask.call_args_list[-3:]]
+            self.assertNotIn(state['number'], ''.join(pairs))
+            answers = json.loads((report / 'key.json').read_text())
+            self.assertEqual(len(answers), 10)
+            for answer in answers:
+                self.assertEqual(sum(answer in p for p in pairs), 1)
+            current['discord_channel_id'] = '22'
+            probe.get.return_value = {'agents': [current, *others]}
+            with self.assertRaises(switch.Unobserved):
+                probe.move_recall(switch.MOVE_READ, report)
+            probe.get.return_value = {'agents': [current]}
+            probe.send = mock.Mock(return_value='12')
+            probe.proof = mock.Mock()
+            probe.wait_answer = mock.Mock(return_value='13')
+            probe.rows = {'13': {}}
+            probe.answer_body = lambda row: next(iter(probe.expected)) + ' answers'
+            probe.move_recall(switch.MOVE_READ, report)
+            graded = (report / 'blind.json').read_text()
+            self.assertEqual(len(json.loads(graded)['questions'].splitlines()), 10)
+            self.assertNotIn(state['number'], graded)
+            probe.get.side_effect = [probe.get.return_value, {
+                'events': [{'kind': 'tool_use', 'content': state['outside']}]}]
+            probe.answer_body = lambda row: state['number']
+            probe.move_recall(switch.MOVE_LOOKUP, report)
+            self.assertEqual((report / 'blind.json').read_text(), graded)
+            lookup = json.loads((report / 'lookup-only.json').read_text())
+            self.assertTrue(lookup['observed_lookup'] and lookup['correct'])
+
     def test_recall_waits_for_the_final_answer_after_progress(self):
         for provider, prefix, gap in [('claude', '', '\n\n'), ('codex', 'S123 ', '')]:
             with self.subTest(provider=provider):

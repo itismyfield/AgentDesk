@@ -1,3 +1,5 @@
+mod closed_channel;
+
 use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 
@@ -55,11 +57,17 @@ impl ChannelRecentContextManifestInput {
                 None if restart.fresh => "fresh_session",
                 None => return None,
             };
-            return Some(render_bounded_context(
-                restart.pairs.clone(),
-                reason,
-                previous.as_ref(),
-            ));
+            let mut restored =
+                render_bounded_context(restart.pairs.clone(), reason, previous.as_ref());
+            if !self.rendered_context.is_empty() {
+                restored.rendered_context.push_str("\n\n");
+                restored.rendered_context.push_str(&self.rendered_context);
+                restored.pair_count += self.pair_count;
+                restored
+                    .audit_reason
+                    .push_str(&format!(";{}", self.audit_reason));
+            }
+            return Some(restored);
         }
         let previous = previous?;
         if self.rendered_context.is_empty() {
@@ -1099,7 +1107,7 @@ mod tests {
             pair.session_key = None;
             assert!(persist_turn_db(Some(&pool), pair).await?);
         }
-        let recent = load_channel_recent_context(
+        let mut recent = load_channel_recent_context(
             Some(&pool),
             ChannelId::new(22),
             Some("resumed"),
@@ -1111,6 +1119,21 @@ mod tests {
         )
         .await
         .ok_or_else(|| anyhow::anyhow!("missing context"))?;
+        let old = crate::db::session_transcripts::fetch_closed_channel_prompt(
+            &pool,
+            "reader",
+            "22",
+            &["22".to_owned()],
+            3,
+        )
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing old pairs"))?;
+        let channel = |id: u64| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": "station", "type": 0, "guild_id": 55, "permission_overwrites": []
+            }))
+        };
+        recent.include_checked("reader", old, &channel(11)?, &channel(22)?)?;
         pool.close().await;
         db.drop().await;
         assert!(recent.rendered_context.starts_with("옛 채널에서 나눈 대화"));
