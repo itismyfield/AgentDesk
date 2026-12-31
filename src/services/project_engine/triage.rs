@@ -53,8 +53,10 @@ impl Engine {
             .node_id
             .as_ref()
             .is_some_and(|node| offline.contains(node));
-        if lost && run.state != State::Unknown {
-            mark(&self.pool, config, run, |run, _| run.state = State::Unknown).await?;
+        if lost {
+            if run.state != State::Unknown {
+                mark(&self.pool, config, run, |run, _| run.state = State::Unknown).await?;
+            }
             return Ok(true);
         }
         if run.flagged() || run.deadline_at.is_none_or(|at| now <= at) {
