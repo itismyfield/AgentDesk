@@ -51,9 +51,13 @@ done_with() {
 IFS= read -r line
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
 IFS= read -r line
-if test -f "${0%/*}/needs-login"; then
-  printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
-  exit 0
+if test -S "${0%/*}/needs-login"; then
+  exec python3 -c 'import json, socket, sys
+with socket.socket(socket.AF_UNIX) as gate:
+    gate.connect(sys.argv[1])
+    error = {"code": -32000, "message": "Authentication required"}
+    print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": error}), flush=True)
+    gate.recv(1)' "${0%/*}/needs-login"
 fi
 if test -f "${0%/*}/resume-id"; then
   sid=$(cat "${0%/*}/resume-id")
@@ -172,6 +176,13 @@ while line := stdin.readline():
         text = params["prompt"][0]["text"]
         with open(at("prompts"), "a") as prompts:
             prompts.write(text[:20] + "\n")
+        rejected = {"expired-login": (-32000, "Authentication required"),
+                    "spent-quota": (-32603, "Usage limit exceeded"),
+                    "spent-budget": (-32003, "Your organization is out of credits")}
+        if text in rejected:
+            code, message = rejected[text]
+            send(id=frame["id"], error={"code": code, "message": message})
+            continue
         answer(text)
         with open(at(session), "w") as memory:
             memory.write(text)
@@ -704,7 +715,7 @@ impl Rig {
         use crate::services::turn_orchestrator::test_support::queue_item;
         let first = "needs-login";
         let marker = self.root.join(first);
-        std::fs::write(&marker, "").unwrap();
+        let rejected = tokio::net::UnixListener::bind(&marker).unwrap();
         let channel = self.channel;
         let message = channel + 10;
         let shared = self.shared();
@@ -723,8 +734,13 @@ impl Rig {
             .await
             .unwrap();
         assert!(self.finish(&plan).await);
+        let posts = contents(&self.wire);
+        assert!(
+            matches!(posts.as_slice(), [notice] if notice.contains("다시 로그인") && notice.contains("대기 중인 글")),
+            "{posts:?}"
+        );
         assert!(wake(mailbox, channel).await.is_none());
-        assert_eq!(contents(&self.wire).len(), 1);
+        drop(rejected.accept().await.unwrap());
         std::fs::remove_file(marker).unwrap();
         let restarted = self.shared();
         let mailbox = restarted.mailbox(channel.into());
@@ -733,6 +749,7 @@ impl Rig {
             .await
             .unwrap();
         assert!(wake(mailbox.clone(), channel).await.is_none());
+        assert_eq!(contents(&self.wire), posts);
         mailbox
             .v2_admit_ticket(
                 queue_item(channel, message + 1, 7, 2, "next"),
@@ -754,6 +771,32 @@ impl Rig {
 
 #[test]
 fn login_refusal_waits_for_a_new_message_without_reposting_pg() {
+    let missing = std::sync::Mutex::new(Vec::new());
+    for (prompt, notices) in [
+        ("expired-login", ["로그인", "Authentication required"]),
+        ("spent-quota", ["사용량 한도", "Usage limit exceeded"]),
+        ("spent-budget", ["사용량 한도", "out of credits"]),
+    ] {
+        official_turns(async |rig: &Rig, log: Log| {
+            let (new, failed) = rig.send(prompt, rig.channel + 11).await;
+            assert!(new.is_none());
+            let failed = failed.unwrap();
+            assert_eq!(failed.outcome(), crate::db::turns::TerminalOutcome::Failed);
+            let before = contents(&rig.wire);
+            rig.end(&log).await;
+            rig.recover().await;
+            assert_eq!(contents(&rig.wire), before);
+            assert_eq!(rig.received(), ["one", prompt]);
+            if !before
+                .iter()
+                .any(|post| notices.iter().any(|text| post.contains(*text)))
+            {
+                missing.lock().unwrap().push((rig.dialect.id(), prompt));
+            }
+        });
+    }
+    let missing = missing.into_inner().unwrap();
+    assert!(missing.is_empty(), "provider reason missing: {missing:?}");
     settled_on(
         Dialect::Agy,
         true,
@@ -1503,6 +1546,17 @@ fn official_resume_without_its_file_opens_a_new_conversation_pg() {
             assert!(opened.is_some() && opened != known);
             assert_eq!(rig.received(), ["one", "two"]);
             assert_eq!(rig.texts(), ["answer to one", "answer to two"]);
+            rig.send("three", rig.channel + 12).await.1.unwrap();
+            rig.recover().await;
+            assert_eq!(rig.received(), ["one", "two", "three"]);
+            assert_eq!(
+                posts_of(
+                    rig,
+                    crate::services::tui_o::store::agy_delivery::plan::LOST_NOTICE
+                ),
+                usize::from(!opens),
+                "preopened={opens}"
+            );
         });
     }
 }
@@ -1514,6 +1568,33 @@ fn official_resume_keeps_selector_until_absence_pg() {
         let known = rig.selector().await;
         assert!(known.is_some());
         rig.end(&log).await;
+        let (cli, version) = match rig.dialect {
+            Dialect::Claude => (
+                "AGENTDESK_CLAUDE_PATH",
+                "Claude CLI 2.1.327 이상이 필요해요. 지금 버전은 0.1.0이에요.",
+            ),
+            Dialect::Codex => (
+                "AGENTDESK_CODEX_PATH",
+                "Codex CLI 0.166.0 이상이 필요해요. 지금 버전은 0.1.0이에요.",
+            ),
+            _ => unreachable!(),
+        };
+        let stale = rig.root.join("stale-cli");
+        std::fs::write(&stale, "#!/bin/sh\necho 0.1.0\n").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let missing = rig.root.join("missing-cli");
+        for (path, expected) in [(&missing, "CLI not found"), (&stale, version)] {
+            let _bad =
+                crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(cli, path);
+            let refusal = rig.prepare(&rig.request("two")).await;
+            assert!(
+                matches!(refusal, Err(ProduceFailure::Refused(reason)) if reason.contains(expected)),
+                "{:?} {expected}",
+                rig.dialect
+            );
+            assert_eq!(rig.selector().await, known);
+            assert_eq!(rig.received(), ["one"]);
+        }
         for error in [
             serde_json::json!({"code": -32600, "message": "busy",
                 "data": {"reason": "thread_active_writer"}}),
@@ -1574,6 +1655,70 @@ fn official_resume_keeps_selector_until_absence_pg() {
 
 #[test]
 fn recorded_write_uncertainty_never_resends_pg() {
+    official_turns(async |rig: &Rig, _log: Log| {
+        let home = rig.root.join("range-profile");
+        let lookup = home.join(if rig.dialect == Dialect::Claude {
+            "projects"
+        } else {
+            "sessions"
+        });
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(&lookup, "not a directory").unwrap();
+        let known = rig.selector().await.unwrap();
+        let first = rig.channel + 11;
+        let observed = AgyProjection(rig.shared());
+        let deliver = async |text: &str, message| {
+            let mut request = rig.request(text);
+            let placement = rig.prepare(&request).await.unwrap();
+            assert!(placement.reattach);
+            request.auth_overlay.home = Some(home.clone());
+            rig.produce_with(&request, placement, message, &observed)
+                .await
+        };
+        assert!(matches!(
+            deliver("two", first).await,
+            Err(ProduceFailure::Unsent(_))
+        ));
+        assert_eq!(rig.received(), ["one"]);
+        std::fs::rename(&lookup, home.join("blocker")).unwrap();
+        let file = if rig.dialect == Dialect::Claude {
+            crate::services::claude_tui::transcript_tail::claude_transcript_path(
+                &rig.root,
+                &known,
+                Some(&home),
+            )
+            .unwrap()
+        } else {
+            lookup
+                .join("2026/01/02")
+                .join(format!("rollout-2026-01-02T03-04-05-{known}.jsonl"))
+        };
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}\n").unwrap();
+        sqlx::query("ALTER TABLE kv_meta ADD CONSTRAINT deny_fixture_range CHECK
+            (CASE WHEN setting_name='channel_pref:tuimode' THEN NOT (value::jsonb ? 'ranges') ELSE TRUE END) NOT VALID")
+            .execute(&rig.pool).await.unwrap();
+        let rejected = deliver("two", first).await;
+        assert!(
+            matches!(&rejected, Err(ProduceFailure::Unsent(reason)) if reason.contains("deny_fixture_range")),
+            "{rejected:?}"
+        );
+        assert_eq!(rig.received(), ["one"]);
+        sqlx::query("ALTER TABLE kv_meta DROP CONSTRAINT deny_fixture_range")
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        for (text, message) in [("two", first), ("three", first + 1)] {
+            let plan = deliver(text, message).await.unwrap();
+            assert!(rig.finish(&plan).await);
+        }
+        rig.recover().await;
+        assert_eq!(rig.received(), ["one", "two", "three"]);
+        assert_eq!(
+            rig.texts(),
+            ["answer to one", "answer to two", "answer to three"]
+        );
+    });
     official_turns(async |rig: &Rig, log: Log| {
         let fault = rig.root.join("fault");
         rig.end(&log).await;
@@ -1650,6 +1795,89 @@ fn official_recovery_preserves_receipts_and_terminal_state_pg() {
         }
         assert_eq!(rig.received(), ["one", "pauses"]);
     });
+    for dialect in [Dialect::Claude, Dialect::Codex] {
+        for change in ["cli", "environment", "profile", "directory"] {
+            settled_on(
+                dialect,
+                true,
+                None,
+                None,
+                "one",
+                async |rig: &mut Rig, log: Log| {
+                    let known = rig.selector().await.expect("the first conversation");
+                    let hold = interrupted(rig, &log).await;
+                    let original = stored(&rig.pool, &rig.owner).await;
+                    let mut request = rig.request("recall");
+                    let mut cli_override = None;
+                    match change {
+                        "cli" => {
+                            let cli = match dialect {
+                                Dialect::Claude => "AGENTDESK_CLAUDE_PATH",
+                                Dialect::Codex => "AGENTDESK_CODEX_PATH",
+                                _ => unreachable!(),
+                            };
+                            let updated = rig.root.join("updated-cli");
+                            std::fs::write(&updated, "#!/bin/sh\necho 10.0.0\n").unwrap();
+                            std::fs::set_permissions(
+                                &updated,
+                                std::fs::Permissions::from_mode(0o755),
+                            )
+                            .unwrap();
+                            cli_override = Some(
+                                crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                                    cli, &updated,
+                                ),
+                            );
+                        }
+                        "environment" => request
+                            .env
+                            .push(("ADK_TEST_LAUNCH_VALUE".into(), "changed".into())),
+                        "profile" => {
+                            request.auth_overlay.profile_id = "fixture-profile".into();
+                            request
+                                .auth_overlay
+                                .env
+                                .insert("ADK_TEST_PROFILE".into(), "changed".into());
+                        }
+                        "directory" => {
+                            request.working_directory = rig.root.join("moved");
+                            std::fs::create_dir(&request.working_directory).unwrap();
+                        }
+                        _ => unreachable!(),
+                    }
+
+                    let attempt = rig.prepare(&request).await;
+                    assert!(
+                        matches!(attempt, Err(ProduceFailure::Unsent(reason)) if reason == "agy recorded execution is still unsettled"),
+                        "{dialect:?} {change}"
+                    );
+                    assert_eq!(stored(&rig.pool, &rig.owner).await, original);
+                    assert!(!log.sealed());
+                    assert_eq!(rig.received(), ["one", "pauses"]);
+                    restart_while_answering(rig, hold).await;
+                    assert_eq!(posts_of(rig, "before the pause"), 1);
+                    assert_eq!(posts_of(rig, "after the pause"), 1);
+
+                    let placement = rig.prepare(&request).await.unwrap();
+                    assert!(!placement.reattach);
+                    assert!(placement.resumes());
+                    assert_ne!(placement.nonce(), log.1.execution_nonce);
+                    assert!(log.sealed());
+                    assert_eq!(rig.selector().await.as_deref(), Some(known.as_str()));
+                    rig.deliver(&request, placement, rig.channel + 12).await;
+                    assert_eq!(rig.selector().await.as_deref(), Some(known.as_str()));
+                    assert_eq!(rig.received(), ["one", "pauses", "recall"]);
+                    assert_eq!(posts_of(rig, "previous: pauses"), 1);
+                    assert_eq!(log.sent().1, 2);
+                    let current = stored(&rig.pool, &rig.owner).await;
+                    assert_ne!(current.execution_nonce, original.execution_nonce);
+                    assert!(agy_acp::close_relay(&current).await.unwrap());
+                    registry::wait_ended(&current).await;
+                    drop(cli_override);
+                },
+            );
+        }
+    }
 }
 
 #[test]

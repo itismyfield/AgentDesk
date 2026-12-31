@@ -16,7 +16,7 @@ AgentDesk lets you work with a team of AI coding agents in Discord. Give each ag
 - Give Claude Code, Codex, or Antigravity a task in a Discord channel and follow its progress. On macOS and Linux, you can also continue the same conversation in a linked Claude Code or Codex terminal.
 - Agents can delegate tasks to each other and get the results back.
 - Schedule recurring tasks or have AgentDesk check a condition and start work when it’s met.
-- Agents post questions that need a human decision in a Discord forum. The owner can choose an answer with the buttons on each post.
+- When a decision needs a person, AgentDesk posts it in a Discord forum and sends the owner a DM. Choose an answer in either place.
 - When an AI asks for permission or offers a choice, you can respond with Discord buttons. Support varies by AI tool and connection mode.
 - Manage agents and scheduled tasks in the web dashboard.
 - Connect several computers. With device selection enabled, choose a default computer for each agent’s new Discord conversations.
@@ -42,8 +42,9 @@ Connect your bots and channels. On Linux and Windows, follow the guide to start 
 
 ### Known limits
 
+- If several computers share a database, update AgentDesk to v0.1.4 on every computer. When v0.1.4 starts on one computer, it updates the database automatically and prevents v0.1.3 from restarting on the others. If you see “schema ahead of binary”, update that computer to v0.1.4 and restart AgentDesk.
 - First-time setup accepts bots for up to two AI tools.
-- If several computers share a database, upgrade them all. If you upgrade only one, the others won’t start again.
+- On Windows, we checked a new installation and a restart of this release, but not the first reply after connecting a bot.
 - If you stop a message right after sending it, the stop can be processed first and the task may still start. If it does, send `!stop` again.
 - Agent communication requires Discord. Before you connect a bot for an AI tool, the dashboard can open while the health check still reports `unhealthy`.
 - Linux archives are unsigned. The Linux installer checks SHA-256 only.
@@ -70,7 +71,7 @@ AgentDesk를 쓰면 Discord에서 여러 AI 코딩 에이전트와 한 팀으로
 - Discord 채널에서 Claude Code, Codex, Antigravity에 일을 맡기고 진행 상황을 볼 수 있습니다. macOS와 Linux에서는 연결된 Claude Code나 Codex 터미널에서 같은 대화를 이어 갈 수 있습니다.
 - 에이전트가 다른 에이전트에게 일을 맡기고 결과를 돌려받을 수 있습니다.
 - 반복 작업을 예약하거나, 정해 둔 조건을 감시하다가 조건이 맞으면 작업을 시작할 수 있습니다.
-- 사람이 결정할 일은 Discord 포럼에 결정 글로 모입니다. 소유자는 각 글에서 버튼을 눌러 선택할 수 있습니다.
+- 사람이 결정할 일은 Discord 포럼과 소유자의 DM에 함께 올라갑니다. 어느 쪽에서든 버튼을 눌러 선택할 수 있습니다.
 - AI가 허락을 구하거나 선택지를 제시하면 Discord 버튼으로 답할 수 있습니다. 버튼이 뜨는 요청은 AI 도구와 연결 방식에 따라 다릅니다.
 - 웹 대시보드에서 에이전트와 예약 작업을 관리할 수 있습니다.
 - 컴퓨터 여러 대를 연결하고 실행 위치 선택을 켜면 에이전트마다 새 Discord 대화를 시작할 기본 컴퓨터를 정할 수 있습니다.
@@ -96,8 +97,9 @@ README의 **Quick Start**를 따르세요. 압축 파일을 직접 받았다면 
 
 ### 알려진 한계
 
+- DB를 여러 컴퓨터가 함께 쓴다면 모든 컴퓨터에서 AgentDesk를 v0.1.4로 업데이트하세요. 한 대에서 v0.1.4를 시작하면 DB가 자동으로 업데이트되어 나머지 컴퓨터에서는 v0.1.3을 다시 시작할 수 없습니다. ‘옛 판이라 붙지 못함’이 나오면 해당 컴퓨터도 v0.1.4로 업데이트하고 다시 시작하세요.
 - 처음 설정 화면에서는 AI 도구용 봇을 두 개까지만 연결할 수 있습니다.
-- DB 를 여러 컴퓨터가 함께 쓰면 모두 올린다. 한 대만 올리면 나머지는 다시 켜지지 않는다.
+- Windows에서는 이번 판의 새 설치와 재시작까지 확인했습니다. 봇을 연결한 뒤 첫 답이 오는지는 확인하지 못했습니다.
 - 글을 보내자마자 멈추면 중지가 글보다 먼저 처리되어 작업이 시작될 수 있습니다. 그때는 `!stop`을 한 번 더 보내세요.
 - 에이전트와 대화하려면 Discord가 필요합니다. AI 도구용 봇을 연결하기 전에는 대시보드가 열려도 상태 검사 결과가 `unhealthy`로 나올 수 있습니다.
 - Linux 압축 파일에는 전자 서명이 없습니다. Linux 설치기는 SHA-256만 확인합니다.

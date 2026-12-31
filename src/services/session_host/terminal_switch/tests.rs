@@ -669,6 +669,23 @@ async fn same_host_mode_switch_carries_the_conversation() {
         );
         assert_eq!(now, (None, Ok(Mode::Tui), Some(HostKind::Rex)));
         assert_eq!(sessions(&rig), [vec![], vec![(false, 1), (true, 1)]]);
+
+        let pool = rig.pool.clone();
+        let lost: Opener = Box::new(move || {
+            Box::pin(async move {
+                settle_move(&pool, channel, Some("rex")).await?;
+                Ok(true)
+            })
+        });
+        let moving = changing(&rig, Mode::Stream, None, lost).await;
+        let outcome = moving.0.outcome.clone();
+        rig.end(HostKind::Rex);
+        moving.settle(true).await;
+        let response = outcome.response().await.unwrap();
+        assert_eq!(
+            response,
+            format!("{done} 이전 대화를 이어 갈 수 없어 새 대화로 시작해요.")
+        );
     }
 }
 
@@ -798,37 +815,81 @@ async fn a_switch_restored_past_its_wait_is_told_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mode_boot_corruption_is_channel_scoped() {
-    let channel = 7_583_441;
-    let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, channel).await;
-    rig.answers();
-    let [ranges, switch, whole] = [1, 2, 3].map(|n| channel + n);
-    let stream = async |channel| {
-        let saved = change_surface(&rig.pool, channel, |it| it.mode = Some(Mode::Stream));
-        saved.await.unwrap();
-    };
-    for channel in [ranges, switch, whole] {
-        stream(channel).await;
+    for (provider, channel) in PROVIDERS.into_iter().zip([7_583_441, 8_834_281]) {
+        let mut rig = Rig::start(HostKind::HerdrCore, provider, channel).await;
+        let _writer = rig.ready_writer();
+        rig.answers();
+        let pool = rig.pool.clone();
+        let [ranges, switch, whole] = [1, 2, 3].map(|n| channel + n);
+        let stream = async |channel| {
+            let saved = change_surface(&pool, channel, |it| it.mode = Some(Mode::Stream));
+            saved.await.unwrap();
+        };
+        for channel in [ranges, switch, whole] {
+            stream(channel).await;
+        }
+        let write = async |key: String, value: &str| {
+            let write = "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value";
+            let write = sqlx::query(write).bind(key).bind(value);
+            write.execute(&pool).await.unwrap();
+        };
+        let broken = r#"{"mode":"stream","applied":"stream","ranges":[{"from":"x"}]}"#;
+        write(format!("channel_pref:tuimode:{ranges}"), broken).await;
+        write(format!("channel_pref:terminal_move:{switch}"), "{").await;
+
+        restore_choices(&pool).await.unwrap();
+        assert!(restore_mode(&pool, ranges).await.is_err());
+        assert!(restore_mode(&pool, switch).await.is_err());
+        assert!(mode(&rig.provider, ranges).is_err() && mode(&rig.provider, switch).is_err());
+        assert_eq!(mode(&rig.provider, whole), Ok(Mode::Stream));
+        assert_eq!(rig.turn(), Ok(()));
+        let first = rig.prompt;
+        let conversation = rig.conversation();
+
+        let repaired = r#"{"mode":"stream","applied":"stream"}"#;
+        write(format!("channel_pref:tuimode:{ranges}"), repaired).await;
+        restore_mode(&pool, ranges).await.unwrap();
+        assert_eq!(mode(&rig.provider, ranges), Ok(Mode::Stream));
+        assert!(mode(&rig.provider, switch).is_err());
+
+        let own = format!("channel_pref:tuimode:{channel}");
+        write(own.clone(), broken).await;
+        restore_choices(&pool).await.unwrap();
+        assert!(restore_mode(&pool, channel).await.is_err());
+        use crate::services::turn_host::{HostedRefusal, TurnHost, for_turn};
+        let key = rig.session_key();
+        let held = for_turn(Some(&pool), &rig.provider, channel, Some(&key)).await;
+        assert!(matches!(
+            held,
+            TurnHost::Refused(HostedRefusal::OWriterNotReady)
+        ));
+        assert_eq!(rig.conversation(), conversation);
+        assert_eq!(mode(&rig.provider, whole), Ok(Mode::Stream));
+
+        write(own, r#"{"mode":"tui","applied":"tui"}"#).await;
+        restore_mode(&pool, channel).await.unwrap();
+        assert_eq!(mode(&rig.provider, channel), Ok(Mode::Tui));
+        let reopened = for_turn(Some(&pool), &rig.provider, channel, Some(&key)).await;
+        assert!(matches!(reopened, TurnHost::Hosted(_)), "{reopened:?}");
+        for prompt in ["first after repair", "second after repair"] {
+            rig.prompt = prompt;
+            assert_eq!(rig.turn(), Ok(()), "{:?}: {prompt}", rig.provider);
+            assert_eq!(rig.conversation(), conversation);
+        }
+        let world = rig.core(HostKind::HerdrCore).world();
+        let typed: Vec<_> = world
+            .sessions
+            .iter()
+            .flat_map(|session| session.typed.iter().map(|prompt| prompt.trim()))
+            .collect();
+        assert_eq!(
+            typed,
+            [first, "first after repair", "second after repair"],
+            "{:?}",
+            rig.provider
+        );
     }
-    let write = async |key: String, value: &str| {
-        let write = "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
-             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value";
-        let write = sqlx::query(write).bind(key).bind(value);
-        write.execute(&rig.pool).await.unwrap();
-    };
-    let broken = r#"{"mode":"stream","applied":"stream","ranges":[{"from":"x"}]}"#;
-    write(format!("channel_pref:tuimode:{ranges}"), broken).await;
-    write(format!("channel_pref:terminal_move:{switch}"), "{").await;
-
-    restore_choices(&rig.pool).await.unwrap();
-    assert!(mode(&rig.provider, ranges).is_err() && mode(&rig.provider, switch).is_err());
-    assert_eq!(mode(&rig.provider, whole), Ok(Mode::Stream));
-    assert_eq!(rig.turn(), Ok(()));
-
-    let repaired = r#"{"mode":"stream","applied":"stream"}"#;
-    write(format!("channel_pref:tuimode:{ranges}"), repaired).await;
-    restore_mode(&rig.pool, ranges).await.unwrap();
-    assert_eq!(mode(&rig.provider, ranges), Ok(Mode::Stream));
-    assert!(mode(&rig.provider, switch).is_err());
 }
 
 #[tokio::test]

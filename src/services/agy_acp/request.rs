@@ -214,15 +214,62 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     }
 
-    #[test]
-    fn restricted_policy_fails_before_prepare() {
+    #[tokio::test]
+    async fn restricted_policy_fails_before_prepare() {
         let mut req = request();
         req.tool_policy =
             ToolPolicy::from_legacy_allowed_tools(&["Read".into(), "Grep".into(), "Glob".into()]);
-        assert!(
-            super::super::installed(&req, 1)
-                .unwrap_err()
-                .contains("UnsupportedToolPolicy")
+        let base = std::path::Path::new(crate::runtime_layout::REPO_ROOT).join("target/tmp");
+        std::fs::create_dir_all(&base).unwrap();
+        let root = tempfile::tempdir_in(base).unwrap();
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _runtime = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root.path(),
         );
+        req.working_directory = root.path().to_owned();
+        for provider in [
+            ProviderKind::Antigravity,
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+        ] {
+            req.auth_overlay = ProviderAuthOverlay::default_for(provider.clone());
+            req.provider = provider;
+            assert!(
+                super::super::installed(&req, 1)
+                    .unwrap_err()
+                    .contains("UnsupportedToolPolicy")
+            );
+            #[cfg(unix)]
+            if req.provider != ProviderKind::Antigravity {
+                use crate::services::platform::binary_resolver::{
+                    BinaryResolution, probe_provider_login,
+                };
+                use std::os::unix::fs::PermissionsExt;
+                let name = req.provider.as_str();
+                let path = root.path().join(name);
+                let call = path.with_extension("calls");
+                std::fs::write(&path, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\n")
+                    .unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let resolution = BinaryResolution {
+                    requested_binary: name.into(),
+                    resolved_path: Some(path.display().to_string()),
+                    canonical_path: None,
+                    source: None,
+                    attempts: vec![],
+                    failure_kind: None,
+                    exec_path: None,
+                };
+                assert_eq!(probe_provider_login(&resolution).await, Some(true));
+                let expected = if req.provider == ProviderKind::Claude {
+                    "auth status\n"
+                } else {
+                    "login status\n"
+                };
+                assert_eq!(std::fs::read_to_string(call).unwrap(), expected);
+            }
+        }
+        assert!(!root.path().join("ar").exists());
     }
 }

@@ -209,23 +209,34 @@ fn rex_idle_cleanup_closes_only_the_recorded_block() {
 
 #[test]
 fn contract_create_idempotent_recovery() {
-    each(|core| {
-        let host = core.host();
-        let recover = |key| host.find_by_idempotency_key(key);
-        core.world().lose_reply = true;
-        let created = with_spec("op-1", |spec| host.create(spec));
-        assert!(
-            matches!(created, Err(CreateError::Indeterminate(_))),
-            "{created:?}"
-        );
-        let found = recover("op-1").unwrap().expect("the opened session");
-        assert_eq!(recover("op-1").unwrap(), Some(found.clone()));
-        assert_eq!(core.world().sessions.len(), 1);
+    for provider in ["claude", "codex"] {
+        each(|core| {
+            let host = core.host();
+            let recover = |key| host.find_by_idempotency_key(key);
+            core.world().lose_reply = true;
+            let created = with_spec("op-1", |spec| {
+                host.create(&CreateSpec {
+                    argv: &[provider.into()],
+                    labels: &[("adk_provider", provider.into())],
+                    ..*spec
+                })
+            });
+            assert!(
+                matches!(created, Err(CreateError::Indeterminate(_))),
+                "{created:?}"
+            );
+            core.world().down = true;
+            assert!(recover("op-1").is_err(), "{provider}: absence is not known");
+            core.world().down = false;
+            let found = recover("op-1").unwrap().expect("the opened session");
+            assert_eq!(recover("op-1").unwrap(), Some(found.clone()));
+            assert_eq!(core.world().sessions.len(), 1);
 
-        host.terminate(at(&*host, &found)).unwrap();
-        assert_eq!(recover("op-1"), Ok(None), "a dead session is not recovered");
-        assert_eq!(core.world().sessions.len(), 1);
-    });
+            host.terminate(at(&*host, &found)).unwrap();
+            assert_eq!(recover("op-1"), Ok(None), "a dead session is not recovered");
+            assert_eq!(core.world().sessions.len(), 1);
+        });
+    }
 }
 
 #[test]
