@@ -89,7 +89,12 @@ pub struct HostedObservation {
 impl PartialEq for HostedObservation {
     fn eq(&self, other: &Self) -> bool {
         fn key(o: &HostedObservation) -> (i64, &Option<Value>, &HostedRecord, bool) {
-            (o.session_id, &o.raw, &o.record, o.legacy_disconnected())
+            (
+                o.session_id,
+                &o.raw,
+                &o.record,
+                o.legacy_disconnected() || o.disconnected_retired().is_some(),
+            )
         }
         key(self) == key(other)
     }
@@ -122,7 +127,17 @@ impl HostedObservation {
     }
 
     pub fn legacy_disconnected(&self) -> bool {
-        self.record == HostedRecord::Legacy && self.status.as_deref() == Some("disconnected")
+        self.record == HostedRecord::Legacy && self.disconnected()
+    }
+
+    fn disconnected(&self) -> bool {
+        self.status.as_deref() == Some("disconnected")
+    }
+
+    pub fn disconnected_retired(&self) -> Option<&HostedExecution> {
+        let (record, raw) = self.execution()?;
+        (self.disconnected() && record.state == HostedState::Retired && raw["state"] == "retired")
+            .then_some(record)
     }
 
     pub async fn reread_live_pg(

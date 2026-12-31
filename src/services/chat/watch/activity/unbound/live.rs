@@ -202,6 +202,7 @@ impl Files {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CoreExecutionBasis {
     present: bool,
+    selector_generation: Option<u64>,
     channel_name: Option<String>,
     session_id: Option<String>,
     cleared: bool,
@@ -212,6 +213,7 @@ impl CoreExecutionBasis {
     ) -> Self {
         Self {
             present: session.is_some(),
+            selector_generation: session.map(|s| s.selector_generation),
             channel_name: session.and_then(|s| s.channel_name.clone()),
             session_id: session.and_then(|s| s.session_id.clone()),
             cleared: session.is_some_and(|s| s.cleared),
@@ -339,15 +341,16 @@ impl Snapshot {
             files.recover(&target.name, &config, effective)?;
         } else if recoverable
             && let HostedLookup::Found(found) = &canonical
-            && let Some(endpoint) = endpoint
-            && let Some(record) = local_record_at(
-                found,
-                ended_at.as_ref().unwrap_or(endpoint),
-                provider,
-                channel.get(),
-                &shared.token_hash,
-                runtime_root.as_deref(),
-            )
+            && let Some(record) = retired_direct(found).or_else(|| {
+                local_record_at(
+                    found,
+                    ended_at.as_ref().or(endpoint)?,
+                    provider,
+                    channel.get(),
+                    &shared.token_hash,
+                    runtime_root.as_deref(),
+                )
+            })
             && record.state == HostedState::Retired
             && scope::logical_name(provider, &record.owner.logical_key)
         {
@@ -443,6 +446,14 @@ impl Snapshot {
         after.ownership = Some(next);
         Ok((before, after))
     }
+    fn disconnected_retired(&self) -> bool {
+        matches!(&self.canonical, HostedLookup::Found(row) if row.disconnected_retired().is_some())
+    }
+
+    fn tracks_session(&self) -> bool {
+        self.nameless_session_free || self.disconnected_retired()
+    }
+
     pub fn same_inputs(&self, other: &Self) -> bool {
         self.runtime_root == other.runtime_root
             && self.basis == other.basis
@@ -451,7 +462,7 @@ impl Snapshot {
             && self.policy_host == other.policy_host
             && self.ended_at == other.ended_at
             && self.nameless_session_free == other.nameless_session_free
-            && (!self.nameless_session_free || self.core_basis == other.core_basis)
+            && (!self.tracks_session() || self.core_basis == other.core_basis)
             && self.files.same(&other.files)
             && self.exact == other.exact
             && self.canonical == other.canonical
@@ -515,6 +526,11 @@ impl Snapshot {
     }
     fn policy_current(&self) -> bool {
         self.policy_host == thread_host::parent_policy(self.channel.get())
+            && crate::services::tui_o::cutover::intake_route::remote_writer(
+                self.provider.as_str(),
+                self.channel.get(),
+            )
+            .is_none()
     }
     fn memory_current(&self, check: MemoryCheck) -> bool {
         let Some(shared) = self.shared.upgrade() else {
@@ -535,7 +551,7 @@ impl Snapshot {
             return false;
         };
         let session = core.sessions.get(&self.channel);
-        if check == MemoryCheck::Publication && !self.nameless_session_free {
+        if check == MemoryCheck::Publication && !self.tracks_session() {
             if session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref() {
                 return false;
             }
@@ -657,6 +673,7 @@ pub struct Stamp {
     pub generation: u64,
     pub revision: u64,
     pub snapshot: Option<Box<Snapshot>>,
+    clear_session: bool,
     superseded: bool,
     pub(in crate::services::chat) notice: super::super::notice_identity::NoticeObservation,
 }
@@ -682,6 +699,11 @@ struct QuietStamp {
 }
 
 impl Quiet {
+    pub(in crate::services::chat::watch) fn forget(&self, channel: u64) {
+        lock(&self.hosted).remove(&channel);
+        lock(&self.entries).remove(&channel);
+    }
+
     pub(in crate::services::chat::watch::activity) async fn hosted_view(
         &self,
         shared: &SharedData,

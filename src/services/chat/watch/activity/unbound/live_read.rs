@@ -62,6 +62,10 @@ pub async fn read(
         runtime_root,
         generation,
         revision,
+        clear_session: answer.activity == Activity::Idle
+            && snapshot
+                .as_deref()
+                .is_some_and(Snapshot::disconnected_retired),
         snapshot,
         superseded: false,
     };
