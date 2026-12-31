@@ -24,7 +24,7 @@ fn hidden_operational_alert_origin_marker() -> &'static str {
 }
 
 fn markdown_prefix(text: &str) -> (&str, &str) {
-    if let Some((token, body)) = text.trim_start_matches(' ').split_once(' ')
+    if let Some((token, body)) = text.split_once(' ')
         && (matches!(
             token,
             "#" | "##" | "###" | "-#" | "-" | "*" | "+" | ">" | ">>>"
