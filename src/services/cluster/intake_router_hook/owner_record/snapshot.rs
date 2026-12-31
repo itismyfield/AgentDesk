@@ -23,6 +23,7 @@ pub struct Shared {
     pub conflict: bool,
     pub proof: Value,
     pub availability: [Availability; 2],
+    pub(crate) screen_unavailable: bool,
     pub owner: Option<OwnerRecordSnapshot>,
     pub raw_revision: i64,
 }
@@ -152,13 +153,36 @@ pub(crate) async fn read_observed(
     )
     .bind(context.lease_seconds.max(1) as f64).bind(context.pair.to_vec())
     .fetch_one(&mut **tx).await?;
+    let screen = id.raw_channel_id().parse().is_ok_and(|channel| {
+        let provider =
+            crate::domain::provider::ProviderKind::from_str_or_unsupported(id.provider());
+        crate::services::session_host::surface_policy::mode(&provider, channel)
+            == Ok(crate::services::session_host::thread_host::Mode::Tui)
+    });
+    let mut screen_unavailable = false;
     let mut availability = [Availability::Unknown; 2];
     for (index, instance) in context.pair.iter().enumerate() {
         let node = nodes
             .as_array()
             .and_then(|nodes| nodes.iter().find(|n| n["instance_id"] == *instance));
         let Some(node) = node else { continue };
-        if node["status"] == "offline" {
+        let unavailable = if screen && node["status"] == "online" {
+            let worker = &node["capabilities"]["intake_worker"];
+            let unavailable =
+                crate::services::cluster::intake_worker_capabilities::direct_relay(node)
+                    || node["capabilities"]["execution_readiness"]["os"] == "windows"
+                    || worker
+                        .get("screen_channels")
+                        .filter(|channels| channels.is_object())
+                        .is_some_and(|channels| {
+                            channels[context.policy_channel.as_str()] != id.provider()
+                        });
+            screen_unavailable |= unavailable && context.fixed && index == 0;
+            unavailable
+        } else {
+            false
+        };
+        if unavailable || node["status"] == "offline" {
             availability[index] = Availability::Unavailable;
             continue;
         }
@@ -197,6 +221,7 @@ pub(crate) async fn read_observed(
         conflict,
         proof,
         availability,
+        screen_unavailable,
         owner,
     })
 }

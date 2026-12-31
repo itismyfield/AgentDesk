@@ -46,6 +46,21 @@ pub struct HostedTurnStart {
 }
 
 impl HostedInterruptState {
+    pub fn execution_nonce<'a>(
+        &'a self,
+        input: &'a super::hosted_before_start::HostedInputState,
+    ) -> Option<&'a str> {
+        let start = self
+            .turn_start
+            .get()
+            .map(|turn| turn.execution_nonce.as_str());
+        let submitted = input.execution.as_deref();
+        if start.zip(submitted).is_some_and(|(a, b)| a != b) {
+            return None;
+        }
+        start.or(submitted).filter(|nonce| !nonce.is_empty())
+    }
+
     pub fn record_turn_start(&self, start: HostedTurnStart) -> bool {
         match self.turn_start.set(start) {
             Ok(()) => true,

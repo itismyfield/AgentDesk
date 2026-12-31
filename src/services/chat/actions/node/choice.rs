@@ -100,7 +100,7 @@ pub async fn channel_node_override(
         .map(|row| row.and_then(|preference| preference.home_instance_id))
 }
 
-pub const STREAM_REQUIRED: &str = "Windows에서는 화면 모드를 쓸 수 없어요. /tuimode에서 공식 통신 방식을 고른 뒤 다시 시도해 주세요.";
+pub const STREAM_REQUIRED: &str = "이 컴퓨터에서는 이 채널을 화면 방식으로 열 수 없어요. /tuimode에서 공식 통신 방식을 고른 뒤 다시 시도해 주세요.";
 pub const UNCLEAR: &str = "현재 컴퓨터에서 대화를 안전하게 종료할 수 있는지 확인하지 못했어요. 연결과 대기 중인 글을 확인한 뒤 다시 시도해 주세요.";
 
 pub fn home_write_note(outcome: &WriteOutcome) -> &'static str {

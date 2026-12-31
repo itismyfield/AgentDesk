@@ -263,9 +263,13 @@ async fn ended_elsewhere(
             .location
             .as_ref()?
             .is_at(endpoint.location_fields(), &endpoint.session_name);
-    (moved && session_host::registry::retired_ended(record).await)
-        .then(|| session_host::adopted::endpoint(record))
-        .flatten()
+    (moved
+        && matches!(
+            session_host::registry::execution_ended(record).await,
+            Ok(Some(true))
+        ))
+    .then(|| session_host::adopted::endpoint(record))
+    .flatten()
 }
 impl Snapshot {
     pub async fn collect(
@@ -341,16 +345,19 @@ impl Snapshot {
             files.recover(&target.name, &config, effective)?;
         } else if recoverable
             && let HostedLookup::Found(found) = &canonical
-            && let Some(record) = retired_direct(found).or_else(|| {
-                local_record_at(
-                    found,
-                    ended_at.as_ref().or(endpoint)?,
-                    provider,
-                    channel.get(),
-                    &shared.token_hash,
-                    runtime_root.as_deref(),
-                )
-            })
+            && let Some(record) = found
+                .disconnected_managed()
+                .filter(|record| record.location.is_none())
+                .or_else(|| {
+                    local_record_at(
+                        found,
+                        ended_at.as_ref().or(endpoint)?,
+                        provider,
+                        channel.get(),
+                        &shared.token_hash,
+                        runtime_root.as_deref(),
+                    )
+                })
             && record.state == HostedState::Retired
             && scope::logical_name(provider, &record.owner.logical_key)
         {

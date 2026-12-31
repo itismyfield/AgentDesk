@@ -334,6 +334,7 @@ pub(super) async fn admit_after_remote_check(
     let message = request.user_msg_id.get();
     let placement =
         crate::logging::intake_stage::Span::since(message, "route_placement_pg", route_started);
+    let staged_route = prepared.is_some();
     let decision = o_input::route_prepared(pool, &ctx, prepared).await;
     if matches!(&decision, IntakeRouterDecision::Forwarded { .. }) {
         crate::logging::intake_stage::Span::since(message, "forward_wait", route_started)
@@ -356,7 +357,7 @@ pub(super) async fn admit_after_remote_check(
     );
     let retained_fence = match &decision {
         IntakeRouterDecision::Forwarded { target_instance_id, .. }
-            if submission.owner.is_some() && *target_instance_id == self_instance_id =>
+            if submission.owner.is_some() && (staged_route || *target_instance_id == self_instance_id) =>
         {
             Some(target_instance_id.clone())
         }

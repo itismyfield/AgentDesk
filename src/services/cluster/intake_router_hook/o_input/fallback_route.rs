@@ -151,18 +151,7 @@ async fn prepare(
                     },
                 ));
             }
-            if let (Ok(mode), Some(node)) = (surface, default) {
-                if mode == Mode::Tui {
-                    let worker: Option<serde_json::Value> = sqlx::query_scalar(
-                        "SELECT jsonb_build_object('capabilities',capabilities) FROM worker_nodes WHERE instance_id=$1")
-                        .bind(node).fetch_optional(&mut *tx).await?;
-                    if worker.is_some_and(|w| {
-                        crate::services::cluster::intake_worker_capabilities::direct_relay(&w)
-                            || w["capabilities"]["execution_readiness"]["os"] == "windows"
-                    }) {
-                        return Ok(Placement::Blocked(IntakeBlockedReason::StreamRequired));
-                    }
-                }
+            if let (Ok(_), Some(node)) = (surface, default) {
                 fixed = Some(node.to_owned());
                 default_fallback = Some(home.clone());
             }
@@ -207,6 +196,9 @@ async fn prepare(
     };
     let shared = snapshot::read_observed(&mut tx, id, &context, proof, owner).await?;
     tx.commit().await?;
+    if shared.screen_unavailable {
+        return Ok(Placement::Blocked(IntakeBlockedReason::StreamRequired));
+    }
     Ok(Placement::Planned(Box::new(Prepared {
         shared,
         agent,

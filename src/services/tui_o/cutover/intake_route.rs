@@ -165,8 +165,10 @@ fn execution_writer(
 pub fn worker_required(provider: &str) -> bool {
     super::with_boot_channels(|snapshot| {
         snapshot.is_some_and(|boot| {
+            if provider == "antigravity" {
+                return boot.configured_id().is_some() && boot.agy_acp_enabled() && boot.agy_home();
+            }
             boot.configured_id().is_some()
-                && (provider != "antigravity" || boot.agy_acp_enabled())
                 && boot
                     .channels()
                     .iter()

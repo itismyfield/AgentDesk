@@ -42,14 +42,14 @@ fn level_label(label: &str, level: Level) -> &'static str {
 
 fn status_text(
     label: &str,
-    global: bool,
+    policy: tool_card_switch::DisplayPolicy,
     value: &tool_card_switch::Value,
     kind: ProviderKind,
 ) -> String {
-    let level = tool_card_switch::effective(global, value);
+    let level = policy.effective(value);
     let status = level_label(label, level);
     let basis = match value {
-        _ if !global => "설정 전체 차단",
+        _ if !policy.global_enabled => "설정 전체 차단",
         Ok(Some(_)) => "채널 설정",
         Ok(None) => "기본값",
         Err(_) => "설정 파일 오류",
@@ -137,7 +137,7 @@ fn response(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> Strin
     let channel = ctx.channel_id().get();
     let Some(enabled) = enabled else {
         let value = display.status(&root, channel);
-        return status_text(label, display.global_enabled(), &value, kind);
+        return status_text(label, display.policy(), &value, kind);
     };
     let published = match display.set(&root, channel, enabled, ctx.author().id.get()) {
         Ok(published) => published,
@@ -153,7 +153,7 @@ fn response(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> Strin
         (Display::Thinking, _) => "완성된 생각 줄만 표시해요.",
     };
     let mut text = format!("{label}: {status}. {next}");
-    if !display.global_enabled() {
+    if !display.policy().global_enabled {
         text.push_str("\n설정 전체 차단이 켜져 있어 현재 실효값은 꺼짐이에요.");
     }
     if let Published::PublishedUnsynced(error) = published {

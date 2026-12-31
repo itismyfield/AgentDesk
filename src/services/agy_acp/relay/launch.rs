@@ -53,9 +53,65 @@ pub struct Spec {
 }
 
 impl Spec {
-    pub(crate) fn process(&self) -> Option<ProcessStamp> {
-        let file = open_private(&self.dir.with_file_name(PROCESS)).ok()?;
-        serde_json::from_reader(file).ok()
+    pub(crate) fn process(&self) -> io::Result<Option<ProcessStamp>> {
+        Self::read_record(&self.dir.with_file_name(PROCESS))
+    }
+
+    fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+        let base = path
+            .parent()
+            .ok_or_else(|| invalid("missing relay directory"))?;
+        match super::journal::check_directory(base).and_then(|_| open_private(path)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            file => Ok(Some(serde_json::from_reader(file?)?)),
+        }
+    }
+
+    fn record_dir(root: &str, nonce: &str) -> io::Result<PathBuf> {
+        let nonce = uuid::Uuid::parse_str(nonce).map_err(|_| invalid("invalid relay nonce"))?;
+        Ok(Path::new(root).join("ar").join(nonce.simple().to_string()))
+    }
+
+    pub(crate) fn retired_process(root: &str, nonce: &str) -> io::Result<Option<ProcessStamp>> {
+        Self::read_record(&Self::record_dir(root, nonce)?.join(PROCESS))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn children_running(root: &str, nonce: &str) -> io::Result<bool> {
+        Self::group_running(&Self::record_dir(root, nonce)?)
+    }
+
+    #[cfg(unix)]
+    fn group_running(base: &Path) -> io::Result<bool> {
+        match Self::read_record::<tree::OwnedGroup>(&base.join(super::CHILD))? {
+            Some(group) => group.runs(),
+            None => Ok(false),
+        }
+    }
+
+    fn released(
+        &self,
+        base: &Path,
+        protected: &std::collections::HashSet<uuid::Uuid>,
+    ) -> io::Result<bool> {
+        let lock = lifetime_lock(base)?;
+        Ok(lock.try_lock().is_ok()
+            && Relay::released(&self.dir, &self.header, protected).unwrap_or(false))
+    }
+
+    pub fn released_for_move(&self, direct: bool) -> io::Result<bool> {
+        let base = self
+            .dir
+            .parent()
+            .ok_or_else(|| invalid("missing relay directory"))?;
+        let quiet = if direct {
+            self.released(base, &Default::default())?
+        } else {
+            Relay::inactive(&self.dir, &self.header, false)?
+        };
+        #[cfg(unix)]
+        let quiet = quiet && !Self::group_running(base)?;
+        Ok(quiet)
     }
 
     pub(crate) fn recorded(&self) -> bool {
@@ -110,10 +166,7 @@ pub fn retention_status(
     {
         return Err(invalid("invalid relay retention identity"));
     }
-    let base_lock = lifetime_lock(base)?;
-    let released = base_lock.try_lock().is_ok()
-        && Relay::released(&spec.dir, header, protected).unwrap_or(false);
-    Ok((header.destination, released))
+    Ok((header.destination, spec.released(base, protected)?))
 }
 
 #[cfg(unix)]

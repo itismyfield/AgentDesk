@@ -560,7 +560,7 @@ pub(super) async fn inspect_bound(
                 return Err(reason.into());
             };
             let expected = record.clone();
-            if !tokio::task::spawn_blocking(move || registry::agy_process_ended(&expected))
+            if !tokio::task::spawn_blocking(move || registry::relay_root_ended(&expected))
                 .await
                 .map_err(problem)?
             {
@@ -722,9 +722,11 @@ pub async fn prepare_recorded(
             let expected = record.clone();
             let active = resident.is_some() || (dialect.streams() && writer_active(record)?);
             running = active
-                || match tokio::task::spawn_blocking(move || registry::recorded_liveness(&expected))
-                    .await
-                    .map_err(problem)?
+                || match tokio::task::spawn_blocking(move || {
+                    registry::recorded_root_liveness(&expected)
+                })
+                .await
+                .map_err(problem)?
                 {
                     HostLiveness::Live => true,
                     HostLiveness::DeadOrAbsent => false,
@@ -1277,22 +1279,28 @@ impl ScreenHost for Hosted {
         #[cfg(unix)]
         if let Ok(channel) = self.2.owner.channel_id.parse() {
             use crate::services::chat::watch::activity::choice_window;
-            let (status, question) = match &observed {
-                HostStatusObservation::Reported(r) => {
-                    let provider = &self.2.owner.provider;
-                    let Ok(menu) = choice_window::screen_question(provider, &self.0, r) else {
-                        return observed;
-                    };
-                    (Some(r), menu.filter(|_| self.2.external().is_none()))
-                }
+            let status = match &observed {
+                HostStatusObservation::Reported(r) => Some(r),
                 HostStatusObservation::Unavailable(_) => return observed,
-                _ => (None, None),
+                _ => None,
             };
-            let epoch = self.1.subscribe().borrow().epoch();
-            if epoch.is_none()
-                || matches!(&self.3, Some((e, open)) if Some(*e) != epoch || !*open.borrow())
-                || crate::services::session_host::execution_closing(&self.2.execution_nonce)
-            {
+            let ownership = self.1.subscribe();
+            let Some(epoch) = ownership.borrow().epoch() else {
+                return observed;
+            };
+            let active = || {
+                ownership.borrow().epoch() == Some(epoch)
+                    && !matches!(&self.3, Some((e, open)) if *e != epoch || !*open.borrow())
+                    && !crate::services::session_host::execution_closing(&self.2.execution_nonce)
+            };
+            if !active() {
+                return observed;
+            }
+            let Ok(question) = choice_window::screen_question(&self.2, Some(&self.0), status)
+            else {
+                return observed;
+            };
+            if !active() {
                 return observed;
             }
             choice_window::observe(

@@ -315,6 +315,34 @@ impl Drop for ParentMode {
 }
 
 #[tokio::test]
+async fn screen_input_requires_the_target_host_before_custody_pg() {
+    const TARGET: &str = "mac-b";
+    let _config = install(|_| {});
+    let f = Fixture::new("8486031").await;
+    let _boot = home_boot(&f.channel, Some(TARGET));
+    let _core = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(8486031, TARGET)]);
+    let mode = ParentMode::set(8486031, Mode::Tui);
+    sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{intake_worker,screen_channels}','{}'::jsonb) WHERE instance_id=$1")
+        .bind(TARGET).execute(&f.pool).await.unwrap();
+    let ctx = home_input(&f.channel);
+    assert_eq!(
+        try_route_intake(&f.pool, &ctx).await,
+        IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::StreamRequired
+        }
+    );
+    let claim =
+        || crate::db::intake_outbox::claim_pending_for_target(&f.pool, TARGET, "claude", "worker");
+    assert!(claim().await.unwrap().is_none());
+    drop(mode);
+    let _stream = ParentMode::set(8486031, Mode::Stream);
+    let pending = forwarded(&f, &ctx).await;
+    assert_eq!(row(&f, pending).await.1, TARGET);
+    assert_eq!(claim().await.unwrap().map(|input| input.id), Some(pending));
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn screen_first_input_and_routine_follow_agent_default_pg() {
     let _config = install(|_| {});
     let f = Fixture::new("8486028").await;
@@ -503,6 +531,9 @@ async fn held_first_input_follows_a_cleared_offline_default_pg() {
         .execute(&f.pool).await.unwrap();
     let pending = forwarded(&f, &ctx).await;
     assert_eq!(row(&f, pending).await.0, "held");
+    cleanup::advance_pending(&f.pool, "claude").await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM message_outbox WHERE source='lifecycle_notifier' AND reason_code='external.unavailable' AND target=$1")
+        .bind(format!("channel:{}",f.channel)).fetch_one(&f.pool).await.unwrap(), 1);
     assert!(
         crate::services::tui_o::ownership::execution::read(&f.pool, "claude", 8486018, "mac-a")
             .await

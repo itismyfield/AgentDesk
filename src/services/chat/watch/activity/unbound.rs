@@ -199,7 +199,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     }
     if clean
         && let HostedLookup::Found(found) = reads.exact
-        && let Some(record) = retired_direct(found)
+        && let Some(record) = found.disconnected_managed()
     {
         let prior = &record.owner;
         if prior == owner {
@@ -237,10 +237,6 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         };
     }
     hold("host_unconfigured")
-}
-
-fn retired_direct(found: &HostedObservation) -> Option<&HostedExecution> {
-    found.disconnected_retired().filter(|record| record.direct)
 }
 
 fn local_owner(

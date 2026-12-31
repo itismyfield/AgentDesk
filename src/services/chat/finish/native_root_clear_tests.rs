@@ -441,19 +441,21 @@ async fn restarted_unresolved_clear(
         retry(&shared).await;
         assert!(!rig.pane_gone());
         assert!(rig.writes().is_empty());
-        assert!(
-            owner
-                .lock()
-                .await
-                .settlement()
-                .clear_fence()
-                .unwrap()
-                .selector_result()
-                .is_some()
-        );
+        let ids = crate::db::dispatched_sessions::load_provider_session_ids_pg(
+            &fixture.pool,
+            &locator,
+            Some("claude"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(ids.claude_session_id.is_none() && ids.raw_provider_session_id.is_none());
         let current = mailbox.snapshot().await;
         assert!(current.holds_input());
-        assert!(Arc::ptr_eq(current.cancel_token.as_ref().unwrap(), &actor));
+        assert_eq!(
+            current.cancel_token.as_ref().unwrap().turn_nonce(),
+            actor.turn_nonce()
+        );
         if variant != 13 {
             adk_chat::services::chat::finish::active_supply::cancel_captured(&owner, &attempt)
                 .await
@@ -464,8 +466,15 @@ async fn restarted_unresolved_clear(
                 .commit_clear(ClearEvent::Ack(permit, ClearAck::Cancelled))
                 .await
                 .unwrap();
-            assert!(!state.settlement().effect_ready(&attempt));
             drop(state);
+            assert!(
+                !shared
+                    .native_effects()
+                    .drive(&owner, &attempt)
+                    .await
+                    .unwrap()
+            );
+            assert!(mailbox.snapshot().await.holds_input());
             match variant {
                 14 => {
                     let report = clear(ClearCommand::Slash(2)).await;
@@ -514,21 +523,13 @@ async fn restarted_unresolved_clear(
                     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
                     if variant == 15 {
                         assert_eq!(body["cleared"], true, "{body}");
+                        assert_eq!(body["turn_stopped"], true, "{body}");
                     } else {
                         assert_eq!(body["termination"]["result"], "retired", "{body}");
                     }
                 }
             }
-            assert_eq!(rig.writes().len(), 1);
-            assert!(
-                owner
-                    .lock()
-                    .await
-                    .settlement()
-                    .clear_fence()
-                    .unwrap()
-                    .confirmed()
-            );
+            assert!(rig.pane_gone());
             let state = mailbox.snapshot().await;
             assert!(state.cancel_token.is_none() && !state.holds_input());
             return;

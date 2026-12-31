@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::plan::{
     DONE_SPLIT_VERSION, LOST_NOTICE, Piece, Plan, STEERING_NOTICE, UNCONFIRMED_NOTICE,
-    UNREAD_NOTICE, hash, hash_echo,
+    UNREAD_NOTICE, hash,
 };
 use super::replay::{
     self, Error, Evidence, Post, Progress, Replay, SteeredInputs, Transport, abandon_image,
@@ -26,16 +26,20 @@ use crate::services::provider::CancelToken;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::payload::echo_text;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardImage, CardWrite, Journal, Receipt, SPEECH_PIECE, Seal, Stage, State,
+    Attempt, Card, CardImage, CardWrite, Hash, Journal, Receipt, SPEECH_PIECE, Seal, Stage, State,
     Terminal, TranscriptSource, TurnKey, TurnLease,
 };
-use crate::services::tui_o::store::tool_card_switch::{self, Level, ToolCardSwitch as Display};
+use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch as Display};
 use crate::services::tui_o::store::{StoreError, damage};
 use crate::services::tui_o::writer::translate::warn_failure;
 use crate::services::tui_o::writer::{confirm::bounded, deliver::POST_TIMEOUT};
 use crate::services::turn_summary_line::{
     Footer, Outcome, failure_notice, quota::Quota, recovery, render,
 };
+
+pub fn hash_echo(content: &str) -> Hash {
+    hash(echo_text(content))
+}
 
 pub(super) async fn delegation_progress(
     pool: &sqlx::PgPool,
@@ -1274,9 +1278,7 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let level = |display: Display| {
-        tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
-    };
+    let level = |display: Display| display.policy().effective(&display.status(root, channel));
     let tool_level = level(Display::Tool);
     let tools = tool_level != Level::Off;
     let thoughts = level(Display::Thinking) != Level::Off;

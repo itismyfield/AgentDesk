@@ -431,9 +431,19 @@ async fn run_worker_until(world: &World, engine: Engine, after_delivery: impl Fu
 
 #[cfg(target_os = "linux")]
 async fn remote_stage(provider: &str, parent: u64) -> (World, Config) {
-    use crate::services::cluster::node_registry::register_boot_for_tests;
     let node = "worker";
-    let mut world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!([node])).await;
+    let world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!([node])).await;
+    assigned_stage(world, provider, parent, node).await
+}
+
+#[cfg(target_os = "linux")]
+async fn assigned_stage(
+    mut world: World,
+    provider: &str,
+    parent: u64,
+    node: &'static str,
+) -> (World, Config) {
+    use crate::services::cluster::node_registry::register_boot_for_tests;
     world.channel(&parent.to_string()).await;
     world
         .project("remote", json!({"agent":"lab-agent","provider":provider}))

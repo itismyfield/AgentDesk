@@ -993,13 +993,17 @@ fn posts_of(rig: &Rig, text: &str) -> usize {
     posts.iter().map(|post| post.matches(text).count()).sum()
 }
 
-async fn kill_direct(record: &HostedExecution) {
+fn kill_relay(record: &HostedExecution) {
     assert!(record.direct && record.location.is_none());
     let pid = record.expected.as_ref().unwrap().root.pid.to_string();
     let killed = std::process::Command::new("kill")
         .args(["-9", &pid])
         .status();
     assert!(killed.unwrap().success());
+}
+
+async fn kill_direct(record: &HostedExecution) {
+    kill_relay(record);
     registry::wait_ended(record).await;
 }
 
@@ -1137,7 +1141,18 @@ fn an_input_lost_with_its_relay_is_not_sent_again_and_the_next_one_runs_pg() {
     direct_turns(async |rig: &mut Rig, log: Log| {
         let lost = stored(&rig.pool, &rig.owner).await;
         let hold = interrupted(rig, &log).await;
-        kill_direct(&lost).await;
+        kill_relay(&lost);
+        crate::test_support::wait::poll_within(
+            async || {
+                registry::relay_root_ended(&lost)
+                    .then_some(())
+                    .ok_or_else(|| "relay still running".into())
+            },
+            WAIT_CAP,
+            "interrupted relay exit",
+        )
+        .await
+        .unwrap();
         restarted(rig).await;
         let expected = if rig.dialect.streams() {
             "작업이 끝나 답변이 멈췄어요. 이어서 진행하려면 새 글을 보내 주세요."
@@ -1172,6 +1187,7 @@ fn an_input_lost_with_its_relay_is_not_sent_again_and_the_next_one_runs_pg() {
         assert_eq!(next.unwrap().sent().1, 1);
         let current = stored(&rig.pool, &rig.owner).await;
         assert_ne!(current.execution_nonce, lost.execution_nonce);
+        assert!(registry::agy_process_ended(&lost));
         kill_direct(&current).await;
     });
 }
@@ -2583,7 +2599,7 @@ fn typed_screen(case: TypedCase) {
             }
             let mut windows = CHOICE_WINDOWS.subscribe();
             let asked = windows.wait_for(|all| {
-                let window = all.get(&channel).and_then(Option::as_ref);
+                let window = all.active.get(&channel).and_then(Option::as_ref);
                 window.is_some_and(|window| window.question.is_some())
             });
             tokio::time::timeout(Duration::from_secs(10), asked)
@@ -2595,7 +2611,8 @@ fn typed_screen(case: TypedCase) {
             } else {
                 exit_screen();
             }
-            let closed = windows.wait_for(|all| all.get(&channel).is_none_or(Option::is_none));
+            let closed =
+                windows.wait_for(|all| all.active.get(&channel).is_none_or(Option::is_none));
             tokio::time::timeout(Duration::from_secs(5), closed)
                 .await
                 .expect("the model menu outlived the screen")

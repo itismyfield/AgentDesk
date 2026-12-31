@@ -17,6 +17,10 @@ impl EffectiveSessionState {
         if self.status == IDLE && raw.is_some_and(is_active_status) {
             return;
         }
+        self.apply_current_presence(busy);
+    }
+
+    pub(crate) fn apply_current_presence(&mut self, busy: Option<bool>) {
         if let Some(status) = presence_status(Some(self.status), busy) {
             self.status = status;
             self.is_working = status != IDLE;

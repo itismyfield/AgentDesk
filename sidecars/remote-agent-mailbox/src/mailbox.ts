@@ -71,7 +71,7 @@ export class Mailbox {
         const service = pickup?.service
         const body = publish
           ? { publication_id: j.rid.slice(4), text, service }
-          : { request_id: j.rid, kind, text, service: service === 'pickle' ? undefined : service }
+          : { request_id: j.rid, kind, text, service }
         const remaining = Math.min(ms, expires - this.hooks.now())
         if (remaining <= 0) return this.finish(j, 410, false)
         status = (await replyPost(cfg, JSON.stringify(body), remaining, publish ? '/publish' : '/replies', pickup)).status

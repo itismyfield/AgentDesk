@@ -6,6 +6,7 @@ use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::queue::retained_notice::ResendInput;
+use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::turn_summary_line::quota::claude_account_changed;
 use axum::http::StatusCode as Code;
 use poise::serenity_prelude::{
@@ -179,8 +180,18 @@ fn resend_message(token: &str) -> Option<u64> {
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ResendAttachments {
-    uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    uploads: PendingUploads,
     prompt: String,
+}
+
+fn resend_model(prompt: String, uploads: PendingUploads) -> Value {
+    use crate::services::chat::input::input_payload::render_input_chunks;
+    if uploads.is_empty() {
+        return json!({"input":prompt});
+    }
+    let records: Vec<_> = uploads.iter().map(|file| file.history_record()).collect();
+    json!({"input":render_input_chunks(&records, [], prompt.clone()),
+        "resend":ResendAttachments { uploads, prompt }})
 }
 
 impl ResendAttachments {
@@ -220,26 +231,19 @@ impl SharedData {
         original: Option<crate::services::turn_orchestrator::PendingQueueItem>,
     ) -> Result<(), String> {
         use crate::services::chat::queue::retained_notice;
-        let (excerpt, item) = original
-            .map(|item| retained_notice::original(item, channel, message))
-            .unwrap_or_default();
-        self.unanswered_notice(
-            channel,
-            message,
-            excerpt,
-            item.map(Box::new).map(ResendInput::Queued),
-        )
-        .await
+        let (excerpt, input) = retained_notice::original(original, channel, message);
+        self.unanswered_notice(channel, message, excerpt, input)
+            .await
     }
 
     pub(crate) async fn unanswered_notice(
         &self,
         channel: ChannelId,
         message: u64,
-        excerpt: String,
+        mut excerpt: String,
         item: Option<ResendInput>,
     ) -> Result<(), String> {
-        use crate::services::chat::input::input_payload;
+        use crate::services::chat::queue::retained_notice;
         use crate::services::tui_input::input_key::is_real_discord_message_id_value;
         let pool = self.pg_pool.as_ref().ok_or("missing card storage")?;
         let token = resend_token(message);
@@ -275,53 +279,31 @@ impl SharedData {
             .or_else(|| session_runtime::known_thread_parent(channel).map(ChannelId::new))
             .unwrap_or(channel);
         let reference = is_real_discord_message_id_value(message).then_some(message);
-        let mut notice = "이 글에 대한 답을 마치지 못했어요.".to_owned();
-        if !excerpt.is_empty() {
-            notice.push_str(&format!("\n> {excerpt}"));
-        }
-        notice.push('\n');
-        notice.push_str(crate::services::chat::queue::retained_notice::NO_AUTO_RESEND);
-        let target = binding(parent).filter(|(_, p)| *p == self.provider);
-        let mut model = json!({});
-        if let Some(item) = item.filter(|_| target.is_some()) {
-            let (prompt, uploads) = match item {
-                #[cfg(unix)]
-                ResendInput::Queued(mut item) => {
-                    let uploads = std::mem::take(&mut item.pending_uploads);
-                    let prompt = input_payload::busy_body(channel.get(), &item, Some(pool)).await?;
-                    (prompt, uploads)
-                }
-                ResendInput::Text(text) => {
-                    use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
-                    (text, PendingUploads::new())
-                }
-            };
-            if uploads.is_empty() {
-                model["input"] = json!(prompt);
-            } else {
-                let records: Vec<_> = uploads.iter().map(|u| u.history_record()).collect();
-                model["input"] = json!(input_payload::render_input_chunks(
-                    &records,
-                    [],
-                    prompt.clone()
-                ));
-                model["resend"] = json!(ResendAttachments { uploads, prompt });
+        let notice = |excerpt: &str, can_resend: bool| {
+            let mut text = "이 글에 대한 답을 마치지 못했어요.".to_owned();
+            if !excerpt.is_empty() {
+                text.push_str(&format!("\n> {excerpt}"));
             }
-            notice.push_str("\n다시 보내기 버튼은 24시간 동안 사용할 수 있어요.");
-        } else {
-            notice.push_str("\n원래 글에서 다시 보내 주세요.");
-        }
-        if let Some(id) = reference {
-            notice.push_str(&format!(
-                "\n<https://discord.com/channels/{guild}/{channel}/{id}>"
-            ));
-        }
-        let Some((agent, provider)) = target else {
+            if can_resend {
+                text.push_str("\n자동으로 다시 보내지 않아요. 24시간 안에 ‘다시 보내기’ 버튼을 누르면 다시 보내요. 이미 시작한 일이 두 번 실행될 수 있어요.");
+            } else {
+                text.push('\n');
+                text.push_str(retained_notice::NO_AUTO_RESEND);
+                text.push_str("\n원래 글에서 다시 보내 주세요.");
+            }
+            if let Some(id) = reference {
+                text.push_str(&format!(
+                    "\n<https://discord.com/channels/{guild}/{channel}/{id}>"
+                ));
+            }
+            text
+        };
+        let Some((agent, provider)) = binding(parent).filter(|(_, p)| *p == self.provider) else {
             return self
                 .lifecycle_notice(
                     channel,
                     reference.map(MessageId::new),
-                    &notice,
+                    &notice(&excerpt, false),
                     token,
                     format!("restart-{message}"),
                     Some("답을 마치지 못한 글"),
@@ -329,7 +311,31 @@ impl SharedData {
                 .await
                 .map(drop);
         };
-        let components = if model["input"].is_string() {
+        let http = bot_http::owner_bot(&self.http)?;
+        let model = match item {
+            #[cfg(unix)]
+            Some(ResendInput::Queued(mut item)) => {
+                use crate::services::chat::input::input_payload::busy_body;
+                let uploads = std::mem::take(&mut item.pending_uploads);
+                let prompt = busy_body(channel.get(), &item, Some(pool)).await?;
+                Some(resend_model(prompt, uploads))
+            }
+            Some(ResendInput::Text(text)) => Some(resend_model(text, Vec::new())),
+            Some(ResendInput::Discord) if reference.is_some() => {
+                if let Ok(original) = super::http::human_original(&http, channel, message).await
+                    && let Ok((preview, model)) =
+                        original_input(&http, channel, &original, None).await
+                {
+                    excerpt = preview;
+                    Some(model)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let notice = notice(&excerpt, model.is_some());
+        let components = if model.is_some() {
             json!([
                 {"id":"root","component":"Column","children":["notice","send"]},
                 {"id":"notice","component":"Text","text":notice},
@@ -341,9 +347,8 @@ impl SharedData {
         };
         let card = json!({"version":"1.0","createSurface":{
             "surfaceId":"resend","catalogId":super::a2ui::CATALOG,"oneShot":true,
-            "dataModel":model,"components":components
+            "dataModel":model.unwrap_or_else(|| json!({})),"components":components
         }});
-        let http = bot_http::owner_bot(&self.http)?;
         publish_card(
             pool,
             &http,
@@ -592,37 +597,40 @@ struct Refusal(&'static str);
 
 async fn original_input(
     http: &Http,
-    data: &Data,
     channel: ChannelId,
-    message: u64,
-) -> Result<Value, Refusal> {
+    original: &poise::serenity_prelude::Message,
+    on_press: Option<&Data>,
+) -> Result<(String, Value), Refusal> {
     use super::input::dispatch::attachment::prepare_catch_up_uploads;
     use super::input::input_payload::render_input_chunks;
-    let original = super::http::human_original(http, channel, message)
-        .await
-        .map_err(Refusal)?;
-    if !allowed(data, &original.author).await {
-        return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL));
-    }
     use super::input::receive::{build_reply_context, forwarded_message};
-    let forwarded = forwarded_message(&original);
-    let original = forwarded.as_deref().unwrap_or(&original);
+    let forwarded = forwarded_message(original);
+    let original = forwarded.as_deref().unwrap_or(original);
     if original.attachments.is_empty() && original.content.trim().is_empty() {
         return Err(Refusal(super::http::MISSING_ORIGINAL));
     }
-    let context = build_reply_context(http, data.shared.pg_pool.as_ref(), channel, original).await;
-    let prompt = render_input_chunks(&[], context, original.content.clone());
-    if original.attachments.is_empty() {
-        return Ok(json!({"input":prompt}));
-    }
-    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, original)
-        .await
-        .map_err(|_| Refusal(MISSING_FILES))?;
-    let records: Vec<_> = uploads.iter().map(|file| file.history_record()).collect();
-    Ok(
-        json!({"input":render_input_chunks(&records, [], prompt.clone()),
-        "resend":ResendAttachments { uploads, prompt }}),
+    let mut excerpt = crate::services::chat::queue::retained_notice::excerpt(&original.content);
+    let uploads = if original.attachments.is_empty() {
+        Vec::new()
+    } else if let Some(data) = on_press {
+        prepare_catch_up_uploads(&data.shared, &data.provider, original)
+            .await
+            .map_err(|_| Refusal(MISSING_FILES))?
+    } else {
+        if excerpt.is_empty() {
+            excerpt = "첨부 파일".into();
+        }
+        return Ok((excerpt, json!({})));
+    };
+    let context = build_reply_context(
+        http,
+        on_press.and_then(|data| data.shared.pg_pool.as_ref()),
+        channel,
+        original,
     )
+    .await;
+    let prompt = render_input_chunks(&[], context, original.content.clone());
+    Ok((excerpt, resend_model(prompt, uploads)))
 }
 
 fn may_resend(i: &ComponentInteraction, thread: bool) -> bool {
@@ -705,12 +713,21 @@ async fn accept<'a>(
             }
             return Ok(None);
         }
-        if card.surface.id() == NOTICE {
+        if card.surface.id() == NOTICE || card.surface.model()["input"].is_null() {
+            if !crate::domain::human_input::is_real_discord_message_id_value(message) {
+                return Ok(None);
+            }
             let (http, data) = source.ok_or("missing Discord client")?;
-            let model = original_input(http, data, t.channel, message).await?;
+            let original = super::http::human_original(http, t.channel, message)
+                .await
+                .map_err(Refusal)?;
+            if !allowed(data, &original.author).await {
+                return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL).into());
+            }
+            let (_, model) = original_input(http, t.channel, &original, Some(data)).await?;
             card.surface
                 .apply(&json!({"version":"1.0","updateDataModel":{
-                "surfaceId":NOTICE,"value":model}}))?;
+                "surfaceId":card.surface.id(),"value":model}}))?;
         }
     }
     let Ok(action) = card.surface.activate(card.index, values) else {

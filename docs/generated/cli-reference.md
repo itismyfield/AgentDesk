@@ -40,7 +40,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord-sendcard`](#agentdesk-discord-sendcard) | Post a card in an opted-in channel |  |
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
-| [`agentdesk ask-external`](#agentdesk-ask-external) | Ask Dot or use --service grokbot or --service pickle for search and reading only. Wait for the answer on stdout |  |
+| [`agentdesk ask-external`](#agentdesk-ask-external) | Ask an allowed external service and wait for the answer on stdout |  |
 | [`agentdesk screen-handoff`](#agentdesk-screen-handoff) | Hand off a task by phone using TailRemote (full desktop) or one Mac window |  |
 | [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
 | [`agentdesk discord`](#agentdesk-discord) | Run standalone Discord utilities |  |
@@ -273,14 +273,14 @@ Reserve --start-turn for an explicit new-turn work handoff (/api/agents/{id}/han
 
 ## `agentdesk ask-external`
 
-Ask Dot or use --service grokbot or --service pickle for search and reading only. Wait for the answer on stdout
+Ask an allowed external service and wait for the answer on stdout
 
 Usage: `agentdesk ask-external [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--from <FROM>` (required) | `String` |  | Calling agent id, listed in remote_agents.callers |
-| `--service <SERVICE>` | `String` | `dot` | dot, grokbot or pickle (Grok Bot and Pickle only search and read) |
+| `--service <SERVICE>` | `String` | `dot` | Service allowed for this caller (Grok Bot and pickup accounts only search and read) |
 | `--message <MESSAGE>` | `String` |  | Question text, or - to read it from stdin and keep it out of the process list |
 | `--request-id <REQUEST_ID>` | `Uuid` |  | Request to keep waiting for. Add the same --message if the server never stored it |
 | `--wait <WAIT>` | `u64` | `90` | Seconds to wait for the final answer |

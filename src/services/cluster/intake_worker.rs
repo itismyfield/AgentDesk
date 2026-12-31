@@ -260,7 +260,7 @@ async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
     held.sort_unstable();
     held.dedup();
     let claim_started = std::time::Instant::now();
-    let o_home_only = intake_route::worker_required(provider)
+    let o_home_only = crate::services::tui_o::channel_policy::boot().is_some()
         && !super::intake_router_hook::effective_intake_routing_config()
             .worker_consumer_should_spawn();
     let claimed = claim_pending_for_worker(

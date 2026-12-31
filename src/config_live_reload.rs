@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use notify::{EventKind, PollWatcher, RecursiveMode, Watcher};
@@ -12,8 +12,6 @@ use crate::config::runtime_settings::BootWriterReader;
 #[cfg(test)]
 #[path = "config/poll_watcher_tests.rs"]
 mod poll_watcher_tests;
-
-static LIVE: OnceLock<RwLock<Option<Arc<Config>>>> = OnceLock::new();
 
 static LIVE_UPDATES: OnceLock<tokio::sync::watch::Sender<Option<Arc<Config>>>> = OnceLock::new();
 
@@ -37,11 +35,7 @@ pub fn install(config: Config) {
 }
 
 pub fn current() -> Option<Arc<Config>> {
-    LIVE.get().and_then(|lock| {
-        lock.read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    })
+    LIVE_UPDATES.get()?.borrow().clone()
 }
 
 pub fn default_channel_provider() -> Option<crate::domain::provider::ProviderKind> {
@@ -74,6 +68,37 @@ pub(crate) fn graceful_fallback_config(path_display: &str, reason: String) -> Co
     Config::default()
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct ChannelUpdates(tokio::sync::Mutex<std::sync::Weak<Config>>);
+
+impl ChannelUpdates {
+    pub(crate) async fn reconcile_channels(
+        &self,
+        config: &Arc<Config>,
+        apply: impl AsyncFnOnce() -> anyhow::Result<bool>,
+    ) -> bool {
+        let Ok(mut applied) = self.0.try_lock() else {
+            return false;
+        };
+        if std::ptr::eq(applied.as_ptr(), Arc::as_ptr(config)) {
+            return true;
+        }
+        if !current().is_some_and(|live| Arc::ptr_eq(&live, config)) {
+            return false;
+        }
+        match apply().await {
+            Ok(false) => return false,
+            Ok(true) => {}
+            Err(error) => {
+                tracing::warn!(%error, "keeping previous input channel policy");
+                return false;
+            }
+        }
+        *applied = Arc::downgrade(config);
+        true
+    }
+}
+
 pub fn subscribe() -> tokio::sync::watch::Receiver<Option<Arc<Config>>> {
     LIVE_UPDATES
         .get_or_init(|| tokio::sync::watch::channel(None).0)
@@ -93,10 +118,6 @@ pub fn ops_alerts_since() -> Option<(i64, bool)> {
 }
 
 fn publish(config: Option<Arc<Config>>) {
-    let mut live = LIVE
-        .get_or_init(|| RwLock::new(config.clone()))
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let enabled = config
         .as_ref()
         .is_some_and(|c| c.workspaces.values().any(|s| s.ops_alerts));
@@ -106,9 +127,7 @@ fn publish(config: Option<Arc<Config>>) {
         0
     };
     INITIAL_OPS.get_or_init(|| since);
-    *live = config.clone();
     OPS_SINCE.store(since, Ordering::Release);
-    drop(live);
     LIVE_UPDATES
         .get_or_init(|| tokio::sync::watch::channel(None).0)
         .send_replace(config);

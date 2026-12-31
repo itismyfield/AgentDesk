@@ -140,6 +140,13 @@ impl HostedObservation {
             .then_some(record)
     }
 
+    pub fn disconnected_managed(&self) -> Option<&HostedExecution> {
+        self.disconnected_retired().filter(|record| {
+            record.external().is_none()
+                && (record.direct || record.location.is_some() || record.expected.is_none())
+        })
+    }
+
     pub async fn reread_live_pg(
         &self,
         pool: &PgPool,
@@ -245,17 +252,35 @@ pub async fn load_channel_hosted_executions_pg(
     if channels.is_empty() {
         return HashMap::new();
     }
-    let all_unknown = |detail: String| {
-        let unknown = |channel: &u64| (*channel, HostedLookup::Unknown(detail.clone()));
-        channels.iter().map(unknown).collect()
-    };
+    let mut result: HashMap<_, _> = channels
+        .iter()
+        .map(|id| (*id, HostedLookup::Missing))
+        .collect();
+    match load_mailbox_executions_pg(pool, provider, token_hash, channels).await {
+        Ok(rows) => result.extend(
+            rows.into_iter()
+                .map(|(channel, (lookup, _))| (channel, lookup)),
+        ),
+        Err(error) => result
+            .values_mut()
+            .for_each(|value| *value = HostedLookup::Unknown(error.clone())),
+    }
+    result
+}
+
+pub async fn load_mailbox_executions_pg(
+    pool: &PgPool,
+    provider: &str,
+    token_hash: &str,
+    channels: &[u64],
+) -> Result<HashMap<u64, (HostedLookup, String)>, String> {
     if !filled(&[provider, token_hash]) {
-        return all_unknown("incomplete hosted execution lookup key".to_string());
+        return Err("incomplete hosted execution lookup key".to_string());
     }
     let keys: Vec<String> = channels.iter().map(u64::to_string).collect();
     let rows = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
-                hosted_execution, status
+                hosted_execution, status, id::text || '/' || xmin::text AS revision
          FROM sessions
          WHERE identity_kind = 'discord_channel' AND provider = $1
            AND discord_token_hash = $3 AND channel_id = ANY($2)",
@@ -264,25 +289,19 @@ pub async fn load_channel_hosted_executions_pg(
     .bind(&keys)
     .bind(token_hash)
     .fetch_all(pool)
-    .await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(error) => return all_unknown(format!("load channel hosted executions: {error}")),
-    };
-    let mut result: HashMap<_, _> = channels
-        .iter()
-        .map(|id| (*id, HostedLookup::Missing))
-        .collect();
+    .await
+    .map_err(|error| format!("load channel hosted executions: {error}"))?;
+    let mut result = HashMap::new();
     for row in rows {
-        let channel: String = match row.try_get("channel_id") {
-            Ok(channel) => channel,
-            Err(error) => return all_unknown(format!("decode hosted execution: {error}")),
-        };
+        let (channel, revision): (String, String) = row
+            .try_get("channel_id")
+            .and_then(|id| Ok((id, row.try_get("revision")?)))
+            .map_err(|error| format!("decode hosted execution: {error}"))?;
         if let Ok(id) = channel.parse::<u64>() {
-            result.insert(id, HostedLookup::from_session_row(&row));
+            result.insert(id, (HostedLookup::from_session_row(&row), revision));
         }
     }
-    result
+    Ok(result)
 }
 
 async fn load_hosted_row_pg(pool: &PgPool, session_id: i64) -> HostedLookup {
@@ -408,7 +427,7 @@ pub async fn install_pending_pg(
     next: HostedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_install(&observed.record, next)?;
-    compare_and_set_pg(pool, observed, &next, None).await
+    compare_and_set_pg(pool, observed, &next, None, false).await
 }
 
 pub async fn record_launch_evidence_pg(
@@ -429,7 +448,7 @@ pub async fn record_launch_evidence_pg(
         fill_once(&mut next.location, location)?;
     }
     fill_once(&mut next.expected, expected)?;
-    compare_and_set_pg(pool, observed, &next, None).await
+    compare_and_set_pg(pool, observed, &next, None, false).await
 }
 
 pub async fn bind_pg(
@@ -480,7 +499,8 @@ pub async fn bind_published_source_pg(
             .await
             .map_err(|error| HostedTransitionError::Database(error.to_string()))?;
     let database = |error: sqlx::Error| HostedTransitionError::Database(error.to_string());
-    if compare_and_set_pg(&mut *tx, observed, &next, None).await? != HostedCasOutcome::Written
+    if compare_and_set_pg(&mut *tx, observed, &next, None, false).await?
+        != HostedCasOutcome::Written
         || !resume_plan::complete_operator_bind_pg(
             &mut tx,
             observed.session_id,
@@ -524,7 +544,22 @@ pub async fn retire_turn_pg<'e>(
         execution_nonce,
         HostedState::Retired,
     )?;
-    compare_and_set_pg(executor, observed, &next, ended_dispatch).await
+    compare_and_set_pg(executor, observed, &next, ended_dispatch, false).await
+}
+
+pub async fn retire_before_disconnect_pg(
+    pool: &PgPool,
+    observed: &HostedObservation,
+    owner: &HostedOwner,
+    execution_nonce: &str,
+) -> Result<HostedCasOutcome, HostedTransitionError> {
+    let next = plan_state_change(
+        &observed.record,
+        owner,
+        execution_nonce,
+        HostedState::Retired,
+    )?;
+    compare_and_set_pg(pool, observed, &next, None, true).await
 }
 
 fn plan_install(
@@ -615,6 +650,7 @@ async fn compare_and_set_pg<'e>(
     observed: &HostedObservation,
     next: &HostedExecution,
     ended_dispatch: Option<Option<&str>>,
+    defer_disconnect: bool,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     if !next.is_consistent() {
         return Err(HostedTransitionError::Incomplete);
@@ -625,7 +661,7 @@ async fn compare_and_set_pg<'e>(
     let updated = sqlx::query(
         "UPDATE sessions SET hosted_execution = $2, (status, active_dispatch_id) = (
             SELECT CASE WHEN terminal THEN 'disconnected'
-                        WHEN status = 'idle' THEN session_idle_status(sessions, $2)
+                        WHEN status = 'idle' AND NOT $9::BOOLEAN THEN session_idle_status(sessions, $2)
                         ELSE sessions.status END,
                    CASE WHEN terminal THEN NULL ELSE sessions.active_dispatch_id END
             FROM (SELECT $7::BOOLEAN AND (active_dispatch_id IS NULL OR active_dispatch_id = $8::TEXT)
@@ -646,6 +682,7 @@ async fn compare_and_set_pg<'e>(
     .bind(&next.owner.channel_id)
     .bind(ended_dispatch.is_some())
     .bind(ended_dispatch.flatten())
+    .bind(defer_disconnect)
     .execute(executor)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;

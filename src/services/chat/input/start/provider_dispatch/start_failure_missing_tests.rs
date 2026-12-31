@@ -895,7 +895,11 @@ fn first_screen(id: u64, project: bool, answer: Answer) {
                 "{card}"
             );
             desk.answerable(1).await;
-            let owner = CHOICE_WINDOWS.borrow()[&id].as_ref().unwrap().owner.clone();
+            let owner = CHOICE_WINDOWS.borrow().active[&id]
+                .as_ref()
+                .unwrap()
+                .owner
+                .clone();
             let nonce = desk.nonce.clone();
             let cause = if project {
                 RetryWaitCause::PendingUnstarted { nonce }

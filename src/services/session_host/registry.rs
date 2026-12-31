@@ -373,18 +373,17 @@ pub struct CoreExecution {
     pub(super) cancel_pin: parking_lot::Mutex<Option<MutationPermit>>,
 }
 
-#[cfg(unix)]
-pub async fn retired_ended(record: &HostedExecution) -> bool {
-    record.on_retired_host() || matches!(execution_ended(record).await, Ok(Some(true)))
-}
-
-#[cfg(unix)]
 pub async fn execution_ended(
     record: &HostedExecution,
 ) -> Result<Option<bool>, tokio::task::JoinError> {
     let node = local_node();
     let record = record.clone();
-    tokio::task::spawn_blocking(move || Some(CoreExecution::on_node(&record, &node?)?.gone())).await
+    tokio::task::spawn_blocking(move || match recorded_on(&record, node.as_deref()).0 {
+        HostLiveness::DeadOrAbsent => Some(true),
+        HostLiveness::Live => Some(false),
+        HostLiveness::ProbeError => None,
+    })
+    .await
 }
 
 #[derive(Debug)]
@@ -756,12 +755,103 @@ pub(crate) fn process_liveness(process: &ProcessStamp) -> HostLiveness {
     }
 }
 
-pub fn recorded_liveness(record: &HostedExecution) -> HostLiveness {
-    let here = || local_node().as_deref() == Some(record.owner.owner_node.as_str());
-    match &record.expected {
-        Some(expected) if record.direct && here() => process_liveness(&expected.root),
-        _ => CoreExecution::of(record).map_or(HostLiveness::ProbeError, |core| core.liveness()),
+pub fn recorded_liveness_reader(
+    record: &HostedExecution,
+) -> Option<Box<dyn Fn() -> HostLiveness + Send>> {
+    if !record.direct && !record.on_retired_host() && !record.retired_without_evidence() {
+        record.expected.as_ref()?;
     }
+    let node = local_node();
+    let record = record.clone();
+    Some(Box::new(move || recorded_on(&record, node.as_deref()).0))
+}
+
+pub fn recorded_liveness(record: &HostedExecution) -> HostLiveness {
+    recorded_on(record, local_node().as_deref()).0
+}
+
+fn relay_process(record: &HostedExecution) -> std::io::Result<Option<ProcessStamp>> {
+    if let Some(expected) = &record.expected {
+        return Ok(Some(expected.root.clone()));
+    }
+    match crate::services::hosted_launch::read_relay_spec(record) {
+        Ok(Some(spec)) => spec.process(),
+        Ok(None) => Err(std::io::Error::other("relay identity changed")),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && record.retired_without_evidence() =>
+        {
+            crate::services::agy_acp::relay::launch::Spec::retired_process(
+                &record.owner.runtime_root,
+                &record.execution_nonce,
+            )
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn recorded_root_on(
+    record: &HostedExecution,
+    node: Option<&str>,
+) -> (HostLiveness, Option<ProcessStamp>) {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::hosted_launch::{relay_inactive, unplaced};
+    use HostLiveness::{DeadOrAbsent, ProbeError};
+    if record.on_retired_host() {
+        return (DeadOrAbsent, None);
+    }
+    let owner = &record.owner;
+    if node != Some(owner.owner_node.as_str())
+        || (record.direct
+            && record.state == HostedState::Pending
+            && unplaced::launch_in_flight(&record.execution_nonce))
+    {
+        return (ProbeError, None);
+    }
+    if record.direct {
+        match relay_process(record) {
+            Ok(Some(process)) => (process_liveness(&process), Some(process)),
+            Ok(None)
+                if record.retired_without_evidence()
+                    || matches!(relay_inactive(record), Ok(true)) =>
+            {
+                (DeadOrAbsent, None)
+            }
+            _ => (ProbeError, None),
+        }
+    } else if record.retired_without_evidence() {
+        (DeadOrAbsent, None)
+    } else {
+        let live = CoreExecution::on_node(record, &owner.owner_node)
+            .map_or(ProbeError, |core| core.liveness());
+        (live, None)
+    }
+}
+
+pub fn recorded_root_liveness(record: &HostedExecution) -> HostLiveness {
+    recorded_root_on(record, local_node().as_deref()).0
+}
+
+pub fn relay_root_ended(record: &HostedExecution) -> bool {
+    record.is_recorded() && recorded_root_liveness(record) == HostLiveness::DeadOrAbsent
+}
+
+pub(crate) fn recorded_on(
+    record: &HostedExecution,
+    node: Option<&str>,
+) -> (HostLiveness, Option<ProcessStamp>) {
+    let (observed, root) = recorded_root_on(record, node);
+    #[cfg(unix)]
+    if observed == HostLiveness::DeadOrAbsent && record.is_recorded() && !record.on_retired_host() {
+        let owner = &record.owner;
+        use crate::services::agy_acp::relay::launch::Spec;
+        return match Spec::children_running(&owner.runtime_root, &record.execution_nonce) {
+            Ok(false) => (HostLiveness::DeadOrAbsent, root),
+            Ok(true) => (HostLiveness::Live, None),
+            Err(_) => (HostLiveness::ProbeError, None),
+        };
+    }
+    (observed, root)
 }
 
 pub fn agy_process_ended(record: &HostedExecution) -> bool {
@@ -782,17 +872,12 @@ pub fn keeps_turn_target(record: &HostedExecution) -> bool {
 }
 
 pub async fn execution_alive(record: &HostedExecution) -> bool {
-    let record = record.clone();
-    let read =
-        tokio::task::spawn_blocking(move || recorded_liveness(&record) == HostLiveness::Live);
-    read.await.unwrap_or(false)
+    matches!(execution_ended(record).await, Ok(Some(false)))
 }
 
 pub async fn wait_ended(record: &HostedExecution) {
     loop {
-        let observed = record.clone();
-        let ended = tokio::task::spawn_blocking(move || agy_process_ended(&observed));
-        if ended.await.unwrap_or(false) {
+        if matches!(execution_ended(record).await, Ok(Some(true))) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -800,16 +885,15 @@ pub async fn wait_ended(record: &HostedExecution) {
 }
 
 pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Send>> {
-    let expected = record.expected.clone()?;
-    let read: Box<dyn Fn() -> HostLiveness + Send> = if record.direct {
-        let record = record.clone();
-        Box::new(move || recorded_liveness(&record))
-    } else {
-        let core = CoreExecution::of(record)?;
-        Box::new(move || core.liveness())
-    };
+    let read = recorded_liveness_reader(record)?;
+    let expected = record.expected.clone();
     Some(Box::new(move || {
-        let reading = reading(&expected, read());
+        let live = read();
+        let reading = match &expected {
+            Some(expected) => reading(expected, live),
+            None if live == HostLiveness::DeadOrAbsent => PaneReading::Missing,
+            None => PaneReading::Unreadable("no launch evidence".into()),
+        };
         let ended = matches!(reading, PaneReading::Missing);
         Proof { reading, ended }
     }))

@@ -401,13 +401,16 @@ impl Projection for AgyProjection {
                         .await
                         .allowed_bot_ids
                         .contains(&author.get());
-                    (
-                        text,
-                        (!bot && !text.trim().is_empty())
-                            .then(|| ResendInput::Text(text.to_owned())),
-                    )
+                    let input = if bot {
+                        None
+                    } else if text.trim().is_empty() {
+                        Some(ResendInput::Discord)
+                    } else {
+                        Some(ResendInput::Text(text.to_owned()))
+                    };
+                    (text, input)
                 } else {
-                    (original.as_str(), None)
+                    (original.as_str(), Some(ResendInput::Discord))
                 };
                 if let Err(error) = self
                     .0

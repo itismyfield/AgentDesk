@@ -34,6 +34,7 @@ pub(super) fn turn_nonce_guard_matches(
 }
 
 pub(super) enum ReleaseCommit {
+    EndedMailbox(String),
     #[cfg(unix)]
     Native(
         Box<(
@@ -114,6 +115,24 @@ impl ChannelMailboxHandle {
         .await
     }
 
+    pub async fn finish_ended_mailbox(
+        &self,
+        actor: Arc<CancelToken>,
+        message: MessageId,
+        session: String,
+        persistence: QueuePersistenceContext,
+    ) -> FinishTurnResult {
+        self.request_finish_if_matches(FinishIfMatches {
+            turn_nonce_guard: TurnNonceGuard::exact(actor.turn_nonce().map(str::to_owned)),
+            expected_actor: Some(actor),
+            expected_user_message_id: message,
+            active_started_before: None,
+            commit: Some(ReleaseCommit::EndedMailbox(session)),
+            persistence,
+        })
+        .await
+    }
+
     pub async fn finish_turn_if_matches(
         &self,
         expected_user_message_id: MessageId,
@@ -184,6 +203,26 @@ pub(super) fn finish_turn_if_matches(
         return;
     }
     let allowed = match commit {
+        Some(ReleaseCommit::EndedMailbox(session)) => {
+            if state.active_turn_kind.is_background()
+                || state.recovery_started_at.is_some()
+                || state.v2_queue().is_some_and(|(n, held)| n != 0 || held)
+                || state
+                    .queued_head
+                    .v2
+                    .as_ref()
+                    .is_some_and(|owner| owner.pending.is_some())
+                || state
+                    .cancel_token
+                    .as_ref()
+                    .and_then(|token| token.tmux_session_name())
+                    != Some(session)
+            {
+                let _ = reply.send(state.finish_status());
+                return;
+            }
+            state.permit_ordinary_release()
+        }
         #[cfg(unix)]
         Some(ReleaseCommit::Native(release, pending_notice)) => {
             let (claim, (key, originals)) = *release;

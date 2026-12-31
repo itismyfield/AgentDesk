@@ -617,6 +617,33 @@ async fn paste_busy(
         }
     }
     let payload = crate::services::tui_input::human_frame::joined_body(&bodies.join("\n\n"));
+    if let (Some(pool), Some(shared)) = (&pool, &runtime) {
+        use crate::services::chat::input::dispatch::replay_admission::discord_input;
+        use crate::services::cluster::intake_router_hook::owner_record::input_start::admit_busy;
+        let inputs = std::iter::once(head).chain(claim.followers()).map(|item| {
+            let input = discord_input(
+                provider.as_str(),
+                channel,
+                item.message_id,
+                item.source_message_ids.iter().copied(),
+                &item.text,
+            );
+            let key = json!([
+                shared.token_hash,
+                item.queued_generation,
+                item.created_at_wall_time_ms
+            ]);
+            (input, key)
+        });
+        let writer = crate::services::tui_o::cutover::intake_route::input_writer;
+        if let Err(error) = admit_busy(pool, inputs, writer).await {
+            let _ = settled.send(Err(Failure::veto(NoKey::new(
+                Cause::FrontChanged,
+                error.to_string(),
+            ))));
+            return None;
+        }
+    }
     if let Some(shared) = &runtime
         && shared.outbound().is_ok()
     {

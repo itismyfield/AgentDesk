@@ -659,6 +659,23 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
         }
         let started = std::time::Instant::now();
         let time_left = || Duration::from_secs(5).saturating_sub(started.elapsed());
+        for expected in [first, second] {
+            cleanup::advance_pending(pool, name).await.unwrap();
+            let receive = async || {
+                claim().await.unwrap().ok_or_else(|| {
+                    format!("{name} thread {channel} missing {expected}, live={live} late={late}")
+                })
+            };
+            let row = poll_within(receive, time_left(), "remote thread delivery")
+                .await
+                .unwrap();
+            assert_eq!(row.channel_id, channel.to_string());
+            assert_eq!(row.user_msg_id, expected.to_string());
+            assert_eq!(row.user_text, human(channel, expected).content);
+            assert!(outbox::mark_accepted(pool, row.id, "worker").await.unwrap());
+            assert!(outbox::mark_spawned(pool, row.id, "worker").await.unwrap());
+            assert!(outbox::mark_done(pool, row.id, "worker").await.unwrap());
+        }
         let drained = poll_within(
             async || {
                 let remaining = chat::mailbox_snapshot(&fx.shared, channel)
@@ -673,22 +690,6 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
         )
         .await;
         assert!(drained.is_ok(), "late={late} {drained:?} {}", logs.finish());
-        for expected in [first, second] {
-            cleanup::advance_pending(pool, name).await.unwrap();
-            let receive = async || {
-                claim().await.unwrap().ok_or_else(|| {
-                    format!("{name} thread {channel} missing {expected}, live={live} late={late}")
-                })
-            };
-            let row = poll_within(receive, time_left(), "remote thread delivery")
-                .await
-                .unwrap();
-            assert_eq!(row.channel_id, channel.to_string());
-            assert_eq!(row.user_msg_id, expected.to_string());
-            assert!(outbox::mark_accepted(pool, row.id, "worker").await.unwrap());
-            assert!(outbox::mark_spawned(pool, row.id, "worker").await.unwrap());
-            assert!(outbox::mark_done(pool, row.id, "worker").await.unwrap());
-        }
         run_catch_up_sweep(CatchUpDeps::new(&api, &fx.shared, &fx.provider)).await;
         cleanup::advance_pending(pool, name).await.unwrap();
         assert!(claim().await.unwrap().is_none());

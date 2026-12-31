@@ -5,10 +5,16 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::session_host::model::HostKey;
 use crate::services::session_host::registry;
 use adk_runtime::services::agent_protocol::choice::ChoiceRequest;
+use std::sync::OnceLock;
 use tokio::sync::watch;
 
-pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWindow>>>> =
-    LazyLock::new(Default::default);
+#[derive(Default)]
+pub struct ChoiceWindows {
+    pub active: HashMap<u64, Option<ChoiceWindow>>,
+    reports: HashMap<u64, MenuReport>,
+}
+
+pub static CHOICE_WINDOWS: LazyLock<watch::Sender<ChoiceWindows>> = LazyLock::new(Default::default);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowQuestion {
@@ -25,20 +31,101 @@ pub enum QuestionInput {
     CursorAndEnter,
 }
 
-pub(in crate::services::chat) fn screen_question(
-    provider: &str,
-    core: &CoreExecution,
-    status: &Osc7501Record,
-) -> Result<Option<WindowQuestion>, HostError> {
-    Ok(visible_menu(provider, core, status)?.map(|(question, _)| question))
+type ScreenQuestion = Result<Option<WindowQuestion>, HostError>;
+
+struct MenuReport {
+    owner: HostedOwner,
+    nonce: String,
+    status: Osc7501Record,
+    question: Arc<OnceLock<ScreenQuestion>>,
 }
+
+fn dialog(provider: &str, status: &Osc7501Record) -> bool {
+    provider == "claude"
+        && status.state == Osc7501State::Blocked
+        && status.kind.is_none()
+        && status.says("dialog open")
+}
+
+pub(in crate::services::chat) fn screen_question(
+    run: &HostedExecution,
+    core: Option<&CoreExecution>,
+    status: Option<&Osc7501Record>,
+) -> ScreenQuestion {
+    let (Some(core), Some(status), Ok(channel)) = (core, status, run.owner.channel_id.parse())
+    else {
+        return Ok(None);
+    };
+    let provider = run.owner.provider.as_str();
+    let blocked = dialog(provider, status);
+    let resting = matches!(status.state, Osc7501State::Idle | Osc7501State::Done)
+        && status.kind.is_none()
+        && !status.says("dialog open");
+    if !(blocked || resting)
+        || status.window_stamp().is_none()
+        || run.state != HostedState::Bound
+        || run.external().is_some()
+        || !(matches!(provider, "claude" | "codex")
+            || provider == ProviderKind::Antigravity.as_str())
+        || permission_open(core.execution_nonce())
+    {
+        return Ok(None);
+    }
+    let read = || visible_menu(provider, core, status).map(|menu| menu.map(|(q, _)| q));
+    if !blocked {
+        return read();
+    }
+    let mut question = Arc::<OnceLock<ScreenQuestion>>::default();
+    CHOICE_WINDOWS.send_if_modified(|windows| {
+        if let Some(report) = windows.reports.get(&channel)
+            && report.nonce == run.execution_nonce
+            && report.owner == run.owner
+            && report.status == *status
+            && report.status.window_stamp() == status.window_stamp()
+        {
+            question = report.question.clone();
+        } else {
+            windows.reports.insert(
+                channel,
+                MenuReport {
+                    owner: run.owner.clone(),
+                    nonce: run.execution_nonce.clone(),
+                    status: status.clone(),
+                    question: question.clone(),
+                },
+            );
+        }
+        false
+    });
+    question
+        .get_or_init(|| {
+            let result = read();
+            match result {
+                Ok(None) => {
+                    tracing::warn!("Claude dialog layout did not match, no choice card")
+                }
+                Err(_) => {
+                    tracing::warn!("Claude dialog unavailable, no choice card");
+                    return Ok(None);
+                }
+                _ => {}
+            }
+            result
+        })
+        .clone()
+}
+
+const CLAUDE_LIMIT: &str = "What do you want to do?";
+const WAIT: &str = "Stop and wait for limit to reset";
+const CONTINUE: &str = "Wait here, then continue";
+const AUTO: &str = "Wait here, then continue automatically";
 
 fn visible_menu(
     provider: &str,
     core: &CoreExecution,
     status: &Osc7501Record,
 ) -> Result<Option<(WindowQuestion, usize)>, HostError> {
-    let Some(stamp) = status.window_stamp().filter(|_| status.rests()) else {
+    let Some(stamp) = status.window_stamp() else {
         return Ok(None);
     };
     let screen = core.host().visible_screen(core.session())?;
@@ -47,14 +134,16 @@ fn visible_menu(
     } else {
         QuestionInput::Number
     };
-    let menu = screen.as_deref().and_then(|text| menu(provider, text));
+    let menu = screen
+        .as_deref()
+        .and_then(|text| menu(provider, dialog(provider, status), text));
     Ok(menu.map(|(question, cursor)| {
         let request = (stamp as u64, String::new(), question);
         (WindowQuestion { request, input }, cursor)
     }))
 }
 
-fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
+fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, usize)> {
     use regex::Regex;
     static CLAUDE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -62,6 +151,23 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
             r"((?: *(?:❯ )?[1-9]\. +\S[^\n]*\n){2,9})",
             r"(?: *(?:[^\s0-9❯][^\n]*)?\n)*",
             r" *↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\s*\z"
+        ))
+        .unwrap()
+    });
+    static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^ *(What do you want to do\?) *\n\s*?",
+            r"((?: *(?:❯ )?[1-9]\. +\S[^\n]*\n(?: {5,}\S[^\n]*\n)*){1,9})",
+            r"\s*enter to confirm · esc to cancel\s*\z"
+        ))
+        .unwrap()
+    });
+    static PAUSED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^ *(Session paused *\n\s*\S[^\n]*safeguards flagged this (?:message|session)\.[^\n]*\n",
+            r"(?: *\n| +[^\s❯0-9][^\n]*\n){0,12}?)",
+            r"( *(?:❯ )?1\. Switch to \S[^\n]*\n *(?:❯ )?2\. Edit prompt and retry[^\n]*\n)",
+            r"\s*enter to confirm · esc to cancel\s*\z"
         ))
         .unwrap()
     });
@@ -102,6 +208,7 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
     });
     let numbered = provider != ProviderKind::Antigravity.as_str();
     let menu = match provider {
+        "claude" if blocked => LIMIT.captures(screen).or_else(|| PAUSED.captures(screen)),
         "claude" => CLAUDE.captures(screen),
         "codex" => CODEX.captures(screen).or_else(|| EFFORT.captures(screen)),
         _ if !numbered => AGY.captures(screen),
@@ -114,6 +221,7 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
         return None;
     };
     let mut options: Vec<(String, String)> = Vec::new();
+    let mut label_at = 0;
     for (_, line) in rows() {
         let row = line.trim().trim_start_matches(cursor).trim_start();
         if !numbered {
@@ -123,18 +231,41 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
         }
         let Some(text) = row.strip_prefix(&format!("{}. ", options.len() + 1)) else {
             let (label, about) = options.last_mut()?;
-            let wraps_label = !line.starts_with("      ");
+            let text = line.trim_start();
+            if !line.starts_with("     ")
+                || text.starts_with(cursor)
+                || text
+                    .split_once(". ")
+                    .is_some_and(|(n, _)| n.parse::<usize>().is_ok())
+            {
+                return None;
+            }
+            let wraps_label = line.len() - text.len() <= label_at;
             let wrapped = if wraps_label { label } else { about };
             wrapped.push(' ');
-            wrapped.push_str(line.strip_prefix("     ")?.trim());
+            wrapped.push_str(text.trim_end());
             continue;
         };
         let text = text.trim_start();
+        label_at = line.trim_end().chars().count() - text.chars().count();
         let (label, about) = text.split_once("  ").unwrap_or((text, ""));
         options.push((label.to_owned(), about.trim_start().to_owned()));
     }
+    if blocked
+        && menu[1].trim() == CLAUDE_LIMIT
+        && !options.iter().any(|(label, detail)| {
+            matches!(label.as_str(), WAIT | CONTINUE | AUTO) && detail.is_empty()
+        })
+    {
+        return None;
+    }
     let question = ChoiceRequest::Question {
-        title: menu[1].to_owned(),
+        title: menu[1]
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
         options,
         multiple: false,
     };
@@ -164,6 +295,38 @@ impl ChoiceWindow {
         })
     }
 
+    pub fn claude_dialog(&self) -> bool {
+        self.record
+            .as_ref()
+            .is_some_and(|r| dialog(&self.owner.provider, r))
+    }
+
+    pub fn takes_button(&self, label: &str, detail: &str) -> bool {
+        use regex::Regex;
+        if !self.reads_screen() {
+            return true;
+        }
+        if self.claude_dialog() {
+            static MODEL: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"\A(?:Switch to|Edit prompt and retry with) (?:Opus|Sonnet|Haiku|Fable) [0-9]+\.[0-9]+\z").unwrap()
+            });
+            return detail.is_empty()
+                && (matches!(
+                    label,
+                    WAIT | CONTINUE
+                        | AUTO
+                        | "Continue automatically"
+                        | "Don't continue automatically"
+                        | "Do not continue automatically"
+                        | "Edit prompt and retry"
+                ) || MODEL.is_match(label));
+        }
+        static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)\b(?:account|billing|buy|credits?|log ?in|pay(?:ment)?|plans?|sign ?in|subscribe|upgrade|verify)\b").unwrap()
+        });
+        !ACCOUNT.is_match(label) && !ACCOUNT.is_match(detail)
+    }
+
     pub fn answers_with(&self, input: QuestionInput) -> bool {
         self.question.as_ref().is_some_and(|q| q.input == input)
     }
@@ -172,17 +335,23 @@ impl ChoiceWindow {
         self.answers_with(QuestionInput::Number) || self.answers_with(QuestionInput::CursorAndEnter)
     }
 
+    pub(in crate::services::chat) fn recheck_menu(
+        &self,
+        core: &CoreExecution,
+    ) -> Result<Option<(WindowQuestion, usize)>, HostError> {
+        let Some(record) = &self.record else {
+            return Ok(None);
+        };
+        let seen = visible_menu(&self.owner.provider, core, record)?;
+        Ok(seen.filter(|(question, _)| self.question.as_ref() == Some(question)))
+    }
+
     pub fn menu_keys(
         &self,
         core: &CoreExecution,
         number: usize,
     ) -> Result<Option<Vec<HostKey>>, HostError> {
-        let Some(record) = &self.record else {
-            return Ok(None);
-        };
-        let seen = visible_menu(&self.owner.provider, core, record)?;
-        let same = seen.filter(|(question, _)| self.question.as_ref() == Some(question));
-        Ok(same.and_then(|(question, cursor)| {
+        Ok(self.recheck_menu(core)?.and_then(|(question, cursor)| {
             if question.input == QuestionInput::Number {
                 return HostKey::digit(number).map(|key| vec![key]);
             }
@@ -198,12 +367,7 @@ impl ChoiceWindow {
         }))
     }
 
-    pub fn current_question(&self, channel: u64, core: &CoreExecution) -> Option<bool> {
-        if self.reads_screen() {
-            let visible =
-                screen_question(&self.owner.provider, core, self.record.as_ref()?).ok()?;
-            return Some(self.question == visible);
-        }
+    pub fn current_question(&self, channel: u64) -> Option<bool> {
         let watch = lock(&WATCHES).get(&channel)?.clone();
         let watch = lock(&watch);
         let facts = watch.facts()?;
@@ -228,7 +392,7 @@ pub fn trust_window_text(record: &HostedExecution) -> Option<String> {
     let channel = owner.channel_id.parse::<u64>().ok()?;
     {
         let windows = CHOICE_WINDOWS.borrow();
-        let current = windows.get(&channel)?.as_ref()?;
+        let current = windows.active.get(&channel)?.as_ref()?;
         if current.nonce != record.execution_nonce
             || current.owner != *owner
             || current.location != record.location
@@ -310,16 +474,23 @@ fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<WindowQuestion
 
 pub(super) fn clear(channel: u64, nonce: &str) {
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        let current = windows.get(&channel).and_then(Option::as_ref);
+        let current = windows.active.get(&channel).and_then(Option::as_ref);
         current.is_none_or(|window| window.nonce == nonce)
-            && windows.insert(channel, None) != Some(None)
+            && windows.active.insert(channel, None) != Some(None)
     });
 }
 
 pub(in crate::services::chat) fn forget_execution(channel: u64, nonce: &str) {
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        matches!(windows.get(&channel), Some(Some(w)) if w.nonce == nonce)
-            && windows.remove(&channel).is_some()
+        if windows
+            .reports
+            .get(&channel)
+            .is_some_and(|r| r.nonce == nonce)
+        {
+            windows.reports.remove(&channel);
+        }
+        matches!(windows.active.get(&channel), Some(Some(w)) if w.nonce == nonce)
+            && windows.active.remove(&channel).is_some()
     });
 }
 
@@ -392,7 +563,7 @@ fn show(
     question: Option<WindowQuestion>,
 ) {
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        if let Some(Some(last)) = windows.get_mut(&channel)
+        if let Some(Some(last)) = windows.active.get_mut(&channel)
             && last.first_screen == first_screen
             && last.nonce == nonce
             && last.owner == *owner
@@ -416,17 +587,24 @@ fn show(
             record: record.cloned(),
             question,
         };
-        windows.insert(channel, Some(window));
+        windows.active.insert(channel, Some(window));
         true
     });
 }
 
 pub(in crate::services::chat::watch) fn forget(channel: u64, bot: &str, provider: &str) {
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        let known = windows.get(&channel).and_then(Option::as_ref);
-        known.is_none_or(|window| {
-            window.owner.discord_token_hash == bot && window.owner.provider == provider
-        }) && windows.remove(&channel).is_some()
+        let ours =
+            |owner: &HostedOwner| owner.discord_token_hash == bot && owner.provider == provider;
+        if windows
+            .reports
+            .get(&channel)
+            .is_some_and(|r| ours(&r.owner))
+        {
+            windows.reports.remove(&channel);
+        }
+        let known = windows.active.get(&channel).and_then(Option::as_ref);
+        known.is_none_or(|window| ours(&window.owner)) && windows.active.remove(&channel).is_some()
     });
 }
 

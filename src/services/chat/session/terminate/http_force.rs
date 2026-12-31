@@ -73,8 +73,8 @@ where
                 shared,
                 &pool,
                 TerminateScope {
+                    resume_retired: expected.dispatch.is_none(),
                     expected: Some(expected),
-                    resume_retired: false,
                     proof: ExplicitProof::Recorded,
                     never_started: None,
                     transition,

@@ -892,9 +892,6 @@ class ReleasePackagingTests(unittest.TestCase):
         seed = tempfile.TemporaryDirectory()
         cls.addClassCleanup(seed.cleanup)
         cls.seed = Path(seed.name)
-        # git archive honors the revision's EOL rules. Match the LF checkout
-        # even on Windows, including files synthesized before the first commit.
-        shutil.copyfile(ROOT / ".gitattributes", cls.seed / ".gitattributes")
         for name, text in {
             "Cargo.toml": '[package]\nname="agentdesk"\nversion="1.2.3"\n',
             "Cargo.lock": "version = 4\n",
@@ -915,7 +912,7 @@ class ReleasePackagingTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
                 path.write_bytes(b"runtime fixture\n")
-        for relative in ("scripts/runtime-assets.txt", "scripts/install_runtime_assets.py"):
+        for relative in (".gitattributes", "scripts/runtime-assets.txt", "scripts/install_runtime_assets.py"):
             shutil.copyfile(ROOT / relative, cls.seed / relative)
         for relative in packaging.WSL_ACP:
             (cls.seed / relative).parent.mkdir(parents=True, exist_ok=True)
