@@ -105,12 +105,12 @@ impl Desktop {
             return Err(window_missing());
         }
         match space {
-            Some(space) => self.space(space, false).await,
+            Some(space) => self.space(space, false).await.map(drop),
             None => Ok(()),
         }
     }
 
-    async fn space(&self, space: &mut Space, open: bool) -> Result<(), Reply> {
+    async fn space(&self, space: &mut Space, open: bool) -> Result<Vec<String>, Reply> {
         let unread = || {
             failed(
                 "ego lite 작업 공간을 읽지 못했어요.",
@@ -125,14 +125,14 @@ impl Desktop {
         command.args(["nodejs", "-e", &script]).kill_on_drop(true);
         let output = timeout(Duration::from_secs(8), command.output()).await;
         let output = output.ok().and_then(Result::ok).ok_or_else(unread)?;
-        let result: Value = String::from_utf8_lossy(&output.stdout)
+        let mut result: Value = String::from_utf8_lossy(&output.stdout)
             .lines()
             .find_map(|line| serde_json::from_str(line.strip_prefix("adk:")?).ok())
             .ok_or_else(unread)?;
         match result["fault"].as_str() {
             None => {
-                space.id = result["id"].clone();
-                Ok(())
+                space.id = result["id"].take();
+                serde_json::from_value(result["others"].take()).map_err(|_| unread())
             }
             Some("duplicate") => Err(failed(
                 "이름이 같은 작업 공간이 둘 이상이에요.",
@@ -147,22 +147,36 @@ impl Desktop {
     }
 
     pub async fn show_space(&self, args: &Value, space: &mut Space) -> Result<Instant, Reply> {
-        self.space(space, true).await?;
+        let others = self.space(space, true).await?;
         let plate_gone = Instant::now() + PLATE_LIFE + SECOND;
-        self.enlarge_space(args, plate_gone - 2 * SECOND).await?;
+        self.enlarge_space(args, &space.name, &others, plate_gone - 2 * SECOND)
+            .await?;
         Ok(plate_gone)
     }
 
-    async fn enlarge_space(&self, args: &Value, until: Instant) -> Result<(), Reply> {
+    async fn enlarge_space(
+        &self,
+        args: &Value,
+        name: &str,
+        others: &[String],
+        until: Instant,
+    ) -> Result<(), Reply> {
+        let mut names = vec![SPACE_LIST_BUTTON, name];
+        names.extend(others.iter().map(String::as_str));
+        let query = names.join("|");
         let mut tapped = false;
+        let mut named = false;
         let mut last_click: Option<Instant> = None;
         while Instant::now() < until {
-            if let Some((view, seen)) = self.plate_view(args).await {
+            if let Some((view, seen)) = self.plate_view(args, &query).await {
                 if seen.share >= 0.25 {
                     return Ok(());
                 }
                 let target = if seen.share >= 0.003 {
                     (!std::mem::replace(&mut tapped, true)).then_some(seen.center)
+                } else if !named && let Some(spot) = lone_name(&view, name, others) {
+                    named = true;
+                    Some(spot)
                 } else if last_click.is_none_or(|at| at.elapsed() >= 3 * SECOND) {
                     space_list_button(&view)
                 } else {
@@ -185,13 +199,13 @@ impl Desktop {
         ))
     }
 
-    async fn plate_view(&self, args: &Value) -> Option<(Value, Plate)> {
+    async fn plate_view(&self, args: &Value, query: &str) -> Option<(Value, Plate)> {
         let dir = tempfile::tempdir().ok()?;
         let picture = dir.path().join("window.png");
         let mut args = args.clone();
         args["include_accessibility_tree"] = json!(true);
         args["tree_format"] = json!("elements");
-        args["query"] = json!(SPACE_LIST_BUTTON);
+        args["query"] = json!(query);
         args["max_image_dimension"] = json!(1200);
         args["screenshot_out_file"] = json!(picture);
         let view = call(&self.driver_bin, "get_window_state", args)
@@ -590,7 +604,9 @@ impl Desktop {
 }
 
 const SPACE_JS: &str = r#"
-const rows = (await listTaskSpaces()).filter((space) => space.name === want.name);
+const all = await listTaskSpaces();
+const rows = all.filter((space) => space.name === want.name);
+const others = all.map((space) => space.name).filter((name) => name && name !== want.name);
 let fault = null;
 if (rows.length !== 1) fault = rows.length ? "duplicate" : "missing";
 else if (want.id !== null && want.id !== rows[0].id) fault = "missing";
@@ -617,23 +633,63 @@ else {
     if (open) await task.handOff();
   }
 }
-console.log("adk:" + JSON.stringify({ id: rows[0]?.id ?? null, fault }));
+console.log("adk:" + JSON.stringify({ id: rows[0]?.id ?? null, fault, others }));
 "#;
 
 const SPACE_LIST_BUTTON: &str = "Open Space";
 
-fn space_list_button(view: &Value) -> Option<(f64, f64)> {
-    let rows = view["elements"].as_array()?;
-    let button = rows.iter().find(|row| {
-        row["role"] == "AXButton"
-            && ["label", "title", "description"].iter().any(|key| {
-                row[*key]
-                    .as_str()
-                    .is_some_and(|text| text.starts_with(SPACE_LIST_BUTTON))
-            })
+fn places(view: &Value, wanted: impl Fn(&str) -> bool) -> Vec<Value> {
+    ["elements", "observations"]
+        .iter()
+        .filter_map(|key| view[*key].as_array())
+        .flatten()
+        .filter(|row| !matches!(row["role"].as_str(), Some("AXWindow" | "AXWebArea")))
+        .filter(|row| {
+            ["label", "title", "value", "description"]
+                .iter()
+                .any(|key| row[*key].as_str().is_some_and(&wanted))
+        })
+        .filter_map(|row| picture_rect(view, row))
+        .collect()
+}
+
+fn picture_rect(view: &Value, row: &Value) -> Option<Value> {
+    let read = |rect: &Value| {
+        let [x, y, w, h] = ["x", "y", "w", "h"].map(|key| rect[key].as_f64());
+        Some([x?, y?, w?, h?])
+    };
+    let [x, y, w, h] = read(&row["screenshot_frame"]).or_else(|| {
+        let window = &view["window_bounds"];
+        let scale = view["screenshot_width"].as_f64()? / window["width"].as_f64()?;
+        let [x, y, w, h] = read(&row["frame"])?;
+        let (left, top) = (window["x"].as_f64()?, window["y"].as_f64()?);
+        Some([x - left, y - top, w, h].map(|v| v * scale))
     })?;
-    let [x, y, w, h] = ["x", "y", "w", "h"].map(|key| button["screenshot_frame"][key].as_f64());
-    Some((x? + w? / 2., y? + h? / 2.))
+    (w > 0. && h > 0.).then(|| json!({"x":x,"y":y,"width":w,"height":h}))
+}
+
+fn middle(rect: &Value) -> Option<(f64, f64)> {
+    let half = |at: &str, size: &str| Some(rect[at].as_f64()? + rect[size].as_f64()? / 2.);
+    Some((half("x", "width")?, half("y", "height")?))
+}
+
+fn space_list_button(view: &Value) -> Option<(f64, f64)> {
+    middle(places(view, |text| text.starts_with(SPACE_LIST_BUTTON)).first()?)
+}
+
+fn lone_name(view: &Value, name: &str, others: &[String]) -> Option<(f64, f64)> {
+    if view["truncated"] == true || view["observations_truncated"] == true {
+        return None;
+    }
+    let found = places(view, |text| text == name);
+    let height = |rect: &Value| rect["height"].as_f64().unwrap_or(f64::MAX);
+    let spot = found
+        .iter()
+        .min_by(|a, b| height(a).total_cmp(&height(b)))?;
+    let taken = places(view, |text| others.iter().any(|other| other == text));
+    let ambiguous = found.iter().any(|same| !overlaps(same, spot))
+        || taken.iter().any(|other| overlaps(other, spot));
+    if ambiguous { None } else { middle(spot) }
 }
 
 struct Plate {

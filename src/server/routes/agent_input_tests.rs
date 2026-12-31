@@ -577,17 +577,22 @@ if tool == "list_windows":
     sys.exit()
 space = context.with_name("space")
 if tool == "get_window_state" and args.get("screenshot_out_file"):
-    left, top, width, height = {"other":(0,0,0,0), "list":(60,20,20,17), "open":(20,20,70,50)}[space.read_text()]
+    left, top, width, height = {"other":(0,0,0,0), "list":(60,20,20,17), "open":(20,20,70,50)}.get(space.read_text(), (0,0,0,0))
     plate = lambda x, y: left <= x < left + width and top <= y < top + height
     rows = b"".join(b"\0" + b"".join(b"\xea\x33\xc3" if plate(x, y) else b"\xff\xff\xff" for x in range(100)) for y in range(100))
     chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
     Path(args["screenshot_out_file"]).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 100, 100, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-    print(json.dumps({"elements":[{"role":"AXButton","label":"Open Space list","screenshot_frame":{"x":0,"y":0,"w":10,"h":10}}]}))
+    name = lambda text: {"role":"AXStaticText","value":text,"frame":{"x":1310,"y":30,"w":20,"h":2}}
+    names = {"other":[name("Trip"), name("Other")], "names":[name("Trip")]}.get(space.read_text(), [])
+    print(json.dumps({"window_bounds":{"x":1300,"y":10,"width":50,"height":50}, "screenshot_width":100, "observations":names,
+        "elements":[{"role":"AXButton","label":"Open Space list","screenshot_frame":{"x":0,"y":0,"w":10,"h":10}}]}))
     sys.exit()
 if tool == "click" and space.exists():
     state, x, y = space.read_text(), args["x"], args["y"]
     if (x, y) == (5, 5):
-        space.write_text("list" if state == "other" else "other")
+        space.write_text({"other":"list", "alone":"names"}.get(state, "other"))
+    elif state in ("other", "names") and (x, y) == (40, 42):
+        space.write_text("open" if state == "names" else "wrong")
     elif state == "list" and abs(x - 70) < 1 and abs(y - 28) < 1:
         space.write_text("open")
     print(json.dumps({"effect":"unverifiable"}))
@@ -1001,6 +1006,32 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         assert!(!writes.iter().any(|w| w.contains("결제 승인")));
     }
 
+    fn fake_ego(root: &std::path::Path) {
+        let ego = root.join("ego-browser");
+        let reply = r#"{"id":7,"fault":null,"others":["Other"]}"#;
+        std::fs::write(&ego, format!("#!/bin/sh\necho 'adk:{reply}'\n")).unwrap();
+        std::fs::set_permissions(ego, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn lone_task_space_without_a_thumbnail_opens_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (app, pool, db, _, (_runtime, bot)) = pg_app(dir, Fake::windows()).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        fake_ego(dir);
+        std::fs::write(dir.join("space"), "alone").unwrap();
+        let mut body = card_request(false);
+        body["space"] = json!({"name":"Trip","tab":"p1"});
+        let card = json_body(post_card(&app, body).await).await;
+        let (status, opened) = open_card(&app, card["close_id"].as_str().unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        assert_eq!(std::fs::read_to_string(dir.join("space")).unwrap(), "open");
+        drop(app);
+        pool.close().await;
+        db.drop().await;
+    }
+
     fn remote_tool(root: &std::path::Path) {
         let tool = root.join("tailremote");
         std::fs::write(
@@ -1296,9 +1327,7 @@ esac
         let mut body = card_request(false);
         body["task"] = json!("첫 요청");
         let first = json_body(post_card(&app, body.clone()).await).await;
-        let ego = dir.join("ego-browser");
-        std::fs::write(&ego, "#!/bin/sh\necho 'adk:{\"id\":7,\"fault\":null}'\n").unwrap();
-        std::fs::set_permissions(ego, std::fs::Permissions::from_mode(0o700)).unwrap();
+        fake_ego(dir);
         std::fs::write(dir.join("space"), "other").unwrap();
         body["task"] = json!("둘째 요청");
         body["space"] = json!({"name":"Trip","tab":"p1"});
