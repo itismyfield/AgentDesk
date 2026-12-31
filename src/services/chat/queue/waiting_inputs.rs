@@ -94,10 +94,10 @@ pub async fn loaded_waiting_inputs(
 
 #[cfg(unix)]
 async fn received_attempts(
-    shared: &SharedData,
+    owners: Option<&crate::services::chat::native_owners::ChannelOwners>,
     channel_id: ChannelId,
 ) -> Result<std::collections::HashSet<String>, String> {
-    let Some(owners) = shared.restart.native_channel_owners.get() else {
+    let Some(owners) = owners else {
         return Ok(Default::default());
     };
     let Some(owner) = owners.existing(channel_id.get()).await? else {
@@ -128,7 +128,8 @@ pub async fn unanswered_inputs(
         return Ok(inputs);
     }
     #[cfg(unix)]
-    let received = received_attempts(shared, channel_id).await?;
+    let received =
+        received_attempts(shared.restart.native_channel_owners.get(), channel_id).await?;
     #[cfg(not(unix))]
     let received = std::collections::HashSet::<String>::new();
     let running = mailbox.snapshot().await.active_user_message_id;

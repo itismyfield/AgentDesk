@@ -295,6 +295,7 @@ pub fn make_shared_data_for_tests_with_ports(
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             input_grants: Default::default(),
+            newest_mode: Default::default(),
             intake_worker_lifecycle: Default::default(),
             current_generation: super::runtime_store::process_generation(),
             restoring_inputs: Default::default(),

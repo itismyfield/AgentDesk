@@ -20,8 +20,7 @@ use crate::services::chat::{
     shared_state::TurnIo,
 };
 use poise::serenity_prelude as serenity;
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 #[cfg(unix)]
 const NOT_READY: &str = "agy의 화면 모드는 아직 준비 중이에요. 지금 방식 그대로 써 주세요.";
@@ -62,14 +61,14 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
 ) -> Result<Option<SettingOutcome>, Error> {
     let done = |outcome| move |()| Some(outcome);
     if mode.is_some() && !keep_running {
-        newest().insert(at.1, id);
+        data.shared.restart.newest_mode.insert(at.1, id);
     }
     #[cfg(unix)]
     let gate = mode.map(|_| data.shared.begin_mode_switch(at.1, &id.to_string()));
     defer.await?;
     #[cfg(unix)]
     {
-        use native::{Mode, admit, refusal, status};
+        use native::{Mode, admit, status};
         if let Err(why) = ingress::command_thread(at.0, at.1).await {
             tracing::warn!(channel_id = %at.1, %why, "tuimode thread lookup failed");
             let why = "스레드의 부모 채널을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
@@ -126,9 +125,27 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
     }
 }
 
-fn newest() -> std::sync::MutexGuard<'static, HashMap<ChannelId, u64>> {
-    static NEWEST: LazyLock<Mutex<HashMap<ChannelId, u64>>> = LazyLock::new(Default::default);
-    NEWEST.lock().unwrap_or_else(PoisonError::into_inner)
+#[cfg(unix)]
+async fn refusal(
+    data: &Data,
+    channel: ChannelId,
+    mode: TuiMode,
+) -> Result<(native::Mode, bool), String> {
+    use native::{Mode, authorize, refused};
+    authorize(data, channel).await.map_err(refused)?;
+    let wanted = match mode {
+        TuiMode::On | TuiMode::OnNew => Mode::Tui,
+        TuiMode::Off => Mode::Stream,
+    };
+    let agy = data.provider == ProviderKind::Antigravity;
+    if agy && wanted == Mode::Tui && !E2eCells::is_configured_cell(channel.get()) {
+        return Err(NOT_READY.into());
+    }
+    let old = agy && super::restart::keeps_old(data, channel).await;
+    if old && mode == TuiMode::On {
+        return Err(STARTS_NEW.into());
+    }
+    Ok((wanted, old))
 }
 
 async fn answer_api(
@@ -165,7 +182,7 @@ pub(in crate::services::chat) async fn api_mode(
     };
     let id = chrono::Utc::now().timestamp_micros() as u64;
     if mode.is_some() {
-        newest().insert(channel, id);
+        data.shared.restart.newest_mode.insert(channel, id);
     }
     if let Some(result) = answer_api(&data, &io, channel, (id, mode)).await {
         return result;
@@ -174,7 +191,8 @@ pub(in crate::services::chat) async fn api_mode(
         let ended = data.shared.mailboxes.turn_finished(channel);
         let (_, notice) = loop {
             ended.wait().await;
-            if newest().get(&channel) != Some(&id) {
+            let newest = data.shared.restart.newest_mode.get(&channel).map(|id| *id);
+            if newest != Some(id) {
                 return;
             }
             if let Some(result) = answer_api(&data, &io, channel, (id, mode)).await {
@@ -212,7 +230,7 @@ pub(in crate::services::chat) mod native {
     use std::sync::Arc;
 
     use super::super::restart::known_conversation;
-    use super::{ChannelId, Data, E2eCells, ProviderKind, TuiMode, TurnIo, UserId, ingress};
+    use super::{ChannelId, Data, ProviderKind, TurnIo, UserId, ingress};
     use crate::services::chat::actions::restart::hosted::select;
     use crate::services::chat::agy_delivery::official_ready;
     use crate::services::chat::official_range;
@@ -266,27 +284,6 @@ pub(in crate::services::chat) mod native {
 
     pub(super) fn runs_in(data: &Data, channel: ChannelId, (wanted, old): (Mode, bool)) -> bool {
         current_mode(&data.provider, channel.get(), old) == Ok(wanted)
-    }
-
-    pub(super) async fn refusal(
-        data: &Data,
-        channel: ChannelId,
-        mode: TuiMode,
-    ) -> Result<(Mode, bool), String> {
-        authorize(data, channel).await.map_err(refused)?;
-        let wanted = match mode {
-            TuiMode::On | TuiMode::OnNew => Mode::Tui,
-            TuiMode::Off => Mode::Stream,
-        };
-        let agy = data.provider == ProviderKind::Antigravity;
-        if agy && wanted == Mode::Tui && !E2eCells::is_configured_cell(channel.get()) {
-            return Err(super::NOT_READY.into());
-        }
-        let old = agy && super::super::restart::keeps_old(data, channel).await;
-        if old && mode == TuiMode::On {
-            return Err(super::STARTS_NEW.into());
-        }
-        Ok((wanted, old))
     }
 
     pub(super) async fn admit(

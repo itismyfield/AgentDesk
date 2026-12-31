@@ -305,6 +305,7 @@ pub struct RestartLifecycle {
     pub recovering_channels: dashmap::DashMap<ChannelId, std::time::Instant>,
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
     pub input_grants: Arc<GrantGate>,
+    pub newest_mode: dashmap::DashMap<ChannelId, u64>,
     pub intake_worker_lifecycle: crate::services::cluster::intake_worker::IntakeWorkerLifecycle,
     pub current_generation: u64,
     pub restart_pending: Arc<std::sync::atomic::AtomicBool>,

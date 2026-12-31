@@ -103,6 +103,7 @@ pub fn run_bot_build_shared_data(
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             input_grants: Default::default(),
+            newest_mode: Default::default(),
             intake_worker_lifecycle:
                 crate::services::cluster::intake_worker::IntakeWorkerLifecycle::default(),
             current_generation: process_generation,
