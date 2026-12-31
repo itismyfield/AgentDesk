@@ -73,3 +73,48 @@ pub(crate) fn user_input(record: &Value) -> Option<(String, Option<String>)> {
         _ => None,
     }
 }
+
+#[derive(Default)]
+pub(crate) struct Generation {
+    calls: std::collections::HashSet<String>,
+    last: usize,
+    pub(crate) stopped_from: Option<usize>,
+}
+
+impl Generation {
+    pub(crate) fn observe(&mut self, record: &Value, turn: &str, inputs: usize) {
+        let p = &record["payload"];
+        let kind = text(p, "type").unwrap_or_default();
+        if record["type"] == "event_msg"
+            && kind == "turn_aborted"
+            && codex_payload_turn_id(p) == Some(turn)
+        {
+            self.stopped_from = Some(self.last);
+            return;
+        }
+        if !records_activity(record, turn) {
+            return;
+        }
+        let item = &p["item"];
+        let id = text(p, "call_id")
+            .or_else(|| text(item, "id"))
+            .filter(|id| !id.is_empty());
+        let started = match (text(record, "type"), kind) {
+            (Some("response_item"), "message") => p["role"] == "assistant",
+            (Some("response_item"), k) => !k.ends_with("_output"),
+            (_, "item_started" | "item_completed") => match text(item, "type") {
+                Some("UserMessage" | "EnteredReviewMode" | "ExitedReviewMode") => return,
+                Some("AgentMessage" | "Reasoning" | "Plan") => true,
+                _ => kind == "item_started",
+            },
+            (_, "user_message") | (Some("turn_context"), _) => return,
+            _ => !kind.ends_with("_end") && kind != "exec_command_output_delta",
+        };
+        if started {
+            self.calls.extend(id.map(str::to_owned));
+        }
+        if started || !id.is_some_and(|id| self.calls.contains(id)) {
+            self.last = inputs;
+        }
+    }
+}

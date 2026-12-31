@@ -40,8 +40,6 @@ use std::{future::Future, pin::Pin};
 
 #[path = "provider_exit.rs"]
 mod provider_exit;
-#[path = "stopped_inputs.rs"]
-mod stopped_inputs;
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type Owner = Arc<ChannelOwner>;
@@ -1001,11 +999,50 @@ impl Port {
             .ok_or("native result source missing")?;
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
-        if self
-            .settle_stopped_inputs(&owner, &observed, &current, &origin, &proof)
-            .await?
+        if let Some(episode) = proof.ticket.owning_episode.as_ref()
+            && proof.run.is_some()
+            && observed
+                .evidence
+                .iter()
+                .any(|e| e.stopped_before_generation && e.run == proof.run)
         {
-            return Ok(false);
+            let mut state = owner.lock().await;
+            self.check(&state, &observed, &current, &origin)?;
+            if state.settlement().native_stop_requested(&id) {
+                let mut returns = BTreeMap::new();
+                for (i, e) in observed.evidence.iter().enumerate() {
+                    if !e.stopped_before_generation
+                        || e.run != proof.run
+                        || e.namespace != proof.namespace
+                    {
+                        continue;
+                    }
+                    let checked = source_evidence(&observed, &current, i, &source.target)?;
+                    let peer = attempt(&checked.namespace, &checked.ticket)?;
+                    if let Some((attr, false)) = state.restart_group(&peer, &origin.execution_nonce)
+                    {
+                        returns.insert(
+                            attr.key.identity.primary,
+                            (peer, attr.originals().collect::<Vec<_>>()),
+                        );
+                    }
+                }
+                if !returns.is_empty() {
+                    let channel = ChannelId::new(self.channel);
+                    let mailbox = self.shared.mailbox(channel);
+                    let mut messages = Vec::new();
+                    for (peer, originals) in returns.into_values().rev() {
+                        state
+                            .return_input(&mailbox, peer, Some(episode.user_message_id))
+                            .await
+                            .map_err(store_error)?;
+                        messages.extend(originals);
+                    }
+                    drop(state);
+                    self.shared.mark_returned(channel, messages).await;
+                    return Ok(false);
+                }
+            }
         }
         let mut joined = Vec::new();
         use crate::services::tui_input::human_frame::history::v2::native::Disposition::Cancelled;

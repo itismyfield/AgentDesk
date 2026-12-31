@@ -150,6 +150,8 @@ pub struct RecordedPrompt {
     pub output: TurnOutput,
     pub text: String,
     pub steered: BTreeSet<u64>,
+    pub stopped_inputs: BTreeSet<u64>,
+    last_generation: u64,
     pub screen_pending: Option<Vec<u64>>,
     pub unproven: BTreeMap<u64, String>,
     pub declined: BTreeMap<u64, String>,
@@ -164,6 +166,14 @@ pub struct RecordedPrompt {
 }
 
 impl RecordedPrompt {
+    pub fn user_stopped(&self) -> bool {
+        self.explicit_stop == Some(true)
+            && matches!(
+                self.terminal,
+                Some((_, RecordedTerminal::Stop(StopReason::Cancelled)))
+            )
+    }
+
     pub fn interruption(&self) -> Option<Outcome> {
         let denied = match &self.terminal.as_ref()?.1 {
             RecordedTerminal::Stop(StopReason::Cancelled) => self.permission_denied,
@@ -204,6 +214,8 @@ impl RecordedPrompt {
             output: TurnOutput::default(),
             text: String::new(),
             steered: BTreeSet::new(),
+            stopped_inputs: BTreeSet::new(),
+            last_generation: 0,
             screen_pending: None,
             unproven: BTreeMap::new(),
             declined: BTreeMap::new(),
@@ -526,6 +538,7 @@ impl PromptReader {
                             prompt.followup = true;
                             prompt.instruction = None;
                             prompt.steered.clear();
+                            prompt.stopped_inputs.clear();
                             prompt.context_lost = false;
                             prompt.recovery_pairs = 0;
                             fold.session.reset_turn();
@@ -879,8 +892,25 @@ impl Fold {
                                 .retain(|_, (id, _, _)| *id != params["requestId"]);
                         }
                         method == "session/update"
-                            && wire::session_update(params, &prompt.session)
-                                .is_some_and(|update| update.is_progress(self.session.turn.dialect))
+                            && wire::session_update(params, &prompt.session).is_some_and(|update| {
+                                let output = &self.session.turn;
+                                if match &update {
+                                    SessionUpdate::Text(t, _) | SessionUpdate::Thought(t) => {
+                                        !t.is_empty()
+                                    }
+                                    SessionUpdate::Tool(call) => {
+                                        call["sessionUpdate"] == "tool_call"
+                                            || !call["toolCallId"]
+                                                .as_str()
+                                                .is_some_and(|id| output.open_tools.contains(id))
+                                    }
+                                    _ => false,
+                                } {
+                                    prompt.stopped_inputs.clear();
+                                    prompt.last_generation = entry.span.start;
+                                }
+                                update.is_progress(output.dialect)
+                            })
                     }
                     _ => false,
                 };
@@ -969,6 +999,12 @@ impl Steering {
             Some(Steered::Joined) if dialect == Dialect::Codex => &mut prompt.unproven,
             Some(Steered::Declined) => &mut prompt.declined,
             Some(Steered::Joined | Steered::Started) => {
+                if dialect == Dialect::Claude
+                    && matches!(answer, Some(Steered::Joined))
+                    && self.start > prompt.last_generation
+                {
+                    prompt.stopped_inputs.insert(self.message);
+                }
                 prompt.steered.insert(self.message);
                 prompt.instruction = prompt.instruction.max(Some(self.start));
                 return;

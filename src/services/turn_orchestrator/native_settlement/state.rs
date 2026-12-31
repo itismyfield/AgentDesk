@@ -2009,7 +2009,10 @@ impl ChannelStore {
         let state = self.settlement();
         let input = state.attempt(id)?;
         let attr = input.live()?;
-        let pending = attr.queue_refusal == Some(NoKeyQueueDebt::Restart);
+        let pending = matches!(
+            attr.queue_refusal,
+            Some(NoKeyQueueDebt::Restart | NoKeyQueueDebt::Resumed(_))
+        );
         (attr.key.attempt.target.execution_nonce == nonce
             && attr.can_offer_resend()
             && (pending || matches!(input.phase, Keyed { .. } | Receipted { .. }))
@@ -2023,9 +2026,19 @@ impl ChannelStore {
         mailbox: &ChannelMailboxHandle,
         attempt: AttemptId,
     ) -> Result<(), StoreError> {
+        self.return_input(mailbox, attempt, None).await
+    }
+
+    #[cfg(unix)]
+    pub async fn return_input(
+        &mut self,
+        mailbox: &ChannelMailboxHandle,
+        attempt: AttemptId,
+        turn: Option<u64>,
+    ) -> Result<(), StoreError> {
         self.commit_event(SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
             attempt: attempt.clone(),
-            debt: NoKeyQueueDebt::Restart,
+            debt: turn.map_or(NoKeyQueueDebt::Restart, NoKeyQueueDebt::Resumed),
         }))
         .await?;
         self.finish_return(mailbox, &attempt).await

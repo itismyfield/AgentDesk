@@ -514,9 +514,9 @@ pub enum IntakeSource {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::chat::queue) enum Arrival {
+pub(in crate::services::chat) enum Arrival {
     Live,
-    Returned,
+    Returned(u64),
     Recovered {
         restarting: bool,
         observed: crate::services::turn_orchestrator::ClaimObservation,
@@ -584,13 +584,16 @@ async fn admit_raw(
             if !adopt_on(shared.queue_persistence_context(provider), channel, &handle).await? {
                 return Ok(None);
             }
-            let original = original(provider, channel, None, raw)?;
+            let mut original = original(provider, channel, None, raw)?;
             let (history, observed) = match arrival {
                 Arrival::Recovered {
                     restarting,
                     observed,
                 } => (restarting, Some(observed)),
-                Arrival::Returned => (true, None),
+                Arrival::Returned(turn) => {
+                    original.item.resumed_from = Some(turn);
+                    (true, None)
+                }
                 _ => (false, None),
             };
             let admitted = original
@@ -638,7 +641,7 @@ async fn admit_raw(
                     .load(std::sync::atomic::Ordering::Relaxed);
                 (!stopping, idle_head && !restarting)
             }
-            Arrival::Queued | Arrival::Returned => (false, false),
+            Arrival::Queued | Arrival::Returned(_) => (false, false),
         };
         #[cfg(unix)]
         if let Some(generation) = queued.filter(|_| shown && super::early_pending::eligible(raw)) {
@@ -739,25 +742,7 @@ pub async fn enqueue(
     .await
 }
 
-impl SharedData {
-    pub(in crate::services::chat) async fn return_steered(
-        self: &std::sync::Arc<Self>,
-        channel: ChannelId,
-        input: &Intervention,
-    ) -> Option<MailboxEnqueueOutcome> {
-        enqueue_ordered(
-            self,
-            &self.provider,
-            channel,
-            input,
-            Arrival::Returned,
-            &mut None,
-        )
-        .await
-    }
-}
-
-pub(in crate::services::chat::queue) async fn enqueue_ordered(
+pub(in crate::services::chat) async fn enqueue_ordered(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

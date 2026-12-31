@@ -908,12 +908,40 @@ async fn adapter_options_follow_advertised_capabilities() {
 
 #[tokio::test]
 async fn steering_waits_for_the_recorded_outcome() {
-    for (dialect, answer, expected) in [
-        (Dialect::Claude, Some("injected"), Steered::Joined),
-        (Dialect::Codex, Some("startedNewTurn"), Steered::Started),
-        (Dialect::Claude, Some("promptRequired"), Steered::Declined),
-        (Dialect::Codex, Some("failed"), Steered::Declined),
-        (Dialect::Codex, None, Steered::Refused),
+    for (dialect, answer, expected, stop) in [
+        (Dialect::Claude, Some("injected"), Steered::Joined, None),
+        (
+            Dialect::Codex,
+            Some("startedNewTurn"),
+            Steered::Started,
+            None,
+        ),
+        (
+            Dialect::Claude,
+            Some("promptRequired"),
+            Steered::Declined,
+            None,
+        ),
+        (Dialect::Codex, Some("failed"), Steered::Declined, None),
+        (Dialect::Codex, None, Steered::Refused, None),
+        (
+            Dialect::Claude,
+            Some("injected"),
+            Steered::Joined,
+            Some("quiet"),
+        ),
+        (
+            Dialect::Claude,
+            Some("injected"),
+            Steered::Joined,
+            Some("tool"),
+        ),
+        (
+            Dialect::Claude,
+            Some("injected"),
+            Steered::Joined,
+            Some("partial"),
+        ),
     ] {
         within(async {
             let mut stream = Stream::start(dialect).await;
@@ -922,11 +950,16 @@ async fn steering_waits_for_the_recorded_outcome() {
             let source = (relay.launch.dir(), relay.launch.header(), relay.key);
             let written = Notify::new();
             let mut seen = Seen(|_: &output::RecordedPrompt| written.notify_one());
-            let request = relay.request(None);
+            let token=CancelToken::from_persisted_turn_nonce(Some(relay.key.nonce.to_string()));
+            let request=relay.request(stop.map(|_|&token));
             let drive = prompt_recorded(&relay.launch, request, authority, &mut seen);
             let (done, ()) = tokio::join!(drive, async {
                 let prompt = agent.open().await;
                 written.notified().await;
+                if stop.is_some() {
+                    agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"old","kind":"execute","status":"in_progress","title":"pwd"})).await;
+                    Stream::wait_for_record(relay,"old").await;
+                }
                 let steer = SteerRequest {
                     header: source.1.clone(),
                     epoch: records(relay)
@@ -959,6 +992,19 @@ async fn steering_waits_for_the_recorded_outcome() {
                     steering_outcome(source, 405, Duration::ZERO).await.unwrap(),
                     Steered::Absent
                 );
+                if let Some(mode)=stop {
+                    agent.reply(id,json!({"outcome":"injected"})).await;
+                    agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"old","status":"completed"})).await;
+                    match mode {
+                        "tool"=>agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"new","kind":"execute","status":"in_progress","title":"ls"})).await,
+                        "partial"=>agent.say("partial").await,
+                        _=>(),
+                    }
+                    token.publish_cancel("explicit_stop");
+                    assert_eq!(agent.frame().await["method"],"session/cancel");
+                    agent.reply(prompt,json!({"stopReason":"cancelled"})).await;
+                    return;
+                }
                 agent.say("answer").await;
                 agent.end(prompt).await;
                 match answer {
@@ -977,6 +1023,12 @@ async fn steering_waits_for_the_recorded_outcome() {
                 );
             });
             done.unwrap();
+            if let Some(mode)=stop {
+                let prompt=snapshot(relay,relay.key);
+                assert!(prompt.user_stopped() && prompt.steered.contains(&404));
+                assert_eq!(prompt.stopped_inputs.contains(&404),mode=="quiet");
+                return;
+            }
             let status = crate::services::chat::watch::supervisor::status(CHANNEL).unwrap();
             assert_eq!(status["reason"], "done");
             assert!(status["activity_since"].is_string(), "{answer:?}");
@@ -984,7 +1036,7 @@ async fn steering_waits_for_the_recorded_outcome() {
             assert_eq!(prompt.output.body, "answer");
             assert_eq!(
                 prompt.steered.contains(&404),
-                matches!(expected, Steered::Joined | Steered::Started),
+                matches!(expected, Steered::Joined | Steered::Started,None),
                 "{answer:?}"
             );
         })
@@ -2484,7 +2536,7 @@ async fn prompt_required_keeps_the_input_at_the_front_pg() {
                     &pool,
                     "fixture",
                     404,
-                    "steer".into(),
+                    ("steer".into(), None),
                     |action| {
                         action();
                         true

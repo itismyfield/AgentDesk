@@ -270,19 +270,6 @@ impl Active {
         pool: &PgPool,
         token: &str,
         message: u64,
-        original: String,
-        admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
-        record_joined: RecordJoined,
-    ) -> SteeringOffer {
-        self.offer_original(pool, token, message, (original, None), admit, record_joined)
-            .await
-    }
-
-    pub async fn offer_original(
-        &self,
-        pool: &PgPool,
-        token: &str,
-        message: u64,
         (frame, saved): (String, Option<String>),
         admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
         record_joined: RecordJoined,

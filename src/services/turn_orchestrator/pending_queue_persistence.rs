@@ -33,6 +33,8 @@ pub struct PendingQueueItem {
     pub message_id: u64,
     #[serde(default, skip_serializing_if = "queue_notice_unclaimed")]
     pub(super) queue_notice_claimed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resumed_from: Option<u64>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at_wall_time_ms: Option<u64>,
@@ -317,6 +319,7 @@ pub(super) fn pending_queue_item_from_intervention(
         author_is_bot: intervention.author_is_bot,
         message_id: intervention.message_id.get(),
         queue_notice_claimed: Some(false),
+        resumed_from: None,
         created_at_wall_time_ms: created_at_wall_time_ms_from_instant(
             intervention.created_at,
             reference_wall_time,

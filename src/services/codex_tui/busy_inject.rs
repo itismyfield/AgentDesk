@@ -8,8 +8,8 @@ use crate::services::claude_tui::owner_input;
 pub(crate) use rollout::latest_snapshot;
 pub(crate) use rollout::user_input;
 pub use rollout::{
-    NativeEnd, STALE_OPEN_AFTER, TurnVerdict, landed, read_latest_turn, read_native_end, read_turn,
-    read_turn_detail, records_activity,
+    NativeEnd, STALE_OPEN_AFTER, TurnVerdict, read_latest_turn, read_native_end, read_turn,
+    read_turn_detail, records_activity, stopped_inputs,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

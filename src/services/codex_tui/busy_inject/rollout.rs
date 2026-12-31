@@ -28,6 +28,7 @@ pub struct TurnRead {
     pub started_at: Option<String>,
     pub activity_at: Option<String>,
     pub inputs: Vec<String>,
+    stopped_from: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,7 @@ struct Open {
     started_at: Option<String>,
     activity_at: Option<String>,
     inputs: Vec<String>,
+    generation: crate::services::agent_protocol::codex_record::Generation,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,7 +95,7 @@ pub fn read_latest_turn(path: &Path) -> Option<TurnRead> {
     latest_snapshot(path)?.1
 }
 
-pub fn landed(
+pub fn stopped_inputs(
     path: &Path,
     (accepted_ms, opening): (i64, &str),
     sent: &BTreeMap<u64, String>,
@@ -103,16 +105,21 @@ pub fn landed(
     if started.ok()?.timestamp_millis() < accepted_ms {
         return None;
     }
-    let mut inputs = read.inputs;
-    let mut take = |text: &str| {
-        let found = inputs
-            .iter()
-            .position(|input| input.trim() == text.trim())?;
-        Some(inputs.swap_remove(found))
-    };
-    take(opening)?;
-    let landed = sent.iter().filter(|(_, text)| take(text).is_some());
-    Some(landed.map(|(message, _)| *message).collect())
+    let from = read.stopped_from?;
+    let (first, inputs) = read.inputs.split_first()?;
+    if first.trim() != opening.trim() || inputs.len() != sent.len() {
+        return None;
+    }
+    let mut result = BTreeSet::new();
+    for (i, ((id, frame), input)) in sent.iter().zip(inputs).enumerate() {
+        if frame.trim() != input.trim() {
+            return None;
+        }
+        if i + 1 >= from {
+            result.insert(*id);
+        }
+    }
+    Some(result)
 }
 
 pub(crate) fn latest_snapshot(path: &Path) -> Option<(std::fs::Metadata, Option<TurnRead>)> {
@@ -162,6 +169,7 @@ fn scan(
         started_at: None,
         activity_at: None,
         inputs: Vec::new(),
+        stopped_from: None,
     };
     while at > floor {
         let begin = at.saturating_sub(SCAN_BLOCK_BYTES).max(floor);
@@ -237,6 +245,7 @@ fn scan(
             started_at: None,
             activity_at: None,
             inputs: Vec::new(),
+            stopped_from: None,
         });
     };
     drop(fragments);
@@ -316,6 +325,10 @@ fn scan(
         started_at: open.started_at,
         activity_at: open.activity_at,
         inputs: open.inputs,
+        stopped_from: open
+            .generation
+            .stopped_from
+            .filter(|_| !open.unreadable && !open.compaction),
     })
 }
 
@@ -364,6 +377,10 @@ fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
     };
     let turn_id = crate::services::agent_protocol::codex_payload_turn_id(payload);
     let at = text(record, "timestamp");
+    if let Some(open) = open.as_mut().filter(|o| !o.closed) {
+        open.generation
+            .observe(record, &open.turn, open.inputs.len());
+    }
     if let Some(open) = open.as_mut()
         && records_activity(record, &open.turn)
         && let Some(at) = at
@@ -411,7 +428,10 @@ fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
             let Some(open) = open.as_mut().filter(|open| turn_id == Some(&open.turn)) else {
                 return;
             };
-            if item == Some("UserMessage") && text(payload, "type") == Some("item_completed") {
+            if !open.closed
+                && item == Some("UserMessage")
+                && text(payload, "type") == Some("item_completed")
+            {
                 open.user = true;
                 open.inputs.extend(user_input(record).map(|(text, _)| text));
             }

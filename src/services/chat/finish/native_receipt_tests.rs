@@ -2691,32 +2691,44 @@ async fn stopped_joined(
     };
     source.offset = file.metadata().unwrap().len();
     for (n, body) in [(2, "already read"), (3, "first unread"), (4, "last unread")] {
+        if !codex && n > 2 {
+            break;
+        }
         let (attempt, key) =
             reserve_receipt(&shared, channel, channel + n, &source, body, false).await;
         r3_keyed(&shared, channel, &attempt, &key).await;
-        if n == 2 {
-            busy_rows(&mut file, codex, n, body);
-        } else if !codex {
-            let row = json!({"type":"queue-operation","operation":"enqueue","sessionId":"native","content":body});
-            writeln!(file, "{row}").unwrap();
+        if codex {
+            for row in codex_input("one", body) {
+                writeln!(file, "{row}").unwrap();
+            }
+            if n == 2 {
+                let row = json!({"type":"response_item","payload":{"type":"function_call","call_id":"old","name":"exec_command"}});
+                writeln!(file, "{row}").unwrap();
+            }
+        } else {
+            busy_rows(&mut file, false, n, body);
         }
     }
     let turn = stop_before_receipt(&shared, &f, &owner, &id, InterruptAccepted).await;
     let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}")), true);
     native_poll(&mut capture, &shared).await;
     let interrupt = if codex {
+        let row = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"old","output":"ok"}});
+        writeln!(file, "{row}").unwrap();
         codex_event("turn_aborted", "one")
     } else {
-        let row = json!({"type":"queue-operation","operation":"popAll","sessionId":"native"});
-        writeln!(file, "{row}").unwrap();
         user("interrupt", "[Request interrupted by user]")
     };
     writeln!(file, "{interrupt}").unwrap();
     let mailbox = shared.mailbox(turn.channel_id);
-    let expected = [
-        (channel + 3, "first unread".to_owned()),
-        (channel + 4, "last unread".to_owned()),
-    ];
+    let expected = if codex {
+        vec![
+            (channel + 3, "first unread".to_owned()),
+            (channel + 4, "last unread".to_owned()),
+        ]
+    } else {
+        Vec::new()
+    };
     poll_within(
         async || {
             native_poll(&mut capture, &shared).await;
@@ -2736,6 +2748,13 @@ async fn stopped_joined(
     .unwrap();
     native_poll(&mut capture, &shared).await;
     assert_eq!(queue(&mailbox).await, expected);
+    if codex {
+        let count = mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().followers().len()))
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
     assert!(
         !discord
             .successful_requests_for(channel)

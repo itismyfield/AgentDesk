@@ -707,7 +707,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn stopped_codex_returns_only_the_missing_steer_with_its_original_pg() {
+    async fn stopped_codex_returns_only_the_steer_after_the_partial_reply_pg() {
         codex_steers_pg("stopped").await;
     }
 
@@ -852,6 +852,8 @@ mod tests {
                 event(json!({"type":"task_started","turn_id":id,"root_turn_id":id})),
                 heard("opening words"),
                 heard(&same),
+                event(json!({"type":"agent_message","message":"partial reply","turn_id":id})),
+                heard(&same),
                 event(json!({"type":end,"turn_id":id})),
             ]
             .concat()
@@ -895,7 +897,7 @@ mod tests {
                 .unwrap()
             });
             let offer = |id| {
-                seat.offer_original(
+                seat.offer(
                     &pool,
                     &shared.token_hash,
                     id,
@@ -1014,12 +1016,17 @@ mod tests {
             |id| chat::runtime_store::dispatched::joined(&shared.provider, MessageId::new(id));
         assert!(joined(first) && joined(second));
         let found = (settled().await, queue(&mailbox).await);
-        let unread = ([first, second].into(), false, true);
+        let unread = ([first, second].into(), false, answer == "stopped");
         assert_eq!(found, (unread, Vec::new()));
 
         std::fs::write(path, [before, turn("t1")].concat()).unwrap();
         for _ in 0..2 {
-            assert_eq!(settled().await, ([first].into(), false, false));
+            if answer == "joined" {
+                assert_eq!(settled().await, ([first, second].into(), false, false));
+                assert!(queue(&mailbox).await.is_empty());
+                continue;
+            }
+            assert_eq!(settled().await, ([first].into(), false, true));
             assert!(joined(first) && !joined(second));
             let waiting = [(second, "same words".to_owned())];
             assert_eq!(queue(&mailbox).await, waiting);

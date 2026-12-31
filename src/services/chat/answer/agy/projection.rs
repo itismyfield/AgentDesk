@@ -42,7 +42,7 @@ fn original(saved: String) -> (String, Option<PendingQueueItem>) {
 }
 
 impl AgyProjection {
-    async fn landed(
+    async fn stopped_inputs(
         &self,
         prompt: &RecordedPrompt,
         sent: &BTreeMap<u64, String>,
@@ -55,25 +55,28 @@ impl AgyProjection {
             let find = previous_provider_session::channel_transcript;
             let path = find(&provider, channel, &id, None)?;
             let turn = (accepted_ms, opening.as_str());
-            crate::services::codex_tui::busy_inject::landed(&path, turn, &sent)
+            crate::services::codex_tui::busy_inject::stopped_inputs(&path, turn, &sent)
         });
         read.await.ok()?
     }
 
-    async fn requeue(
+    async fn give_back(
         &self,
-        channel: impl Into<ChannelId>,
+        pool: &sqlx::PgPool,
+        prompt: &RecordedPrompt,
         message: u64,
-        framed: &str,
-        saved: Option<PendingQueueItem>,
+        saved: String,
     ) -> Result<bool, String> {
+        use crate::services::chat::queue::input_owner::ingress::{Arrival, enqueue_ordered};
+        let (key, execution) = prompt.ownership();
+        let (framed, saved) = original(saved);
         use crate::services::chat::mailbox_ops::soft_input;
         use crate::services::chat::runtime_store::dispatched;
         use crate::services::turn_orchestrator::EnqueueRefusalReason::{
             ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
         };
         let shared = &self.0;
-        let (provider, channel) = (&shared.provider, channel.into());
+        let (provider, channel) = (&shared.provider, ChannelId::from(key.destination));
         let id = message.into();
         let input = if let Some(item) = saved {
             if item.message_id != message || item.channel_id != Some(channel.get()) {
@@ -82,7 +85,7 @@ impl AgyProjection {
             pending_queue_item_to_intervention(item, std::time::SystemTime::now(), Instant::now())
         } else {
             let Some((author, body)) =
-                crate::services::tui_input::human_frame::author_and_body(framed)
+                crate::services::tui_input::human_frame::author_and_body(&framed)
             else {
                 return Ok(false);
             };
@@ -96,34 +99,21 @@ impl AgyProjection {
             input
         };
         dispatched::return_to_queue(provider, channel, id)?;
-        let outcome = shared
-            .return_steered(channel, &input)
+        let arrival = if prompt.declined.contains_key(&message) {
+            Arrival::Queued
+        } else {
+            Arrival::Returned(key.id.get())
+        };
+        let outcome = enqueue_ordered(shared, provider, channel, &input, arrival, &mut None)
             .await
             .ok_or("input owner unavailable")?;
         if let Some(error) = outcome.persistence_error {
             return Err(error);
         }
         match outcome.refusal_reason {
-            None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => Ok(true),
-            Some(SupersededByClear) => Ok(false),
-            Some(refused) => Err(refused.as_str().into()),
-        }
-    }
-
-    async fn give_back(
-        &self,
-        pool: &sqlx::PgPool,
-        prompt: &RecordedPrompt,
-        message: u64,
-        saved: String,
-    ) -> Result<bool, String> {
-        let (key, execution) = prompt.ownership();
-        let (frame, input) = original(saved);
-        if !self
-            .requeue(key.destination, message, &frame, input)
-            .await?
-        {
-            return Ok(false);
+            None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => (),
+            Some(SupersededByClear) => return Ok(false),
+            Some(refused) => return Err(refused.as_str().into()),
         }
         let retracted = steering::retract(pool, key, execution, message).await;
         retracted.map(|_| true).map_err(|error| error.to_string())
@@ -261,34 +251,32 @@ impl Projection for AgyProjection {
             .map_err(|error| error.to_string())?
             .into_iter()
             .collect();
-        let mut sent = prompt.unproven.clone();
-        sent.retain(|id, _| members.contains_key(id));
-        let landed = match sent.is_empty() {
-            true => None,
-            false => self.landed(prompt, &sent).await,
+        let stopped = if !prompt.user_stopped() {
+            BTreeSet::new()
+        } else if !prompt.unproven.is_empty() {
+            self.stopped_inputs(prompt, &prompt.unproven)
+                .await
+                .unwrap_or_default()
+        } else {
+            prompt.stopped_inputs.clone()
         };
-        let cancelled =
-            prompt.interruption() == Some(crate::services::turn_summary_line::Outcome::Cancelled);
         let mut joined = BTreeSet::new();
-        let (mut refused, mut unread) = (false, false);
+        let mut refused = false;
         for (message, saved) in members {
-            let sent = sent.contains_key(&message);
-            let missing = sent && landed.as_ref().is_some_and(|ids| !ids.contains(&message));
-            if (prompt.declined.contains_key(&message) || (completed || cancelled) && missing)
+            if (prompt.declined.contains_key(&message)
+                || stopped.contains(&message) && message != key.id.get())
                 && self.give_back(pool, prompt, message, saved).await?
             {
                 continue;
             }
-            if sent {
-                unread |= landed.is_none() || missing;
-            } else if prompt.steered.contains(&message) {
-                unread |= !completed && self.0.provider != ProviderKind::Antigravity;
+            if prompt.unproven.contains_key(&message) || prompt.steered.contains(&message) {
+                joined.insert(message);
             } else {
                 refused = true;
-                continue;
             }
-            joined.insert(message);
         }
+        let unread =
+            !completed && !joined.is_empty() && self.0.provider != ProviderKind::Antigravity;
         Ok(SteeredInputs {
             joined,
             refused,

@@ -105,28 +105,21 @@ pub(super) fn settle_removed<B, K: DequeueKey + ?Sized>(
     disposition: Disposition,
 ) {
     if let Some(owner) = input.owner {
-        results[owner] = Some(removed(registered[owner], (input.start, end), disposition));
+        results[owner] = Some(Evidence {
+            namespace: registered[owner].namespace.clone(),
+            ticket: registered[owner].ticket.clone(),
+            run: None,
+            range: (input.start, end),
+            absorbed_range: None,
+            membership_range: None,
+            membership_row: None,
+            closer_range: None,
+            disposition,
+            supersedes: None,
+            stopped_before_generation: false,
+            raw: None,
+        });
     }
     input.exact = None;
     input.stage = Stage::Removed;
-}
-
-pub(super) fn removed(
-    input: &Registration,
-    range: (u64, u64),
-    disposition: Disposition,
-) -> Evidence {
-    Evidence {
-        namespace: input.namespace.clone(),
-        ticket: input.ticket.clone(),
-        run: None,
-        range,
-        absorbed_range: None,
-        membership_range: None,
-        membership_row: None,
-        closer_range: None,
-        disposition,
-        supersedes: None,
-        raw: None,
-    }
 }

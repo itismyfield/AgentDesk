@@ -3518,7 +3518,7 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
                             &rig.pool,
                             &rig.owner.discord_token_hash,
                             message,
-                            text.to_owned(),
+                            (text.to_owned(), None),
                             |send| {
                                 send();
                                 true

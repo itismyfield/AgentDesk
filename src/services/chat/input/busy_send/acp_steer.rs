@@ -91,7 +91,7 @@ pub(in crate::services::chat::input) async fn submit(
             })
             .unwrap_or(false)
     };
-    seat.offer_original(pool, token, message, input, admit, record_joined)
+    seat.offer(pool, token, message, input, admit, record_joined)
         .await
 }
 
