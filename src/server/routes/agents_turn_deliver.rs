@@ -292,12 +292,12 @@ async fn deliver(
             .await
     } else {
         let identity = format!("request:{}", uuid::Uuid::new_v4());
+        let asked_at = chrono::Utc::now();
+        let delivered = deliver_without_origin(registry, thread.as_ref(), request).await;
+        imsg_reply::admission::withdraw_question(pool, &source, channel_id, asked_at, &delivered)
+            .await;
         let (result, entry) = audit
-            .delivered(
-                &identity,
-                notice.as_deref(),
-                deliver_without_origin(registry, thread.as_ref(), request).await,
-            )
+            .delivered(&identity, notice.as_deref(), delivered)
             .await;
         if let Some(entry) = entry {
             imsg_reply::audit_receipts::record_originless(pool, entry).await;

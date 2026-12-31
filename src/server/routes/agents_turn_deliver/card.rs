@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::postgres::shared_config::{self, Setting};
-use crate::services::chat::button_cards::{claim_pending, settle};
+use crate::services::chat::button_cards::settle;
 use crate::services::cluster::{
     intake_router_hook::SessionOwnerResolution, node_registry::list_worker_nodes,
 };
@@ -180,17 +180,4 @@ async fn consume(state: &AppState, reference: &Value) -> Option<()> {
 pub(super) struct Approval<'a> {
     pub(super) parent: u64,
     pub(super) card: Option<(&'a str, &'a Value)>,
-}
-
-pub(super) async fn claim(
-    pool: &PgPool,
-    approval: Option<Approval<'_>>,
-) -> Result<(), HumanInputError> {
-    let Some((local, body)) = approval.and_then(|a| a.card) else {
-        return Ok(());
-    };
-    claim_pending(pool, local, body)
-        .await
-        .then_some(())
-        .ok_or_else(|| HumanInputError::RuntimeUnavailable("card unavailable".into()))
 }

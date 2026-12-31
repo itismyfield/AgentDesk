@@ -407,6 +407,7 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
             "human_input":{"source":"imessage","origin_id":origin_id,"author_discord_user_id":author_id.to_string()}}),
         ),
     };
+    let asked_at = chrono::Utc::now();
     if !registry
         .admit_imessage(input, target.thread.as_ref(), writer.as_ref(), claim)
         .await
@@ -416,6 +417,9 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
             setting.exchange(pool, &claimed, &offer).await.ok()?;
         }
         return None;
+    }
+    if let Err(error) = crate::db::chat_cards::advance_answer(pool, channel_id, asked_at).await {
+        tracing::warn!(channel_id, %error, "answer withdrawal failed");
     }
     super::super::imessage_input_notice::echo(
         pool,

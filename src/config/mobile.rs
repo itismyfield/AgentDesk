@@ -7,10 +7,15 @@ pub struct MobileConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_origin: Option<String>,
     pub link_required: bool,
+    pub cards: bool,
 }
 
 impl MobileConfig {
     pub(super) fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            !self.cards || self.link_required && self.public_origin.is_some(),
+            "mobile.cards needs mobile.public_origin and mobile.link_required"
+        );
         let Some(origin) = &self.public_origin else {
             return Ok(());
         };

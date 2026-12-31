@@ -24,7 +24,11 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         crate::services::platform::binary_resolver::desktop_driver_path().unwrap_or_default();
     let handoff = super::super::desktop_handoff::router(state.clone(), driver);
     let dashboard = DashboardState::new(state.pg_pool.clone(), state.config.discord.owner_id);
-    let phone = mobile::Mobile::new(dashboard.clone(), state.config.mobile.clone());
+    let phone = mobile::Mobile::new(
+        dashboard.clone(),
+        state.config.mobile.clone(),
+        state.health_registry.clone(),
+    );
     protected_api_domain(
         Router::new()
             .route(
@@ -301,6 +305,15 @@ fn mobile_device_routes() -> Router<mobile::Mobile> {
         .route(
             "/mobile/v2/device",
             get(mobile::own_device).delete(mobile::revoke_own_device),
+        )
+        .route("/mobile/v2/cards/sync", post(mobile::cards::sync))
+        .route(
+            "/mobile/v2/cards/{card_id}/press",
+            post(mobile::cards::press),
+        )
+        .route(
+            "/mobile/v2/cards/{card_id}/assets/{index}",
+            get(mobile::cards::asset),
         )
 }
 

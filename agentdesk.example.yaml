@@ -14,6 +14,7 @@ server:
 # mobile:
 #   public_origin: https://mobile.example.com
 #   link_required: false
+#   cards: false
 
 decision_gate:
   enabled: true

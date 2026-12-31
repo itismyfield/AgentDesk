@@ -52,7 +52,9 @@ pub(super) async fn delete_verified(
         "SELECT EXISTS(SELECT FROM decision_requests r JOIN decision_publications p USING(request_id)
                        WHERE r.closed_at IS NULL AND (p.forum_message_id=$1 OR p.dm_message_id=$1))
              OR EXISTS(SELECT FROM discord_chat_cards
-                       WHERE card_message_id=$2 AND status='active' AND expires_at>NOW())"
+                       WHERE card_message_id=$2 AND status='active' AND expires_at>NOW()
+                         AND kind IS DISTINCT FROM 'view' AND discord_view<>'text'
+                         AND (answerable_until IS NULL OR answerable_until>NOW()))"
     ).bind(message_id).bind(message.get() as i64)
         .fetch_one(pool).await.map_err(|_| (Code::SERVICE_UNAVAILABLE, "card_state_unavailable"))? {
         return Err((Code::CONFLICT, "awaiting_input"));

@@ -205,7 +205,7 @@ async fn legacy_http_unconfirmed_delivery_stays_200_and_never_retries_pg() {
         admission::deliver_once(
             &f.pool,
             &input,
-            || async { Ok(()) },
+            None,
             || async {
                 f.calls.fetch_add(1, Ordering::SeqCst);
                 let result = Ok(HumanInputDelivery::Unconfirmed {

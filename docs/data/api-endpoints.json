@@ -481,6 +481,12 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "answerable_until": {
+        "description": "Last moment the card takes an answer, RFC 3339. Omit it for no limit. An answer taken in time is still delivered later.",
+        "location": "body",
+        "required": false,
+        "type": "string"
       }
     },
     "path": "/api/discord/card",
@@ -7298,6 +7304,87 @@
     "description": "Disconnect this phone. {revoked, device_id}. Its keys never connect again. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
     "method": "DELETE",
     "path": "/api/mobile/v2/device",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "The newest 100 cards the phone may show, newest first: {order, cards, more}. order lists every card_id; cards carries only those whose mark differs from known, at most 20, and more says to ask again with the marks just received. Each card has its question, surface, revision, answer, refused reason and state: open, view (no buttons), sending, unknown (delivery unconfirmed), answered, expired or withdrawn. Permission, folder trust, resend and delegation cards are never listed. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch, proof_reused, device_unknown, device_revoked or device_expired.",
+    "method": "POST",
+    "params": {
+      "known": {
+        "description": "card_id to mark for the cards the phone already holds",
+        "location": "body",
+        "required": false,
+        "type": "object"
+      }
+    },
+    "path": "/api/mobile/v2/cards/sync",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Answer a card. {card} is its state after the answer was taken; delivery then continues on the server. kind button takes no values, choice takes a list of option values, form takes an object of field id to text. Only one answer per revision wins across the phone and Discord. Repeating the same body returns the current card without a second answer. 503 cards_not_open while mobile.cards is off, which is the default; 404 card_not_found; 409 card_changed, card_closed or card_expired; 400 invalid_request. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch, proof_reused, device_unknown, device_revoked or device_expired.",
+    "method": "POST",
+    "params": {
+      "card_id": {
+        "description": "card_id from POST /api/mobile/v2/cards/sync",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "channel_id": {
+        "description": "Channel of the card",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "revision": {
+        "description": "Revision the phone showed",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      },
+      "component_id": {
+        "description": "id of the pressed component in surface",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "kind": {
+        "description": "button, choice or form",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "values": {
+        "description": "Option values for choice, field values for form",
+        "location": "body",
+        "required": false,
+        "type": "object"
+      }
+    },
+    "path": "/api/mobile/v2/cards/{card_id}/press",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "One chart of a card as image/png, counted from 0 in the order the charts appear. 404 card_not_found. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch, proof_reused, device_unknown, device_revoked or device_expired.",
+    "method": "GET",
+    "params": {
+      "card_id": {
+        "description": "card_id from POST /api/mobile/v2/cards/sync",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "index": {
+        "description": "Position of the chart in the card",
+        "location": "path",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/mobile/v2/cards/{card_id}/assets/{index}",
     "subcategory": "auth"
   },
   {

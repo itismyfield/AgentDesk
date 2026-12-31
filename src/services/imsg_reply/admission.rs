@@ -6,9 +6,9 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::db::imsg_reply::{
-    AdmissionIdentity, AdmissionSettlement, DeliveryAuditEntry, Obligation, read_obligation,
-    reserve_admission_for_source, settle_admission, settle_audited_admission,
-    stage_audited_admission,
+    AdmissionIdentity, AdmissionSettlement, CardAdmission, DeliveryAuditEntry, Obligation,
+    begin_card_execution, read_obligation, reserve_admission_for_source, reserve_card_admission,
+    settle_admission, settle_audited_admission, stage_audited_admission,
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
@@ -178,46 +178,60 @@ pub async fn replay_with_hash(
     Some(replay(pool, &row, &identity, &legacy_request_hash(input)).await)
 }
 
+pub async fn withdraw_question(
+    pool: &PgPool,
+    source: &str,
+    channel: u64,
+    asked_at: chrono::DateTime<chrono::Utc>,
+    delivery: &Result<HumanInputDelivery, HumanInputError>,
+) {
+    use HumanInputDelivery::{Injected, Queued, Started};
+    if matches!(source, "a2ui_card" | "handoff")
+        || !matches!(
+            delivery,
+            Ok(Started { .. } | Queued { .. } | Injected { .. })
+        )
+    {
+        return;
+    }
+    if let Err(error) = crate::db::chat_cards::advance_answer(pool, channel, asked_at).await {
+        tracing::warn!(channel, %error, "answer withdrawal failed");
+    }
+}
+
 pub type AuditedDelivery = (
     Result<HumanInputDelivery, HumanInputError>,
     Option<DeliveryAuditEntry>,
 );
 
-pub async fn deliver_once<A, AF, D, DF, S>(
+pub async fn deliver_once<D, DF, S>(
     pool: &PgPool,
     input: &AdmissionInput<'_>,
-    authorize: A,
+    claim: Option<(&str, &Value)>,
     deliver: D,
     serialize: S,
 ) -> AdmissionResponse
 where
-    A: FnOnce() -> AF,
-    AF: Future<Output = Result<(), HumanInputError>>,
     D: FnOnce() -> DF,
     DF: Future<Output = AuditedDelivery>,
     S: FnOnce(Result<HumanInputDelivery, HumanInputError>) -> AdmissionResponse,
 {
     let hash = request_hash(input);
-    deliver_with_hash(pool, (input, &hash), authorize, deliver, serialize).await
+    deliver_with_hash(pool, (input, &hash), claim, deliver, serialize).await
 }
 
-pub async fn deliver_with_hash<A, AF, D, DF, S>(
+pub async fn deliver_with_hash<D, DF, S>(
     pool: &PgPool,
     (input, request_hash): (&AdmissionInput<'_>, &str),
-    authorize: A,
+    claim: Option<(&str, &Value)>,
     deliver: D,
     serialize: S,
 ) -> AdmissionResponse
 where
-    A: FnOnce() -> AF,
-    AF: Future<Output = Result<(), HumanInputError>>,
     D: FnOnce() -> DF,
     DF: Future<Output = AuditedDelivery>,
     S: FnOnce(Result<HumanInputDelivery, HumanInputError>) -> AdmissionResponse,
 {
-    if let Err(error) = authorize().await {
-        return serialize(Err(error));
-    }
     let Ok(person_id) = i64::try_from(input.author_id) else {
         return failure(StatusCode::UNPROCESSABLE_ENTITY, "invalid_author_id");
     };
@@ -229,10 +243,23 @@ where
         person_id,
         request_hash,
     };
-    let reserved = reserve_admission_for_source(pool, &identity, "external").await;
+    let card = input.source == "a2ui_card";
+    let reserved = if card {
+        reserve_card_admission(pool, &identity, claim).await
+    } else {
+        let reserved = reserve_admission_for_source(pool, &identity, "external").await;
+        reserved.map(|new| match new {
+            true => CardAdmission::Reserved,
+            false => CardAdmission::Existing,
+        })
+    };
     match reserved {
-        Ok(true) => {}
-        Ok(false) => {
+        Ok(CardAdmission::Reserved) => {}
+        Ok(CardAdmission::Unclaimed) => {
+            let error = HumanInputError::RuntimeUnavailable("card unavailable".into());
+            return serialize(Err(error));
+        }
+        Ok(CardAdmission::Existing) => {
             return match read_obligation(pool, input.origin_id).await {
                 Ok(Some(row)) => replay(pool, &row, &identity, &legacy_request_hash(input)).await,
                 _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
@@ -241,7 +268,12 @@ where
         Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
     }
 
+    if card && !matches!(begin_card_execution(pool, input.origin_id).await, Ok(true)) {
+        return failure(StatusCode::ACCEPTED, "admission_pending");
+    }
+    let asked_at = chrono::Utc::now();
     let (result, audit) = deliver().await;
+    withdraw_question(pool, input.source, input.channel_id, asked_at, &result).await;
     let (admission, kind, confirmed, turn_id) = match &result {
         Ok(HumanInputDelivery::Started { turn_id }) => (
             "admitted",

@@ -141,6 +141,24 @@ pub async fn press_button(http: &Arc<Http>, i: &ComponentInteraction, data: &Dat
     select(http, i, data).await.unwrap()
 }
 
+pub fn answer_token(message: u64) -> String {
+    auto::token(message)
+}
+
+pub async fn discord_press(
+    pool: &PgPool,
+    provider: &str,
+    (channel, message, user): (u64, u64, &str),
+    (token, revision, index): (&str, i64, usize),
+) -> bool {
+    let mut button = click(token, revision, index);
+    button.channel_id = poise::serenity_prelude::ChannelId::new(channel);
+    button.message.id = poise::serenity_prelude::MessageId::new(message);
+    button.user.id = user.parse().unwrap();
+    let pressed = accept(pool, &button, provider, None, |_, _| true).await;
+    pressed.unwrap().is_some()
+}
+
 pub fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
     serde_json::from_value(json!({
         "id":"9001","application_id":"99","type":3,

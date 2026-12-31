@@ -250,7 +250,7 @@ async fn fixture_for(card: Value) -> Fixture {
     let (http, port, server, mock) = mock_http().await;
     let channels = (ChannelId::new(42), ChannelId::new(41));
     let binding = ("relay", "claude");
-    let receipt = publish(&pool, &http, channels, binding, &card, None)
+    let receipt = publish(&pool, &http, channels, binding, &card, (None, None))
         .await
         .unwrap();
     assert_eq!(receipt["message_ids"], json!(["8"]));
@@ -295,20 +295,20 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
                 registry.register("claude".into(), shared).await;
                 let card = json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":OPENUI,"components":[{"id":"root","component":"Header","text":"Summary"}]}});
                 for id in [860301, 860302] {
-                    let receipt = post(&registry, &f.pool, ChannelId::new(id), &card, None).await.unwrap();
+                    let receipt = post(&registry, &f.pool, ChannelId::new(id), &card, None, None).await.unwrap();
                     assert_eq!(receipt["ok"], true, "{id}");
                 }
                 for id in [860303, 860304] {
-                    assert!(matches!(post(&registry, &f.pool, ChannelId::new(id), &card, None).await, Err(PostError::Status(Code::FORBIDDEN))), "{id}");
+                    assert!(matches!(post(&registry, &f.pool, ChannelId::new(id), &card, None, None).await, Err(PostError::Status(Code::FORBIDDEN))), "{id}");
                 }
                 let role = crate::domain::bot_role::UtilityBotRole::Notify;
                 let (notify, _, server, sent) = mock_http().await;
                 bot_http::clients(&registry).set_utility_bot_http_for_tests(role, Arc::new(notify)).await;
                 let interactive = sample().snapshot();
-                let refused = post(&registry, &f.pool, ChannelId::new(860301), &interactive, Some("notify")).await;
+                let refused = post(&registry, &f.pool, ChannelId::new(860301), &interactive, Some("notify"), None).await;
                 assert!(matches!(refused, Err(PostError::InteractiveBotMismatch)));
                 assert!(sent.lock().unwrap().sent_paths.is_empty());
-                post(&registry, &f.pool, ChannelId::new(860301), &card, Some("notify")).await.unwrap();
+                post(&registry, &f.pool, ChannelId::new(860301), &card, Some("notify"), None).await.unwrap();
                 assert_eq!(sent.lock().unwrap().sent_paths, ["/api/v10/channels/860301/messages"]);
                 server.abort();
                 assert_eq!(f.mock.lock().unwrap().sent_paths, [
@@ -400,8 +400,9 @@ impl Fixture {
     }
     async fn check(&self, state: &str, displayed: i64, status: &str) {
         let actual: (String, i64, String) = sqlx::query_as(
-            "SELECT delivery_state,displayed_revision,status FROM discord_chat_cards",
+            "SELECT delivery_state,displayed_revision,status FROM discord_chat_cards WHERE card_token=$1",
         )
+        .bind(&self.token)
         .fetch_one(&self.pool)
         .await
         .unwrap();
@@ -469,7 +470,7 @@ async fn a2ui_openui_card_post_and_single_delivery() {
         (42.into(), 41.into()),
         ("relay", "claude"),
         &text,
-        None,
+        (None, None),
     )
     .await
     .unwrap();
@@ -483,7 +484,7 @@ async fn a2ui_openui_card_post_and_single_delivery() {
         (42.into(), 41.into()),
         ("relay", "claude"),
         &envelope,
-        None,
+        (None, None),
     )
     .await
     .unwrap();
@@ -526,7 +527,7 @@ async fn a2ui_openui_card_post_and_single_delivery() {
             .fetch_one(&f.pool)
             .await
             .unwrap(),
-        1
+        3
     );
     let owned_elsewhere = DiscordBotSettings {
         owner_user_id: Some(2),
@@ -1511,6 +1512,8 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
             f.check("confirmed", 0, "active").await;
         } else if code == Code::OK {
             f.check("confirmed", 1, "active").await;
+        } else if code == Code::FORBIDDEN {
+            f.check("confirmed", 1, "active").await;
         } else {
             f.check("confirmed", 0, "closed").await;
         }
@@ -1526,6 +1529,97 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
         }
         f.finish().await;
     }
+}
+
+#[tokio::test]
+async fn delivered_card_takes_the_next_answer_while_discord_refuses_edits_pg() {
+    let f = fixture().await;
+    f.mock.lock().unwrap().patch = Some(Code::INTERNAL_SERVER_ERROR);
+    for revision in 0..2 {
+        assert!(f.press(revision, 1).await, "answer {revision}");
+        assert!(!f.press(revision, 0).await);
+        f.recover().await.unwrap();
+        f.check("confirmed", 0, "active").await;
+    }
+    assert_eq!(f.mock.lock().unwrap().inputs.len(), 2);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn question_waits_past_a_day_but_not_past_a_new_message_pg() {
+    for replied in [false, true] {
+        let f = answer_fixture().await;
+        sqlx::query(
+            "UPDATE discord_chat_cards SET revision=1,displayed_revision=1,
+                created_at=created_at-interval '25 hours',expires_at=expires_at-interval '25 hours'",
+        )
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        cards::expire_answers(&f.pool, "claude").await.unwrap();
+        if replied {
+            auto::advance(&f.pool, 42, chrono::Utc::now())
+                .await
+                .unwrap();
+        }
+        assert_eq!(f.press(1, 0).await, !replied);
+        cards::expire_answers(&f.pool, "claude").await.unwrap();
+        f.recover().await.unwrap();
+        let inputs = f.mock.lock().unwrap().inputs.clone();
+        assert_eq!(inputs.len(), usize::from(!replied));
+        if let Some(input) = inputs.first() {
+            assert!(input["text"].as_str().unwrap().ends_with('네'));
+        }
+        f.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn oversized_and_buttonless_cards_are_kept_for_the_app_pg() {
+    let f = fixture_for(question()).await;
+    let mut large = question();
+    let nodes = large["createSurface"]["components"].as_array_mut().unwrap();
+    nodes[0]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("body"));
+    nodes.push(json!({"id":"body","component":"Text","text":"가".repeat(4001)}));
+    let plain = json!({"version":"1.0","createSurface":{"surfaceId":"note","catalogId":OPENUI,
+        "components":[{"id":"root","component":"Text","text":"다 끝났어요."}]}});
+    for (card, kind, view) in [
+        (question(), "card", "card"),
+        (large, "card", "text"),
+        (plain, "view", "card"),
+    ] {
+        let at = (ChannelId::new(42), ChannelId::new(41));
+        let posted = publish(
+            &f.pool,
+            &f.http,
+            at,
+            ("relay", "claude"),
+            &card,
+            (None, None),
+        )
+        .await;
+        let posted = posted.unwrap();
+        assert_eq!(posted["fallback"], view == "text");
+        let message = posted["message_ids"][0].as_str().unwrap();
+        let row: Option<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(c) FROM discord_chat_cards c WHERE card_message_id::text=$1",
+        )
+        .bind(message)
+        .fetch_optional(&f.pool)
+        .await
+        .unwrap();
+        let row = row.unwrap_or_else(|| panic!("card {message} was not kept"));
+        assert_eq!(
+            (&row["kind"], &row["discord_view"]),
+            (&json!(kind), &json!(view))
+        );
+        let kept = &row["snapshot"]["createSurface"]["components"];
+        assert_eq!(kept, &card["createSurface"]["components"]);
+    }
+    f.finish().await;
 }
 
 #[tokio::test]
@@ -1565,7 +1659,7 @@ async fn a2ui_chart_png_multipart_publication() {
         (42.into(), 41.into()),
         ("relay", "claude"),
         &card,
-        None,
+        (None, None),
     )
     .await
     .unwrap();
@@ -1628,7 +1722,7 @@ async fn a2ui_chart_png_multipart_publication() {
             (42.into(), 41.into()),
             ("relay", "claude"),
             &card,
-            None,
+            (None, None),
         )
         .await
         .unwrap_err();

@@ -1,0 +1,10 @@
+[
+  "column:discord_chat_cards.kind",
+  "column:discord_chat_cards.question",
+  "column:discord_chat_cards.original_snapshot",
+  "column:discord_chat_cards.answerable_until",
+  "column:discord_chat_cards.answered_by",
+  "column:discord_chat_cards.answer_request",
+  "not_null_column:discord_chat_cards.discord_view",
+  "column:imsg_reply_obligations.execution"
+]

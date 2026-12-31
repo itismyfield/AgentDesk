@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::config::MobileConfig;
 
+mod cards;
+
 const ORIGIN: &str = "https://mobile.example.test";
 const OPEN: &str = "/api/mobile/v2/pairings";
 const DEVICE: &str = "/api/mobile/v2/device";
@@ -155,6 +157,7 @@ impl Rig {
         let mobile = MobileConfig {
             public_origin,
             link_required,
+            ..Default::default()
         };
         let server = self.api_with(Some(OWNER), mobile);
         (Router::new().nest("/api", server.clone()), server)

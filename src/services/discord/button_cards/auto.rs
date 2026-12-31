@@ -32,7 +32,7 @@ pub(super) fn candidate(text: &str) -> bool {
     question(&MARKUP.replace_all(text, "")).is_some()
 }
 
-fn question(plain: &str) -> Option<&str> {
+pub(super) fn question(plain: &str) -> Option<&str> {
     plain
         .lines()
         .rev()
@@ -142,7 +142,7 @@ pub(super) async fn free(
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT NOT EXISTS(
         SELECT FROM discord_chat_cards c WHERE c.channel_id=$1 AND c.agent_id=$2 AND c.created_at>=$3
-        AND c.card_token NOT LIKE 'a1157e12a1157e12%' AND EXISTS (
+        AND c.card_token NOT LIKE 'a1157e12a1157e12%' AND c.discord_view<>'text' AND EXISTS (
           SELECT FROM jsonb_array_elements(c.snapshot#>'{createSurface,components}') AS e
           WHERE e->>'component' IN ('Button','LinkButton','Select','ChoicePicker','Overflow','Modal')))
         AND NOT EXISTS(SELECT FROM decision_requests WHERE requester_agent_id=$2 AND logical_channel_id=$4
@@ -218,7 +218,6 @@ pub(in crate::services::chat) async fn attach(
     let mut pending = snapshot(&[], through);
     pending["createSurface"]["dataModel"]["observer"] = json!(*OBSERVER);
     if provider.as_str() != scope.provider
-        || MessageId::new(message).created_at() < Utc::now() - chrono::Duration::hours(24)
         || !available().await?
         || !cards::publish(
             pool,
@@ -238,7 +237,7 @@ pub(in crate::services::chat) async fn attach(
     {
         let card = snapshot(&answers, through);
         Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
-        if cards::show_answer(pool, &token, card).await? {
+        if cards::show_answer(pool, &token, card, &post.text).await? {
             resume(pool, http, &token, &Default::default()).await?;
         }
     }

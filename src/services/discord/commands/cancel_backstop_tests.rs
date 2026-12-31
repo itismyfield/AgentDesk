@@ -519,7 +519,7 @@ async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
             "pending",
             click,
             agent.1,
-            0,
+            (0, None),
             card,
             Some(payload.clone())
         )
