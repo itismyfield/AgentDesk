@@ -123,9 +123,7 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
     worker.install_execution(channel, Some(Ok(permit)));
     assert!(o_home_ready(&row, "claude", channel, "mac-b").await);
     assert!(
-        cutover::boot_ownership()
-            .iter()
-            .any(|(id, _, candidate)| *id == channel && candidate.is_some())
+        cutover::boot_ownership_for(channel).is_some_and(|(_, _, candidate)| candidate.is_some())
     );
     let accept = intake_route::test_probe::answers(&[true]);
     assert!(

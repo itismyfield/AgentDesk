@@ -26,35 +26,58 @@ pub fn boot_snapshot() -> Option<BootChannels> {
     with_boot_channels(|snapshot| snapshot.cloned())
 }
 
-pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)> {
+type BootOwnership = (u64, Option<RuntimeHandoffKind>, Option<Candidate>);
+
+fn judge_boot_ownership(
+    snapshot: &BootChannels,
+    channel: u64,
+    dir_fsync_flushes: bool,
+) -> BootOwnership {
+    let kind = snapshot.kind(channel);
+    let hosted = snapshot.hosts_output(channel);
+    let blocked = snapshot
+        .execution(channel)
+        .is_some_and(|view| view.permit.is_err());
+    let candidate = snapshot.output_candidate(channel).filter(|candidate| {
+        let adoption = candidate.peek();
+        hosted
+            && !blocked
+            && !snapshot.child_dormant(channel)
+            && (adoption != channel_policy::Adoption::Released
+                || snapshot.channels().contains(&channel))
+            && (dir_fsync_flushes || adoption.owned())
+    });
+    (channel, kind, candidate)
+}
+
+pub fn boot_ownership_for(channel: u64) -> Option<BootOwnership> {
+    with_boot_channels(|snapshot| {
+        let snapshot = snapshot?;
+        if !snapshot.channels().contains(&channel) && snapshot.child(channel).is_none() {
+            return None;
+        }
+        Some(judge_boot_ownership(
+            snapshot,
+            channel,
+            crate::domain::file_sync::PARENT_DIR_FSYNC_FLUSHES,
+        ))
+    })
+}
+
+pub fn boot_ownership() -> Vec<BootOwnership> {
     boot_ownership_with(crate::domain::file_sync::PARENT_DIR_FSYNC_FLUSHES)
 }
 
-pub(super) fn boot_ownership_with(
-    dir_fsync_flushes: bool,
-) -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)> {
+pub(super) fn boot_ownership_with(dir_fsync_flushes: bool) -> Vec<BootOwnership> {
     with_boot_channels(|snapshot| {
         let Some(snapshot) = snapshot else {
             return Vec::new();
         };
-        let judged = |channel: u64| {
-            let kind = snapshot.kind(channel);
-            let hosted = snapshot.hosts_output(channel);
-            let blocked = snapshot
-                .execution(channel)
-                .is_some_and(|view| view.permit.is_err());
-            let candidate = snapshot.output_candidate(channel).filter(|candidate| {
-                let adoption = candidate.peek();
-                hosted
-                    && !blocked
-                    && !snapshot.child_dormant(channel)
-                    && (adoption != channel_policy::Adoption::Released
-                        || snapshot.channels().contains(&channel))
-                    && (dir_fsync_flushes || adoption.owned())
-            });
-            (channel, kind, candidate)
-        };
-        snapshot.output_channels().into_iter().map(judged).collect()
+        snapshot
+            .output_channels()
+            .into_iter()
+            .map(|channel| judge_boot_ownership(snapshot, channel, dir_fsync_flushes))
+            .collect()
     })
 }
 
