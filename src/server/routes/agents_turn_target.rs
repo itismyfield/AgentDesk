@@ -494,12 +494,12 @@ pub async fn check_http_start(
 pub fn turn_presence(
     bindings: &crate::db::agents::AgentChannelBindings,
     id: &str,
-) -> serde_json::Value {
-    let target = resolve_direct_bound_target(bindings, id, None, None).ok();
-    let status = crate::services::chat::status::turn_presence_status;
-    target
-        .and_then(|target| status(target.channel_id))
-        .unwrap_or(serde_json::Value::Null)
+) -> (Option<u64>, serde_json::Value) {
+    let channel = resolve_direct_bound_target(bindings, id, None, None)
+        .ok()
+        .map(|target| target.channel_id);
+    let presence = channel.and_then(crate::services::chat::status::turn_presence_status);
+    (channel, presence.unwrap_or_default())
 }
 
 #[cfg(test)]
