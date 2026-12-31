@@ -182,9 +182,7 @@ def is_relay_response(message: dict[str, Any]) -> bool:
         return False
     if strip_operational_alert_origin(message.get("content") or "")[1]:
         return False
-    if is_status_chrome(message):
-        return False
-    return True
+    return not is_status_chrome(message)
 
 
 def relay_body(message: dict[str, Any]) -> str | None:
