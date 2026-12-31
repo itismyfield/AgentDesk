@@ -800,7 +800,7 @@ mod tests {
 
     mod moved_parent {
         use super::*;
-        use clear_fence_pg_tests::{CLEARED, create_pool, entry, move_to_22};
+        use clear_fence_pg_tests::{CLEARED, entry, handover_pool, move_to_22};
 
         async fn save_pair(pool: &PgPool, channel: &str, turn: &str, agent: &str) -> Result<()> {
             let mut row = entry(turn, channel, 0);
@@ -818,7 +818,7 @@ mod tests {
 
         #[tokio::test]
         async fn resumed_parent_quotes_three_recent_pairs_from_closed_channel() -> Result<()> {
-            let (db, pool) = create_pool().await;
+            let (db, pool) = handover_pool().await;
             for turn in ["before", "a", "b", "c"] {
                 save_pair(&pool, "11", turn, "reader").await?;
             }
@@ -848,7 +848,7 @@ mod tests {
 
         #[tokio::test]
         async fn first_routine_takes_the_quote_before_the_next_person() -> Result<()> {
-            let (db, pool) = create_pool().await;
+            let (db, pool) = handover_pool().await;
             save_pair(&pool, "11", "a", "reader").await?;
             move_to_22(&pool).await?;
             assert!(moved(&pool).await?.is_some());
@@ -861,7 +861,7 @@ mod tests {
 
         #[tokio::test]
         async fn newer_destination_skips_closed_channel_context() -> Result<()> {
-            let (db, pool) = create_pool().await;
+            let (db, pool) = handover_pool().await;
             save_pair(&pool, "11", "a", "reader").await?;
             move_to_22(&pool).await?;
             save_pair(&pool, "22", "api-request", "reader").await?;
@@ -873,7 +873,7 @@ mod tests {
 
         #[tokio::test]
         async fn concurrent_starts_and_restart_after_stop_take_only_one_quote() -> Result<()> {
-            let (db, pool) = create_pool().await;
+            let (db, pool) = handover_pool().await;
             save_pair(&pool, "11", "a", "reader").await?;
             move_to_22(&pool).await?;
             let (first, second) = tokio::try_join!(moved(&pool), moved(&pool))?;
@@ -889,7 +889,7 @@ mod tests {
         #[tokio::test]
         async fn neither_channel_can_restore_before_clear() -> Result<()> {
             for cleared in ["11", "22"] {
-                let (db, pool) = create_pool().await;
+                let (db, pool) = handover_pool().await;
                 save_pair(&pool, "11", "before", "reader").await?;
                 record_recent_context_boundary(Some(&pool), cleared, &CLEARED).await?;
                 save_pair(&pool, "11", "after", "reader").await?;
@@ -1348,13 +1348,26 @@ pub mod clear_fence_pg_tests {
         previous_session: None,
     };
 
+    pub async fn handover_pool() -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
+        let (db, pool) = create_pool().await;
+        for (agent, channel) in [("reader", "11"), ("other", "33")] {
+            crate::db::agents::insert_agent_channels_for_tests(
+                &pool,
+                agent,
+                Some(channel),
+                "claude",
+            )
+            .await;
+        }
+        (db, pool)
+    }
+
     pub async fn move_to_22(pool: &PgPool) -> Result<()> {
         sqlx::raw_sql(
-            "CREATE TABLE public.i12551_before AS
-             SELECT 'reader'::text AS id, '11'::text AS discord_channel_id, NULL::text AS discord_channel_alt,
-                    '33'::text AS discord_channel_cc, NULL::text AS discord_channel_cdx,
-                    '{\"codex\":\"22\"}'::jsonb AS provider_channels, '22'::text AS keep_id;
-             UPDATE _sqlx_migrations SET installed_on = clock_timestamp() WHERE version = 20261230132413",
+            "UPDATE agents SET discord_channel_id = '22' WHERE id = 'reader';
+             INSERT INTO kv_meta (setting_name, scope_key, value)
+             VALUES ('i12551_handover', '22:reader',
+                     jsonb_build_object('moved_at', statement_timestamp(), 'sources', ARRAY['11','33'])::text)",
         )
         .execute(pool)
         .await?;

@@ -1106,10 +1106,12 @@ mod tests {
 
     #[tokio::test]
     async fn resumed_session_sees_closed_channel_before_its_first_reply_pg() -> anyhow::Result<()> {
-        use crate::db::session_transcripts::{clear_fence_pg_tests::entry, persist_turn_db};
+        use crate::db::session_transcripts::clear_fence_pg_tests::{
+            entry, handover_pool, move_to_22,
+        };
+        use crate::db::session_transcripts::persist_turn_db;
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = handover_pool().await;
         for (channel, turn) in [("11", "moved"), ("22", "pre-move-routine")] {
             let mut pair = entry(turn, channel, 0);
             pair.agent_id = Some("reader");
@@ -1118,7 +1120,7 @@ mod tests {
             pair.session_key = None;
             assert!(persist_turn_db(Some(&pool), pair).await?);
         }
-        crate::db::session_transcripts::clear_fence_pg_tests::move_to_22(&pool).await?;
+        move_to_22(&pool).await?;
         let mut recent = load_channel_recent_context(
             Some(&pool),
             ChannelId::new(22),
