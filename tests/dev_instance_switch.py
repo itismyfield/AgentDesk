@@ -307,6 +307,9 @@ class Switch:
         if len(parts) == 2:
             mid, progress = parts[0]
             text = progress.removeprefix(marker).strip()
+            if name == "recall":
+                numbered = re.findall(r"(?<!\S)(?:\*\*)?\(?(?:[1-9]|10)[.)](?:\*\*)?[ \t]+\S", text)
+                require(len(numbered) < 2, "duplicate-recall")
             require(text and text != final.removeprefix(marker).strip()
                     and not any(token in progress for token in self.final_tokens[name]), "duplicate-" + name)
             require(all(progress not in body for body in others), "extra-reply")
