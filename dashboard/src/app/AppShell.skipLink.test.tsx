@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OverlayProvider } from "../components/common/overlay";
+import { ToastProvider } from "../components/common/overlay/ToastProvider";
 import { SettingsProvider } from "../contexts/SettingsContext";
 import { WorkspaceProvider } from "../contexts/WorkspaceContext";
 import { DEFAULT_SETTINGS, type CompanySettings } from "../types";
@@ -123,7 +123,7 @@ describe("AppShell skip-to-content link", () => {
       root.render(
         <QueryClientProvider client={client}>
           <MemoryRouter initialEntries={[options?.initialPath ?? "/home"]}>
-            <OverlayProvider>
+            <ToastProvider>
               <WorkspaceProvider
                 initialAgents={options?.agentsFailed ? null : []}
                 initialSessions={[]}
@@ -138,7 +138,7 @@ describe("AppShell skip-to-content link", () => {
                   />
                 </SettingsProvider>
               </WorkspaceProvider>
-            </OverlayProvider>
+            </ToastProvider>
           </MemoryRouter>
         </QueryClientProvider>,
       );

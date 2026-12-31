@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::{DeliveryResult, OutboundOperationKey};
-#[cfg(any(test, feature = "test-support"))]
 use crate::domain::provider::ProviderKind;
 
 use super::drive::{Drive, arm_deadline};
@@ -94,12 +93,36 @@ async fn discord(shared: &SharedData, request: Request) -> Result<Option<Message
     }
 }
 
-pub(crate) fn text(stage: u8) -> String {
-    let (delay, hint) = match stage {
-        1 => ("아직", "따로 하실 일은 없어요."),
-        _ => ("2분째", "기다리기 어려우면 이 글을 취소해 주세요."),
+pub async fn waiting_text(notice: &DelayNotice, channel: u64, hold: &HoldNoticeRequest) -> String {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedRecord, HostedState,
     };
-    let body = format!("{delay} 글을 전달하지 못했어요. 준비되면 자동으로 전달해요. {hint}");
+    use crate::services::chat::session_canonical_identity::{lookup_hosted, window_instructions};
+    let open = if let (DelayNotice::Discord(shared), Some(nonce)) = (notice, &hold.start_nonce)
+        && shared.provider == ProviderKind::Claude
+        && let Some(pool) = &shared.pg_pool
+        && let HostedLookup::Found(row) =
+            lookup_hosted(pool, &shared.token_hash, "claude", &channel.to_string()).await
+        && let HostedRecord::Known(run) = row.record
+        && run.state == HostedState::Pending
+        && run.execution_nonce == *nonce
+    {
+        Some(window_instructions(&run))
+    } else {
+        None
+    };
+    let (delay, hint) = match hold.stage {
+        1 if open.is_some() => ("아직", ""),
+        1 => ("아직", " 따로 하실 일은 없어요."),
+        _ => ("2분째", " 기다리기 어려우면 이 글을 취소해 주세요."),
+    };
+    let guide = match open {
+        Some(open) => format!(
+            "이 컴퓨터에서 Claude를 처음 켜면 동의 창이 뜰 수 있어요. {open} 화면의 안내를 확인해 주세요."
+        ),
+        None => "준비되면 자동으로 전달해요.".into(),
+    };
+    let body = format!("{delay} 글을 전달하지 못했어요. {guide}{hint}");
     crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&body)
 }
 
@@ -139,7 +162,7 @@ async fn send_notice(
             "전달 대기",
             alert("원래 창을 닫아 주세요. 닫으면 자동으로 전달해요."),
         ),
-        _ => ("전달 대기", text(claimed.stage)),
+        _ => ("전달 대기", waiting_text(notice, channel, claimed).await),
     };
     let request = match claimed.edit {
         Some(message) => Request::Patch {

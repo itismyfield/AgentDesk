@@ -287,7 +287,14 @@ git() {
         *) return 2 ;;
     esac
 }
-npm() { echo dashboard-build >>"$TRACE"; return 19; }
+npm() {
+    if [ "$1" = run ] && [ "$2" = lint ]; then
+        echo dashboard-lint >>"$TRACE"
+        return 0
+    fi
+    echo dashboard-build >>"$TRACE"
+    return 19
+}
 STUB
 export ROOT
 cat >"$WORK/defaults.sh" <<'STUB'
@@ -765,7 +772,7 @@ PYMANIFEST
         *) ! grep -Ex 'stage|restart' "$TRACE" || fail "$scenario reached local staging or restart" ;;
     esac
     [ "$(grep -cx build "$TRACE" || true)" = "$expected_builds" ] || fail "$scenario expected $expected_builds source builds"
-    ! grep -qx dashboard-build "$TRACE" || fail "$scenario unexpectedly built the dashboard"
+    ! grep -Exq 'dashboard-(lint|build)' "$TRACE" || fail "$scenario unexpectedly built the dashboard"
     echo "PASS $scenario"
 )
 
