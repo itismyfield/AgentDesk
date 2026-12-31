@@ -1736,6 +1736,57 @@ async fn card_that_could_not_be_stored_is_not_reported_as_posted_pg() {
 }
 
 #[tokio::test]
+async fn link_only_view_leaves_the_final_question_free_pg() {
+    let link = json!({"version":"1.0","createSurface":{"surfaceId":"docs","catalogId":OPENUI,"components":[
+        {"id":"root","component":"Row","children":["doc"]},
+        {"id":"doc","component":"LinkButton","label":"문서","url":"https://example.org"}
+    ]}});
+    for (card, expected) in [(link, true), (question(), false)] {
+        let f = fixture_for(card).await;
+        let scope = answer_scope(&f.pool, "claude");
+        let now = chrono::Utc::now();
+        let start = now - chrono::Duration::minutes(1);
+        let free = auto::free(&scope, 42, 41, "relay", start, now)
+            .await
+            .unwrap();
+        f.finish().await;
+        assert_eq!(free, expected);
+    }
+}
+
+#[tokio::test]
+async fn an_unanswered_deadline_closes_the_row_but_an_accepted_answer_outlives_it_pg() {
+    let f = fixture().await;
+    let until = Some(chrono::Utc::now() + chrono::Duration::hours(1));
+    let at = (ChannelId::new(42), ChannelId::new(41));
+    let agent = ("relay", "claude");
+    let posted = publish(&f.pool, &f.http, at, agent, &question(), (None, until))
+        .await
+        .unwrap();
+    let id: i64 = posted["message_ids"][0].as_str().unwrap().parse().unwrap();
+    let read = async || {
+        sqlx::query_as::<_, (String, bool)>(
+            "SELECT card_token,expires_at=answerable_until FROM discord_chat_cards WHERE card_message_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+    };
+    let (token, bounded) = read().await;
+    assert!(bounded);
+    let answer = json!({"origin_id":format!("a2ui:{token}:r1:0"),"text":"답"});
+    for (revision, payload, bounded) in [(0, None, true), (1, Some(answer), false)] {
+        let click = (42, id, 9);
+        let from = (revision, None);
+        let pressed = cards::press(&f.pool, &token, click, "claude", from, question(), payload);
+        assert!(pressed.await.unwrap());
+        assert_eq!(read().await.1, bounded, "{revision}");
+    }
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn card_whose_second_part_was_refused_is_not_left_in_the_app_pg() {
     let f = fixture().await;
     let mut large = question();

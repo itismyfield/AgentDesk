@@ -1051,7 +1051,8 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
             };
             let Some(pool) = &s.pg_pool else { break };
             let http = bot_http::context(&s.http).map(|ctx| &*ctx.http);
-            let offline = !s.bot_connected.load(Ordering::SeqCst)
+            let offline = crate::config_live_reload::current().is_some_and(|c| c.mobile.cards)
+                && !s.bot_connected.load(Ordering::SeqCst)
                 && !s.restart.shutting_down.load(Ordering::Acquire)
                 && s.restart.recovery_started_at.elapsed().as_secs() > 60;
             if let Err(error) = cards::expire_answers(pool, s.provider.as_str()).await {

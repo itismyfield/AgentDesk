@@ -127,7 +127,7 @@ pub async fn reserve_card_admission(
     claim: Option<(&str, &Value)>,
 ) -> Result<CardAdmission, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    if !reserve(&mut *tx, identity, "external", Some("reserved")).await? {
+    if !reserve(&mut *tx, identity, "external", Some("started")).await? {
         return Ok(CardAdmission::Existing);
     }
     if let Some((local, body)) = claim
@@ -137,17 +137,6 @@ pub async fn reserve_card_admission(
     }
     tx.commit().await?;
     Ok(CardAdmission::Reserved)
-}
-
-pub async fn begin_card_execution(pool: &PgPool, origin_id: &str) -> Result<bool, sqlx::Error> {
-    let begun = sqlx::query(
-        "UPDATE imsg_reply_obligations SET execution = 'started'
-         WHERE origin_id = $1 AND admission = 'admitting' AND execution = 'reserved'",
-    )
-    .bind(origin_id)
-    .execute(pool)
-    .await?;
-    Ok(begun.rows_affected() == 1)
 }
 
 pub async fn settle_admission(

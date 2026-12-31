@@ -7,8 +7,8 @@ use sqlx::PgPool;
 
 use crate::db::imsg_reply::{
     AdmissionIdentity, AdmissionSettlement, CardAdmission, DeliveryAuditEntry, Obligation,
-    begin_card_execution, read_obligation, reserve_admission_for_source, reserve_card_admission,
-    settle_admission, settle_audited_admission, stage_audited_admission,
+    read_obligation, reserve_admission_for_source, reserve_card_admission, settle_admission,
+    settle_audited_admission, stage_audited_admission,
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
@@ -268,9 +268,6 @@ where
         Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
     }
 
-    if card && !matches!(begin_card_execution(pool, input.origin_id).await, Ok(true)) {
-        return failure(StatusCode::ACCEPTED, "admission_pending");
-    }
     let asked_at = chrono::Utc::now();
     let (result, audit) = deliver().await;
     withdraw_question(pool, input.source, input.channel_id, asked_at, &result).await;

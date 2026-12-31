@@ -177,9 +177,9 @@ pub(super) async fn free(
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT NOT EXISTS(
         SELECT FROM discord_chat_cards c WHERE c.channel_id=$1 AND c.agent_id=$2 AND c.created_at>=$3
-        AND c.card_token NOT LIKE 'a1157e12a1157e12%' AND c.discord_view<>'text' AND EXISTS (
-          SELECT FROM jsonb_array_elements(c.snapshot#>'{createSurface,components}') AS e
-          WHERE e->>'component' IN ('Button','LinkButton','Select','ChoicePicker','Overflow','Modal')))
+        AND c.card_token NOT LIKE 'a1157e12a1157e12%' AND c.discord_view<>'text' AND CASE WHEN c.kind IS NOT NULL
+          THEN c.kind<>'view' ELSE EXISTS (SELECT FROM jsonb_array_elements(c.snapshot#>'{createSurface,components}') AS e
+          WHERE e->>'component' IN ('Button','LinkButton','Select','ChoicePicker','Overflow','Modal')) END)
         AND NOT EXISTS(SELECT FROM decision_requests WHERE requester_agent_id=$2 AND logical_channel_id=$4
           AND target_channel_id=$1::bigint::text AND created_at>=$3)
         AND NOT EXISTS(SELECT FROM kv_meta WHERE setting_name='session_choice'

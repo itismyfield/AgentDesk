@@ -87,7 +87,7 @@ pub async fn keep(
          kind,answerable_until,discord_view)
         VALUES($1,$2,$3,$4,$5,$6,jsonb_set($7::jsonb,'{createSurface,oneShot}',
             COALESCE($7::jsonb#>'{createSurface,oneShot}','true')),
-            CASE WHEN $8::text IS NOT NULL OR $1 LIKE 'a1157e12a1157e12%' THEN '9999-01-01'
+            CASE WHEN $8::text IS NOT NULL OR $1 LIKE 'a1157e12a1157e12%' THEN COALESCE($9::timestamptz,'9999-01-01')
                  ELSE now()+interval '24 hours' END,$8,$9,$10) ON CONFLICT DO NOTHING")
         .bind(token).bind(channel as i64).bind(parent.map(|id| id as i64))
         .bind(agent).bind(provider).bind(message as i64).bind(&snapshot)
@@ -118,7 +118,8 @@ pub async fn press(
         original_snapshot=COALESCE(original_snapshot,snapshot),answer_request=$9,
         answered_by=CASE WHEN $9::text IS NULL THEN 'discord' ELSE 'app' END,
         pending_origin=$7::jsonb->>'origin_id',pending_user_id=$8,pending_payload=$7::jsonb,
-        delivery_state=CASE WHEN $7::jsonb IS NULL THEN 'idle' ELSE 'pending' END
+        delivery_state=CASE WHEN $7::jsonb IS NULL THEN 'idle' ELSE 'pending' END,
+        expires_at=CASE WHEN kind IS NOT NULL AND $7::jsonb IS NOT NULL THEN '9999-01-01' ELSE expires_at END
         WHERE card_token=$1 AND channel_id=$2 AND card_message_id=$3 AND provider=$4 AND revision=$5
         AND status='active' AND expires_at>clock_timestamp()
         AND (answerable_until IS NULL OR answerable_until>clock_timestamp())
