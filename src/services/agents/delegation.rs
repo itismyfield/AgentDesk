@@ -672,6 +672,9 @@ pub async fn record_target(
         return Ok(());
     };
     let mut detail = json!(terms);
+    if terms.next_check_at_ms.is_some() {
+        detail["overdue_count"] = json!(0);
+    }
     if let Some(raw) = metadata_receipt_origins(metadata).next() {
         detail["original"] = json!(raw);
     }
@@ -978,12 +981,14 @@ async fn change<'e>(
             CASE WHEN $2 ? 'card' OR $2 ? 'answer' THEN '{}'::jsonb ELSE '{\"dirty\":true}'::jsonb END
         WHERE id=(SELECT id FROM audit_logs WHERE entity_type='delegation_target' AND entity_id=$1 ORDER BY id LIMIT 1)
           AND (NOT detail ? 'mixed' OR NOT $2 ? 'done' OR $2->>'preview'='')
-          AND NOT detail @> $2::jsonb AND (NOT detail ? 'done' OR $2 ? 'card' OR $2 ? 'late')
+          AND NOT detail @> $2::jsonb AND (NOT detail ? 'done' OR $2 ? 'card' OR $2 ? 'late'
+              OR (detail->>'missing'='true' AND NOT detail ? 'late' AND NOT $2 ? 'phase'
+                  AND ($2 ? 'overdue' OR $2 ? 'overdue_count')))
           AND (NOT detail ? 'mixed' OR NOT $2 ? 'preview' OR $2 ? 'done' OR $2->>'preview'='')
           AND (NOT detail ? 'card' OR NOT $2 ? 'card')
-          AND (NOT $2 ? 'overdue_count' OR (detail ? 'next_check_at_ms'
-              AND NOT detail ? 'user_stopped_at' AND NOT EXISTS (SELECT FROM global_stop)
-              AND COALESCE((detail->>'overdue_count')::int,0)+1=($2->>'overdue_count')::int))
+          AND (NOT $2 ? 'overdue_count' OR COALESCE((detail->>'overdue_count')::int+1,0)=($2->>'overdue_count')::int)
+          AND ((NOT $2 ? 'overdue_count' AND $2->>'overdue' IS DISTINCT FROM 'true')
+              OR (detail ? 'next_check_at_ms' AND NOT detail ? 'user_stopped_at' AND NOT EXISTS (SELECT FROM global_stop)))
         RETURNING detail) SELECT pg_notify('adk_delegation_result','') FROM changed
         WHERE NOT $2 ? 'answer' OR detail ? 'dirty'")
         .bind(key).bind(patch).fetch_optional(db).await.map(|r|r.is_some()).map_err(|e| e.to_string())
@@ -1066,6 +1071,12 @@ async fn warn_deferred<'e>(
     Ok(())
 }
 
+pub(super) fn lease_ttl() -> u64 {
+    crate::config::snapshot().map_or_else(crate::config::default_cluster_lease_ttl_secs, |config| {
+        config.cluster.lease_ttl_secs
+    })
+}
+
 async fn wake_requester(
     pool: &PgPool,
     waker: &dyn RequesterWaker,
@@ -1111,17 +1122,13 @@ async fn wake_requester(
         let requester_agent = requester_agent(pool, &origin.id())
             .await
             .map_err(anyhow::Error::msg)?;
-        let ttl = crate::config::snapshot()
-            .map_or_else(crate::config::default_cluster_lease_ttl_secs, |config| {
-                config.cluster.lease_ttl_secs
-            });
         match SessionOwnerResolution::handoff_owner(
             pool,
             &requester_agent,
             provider,
             &origin.requester_channel.to_string(),
             &local,
-            crate::services::cluster::node_registry::list_worker_nodes(pool, ttl),
+            crate::services::cluster::node_registry::list_worker_nodes(pool, lease_ttl()),
         )
         .await
         {
@@ -1515,15 +1522,7 @@ async fn finish(
         return Ok(Some(waiting));
     }
     let Some(result) = last else { return Ok(None) };
-    if completed
-        && state["silent"] != true
-        && !state["next_check_at_ms"].is_null()
-        && (missing || result.answer_absence == Some(AnswerAbsenceReason::ResultMissing))
-        && !work.mixed
-        && !work.partial
-    {
-        return Ok(None);
-    }
+    missing |= completed && result.answer_absence == Some(AnswerAbsenceReason::ResultMissing);
     let at = if state["phase"] == "waiting" || seen.len() > 1 {
         chrono::Utc::now().timestamp()
     } else {
@@ -1736,7 +1735,7 @@ pub async fn request_progress(
     ))
 }
 
-pub fn card_status(state: &Value) -> (&'static str, &'static str, &str) {
+pub fn card_status(state: &Value) -> (&'static str, &'static str, &'static str) {
     let quiet = "따로 하실 일은 없어요.";
     let check = "작업 내용을 확인해 주세요.";
     match state["phase"].as_str() {
@@ -1748,11 +1747,7 @@ pub fn card_status(state: &Value) -> (&'static str, &'static str, &str) {
         Some("success") => ("결과 전달", "완료", quiet),
         Some("cancelled") => ("중단", "멈춤", quiet),
         Some("retained") => ("보관", "멈춤", "보관한 글을 확인해 주세요."),
-        _ if state["done"].is_null() && state["overdue"] == true => (
-            "확인 기한 경과",
-            "대기",
-            state["overdue_reason"].as_str().unwrap_or(check),
-        ),
+        _ if state["done"].is_null() && state["overdue"] == true => ("확인 기한 경과", "대기", ""),
         Some("waiting") => ("작업 대기", "대기", quiet),
         Some(_) => ("실패", "실패", check),
         None => (
@@ -1768,8 +1763,8 @@ async fn check_delegations(
     waker: Option<&dyn RequesterWaker>,
     mut report: impl FnMut(DelegationOrigin, u64, Value),
 ) -> anyhow::Result<(usize, bool)> {
-    let rows: Vec<(String, String, Value, i64, i64, bool)> = sqlx::query_as(
-        "SELECT DISTINCT ON (entity_id) entity_id, action,
+    let rows: Vec<(String, Value, i64, i64, bool)> = sqlx::query_as(
+        "SELECT DISTINCT ON (entity_id) entity_id,
          detail || jsonb_build_object('start',extract(epoch FROM timestamp)::bigint),
          (extract(epoch FROM clock_timestamp())*1000)::bigint,
          (extract(epoch FROM timestamp)*1000)::bigint,
@@ -1791,19 +1786,17 @@ async fn check_delegations(
           AND NOT EXISTS (SELECT FROM global_stop) ORDER BY entity_id,id")
         .bind(crate::services::cluster::node_registry::resolve_self_instance_id_without_config()).fetch_all(pool).await?;
     let (mut count, mut pending) = (0, false);
-    for (key, action, mut state, now, started, can_wake) in rows {
-        let Some(worker) = recorded_target(&action) else {
-            continue;
-        };
+    for (key, mut state, now, started, can_wake) in rows {
         let Some(d) = recorded_delegation(pool, state["original"].as_str().unwrap_or_default())
             .await
             .map_err(anyhow::Error::msg)?
         else {
             continue;
         };
-        if d.origin.reference() != key {
+        let Some(target) = d.channel.filter(|_| d.origin.reference() == key) else {
             continue;
-        }
+        };
+        let worker = target.id;
         if state["done"].is_null() && request_stage(&state) < Some(RequestStage::Read) {
             match observe_queued_stage(pool, &d).await {
                 Ok(Some(stage)) => {
@@ -1828,29 +1821,38 @@ async fn check_delegations(
                 Some(turn) => finish(pool, &origin, worker, &state, turn.clone()).await?,
                 None => None,
             };
-            pending |= outcome == Some(Value::Null);
+            let awaiting_record = outcome == Some(Value::Null);
+            pending |= awaiting_record;
             let mut update = outcome.unwrap_or_default();
-            let sent = state["overdue_count"].as_u64().unwrap_or_default();
-            if state["done"].is_null()
-                && update["done"].is_null()
-                && state["silent"] != true
-                && sent < 3
+            if !awaiting_record
+                && (update["done"].is_null() || update["missing"] == true)
                 && let Some(at) = state["next_check_at_ms"].as_i64()
-                && state["overdue_after_ms"].as_i64().unwrap_or(at) <= now
-                && let Some(reason) = super::input_result::overdue_reason(
-                    pool,
-                    &origin,
-                    worker,
-                    state["thread_parent"].as_u64(),
-                    root.as_ref(),
-                    update["phase"] == "waiting",
-                )
-                .await?
             {
-                update["overdue"] = json!(true);
-                update["overdue_reason"] = json!(reason);
-                update["overdue_count"] = json!(sent + 1);
-                update["overdue_after_ms"] = json!(now + (at - started).max(1));
+                let sent = state["overdue_count"].as_u64();
+                if at > now && sent.is_none() {
+                    update["overdue_count"] = json!(0);
+                } else if at <= now {
+                    update["overdue"] = json!(true);
+                    if state["silent"] != true
+                        && let Some(sent @ 0..=2) = sent
+                        && state["overdue_after_ms"].as_i64().unwrap_or(at) <= now
+                    {
+                        let reason = super::input_result::overdue_reason(
+                            pool,
+                            &origin,
+                            target,
+                            state["thread_parent"].as_u64(),
+                            root.as_ref(),
+                            state["missing"] == true || update["missing"] == true,
+                        )
+                        .await?;
+                        update["overdue_reason"] = json!(reason);
+                        if reason.is_some() {
+                            update["overdue_count"] = json!(sent + 1);
+                            update["overdue_after_ms"] = json!(now + (at - started).max(1));
+                        }
+                    }
+                }
             }
             if let Value::Object(fields) = &update
                 && fields.iter().any(|(k, v)| state[k] != *v)

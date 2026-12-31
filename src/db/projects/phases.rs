@@ -16,17 +16,20 @@ pub(super) use person_wait_pattern;
 
 macro_rules! open_choice {
     () => {
-        "SELECT k.value::jsonb AS card
+        $crate::db::projects::phases::open_choice!("s.channel_id = r.evidence->>'thread_id'")
+    };
+    ($scope:literal) => {
+        concat!("SELECT k.value::jsonb AS card
          FROM sessions s JOIN kv_meta k ON k.setting_name = 'session_choice' AND k.scope_key = s.hosted_execution->>'execution_nonce'
-         WHERE s.channel_id = r.evidence->>'thread_id' AND s.closed_at IS NULL
+         WHERE ", $scope, " AND s.closed_at IS NULL
            AND s.hosted_execution->>'state' IN ('pending','bound')
            AND CASE WHEN k.setting_name = 'session_choice' THEN
                k.value::jsonb->>'state' = 'open' AND k.value::jsonb->>'channel' = s.channel_id
                AND k.value::jsonb->>'message' ~ '^[1-9][0-9]*$' END
-         LIMIT 1"
+         LIMIT 1")
     };
 }
-pub(super) use open_choice;
+pub(crate) use open_choice;
 
 macro_rules! latest_stop {
     () => {

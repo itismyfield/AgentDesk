@@ -2436,6 +2436,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let handoff = handoff.await.unwrap();
     let origin = handoff.delegation.unwrap().origin.id();
     terms.thread_parent = Some(bound);
+    terms.next_check_at_ms = Some(chrono::Utc::now().timestamp_millis() - 1);
     record_target(&pool, handoff.metadata.as_ref(), thread, &terms, None)
         .await
         .unwrap();
@@ -2510,6 +2511,9 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         let (asked, worker, card) = &edits[0];
         assert_eq!((*asked, *worker), (7_340_920, thread));
         assert_eq!(card["card"]["id"], "121");
+        assert_eq!(card["overdue"], true);
+        assert_eq!(card["overdue_count"], 0);
+        assert!(card["overdue_reason"].is_null());
         assert_eq!(card["hold"], true);
         assert_eq!(
             Some(request_stage_label(card)),

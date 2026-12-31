@@ -585,6 +585,67 @@ impl RequesterWaker for FakeWaker {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_deadline_does_not_hide_a_finished_turn_without_an_answer_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_agent(&pool, "requester", Some("7000001"), None).await;
+    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    let terms = DelegationTerms {
+        requester_channel: 7000001,
+        requester_provider: "claude".into(),
+        next_check_at_ms: Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+        ..Default::default()
+    };
+    for (turn, has_record) in [
+        ("discord:7340901:581", false),
+        ("discord:7340901:582", true),
+    ] {
+        let origin = delegated(&pool, &terms).await;
+        if has_record {
+            sqlx::query(
+                "INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json)
+                 VALUES ($1,'7340901','claude',$2)",
+            )
+            .bind(turn)
+            .bind(json!([{"kind":"tool_use","tool_name":"Read"}]))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        record_turn_receipt(
+            &pool,
+            &TurnReceipt {
+                turn_id: turn,
+                channel_id: "7340901",
+                agent_id: Some("worker-a"),
+                provider: "claude",
+                session_key: None,
+                started_at: None,
+                consumed_origin_ids: std::slice::from_ref(&origin),
+                outcome: TerminalOutcome::Completed,
+                confirmed_at: chrono::Utc::now() - chrono::Duration::minutes(5),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let waker = FakeWaker::default();
+    wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
+    let wakes = waker.wakes.into_inner().unwrap();
+    assert_eq!(wakes.len(), 2);
+    assert!(
+        wakes
+            .iter()
+            .all(|wake| wake.2.contains("위임 결과 (partial)"))
+    );
+    let ids = waker.ids.into_inner().unwrap();
+    assert_ne!(ids[0], ids[1]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn overdue_reminders_survive_transfer_and_restart_then_deliver_one_result_pg() {
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     use crate::services::cluster::intake_router_hook::owner_record::{
@@ -616,7 +677,7 @@ async fn overdue_reminders_survive_transfer_and_restart_then_deliver_one_result_
     tokio::try_join!(check(), check()).unwrap();
     let posted = notices(&pool).await;
     assert_eq!(posted.len(), 1);
-    assert!(posted[0].contains("(1/3) · 진행 없음"));
+    assert!(posted[0].contains("(1/3) · 확인 못 함"));
     assert!(first.wakes.lock().unwrap().is_empty());
 
     let worker = OwnerIdentity::new("claude", "7340901");
@@ -637,7 +698,7 @@ async fn overdue_reminders_survive_transfer_and_restart_then_deliver_one_result_
             started_at: None,
             consumed_origin_ids: std::slice::from_ref(&origin),
             outcome: TerminalOutcome::Completed,
-            confirmed_at: chrono::Utc::now(),
+            confirmed_at: chrono::Utc::now() - chrono::Duration::minutes(5),
         },
     )
     .await
@@ -648,6 +709,32 @@ async fn overdue_reminders_survive_transfer_and_restart_then_deliver_one_result_
     let check = || wake_overdue_delegations(&pool, Some(&restored));
     tokio::time::sleep(interval).await;
     check().await.unwrap();
+    let confirm = async |turn_id: &str, id: &String| {
+        record_turn_receipt(
+            &pool,
+            &TurnReceipt {
+                turn_id,
+                channel_id: "7000001",
+                agent_id: Some("requester"),
+                provider: "claude",
+                session_key: None,
+                started_at: None,
+                consumed_origin_ids: std::slice::from_ref(id),
+                outcome: TerminalOutcome::Completed,
+                confirmed_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+    };
+    let partial = restored.ids.lock().unwrap().clone();
+    assert_eq!(partial.len(), 1);
+    assert!(
+        restored.wakes.lock().unwrap()[0]
+            .2
+            .contains("위임 결과 (partial)")
+    );
+    confirm("discord:7000001:562", &partial[0]).await;
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let mut tx = pool.begin().await.unwrap();
     assert!(matches!(
@@ -665,7 +752,7 @@ async fn overdue_reminders_survive_transfer_and_restart_then_deliver_one_result_
     assert_eq!(posted.len(), 3);
     assert!(posted[1].contains("(2/3) · 다른 컴퓨터가 소식 없음"));
     assert!(posted[2].contains("(3/3) · 끝났는데 결과가 안 옴"));
-    assert!(restored.wakes.lock().unwrap().is_empty());
+    assert_eq!(restored.wakes.lock().unwrap().len(), 1);
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json)
          VALUES ($1,'7340901','claude',$2)",
@@ -677,28 +764,14 @@ async fn overdue_reminders_survive_transfer_and_restart_then_deliver_one_result_
     .unwrap();
     check().await.unwrap();
     let ids = restored.ids.lock().unwrap().clone();
-    assert_eq!(ids.len(), 1);
-    record_turn_receipt(
-        &pool,
-        &TurnReceipt {
-            turn_id: "discord:7000001:562",
-            channel_id: "7000001",
-            agent_id: Some("requester"),
-            provider: "claude",
-            session_key: None,
-            started_at: None,
-            consumed_origin_ids: &ids,
-            outcome: TerminalOutcome::Completed,
-            confirmed_at: chrono::Utc::now(),
-        },
-    )
-    .await
-    .unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    confirm("discord:7000001:563", &ids[1]).await;
     check().await.unwrap();
     assert_eq!(posted, notices(&pool).await);
     let wakes = restored.wakes.into_inner().unwrap();
-    assert_eq!(wakes.len(), 1);
-    assert!(wakes[0].2.contains("final report"));
+    assert_eq!(wakes.len(), 2);
+    assert!(wakes[1].2.contains("final report"));
     pool.close().await;
     db.drop().await;
 }
@@ -718,6 +791,40 @@ async fn resolved_and_stopped_requests_never_start_overdue_delivery_pg() {
     };
     let stopped = delegated(&pool, &terms).await;
     assert!(user_stop::stop(&pool, &stopped, 7).await.unwrap().is_some());
+    let awaiting = delegated(&pool, &terms).await;
+    end_turn(
+        &pool,
+        "discord:7340901:573",
+        &[&awaiting],
+        TerminalOutcome::Completed,
+    )
+    .await;
+    let silent = delegated(
+        &pool,
+        &DelegationTerms {
+            silent: true,
+            ..terms.clone()
+        },
+    )
+    .await;
+    let silent = DelegationOrigin::parse(&silent).unwrap();
+    keep_accept_card(&pool, &silent, json!({"id":"574"}))
+        .await
+        .unwrap();
+    let (_, legacy) = admit_origin(&pool, "requester", "worker-a", true, None, None)
+        .await
+        .unwrap();
+    let legacy = legacy.unwrap().origin;
+    sqlx::query(
+        "INSERT INTO audit_logs (entity_type,entity_id,action,actor,detail)
+         VALUES ('delegation_target',$1,'channel=7340901','agent-handoff',
+                 $2::jsonb || jsonb_build_object('original',$1::text,'overdue',true))",
+    )
+    .bind(legacy.id())
+    .bind(json!(terms))
+    .execute(&pool)
+    .await
+    .unwrap();
     let cancelled = delegated(&pool, &terms).await;
     end_turn(
         &pool,
@@ -740,6 +847,21 @@ async fn resolved_and_stopped_requests_never_start_overdue_delivery_pg() {
     end_turn(&pool, turn, &[&finished], TerminalOutcome::Completed).await;
     let waker = FakeWaker::default();
     wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
+    let edits = waker.edits.into_inner().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(card_status(&edits[0].2).0, "확인 기한 경과");
+    assert_eq!(
+        recorded_request(&pool, &silent, 7340901).await.unwrap()["overdue"],
+        true
+    );
+    assert!(recorded_request(&pool, &legacy, 7340901).await.unwrap()["overdue_count"].is_null());
+    assert!(
+        !waker
+            .ids
+            .into_inner()
+            .unwrap()
+            .contains(&wake_key(&awaiting))
+    );
     let wakes = waker.wakes.into_inner().unwrap();
     assert_eq!(
         wakes

@@ -36,13 +36,14 @@ fn fit(text: &str, limit: usize, url: &str) -> String {
 fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
     let start = state["start"].as_i64().unwrap_or_default();
     let done = state["done"].as_i64();
-    let elapsed = done.map_or_else(
-        || format!("<t:{start}:R> 시작"),
-        |end| {
+    let elapsed = match (done, state["next_check_at_ms"].as_i64()) {
+        (None, Some(at)) if state["overdue"] == true => format!("<t:{}:R> 만료", at / 1000),
+        (None, _) => format!("<t:{start}:R> 시작"),
+        (Some(end), _) => {
             let seconds = (end - start).max(0);
             format!("{}분 {}초", seconds / 60, seconds % 60)
-        },
-    );
+        }
+    };
     let (label, color, default_action) = card_status(state);
     let stage = request_stage_label(state);
     let label = if stage == label {

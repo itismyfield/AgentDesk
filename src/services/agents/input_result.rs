@@ -207,10 +207,10 @@ fn held(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResul
 pub(super) async fn overdue_reason(
     pool: &PgPool,
     origin: &DelegationOrigin,
-    worker: u64,
+    target: DelegatedChannel,
     parent: Option<u64>,
     receipt: Option<&OriginReceipt>,
-    waiting: bool,
+    missing: bool,
 ) -> anyhow::Result<Option<&'static str>> {
     use crate::services::cluster::intake_router_hook::{
         SessionOwnerResolution, resolve_session_owner,
@@ -220,40 +220,39 @@ pub(super) async fn overdue_reason(
     if receipt.is_some_and(|r| r.terminal_outcome != "completed" || r.retained_reason.is_some()) {
         return Ok(None);
     }
-    let provider = match receipt.and_then(|r| r.provider.clone()) {
-        Some(provider) => provider,
-        None => crate::db::agents::load_agent_channel_bindings_pg(pool, &origin.worker_agent)
-            .await?
-            .and_then(|b| {
-                b.provider_for_channel(|c| resolve_channel(c) == Some(parent.unwrap_or(worker)))
-            })
+    let mut provider = receipt.and_then(|r| r.provider.clone()).unwrap_or_default();
+    let mut running = None;
+    let mut worker = target.id;
+    let mut idle = receipt.is_some();
+    if receipt.is_none()
+        && let Some(bindings) =
+            crate::db::agents::load_agent_channel_bindings_pg(pool, &origin.worker_agent).await?
+    {
+        provider = bindings
+            .provider_for_channel(|c| resolve_channel(c) == Some(parent.unwrap_or(worker)))
             .map(|p| p.as_str().to_owned())
-            .unwrap_or_default(),
-    };
-    let target = OriginChannel {
-        provider,
-        channel_id: worker,
-    };
-    let running = if receipt.is_none() {
-        match held(&origin.reference(), std::slice::from_ref(&target)) {
-            Ok(Some(InputResult::Running { execution_id, .. })) => Some(execution_id),
-            Ok(Some(InputResult::Retained(_) | InputResult::Terminal(_))) => return Ok(None),
-            _ => None,
+            .unwrap_or_default();
+        for channel in origin_channels(&bindings, Some(target)) {
+            match held(&origin.id(), std::slice::from_ref(&channel)) {
+                Ok(Some(InputResult::Running { execution_id, .. })) => {
+                    running = Some(execution_id);
+                    provider = channel.provider;
+                    worker = channel.channel_id;
+                    break;
+                }
+                Ok(Some(InputResult::Retained(_) | InputResult::Terminal(_))) => return Ok(None),
+                Ok(Some(InputResult::Accepted { .. })) => idle = true,
+                _ => {}
+            }
         }
-    } else {
-        None
-    };
+    }
     let channel = worker.to_string();
-    let ttl = crate::config::snapshot()
-        .map_or_else(crate::config::default_cluster_lease_ttl_secs, |config| {
-            config.cluster.lease_ttl_secs
-        });
     let owner = resolve_session_owner(
         pool,
-        &target.provider,
+        &provider,
         &channel,
         &resolve_self_instance_id_without_config(),
-        ttl,
+        super::delegation::lease_ttl(),
         false,
     )
     .await
@@ -274,16 +273,10 @@ pub(super) async fn overdue_reason(
     let turn = running
         .as_deref()
         .or_else(|| receipt.map(|r| r.turn_id.as_str()));
-    if let Some(turn) = turn && sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (
-            SELECT FROM sessions s JOIN kv_meta k ON k.setting_name='session_choice'
-              AND k.scope_key=s.hosted_execution->>'execution_nonce'
-            WHERE s.active_turn_nonce=$4 AND s.channel_id=$1 AND s.provider=$2 AND s.closed_at IS NULL
-              AND s.hosted_execution->>'state' IN ('pending','bound')
-              AND CASE WHEN k.setting_name='session_choice' THEN k.value::jsonb->>'state'='open'
-                AND k.value::jsonb->>'channel'=$1 AND k.value::jsonb->>'provider'=$2
-                AND k.value::jsonb->>'message' ~ '^[1-9][0-9]*$'
-                AND k.value::jsonb#>>'{prompt,nonblocking}' IS DISTINCT FROM 'true' END
+    if let Some(turn) = turn && sqlx::query_scalar::<_, bool>(concat!(
+        "SELECT EXISTS (SELECT FROM (",
+            crate::db::projects::phases::open_choice!("s.active_turn_nonce=$4 AND s.channel_id=$1 AND s.provider=$2"),
+            ") choice WHERE card->>'provider'=$2 AND card#>>'{prompt,nonblocking}' IS DISTINCT FROM 'true'
             UNION ALL
             SELECT FROM decision_requests d WHERE d.closed_at IS NULL
               AND (d.expires_at IS NULL OR d.expires_at>now())
@@ -292,14 +285,15 @@ pub(super) async fn overdue_reason(
                       AND r.state<>'settled' AND r.revoked_at IS NULL)
                 OR EXISTS (SELECT FROM routine_runs rr WHERE rr.decision_request_id=d.request_id
                       AND rr.turn_id=$3 AND rr.status='paused')))"
-    ).bind(channel).bind(target.provider).bind(turn).bind(nonce).fetch_one(pool).await? {
+    )).bind(channel).bind(provider).bind(turn).bind(nonce).fetch_one(pool).await? {
         return Ok(Some("물음이 방치됨"));
     }
-    Ok(Some(if receipt.is_some() && !waiting {
-        "끝났는데 결과가 안 옴"
-    } else {
-        "진행 없음"
-    }))
+    Ok(match (missing, running) {
+        (true, _) => Some("끝났는데 결과가 안 옴"),
+        (_, Some(_)) => None,
+        _ if idle => Some("진행 없음"),
+        _ => Some("확인 못 함"),
+    })
 }
 
 fn running(channel_id: u64, message: u64) -> InputResult {
