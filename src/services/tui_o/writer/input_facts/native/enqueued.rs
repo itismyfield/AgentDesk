@@ -116,6 +116,7 @@ pub(super) fn settle_removed<B, K: DequeueKey + ?Sized>(
             closer_range: None,
             disposition,
             supersedes: None,
+            stopped_before_generation: false,
             raw: None,
         });
     }

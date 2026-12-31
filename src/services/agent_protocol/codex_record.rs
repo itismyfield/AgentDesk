@@ -30,8 +30,11 @@ pub fn records_activity(record: &Value, turn: &str) -> bool {
                 Some("event_msg"),
                 Some(
                     "agent_message"
+                        | "agent_message_delta"
                         | "agent_reasoning"
+                        | "agent_reasoning_delta"
                         | "agent_reasoning_raw_content"
+                        | "agent_reasoning_raw_content_delta"
                         | "user_message"
                         | "item_started"
                         | "item_completed"
@@ -71,5 +74,54 @@ pub(crate) fn user_input(record: &Value) -> Option<(String, Option<String>)> {
             Some((joined(item.get("content")?), turn))
         }
         _ => None,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Generation {
+    calls: std::collections::HashSet<String>,
+    last: usize,
+    pub(crate) stopped_from: Option<usize>,
+}
+
+impl Generation {
+    pub(crate) fn observe(&mut self, record: &Value, turn: &str, inputs: usize) {
+        let p = &record["payload"];
+        let kind = text(p, "type").unwrap_or_default();
+        if record["type"] == "event_msg"
+            && kind == "turn_aborted"
+            && codex_payload_turn_id(p) == Some(turn)
+        {
+            self.stopped_from = Some(self.last);
+            return;
+        }
+        if !records_activity(record, turn) {
+            return;
+        }
+        let item = &p["item"];
+        let started = match (text(record, "type"), kind) {
+            (Some("response_item"), "message") if p["role"] != "assistant" => return,
+            (Some("response_item"), k) => !k.ends_with("_output"),
+            (_, "item_started" | "item_completed") => match text(item, "type") {
+                Some("UserMessage" | "EnteredReviewMode" | "ExitedReviewMode") => return,
+                Some("AgentMessage" | "Reasoning" | "Plan") => {
+                    self.last = inputs;
+                    return;
+                }
+                _ => kind == "item_started",
+            },
+            (_, "user_message") | (Some("turn_context"), _) => return,
+            _ => !kind.ends_with("_end") && kind != "exec_command_output_delta",
+        };
+        let id = text(p, "call_id")
+            .or_else(|| text(item, "id"))
+            .filter(|id| !id.is_empty());
+        if id.is_some_and(|id| self.calls.contains(id)) {
+            return;
+        }
+        if started {
+            self.calls.extend(id.map(str::to_owned));
+        }
+        self.last = inputs;
     }
 }

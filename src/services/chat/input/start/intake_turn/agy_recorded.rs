@@ -434,6 +434,7 @@ impl Candidate {
                 origin,
                 inputs: state.input_origin_ids.clone(),
                 transcript: TranscriptSource {
+                    resumed: Vec::new(),
                     typing_bot: (!state.silent_turn).then(|| shared.token_hash.clone()),
                     session_key: session.to_owned(),
                     logical_channel: target.logical_channel(),
@@ -547,13 +548,24 @@ impl<P: LatePort> Handoff<P> {
     }
 
     pub async fn run(
-        self,
+        mut self,
         shared: Arc<SharedData>,
         mut entry: Start,
         owner: Option<super::provider_dispatch::OwnerTurn>,
         channel_input: ChannelInput,
     ) -> StartResult {
         use HeadlessTurnStartError::Internal;
+        if let Some(claim) = owner.as_ref().map(|owner| owner.claim()) {
+            for item in std::iter::once(&claim.front().1)
+                .chain(claim.followers())
+                .filter(|item| item.resumed_from.is_some())
+            {
+                let author = item.author_id.to_string();
+                let frame =
+                    crate::services::tui_input::human_frame::idle(&author, &author, &item.text);
+                self.transcript.resumed.push((item.message_id, frame));
+            }
+        }
         let owner = std::sync::Mutex::new(Some((owner, channel_input)));
         let owned = || {
             owner

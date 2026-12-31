@@ -222,7 +222,10 @@ pub async fn recover_head(
         None
     };
     if bootstrap && seen == Some(false) {
-        return store.return_ended(&mailbox, id).await.map_err(store_error);
+        return store
+            .return_ended(&mailbox, id, None)
+            .await
+            .map_err(store_error);
     }
     let delivered = seen == Some(true);
     if !delivered
@@ -289,12 +292,26 @@ pub async fn restart_ended(
     }
 }
 
+impl SharedData {
+    async fn mark_returned(self: &Arc<Self>, channel: ChannelId, messages: Vec<u64>) {
+        use crate::services::chat::marks::TurnViewState::Queued;
+        if messages.is_empty() {
+            return;
+        }
+        let view = &self.turn_view_reconciler;
+        let markers = messages
+            .into_iter()
+            .map(|msg| view.native_marker(self, channel, msg.into(), Queued));
+        futures::future::join_all(markers).await;
+        self.owner_wake(channel);
+    }
+}
+
 async fn restart_inputs(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     nonce: &str,
 ) -> Result<HashSet<AttemptId>, String> {
-    use crate::services::chat::marks::TurnViewState::Queued;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(HashSet::new());
     };
@@ -304,8 +321,6 @@ async fn restart_inputs(
     let mailbox = shared.mailbox(channel);
     let ports = shared.native_effects();
     let inputs = ports.untold_inputs(channel, None).await?;
-    let view = &shared.turn_view_reconciler;
-    let queued = |msg: u64| view.native_marker(shared, channel, msg.into(), Queued);
     let mut markers = Vec::new();
     let result = async {
         let mut failure = None;
@@ -329,11 +344,13 @@ async fn restart_inputs(
                             Ok(Some(false))
                         )
                 {
-                    store
-                        .return_ended(&mailbox, id)
-                        .await
-                        .map_err(store_error)?;
-                    markers.extend(originals.into_iter().map(queued));
+                    if pending {
+                        store.finish_return(&mailbox, &id).await
+                    } else {
+                        store.return_ended(&mailbox, id, None).await
+                    }
+                    .map_err(store_error)?;
+                    markers.extend(originals);
                     continue;
                 }
                 drop(store);
@@ -373,9 +390,7 @@ async fn restart_inputs(
         failure.map_or(Ok(deferred), Err)
     }
     .await;
-    if !futures::future::join_all(markers).await.is_empty() {
-        shared.owner_wake(channel);
-    }
+    shared.mark_returned(channel, markers).await;
     result
 }
 
@@ -989,6 +1004,7 @@ impl Port {
             .ok_or("native result source missing")?;
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
+        let mut returns = BTreeMap::new();
         let mut joined = Vec::new();
         use crate::services::tui_input::human_frame::history::v2::native::Disposition::Cancelled;
         let ran = proof.disposition.ran();
@@ -997,8 +1013,6 @@ impl Port {
                 if position == index
                     || other.namespace != proof.namespace
                     || other.run != proof.run
-                    || other.closer_range != proof.closer_range
-                    || other.disposition != proof.disposition
                     || other
                         .ticket
                         .source
@@ -1008,6 +1022,15 @@ impl Port {
                     continue;
                 }
                 let peer = attempt(&other.namespace, &other.ticket)?;
+                if other.stopped_before_generation && proof.ticket.owning_episode.is_some() {
+                    source_evidence(&observed, &current, position, &source.target)?;
+                    returns.insert(other.membership_range, peer.clone());
+                }
+                if other.closer_range != proof.closer_range
+                    || other.disposition != proof.disposition
+                {
+                    continue;
+                }
                 if other.ticket.owning_episode.is_some() {
                     if proof.ticket.owning_episode.is_some() {
                         return Err("ambiguous native run owner".into());
@@ -1063,6 +1086,29 @@ impl Port {
                 .ok_or("native source unbound")?;
             if !ordinals.contains(&bound.ordinal) {
                 return Err("native result source moved".into());
+            }
+            if let Some(episode) = &proof.ticket.owning_episode
+                && !returns.is_empty()
+                && state.settlement().native_stop_requested(&id)
+            {
+                let channel = ChannelId::new(self.channel);
+                let mailbox = self.shared.mailbox(channel);
+                let mut messages = Vec::new();
+                for peer in returns.into_values().rev() {
+                    if let Some((attr, false)) = state.restart_group(&peer, &origin.execution_nonce)
+                    {
+                        messages.extend(attr.originals());
+                        state
+                            .return_ended(&mailbox, peer, Some(episode.user_message_id))
+                            .await
+                            .map_err(store_error)?;
+                    }
+                }
+                if !messages.is_empty() {
+                    drop(state);
+                    self.shared.mark_returned(channel, messages).await;
+                    return Ok(false);
+                }
             }
             state
                 .advance_source(&id, &proof.ticket, current.through.max(proof.range.1))

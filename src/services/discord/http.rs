@@ -856,7 +856,7 @@ mod tests {
             .iter()
             .map(|call| serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap())
             .collect();
-        let expected = "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요.\n-# 작업 정보 · 11초 · Haiku 5.5";
+        let expected = "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요. 이어 쓴 글이 다시 대기 중이면 바로 이어서 처리해요.\n-# 작업 정보 · 11초 · Haiku 5.5";
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[0]["content"], "");
         assert_eq!(posts[0]["embeds"][0]["title"], "답변 중단");

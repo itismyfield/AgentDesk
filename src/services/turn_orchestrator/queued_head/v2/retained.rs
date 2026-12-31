@@ -544,7 +544,7 @@ impl Owner {
         {
             return Err("native no-key recovery identity changed".into());
         }
-        if debt == NoKeyQueueDebt::Restart
+        if matches!(debt, NoKeyQueueDebt::Restart | NoKeyQueueDebt::Resumed(_))
             && self.holds_native_group(&(key.clone(), expected.to_vec()))
         {
             let mut next = self.snapshot.clone();
@@ -556,6 +556,11 @@ impl Owner {
                 .is_empty()
             {
                 return Err("restart original conflicts with queue".into());
+            }
+            if let NoKeyQueueDebt::Resumed(turn) = debt {
+                for item in &mut next.items[at..at + expected.len()] {
+                    item.resumed_from = Some(turn);
+                }
             }
             self.commit(next)?;
             if at == 0 {

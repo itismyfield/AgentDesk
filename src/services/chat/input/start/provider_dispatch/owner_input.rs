@@ -325,7 +325,7 @@ pub fn owner_drive(
                             target::exclusive(pool.as_ref(), channel, active, kept.as_ref());
                         match running {
                             None => handed(front).await,
-                            Some(_) if exclusive.await => {
+                            Some(_) if front.1.resumed_from.is_some() || exclusive.await => {
                                 acp_input::hold(&mailbox, front, None, true).await
                             }
                             Some(Err(error)) => Err(error),
@@ -1128,7 +1128,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
         Err(error) => return owner.reject_input(channel, error, answer).await,
     };
     let now = (std::time::SystemTime::now(), std::time::Instant::now());
-    let join = crate::services::turn_orchestrator::joined_intervention;
+    let join = crate::services::chat::input::dispatch::joined_intervention;
     let intervention = join(front.1, owner.claim.followers(), now);
     #[cfg(all(unix, any(test, feature = "test-support")))]
     let owner = match root_recovery_probe::root_recovery_launch(channel, owner, &intervention.text)
