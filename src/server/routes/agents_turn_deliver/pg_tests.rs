@@ -2294,3 +2294,27 @@ async fn imessage_retry_can_move_after_full_queue_rejection_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sessions_show_the_model_switched_on_a_live_codex_conversation_pg() {
+    use crate::server::routes::{api_transport_tests::pg_route_state, domains};
+    use adk_runtime::services::session_host::{HostKind, hosted_turn_launch::tests::Rig};
+
+    for (kind, channel) in [HostKind::HerdrCore, HostKind::Rex]
+        .into_iter()
+        .zip(7_583_281..)
+    {
+        let mut rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        rig.answers();
+        rig.turn().unwrap();
+        let conversation = rig.conversation();
+        rig.model = Some("gpt-5.5");
+        rig.turn().unwrap();
+        assert_eq!(rig.conversation(), conversation);
+        let state = pg_route_state(rig.pool.clone(), None);
+        let app = domains::runtime::router(state.clone()).with_state(state);
+        let (status, body) = get(&app, "/sessions").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["sessions"][0]["model"], "gpt-5.5", "{kind:?} {body}");
+    }
+}
