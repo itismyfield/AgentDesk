@@ -465,6 +465,8 @@ async fn routine_card_terminal(
 ) -> anyhow::Result<Option<Value>> {
     use chrono::{DateTime, Utc};
 
+    type RoutineRunRow = (String, bool, Option<DateTime<Utc>>, DateTime<Utc>);
+
     let Some(channel) = state["channel"].as_u64() else {
         return Ok(None);
     };
@@ -495,7 +497,7 @@ async fn routine_card_terminal(
             }
         }));
     }
-    let run: Option<(String, bool, Option<DateTime<Utc>>, DateTime<Utc>)> = sqlx::query_as(
+    let run: Option<RoutineRunRow> = sqlx::query_as(
         "SELECT CASE WHEN rr.status='skipped' AND rr.result_json->>'reason'='stopped'
             THEN 'cancelled' ELSE rr.status END, CASE WHEN rr.status='interrupted' THEN
             COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false)
