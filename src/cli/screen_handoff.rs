@@ -35,9 +35,23 @@ pub(crate) struct Args {
     #[arg(
         long,
         requires = "channel",
-        help = "Only post if this text appears in the active view. Use a unique phrase from the page. In ego lite, first bring the workspace forward with task.handOff()"
+        help = "Only post if this text appears in the active view. Use a unique phrase from the page. For ego lite use --ego-space instead"
     )]
     expect_text: Option<String>,
+    #[arg(
+        long,
+        requires = "channel",
+        requires = "ego_tab",
+        conflicts_with = "expect_text",
+        help = "Exact ego lite task space name. The space opens when the user presses the button, so do not call task.handOff() first"
+    )]
+    ego_space: Option<String>,
+    #[arg(
+        long,
+        requires = "ego_space",
+        help = "Page label in that task space, such as p1"
+    )]
+    ego_tab: Option<String>,
     #[arg(long, requires = "command", help = "Start macOS Terminal here")]
     dir: Option<PathBuf>,
     #[arg(
@@ -373,6 +387,9 @@ pub(super) fn run(args: Args) -> Result<(), String> {
         "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
     if let Some(text) = args.expect_text {
         body["expect_text"] = Value::String(text);
+    }
+    if let Some(name) = args.ego_space {
+        body["space"] = json!({"name":name,"tab":args.ego_tab});
     }
     post("/api/handoffs", &body)
 }
