@@ -52,9 +52,8 @@ pub(super) fn local_node() -> String {
     )
 }
 
-async fn local_login(provider: &ProviderKind, channel: ChannelId) -> Option<bool> {
+async fn local_login(kind: ProviderKind, channel: ChannelId) -> Option<bool> {
     use adk_runtime::services::{claude_command::ClaudeBinary, org_schema, platform};
-    let kind = provider.clone();
     let probe = async {
         let (resolution, overlay) = tokio::task::spawn_blocking(move || {
             let overlay = org_schema::preview_channel_launch_overlay(&kind, channel).ok()?;
@@ -77,14 +76,15 @@ async fn local_login(provider: &ProviderKind, channel: ChannelId) -> Option<bool
 }
 
 pub(super) async fn destination_login(
-    shared: &crate::services::chat::SharedData,
+    pool: &PgPool,
+    bot: &str,
     target: &str,
+    provider: &ProviderKind,
     channel: ChannelId,
     operation: Uuid,
 ) -> Option<bool> {
-    let provider = &shared.provider;
     if local_node() == target {
-        return local_login(provider, channel).await;
+        return local_login(provider.clone(), channel).await;
     }
     let body = ChannelClearBody {
         reason: LOGIN_CHECK.into(),
@@ -93,17 +93,12 @@ pub(super) async fn destination_login(
         discord_actor: None,
     };
     let key = format!("{operation}:login");
-    let pool = shared.pg_pool.as_ref()?;
-    let bot = &shared.token_hash;
     let request = send(pool, bot, target, channel, body, Some(operation), &key);
-    let Reply(200, reply, _) = tokio::time::timeout(Duration::from_secs(7), request)
-        .await
-        .ok()?
-        .ok()?
-    else {
-        return None;
-    };
-    reply["logged_in"].as_bool()
+    let response = tokio::time::timeout(Duration::from_secs(7), request);
+    match response.await.ok()?.ok()? {
+        Reply(200, reply, _) => reply["logged_in"].as_bool(),
+        _ => None,
+    }
 }
 
 #[derive(Serialize, Deserialize)]

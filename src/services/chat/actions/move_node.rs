@@ -620,9 +620,15 @@ pub async fn apply(
     targets.lock(runtime, &[parent])?;
     let default = default_home(parent).context("home unknown")?;
     let target = next.unwrap_or(&default);
-    let login =
-        channel_control::destination_login(shared, target, pick.target_channel_id, pick.operation)
-            .await;
+    let login = channel_control::destination_login(
+        pool,
+        &shared.token_hash,
+        target,
+        &shared.provider,
+        pick.target_channel_id,
+        pick.operation,
+    )
+    .await;
     ensure!(login != Some(false), blocked("login_required"));
     let mut tx = pool.begin().await?;
     let id = &OwnerIdentity::new(provider, &parent.to_string());
