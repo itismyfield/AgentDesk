@@ -186,7 +186,16 @@ pub(in crate::server::routes) mod fixture {
         fn pin(&self, _: u64) -> bool {
             self.windows
         }
-        fn layout(&self, id: Option<&str>, target: u64) -> Result<Value, HandoffError> {
+        async fn virtual_screen(&self) -> Option<u32> {
+            let path = self.monitor.as_ref()?;
+            path.exists().then(|| {
+                std::fs::read_to_string(path.with_file_name("added"))
+                    .unwrap()
+                    .lines()
+                    .count() as u32
+            })
+        }
+        fn layout(&self, id: Option<u32>, target: u64) -> Result<Value, HandoffError> {
             let path = self.monitor.as_ref().unwrap();
             if path.with_file_name("hidden").exists() {
                 return Ok(json!({}));
@@ -194,9 +203,21 @@ pub(in crate::server::routes) mod fixture {
             assert_eq!(target, 93);
             let mut frames =
                 json!({"93":{"pid":41,"window_id":93,"x":4,"y":8,"width":500,"height":300}});
-            if id.is_some() {
+            if let Ok(frame) = std::fs::read(path.with_file_name("frame")) {
+                frames["93"] = serde_json::from_slice(&frame).unwrap();
+            }
+            frames["main"] = json!({"x":0,"y":0,"width":1200,"height":800});
+            if let Some(id) = id {
+                assert_eq!(
+                    id as usize,
+                    std::fs::read_to_string(path.with_file_name("added"))
+                        .unwrap()
+                        .lines()
+                        .count()
+                );
+                assert!(path.exists());
                 frames["display"] = json!({"x":1200,"y":0,"width":720,"height":960});
-                frames["present"] = json!(true);
+                frames["present"] = json!(frames["93"]["x"] == 1200);
                 frames["other"] = json!(path.with_file_name("other").exists());
             }
             Ok(frames)
@@ -208,7 +229,10 @@ pub(in crate::server::routes) mod fixture {
                 let mut screens =
                     vec![json!({"id":"00000000-0000-4000-8000-000000000002","primary":true})];
                 if path.exists() {
-                    screens.push(json!({"id":"00000000-0000-4000-8000-000000000001","name":"TailRemote Display"}));
+                    let id = std::fs::read_to_string(path.with_file_name("display-id"))
+                        .unwrap_or_else(|_| "virtual".into());
+                    screens.push(json!({"id":id,"name":"TailRemote Display",
+                        "pixelWidth":720,"pixelHeight":960,"virtual":true,"primary":false}));
                 }
                 if path.with_file_name("empty").exists() {
                     json!({})

@@ -80,7 +80,33 @@ pub(super) trait CaptureBackend: Send + Sync {
         false
     }
     fn unpin(&self, _before: &Value) {}
-    fn layout(&self, _id: Option<&str>, _window: u64) -> Result<Value, HandoffError> {
+    async fn virtual_screen(&self) -> Option<u32> {
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"ObjC.import("AppKit");
+                const matches = $.NSScreen.screens.js.filter(s => s.localizedName.js === "TailRemote Display");
+                if (matches.length !== 1) throw Error();
+                matches[0].deviceDescription.objectForKey("NSScreenNumber").js"#;
+            let mut command = tokio::process::Command::new("/usr/bin/osascript");
+            command
+                .args(["-l", "JavaScript", "-e", script])
+                .kill_on_drop(true);
+            let result = tokio::time::timeout(Duration::from_secs(3), command.output())
+                .await
+                .ok()?
+                .ok()?;
+            result.status.success().then_some(())?;
+            std::str::from_utf8(&result.stdout)
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+                .filter(|id| *id != 0)
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+    fn layout(&self, _id: Option<u32>, _window: u64) -> Result<Value, HandoffError> {
         #[cfg(target_os = "macos")]
         return window_list(false, false, _id, _window).ok_or(HandoffError::Unavailable);
         #[cfg(not(target_os = "macos"))]
@@ -475,20 +501,18 @@ mod mac {
 pub(crate) fn window_list(
     terminal: bool,
     titles: bool,
-    display: Option<&str>,
+    display: Option<u32>,
     target: u64,
 ) -> Option<Value> {
     unsafe extern "C" {
         fn adk_window_list(
             terminal: bool,
             titles: bool,
-            display: *const libc::c_char,
+            display: u32,
             target: u64,
         ) -> *mut libc::c_char;
     }
-    let id = display.map(std::ffi::CString::new).transpose().ok()?;
-    let ptr = id.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
-    let raw = unsafe { adk_window_list(terminal, titles, ptr, target) };
+    let raw = unsafe { adk_window_list(terminal, titles, display.unwrap_or_default(), target) };
     if raw.is_null() {
         return None;
     }
