@@ -55,6 +55,140 @@ async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
 }
 
 #[tokio::test]
+async fn assignment_command_changes_only_the_company_and_runs_once_pg() {
+    let world = World::open().await;
+    world
+        .channels(json!({"codex":"4343","antigravity":"4444"}))
+        .await;
+    let count = world.file("pick.calls", "");
+    let script = world.file(
+        "pick.py",
+        r#"import os, sys, time
+with open(sys.argv[1], "a") as out:
+    out.write(" ".join(sys.argv[2:]) + "\n")
+if sys.argv[-1].startswith("slow"):
+    with open(sys.argv[1] + ".pids", "a") as out:
+        out.write(str(os.getpid()) + "\n")
+    time.sleep(30)
+elif sys.argv[-1] == "unknown":
+    print("not-a-provider")
+elif sys.argv[-1] == "failed":
+    print("agy")
+    sys.exit(2)
+elif sys.argv[-1] == "missing":
+    print("codex")
+else:
+    print("agy invented-model invented-effort")
+"#,
+    );
+    let mut config = (*world.site.config).clone();
+    config.projects.pick_order_command = vec!["python3".into(), script, count.clone()];
+    config.projects.max_agent_runs = 8;
+    let ids = [
+        "slow-a", "slow-b", "slow-c", "chosen", "unknown", "failed", "missing", "single",
+    ];
+    let candidate = thread();
+    for (i, id) in ids.into_iter().enumerate() {
+        world
+            .shaped(id, candidate.clone(), |body| {
+                body["project"]["umbrella_issue"] = json!(100 + i);
+                if id == "single" {
+                    return;
+                }
+                let mut agy = body["pipeline"]["roles"]["writer"][0].clone();
+                agy["provider"] = json!("antigravity");
+                agy["model"] = json!("gemini-4-neon-high");
+                agy["effort"] = json!("high");
+                body["pipeline"]["roles"]["writer"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(agy);
+            })
+            .await;
+        world.add(id, id, "초안").await;
+    }
+    let start = std::time::Instant::now();
+    tick_engine(&world, Some(world.bots()))
+        .tick(&config)
+        .await
+        .unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(12));
+    for id in ids {
+        let item = world.site.get(&format!("/projects/{id}/items/{id}")).await["item"].take();
+        let runs = world.runs(&item).await;
+        assert_eq!(runs.len(), 1, "{id}");
+        let run = &runs[0];
+        if id == "chosen" {
+            assert_eq!(
+                (
+                    run["executor"]["provider"].as_str(),
+                    run["executor"]["model"].as_str(),
+                    run["executor"]["effort"].as_str()
+                ),
+                (
+                    Some("antigravity"),
+                    Some("gemini-4-neon-high"),
+                    Some("high")
+                )
+            );
+            assert_eq!(
+                run["evidence"]["assignment_reason"],
+                "배정 규칙이 Antigravity를 골랐어요"
+            );
+        } else if id == "missing" {
+            assert_eq!(run["executor"]["provider"], "claude");
+            assert_eq!(
+                run["evidence"]["assignment_reason"],
+                "배정 규칙의 Codex가 후보에 없어 목록 순서대로 Claude가 맡았어요"
+            );
+        } else if id == "single" {
+            assert_eq!(run["executor"]["provider"], "claude");
+            assert!(run["evidence"]["assignment_reason"].is_null());
+        } else {
+            assert_eq!(run["executor"]["provider"], "claude");
+            assert_eq!(
+                run["evidence"]["assignment_reason"],
+                "배정 규칙의 답이 없어 담당 목록 순서대로 Claude가 맡았어요"
+            );
+        }
+    }
+    tick_engine(&world, Some(world.bots()))
+        .tick(&config)
+        .await
+        .unwrap();
+    let pids = std::fs::read_to_string(format!("{count}.pids")).unwrap();
+    let pids = pids
+        .lines()
+        .map(|pid| pid.parse::<u32>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(pids.len(), 3);
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(
+        pids.into_iter()
+            .all(|pid| !crate::services::process::process_is_alive(pid))
+    );
+    let mut calls = std::fs::read_to_string(count)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            "impl 상 --key chosen",
+            "impl 상 --key failed",
+            "impl 상 --key missing",
+            "impl 상 --key slow-a",
+            "impl 상 --key slow-b",
+            "impl 상 --key slow-c",
+            "impl 상 --key unknown"
+        ]
+    );
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg() {
     let mut world = World::open().await;
     let channels = json!({"codex": "4343", "antigravity": "4444"});
