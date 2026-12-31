@@ -17,7 +17,7 @@ def require(check):
         raise ValueError()
 
 
-def run(name, instance):
+def run(name, instance, held):
     global phase
     deadline = time.monotonic() + 78
     from scripts.dev_instance import driver, host, keeper, resources
@@ -47,6 +47,62 @@ def run(name, instance):
     bot = bots[provider]
     client = Client(admitted, deadline)
     parent = client.select_parent(provider)
+
+    def restart_instance():
+        restart = keeper.restart(root)
+        current = admit(base, instance, deadline)
+        require(restart["old_pid"] == admitted.run["pid"] and restart["new_pid"] == current.run["pid"]
+                and restart["new_pid"] != restart["old_pid"] and current.manifest == manifest)
+        client.admission = current
+
+    if held:
+        from scripts.e2e.tui_relay.mailbox_evidence import observed_queued_inputs
+
+        phase = "held-input"
+        target, message, key = held
+        require(driver.snowflake(target) == target and driver.snowflake(message) == message
+                and re.fullmatch(r"[A-Za-z0-9_-]{12,64}", key))
+        if target != parent:
+            info = client._request("command", "GET", f"/channels/{target}")
+            require(info["id"] == target and info["type"] == 11 and info["parent_id"] == parent
+                    and info["owner_id"] in (bot, bots["driver"]))
+            client.prompt_targets.add(target)
+
+        def attempts(log):
+            return [fields for line in log.splitlines() if "owner front handoff" in line
+                    and (fields := dict(re.findall(r"(\w+)=(\w+)", line))).get("channel_id") == target
+                    and fields.get("message_id") == message]
+
+        def waiting():
+            url = f"http://127.0.0.1:{manifest['api']['port']}/api/channels/{target}/queued-inputs?provider={provider}"
+            data = driver.request_json(url, deadline, max_body_bytes=2*1024*1024)
+            return observed_queued_inputs(data, target, provider)
+
+        with driver.load_assertions(bots) as checks:
+            def replies():
+                rows = client.messages(target, target)
+                own = [r for r in rows if r.get("author", {}).get("id") == bot]
+                require(len(rows) < 100 and not any(
+                    phrase in (r.get("content") or "") for r in own
+                    for phrase in ("필요하면 다시 보내 주세요", "글을 전달하지 못해 원문을 보관했어요")))
+                require(sum((checks.author_relay_body(r, bot) or "").count(key) for r in own) <= 1)
+                return driver.response_ids(checks, rows, bot, target, target, key)
+
+            require(not replies())
+            prior = attempts(events(tail=True))
+            require(prior and prior[-1]["held"] == "true" and all(a["delivered"] == "false" for a in prior))
+            queued, = waiting()
+            require(queued["message_id"] == message and queued["source"] == "queued" and key in queued["text"])
+            phase = "restart-held"
+            offset = driver.log_end(manifest)
+            restart_instance()
+            phase = "held-reply"
+            wait_for(replies, 1.3)
+            first = replies()
+            time.sleep(10.2)
+            require(len(first) == 1 and replies() == first and not waiting())
+            require(sum(a["delivered"] == "true" for a in attempts(events(offset))) == 1)
+        return
 
     def hc(method, **params):
         owner = resources.read_json(root / host.OWNER_FILE)
@@ -143,11 +199,7 @@ def run(name, instance):
                 wait_for(lambda: observe(3), 1.3)
             phase = "restart"
             presence_offset = driver.log_end(manifest)
-            restart = keeper.restart(root)
-            current = admit(base, instance, deadline)
-            require(restart["old_pid"] == admitted.run["pid"] and restart["new_pid"] == current.run["pid"]
-                    and restart["new_pid"] != restart["old_pid"] and current.manifest == manifest)
-            client.admission = current
+            restart_instance()
             phase = "after-restart"
             count = 3 if direct else 2
             for target in targets:
@@ -167,15 +219,16 @@ def run(name, instance):
 
 
 if __name__ == "__main__":
-    scenarios = ("input-restart-claude", "input-restart-codex", "input-restart-thread")
+    scenarios = ("input-restart-claude", "input-restart-codex", "input-restart-thread",
+                 "input-restart-held-claude", "input-restart-held-codex")
     name = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in scenarios else "input-restart"
     phase = "arguments"
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(79)
     try:
-        require(name in scenarios and len(sys.argv) == 3 and bool(sys.argv[2]))
-        run(name, sys.argv[2])
+        require(name in scenarios and len(sys.argv) == (6 if "-held-" in name else 3) and bool(sys.argv[2]))
+        run(name, sys.argv[2], sys.argv[3:])
     except Exception as error:
         print(f"FAIL {name} {phase} {type(error).__name__}")
         sys.exit(1)
-    print(f"PASS {name} busy-followup restart once idle")
+    print(f"PASS {name} held restart once" if "-held-" in name else f"PASS {name} busy-followup restart once idle")

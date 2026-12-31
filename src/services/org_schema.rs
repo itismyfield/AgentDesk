@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::domain::ids::ChannelId;
+use crate::domain::pipeline::WaitReason;
 
 use super::runtime_store::org_schema_path;
 use crate::domain::provider::ProviderKind;
@@ -251,17 +252,24 @@ pub async fn project_account(
     held: Option<&str>,
     makes: bool,
     danger: Option<u64>,
-) -> Result<Option<String>, i64> {
+) -> Result<Option<String>, (i64, WaitReason)> {
     if provider != "claude" {
         return Ok(None);
     }
-    let retry = || chrono::Utc::now().timestamp() + 600;
+    let retry = || (chrono::Utc::now().timestamp() + 600, WaitReason::RetryAfter);
     let schema = load_org_schema_for_auth().map_err(|_| retry())?;
     let Some((schema, ids)) = schema.as_ref().and_then(|s| Some((s, project_ids(s)?))) else {
         return held.map_or(Ok(None), |_| Err(retry()));
     };
     let danger = danger.ok_or_else(retry)?;
     with_accounts(held.is_some(), |accounts| {
+        let held = held.filter(|id| {
+            !schema
+                .profiles
+                .get(*id)
+                .and_then(|p| p.cswap_account.as_deref())
+                .is_some_and(|alias| accounts.project_login_required(alias))
+        });
         let candidates = ids.iter().filter_map(|id| {
             let alias = schema.profiles.get(id)?.cswap_account.as_deref()?;
             held.is_none_or(|h| h == id).then_some((id.as_str(), alias))
@@ -273,6 +281,32 @@ pub async fn project_account(
     .await
     .ok_or_else(retry)?
     .map(Some)
+}
+
+pub async fn project_setup_failure(
+    provider: &str,
+    held: Option<&str>,
+    makes: bool,
+    danger: Option<u64>,
+    login_required: bool,
+) -> (i64, WaitReason) {
+    let now = chrono::Utc::now().timestamp();
+    if provider == "claude" && held.is_some() {
+        CswapService::global().invalidate_list_cache().await;
+        match project_account(provider, held, makes, danger).await {
+            Ok(Some(id)) if Some(id.as_str()) != held => return (now, WaitReason::ProviderLogin),
+            Err(wait @ (_, WaitReason::ProviderLogin | WaitReason::ProviderLimited)) => {
+                return wait;
+            }
+            _ => {}
+        }
+    }
+    let reason = if login_required {
+        WaitReason::ProviderLogin
+    } else {
+        WaitReason::RetryAfter
+    };
+    (now + 600, reason)
 }
 
 fn project_launch(
@@ -291,11 +325,21 @@ fn project_launch(
         if !project_ids(schema?)?.iter().any(|p| p == id) {
             return None;
         }
-        let home = with_accounts(true, |a| Some(a.project_session(alias)?.0)).await?;
+        let session = with_accounts(true, |a| {
+            if a.project_login_required(alias) {
+                return Some(Err(WaitReason::ProviderLogin.label().to_owned()));
+            }
+            Some(Ok(a.project_session(alias)?.0))
+        })
+        .await?;
+        let home = match session {
+            Ok(home) => home,
+            Err(why) => return Some(Err(why)),
+        };
         let mut overlay = overlay_for_home(ProviderKind::Claude, id, &home);
         overlay.cswap_account = Some(alias.to_owned());
         validate_instance_overlay(&overlay).ok()?;
-        Some(overlay)
+        Some(Ok(overlay))
     };
     let selected = match Handle::try_current() {
         Ok(runtime) => runtime.block_on(find),
@@ -305,7 +349,7 @@ fn project_launch(
             .ok()
             .and_then(|runtime| runtime.block_on(find)),
     };
-    Some(selected.ok_or_else(|| "프로젝트 계정 한도를 기다립니다.".to_owned()))
+    Some(selected.unwrap_or_else(|| Err("프로젝트 계정 한도를 기다립니다.".to_owned())))
 }
 
 enum AccountLookup {
@@ -873,7 +917,7 @@ printf '%s\n' "$SELECTED" "$@""#,
             assert!(preview(Some("default".into())).unwrap().is_default());
             let check_retry = |id: &str| {
                 let earliest = chrono::Utc::now().timestamp() + 600;
-                let until = choose(Some(id)).unwrap_err();
+                let (until, _) = choose(Some(id)).unwrap_err();
                 assert!((earliest..=chrono::Utc::now().timestamp() + 600).contains(&until));
             };
             sample([80, 0, 70, 5], 3);

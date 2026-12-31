@@ -194,6 +194,9 @@ pub async fn for_key(
     session_key: Option<&str>,
     mode: ExecutionMode,
 ) -> TurnHost {
+    if surface_policy::project_status(channel_id).is_none() {
+        return TurnHost::Refused(HostedRefusal::OWriterNotReady);
+    }
     let unsupported = || {
         TurnHost::Refused(HostedRefusal::ProviderUnsupported {
             provider: provider.as_str().into(),

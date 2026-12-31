@@ -1,6 +1,7 @@
 use super::policy::{DEFAULT_DANGER_PCT, live_setting, stale_sec};
 use super::pressure::account_key;
 use super::snapshots::with_pressure;
+use crate::domain::pipeline::WaitReason;
 use crate::domain::provider::ProviderKind;
 use crate::services::cswap::ClaudeAccountsResponse;
 use crate::services::settings;
@@ -10,11 +11,16 @@ pub(crate) fn project_choice<'a>(
     candidates: impl Iterator<Item = (&'a str, &'a str)>,
     makes: bool,
     danger: u64,
-) -> Option<Result<String, i64>> {
+) -> Option<Result<String, (i64, WaitReason)>> {
     let now = chrono::Utc::now().timestamp();
     let stale = stale_sec();
     let line = super::policy::work_line();
+    let mut login = false;
     let evaluate = |(id, alias): (&'a str, &'a str)| {
+        if accounts.project_login_required(alias) {
+            login = true;
+            return None;
+        }
         let (fetched_at, buckets) = accounts.project_usage(alias)?;
         let data =
             serde_json::json!({"provider":"claude","fetched_at":fetched_at,"buckets":buckets});
@@ -34,13 +40,23 @@ pub(crate) fn project_choice<'a>(
             None => Ok((used, id)),
         })
     };
-    candidates
+    let choice = candidates
         .filter_map(evaluate)
         .min_by_key(|result| match result {
             Ok((used, _)) => (0, *used as i64),
             Err(until) => (1, *until),
         })
-        .map(|choice| choice.map(|(_, id)| id.to_owned()))
+        .map(|choice| choice.map(|(_, id)| id.to_owned()));
+    match choice {
+        Some(Ok(id)) => Some(Ok(id)),
+        blocked if login => {
+            let retry = now + 600;
+            let until = blocked.and_then(Result::err).unwrap_or(retry).min(retry);
+            Some(Err((until, WaitReason::ProviderLogin)))
+        }
+        Some(Err(until)) => Some(Err((until, WaitReason::ProviderLimited))),
+        None => None,
+    }
 }
 
 pub(crate) fn profile_deferred(provider: &ProviderKind, profile: &str) -> bool {

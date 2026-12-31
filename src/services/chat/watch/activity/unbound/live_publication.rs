@@ -94,7 +94,7 @@ impl Stamp {
             "activity_before_final_publication",
         )
         .await;
-        self.publish_checked(watch, || ())
+        self.publish_checked(watch, |_| ())
     }
 
     pub(in crate::services::chat::watch) fn local_poll_unchanged(&self) -> bool {
@@ -158,7 +158,7 @@ pub(super) async fn channel_digest_unchanged(
 
 impl Stamp {
     pub async fn publish<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {
-        self.publish_checked(watch, || ())?;
+        self.publish_checked(watch, |_| ())?;
         if let Some(snapshot) = &self.snapshot {
             if !Box::pin(snapshot.revalidate()).await {
                 return None;
@@ -170,10 +170,22 @@ impl Stamp {
             "activity_before_final_publication",
         )
         .await;
-        self.publish_checked(watch, publish)
+        self.publish_checked(watch, |session| {
+            if self.clear_session
+                && let Some(session) = session
+                && session.session_id.is_some()
+            {
+                session.clear_provider_session();
+            }
+            publish()
+        })
     }
 
-    fn publish_checked<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {
+    fn publish_checked<R>(
+        &self,
+        watch: &Mutex<Watch>,
+        publish: impl FnOnce(Option<&mut crate::services::chat::session_runtime::DiscordSession>) -> R,
+    ) -> Option<R> {
         if self.superseded {
             return None;
         }
@@ -198,12 +210,13 @@ impl Stamp {
         let shared = self.shared.upgrade()?;
         let apply = || -> Result<Option<R>, &'static str> {
             let guard = watch.try_lock().map_err(|_| "watch_busy")?;
-            let core = shared.core.try_lock().map_err(|_| "core_busy")?;
-            let session = core.sessions.get(&self.channel);
-            if session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref()
+            let mut core = shared.core.try_lock().map_err(|_| "core_busy")?;
+            let session = core.sessions.get_mut(&self.channel);
+            if session.as_deref().and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref()
                 || self.snapshot.as_ref().is_some_and(|snapshot| {
-                    snapshot.nameless_session_free
-                        && snapshot.core_basis != CoreExecutionBasis::from_session(session)
+                    snapshot.tracks_session()
+                        && snapshot.core_basis
+                            != CoreExecutionBasis::from_session(session.as_deref())
                 })
                 || guard.key.is_some()
                 || (guard.generation, guard.revision) != (self.generation, self.revision)
@@ -213,7 +226,7 @@ impl Stamp {
             {
                 return Ok(None);
             }
-            Ok(Some(publish()))
+            Ok(Some(publish(session)))
         };
         let result = match self.snapshot.as_ref().and_then(|s| s.ownership.as_ref()) {
             Some(inputs) => inputs.with_current(apply).and_then(std::convert::identity),
