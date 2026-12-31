@@ -229,23 +229,6 @@ impl LockedExecution {
     }
 }
 
-pub async fn disconnect_and_forget_provider_pg(
-    pool: &PgPool,
-    session_key: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected',
-             claude_session_id = NULL,
-             raw_provider_session_id = NULL
-         WHERE session_key = $1",
-    )
-    .bind(session_key)
-    .execute(pool)
-    .await
-    .map(drop)
-}
-
 pub async fn disconnect_channel_turns_pg(
     pool: &PgPool,
     thread_channel_id: &str,

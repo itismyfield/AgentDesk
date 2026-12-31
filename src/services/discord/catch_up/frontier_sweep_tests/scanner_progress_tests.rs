@@ -311,9 +311,8 @@ fn transferred_checkpoint_retries_cannot_reintroduce_candidates() {
     shared
         .catch_up_scan_in_progress
         .insert(keys[3], (true, Some(retry)));
-    let deps = CatchUpDeps::new(&api, &shared, &provider)
-        .with_retry_checkpoints(&handed)
-        .with_pending_retry_channels(&pending);
+    let mut deps = CatchUpDeps::new(&api, &shared, &provider).with_pending_retry_channels(&pending);
+    deps.retry_checkpoints = &handed;
     let foreign = keys[..4].iter().map(|id| id.get()).collect();
     let mut candidates = Default::default();
     insert_retry_candidates(&deps, &foreign, &mut candidates);

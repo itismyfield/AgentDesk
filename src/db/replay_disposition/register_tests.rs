@@ -2,6 +2,17 @@ use super::write::{self, CanonicalInput, WriteError};
 use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::PgPool;
 
+pub(super) async fn register(
+    pool: &PgPool,
+    input: &CanonicalInput,
+    instance: &str,
+) -> Result<super::receipt::ReceiptSnapshot, WriteError> {
+    let mut tx = pool.begin().await.map_err(WriteError::Storage)?;
+    let stored = write::register_or_reuse_on_tx(&mut tx, input, instance).await?;
+    tx.commit().await.map_err(WriteError::AckUnknown)?;
+    Ok(stored)
+}
+
 fn input(key: &str) -> CanonicalInput {
     CanonicalInput {
         request_key: key.into(),
@@ -29,10 +40,7 @@ async fn register_compares_the_whole_request_identity_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate_with_max_connections(4).await;
     let base = input("whole");
-    let id = write::register_or_reuse(&pool, &base, "node-a")
-        .await
-        .unwrap()
-        .id;
+    let id = register(&pool, &base, "node-a").await.unwrap().id;
     type Change = fn(&mut CanonicalInput);
     let variants: [(&str, Change); 8] = [
         ("provider", |i| i.provider = "codex".into()),
@@ -47,7 +55,7 @@ async fn register_compares_the_whole_request_identity_pg() {
     for (field, change) in variants {
         let mut other = input("whole");
         change(&mut other);
-        let outcome = write::register_or_reuse(&pool, &other, "node-a").await;
+        let outcome = register(&pool, &other, "node-a").await;
         assert!(
             matches!(outcome, Err(WriteError::IdentityConflict(conflict)) if conflict == id),
             "{field}: {outcome:?}"
@@ -56,9 +64,7 @@ async fn register_compares_the_whole_request_identity_pg() {
     let mut same = input("whole");
     same.provider = " Claude ".into();
     same.provenance = "reentry";
-    let reused = write::register_or_reuse(&pool, &same, "node-b")
-        .await
-        .unwrap();
+    let reused = register(&pool, &same, "node-b").await.unwrap();
     assert_eq!(reused.id, id);
     assert_eq!(rows(&pool).await, 1);
     pool.close().await;
@@ -83,13 +89,13 @@ async fn register_reports_a_lost_commit_as_unknown_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let outcome = write::register_or_reuse(&pool, &input("lost"), "node-a").await;
+    let outcome = register(&pool, &input("lost"), "node-a").await;
     assert!(
         matches!(&outcome, Err(WriteError::AckUnknown(error))
             if error.to_string().contains("commit acknowledgement lost")),
         "{outcome:?}"
     );
-    let outcome = write::register_or_reuse(&pool, &input("refused"), "node-a").await;
+    let outcome = register(&pool, &input("refused"), "node-a").await;
     assert!(
         matches!(outcome, Err(WriteError::Storage(_))),
         "{outcome:?}"
@@ -111,9 +117,7 @@ async fn same_key_registrations_serialise_and_reuse_one_receipt_pg() {
         let key = format!("race-{round}");
         let racers = (0..8).map(|n| {
             let (pool, request) = (pool.clone(), input(&key));
-            tokio::spawn(async move {
-                write::register_or_reuse(&pool, &request, &format!("node-{n}")).await
-            })
+            tokio::spawn(async move { register(&pool, &request, &format!("node-{n}")).await })
         });
         let mut ids = Vec::new();
         for racer in racers.collect::<Vec<_>>() {

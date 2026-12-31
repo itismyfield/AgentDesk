@@ -541,6 +541,7 @@ pub fn recorded_failure(failure: ProduceFailure) -> SetupError {
     match failure {
         ProduceFailure::TimerWoken => SetupError::TimerWoken,
         ProduceFailure::Unsent(reason)
+        | ProduceFailure::SettingRefused(reason)
         | ProduceFailure::Refused(reason)
         | ProduceFailure::Disconnected(reason)
         | ProduceFailure::Held(reason) => SetupError::Failed(reason),

@@ -213,7 +213,4 @@ pub trait InteractiveSessionHost: Send + Sync {
     ) -> Result<Option<SessionProcesses>, HostError> {
         self.snapshot(session, None)
     }
-    fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
-        Ok(self.processes(session)?.map(|now| now.root))
-    }
 }

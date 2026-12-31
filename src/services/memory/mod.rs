@@ -38,11 +38,6 @@ impl TokenUsage {
     pub fn is_zero(self) -> bool {
         self.input_tokens == 0 && self.output_tokens == 0
     }
-
-    pub fn saturating_add_assign(&mut self, other: Self) {
-        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
-        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
-    }
 }
 
 #[derive(Clone, Debug)]

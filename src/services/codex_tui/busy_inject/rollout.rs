@@ -88,10 +88,6 @@ pub fn read_turn_detail(path: &Path) -> Option<TurnRead> {
     read
 }
 
-pub fn read_native_end(path: &Path) -> NativeEnd {
-    read_latest_turn(path).map_or(NativeEnd::Unknown, |read| read.end)
-}
-
 pub fn read_latest_turn(path: &Path) -> Option<TurnRead> {
     latest_snapshot(path)?.1
 }

@@ -327,15 +327,6 @@ fn build_agent_timeline(rows: Vec<AgentTimelineEvent>) -> Vec<AgentTimelineEvent
         .collect()
 }
 
-pub async fn mark_session_disconnected_pg(pool: &PgPool, session_key: &str) {
-    crate::db::dispatched_sessions::termination::disconnect_and_forget_provider_pg(
-        pool,
-        session_key,
-    )
-    .await
-    .ok();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
