@@ -272,6 +272,8 @@ test('voice_waiting_phrase_plays_once_only_after_four_silent_seconds_and_goes_ro
   const f = await room(t, seedPhrases), all = Object.values(phrases).flat()
   await f.say('보고서 찾아줘')
   await f.say('날씨 찾아줘')
+  f.settle(f.state.handoffs[0], '보고서는 두 개야.')
+  await f.poll()
   await f.drain()
   const heard: string[] = []
   for (const [answer, count] of [['status', 14], ['think', 6], ['chat', 5]] as const) {
@@ -280,7 +282,7 @@ test('voice_waiting_phrase_plays_once_only_after_four_silent_seconds_and_goes_ro
       const ready = Promise.withResolvers<void>()
       Object.assign(f.state, { answer, replyWait: ready.promise, posting: ready.promise })
       f.played.length = 0
-      await f.say(answer === 'status' ? '모두 어떻게 됐어?' : '다음 질문')
+      await f.say(answer === 'status' ? '보고서 검색 결과 자세히 말해 줘' : '다음 질문')
       t.mock.timers.tick(2999)
       await setImmediate()
       assert.deepEqual(f.played, [])
@@ -1654,7 +1656,12 @@ test('voice_call_latency_counts_the_actual_answer_once_after_notices', async t =
   await f.drain()
   const { answerLatency } = await import('../src/record.ts')
   const reasons = { cancelled: 0, unanswered: 1, rateLimit: 1, external: 0 }
-  const excluded = { handoff: 1, backchannel: 0, notForMe: 0, stopSpeaking: 1 }
+  Object.assign(f.state, { answer: 'backchannel', confidence: 1 })
+  await f.say('훌륭.')
+  Object.assign(f.state, { answer: 'side_talk' })
+  await f.say('민지야, 문 좀 닫아줘.')
+  assert.deepEqual(readings().slice(-2).map(row => row.sound_ms), [null, null])
+  const excluded = { handoff: 1, backchannel: 1, notForMe: 1, stopSpeaking: 1 }
   assert.deepEqual(answerLatency(readings()), { count: 1, missing: 2, reasons, excluded,
     medianMs: null, p95Ms: null, verdict: '판정 불가' })
   Object.assign(f.state, { answer: 'chat', reply: '그래.' })
@@ -1662,6 +1669,7 @@ test('voice_call_latency_counts_the_actual_answer_once_after_notices', async t =
     await f.say('또 다른 질문이야')
     t.mock.timers.tick(100)
     await f.drain()
+    if (i === 2) assert.deepEqual([answerLatency(readings()).count, answerLatency(readings()).verdict], [4, '판정 불가'])
   }
   const direct = readings().slice(1).flatMap(row => row.sound_ms === null ? [] : [Number(row.sound_ms)]).sort((a, b) => a - b)
   assert.equal(direct.length, 5)
@@ -1676,6 +1684,40 @@ test('voice_call_latency_counts_the_actual_answer_once_after_notices', async t =
   assert.equal(f.state.handoffs.at(-1)?.to, 'helper-two')
   assert.deepEqual(answerLatency(readings()).excluded, { ...excluded, handoff: 3 })
   assert.equal(answerLatency(readings()).missing, 2)
+  const beforeApproval = answerLatency(readings())
+  f.state.answer = 'approval'
+  await f.say('승인할게.')
+  assert.equal(readings().at(-1)?.sound_ms, null)
+  t.mock.timers.tick(3500)
+  await f.progress(2)
+  const late = Number(readings().at(-1)?.sound_ms)
+  assert.ok(late > 3000)
+  await f.drain()
+  assert.equal(readings().at(-1)?.sound_ms, late)
+  assert.equal(answerLatency(readings()).count, beforeApproval.count + 1)
+  assert.equal(answerLatency(readings()).missing, beforeApproval.missing)
+  assert.equal(f.state.approvals, 0)
+  assert.equal(f.state.handoffs.length, 2)
+  f.state.ttsStatus = 429
+  for (let i = 0; i < 4; i++) {
+    await f.say('승인해 줘.')
+    await f.drain()
+    assert.equal(readings().at(-1)?.sound_ms, null)
+  }
+  const unheard = answerLatency(readings())
+  assert.deepEqual([unheard.count, unheard.missing, unheard.medianMs, unheard.verdict], [6, 6, null, 'measured'])
+  assert.equal(unheard.reasons.rateLimit, 5)
+  Object.assign(f.state, { answer: 'work', ttsStatus: 0 })
+  await f.say('초안을 지워 줘.')
+  await f.drain()
+  assert.equal(f.state.approvals, 1)
+  f.state.answer = 'approval'
+  await f.say('승인할게.')
+  assert.equal(f.played.at(-1), '승인이나 거절은 결정 글에서 골라 줘.')
+  assert.equal(readings().at(-1)?.sound_ms, null)
+  await f.drain()
+  assert.ok(Number(readings().at(-1)?.sound_ms) > 0)
+  assert.deepEqual([f.state.approvals, f.state.handoffs.length], [1, 2])
 })
 
 test('voice_question_survives_progress_in_the_shared_record', async t => {
@@ -1911,6 +1953,124 @@ test('voice_status_of_a_finished_job_is_answered_while_another_runs', async t =>
   await f.say('회의록 검색은 어떻게 됐어?')
   assert.equal(f.played.at(-1), '회의록은 두 개야.')
   assert.deepEqual(f.state.contexts.at(-1)?.tasks.map(task => task.state), ['done'])
+})
+
+for (const [name, request, result] of [
+  ['최근 뉴스 검색', '오비서한테 최근 뉴스 찾아달라고 해 줘', '기사는 다섯 개야.'],
+  ['치과 위치 검색', '오비서한테 치과 위치 찾아달라고 해 줘', '치과는 역 앞이야.'],
+] as const) test('voice_plural_answers_registered_names_containing_time_or_particle_letters ' + name, async t => {
+  const f = await room(t)
+  await f.nameFirst(request, name)
+  await f.nameFirst('서고지기한테 일정 찾아달라고 해 줘', '일정 검색')
+  f.settle(f.state.handoffs[0], result)
+  f.settle(f.state.handoffs[1], '일정은 세 개야.')
+  await f.poll()
+  await f.drain()
+  Object.assign(f.state, { answer: 'status', answerStatus: 503 })
+  const before = f.played.length
+  await f.say(name + '이랑 일정 검색 둘 다 어떻게 됐어?')
+  await f.drain()
+  const heard = f.played.slice(before).join(' ')
+  assert.ok(heard.includes(result), heard)
+  assert.match(heard, /일정은 세 개야/)
+})
+
+test('voice_plural_receipts_and_current_job_are_answered_without_restarting_work', async t => {
+  const f = await room(t)
+  await f.nameFirst('오비서한테 회의록 찾아달라고 해 줘', '회의록 검색')
+  await f.nameFirst('서고지기한테 일정 찾아달라고 해 줘', '일정 검색')
+  f.settle(f.state.handoffs[0])
+  f.settle(f.state.handoffs[1])
+  Object.assign(f.state, { answer: 'status', answerStatus: 503 })
+  let before = f.played.length
+  await f.say('둘 다 어떻게 됐어?')
+  await f.drain()
+  assert.match(f.played.slice(before).join(' '), /회의록 검색은 아직 하는 중이야.*일정 검색은 아직 하는 중이야/s)
+  f.settle(f.state.handoffs[0], '회의록은 두 개야.')
+  f.settle(f.state.handoffs[1], '일정은 세 개야.')
+  before = f.played.length
+  await f.say('둘 다 어떻게 됐어?')
+  await f.drain()
+  assert.match(f.played.slice(before).join(' '), /회의록은 두 개야.*일정은 세 개야/s)
+  before = f.played.length
+  await f.poll()
+  await f.drain()
+  assert.doesNotMatch(f.played.slice(before).join(' '), /회의록은 두 개야|일정은 세 개야/)
+  for (const question of ['맡긴 거 전부 어떻게 됐어?', '그럼 둘 다 어떻게 됐어?', '방금 맡긴 거 모두 어떻게 됐어?', '지금까지 나온 결과 전부 어떻게 됐어?', '그럼 회의록 검색이랑 일정 검색 둘 다 어떻게 됐어?']) {
+    before = f.played.length
+    await f.say(question)
+    await f.drain()
+    assert.match(f.played.slice(before).join(' '), /회의록은 두 개야.*일정은 세 개야/s, question)
+  }
+  for (const question of ['배송 조회, 환불 조회 둘 다 어떻게 됐어?', '배송 조회와환불 조회 둘 다 어떻게 됐어?', '배송 조회 모두 결과 알려 줘']) {
+    before = f.played.length
+    await f.say(question)
+    await f.drain()
+    assert.equal(f.played.at(-1), '어떤 일이야? 일 이름을 말해 줘.', question)
+    assert.doesNotMatch(f.played.slice(before).join(' '), /회의록은 두 개야|일정은 세 개야/)
+  }
+  Object.assign(f.state, { answer: 'chat' })
+  before = f.played.length
+  await f.say('모두 결과 알려 줘')
+  await f.drain()
+  assert.match(f.played.slice(before).join(' '), /회의록은 두 개야.*일정은 세 개야/s)
+  Object.assign(f.state, { answer: 'research', answerStatus: 0 })
+  await f.nameFirst('오비서한테 날씨 찾아달라고 해 줘', '날씨 검색')
+  f.settle(f.state.handoffs[2])
+  Object.assign(f.state, { answer: 'status', answerStatus: 503 })
+  before = f.played.length
+  await f.say('지금 뭐 하고 있어?')
+  await f.drain()
+  assert.equal(f.played.at(-1), '날씨 검색은 아직 하는 중이야.')
+  assert.doesNotMatch(f.played.slice(before).join(' '), /회의록은 두 개야|일정은 세 개야/)
+  before = f.played.length
+  await f.say('모두 결과 알려 줘')
+  await f.drain()
+  assert.match(f.played.slice(before).join(' '), /회의록은 두 개야.*일정은 세 개야.*날씨 검색은 아직 하는 중이야/s)
+  before = f.played.length
+  await f.say('회의록 검색 일정 검색 둘 다 어떻게 됐어?')
+  await f.drain()
+  assert.match(f.played.slice(before).join(' '), /회의록은 두 개야.*일정은 세 개야/s)
+  assert.doesNotMatch(f.played.slice(before).join(' '), /날씨 검색/)
+  before = f.played.length
+  await f.say('회의록 검색과 배송 조회 모두 결과 알려 줘')
+  await f.drain()
+  assert.equal(f.played.at(-1), '어떤 일이야? 일 이름을 말해 줘.')
+  assert.doesNotMatch(f.played.slice(before).join(' '), /회의록은 두 개야|일정은 세 개야|날씨 검색/)
+  f.settle({ ...f.state.handoffs[2], to: 'archive' }, '다른 담당 결과야.')
+  before = f.played.length
+  await f.say('모두 결과 알려 줘')
+  await f.drain()
+  assert.match(f.played.slice(before).join(' '), /날씨 검색.*진행 여부는 아직 몰라/s)
+  assert.doesNotMatch(f.played.slice(before).join(' '), /다른 담당 결과야/)
+  before = f.played.length
+  await f.say('둘 다 어떻게 됐어?')
+  await f.drain()
+  assert.equal(f.played.at(-1), '어떤 일이야? 일 이름을 말해 줘.')
+  assert.doesNotMatch(f.played.slice(before).join(' '), /회의록은 두 개야|일정은 세 개야/)
+  assert.deepEqual([f.state.handoffs.length, f.state.approvals, f.cancels], [3, 0, []])
+  Object.assign(f.state, { answer: 'chat', answerStatus: 0, reply: '오늘은 금요일이야.' })
+  await f.say('모두가 결과를 같은 방식으로 받아들이는 건 왜일까?')
+  assert.equal(f.state.asked.at(-1), '모두가 결과를 같은 방식으로 받아들이는 건 왜일까?')
+  assert.equal(f.played.at(-1), f.state.reply)
+  assert.ok(f.state.contexts.at(-1)?.tasks.every(task => !task.result))
+  f.settle(f.state.handoffs[2], '날씨는 맑아.')
+  f.state.answer = 'research'
+  for (const subject of ['뉴스', '파일', '문서', '저장소', '프로젝트']) {
+    await f.nameFirst('오비서한테 ' + subject + ' 찾아달라고 해 줘', subject + ' 검색')
+    f.settle(f.state.handoffs.at(-1)!, subject + ' 결과는 ' + '가나다'.repeat(120) + '야.')
+  }
+  Object.assign(f.state, { answer: 'status', answerStatus: 503 })
+  before = f.spoken.length
+  await f.say('모두 결과 알려 줘')
+  await f.drain()
+  const batches = f.spoken.slice(before)
+  assert.ok(batches.length > 1)
+  for (const subject of ['뉴스', '파일', '문서', '저장소', '프로젝트'])
+    assert.ok(batches.join(' ').includes(subject + ' 결과는 '))
+  assert.equal(f.state.handoffs.length, 8)
+  await f.leave()
+  await setImmediate()
 })
 
 test('voice_followup_about_a_heard_result_reaches_the_answer_model', async t => {

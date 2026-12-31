@@ -229,12 +229,13 @@ export function connectVoice(input: Binding, ports: Ports) {
     try {
       const active = await instruction.foreground
       if (!valid() || play.signal.aborted) return
-      const selected = work.targets(u.text)
+      const { selected, group, current, ambiguous, tasks } = work.tasks(active, instruction.receipts, u.text)
       const askingStatus = instruction.intent === 'status'
-      const tasks = work.tasks(active, instruction.receipts, u.text)
-      if (askingStatus && selected.length > 1 && !open && !/모두|전부|다른 일|몇 개|어떤 일들/.test(u.text))
+      const askingJobs = askingStatus || instruction.intent === 'chat' && !uncertain && (group || current)
+      if (askingJobs && ambiguous && !open)
         return await say('어떤 일이야? 일 이름을 말해 줘.', 'reply', play)
-      const status = askingStatus && !open ? statusText(tasks) : undefined
+      if (askingJobs && group && !open && tasks.length > 1) return work.tellGroup(mine, selected, tasks)
+      const status = askingJobs && !open ? statusText(tasks) : undefined
       if (status && tasks.length === 1 && work.tell(mine, selected)) return
       if (status && (!tasks.some(task => task.to !== undefined) || tasks.length === 1 && tasks[0].state !== 'done'))
         return await say(status, 'reply', play)
@@ -377,7 +378,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!resolved && result.route === 'conversation') return converse(u, result, open, uncertain && (halted || uncertain === 'stop' || uncertain === 'stop_speaking') ? undefined : 'neutral')
     const owed = open && !open.uncertain ? work.begin({ asked: open.asked }) : undefined
     try {
-      if (!resolved && intent === 'approval') await say(work.find('waiting') ? '승인이나 거절은 결정 글에서 골라 줘.' : '지금 기다리는 결정은 없어. 맡길 일이 있으면 무슨 일인지 말해 줘.', 'reply')
+      if (!resolved && intent === 'approval') await say(work.find('waiting') ? '승인이나 거절은 결정 글에서 골라 줘.' : '지금 기다리는 결정은 없어. 맡길 일이 있으면 무슨 일인지 말해 줘.',
+        'reply', player.stream(generation, ownerId, { kind: 'reply', refs: [reference(u)] }))
       else void finish(entrust(u, result)).catch(failed)
     } finally {
       if (owed && work.end(owed) && valid()) void converse(u, { ...result, intent: 'chat' }, owed, 'neutral', owed.asked).catch(failed)
@@ -428,7 +430,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (guess.key !== context().key) { log.classify(turn, ms, 4); settle(); return failed() }
       const result = guess.result
       if (!result || result === 'clarify' || result.intent === 'not_for_me')
-        log.classify(turn, ms, !result ? 1 : result === 'clarify' ? 2 : 3)
+        log.classify(turn, ms, !result || result !== 'clarify' && result.silence === 'backchannel' ? 1 : result === 'clarify' ? 2 : 3)
       else log.classify(turn, ms, result.intent === 'stop_speaking' ? 5 : 0, result.uncertain ? 1 : 2)
       const read = guess.seen?.foreground.current()
       const wait = result && result !== 'clarify' && (result.intent === 'stop' || result.intent === 'status')

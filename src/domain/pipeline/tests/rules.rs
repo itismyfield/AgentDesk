@@ -64,10 +64,46 @@ fn a_provider_never_reviews_its_own_commit() {
     );
     assert_eq!(flow.works("review"), 0);
 
-    flow.load = |_, _, _| Ok(0);
-    flow.plan();
+    let checks = std::sync::atomic::AtomicUsize::new(0);
+    let pick = |request: PickRequest| {
+        assert_eq!(
+            (request.role, request.difficulty, request.writer.as_deref()),
+            ("review", "상", Some("codex"))
+        );
+        checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(crate::domain::provider::ProviderKind::from_str("codex"))
+    };
+    let desk = Desk {
+        only: Some(("review", "")),
+        seat: true,
+        tools_allowed: true,
+        files_available: true,
+        released: false,
+        load: &|_, _, _| Ok(0),
+        pick: Some(&pick),
+    };
+    flow.case.plan(&desk);
     let review = flow.only("review");
     assert_eq!(flow.run(review).agent().unwrap().provider, "claude");
+    assert_eq!(
+        flow.run(review).evidence["assignment_reason"],
+        "배정 규칙은 Codex였지만 만든 회사라서 Claude가 맡았어요"
+    );
+    let remembered = flow.run(review).clone();
+    let mut restored = flow.case.clone();
+    restored.plan(&desk);
+    assert_eq!(checks.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let saved = restored
+        .runs
+        .iter()
+        .find(|run| run.id == remembered.id)
+        .unwrap();
+    assert!(saved.open());
+    assert_eq!(saved.agent(), remembered.agent());
+    assert_eq!(
+        saved.evidence["assignment_reason"],
+        remembered.evidence["assignment_reason"]
+    );
 }
 
 #[test]

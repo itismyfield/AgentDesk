@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Error, Result};
@@ -12,13 +12,13 @@ use super::tool::{Runner, pause_restricted};
 use super::{ACTOR, Engine, agent, cancel, decision, end};
 use crate::config::Config;
 use crate::db::projects::events::record;
-use crate::db::projects::runs::{self, NO_SEAT, Open, Seat};
+use crate::db::projects::runs::{self, Open, Seat};
 use crate::db::projects::{self, Control, Project, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{
-    Candidate, Executor, ItemStatus, Outcome, Priority, Run, Stage, State, StopMode,
-    WaitReason as W,
+    Candidate, Executor, ItemStatus, Outcome, PickOrder, PickRequest, Priority, Run, Stage, State,
+    StopMode, WaitReason as W,
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
@@ -40,8 +40,87 @@ pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
                              WHERE project_id = $1 AND kind = 'project_done'), 0)
      ORDER BY e.seq DESC LIMIT 1";
 
+const PICK_TIMEOUT: Duration = Duration::from_secs(5);
+type Picks = BTreeMap<PickRequest, Option<crate::domain::provider::ProviderKind>>;
+
+async fn pick_provider(
+    argv: &[String],
+    item: &str,
+    ask: &PickRequest,
+) -> Option<crate::domain::provider::ProviderKind> {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::process::{
+        GroupStop, capture_group_output, configure_child_process_group,
+    };
+    use std::process::{Command, Stdio};
+    let (program, args) = argv.split_first()?;
+    if program.trim().is_empty() || item.starts_with('-') {
+        return None;
+    }
+    #[cfg(windows)]
+    if std::path::Path::new(program)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+    {
+        return None;
+    }
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .args([ask.role, ask.difficulty, "--key", item]);
+    if let Some(writer) = &ask.writer {
+        command.args(["--writer", writer]);
+    }
+    command
+        .env_clear()
+        .envs(
+            [
+                "PATH",
+                "HOME",
+                "USER",
+                "LOGNAME",
+                "USERPROFILE",
+                "SystemRoot",
+                "TEMP",
+                "TMP",
+            ]
+            .into_iter()
+            .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_child_process_group(&mut command);
+    let deadline = std::time::Instant::now() + PICK_TIMEOUT;
+    let task = tokio::task::spawn_blocking(move || {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let child = command.spawn().ok()?;
+        let out = capture_group_output(
+            child,
+            deadline.saturating_duration_since(std::time::Instant::now()),
+            4096,
+            || false,
+        )
+        .ok()?;
+        if out.stop != GroupStop::Exited || !out.status.success() || out.capture_incomplete {
+            return None;
+        }
+        let line = out.stdout.bytes.split(|byte| *byte == b'\n').next()?;
+        ProviderKind::from_str(String::from_utf8_lossy(line).split_whitespace().next()?)
+    });
+    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), task)
+        .await
+        .ok()?
+        .ok()?
+}
+
 #[derive(Default)]
 struct Room {
+    next_wake: Option<DateTime<Utc>>,
     slots: usize,
     reviews: usize,
     open: Vec<Run>,
@@ -50,6 +129,7 @@ struct Room {
     credentials: BTreeMap<(String, String), Result<BTreeSet<String>, W>>,
     project_accounts: BTreeMap<bool, Result<(), W>>,
     leader: String,
+    picking: usize,
     danger: Option<u64>,
     paused: Vec<String>,
     resting: BTreeSet<Uuid>,
@@ -230,6 +310,17 @@ impl Room {
         true
     }
 
+    fn free_agents(&self, config: &Config) -> usize {
+        let used = self
+            .open
+            .iter()
+            .filter(|run| run.occupies_item_seat() && !self.parked(run))
+            .count()
+            + self.reviews
+            + self.picking;
+        (config.projects.max_agent_runs as usize).saturating_sub(used)
+    }
+
     fn load(
         &self,
         config: &Config,
@@ -251,13 +342,10 @@ impl Room {
         }
         self.login(open, by, makes)?;
         self.provider(&by.provider, Some((code, makes)))?;
-        let taken = self.open.iter().filter(|run| !self.parked(run));
-        let threads = taken
-            .clone()
-            .filter(|run| run.occupies_item_seat() && run.agent().is_some());
-        if threads.count() + self.reviews >= config.projects.max_agent_runs as usize {
+        if self.free_agents(config) == 0 {
             return Err(W::AgentRunsFull);
         }
+        let taken = self.open.iter().filter(|run| !self.parked(run));
         Ok(taken.filter(|run| run.agent() == Some(by)).count())
     }
 
@@ -766,7 +854,7 @@ impl Engine {
         opened: &[Open],
         room: &mut Room,
     ) -> Option<DateTime<Utc>> {
-        let mut next: Option<DateTime<Utc>> = None;
+        room.next_wake = None;
         let mut queues: BTreeMap<&str, Vec<&Open>> = BTreeMap::new();
         let mut seats: HashMap<&str, i32> = HashMap::new();
         let mut order = Vec::new();
@@ -779,8 +867,9 @@ impl Engine {
                 queues.entry(project).or_default().push(open);
             }
         }
+        let mut pending = Vec::new();
         for open in order {
-            self.plan_one(config, open, None, true, room, &mut next)
+            self.collect_picks(config, open, true, room, &mut pending)
                 .await;
         }
         let urgent = |open: &Open| open.item.priority == Some(Priority::Now);
@@ -814,19 +903,88 @@ impl Engine {
             };
             queues.get_mut(id)?.pop();
             if self
-                .plan_one(config, open, None, !full, room, &mut next)
+                .collect_picks(config, open, !full, room, &mut pending)
                 .await
             {
                 *seats.entry(id).or_default() += 1;
             }
         }
+        if !pending.is_empty()
+            && !matches!(crate::db::global_stop::current(&self.pool).await, Ok(None))
+        {
+            return room.next_wake;
+        }
+        let commands = &config.projects.pick_order_command;
+        let answers =
+            futures::future::join_all(pending.into_iter().map(|(open, requests)| async move {
+                let results =
+                    futures::future::join_all(requests.into_iter().map(|request| async move {
+                        let answer = pick_provider(commands, &open.item.id, &request).await;
+                        (request, answer)
+                    }))
+                    .await;
+                (open, results.into_iter().collect::<Picks>())
+            }))
+            .await;
+        if !answers.is_empty()
+            && !matches!(crate::db::global_stop::current(&self.pool).await, Ok(None))
+        {
+            return room.next_wake;
+        }
+        for (open, answers) in answers {
+            room.picking = room.picking.saturating_sub(answers.len());
+            let pick = |request| answers.get(&request).cloned().ok_or(W::Seat);
+            let _ = self
+                .plan_one(config, open, None, true, room, Some(&pick))
+                .await;
+        }
         for open in opened {
             if let Some(eval) = evals::unasked(open) {
-                self.plan_one(config, open, Some(eval), true, room, &mut next)
+                let _ = self
+                    .plan_one(config, open, Some(eval), true, room, None)
                     .await;
             }
         }
-        next
+        room.next_wake
+    }
+
+    async fn collect_picks<'a>(
+        &self,
+        config: &Config,
+        open: &'a Open,
+        seat: bool,
+        room: &mut Room,
+        pending: &mut Vec<(&'a Open, BTreeSet<PickRequest>)>,
+    ) -> bool {
+        if config.projects.pick_order_command.is_empty() || !seat {
+            return self
+                .plan_one(config, open, None, seat, room, None)
+                .await
+                .unwrap_or(false);
+        }
+        let requests = Mutex::new(BTreeSet::new());
+        let remaining = room.free_agents(config);
+        let pick = |request| {
+            let mut asks = requests.lock().map_err(|_| W::Seat)?;
+            if asks.len() < remaining {
+                asks.insert(request);
+            }
+            Err(W::Seat)
+        };
+        let Some(active) = self
+            .plan_one(config, open, None, seat, room, Some(&pick))
+            .await
+        else {
+            return false;
+        };
+        let requests = requests.into_inner().unwrap_or_default();
+        if requests.is_empty() {
+            active
+        } else {
+            room.picking += requests.len();
+            pending.push((open, requests));
+            true
+        }
     }
 
     async fn plan_one(
@@ -836,22 +994,22 @@ impl Engine {
         only: Option<(&str, &str)>,
         seat: bool,
         room: &mut Room,
-        next: &mut Option<DateTime<Utc>>,
-    ) -> bool {
+        pick: Option<&PickOrder<'_>>,
+    ) -> Option<bool> {
         let load =
             |stage: &Stage, role: &str, by: &Candidate| room.load(config, open, stage, role, by);
         let seat = Seat {
             only,
             seat,
             load: &load,
-            ..NO_SEAT
+            pick,
         };
         let planned = runs::plan(&self.pool, &config.workspaces, open.item.uid, seat, ACTOR).await;
         let (plan, reserved) = match planned {
             Ok(planned) => planned,
             Err(error) => {
                 tracing::warn!(item = %open.item.id, %error, "project item not planned");
-                return false;
+                return None;
             }
         };
         for id in &plan.cancel {
@@ -866,16 +1024,18 @@ impl Engine {
                 tracing::warn!(run = %run.id, %error, "project run not cancelled");
             }
         }
-        *next = plan
+        room.next_wake = plan
             .waiting
             .iter()
             .filter_map(|by| by.until)
-            .chain(*next)
+            .chain(room.next_wake)
             .min();
         room.add(config, open, reserved);
-        room.open
-            .iter()
-            .any(|run| run.item_uid == open.item.uid && room.active(run))
+        Some(
+            room.open
+                .iter()
+                .any(|run| run.item_uid == open.item.uid && room.active(run)),
+        )
     }
 
     async fn close_sessions(
