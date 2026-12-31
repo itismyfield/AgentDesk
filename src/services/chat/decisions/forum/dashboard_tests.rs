@@ -1150,6 +1150,17 @@ async fn dashboard_member_connects_by_own_dm_and_only_the_owner_manages_users_pg
         );
         rig.run_worker().await;
         assert_eq!(store.settle_decision_waits().await.unwrap(), 1);
+        let runs = format!("/routines/{}/runs", paused[0].routine_id);
+        for cookie in ["", session.as_str()] {
+            let shown = http(&app, ("GET", &runs), cookie, Value::Null).await;
+            assert_eq!(shown.status, 200, "{}", shown.body);
+            let history = shown.body.to_string();
+            assert!(history.contains(&request.to_string()), "{history}");
+            assert!(
+                !history.contains("Continue") && !history.contains("continue"),
+                "{history}"
+            );
+        }
         let resumed = tick().await;
         assert_eq!(resumed.len(), 1);
         assert_eq!(resumed[0].status, "succeeded", "{resumed:?}");
