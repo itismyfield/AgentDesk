@@ -789,7 +789,7 @@ fn install_service(home: &Path, agentdesk_bin: &Path, root_dir: &Path) -> Result
     init::write_with_backup(&unit_path, &unit_content).map_err(|e| e.to_string())?;
     service(&["--user", "daemon-reload"])?;
     service(&["--user", "enable", service_name])?;
-    dcserver::check_wsl_restart()?;
+    super::systemd::check_wsl_restart()?;
     service(&["--user", "start", service_name])
 }
 

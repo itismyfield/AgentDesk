@@ -7,17 +7,17 @@ stateDiagram-v2
     [*] --> Boot: WSL 사용자 서비스 기동 · agentdesk-dcserver.service:15-17
     Boot --> Lock: 서버보다 먼저 실행 · agentdesk-wsl-follow.service:6-15
     Trigger --> Lock: 서비스 시작 또는 자산 갱신 · deploy_windows.sh:15-21
-    [*] --> Preflight: 설치판 시작 또는 재시작 요청 · init.rs:792 · dcserver.rs:197-202,412
-    Preflight --> Start: 호환 또는 따라가기 미설정 · dcserver.rs:176-188
-    Preflight --> [*]: DB 확인 실패 시 기존 실행 유지 · dcserver.rs:181-194
-    Preflight --> Request: DB가 앞서면 종료 요청 보류 · dcserver.rs:189-192
+    [*] --> Preflight: 설치판 시작 또는 재시작 요청 · init.rs:792 · dcserver.rs:141-146,356
+    Preflight --> Start: 호환 또는 따라가기 미설정 · systemd.rs:40-52
+    Preflight --> [*]: DB 확인 실패 시 기존 실행 유지 · systemd.rs:44-58
+    Preflight --> Request: DB가 앞서면 종료 요청 보류 · systemd.rs:53-56
     [*] --> Start: 직접 기동 또는 자동 재시작 · run.rs:164-190 · agentdesk-dcserver.service:8-11
-    Start --> [*]: 초기화 성공 · dcserver.rs:632-636
-    Start --> Hold: 알 수 없는 새 이행 보고 후 교체 대기 · dcserver_pg_bootstrap.rs:251-261 · dcserver.rs:637-645
-    Hold --> Request: 설치판 대기 진입 때 한 번만 요청 · dcserver_pg_bootstrap.rs:205 · dcserver.rs:168-174
+    Start --> [*]: 초기화 성공 · dcserver.rs:576-580
+    Start --> Hold: 알 수 없는 새 이행 보고 후 교체 대기 · dcserver_pg_bootstrap.rs:251-261 · dcserver.rs:581-589
+    Hold --> Request: 설치판 대기 진입 때 한 번만 요청 · dcserver_pg_bootstrap.rs:205 · systemd.rs:32-38
     Hold --> [*]: 미설정 또는 요청 실패 시에도 파일이 바뀔 때까지 대기 · dcserver_pg_bootstrap.rs:191-227
-    Request --> Lock: follow 서비스 비동기 시작 · dcserver.rs:160-166 · agentdesk-wsl-follow.service:13
-    Request --> [*]: 요청 실패 알림 · dcserver.rs:164,172,190
+    Request --> Lock: follow 서비스 비동기 시작 · systemd.rs:24-30 · agentdesk-wsl-follow.service:13
+    Request --> [*]: 요청 실패 알림 · systemd.rs:28,36,54
     Lock --> [*]: 일반 요청 중복 · wsl-follow-release.sh:434-437
     Lock --> Recover: 단독 실행, 자산 갱신은 앞선 설치 결과 확인 · wsl-follow-release.sh:428-439
     Recover --> Compare: 중단된 교체 복원과 브랜치 정리 · wsl-follow-release.sh:397-405
