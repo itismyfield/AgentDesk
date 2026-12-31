@@ -82,7 +82,7 @@ mod tool_call;
 #[path = "../../discord/commands/tui_passthrough.rs"]
 pub mod tui_passthrough;
 #[path = "../../discord/commands/tuimode.rs"]
-mod tuimode;
+pub(in crate::services::chat) mod tuimode;
 #[path = "../../discord/commands/usage_footer.rs"]
 mod usage_footer;
 
