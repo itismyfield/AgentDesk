@@ -107,26 +107,28 @@ and [ACP requests](../src/services/agy_acp/relay/recorded_turn.rs). **Terminal**
 need to open the session on the computer running it if that prompt appears. A provider
 can display a menu without reporting its options or even a `blocked` state.
 
-For Claude and Codex on Herdr Core, each observation of an internally managed, bound
-session adds one `terminal.read` call when the host reports a timestamped resting state
-and no permission hook is open. For Claude it also reads the screen when the host reports `blocked`
-with the message `dialog open` and no kind. The cost has not been measured. AgentDesk reads only
-the visible screen and keeps the recognized model, reasoning, limit or safeguard question and its
-options. This card does
-not hold ordinary chat messages.
+On Herdr Core, AgentDesk checks the visible question once per reported stop and offers
+buttons only for a matching [menu layout](../src/services/chat/watch/activity/choice_window.rs).
 
-For agy on Herdr Core, AgentDesk reads the visible screen whenever it checks a resting
-internally managed session. An idle session is checked every three seconds. The agy menu has a
-search field and no numbers, so the card adds numbers in screen order. A click moves the
+The session must be bound and internally managed, with no permission hook open.
+An unchanged report reuses the result, even when there was no match. A menu opened
+later without a new report can require a terminal answer. A screen card never holds
+ordinary chat messages or extends a wait. The provider's status can still delay delivery.
+Only an authorized person can choose. AgentDesk never selects a default or grants blanket permission.
+
+The agy menu has a search field and no numbers, so the card adds numbers in screen order.
+A click moves the
 cursor from its current row to the chosen row and presses Enter. AgentDesk reads the menu and
 cursor again just before sending those keys. The choice keeps the effort or Orchestrator roles
 that agy shows for that row. In agy, Enter also saves the model to its settings file.
 
-When you click a Claude or Codex menu, AgentDesk checks that it still matches before sending one digit.
-An incomplete read keeps the current card and any pending click for another attempt.
+When you click a button, AgentDesk checks the question and options again before sending keys.
+If the question changed, the card says so and no keys are sent. An incomplete read at
+this step preserves the pending click.
 The host checks the screen and sends keys in separate operations, so avoid using the
-keyboard at the same time. After delivery, AgentDesk checks for a change to the menu
-for up to five seconds. A closed menu alone cannot confirm which model is active.
+keyboard at the same time. After delivery, AgentDesk checks the host status for up to
+five seconds. A model selection can lead to a new menu under the same status, so
+AgentDesk checks once for that next screen. A closed menu alone cannot confirm which model is active.
 When Codex replaces the model list with the five numbered reasoning options, the old
 buttons expire and a separate card opens, even if the host timestamp stayed the same.
 For Claude and Codex the card sends the number alone. Provider defaults may change. Use the terminal for
@@ -137,12 +139,14 @@ Low reasoning number without Enter. Claude 2.1.358 showed Default as selected af
 a session-only choice with `s`. No further question appeared. These observations did
 not cover fast mode on or current safeguard and quota menus.
 
-Claude 2.1.358 reports that `dialog open` state for its usage limit menu and for `Session paused`
-after a safety refusal. `/model` stays `idle`. The limit menu was opened with `/rate-limit-options`
+Claude 2.1.358 reports `blocked` with `dialog open` and no kind for its usage limit menu and
+for `Session paused` after a safety refusal. If the layout differs, AgentDesk directs you
+to the terminal and logs the mismatch without the screen text.
+`/model` stays `idle`. The limit menu was opened with `/rate-limit-options`
 on a signed-in session that had not reached a limit. The refusal menu was produced with a local
 stand-in for the API. In both, one digit closed the menu. A real limit or refusal has not been
-observed. While either menu is open, ordinary chat messages wait for the answer. Choosing
-`Edit prompt and retry` puts the prompt back in the terminal input box and does not send it.
+observed. Choosing `Edit prompt and retry` puts the prompt back in the terminal input box
+without sending it.
 In the limit menu, only waiting for the reset, continuing or not continuing automatically, and
 switching models get buttons. Other rows appear as text because they can involve payment or an
 account request.

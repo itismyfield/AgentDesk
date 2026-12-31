@@ -5,6 +5,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::session_host::model::HostKey;
 use crate::services::session_host::registry;
 use adk_runtime::services::agent_protocol::choice::ChoiceRequest;
+use std::sync::OnceLock;
 use tokio::sync::watch;
 
 pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWindow>>>> =
@@ -25,24 +26,105 @@ pub enum QuestionInput {
     CursorAndEnter,
 }
 
+type ScreenQuestion = Result<Option<WindowQuestion>, HostError>;
+
+struct MenuReport {
+    owner: HostedOwner,
+    nonce: String,
+    status: Osc7501Record,
+    question: Arc<OnceLock<ScreenQuestion>>,
+}
+
+static MENUS: LazyLock<Mutex<HashMap<u64, MenuReport>>> = LazyLock::new(Default::default);
+
+fn forget_menu(channel: u64, matches: impl FnOnce(&MenuReport) -> bool) {
+    let mut menus = lock(&MENUS);
+    if menus.get(&channel).is_some_and(matches) {
+        menus.remove(&channel);
+    }
+}
+
+fn dialog(provider: &str, status: &Osc7501Record) -> bool {
+    provider == "claude"
+        && status.state == Osc7501State::Blocked
+        && status.kind.is_none()
+        && status.says("dialog open")
+}
+
 pub(in crate::services::chat) fn screen_question(
-    provider: &str,
-    core: &CoreExecution,
-    status: &Osc7501Record,
-) -> Result<Option<WindowQuestion>, HostError> {
-    Ok(visible_menu(provider, core, status)?.map(|(question, _)| question))
+    run: &HostedExecution,
+    core: Option<&CoreExecution>,
+    status: Option<&Osc7501Record>,
+) -> ScreenQuestion {
+    use crate::services::session_host::HostKind;
+    let (Some(core), Some(status), Ok(channel)) = (core, status, run.owner.channel_id.parse())
+    else {
+        return Ok(None);
+    };
+    let provider = run.owner.provider.as_str();
+    let blocked = dialog(provider, status);
+    let resting = matches!(status.state, Osc7501State::Idle | Osc7501State::Done)
+        && status.kind.is_none()
+        && !status.says("dialog open");
+    if !(blocked || resting)
+        || status.window_stamp().is_none()
+        || run.state != HostedState::Bound
+        || run.external().is_some()
+        || core.host().kind() != HostKind::HerdrCore
+        || !(matches!(provider, "claude" | "codex")
+            || provider == ProviderKind::Antigravity.as_str())
+        || permission_open(core.execution_nonce())
+    {
+        return Ok(None);
+    }
+    let question = {
+        let mut menus = lock(&MENUS);
+        let entry = menus.entry(channel);
+        let new = || MenuReport {
+            owner: run.owner.clone(),
+            nonce: run.execution_nonce.clone(),
+            status: status.clone(),
+            question: Arc::default(),
+        };
+        let report = entry.or_insert_with(new);
+        if report.nonce != run.execution_nonce
+            || report.owner != run.owner
+            || report.status != *status
+            || report.status.window_stamp() != status.window_stamp()
+        {
+            *report = new();
+        }
+        report.question.clone()
+    };
+    question
+        .get_or_init(|| {
+            let result = visible_menu(provider, core, status).map(|menu| menu.map(|(q, _)| q));
+            match result {
+                Ok(None) if blocked => {
+                    tracing::warn!("Claude dialog layout did not match, no choice card")
+                }
+                Err(_) if blocked => {
+                    tracing::warn!("Claude dialog unavailable, no choice card");
+                    return Ok(None);
+                }
+                _ => {}
+            }
+            result
+        })
+        .clone()
 }
 
 const CLAUDE_LIMIT: &str = "What do you want to do?";
+const WAIT: &str = "Stop and wait for limit to reset";
+const CONTINUE: &str = "Wait here, then continue";
+const AUTO: &str = "Wait here, then continue automatically";
 
 fn visible_menu(
     provider: &str,
     core: &CoreExecution,
     status: &Osc7501Record,
 ) -> Result<Option<(WindowQuestion, usize)>, HostError> {
-    let dialog = provider == "claude" && status.kind.is_none() && status.says("dialog open");
-    let readable = status.rests() || dialog;
-    let Some(stamp) = status.window_stamp().filter(|_| readable) else {
+    let Some(stamp) = status.window_stamp() else {
         return Ok(None);
     };
     let screen = core.host().visible_screen(core.session())?;
@@ -51,14 +133,16 @@ fn visible_menu(
     } else {
         QuestionInput::Number
     };
-    let menu = screen.as_deref().and_then(|text| menu(provider, text));
+    let menu = screen
+        .as_deref()
+        .and_then(|text| menu(provider, dialog(provider, status), text));
     Ok(menu.map(|(question, cursor)| {
         let request = (stamp as u64, String::new(), question);
         (WindowQuestion { request, input }, cursor)
     }))
 }
 
-fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
+fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, usize)> {
     use regex::Regex;
     static CLAUDE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -71,18 +155,16 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
     });
     static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?m)^ *(What do you want to do\?) *\n\s*?",
-            r"((?: *(?:❯ )?[1-9]\. +\S[^\n]*\n(?: {5,}\S[^\n]*\n)*){0,8}?",
-            r" *(?:❯ )?[1-9]\. +(?:Stop and wait for limit to reset|Wait here, then continue)[^\n]*\n",
-            r"(?: {5,}\S[^\n]*\n)*(?: *(?:❯ )?[1-9]\. +\S[^\n]*\n(?: {5,}\S[^\n]*\n)*){0,8})",
+            r"\A\s*(What do you want to do\?) *\n\s*?",
+            r"((?: *(?:❯ )?[1-9]\. +\S[^\n]*\n(?: {5,}\S[^\n]*\n)*){1,9})",
             r"\s*enter to confirm · esc to cancel\s*\z"
         ))
         .unwrap()
     });
     static PAUSED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?m)^ *(Session paused *\n\s*\S[^\n]*safeguards flagged this (?:message|session)\.[^\n]*\n",
-            r"(?: *\n| +[^\s❯][^\n]*\n){0,12}?)",
+            r"\A\s*(Session paused *\n\s*\S[^\n]*safeguards flagged this (?:message|session)\.[^\n]*\n",
+            r"(?: *\n| +[^\s❯0-9][^\n]*\n){0,12}?)",
             r"( *(?:❯ )?1\. Switch to \S[^\n]*\n *(?:❯ )?2\. Edit prompt and retry[^\n]*\n)",
             r"\s*enter to confirm · esc to cancel\s*\z"
         ))
@@ -125,10 +207,8 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
     });
     let numbered = provider != ProviderKind::Antigravity.as_str();
     let menu = match provider {
-        "claude" => CLAUDE
-            .captures(screen)
-            .or_else(|| LIMIT.captures(screen))
-            .or_else(|| PAUSED.captures(screen)),
+        "claude" if blocked => LIMIT.captures(screen).or_else(|| PAUSED.captures(screen)),
+        "claude" => CLAUDE.captures(screen),
         "codex" => CODEX.captures(screen).or_else(|| EFFORT.captures(screen)),
         _ if !numbered => AGY.captures(screen),
         _ => None,
@@ -151,6 +231,14 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
         let Some(text) = row.strip_prefix(&format!("{}. ", options.len() + 1)) else {
             let (label, about) = options.last_mut()?;
             let text = line.trim_start();
+            if !line.starts_with("     ")
+                || text.starts_with(cursor)
+                || text
+                    .split_once(". ")
+                    .is_some_and(|(n, _)| n.parse::<usize>().is_ok())
+            {
+                return None;
+            }
             let wraps_label = line.len() - text.len() <= label_at;
             let wrapped = if wraps_label { label } else { about };
             wrapped.push(' ');
@@ -161,6 +249,14 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
         label_at = line.trim_end().chars().count() - text.chars().count();
         let (label, about) = text.split_once("  ").unwrap_or((text, ""));
         options.push((label.to_owned(), about.trim_start().to_owned()));
+    }
+    if blocked
+        && menu[1].trim() == CLAUDE_LIMIT
+        && !options.iter().any(|(label, detail)| {
+            matches!(label.as_str(), WAIT | CONTINUE | AUTO) && detail.is_empty()
+        })
+    {
+        return None;
     }
     let question = ChoiceRequest::Question {
         title: menu[1]
@@ -198,20 +294,36 @@ impl ChoiceWindow {
         })
     }
 
-    pub fn takes_button(&self, label: &str) -> bool {
-        let title = self.question.as_ref().map(|q| &q.request.2);
-        let limit = self.owner.provider == "claude"
-            && self.reads_screen()
-            && matches!(title, Some(ChoiceRequest::Question { title, .. }) if title == CLAUDE_LIMIT);
-        let lower = label.to_lowercase();
-        let billed = ["usage", "credit", "plan"]
-            .iter()
-            .any(|w| lower.contains(w));
-        !limit
-            || lower == "stop and wait for limit to reset"
-            || lower.starts_with("wait here, then continue")
-            || lower.ends_with("continue automatically")
-            || lower.starts_with("switch to ") && !billed
+    pub fn claude_dialog(&self) -> bool {
+        self.record
+            .as_ref()
+            .is_some_and(|r| dialog(&self.owner.provider, r))
+    }
+
+    pub fn takes_button(&self, label: &str, detail: &str) -> bool {
+        use regex::Regex;
+        if !self.reads_screen() {
+            return true;
+        }
+        if self.claude_dialog() {
+            static MODEL: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"\A(?:Switch to|Edit prompt and retry with) (?:Opus|Sonnet|Haiku|Fable) [0-9]+\.[0-9]+\z").unwrap()
+            });
+            return detail.is_empty()
+                && (matches!(
+                    label,
+                    WAIT | CONTINUE
+                        | AUTO
+                        | "Continue automatically"
+                        | "Don't continue automatically"
+                        | "Do not continue automatically"
+                        | "Edit prompt and retry"
+                ) || MODEL.is_match(label));
+        }
+        static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)\b(?:account|billing|buy|credits?|log ?in|pay(?:ment)?|plans?|sign ?in|subscribe|upgrade|verify)\b").unwrap()
+        });
+        !ACCOUNT.is_match(label) && !ACCOUNT.is_match(detail)
     }
 
     pub fn answers_with(&self, input: QuestionInput) -> bool {
@@ -222,17 +334,34 @@ impl ChoiceWindow {
         self.answers_with(QuestionInput::Number) || self.answers_with(QuestionInput::CursorAndEnter)
     }
 
+    fn recheck_menu(
+        &self,
+        core: &CoreExecution,
+    ) -> Result<Option<(WindowQuestion, usize)>, HostError> {
+        let Some(record) = &self.record else {
+            return Ok(None);
+        };
+        let seen = visible_menu(&self.owner.provider, core, record)?;
+        if seen.as_ref().map(|(q, _)| q) == self.question.as_ref() {
+            return Ok(seen);
+        }
+        if !self.claude_dialog()
+            && let Ok(channel) = self.owner.channel_id.parse::<u64>()
+            && let Some(report) = lock(&MENUS).get_mut(&channel)
+            && report.nonce == self.nonce
+            && matches!(report.question.get(), Some(Ok(q)) if q == &self.question)
+        {
+            report.question = Arc::new(OnceLock::from(Ok(seen.map(|(q, _)| q))));
+        }
+        Ok(None)
+    }
+
     pub fn menu_keys(
         &self,
         core: &CoreExecution,
         number: usize,
     ) -> Result<Option<Vec<HostKey>>, HostError> {
-        let Some(record) = &self.record else {
-            return Ok(None);
-        };
-        let seen = visible_menu(&self.owner.provider, core, record)?;
-        let same = seen.filter(|(question, _)| self.question.as_ref() == Some(question));
-        Ok(same.and_then(|(question, cursor)| {
+        Ok(self.recheck_menu(core)?.and_then(|(question, cursor)| {
             if question.input == QuestionInput::Number {
                 return HostKey::digit(number).map(|key| vec![key]);
             }
@@ -248,12 +377,11 @@ impl ChoiceWindow {
         }))
     }
 
-    pub fn current_question(&self, channel: u64, core: &CoreExecution) -> Option<bool> {
-        if self.reads_screen() {
-            let visible =
-                screen_question(&self.owner.provider, core, self.record.as_ref()?).ok()?;
-            return Some(self.question == visible);
-        }
+    pub fn next_menu(&self, core: &CoreExecution) -> bool {
+        !self.claude_dialog() && matches!(self.recheck_menu(core), Ok(None))
+    }
+
+    pub fn current_question(&self, channel: u64) -> Option<bool> {
         let watch = lock(&WATCHES).get(&channel)?.clone();
         let watch = lock(&watch);
         let facts = watch.facts()?;
@@ -367,6 +495,7 @@ pub(super) fn clear(channel: u64, nonce: &str) {
 }
 
 pub(in crate::services::chat) fn forget_execution(channel: u64, nonce: &str) {
+    forget_menu(channel, |report| report.nonce == nonce);
     CHOICE_WINDOWS.send_if_modified(|windows| {
         matches!(windows.get(&channel), Some(Some(w)) if w.nonce == nonce)
             && windows.remove(&channel).is_some()
@@ -472,6 +601,9 @@ fn show(
 }
 
 pub(in crate::services::chat::watch) fn forget(channel: u64, bot: &str, provider: &str) {
+    forget_menu(channel, |report| {
+        report.owner.discord_token_hash == bot && report.owner.provider == provider
+    });
     CHOICE_WINDOWS.send_if_modified(|windows| {
         let known = windows.get(&channel).and_then(Option::as_ref);
         known.is_none_or(|window| {

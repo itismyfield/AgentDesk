@@ -790,17 +790,7 @@ impl HostReading {
         };
         let core = CoreExecution::of(&record);
         let (status, liveness) = core.as_ref().map_or((None, Unknown), read);
-        let menu = match (&core, &status) {
-            (Some(core), Some(s))
-                if record.state == HostedState::Bound
-                    && record.external().is_none()
-                    && matches!(record.owner.provider.as_str(), "claude" | "codex")
-                    && !permission_open(core.execution_nonce()) =>
-            {
-                choice_window::screen_question(&record.owner.provider, core, s)
-            }
-            _ => Ok(None),
-        };
+        let menu = choice_window::screen_question(&record, core.as_ref(), status.as_ref());
         Self {
             menu,
             first_screen: record.state == HostedState::Pending
