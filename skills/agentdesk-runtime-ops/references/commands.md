@@ -33,10 +33,13 @@ exec "${AGENTDESK_REPO_DIR:-$HOME/.adk/release/workspaces/agentdesk}/skills/agen
 ```bash
 agentdesk screen-handoff --agent writer --channel 42 --title "보고서" --task "저장할 폴더를 골라 주세요" --tried "기본 폴더 저장을 시도함" --blocked "폴더를 고르는 창을 조작할 수 없어요"
 agentdesk screen-handoff --agent writer --channel 42 --title "주문" --expect-text "최종 결제 금액" --task "결제를 승인해 주세요" --human-only payment
+agentdesk screen-handoff --agent writer --channel 42 --window-id 94 --ego-space "trip" --ego-tab p1 --task "본인 인증을 해 주세요" --human-only verification
 agentdesk screen-handoff --agent writer --close "만들 때 받은 링크 또는 close_id"
 ```
 
-ego lite는 먼저 `task.handOff()`로 해당 작업 공간을 앞에 세운다. 브라우저는 열린 탭 본문에만 있는 문구를 `--expect-text`로 지정한다. 접근성 글에서 문구를 찾지 못하면 카드를 올리지 않는다.
+화면은 사용자가 카드의 ‘화면 열기’를 누를 때마다 준비한다. 그 사이 다른 앱이나 탭으로 가려도 된다. 화면이 열리지 않으면 이유가 담긴 요청이 돌아오고 카드는 남는다. 같은 창을 다시 준비하면 그 카드로 열 수 있다.
+
+ego lite는 `--ego-space`에 작업 공간의 정확한 이름, `--ego-tab`에 탭 라벨을 준다. 먼저 `task.handOff()`를 부르지 않는다. 다른 브라우저는 열린 탭 본문에만 있는 문구를 `--expect-text`로 지정한다. 접근성 글에서 문구를 찾지 못하면 카드를 올리지 않는다.
 
 넘긴 뒤 스스로 풀렸으면 `--close`로 바로 닫는다. 자체 화면이 열려 있으면 배포가 기다린다. 카드에서 버튼이 사라지고 에이전트를 다시 깨우지 않는다. 자기가 연 것만 닫을 수 있고, 이미 닫힌 요청을 닫아도 성공이다.
 

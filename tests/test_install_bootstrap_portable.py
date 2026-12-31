@@ -146,30 +146,6 @@ if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
             check(install(), 0)
             self.assertFalse(installed_record.exists())
 
-    def test_dashboard_install_and_deploy_fail_closed_on_toolchain_drift(self):
-        install = self.read_script()
-        deploy = (ROOT / "scripts" / "lib/deploy_source.sh").read_text(encoding="utf-8")
-        verify = (ROOT / "scripts" / "verify-dashboard.sh").read_text(encoding="utf-8")
-
-        guard_call = 'bash "$SCRIPT_DIR/check-dashboard-toolchain.sh" "$REPO"'
-        self.assertIn(guard_call, deploy)
-        self.assertIn(guard_call, verify)
-        steps = ['bash "$SCRIPT_DIR/install-dashboard-dependencies.sh" "$DASHBOARD_DIR"',
-                 "npm audit --json", 'exit "$audit_status"', "npm run lint", "npm run build", "npm test"]
-        offsets = [verify.index(step) for step in steps]
-        self.assertEqual(offsets, sorted(offsets))
-        self.assertIn('bash scripts/check-dashboard-toolchain.sh "$PWD"', install)
-        self.assertIn('bash scripts/install-dashboard-dependencies.sh "$PWD/dashboard"', install)
-        self.assertNotIn('npm run build 2>&1 | tail -1) || true', install)
-        self.assertNotIn('node_modules/.bin/tsc', deploy)
-        self.assertIn(
-            'bash "$SCRIPT_DIR/install-dashboard-dependencies.sh" "$dashboard_dir"', deploy
-        )
-        self.assertIn(
-            'bash "$SCRIPT_DIR/install-dashboard-dependencies.sh" "$DASHBOARD_DIR"', verify
-        )
-        self.assertIn('node "$SCRIPT_DIR/check-dashboard-install-state.mjs" "$dashboard_dir"', deploy)
-
     def test_release_dispatch_build_targets(self):
         linux = "x86_64-unknown-linux-gnu"
         platforms = {linux, "aarch64-apple-darwin", "x86_64-pc-windows-msvc"}
@@ -367,19 +343,50 @@ if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
 
             env = os.environ.copy()
             env["PATH"] = f"{fakebin}:{env['PATH']}"
-            result = subprocess.run(
-                ["bash", str(DASHBOARD_TOOLCHAIN_SCRIPT), str(repo)],
-                cwd=ROOT,
-                env=env,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
+            scripts = repo / "scripts"
+            scripts.mkdir()
+            for path in (DASHBOARD_TOOLCHAIN_SCRIPT, ROOT / "scripts/verify-dashboard.sh"):
+                shutil.copy2(path, scripts)
+            marker = temp / "installed"
+            self.write_executable(scripts / "install-dashboard-dependencies.sh", 'touch "$INSTALL_MARKER"; exit 82')
+            env.update(REPO=str(repo), SCRIPT_DIR=str(scripts), INSTALL_MARKER=str(marker))
+            install = self.read_script()
+            step = install[install.index('  if [ -d "dashboard" ]; then'):
+                           install.index('  install_runtime "$TMPDIR_BUILD"')]
+            for entry in (
+                ["bash", str(scripts / "verify-dashboard.sh")],
+                ["bash", "-ec", '. "$1"; _ensure_dashboard_dependencies', "deploy", str(ROOT / "scripts/lib/deploy_source.sh")],
+                ["bash", "-ec", "info() { :; }; fail() { exit 1; };\n" + step],
+            ):
+                with self.subTest(entry=entry[1:2]):
+                    result = subprocess.run(entry, cwd=repo, env=env, text=True, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("requires Node >=22.22.0", result.stderr)
+                    self.assertIn("found v22.21.0", result.stderr)
+                    self.assertFalse(marker.exists())
 
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("requires Node >=22.22.0", result.stderr)
-            self.assertIn("found v22.21.0", result.stderr)
+            real_node = shutil.which("node")
+            if not real_node:
+                self.skipTest("dashboard audit parser requires Node")
+            (fakebin / "node").unlink()
+            (repo / ".nvmrc").write_text("1.0.0\n", encoding="utf-8")
+            (repo / "dashboard/audit-allowlist.json").write_text('{"advisories":[]}', encoding="utf-8")
+            self.write_executable(scripts / "install-dashboard-dependencies.sh", 'echo install >> "$STEPS"')
+            self.write_executable(fakebin / "npm", 'echo "$*" >> "$STEPS"; '
+                                  'if [[ "$1" == audit ]]; then printf "%s\\n" "$REPORT"; fi')
+            via = {"name": "fixture", "severity": "high", "url": "https://example.invalid/advisories/fixture",
+                   "title": "blocked test advisory"}
+            steps = temp / "steps"
+            for advisories, expected, status in (([via], ["install", "audit --json"], 1),
+                    ([], ["install", "audit --json", "run lint", "run build", "test"], 0)):
+                steps.write_text("", encoding="utf-8")
+                report = json.dumps({"vulnerabilities": {"fixture": {"via": advisories}}})
+                result = subprocess.run(["bash", str(scripts / "verify-dashboard.sh")], cwd=repo, text=True,
+                                        capture_output=True, env={**env, "STEPS": str(steps), "REPORT": report})
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(steps.read_text().splitlines(), expected)
+                if advisories:
+                    self.assertIn("high fixture", result.stderr)
 
     def free_port(self):
         with socket.socket() as sock:

@@ -524,6 +524,49 @@ pub(super) async fn publish(
     Ok(())
 }
 
+pub(super) async fn publication_starts(
+    pool: &PgPool,
+    scopes: &[String],
+) -> Result<Vec<DateTime<Utc>>, Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(11379,1)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM remote_agent_delivery_batches WHERE outbox_id<0 AND publication_id=$1
+           AND starts_with(publication_scope,'grokbot:') AND publication_scope<>ALL($2)",
+    )
+    .bind(Uuid::nil())
+    .bind(scopes)
+    .execute(&mut *tx)
+    .await?;
+    let mut starts = Vec::with_capacity(scopes.len());
+    for scope in scopes {
+        sqlx::query(
+            "INSERT INTO remote_agent_delivery_batches
+               (outbox_id,publication_id,channel,guild,bot,digest,part_count,confirmed,publication_scope)
+             SELECT LEAST(min(outbox_id),0)-1,$1,'','','','',1,ARRAY[''],$2 FROM remote_agent_delivery_batches
+             ON CONFLICT (publication_scope,publication_id) DO NOTHING",
+        )
+        .bind(Uuid::nil())
+        .bind(scope)
+        .execute(&mut *tx)
+        .await?;
+        starts.push(
+            sqlx::query_scalar(
+                "SELECT accepted_at FROM remote_agent_delivery_batches
+                 WHERE publication_id=$1 AND publication_scope=$2",
+            )
+            .bind(Uuid::nil())
+            .bind(scope)
+            .fetch_one(&mut *tx)
+            .await?,
+        );
+    }
+    tx.commit().await?;
+    Ok(starts)
+}
+
 pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> Result<(), Error> {
     let text = &reply.text;
     let hash = body_digest(text)?;

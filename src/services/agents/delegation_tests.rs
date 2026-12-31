@@ -191,6 +191,7 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
     );
     let control = FakeControl::default();
     let actor = Actor {
+        restart_allowed: false,
         owner: Some(7),
         user: 7,
         channel: 7_100_001,
@@ -285,7 +286,13 @@ struct FakeControl {
 
 #[async_trait::async_trait]
 impl DelegationControl for FakeControl {
-    async fn stop(&self, origin_id: &str) -> Result<Value, String> {
+    async fn control(
+        &self,
+        origin: &DelegationOrigin,
+        _user: u64,
+        _click: Click,
+    ) -> Result<Value, String> {
+        let origin_id = origin.id();
         self.stops.fetch_add(1, Ordering::SeqCst);
         self.stopped.lock().unwrap().push(origin_id.to_string());
         let answer = self.answer.lock().unwrap().clone();
@@ -310,6 +317,7 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
     let control = FakeControl::default();
     let press = |click, user, channel| {
         let actor = Actor {
+            restart_allowed: false,
             owner: Some(7),
             user,
             channel,
@@ -322,6 +330,9 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
     for (user, channel) in [(8, 42), (7, 43)] {
         assert!(press(Click::Stop, user, channel).await.contains("소유자만"));
     }
+    let _ = press(Click::Restart, 8, 42).await;
+    let outside = Actor::for_card_click(None, Some(7), 8, 43, None).with_restart_permission(true);
+    let _ = click_reply(&control, Click::Restart, &origin, &outside).await;
     assert_eq!(count(&control.stops), 0);
     assert!(press(Click::Stop, 7, 42).await.contains("중단했습니다"));
     assert_eq!(*control.stopped.lock().unwrap(), [origin.id()]);

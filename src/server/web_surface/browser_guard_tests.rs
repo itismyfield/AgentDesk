@@ -55,6 +55,63 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String) {
 }
 
 #[tokio::test]
+async fn tokenless_dashboard_action_needs_an_allowed_matching_origin() {
+    use crate::api_caller_observability::DashboardAction;
+    use crate::server::routes::{AppState, auth::auth_middleware};
+    let mut config = crate::config::Config::default();
+    config.server.host = "192.0.2.1".into();
+    config.server.auth_token = None;
+    config.server.browser_guard = BrowserGuardMode::Enforce;
+    let guard = BrowserGuard::new(&config);
+    let state = AppState {
+        config: Arc::new(config),
+        pg_pool: None,
+        broadcast_tx: crate::eventbus::new_broadcast(),
+        batch_buffer: Default::default(),
+        health_registry: None,
+        cluster_instance_id: None,
+    };
+    let app = guard.wrap(
+        Router::new()
+            .route(
+                "/api/click",
+                axum::routing::post(
+                    |action: Option<axum::Extension<DashboardAction>>| async move {
+                        if action.is_some() {
+                            StatusCode::OK
+                        } else {
+                            StatusCode::FORBIDDEN
+                        }
+                    },
+                ),
+            )
+            .layer(axum::middleware::from_fn_with_state(state, auth_middleware)),
+    );
+    for (origin, agent, expected) in [
+        ("http://192.0.2.1:8791", false, StatusCode::OK),
+        ("http://192.0.2.1:8791", true, StatusCode::FORBIDDEN),
+        ("http://192.0.2.1:8792", false, StatusCode::FORBIDDEN),
+        ("http://foreign.example", false, StatusCode::FORBIDDEN),
+    ] {
+        let mut request = browser_request(
+            Method::POST,
+            "/api/click",
+            &[("host", "192.0.2.1:8791"), ("origin", origin)],
+            "",
+        );
+        request.extensions_mut().insert(ConnectInfo(
+            "192.0.2.2:1010".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        if agent {
+            request
+                .headers_mut()
+                .insert("x-agent-id", "ask".parse().unwrap());
+        }
+        assert_eq!(send(&app, request).await.0, expected);
+    }
+}
+
+#[tokio::test]
 async fn dashboard_writes_reject_foreign_origins_at_browser_guard() {
     let root = tempfile::tempdir().unwrap();
     let app = guarded_app(root.path(), None);

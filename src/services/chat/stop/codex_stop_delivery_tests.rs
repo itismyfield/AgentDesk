@@ -293,7 +293,7 @@ fn tail_to_the_end(
 
 fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, reason: &str) -> HostedStop {
     use crate::services::chat::stop::judged_stop::begin_user_stop;
-    let stop = begin_user_stop(&case.shared, &case.provider, case.channel, reason);
+    let stop = begin_user_stop(&case.shared, &case.provider, case.channel, reason, 7);
     match runtime.block_on(stop) {
         CommandStop::Hosted(stop) => stop,
         CommandStop::HostRefused => panic!("host refused"),
@@ -551,6 +551,7 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
                 &case.provider,
                 case.channel,
                 "!stop",
+                7,
             ));
             assert!(
                 match mode {

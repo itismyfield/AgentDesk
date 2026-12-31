@@ -78,13 +78,25 @@ impl Stop {
 type Slots = BTreeMap<(Option<Turn>, String), Slot>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Children {
+pub(crate) struct Children {
     slots: Slots,
     stops: Vec<Stop>,
     lost: bool,
     unread: bool,
 }
 impl Children {
+    pub(crate) fn observe_in_turn(&mut self, row: &Value) {
+        self.observe_record(None, row);
+    }
+
+    pub(crate) fn has_running_subagent(&self) -> bool {
+        !self.overflow()
+            && self
+                .slots
+                .values()
+                .any(|s| s.child.subagent && s.child.finished.is_none())
+    }
+
     pub(super) fn merge(&mut self, previous: &Self) {
         self.lost |= previous.lost;
         for (key, old) in &previous.slots {

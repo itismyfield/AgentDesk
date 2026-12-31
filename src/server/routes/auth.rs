@@ -141,6 +141,10 @@ fn bearer_matches(headers: &HeaderMap, expected: &str) -> bool {
         .is_some_and(|token| crate::utils::auth::constant_time_token_eq(expected, token))
 }
 
+pub(super) fn from_server(config: &crate::config::Config, headers: &HeaderMap) -> bool {
+    server_token(config).is_some_and(|expected| bearer_matches(headers, expected))
+}
+
 fn dashboard_auth_strength(
     config: &crate::config::Config,
     headers: &HeaderMap,
@@ -228,6 +232,37 @@ pub async fn auth_middleware(
         )
             .into_response();
     }
+    let mut req = req;
+    let forwarded = crate::services::session_forwarding::is_forwarded_request(&headers);
+    let operator = if forwarded {
+        strength == AuthStrength::ServerAdmin
+            && headers
+                .get("x-agentdesk-dashboard-action")
+                .is_some_and(|v| v == "1")
+    } else if strength == AuthStrength::None {
+        req.extensions()
+            .get::<crate::api_caller_observability::SameOriginDashboard>()
+            .is_some()
+    } else {
+        headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|origin| {
+                (is_loopback_peer(peer)
+                    && crate::utils::loopback_url::is_loopback_url(
+                        origin,
+                        Some(state.config.server.port),
+                    ))
+                    || (strength == AuthStrength::ServerAdmin
+                        && headers
+                            .get("sec-fetch-site")
+                            .is_some_and(|v| v == "same-origin"))
+            })
+    };
+    if operator && !headers.contains_key("x-agent-id") && !headers.contains_key("x-channel-id") {
+        req.extensions_mut()
+            .insert(crate::api_caller_observability::DashboardAction);
+    }
     run_with_request_principal(req, next, strength).await
 }
 
@@ -243,7 +278,7 @@ fn human_input_caller(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
 ) -> Option<HumanInputCaller> {
-    if server_token(config).is_some_and(|expected| bearer_matches(headers, expected)) {
+    if from_server(config, headers) {
         return Some(HumanInputCaller::ServerToken);
     }
     if !peer?.ip().to_canonical().is_loopback() {

@@ -1,4 +1,5 @@
 mod background;
+pub(crate) use background::Children;
 pub mod events;
 pub mod processes;
 pub use background::{Background, Child, ChildCompletion, child_description};

@@ -1,5 +1,20 @@
 pub mod native_source;
 
+#[derive(Debug)]
+pub struct UserStopped(pub chrono::DateTime<chrono::Utc>);
+
+impl std::fmt::Display for UserStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "사용자가 멈춘 일입니다. {}까지 쉬어요. 지금 다시 시작하려면 사용자가 직접 실행해 주세요.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UserStopped {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HumanInputDelivery {
     Started {
