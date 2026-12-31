@@ -26,6 +26,16 @@ macro_rules! rest_until {
     };
 }
 
+macro_rules! restart_key {
+    ($id:literal) => {
+        concat!("(SELECT max((rest.result_json->>'user_stopped_at')::timestamptz) + interval '24 hours'
+          FROM routine_runs rest WHERE rest.routine_id=", $id, " AND rest.action='agent'
+            AND rest.result_json ? 'user_stopped_at' AND NOT rest.result_json ? 'user_released_at'
+            AND NOT EXISTS (SELECT FROM routine_runs later WHERE later.routine_id=rest.routine_id
+                AND later.started_at>greatest(rest.started_at,(rest.result_json->>'user_stopped_at')::timestamptz)))")
+    };
+}
+
 macro_rules! routine_select {
     () => {
         concat!(
@@ -318,8 +328,12 @@ impl RoutineStore {
 
         let claimed = match candidate {
             Some(candidate) => {
-                self.admit_request(&mut tx, routine_id, &placement.request)
+                let released = self
+                    .admit_request(&mut tx, routine_id, &placement.request)
                     .await?;
+                if matches!(placement.request, RunRequest::Card(_)) && !released {
+                    return Ok(None);
+                }
                 Some(Self::insert_running_run(&mut tx, candidate, false).await?)
             }
             None => None,

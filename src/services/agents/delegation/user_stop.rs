@@ -28,27 +28,13 @@ pub async fn stop(
     Ok(until)
 }
 
-pub(super) async fn expire(pool: &PgPool, key: &str) -> sqlx::Result<Option<Value>> {
-    sqlx::query_scalar(
-        "UPDATE audit_logs SET detail=detail || jsonb_build_object('dirty',true,
-              'user_released_at',(detail->>'user_stopped_at')::timestamptz + interval '24 hours')
-         WHERE entity_type='delegation_target' AND entity_id=$1
-           AND NOT detail ? 'user_released_at'
-           AND (detail->>'user_stopped_at')::timestamptz + interval '24 hours' <= clock_timestamp()
-         RETURNING detail->'user_released_at'",
-    )
-    .bind(key)
-    .fetch_optional(pool)
-    .await
-}
-
 pub struct Admission(Vec<i64>);
 
 impl Admission {
     pub async fn check(
         pool: &PgPool,
-        requester: &str,
-        prompt: &str,
+        terms: &DelegationTerms,
+        worker: &str,
         identities: [Option<&str>; 2],
         human: Option<DateTime<Utc>>,
         restart: Option<&str>,
@@ -56,30 +42,45 @@ impl Admission {
         let ids: Vec<_> = identities
             .into_iter()
             .flatten()
+            .chain(restart)
             .map(str::trim)
             .flat_map(|id| [id.to_owned(), receipt_reference(id)])
             .collect();
-        let rows: Vec<(i64,String,DateTime<Utc>)> = sqlx::query_as(
-            "SELECT id,entity_id,(detail->>'user_stopped_at')::timestamptz FROM audit_logs
+        let rows: Vec<(i64,String,DateTime<Utc>,bool)> = sqlx::query_as(
+            "SELECT id,entity_id,(detail->>'user_stopped_at')::timestamptz,
+               (detail->>'user_stopped_at')::timestamptz + interval '24 hours' > clock_timestamp()
+             FROM audit_logs
              WHERE entity_type='delegation_target' AND detail ? 'user_stopped_at'
                AND NOT detail ? 'user_released_at'
-               AND (detail->>'user_stopped_at')::timestamptz + interval '24 hours' > clock_timestamp()
-               AND (entity_id=ANY($1) OR (detail->>'requester_agent'=$2 AND detail->>'request_hash'=$3))
+               AND (entity_id IS DISTINCT FROM $6 OR detail->>'phase' IS DISTINCT FROM 'success')
+               AND (entity_id=ANY($1) OR (detail->>'requester_agent'=$2 AND detail->>'request_hash'=$3
+                 AND ((detail->>'user_stopped_at')::timestamptz + interval '24 hours' > clock_timestamp()
+                      OR EXISTS (SELECT FROM discord_chat_cards c WHERE c.card_token=audit_logs.entity_id
+                          AND c.channel_id=$4 AND c.agent_id=$5 AND c.snapshot ? 'handoff'))))
              ORDER BY 3 DESC")
-            .bind(ids).bind(requester.trim()).bind(fingerprint(prompt)).fetch_all(pool).await?;
+            .bind(ids).bind(terms.requester_agent.as_deref()).bind(&terms.request_hash)
+            .bind(terms.requester_channel as i64).bind(worker).bind(restart).fetch_all(pool).await?;
         if let Some(key) = restart {
+            let (id, _, at, _) = rows
+                .iter()
+                .find(|(_, k, _, _)| k == key)
+                .ok_or_else(|| anyhow::anyhow!("restart_changed"))?;
             anyhow::ensure!(
-                rows.iter().any(|(_, k, _)| k == key),
-                "이 위임은 이미 쉬는 시간이 끝났어요."
+                !rows
+                    .iter()
+                    .any(|(other, _, since, active)| other != id && *active && since >= at),
+                "restart_newer_stop"
             );
-        } else if let Some((_, _, at)) = rows.first()
+            return Ok(Self(vec![*id]));
+        }
+        if let Some((_, _, at, true)) = rows.first()
             && human.is_none_or(|message| message <= *at)
         {
             return Err(
                 crate::domain::human_input::UserStopped(*at + chrono::Duration::hours(24)).into(),
             );
         }
-        Ok(Self(rows.into_iter().map(|(id, _, _)| id).collect()))
+        Ok(Self(rows.into_iter().map(|(id, _, _, _)| id).collect()))
     }
 
     pub async fn accepted(self, pool: &PgPool) -> sqlx::Result<()> {

@@ -91,6 +91,32 @@ pub(crate) async fn insert_unless_duplicate(
         .await
 }
 
+pub async fn send_once(pool: &PgPool, message: OutboxMessage<'_>, key: &str) -> sqlx::Result<()> {
+    let row = NewRow {
+        message,
+        dedupe_key: Some(key),
+        dedupe_ttl_secs: 0,
+        session_notice: None,
+        output_origin: None,
+        producer_turn_nonce: None,
+    };
+    insert_unless_duplicate(&mut *pool.acquire().await?, row).await?;
+    Ok(())
+}
+
+pub async fn release_dedupe_keys(pool: &PgPool, keys: &[String]) -> sqlx::Result<()> {
+    if !keys.is_empty() {
+        sqlx::query(
+            "UPDATE message_outbox SET dedupe_key = NULL
+             WHERE dedupe_key = ANY($1) AND status NOT IN ('failed', 'cancelled')",
+        )
+        .bind(keys)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
 pub async fn replace_pending_body(
     connection: &mut PgConnection,
     id: i64,

@@ -76,6 +76,8 @@ impl Recording {
                 let id = &message["id"];
                 let key = if message["method"] == "session/prompt" {
                     format!("{class}-prompt:{id}")
+                } else if class == "setup" {
+                    format!("setup:{id}")
                 } else {
                     id.to_string()
                 };
@@ -759,7 +761,9 @@ async fn a_relay_whose_group_survives_the_kill_ends_without_a_seal() {
 
     let began = tokio::time::Instant::now();
     assert!(!super::vanished(|| Ok(true)).await.unwrap());
-    assert!(began.elapsed() >= super::GROUP_EXIT);
+    let elapsed = began.elapsed();
+    assert!(elapsed >= std::time::Duration::from_secs(10));
+    assert!(elapsed < std::time::Duration::from_millis(10_100));
     let mut alive = 3;
     let gone = super::vanished(|| {
         alive -= 1;
@@ -767,18 +771,36 @@ async fn a_relay_whose_group_survives_the_kill_ends_without_a_seal() {
     });
     assert!(gone.await.unwrap());
 
-    for (gone, seals) in [(false, 0), (true, 1)] {
-        let mut log = Recording::new();
-        let exit = std::process::ExitStatus::from_raw(0);
-        let ended = super::record_exit(&log.relay.state, (exit, gone)).await;
-        assert_eq!(ended.is_ok(), gone);
-        let end = log.prefix.durable_end().unwrap();
-        let mut counts = (0, 0);
-        while let Some(entry) = log.prefix.next_until(end).unwrap() {
-            counts.0 += usize::from(matches!(entry.record, Record::Exit { .. }));
-            counts.1 += usize::from(matches!(entry.record, Record::Seal));
+    for (provider, dialect) in [
+        ("@agentclientprotocol/claude-agent-acp", Dialect::Claude),
+        ("@agentclientprotocol/codex-acp", Dialect::Codex),
+    ] {
+        for (gone, seals) in [(false, 0), (true, 1)] {
+            let mut log = Recording::new();
+            log.append_as(
+                &[
+                    rpc::request(90, "initialize", json!({})),
+                    rpc::response(&json!(90), json!({"agentInfo": {"name": provider}})),
+                ],
+                "setup",
+            );
+            assert_eq!(log.relay.state.0.lock().unwrap().idle.dialect(), dialect);
+            let exit = std::process::ExitStatus::from_raw(0);
+            let ended = super::record_exit(&log.relay.state, (exit, gone)).await;
+            assert_eq!(ended.is_ok(), gone, "{provider}");
+            if let Err(error) = ended {
+                assert_eq!(error.to_string(), "relay process group outlived its kill");
+            }
+            let end = log.prefix.durable_end().unwrap();
+            let mut counts = (0, 0);
+            while let Some(entry) = log.prefix.next_until(end).unwrap() {
+                counts.0 += usize::from(matches!(entry.record, Record::Exit { .. }));
+                counts.1 += usize::from(matches!(entry.record, Record::Seal));
+            }
+            assert_eq!(counts, (1, seals), "{provider}");
+            let reopened = Relay::inactive(&log.relay.dir, &log.relay.header, false).unwrap();
+            assert_eq!(reopened, gone, "{provider}: retirement evidence");
         }
-        assert_eq!(counts, (1, seals));
     }
 }
 

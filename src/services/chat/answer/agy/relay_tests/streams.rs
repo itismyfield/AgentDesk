@@ -316,6 +316,31 @@ impl Stream {
             })
             .count()
     }
+
+    fn assert_written_permission_replies(&self, expected: &[(&str, Value)]) {
+        let journal = records(&self.relay);
+        let replies: Vec<_> = journal
+            .iter()
+            .filter_map(|entry| match &entry.record {
+                Record::Accepted { action, .. } if action.key.starts_with("reply:") => {
+                    let frame: Value = serde_json::from_slice(&action.raw).unwrap();
+                    Some((entry.span.start, frame))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies.len(), expected.len());
+        for ((start, frame), (id, outcome)) in replies.iter().zip(expected) {
+            assert_eq!(frame["id"], *id);
+            assert_eq!(&frame["result"]["outcome"], outcome);
+            let writes = journal.iter().filter(|entry| {
+                matches!(&entry.record, Record::WriteResult {
+                    accepted_start, complete: true, unsent: false,
+                } if accepted_start == start)
+            });
+            assert_eq!(writes.count(), 1, "{id}");
+        }
+    }
 }
 
 #[track_caller]
@@ -617,6 +642,7 @@ async fn a_request_left_by_the_previous_turn_is_answered_once_before_the_next_pr
             done.unwrap();
             assert_eq!(seen.terminal.as_deref(), Some("delivered"));
             assert_eq!(stream.replies(), 1, "{dialect:?}");
+            stream.assert_written_permission_replies(&[("late", json!({"outcome":"cancelled"}))]);
             assert_eq!(stream.relay.accepted("session/prompt"), 2);
             assert_eq!(stream.relay.accepted("session/cancel"), 0);
         })
@@ -1280,6 +1306,21 @@ async fn permission_during_an_autonomous_turn_is_answered_once() {
             assert_eq!(stream.replies(), 2, "{dialect:?}");
             assert_eq!(stream.relay.accepted("session/prompt"), 1);
             stream.restart().await;
+            stream.assert_written_permission_replies(&[
+                (
+                    "late",
+                    json!({"outcome":"selected","optionId":"implement_plan"}),
+                ),
+                ("second", json!({"outcome":"cancelled"})),
+            ]);
+            assert_eq!(
+                contents(&wire)
+                    .iter()
+                    .map(|line| line.matches("요청을 거절했어요").count())
+                    .sum::<usize>(),
+                1,
+                "{dialect:?}"
+            );
         }
     })
     .await;

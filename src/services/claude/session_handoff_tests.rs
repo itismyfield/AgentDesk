@@ -46,6 +46,51 @@ fn o_reads_only_a_cursor_its_own_bind_would_continue() {
         "another file"
     );
     assert_eq!(o_reads(channel + 1, &resumed), Ok(false), "another channel");
+    #[cfg(unix)]
+    {
+        use crate::services::claude_tui::transcript_tail::encode_project_path;
+        let fixture = root.join(format!("handoff-symlink-{}", uuid::Uuid::new_v4()));
+        let targets = [fixture.join("first"), fixture.join("second")];
+        let home = crate::config::test_instance::environment::provider_home("claude")
+            .unwrap()
+            .unwrap_or_else(|| fixture.join("claude-home"));
+        let link = fixture.join("workspace");
+        let mut paths = Vec::new();
+        for target in &targets {
+            std::fs::create_dir_all(target).unwrap();
+            let path = home
+                .join("projects")
+                .join(encode_project_path(&target.canonicalize().unwrap()))
+                .join(format!("{id}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"{}\n").unwrap();
+            paths.push(path);
+        }
+        std::os::unix::fs::symlink(&targets[0], &link).unwrap();
+        let real = transcript_file(&targets[0], id, Some(&home))
+            .unwrap()
+            .unwrap();
+        let linked = transcript_file(&link, id, Some(&home)).unwrap().unwrap();
+        assert_eq!(real.path, paths[0]);
+        assert_eq!(linked, real);
+        store(&real);
+        assert_eq!(o_reads(channel, &linked), Ok(true));
+
+        let replacement = fixture.join("replacement");
+        std::os::unix::fs::symlink(&targets[1], &replacement).unwrap();
+        std::fs::rename(replacement, &link).unwrap();
+        let switched = transcript_file(&link, id, Some(&home)).unwrap().unwrap();
+        assert_eq!(
+            switched,
+            transcript_file(&targets[1], id, Some(&home))
+                .unwrap()
+                .unwrap()
+        );
+        assert_eq!(switched.path, paths[1]);
+        assert_ne!(switched, real);
+        assert_eq!(o_reads(channel, &switched), Ok(false));
+        assert_eq!(o_reads(channel, &real), Ok(true));
+    }
     std::fs::write(&file, "{").unwrap();
     assert!(o_reads(channel, &resumed).is_err(), "torn cursor");
     std::fs::remove_file(&file).unwrap();
