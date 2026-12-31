@@ -1195,8 +1195,13 @@ async fn mixed_delegations_never_relay_another_answer_pg() {
 async fn a_user_stopped_mixed_delegation_stays_restartable_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
-        .await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "requester",
+        Some("7000001"),
+        "claude",
+    )
+    .await;
     let terms = DelegationTerms::default();
     let origin = delegated(&pool, &terms).await;
     let other = delegated(&pool, &terms).await;

@@ -127,6 +127,7 @@ async fn an_unconfirmed_tool_post_does_not_pin_a_drained_writer_after_switch() {
         p5::set_test_root(Some(&root(&h)));
         p5_log(&root(&h), channel, &logged_on(channel, 1, None, &source));
         append(&path, &row("earlier", "previous answer"));
+        append(&path, b"{\"type\":\"result\",\"is_error\":false}\n");
         let selected = if reboot {
             let config = serde_json::from_value(serde_json::json!({
                 "server": {}, "tui_o": {"writer": {"channels": [channel]}},
@@ -150,7 +151,8 @@ async fn an_unconfirmed_tool_post_does_not_pin_a_drained_writer_after_switch() {
             "{:?}",
             io.alarms.halted()
         );
-        let _switch = (!reboot).then(|| test_override::force_channels(&[(channel, CodexTui)]));
+        polls(3).await;
+        let switch = (!reboot).then(|| test_override::force_channels(&[(channel, CodexTui)]));
         assert!(matches!(
             host::no_debt(channel, &[]).await,
             Ok((Some(1), None))
@@ -177,7 +179,7 @@ async fn an_unconfirmed_tool_post_does_not_pin_a_drained_writer_after_switch() {
                 .count(),
             1
         );
-        drop(_switch);
+        drop(switch);
         drop(selected);
     }
 }
