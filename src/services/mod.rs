@@ -137,7 +137,7 @@ mod onboarding_tests {
         let body = serde_json::from_value(request.clone()).unwrap();
         let load = || {
             let mut config = load_agent_setup_config(root.path()).unwrap().0;
-            config.discord.channel_ai_switch = true;
+            config.discord.channel_ai_switch = vec!["assistant".into()];
             config
         };
         let plan = plan_completion(&load(), &body).unwrap_or_else(|_| panic!("invalid request"));

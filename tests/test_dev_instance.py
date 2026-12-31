@@ -229,7 +229,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         for selected in (dict(profile(), human_user="900006"), profile(), dict(profile(), name="tui-live-2")):
             validate_profile(selected)
             config = build_config(self.base / self.instance_id, selected, 18080, 25432, self.instance_id)
-            self.assertIs(config["discord"]["channel_ai_switch"], True)
+            self.assertEqual(config["discord"]["channel_ai_switch"], [a["id"] for a in config["agents"]])
             self.assertEqual(config["discord"].get("decisions", {}).get("quiet_categories"), [selected["category_id"]])
 
     def test_validate_accepts_yaml_config_after_clear(self):

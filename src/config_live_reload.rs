@@ -355,7 +355,29 @@ pub fn test_live_guard_after_shared_test_env_lock() -> TestLiveGuard {
 pub fn enable_channel_ai_switch_for_test() -> TestLiveGuard {
     let guard = test_live_guard_after_shared_test_env_lock();
     let mut config = current().as_deref().cloned().unwrap_or_default();
-    config.discord.channel_ai_switch = true;
+    config.discord.channel_ai_switch = config
+        .agents
+        .iter()
+        .map(|agent| agent.id.clone())
+        .chain(
+            [
+                "solo",
+                "pair",
+                "shared",
+                "auto-solo",
+                "auto-pair",
+                "switch",
+                "thread",
+                "thread-start-agent",
+                "parent-link-expert",
+                "setup-golden",
+                "commands",
+                "custody-agent",
+                "clear-entry",
+            ]
+            .map(String::from),
+        )
+        .collect();
     install(config);
     guard
 }
@@ -414,6 +436,45 @@ mod tests {
             memory_group: None,
             claude: Default::default(),
         }
+    }
+
+    #[test]
+    fn channel_ai_switch_reloads_lists_and_rejects_global_enable() {
+        let _guard = global_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agentdesk.yaml");
+        for yaml in [
+            "discord: {}",
+            "discord: {channel_ai_switch: false}",
+            "discord: {channel_ai_switch: []}",
+        ] {
+            write(&path, yaml);
+            let config = crate::config::load_from_path(&path).unwrap();
+            assert!(config.discord.channel_ai_switch.is_empty());
+            install(config);
+        }
+        write(&path, "discord: {channel_ai_switch: [test-left]}");
+        assert!(matches!(
+            reload_from_path(&path, writer_boot),
+            ReloadOutcome::Applied { .. }
+        ));
+        assert_eq!(current().unwrap().discord.channel_ai_switch, ["test-left"]);
+        write(&path, "discord: {channel_ai_switch: true}");
+        let error = serde_yaml::from_str::<Config>("discord: {channel_ai_switch: true}")
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("agent IDs"));
+        assert!(matches!(
+            reload_from_path(&path, writer_boot),
+            ReloadOutcome::Rejected { .. }
+        ));
+        assert_eq!(current().unwrap().discord.channel_ai_switch, ["test-left"]);
+        write(&path, "discord: {channel_ai_switch: []}");
+        assert!(matches!(
+            reload_from_path(&path, writer_boot),
+            ReloadOutcome::Applied { .. }
+        ));
+        assert!(current().unwrap().discord.channel_ai_switch.is_empty());
     }
 
     #[test]
