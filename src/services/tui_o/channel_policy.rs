@@ -100,13 +100,7 @@ impl View {
     }
 }
 
-pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
-        "codex" => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
-    }
-}
+pub use crate::services::session_host::surface_policy::provider_kind;
 
 impl BootChannels {
     pub fn validate(config: &Config) -> Result<Self> {

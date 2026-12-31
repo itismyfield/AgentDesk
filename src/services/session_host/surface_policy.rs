@@ -7,6 +7,14 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub use super::terminal_choice::note_provider_live;
 
+pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
+        "codex" => Some(RuntimeHandoffKind::CodexTui),
+        _ => None,
+    }
+}
+
 pub(crate) fn writer_kind(channel: u64) -> Option<RuntimeHandoffKind> {
     let c = choices();
     let live = c
@@ -17,7 +25,7 @@ pub(crate) fn writer_kind(channel: u64) -> Option<RuntimeHandoffKind> {
         .map(|((_, p), _)| p)
         .or_else(|| c.switching.get(&channel).map(|m| &m.provider))
         .or_else(|| c.selected.get(&channel))?;
-    crate::services::tui_o::channel_policy::provider_kind(provider)
+    provider_kind(provider)
 }
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
