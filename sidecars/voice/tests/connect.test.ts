@@ -1338,7 +1338,8 @@ test('the answer model knows which investigation was handed off and which is run
   await f.say('어디까지 했어?')
   watcher.resolve()
   await setImmediate()
-  assert.equal(f.played.at(-1), '날짜 비교는 아직 하는 중이야.')
+  assert.equal(f.state.contexts.at(-1)?.request, '어디까지 했어?')
+  assert.deepEqual(task(), [{ to, name, state: 'running' }])
   f.state.active = snow(9)
   f.state.answer = 'status'
   await f.say('다른 일도 있어?')
@@ -1759,7 +1760,7 @@ test('voice_call_remembers_what_it_started_from_handoff_to_the_question_after_th
     deniedTheWork: f.played.includes(nothing),
     saidWhatWasHandedOff: f.played.some(text => text.includes('내가 직접')),
     knowsTheResult: f.played.at(-1),
-  }, { deniedTheWork: false, saidWhatWasHandedOff: true, knowsTheResult: '내가 맡은 날짜 비교 끝났어. ' + result })
+  }, { deniedTheWork: false, saidWhatWasHandedOff: true, knowsTheResult: '그 일은 끝났어. ' + result })
 })
 
 test('voice_receipt_never_waits_for_a_name_or_adopts_it_later', async t => {
@@ -1889,7 +1890,25 @@ test('voice_status_of_a_finished_job_is_answered_while_another_runs', async t =>
   f.state.answer = 'status'
   f.state.compose = tasks => tasks.find(task => task.name === '회의록 검색')?.result ?? '몰라.'
   await f.say('회의록 검색은 어떻게 됐어?')
-  assert.equal(f.played.at(-1), '오비서한테 맡긴 회의록 검색 끝났어. 회의록은 두 개야.')
+  assert.equal(f.played.at(-1), '회의록은 두 개야.')
+  assert.deepEqual(f.state.contexts.at(-1)?.tasks.map(task => task.state), ['done'])
+})
+
+test('voice_followup_about_a_heard_result_reaches_the_answer_model', async t => {
+  const f = await room(t), plain = '같은 파일이 두 벌 있다는 뜻이야.'
+  await f.nameFirst('오비서한테 보고서 찾아달라고 해 줘', '보고서 검색')
+  f.settle(f.state.handoffs[0], '보고서는 두 개야.')
+  await f.poll()
+  await f.drain()
+  f.state.reply = plain
+  for (const [answer, question] of [['chat', '그 결과를 더 쉽게 설명해 줘'], ['chat', '어제 야구 결과 알아?'], ['status', '보고서 검색 결과 자세히 말해 줘']] as const) {
+    f.state.answer = answer
+    await f.say(question)
+    await f.drain()
+    assert.equal(f.state.contexts.at(-1)?.request, question)
+    assert.equal(f.state.contexts.at(-1)?.tasks[0]?.result, '보고서는 두 개야.')
+    assert.equal(f.played.at(-1), plain)
+  }
 })
 
 test('voice_first_job_still_answers_after_twenty_more_requests', async t => {
