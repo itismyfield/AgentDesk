@@ -169,6 +169,8 @@ impl Dialect {
             initialize["clientCapabilities"]["_meta"] =
                 json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}});
             initialize["clientCapabilities"]["session"] = json!({"notices": {}});
+        } else if self == Self::Codex {
+            initialize["clientCapabilities"]["subagents"] = json!({});
         }
         initialize
     }

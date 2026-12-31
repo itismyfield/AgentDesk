@@ -1,5 +1,5 @@
 import type { SelectableOnboardingGuild as Guild } from "./onboardingDraft";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useImperativeHandle, type Ref } from "react";
 import {
   discordChannelName,
   readOnboardingDraft,
@@ -24,12 +24,15 @@ import { Step3AgentSelection } from "./onboarding/Step3AgentSelection";
 import { Step4ChannelSetup } from "./onboarding/Step4ChannelSetup";
 import { Step5OwnerConfirm } from "./onboarding/Step5OwnerConfirm";
 
+export type OnboardingWizardHandle = { completed: boolean };
+
 interface Props {
+  ref?: Ref<OnboardingWizardHandle>;
   isKo: boolean;
   onComplete: () => void;
 }
 
-export default function OnboardingWizard({ isKo, onComplete }: Props) {
+export default function OnboardingWizard({ isKo, onComplete, ref }: Props) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const initialDraftRef = useRef<OnboardingDraft | null>(null);
   if (initialDraftRef.current === null) {
@@ -77,6 +80,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const [draftNoticeVisible, setDraftNoticeVisible] = useState(Boolean(initialDraft));
   const [completing, setCompleting] = useState(false);
   const [completionChecklist, setCompletionChecklist] = useState<CompletionChecklistItem[] | null>(null);
+  useImperativeHandle(ref, () => ({ completed: completionChecklist !== null }), [completionChecklist]);
   const [error, setError] = useState("");
   const [draftSyncReady, setDraftSyncReady] = useState(false);
   const [resumeState, setResumeState] = useState<OnboardingResumeState>("none");

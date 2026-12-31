@@ -30,6 +30,9 @@ TARGETS = {
     "x86_64-unknown-linux-gnu": ("linux", "x86_64"),
     "aarch64-unknown-linux-gnu": ("linux", "aarch64"),
 }
+WSL_ACP = ("scripts/lib/deploy_source.sh", "scripts/lib/deploy_assets.sh",
+           "sidecars/acp-agents/package.json", "sidecars/acp-agents/package-lock.json",
+           "sidecars/acp-agents/.npmrc", "sidecars/acp-agents/verify.mjs")
 
 
 def git(root: Path, *args: str) -> str:
@@ -146,7 +149,8 @@ def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool
         except (ValueError, RecursionError):
             ci_run = None
         assets = git(root, "ls-files", "-z", "--", *runtime_assets(root)).split("\0")[:-1]
-        for relative in assets:
+        bundled = WSL_ACP if target == "x86_64-unknown-linux-gnu" else ()
+        for relative in (*assets, *bundled):
             copy_file(root / relative, staging / relative, root)
         if dashboard:
             dashboard_root = root / "dashboard/dist"

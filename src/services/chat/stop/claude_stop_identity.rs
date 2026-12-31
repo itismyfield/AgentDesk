@@ -22,10 +22,14 @@ impl ClaudeStopTurnIdentity {
         uuid: &str,
         receipt: &crate::services::turn_orchestrator::native_settlement::Receipt,
     ) -> bool {
-        self.user_entry_id.as_deref() == Some(uuid)
+        self.is_prompt(uuid)
             && receipt.source.path == self.output_path
             && receipt.source.ino == self.file_identity.1
             && (receipt.row, receipt.end) == (self.user_line_start, self.user_line_end)
+    }
+
+    pub(super) fn is_prompt(&self, id: &str) -> bool {
+        self.user_entry_id.as_deref() == Some(id)
     }
 
     pub(super) fn still_current(&self) -> bool {
@@ -88,10 +92,7 @@ fn scan_user_turn(path: &Path, window: u64) -> Option<(Option<ClaudeStopTurnIden
         let Ok(json) = serde_json::from_slice::<serde_json::Value>(&line) else {
             continue;
         };
-        let Some((_prompt, user_entry_id)) =
-            crate::services::tui_prompt_dedupe::extract_claude_transcript_user_prompt_with_entry_id(
-                &json,
-            )
+        let Some(user_entry_id) = crate::services::tui_prompt_dedupe::claude_human_prompt_id(&json)
         else {
             continue;
         };
@@ -103,7 +104,7 @@ fn scan_user_turn(path: &Path, window: u64) -> Option<(Option<ClaudeStopTurnIden
             user_line_start: line_start,
             user_line_end: offset,
             user_line_hash: hasher.finish(),
-            user_entry_id,
+            user_entry_id: user_entry_id.map(str::to_owned),
         });
     }
 }

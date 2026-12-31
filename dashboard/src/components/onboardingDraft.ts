@@ -113,6 +113,7 @@ function normalizeProviderBots(parsed: Partial<OnboardingDraft>["providerBots"])
 }
 
 type StoredOnboardingDraft = Partial<OnboardingDraft> & {
+  dismissed?: boolean;
   commandBots?: ProviderBotEntry[];
   announceToken?: string;
   announceBotInfo?: BotInfo | null;
@@ -166,9 +167,17 @@ export function isMeaningfulOnboardingDraft(draft: OnboardingDraft | null | unde
   );
 }
 
+function storedDraft() {
+  return readLocalStorageValue<StoredOnboardingDraft | null>(ONBOARDING_DRAFT_STORAGE_KEY, null, { warnOnInvalid: false });
+}
+
+export function onboardingDismissed(): boolean {
+  const draft = storedDraft();
+  return draft?.version === 1 && draft.dismissed === true;
+}
+
 export function readOnboardingDraft(): OnboardingDraft | null {
-  const parsed = readLocalStorageValue<StoredOnboardingDraft | null>(ONBOARDING_DRAFT_STORAGE_KEY, null, { warnOnInvalid: false });
-  const draft = normalizeOnboardingDraft(parsed ?? undefined);
+  const draft = normalizeOnboardingDraft(storedDraft());
   return isMeaningfulOnboardingDraft(draft) ? redactDraft(draft) : null;
 }
 
@@ -179,8 +188,16 @@ function redactDraft(draft: OnboardingDraft): OnboardingDraft {
   };
 }
 
-export function writeOnboardingDraft(draft: OnboardingDraft): void {
-  writeLocalStorageValue(ONBOARDING_DRAFT_STORAGE_KEY, redactDraft(draft));
+export function writeOnboardingDraft(draft: OnboardingDraft | null, dismissed = onboardingDismissed()): void {
+  if (!draft && !dismissed) return clearOnboardingDraft();
+  writeLocalStorageValue(ONBOARDING_DRAFT_STORAGE_KEY, {
+    ...(draft ? redactDraft(draft) : { version: 1 }),
+    dismissed,
+  });
+}
+
+export function dismissOnboarding(): void {
+  writeOnboardingDraft(readOnboardingDraft(), true);
 }
 
 export function clearOnboardingDraft(): void {

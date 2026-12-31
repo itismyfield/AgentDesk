@@ -1,6 +1,7 @@
 import { ArrowUpRight, ChevronRight, Plus } from "lucide-react";
 import { useId, type Dispatch, type RefObject, type SetStateAction } from "react";
 
+import { useI18n } from "../../i18n";
 import { NEW_TOKEN_INPUT_SEMANTICS } from "../../lib/credentialInputSemantics";
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
 import type { BotInfo, ProviderBotEntry } from "../onboardingDraft";
@@ -82,6 +83,7 @@ export function Step1BotConnection({
   goToStep,
 }: Step1BotConnectionProps) {
   const id = useId();
+  const { t } = useI18n();
   const tokenField = (key: string, label: string, placeholder: string, value: string, info: BotInfo | null, set: (value: string) => void) => {
     const problem = !value.trim()
       ? key === "notify" ? null : tr("설정을 마치려면 토큰을 입력해 주세요.", "Enter a token to finish setup.")
@@ -277,8 +279,13 @@ export function Step1BotConnection({
           </Cap>
         ) : null}
         <Cap className="leading-[18px]">
-          {tr("토큰은 나중에 설정 파일에 넣어도 돼요: ", "Tokens can be set later in: ")}
-          <code className="font-mono [overflow-wrap:anywhere]">~/.adk/release/agentdesk.yaml</code>
+          {t({
+            ko: "나중에 이 파일에 토큰을 넣어도 돼요.",
+            en: "You can add tokens to this file later.",
+            ja: "トークンは後でこのファイルに追加できます。",
+            zh: "稍后也可以将令牌添加到这个文件中。",
+          })}{" "}
+          <code className="font-mono [overflow-wrap:anywhere]">config/agentdesk.yaml</code>
         </Cap>
       </div>
     </div>

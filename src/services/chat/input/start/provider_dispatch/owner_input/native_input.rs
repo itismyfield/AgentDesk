@@ -47,22 +47,12 @@ impl Producer {
         }
     }
 
-    async fn unwind(&self) {
-        let Some(actor) = &self.actor else {
-            return;
-        };
-        if self.key.generation != self.shared.restart.current_generation {
-            return;
-        }
+    async fn unwind(&self, actor: Arc<CancelToken>) {
         let finish = crate::services::chat::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
             &self.shared, &self.shared.provider, self.key.channel_id, self.key.user_msg_id.into(),
-            actor.turn_nonce().map(str::to_owned), self.started_before, Some(actor.clone()),
+            actor.turn_nonce().map(str::to_owned), self.started_before, Some(actor),
         ).await;
-        if let Some(removed) = finish.removed_token {
-            removed.mark_completion_cleanup();
-            removed
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+        if finish.removed_token.is_some() {
             crate::services::chat::saturating_decrement_global_active(&self.shared);
             if finish.has_pending {
                 crate::services::chat::schedule_deferred_idle_queue_kickoff(
@@ -121,7 +111,28 @@ impl Producer {
         clock: Clock,
         leaf: effect::Leaf,
     ) -> Result<effect::Completion, Failure> {
+        use futures::FutureExt;
         let producer = Arc::new(self);
+        let actor = producer
+            .actor
+            .clone()
+            .filter(|_| producer.key.generation == producer.shared.restart.current_generation);
+        let stopped = {
+            let actor = actor.clone();
+            let mailbox = mailbox.clone();
+            let before = producer.started_before;
+            let message = producer.key.user_msg_id.into();
+            async move {
+                let Some(actor) = actor else {
+                    return Ok(false);
+                };
+                mailbox
+                    .close_native_input_before_key(message, actor, before)
+                    .await
+            }
+            .boxed()
+            .shared()
+        };
         let submitted = async {
             let owners = producer
                 .shared
@@ -140,7 +151,11 @@ impl Producer {
                 producer.intent.clone(),
                 clock,
                 producer.wrap_channel(leaf, owner.clone()),
-                (owner, producer.shared.restart.grant_fence()),
+                (
+                    owner,
+                    producer.shared.restart.grant_fence(),
+                    stopped.clone(),
+                ),
             )
             .await
         }
@@ -149,8 +164,11 @@ impl Producer {
             Ok(completion) => matches!(completion, effect::Completion::NotSent(_)),
             Err(failure) => failure.proof().no_key(),
         };
-        if unsent {
-            producer.unwind().await;
+        if (unsent || stopped.peek().is_some())
+            && let Some(actor) = actor
+        {
+            stopped.await.map_err(Failure::before_key)?;
+            producer.unwind(actor).await;
         }
         submitted
     }

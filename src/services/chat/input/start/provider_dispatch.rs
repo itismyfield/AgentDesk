@@ -51,6 +51,27 @@ mod stream {
 #[cfg(all(test, unix))]
 mod fixtures {
     use super::*;
+    impl OwnerTurn {
+        pub(in crate::services::chat) fn dispatch_before_host_ready(
+            self,
+            provider: &ProviderKind,
+            channel: u64,
+            cancel: Arc<CancelToken>,
+        ) -> Result<(), String> {
+            let turn = StreamingTurn {
+                cancel,
+                ..StreamingTurn::test_fixture(
+                    None,
+                    provider,
+                    &TurnHost::NonTerminal,
+                    channel,
+                    None,
+                    "queued",
+                )
+            };
+            execute(turn, std::sync::mpsc::channel().0, Some(self))
+        }
+    }
 
     impl<'a> StreamingTurn<'a> {
         pub(super) fn test_fixture(

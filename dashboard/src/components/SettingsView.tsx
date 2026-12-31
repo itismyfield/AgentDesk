@@ -436,7 +436,13 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
         </div>
       </Modal>
 
-      <SettingsOnboardingOverlay isKo={isKo} onClose={() => setShowOnboarding(false)} open={showOnboarding} tr={tr} />
+      <SettingsOnboardingOverlay
+        firstSetup={connection.onboarding.data?.completed === false}
+        isKo={isKo}
+        onClose={() => setShowOnboarding(false)}
+        open={showOnboarding}
+        tr={tr}
+      />
     </PageFrame>
   );
 }

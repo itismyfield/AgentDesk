@@ -176,7 +176,7 @@ mod recorded_relay {
             .env_clear()
             .env(child, "1")
             .env("HOME", root.join("home"))
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", format!("{}/service:/usr/bin:/bin", root.display()))
             .env("AGENTDESK_ROOT_DIR", &root)
             .envs(
                 ["AGY", "CLAUDE", "CODEX"]
@@ -398,6 +398,10 @@ mod recorded_relay {
         CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, resolution)| resolution));
         let bin = root.join("acp-agents/node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
+        let node = root.join("node22");
+        std::fs::create_dir(&node).unwrap();
+        std::os::unix::fs::symlink("/bin/false", root.join("node")).unwrap();
+        std::os::unix::fs::symlink("/bin/true", node.join("node")).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -422,13 +426,20 @@ mod recorded_relay {
                 CONTEXT_ENV,
                 &binding(dialect.id(), 40).path,
             );
+            let _node = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_WSL_NODE_BIN",
+                &node,
+            );
             let mut overlay = ProviderAuthOverlay::default_for(dialect.provider());
             let mut request = acp_request(&root, overlay.clone());
             request.provider = dialect.provider();
             let missing = installed(&request, 41).err().unwrap();
             assert_eq!(missing, "공식 통신 프로그램이 설치되어 있지 않아요.");
             let seen = root.join(entry);
-            let mut script = format!("#!/bin/sh\n/usr/bin/env > '{}'\n", seen.display());
+            let mut script = format!(
+                "#!/bin/sh\nnode --version >/dev/null || exit 1\n/usr/bin/env > '{}'\n",
+                seen.display()
+            );
             if dialect == Dialect::Codex {
                 script.push_str("exec \"$CODEX_PATH\" app-server\n");
             }
@@ -454,6 +465,10 @@ mod recorded_relay {
                         .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
                 };
                 assert_eq!(value(cli), root.join("agy").to_str());
+                assert!(
+                    std::env::split_paths(value("PATH").unwrap())
+                        .any(|dir| dir == root.join("service"))
+                );
                 assert_thread(&seen, &thread);
                 if dialect == Dialect::Codex {
                     let log = std::fs::read_to_string(root.join("agy-env")).unwrap();

@@ -184,23 +184,41 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         Ok(endpoint) => endpoint,
         Err(reason) => return hold(reason),
     };
+    let owner = reads.expected_owner;
+    let (provider, token_hash) = (reads.provider, reads.token_hash);
+    let node = crate::config::session_hosts::local_node();
+    if !local_owner(
+        owner,
+        provider,
+        reads.channel,
+        token_hash,
+        reads.name,
+        node.as_deref(),
+    ) {
+        return hold("hosted_owner_mismatch");
+    }
+    if clean
+        && let HostedLookup::Found(found) = reads.exact
+        && let Some(record) = retired_direct(found)
+    {
+        let prior = &record.owner;
+        if prior == owner {
+            return Scope::HostedRetired;
+        }
+        if reads.registration != reads.channel
+            && prior.owner_node != owner.owner_node
+            && prior.provider == owner.provider
+            && prior.channel_id == owner.channel_id
+            && prior.discord_token_hash == owner.discord_token_hash
+            && prior.logical_key == owner.logical_key
+        {
+            return Scope::HostedHistorical;
+        }
+    }
     if let Some(endpoint) = endpoint {
         let endpoint = reads.ended_at.unwrap_or(endpoint);
         let retired_marker = no_marker
             || matches!(reads.marker, HostKindMarker::Known(kind) if *kind == endpoint.host);
-        let owner = reads.expected_owner;
-        let (provider, token_hash) = (reads.provider, reads.token_hash);
-        let node = crate::config::session_hosts::local_node();
-        if !local_owner(
-            owner,
-            provider,
-            reads.channel,
-            token_hash,
-            reads.name,
-            node.as_deref(),
-        ) {
-            return hold("hosted_owner_mismatch");
-        }
         return match reads.exact {
             HostedLookup::Missing if clean => Scope::HostedFirstCreate,
             HostedLookup::Found(found) if clean && found.legacy_disconnected() => {
@@ -219,6 +237,10 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         };
     }
     hold("host_unconfigured")
+}
+
+fn retired_direct(found: &HostedObservation) -> Option<&HostedExecution> {
+    found.disconnected_retired().filter(|record| record.direct)
 }
 
 fn local_owner(

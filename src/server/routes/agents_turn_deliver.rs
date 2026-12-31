@@ -255,6 +255,17 @@ async fn deliver(
     let resend = body
         .resend
         .filter(|_| source == "a2ui_card" && card_parent.is_some());
+    let _handoff = if approval
+        .and_then(|a| a.card)
+        .is_some_and(|(_, card)| card["auto_continue"].is_string())
+    {
+        Some(
+            adk_runtime::services::session_transition::continuation_handoff(request.channel_id)
+                .await,
+        )
+    } else {
+        None
+    };
     if let Some((gate, origin)) = agy {
         return agy_input::deliver(
             &audit,

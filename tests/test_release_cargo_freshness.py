@@ -13,6 +13,16 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+from package_release import WSL_ACP
+
+
+def copy_release_sources(repo: Path) -> None:
+    for relative in ("build.rs", "scripts/build-release.sh", "scripts/package_release.py",
+                     "scripts/install_runtime_assets.py", "scripts/release_source.py", *WSL_ACP):
+        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / relative, repo / relative)
+    shutil.copytree(REPO / "native", repo / "native")
 
 
 class ReleaseCargoFreshnessTests(unittest.TestCase):
@@ -22,7 +32,7 @@ class ReleaseCargoFreshnessTests(unittest.TestCase):
             repo = root / "checkout"
             scripts = repo / "scripts"
             (repo / "src/bin").mkdir(parents=True)
-            scripts.mkdir()
+            copy_release_sources(repo)
             bin_dir = root / "bin"
             bin_dir.mkdir()
             cargo = shutil.which("cargo")
@@ -52,10 +62,6 @@ if mode:
 os.execv({cargo!r}, [{cargo!r}, *args])
 """)
             driver.chmod(0o700)
-            for relative in ("build.rs", "scripts/build-release.sh", "scripts/package_release.py",
-                             "scripts/install_runtime_assets.py", "scripts/release_source.py"):
-                (repo / relative).write_bytes((REPO / relative).read_bytes())
-            shutil.copytree(REPO / "native", repo / "native")
             (repo / "cc/src").mkdir(parents=True)
             (repo / "cc/Cargo.toml").write_text(
                 '[package]\nname="cc"\nversion="1.0.0"\nedition="2021"\n')

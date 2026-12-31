@@ -190,6 +190,9 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     for id in [request_id, other_request_id] {
         begin_publication(&pool, id, 11, 12, 13, &[]).await.unwrap();
     }
+    crate::db::decisions::requests::claim(&pool, other_request_id, None, None, (12, 13), &[])
+        .await
+        .unwrap();
     let question = ask_body("질문");
     for (owner, body, path, outcome, expected) in [
         (
@@ -348,11 +351,11 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     assert_eq!(shown["selected_option"], 1);
     assert_eq!(shown["conclusion"], "처리를 완료했어요.");
     assert!(shown["closed_at"].is_string());
-    let (_, open) = crate::db::decisions::inbox::page(&pool, Some("open"), None, 20)
+    let (_, open) = crate::db::decisions::inbox::page(&pool, Some("open"), None, 20, None)
         .await
         .unwrap();
     assert!(!open.iter().any(|item| item.request_id == request_id));
-    let detail = crate::db::decisions::inbox::detail(&pool, request_id)
+    let detail = crate::db::decisions::inbox::detail(&pool, request_id, None)
         .await
         .unwrap()
         .unwrap();

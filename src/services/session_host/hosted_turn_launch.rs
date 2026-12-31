@@ -653,6 +653,10 @@ impl Seat for CoreExecution {
         self.gone()
     }
 
+    fn working(&self) -> bool {
+        self.reported() == Some(Osc7501State::Working)
+    }
+
     fn moved(channel: u64) -> Option<EffortResume> {
         switch_resume(channel)
     }

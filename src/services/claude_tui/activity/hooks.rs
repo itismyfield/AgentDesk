@@ -38,6 +38,13 @@ impl Prompt {
     }
 }
 
+pub(crate) fn submitted(session: &str, nonce: &str, id: &str) -> bool {
+    ledger()
+        .pending_prompts
+        .get(session)
+        .is_some_and(|prompt| !prompt.stopped && prompt.nonce == nonce && prompt.id == id)
+}
+
 fn remember_prompt(session: &str, source: Option<&Source>, mut prompt: Prompt) {
     let mut state = ledger();
     let pending = &mut state.pending_prompts;

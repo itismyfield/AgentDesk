@@ -231,6 +231,7 @@ mod forum {
         archived: bool,
         child_archived: bool,
         locked: bool,
+        lock_requests: usize,
         messages: Vec<(u64, u64, String)>,
         with_image: Vec<u64>,
         references: Vec<(u64, String)>,
@@ -251,7 +252,12 @@ mod forum {
         limit_post: bool,
         post_attempts: Vec<std::time::Instant>,
         refuse_moderation: bool,
+        refuse_edit: bool,
         dms: Vec<Value>,
+        dm_cards: Vec<Value>,
+        dm_edits: Vec<Value>,
+        dm_replies: Vec<Value>,
+        lose_dm: bool,
         dm_recipients: Vec<String>,
         refuse_dm: bool,
         callbacks: usize,
@@ -366,6 +372,7 @@ mod forum {
 
     #[derive(serde::Deserialize)]
     struct After {
+        #[serde(default)]
         after: u64,
     }
 
@@ -412,6 +419,13 @@ mod forum {
         Json(body): Json<Value>,
     ) -> Response {
         let mut forum = mock.lock().unwrap();
+        if target.0 == DM {
+            forum.dm_edits.push(body);
+            return Json(message_json(target.1, discord_mock::BOT_ID, "")).into_response();
+        }
+        if forum.refuse_edit {
+            return refused(StatusCode::BAD_REQUEST);
+        }
         let clears = body.get("content").is_some_and(Value::is_null);
         if body["flags"].as_u64().unwrap_or_default() & (1 << 15) != 0
             && !forum.messages[0].2.is_empty()
@@ -450,6 +464,9 @@ mod forum {
             return Json(channel_json(id, &forum)).into_response();
         }
         forum.archived = body["archived"].as_bool().unwrap();
+        if body["locked"] == true {
+            forum.lock_requests += 1;
+        }
         forum.locked = body["locked"].as_bool().unwrap_or(forum.locked);
         Json(channel_json(id, &forum)).into_response()
     }
@@ -476,9 +493,51 @@ mod forum {
         Json(json!({"id": DM.to_string(), "type": 1, "recipients": [user]})).into_response()
     }
 
-    async fn send_dm(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
-        mock.lock().unwrap().dms.push(body);
-        Json(message_json(1, discord_mock::BOT_ID, ""))
+    async fn send_dm(State(mock): State<Mock>, form: axum::body::Bytes) -> Response {
+        let form = String::from_utf8_lossy(&form);
+        let payload = form.split("name=\"payload_json\"").nth(1).unwrap_or(&form);
+        let body = serde_json::Deserializer::from_str(&payload[payload.find('{').unwrap()..])
+            .into_iter::<Value>()
+            .next()
+            .unwrap()
+            .unwrap();
+        let mut forum = mock.lock().unwrap();
+        let id = if body["message_reference"].is_object() {
+            forum.dm_replies.push(body);
+            10000 + forum.dm_replies.len() as u64
+        } else if body["components"][0]["type"] == 17 {
+            forum.dm_cards.push(body);
+            if std::mem::take(&mut forum.lose_dm) {
+                return refused(StatusCode::BAD_GATEWAY);
+            }
+            9000 + forum.dm_cards.len() as u64
+        } else {
+            forum.dms.push(body);
+            1
+        };
+        Json(message_json(id, discord_mock::BOT_ID, "")).into_response()
+    }
+
+    async fn dm_history(State(mock): State<Mock>, Query(query): Query<After>) -> Json<Vec<Value>> {
+        let forum = mock.lock().unwrap();
+        let cards = forum.dm_cards.iter().enumerate().map(|(i, card)| {
+            let mut message = message_json(9001 + i as u64, discord_mock::BOT_ID, "");
+            message["components"] = card["components"].clone();
+            message
+        });
+        let replies = forum.dm_replies.iter().enumerate().map(|(i, row)| {
+            message_json(
+                10001 + i as u64,
+                discord_mock::BOT_ID,
+                row["content"].as_str().unwrap(),
+            )
+        });
+        Json(
+            cards
+                .chain(replies)
+                .filter(|row| row["id"].as_str().unwrap().parse::<u64>().unwrap() > query.after)
+                .collect(),
+        )
     }
 
     async fn acknowledge(State(mock): State<Mock>) -> StatusCode {
@@ -524,7 +583,10 @@ mod forum {
                 )
                 .route("/api/v10/guilds/{g}/threads/active", get(threads))
                 .route("/api/v10/users/@me/channels", post(open_dm))
-                .route(&format!("/api/v10/channels/{DM}/messages"), post(send_dm))
+                .route(
+                    &format!("/api/v10/channels/{DM}/messages"),
+                    post(send_dm).get(dm_history),
+                )
                 .route(
                     "/api/v10/interactions/{id}/{token}/callback",
                     post(acknowledge),
@@ -754,8 +816,11 @@ mod forum {
         }
 
         fn controls(&self) -> Vec<Value> {
-            let forum = self.mock.lock().unwrap();
-            let parts = &forum.starter["components"][0]["components"];
+            Self::card_controls(&self.mock.lock().unwrap().starter)
+        }
+
+        fn card_controls(card: &Value) -> Vec<Value> {
+            let parts = &card["components"][0]["components"];
             let rows = parts.as_array().unwrap().iter();
             rows.filter(|part| part["type"] == 1)
                 .flat_map(|row| row["components"].as_array().unwrap().clone())
@@ -778,7 +843,8 @@ mod forum {
         serde_json::from_value(json!({
             "id": "9001", "application_id": discord_mock::BOT_ID.to_string(), "type": 3,
             "data": {"custom_id": handle, "component_type": 2},
-            "channel_id": request.publication.forum_thread_id,
+            "channel_id": if request.place=="dm" {&request.dm_channel_id} else {&request.publication.forum_thread_id},
+            "guild_id": (request.place!="dm").then(|| GUILD.to_string()),
             "user": {"id": user.to_string(), "username": "someone", "discriminator": null},
             "token": "t", "version": 1, "locale": "ko", "entitlements": [],
             "authorizing_integration_owners": {}, "attachment_size_limit": 1,
@@ -1449,6 +1515,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     async fn deleted_decision_post_closes_once_without_rereading_or_losing_inputs_pg() {
         for missing in [10003, 10008] {
             let rig = Rig::new().await;
+            rig.mock.lock().unwrap().refuse_dm = true;
             let id = rig.ask().await;
             rig.sweep().await;
             rig.says(OWNER, "원래 의견");
@@ -1732,7 +1799,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             followup::reply(&rig.pool, owner, Some("k"), "다른 정보").await,
             Err(followup::Refused::Conflict(_))
         ));
-        assert_eq!(rig.drain().await.len(), 1);
+        assert_eq!(rig.drain().await.len(), 2);
+        assert_eq!(rig.mock.lock().unwrap().dm_replies.len(), 1);
         let sent = rig.mock.lock().unwrap().messages.last().unwrap().2.clone();
         assert!(sent.starts_with("<@100> 추가 정보"), "{sent}");
         sqlx::query(
@@ -1743,13 +1811,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         .await
         .unwrap();
         rig.sweep().await;
-        let state: String = sqlx::query_scalar(
-            "SELECT transport_state FROM message_outbox WHERE content = '추가 정보'",
-        )
-        .fetch_one(&rig.pool)
-        .await
-        .unwrap();
-        assert_eq!(state, "acked");
+        let confirmed:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM message_outbox WHERE content='추가 정보' AND transport_state='acked'")
+            .fetch_one(&rig.pool).await.unwrap();
+        assert_eq!(confirmed, 2);
         assert!(rig.drain().await.is_empty());
         assert!(rig.mock.lock().unwrap().archived);
         rig.close().await;
@@ -2434,6 +2499,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
         let restarted = chat::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
         restarted.settings.write().await.owner_user_id = Some(OWNER);
+        let ctx = bot_http::context(&rig.shared.http).unwrap().clone();
+        assert!(
+            restarted
+                .http
+                .gateway
+                .set(bot_http::connection(ctx))
+                .is_ok()
+        );
         let (first, second) = tokio::join!(
             discussion::select(&confirm, &restarted),
             discussion::select(&confirm, &restarted)
@@ -2528,7 +2601,19 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
         async fn check_followup(&self, body: &str, quiet: bool) {
             let sent = self.drain().await;
-            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(
+                sent.len(),
+                if body == followup::UNANSWERED_BODY {
+                    1
+                } else {
+                    2
+                },
+                "{sent:?}"
+            );
+            assert!(
+                sent.iter().all(|(status, _)| status == "200 OK"),
+                "{sent:?}"
+            );
             assert_eq!(sent[0].0, "200 OK", "{sent:?}");
             let forum = self.mock.lock().unwrap();
             let text = forum.last_send["content"].as_str().unwrap();
@@ -2589,6 +2674,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         }
 
         rig.mock.lock().unwrap().forbid_post = true;
+        rig.mock.lock().unwrap().refuse_dm = true;
         let (status, refused) = rig.post_ask(json!({"ref": "refused"})).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{refused}");
         assert_eq!(refused["publication"], "post_failed");
@@ -2818,7 +2904,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         );
         let request = requests::of_thread(pool, 800).await.unwrap().unwrap();
         let entry = json!(
-            decisions::inbox::detail(pool, request.request_id)
+            decisions::inbox::detail(pool, request.request_id, None)
                 .await
                 .unwrap()
                 .unwrap()
@@ -3447,12 +3533,13 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             discussion::select(&delisted, &rig.shared).await.unwrap(),
             discussion::Selection::Refused
         );
-        rig.allow(&[RECIPIENT]).await;
+        assert!(rig.starter().0.contains("<@100>"));
         let by_owner = click(&open, OWNER, second, 800);
         assert_eq!(
             discussion::select(&by_owner, &rig.shared).await.unwrap(),
             discussion::Selection::Recorded
         );
+        rig.allow(&[RECIPIENT]).await;
         assert_eq!(
             discussion::select(&delisted, &rig.shared).await.unwrap(),
             discussion::Selection::Previous("2번 「축소」".into())

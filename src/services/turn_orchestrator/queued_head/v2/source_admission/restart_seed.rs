@@ -212,15 +212,6 @@ impl Owner {
         self.owns_claim(front, number) && self.seed_front()
     }
 
-    pub fn seed_attempt(&self, key: &AttemptRef) -> bool {
-        let head = self.snapshot.head_injection.as_ref();
-        head.is_some_and(|head| key.matches(head))
-            && self.snapshot.admission_binds.iter().any(|b| {
-                b.for_attempt(&key.attempt)
-                    && ChannelMailboxHandle::restart_seed_input(b.execution())
-            })
-    }
-
     pub fn record_seed_successor(
         &mut self,
         (front, number): (&Front, u64),
@@ -240,47 +231,9 @@ impl Owner {
         }
         self.commit(next)
     }
-
-    pub fn cancel_seed_not_sent(&mut self, authority: SeedStopAuthority) -> Result<(), String> {
-        let mut next = self.snapshot.clone();
-        match authority {
-            SeedStopAuthority::Claimed { front, number } => {
-                if !self.seed_claimed(&front, number) {
-                    return Err(STALE_SEED.into());
-                }
-                next.owe_queued([0], TerminalOutcome::Cancelled, origin::now_ms());
-                next.items.remove(0);
-            }
-            SeedStopAuthority::Reserved { attempt, proof } => {
-                if !self.seed_attempt(&attempt) || !proof.hosted_user_stop() {
-                    return Err(STALE_SEED.into());
-                }
-                proof.into_reason(&serde_json::to_value(&attempt).map_err(|e| e.to_string())?)?;
-                let head = next.head_injection.take().ok_or(STALE_SEED)?;
-                next.owe_attempt(&head, TerminalOutcome::Cancelled, origin::now_ms());
-                super::super::retained::remove_members(&mut next, &head)?;
-                next.drop_attempt_binds(&attempt.attempt);
-            }
-        }
-        self.commit(next)?;
-        self.revoke_front();
-        self.held = None;
-        Ok(())
-    }
 }
 
 const STALE_SEED: &str = "stale seed settlement";
-
-pub enum SeedStopAuthority {
-    Claimed {
-        front: Front,
-        number: u64,
-    },
-    Reserved {
-        attempt: AttemptRef,
-        proof: crate::services::claude_tui::owner_input::NotSentProof,
-    },
-}
 
 impl ChannelMailboxHandle {
     pub async fn v2_seed_status(&self, ticket: String) -> Result<SeedStatus, String> {

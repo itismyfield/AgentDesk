@@ -112,11 +112,37 @@ impl HostedInterruptState {
         }
     }
 
-    pub fn retry_late_stop(&self, stop: LateStop, after: u64) {
-        if let OwnStart::Seen { retry, .. } =
-            &mut *self.own_start.lock().unwrap_or_else(|e| e.into_inner())
+    pub fn retry_late_stop(&self, stop: LateStop, after: u64) -> bool {
+        if let OwnStart::Seen {
+            retry, progress, ..
+        } = &mut *self.own_start.lock().unwrap_or_else(|e| e.into_inner())
         {
+            if *progress > after {
+                return false;
+            }
             retry.get_or_insert((stop, after));
+        }
+        true
+    }
+
+    pub fn retry_on_activity(&self, active: impl FnOnce(&str) -> bool) {
+        let id = match &*self.own_start.lock().unwrap_or_else(|e| e.into_inner()) {
+            OwnStart::Seen {
+                retry: Some(_),
+                turn_id,
+                ..
+            } => turn_id.clone(),
+            _ => return,
+        };
+        if !active(&id) {
+            return;
+        }
+        let run = match &mut *self.own_start.lock().unwrap_or_else(|e| e.into_inner()) {
+            OwnStart::Seen { retry, .. } => retry.take(),
+            _ => None,
+        };
+        if let Some((stop, _)) = run {
+            stop();
         }
     }
 }

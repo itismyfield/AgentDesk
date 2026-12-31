@@ -76,10 +76,7 @@ impl ChannelInput {
     }
 
     pub async fn deferred(&mut self, cancel: &CancelToken, refusal: Option<&SetupError>) {
-        if cancel.cancel_source_kind()
-            == Some(crate::services::provider::CancelSource::ExplicitStop)
-            || matches!(refusal, Some(SetupError::AlreadySettled(_)))
-        {
+        if cancel.user_stopped() || matches!(refusal, Some(SetupError::AlreadySettled(_))) {
             return;
         }
         if let Err(error) = self.restore().await {

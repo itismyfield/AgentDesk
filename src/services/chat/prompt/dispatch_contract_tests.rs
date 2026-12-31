@@ -1379,7 +1379,9 @@ fn forum_decisions_leave_only_an_acknowledgement_in_chat() {
                 .unwrap()
                 .text;
             assert!(prompt.contains("바로 실행할 동작 → Button"));
-            assert!(prompt.contains("방향·범위·승인을 묻는 결정은 카드 없이 Decision 포럼에만"));
+            assert!(prompt.contains(
+                "방향·범위·승인을 묻는 결정은 `agentdesk decision ask`로 포럼과 DM에 보낸다"
+            ));
             assert!(prompt.contains("`agentdesk decision ask`로 한 번만 묻는다"));
             assert!(prompt.contains("게시 성공을 확인한 뒤 결과의 `chat_reply`만 채팅에 쓴다"));
             assert!(prompt.contains(fact_rule));

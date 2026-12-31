@@ -43,6 +43,9 @@ pub(crate) fn cluster_capabilities_with_worker_api(config: &ClusterConfig) -> Va
 
 pub(crate) fn node_capabilities(config: &crate::config::Config) -> Value {
     let mut capabilities = cluster_capabilities_with_worker_api(&config.cluster);
+    if crate::services::agy_acp::missing_node() {
+        capabilities["acp_node_missing"] = true.into();
+    }
     capabilities["cluster_heartbeat_interval_secs"] =
         config.cluster.heartbeat_interval_secs.max(1).into();
     capabilities["cluster_lease_ttl_secs"] = config.cluster.lease_ttl_secs.max(1).into();

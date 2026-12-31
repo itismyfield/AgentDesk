@@ -791,6 +791,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         assert_eq!(edit["embeds"], json!([]));
         assert_eq!(edit["components"], json!([]));
     }
+    let first_token = f.token.clone();
     let second = failed(input).await;
     f.token = continuation_token(second);
     f.recover().await.unwrap();
@@ -799,6 +800,34 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         f.mock.lock().unwrap().sent.last().unwrap()["components"][0]["components"][0]["label"],
         "이어서 하기"
     );
+    f.token = first_token;
+    let origins = [format!("a2ui:{}:r1:0", f.token)];
+    let receipt = crate::db::turns::TurnReceipt {
+        turn_id: "discord:42:9876543",
+        channel_id: "42",
+        agent_id: None,
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: crate::db::turns::TerminalOutcome::Cancelled,
+        confirmed_at: chrono::Utc::now(),
+    };
+    crate::services::queue::cancel_effects::commit_drop_for_test(&f.pool, &receipt)
+        .await
+        .unwrap();
+    f.recover().await.unwrap();
+    {
+        let mock = f.mock.lock().unwrap();
+        let edit = mock.edits.last().unwrap();
+        assert_eq!(edit["content"], "");
+        assert_eq!(edit["embeds"], mock.sent.last().unwrap()["embeds"]);
+        let button = &edit["components"][0]["components"][0];
+        assert_eq!(button["label"], "이어서 하기");
+        assert_ne!(button["disabled"], true);
+        assert_eq!(mock.inputs.len(), 2);
+    }
+    f.token = continuation_token(second);
     button.message.id = second.into();
     assert!(
         accept(&f.pool, &button, "claude", None, enabled)
@@ -3581,6 +3610,51 @@ const CODEX_MODELS: &str = r#"Select Model and Effort
   enter select · esc back"#;
 
 #[cfg(unix)]
+const CODEX_LIMIT: &str = r#"  Approaching rate limits
+  Switch to gpt-6-luna for lower credit usage?
+
+
+› 1. Switch to gpt-6-luna                   Fast and affordable model for easier
+                                            tasks.
+  2. Keep current model
+  3. Keep current model (never show again)  Hide future rate limit reminders
+                                            about switching models
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
+const CODEX_SAFEGUARD: &str = r#"  You can choose a rewrite to start a new chat with your earlier context:
+
+
+› 1. Overview
+  2. Recovery
+  3. Prevention
+  4. Enable Daybreak
+  5. Give feedback
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
+const CODEX_DAYBREAK: &str = r#"  Turn on Daybreak for your next request?
+
+
+› 1. Enable Daybreak
+  2. Not now
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
+const CODEX_USAGE_LIMIT: &str = r#"  Usage limit reached
+  Request a limit increase from your owner to continue using codex. Request
+  increase?
+
+
+  1. Yes (y)
+› 2. No (default) (n)
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
 const EFFORT: &str = r#"Select Reasoning Level for GPT-6.2 Sol
 › 1. Low (default)    Fast responses with lighter reasoning
   2. Medium           Balances speed and reasoning depth for everyday tasks
@@ -3790,6 +3864,18 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
         "6. Claude Opus 5.5",
         "7. Claude Sonnet 5.5",
     ][..];
+    let limit = &[
+        "1. Switch to gpt-6-luna",
+        "2. Keep current model",
+        "3. Keep current model (never show again)",
+    ][..];
+    let safeguard = &[
+        "1. Overview",
+        "2. Recovery",
+        "3. Prevention",
+        "4. Enable Daybreak",
+        "5. Give feedback",
+    ][..];
     for (offset, (provider, screen, labels, description)) in [
         (ProviderKind::Antigravity, AGY_MODELS, agy, "Switch Model"),
         (
@@ -3804,12 +3890,36 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
             gpt,
             "Fast and affordable model for easier tasks.",
         ),
+        (
+            ProviderKind::Codex,
+            CODEX_LIMIT,
+            limit,
+            "Hide future rate limit reminders about switching models",
+        ),
+        (
+            ProviderKind::Codex,
+            CODEX_SAFEGUARD,
+            safeguard,
+            "You can choose a rewrite to start a new chat with your earlier context:",
+        ),
+        (
+            ProviderKind::Codex,
+            CODEX_DAYBREAK,
+            &["1. Enable Daybreak", "2. Not now"][..],
+            "Turn on Daybreak for your next request?",
+        ),
+        (
+            ProviderKind::Codex,
+            CODEX_USAGE_LIMIT,
+            &["1. Yes (y)", "2. No (default) (n)"][..],
+            "increase?",
+        ),
     ]
     .into_iter()
     .enumerate()
     {
         for thread in [false, true] {
-            let id = 86_032_710 + offset as u64 * 10 + u64::from(thread);
+            let id = 86_032_710 + offset as u64 * 4 + u64::from(thread);
             let parent = thread.then_some(id + 1);
             provider_desk(
                 Some(provider.clone()),
