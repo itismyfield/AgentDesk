@@ -76,7 +76,7 @@ pub(super) async fn deliver(
         } else {
             requested.unwrap_or(parent)
         };
-        let (origin_id, one_shot) = store
+        let origin_id = store
             .input_origin(claimed, provider, parent, channel)
             .await?;
         let prompt = match source_message_url {
@@ -84,7 +84,7 @@ pub(super) async fn deliver(
             _ => prompt,
         };
         let (name, script) = (&claimed.display_name, &claimed.script_ref);
-        let name = super::execution_mode::shown_name(name, script, one_shot, post_prompt);
+        let name = super::execution_mode::shown_name(name, script, post_prompt);
         result["prompt_post"] = post_routine_card(
             store,
             bot_http,

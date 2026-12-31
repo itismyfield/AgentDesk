@@ -484,8 +484,6 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
             let failed = store.fail_run(&run_id, error, result, None);
             assert!(failed.await.unwrap());
             let failed = outcome(&run_id, "failed");
-            let logged = logger.log_run_outcome(&store, &failed).await;
-            assert_ne!(logged.status, "failed", "{:?}", logged.warning);
             if pause {
                 assert!(
                     store
@@ -494,8 +492,8 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
                         .unwrap()
                 );
             }
-            let alert = logger.alert_consecutive_failures(&store, &failed, 3).await;
-            assert_ne!(alert.status, "failed", "{:?}", alert.warning);
+            let logged = logger.log_run_outcome(&store, &failed).await;
+            assert_ne!(logged.status, "failed", "{:?}", logged.warning);
         };
         let threshold = "routine_consecutive_failures";
         let first = "routine_run_attention";
@@ -658,7 +656,6 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
             error: Some("provider down".to_string()),
         };
         logger.log_run_outcome(&store, &outcome).await;
-        logger.alert_consecutive_failures(&store, &outcome, 3).await;
     };
 
     fail_once().await;
@@ -677,9 +674,6 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
         status, "failed",
         "the store rejects the oversized checkpoint"
     );
-    logger
-        .alert_consecutive_failures(&store, &outcomes[0], 3)
-        .await;
     fail_once().await;
     let notices = routine_notices(&pool).await;
     assert_eq!(notices.len(), 2, "{notices:?}");

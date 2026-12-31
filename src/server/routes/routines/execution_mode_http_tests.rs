@@ -333,7 +333,9 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     }
     state.health_registry = Some(Arc::new(registry));
     let store = super::helpers::routine_store(&state).unwrap();
-    let logger = super::helpers::routine_discord_logger(&state).unwrap();
+    let logger = super::helpers::routine_discord_logger(&state)
+        .unwrap()
+        .with_failure_threshold(3);
     let app = conditional_router(state);
     let register = async |channel: &str| {
         let body = json!({"agent_id":"prompt-agent","requester_channel_id":channel,
@@ -349,7 +351,6 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
             .await
             .unwrap();
         assert_eq!(runs[0].status, "failed");
-        logger.alert_consecutive_failures(&store, &runs[0], 3).await;
     }
     let cards: Vec<String> =
         sqlx::query_scalar("SELECT content FROM message_outbox WHERE source='routine-runtime'")
@@ -1072,11 +1073,17 @@ async fn thread_prompt_lands(
     remember_thread_parent(thread.into(), route.1.into());
     let state = conditional_state(pool.clone(), dir.path());
     let store = super::helpers::routine_store(&state).unwrap();
-    let logger = super::helpers::routine_discord_logger(&state).unwrap();
+    let logger = super::helpers::routine_discord_logger(&state)
+        .unwrap()
+        .with_failure_threshold(3);
     let app = conditional_router(state);
     let mut body = json!({"agent_id":"prompt-agent","requester_channel_id":thread.to_string(),"source_message_url":format!("https://discord.com/channels/1234/{thread}/17"),"prompt":"Check the weather","next_due_at":chrono::Utc::now()-chrono::Duration::seconds(1)});
     if let Some(schedule) = schedule {
         body["schedule"] = json!(schedule);
+    }
+    let hidden = schedule.is_none() || thread_answer == 403;
+    if hidden {
+        body["post_prompt"] = json!(false);
     }
     if let Some(chosen) = chosen {
         body["delivery_channel_id"] = json!(chosen.to_string());
@@ -1088,9 +1095,10 @@ async fn thread_prompt_lands(
             .fetch_all(&pool)
             .await
             .unwrap();
-    let name = match schedule {
-        Some(_) => created["routine"]["name"].as_str().unwrap(),
-        None => "알림",
+    let name = if hidden {
+        "알림"
+    } else {
+        "Check the weather"
     };
     let made = format!("‘{name}’ 예약 작업을 만들었어요.");
     assert_eq!(posted, [(format!("channel:{thread}"), made)]);
@@ -1106,16 +1114,24 @@ async fn thread_prompt_lands(
     let loader = RoutineScriptLoader::new().unwrap();
     let id = created["routine"]["id"].as_str().unwrap();
     let original = store.get_routine(id).await.unwrap().unwrap();
-    let tick = async || {
-        let (_, mut runs) =
-            run_due_tick(&store, &loader, Some(&port), Some(&logger), 1, auto_pause)
-                .await
-                .unwrap();
-        let outcome = runs.pop().unwrap();
-        logger.alert_consecutive_failures(&store, &outcome, 2).await;
-        outcome
+    let tick = async |port: Option<&PromptInputProbe>| {
+        let (_, mut runs) = run_due_tick(
+            &store,
+            &loader,
+            port.map(|port| port as _),
+            Some(&logger),
+            1,
+            auto_pause,
+        )
+        .await
+        .unwrap();
+        runs.pop().unwrap()
     };
-    let outcome = tick().await;
+    let retried_once = thread_answer == 403 && schedule.is_none() && !auto_pause;
+    if retried_once {
+        assert_eq!(tick(None).await.status, "failed");
+    }
+    let outcome = tick(Some(&port)).await;
     let after = store.get_routine(id).await.unwrap().unwrap();
     let result = if matches!(thread_answer, 200 | 404) {
         if thread_answer == 404 {
@@ -1131,8 +1147,8 @@ async fn thread_prompt_lands(
         if thread_answer == 503 {
             assert_eq!(after.status, "enabled");
             assert_eq!(after.next_due_at, original.next_due_at);
-            for _ in 0..2 {
-                assert_eq!(tick().await.status, "failed");
+            for port in [Some(&port), None] {
+                assert_eq!(tick(port).await.status, "failed");
             }
             let notices: Vec<(String, String)> = sqlx::query_as(
                 "SELECT target,reason_code FROM message_outbox WHERE source='routine-runtime' AND reason_code <> 'routine_attached'"
@@ -1144,17 +1160,25 @@ async fn thread_prompt_lands(
                     String::from("routine_consecutive_failures")
                 )]
             );
-        } else if auto_pause {
-            assert_eq!(after.pause_reason.as_deref(), Some("failure"));
-            assert!(after.next_due_at.is_none());
+        } else {
             let card: String = sqlx::query_scalar(
                 "SELECT content FROM message_outbox WHERE reason_code='routine_run_attention'",
             )
             .fetch_one(&pool)
             .await
             .unwrap();
-            assert!(card.contains("이 채널에 다시 켜 달라고 쓰면 돼요."));
-            assert_eq!(card.contains("시각과 함께 써 주세요."), schedule.is_none());
+            assert!(card.contains("‘알림’") && !card.contains("Check the weather"));
+            assert_eq!(
+                card.contains("이 채널에 다시 켜 달라고 쓰면 돼요."),
+                auto_pause
+            );
+            let asks_time = auto_pause && schedule.is_none();
+            assert_eq!(card.contains("시각과 함께 써 주세요."), asks_time);
+        }
+        if thread_answer == 503 {
+        } else if auto_pause {
+            assert_eq!(after.pause_reason.as_deref(), Some("failure"));
+            assert!(after.next_due_at.is_none());
         } else if schedule.is_some() {
             assert_eq!(after.status, "enabled");
             assert!(

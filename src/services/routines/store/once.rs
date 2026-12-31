@@ -18,12 +18,12 @@ impl RoutineStore {
         provider: &str,
         parent: u64,
         channel: u64,
-    ) -> Result<(String, bool)> {
+    ) -> Result<String> {
         let spec = self.run_spec(&claimed.run_id).await?;
         let one_shot = spec["one_shot"] == true;
         let origin = routine_input_origin(&claimed.routine_id, &claimed.run_id, one_shot);
         if !one_shot {
-            return Ok((origin, one_shot));
+            return Ok(origin);
         }
         let mut location = json!({"node":node(),"input_provider":provider,"input_channel_id":parent,"input_origin":origin});
         if channel != parent {
@@ -33,7 +33,7 @@ impl RoutineStore {
             WHERE id=$1 AND status='running' AND action='agent' AND lease_expires_at > clock_timestamp()")
             .bind(&claimed.run_id).bind(location).execute(self.pool()).await?;
         anyhow::ensure!(pinned.rows_affected() == 1, "lost routine input claim");
-        Ok((origin, one_shot))
+        Ok(origin)
     }
 
     pub(in crate::services::routines) async fn interrupted_input(

@@ -22,13 +22,8 @@ const DEFINITION_CONSTRAINTS: [&str; 8] = [
     "routines_source_message_requester_check",
 ];
 
-pub(super) fn shown_name<'a>(
-    name: &'a str,
-    script: &str,
-    one_shot: bool,
-    post_prompt: bool,
-) -> &'a str {
-    if script == PROMPT && one_shot && !post_prompt {
+pub(super) fn shown_name<'a>(name: &'a str, script: &str, post_prompt: bool) -> &'a str {
+    if script == PROMPT && !post_prompt {
         "알림"
     } else {
         name

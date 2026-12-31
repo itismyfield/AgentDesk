@@ -66,6 +66,7 @@ impl<'a> RoutineLogSubject<'a> {
 pub struct RoutineDiscordLogger {
     pool: Arc<PgPool>,
     bot_http: Option<Arc<dyn RoutineBotHttpPort>>,
+    failure_threshold: u32,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -82,7 +83,17 @@ pub struct RoutineDiscordLogStatus {
 
 impl RoutineDiscordLogger {
     pub fn new(pool: Arc<PgPool>, bot_http: Option<Arc<dyn RoutineBotHttpPort>>) -> Self {
-        Self { pool, bot_http }
+        let failure_threshold = crate::config::RoutinesConfig::default().max_consecutive_failures;
+        Self {
+            pool,
+            bot_http,
+            failure_threshold,
+        }
+    }
+
+    pub fn with_failure_threshold(mut self, threshold: u32) -> Self {
+        self.failure_threshold = threshold;
+        self
     }
 
     pub async fn log_routine_event_by_id(
@@ -121,7 +132,7 @@ impl RoutineDiscordLogger {
         store: &RoutineStore,
         outcome: &RoutineRunOutcome,
     ) -> RoutineDiscordLogStatus {
-        let posted = self.post_run_notice(store, outcome, 1).await;
+        let posted = self.post_run_notice(store, outcome).await;
         let skipped = posted == Ok(false);
         let status = RoutineDiscordLogStatus::from(posted);
         if !skipped {
