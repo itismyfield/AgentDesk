@@ -2301,3 +2301,54 @@ async fn imessage_retry_can_move_after_full_queue_rejection_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn sessions_show_the_latest_model_reported_for_a_codex_turn_pg() {
+    use crate::domain::ids::ChannelId;
+    use crate::server::routes::{api_transport_tests::pg_route_state, domains};
+    use crate::services::chat::{adk_session, local_api::with_scoped_for_tests};
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let state = pg_route_state(pool.clone(), None);
+    let app = domains::runtime::router(state.clone()).with_state(state);
+    let api = axum::Router::new()
+        .nest("/api", app.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+    let provider = ProviderKind::Codex;
+    let token_hash = "discord_0123456789abcdef";
+    let channel_id = ChannelId::new(7_583_281);
+    let logical = provider.build_tmux_session_name(&channel_id.to_string());
+    let key = adk_session::build_namespaced_session_key(token_hash, &provider, &logical);
+    for model in ["gpt-5.4", "gpt-5.5"] {
+        let report = adk_session::TurnStatus {
+            token_hash,
+            channel_id,
+            session_key: Some(&key),
+            name: None,
+            model: Some(model),
+            status: "working",
+            provider: &provider,
+            session_info: None,
+            tokens: None,
+            cwd: None,
+            thread_channel_id: None,
+            agent_id: None,
+            marker: adk_session::TurnMarker::Status,
+        };
+        with_scoped_for_tests(port, Some(pool.clone()), report.post()).await;
+        let (status, body) = get(&app, "/sessions").await;
+        assert_eq!(status, StatusCode::OK);
+        let sessions = body["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["session_key"], key);
+        assert_eq!(sessions[0]["model"], model);
+    }
+    server.abort();
+    drop(app);
+    pool.close().await;
+    db.drop().await;
+}
