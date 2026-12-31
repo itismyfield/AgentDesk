@@ -282,7 +282,9 @@ pub async fn fetch_recent_channel_prompt_context(
     channel_id: &str,
     limit: u64,
 ) -> Result<(Vec<ChannelTranscriptPair>, Option<RecentContextBoundary>)> {
-    fetch_channel_context(pool, channel_id, limit, false).await
+    fetch_channel_context(pool, channel_id, limit, false, None)
+        .await
+        .map(|(pairs, boundary, _)| (pairs, boundary))
 }
 
 pub async fn fetch_channel_prompt_since_clear(
@@ -290,7 +292,52 @@ pub async fn fetch_channel_prompt_since_clear(
     channel_id: &str,
     limit: u64,
 ) -> Result<(Vec<ChannelTranscriptPair>, Option<RecentContextBoundary>)> {
-    fetch_channel_context(pool, channel_id, limit, true).await
+    fetch_channel_context(pool, channel_id, limit, true, None)
+        .await
+        .map(|(pairs, boundary, _)| (pairs, boundary))
+}
+
+pub struct ClosedChannelPrompt {
+    pub channel_id: String,
+    pub pairs: Vec<ChannelTranscriptPair>,
+    pub lookup_turn: String,
+}
+
+pub async fn fetch_closed_channel_prompt(
+    pool: &PgPool,
+    agent: &str,
+    target: &str,
+    bound: &[String],
+    limit: u64,
+) -> Result<Option<ClosedChannelPrompt>> {
+    let latest = sqlx::query_scalar::<_, String>(
+        "SELECT t.channel_id FROM transcript_records t
+         WHERE t.agent_id = $1 AND t.channel_context AND t.channel_id ~ '^[1-9][0-9]*$'
+           AND BTRIM(t.user_message) <> '' AND BTRIM(t.assistant_message) <> ''
+           AND (t.channel_id = $2 OR t.channel_id <> ALL($3::text[]))
+           AND NOT EXISTS (SELECT FROM turns WHERE turn_id = t.turn_id AND NULLIF(thread_id, '') IS NOT NULL)
+           AND NOT EXISTS (SELECT FROM turns_archive WHERE turn_id = t.turn_id AND NULLIF(thread_id, '') IS NOT NULL)
+         ORDER BY t.created_at DESC, (t.channel_id = $2) DESC, t.id DESC LIMIT 1",
+    ).bind(agent).bind(target).bind(bound).fetch_optional(pool).await?;
+    let Some(channel_id) = latest.filter(|id| id != target) else {
+        return Ok(None);
+    };
+    let (mut pairs, _, turn) = fetch_channel_context(
+        pool,
+        &channel_id,
+        limit.saturating_add(1),
+        true,
+        Some((agent, target)),
+    )
+    .await?;
+    if pairs.len() > limit as usize {
+        pairs.remove(0);
+    }
+    Ok(turn.map(|lookup_turn| ClosedChannelPrompt {
+        channel_id,
+        pairs,
+        lookup_turn,
+    }))
 }
 
 async fn fetch_channel_context(
@@ -298,9 +345,15 @@ async fn fetch_channel_context(
     channel_id: &str,
     limit: u64,
     since_clear: bool,
-) -> Result<(Vec<ChannelTranscriptPair>, Option<RecentContextBoundary>)> {
+    moved: Option<(&str, &str)>,
+) -> Result<(
+    Vec<ChannelTranscriptPair>,
+    Option<RecentContextBoundary>,
+    Option<String>,
+)> {
     type Row = (
         Option<Json<RecentContextBoundary>>,
+        Option<String>,
         Option<String>,
         Option<String>,
     );
@@ -324,12 +377,15 @@ async fn fetch_channel_context(
              LEFT JOIN channel_session_clear_boundaries AS boundary
                ON boundary.channel_id = channel.id
          )
-         SELECT scope.recent_context, pair.user_message, pair.assistant_message
+         SELECT scope.recent_context, pair.user_message, pair.assistant_message, pair.turn_id
          FROM scope LEFT JOIN LATERAL (
-             SELECT transcript.user_message, transcript.assistant_message,
+             SELECT transcript.user_message, transcript.assistant_message, transcript.turn_id,
                     transcript.created_at, transcript.id
              FROM transcript_records AS transcript
              WHERE transcript.channel_id = $1 AND transcript.channel_context
+               AND ($4::text IS NULL OR transcript.agent_id = $4)
+               AND NOT EXISTS (SELECT FROM channel_session_clear_boundaries d
+                               WHERE d.channel_id = $5 AND d.cleared_at >= transcript.created_at)
                AND BTRIM(transcript.user_message) <> ''
                AND BTRIM(transcript.assistant_message) <> ''
                AND CASE WHEN scope.recent_context->>'kind' = 'cleared'
@@ -348,21 +404,24 @@ async fn fetch_channel_context(
     .bind(channel_id)
     .bind(limit.min(i64::MAX as u64) as i64)
     .bind(since_clear)
+    .bind(moved.map(|m| m.0))
+    .bind(moved.map(|m| m.1))
     .fetch_all(pool)
     .await
     .map_err(|error| anyhow!("recent channel prompt context lookup failed: {error}"))?;
-    let context = rows.first().and_then(|(context, _, _)| context.clone());
+    let context = rows.first().and_then(|r| r.0.clone());
+    let lookup = rows.last().and_then(|r| r.3.clone());
     let pairs = rows
         .into_iter()
         .rev()
-        .filter_map(|(_, user_message, assistant_message)| {
+        .filter_map(|(_, user_message, assistant_message, _)| {
             Some(ChannelTranscriptPair {
                 user_message: user_message?,
                 assistant_message: assistant_message?,
             })
         })
         .collect();
-    Ok((pairs, context.map(|Json(context)| context)))
+    Ok((pairs, context.map(|Json(context)| context), lookup))
 }
 
 pub async fn channel_edit_inputs(

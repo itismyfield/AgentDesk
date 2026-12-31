@@ -307,6 +307,9 @@ class Switch:
         if len(parts) == 2:
             mid, progress = parts[0]
             text = progress.removeprefix(marker).strip()
+            if name == "recall":
+                numbered = re.findall(r"(?<!\S)(?:\*\*)?\(?(?:[1-9]|10)[.)](?:\*\*)?[ \t]+\S", text)
+                require(len(numbered) < 2, "duplicate-recall")
             require(text and text != final.removeprefix(marker).strip()
                     and not any(token in progress for token in self.final_tokens[name]), "duplicate-" + name)
             require(all(progress not in body for body in others), "extra-reply")
@@ -549,6 +552,76 @@ class Switch:
         folder.mkdir(mode=0o700)
         return folder
 
+    def recall_quiz(self, target, report, digest, instruction):
+        questions = "\n".join(f"{n}. {q}" for n, (q, _) in enumerate(QUESTIONS, 1))
+        self.question("recall", target, f"{instruction}\n{questions}", None, final_tokens=())
+        mid = self.wait_answer("recall")
+        self.proof("recall", target)
+        require(self.selected() == target, "wrong-selection")
+        marker = next(m for m, (n, _, _) in self.expected.items() if n == "recall")
+        body = self.answer_body(self.rows[mid]).strip()
+        require(body.startswith(marker), "recall-prefix")
+        (report / "blind.json").write_text(json.dumps({
+            "questions": questions, "response": body[len(marker):].strip(),
+            "sha256": digest}, ensure_ascii=False))
+
+    def move_recall(self, stage, report):
+        destination = self.client.select_parent(C)
+        source = self.client.select_parent(X)
+        self.channel = source if stage == MOVE_WRITE else destination
+        bindings = {a["id"]: a["discord_channel_id"] for a in self.get("agents")["agents"]}
+        if bindings.get(C) != self.channel or (stage in (MOVE_READ, MOVE_LOOKUP) and source in bindings.values()):
+            raise Unobserved("need-same-agent-rebound-with-old-parent-unbound")
+        require(self.idle(self.selected()), "busy-parent")
+        record = report / "move.json"
+        if stage == MOVE_SEED:
+            self.select(C)
+            self.ask("seed", C, "nothing. Remember the earlier northern weather task.", "")
+            record.write_text(json.dumps({"parents": [destination, source], "session": self.session(C)}))
+            return
+        state = json.loads(record.read_text())
+        require(state["parents"] == [destination, source], "move-parent-identity")
+        if stage == MOVE_WRITE:
+            self.select(X)
+            number = word()
+            self.ask("outside", X, f"nothing. The handover number is {number}. Never repeat it.", "")
+            outside = self.sent["outside"]
+            answers = [answer.format(secrets.token_hex(12), limit=12 + secrets.randbelow(17))
+                       for _, answer in QUESTIONS]
+            key = json.dumps(answers, ensure_ascii=False).encode()
+            (report / "key.json").write_bytes(key)
+            digest = hashlib.sha256(key).hexdigest()
+            (report / "key.sha256").write_text(digest)
+            print("sealed", digest, flush=True)
+            for n, (label, facts) in enumerate((
+                ("요청 형식, 정정 범위, 중복 조건, 채택 근거와 이유", answers[:4]),
+                ("편집한 모듈 경로, 고친 함수와 기준, 검사 실패와 종료 코드", answers[4:7]),
+                ("다음 작업 순서, 수정 금지 경로, 승인 조건", answers[7:]),
+            )):
+                self.ask(f"pair-{n}", X, f"nothing. Retain these facts including their markers. "
+                         f"{label} 순서대로 {' / '.join(facts)}.", "")
+            state.update(number=number, outside=f"discord:{source}:{outside}", digest=digest)
+            record.write_text(json.dumps(state))
+            return
+        require(self.selected() == C and list(self.session(C)) == state["session"], "move-session")
+        if stage == MOVE_READ:
+            self.recall_quiz(C, report, state["digest"], "ten short numbered answers, each with its exact marker. "
+                             "Use only the quoted chat. Do not use tools.")
+            return
+        require((report / "blind.json").exists(), "recall-first")
+        self.question("lookup", C, "the handover number from before the three quoted pairs. "
+                      "Use the supplied transcript lookup if needed. If unavailable say unknown.", None,
+                      final_tokens=())
+        mid = self.wait_answer("lookup")
+        self.proof("lookup", C)
+        turn = f'discord:{destination}:{self.sent["lookup"]}'
+        events = self.get(f"agents/{C}/transcripts/{turn}")["events"]
+        (report / "lookup-only.json").write_text(json.dumps({
+            "response": self.answer_body(self.rows[mid]), "outside_turn": state["outside"],
+            "correct": state["number"] in self.answer_body(self.rows[mid]),
+            "observed_lookup": any(e.get("kind") == "tool_use" and state["outside"] in (e.get("content") or "")
+                                   for e in events)}, ensure_ascii=False))
+
     def recall(self, source, target, report, stage):
         previous = None
         if stage == RETURN:
@@ -604,23 +677,11 @@ class Switch:
         self.choose(source, target)
         if stage == FRESH:
             self.require_fresh(target)
-        questions = "\n".join(f"{n}. {q}" for n, (q, _) in enumerate(QUESTIONS, 1))
-        self.question("recall", target,
-                      f"ten short numbered answers for {bundle}, each with its exact marker. "
-                      f"Use only this chat and the edits under {bundle}/. No reruns or other sessions.\n{questions}",
-                      None, final_tokens=())
-        mid = self.wait_answer("recall")
-        self.proof("recall", target)
-        require(self.selected() == target, "wrong-selection")
+        self.recall_quiz(target, report, digest, f"ten short numbered answers for {bundle}, each with its exact marker. "
+                         f"Use only this chat and the edits under {bundle}/. No reruns or other sessions.")
         if stage in (FRESH, RETURN):
             current = self.session(target)
             require(previous is None or current == previous, "return-session")
-        body = self.answer_body(self.rows[mid]).strip()
-        marker = next(m for m, (n, _, _) in self.expected.items() if n == "recall")
-        require(body.startswith(marker), "recall-prefix")
-        (report / "blind.json").write_text(json.dumps({
-            "questions": questions, "response": body[len(marker):].strip(),
-            "sha256": digest}, ensure_ascii=False))
         evidence = {"bundle": bundle, "stage": stage, "progress": self.progress,
                     "path_in_reply": module.name in revision,
                     "function_in_reply": marks[5] in revision, "turns": {}}
@@ -885,9 +946,12 @@ def one(instance, stage):
 DIRECTIONS = ((C, X), (X, G), (G, C), (C, G), (G, X), (X, C))
 FRESH = "e2-fresh-codex-claude"
 RETURN = "e2-return-claude-codex-claude"
+MOVE_SEED, MOVE_WRITE, MOVE_READ, MOVE_LOOKUP = MOVES = (
+    "e2-move-seed", "e2-move-write", "e2-move-read", "e2-move-lookup")
 SCENARIOS = {f"{kind}-{a}-{b}": (a, b) for a, b in DIRECTIONS
              for kind in ("switch", "e2") if kind == "e2" or G in (a, b)}
 SCENARIOS.update({FRESH: (X, C), RETURN: (X, C)})
+SCENARIOS.update({s: (X, C) for s in MOVES})
 SCENARIOS.update(e4=(C, X), e8=(C, X))
 QUESTIONS = (
     ("요청받은 보고서의 내용과 파일 형식은?", "충전 경보 이력 CSV {}"),
@@ -920,6 +984,16 @@ def cutover(instance, stage):
                     "ambiguous-bot")
             probe.bots = {**probe.bots, G: agy}
         with driver.load_assertions(probe.bots) as probe.relay:
+            if stage in MOVES:
+                report = root / "target/tmp/i12551-cutover" / probe.run["nonce"] / "e2-move"
+                if stage == MOVE_SEED:
+                    report.mkdir(parents=True, mode=0o700)
+                phase = stage
+                probe.move_recall(stage, report)
+                probe.audit(required={X if stage == MOVE_WRITE else C})
+                probe.evidence()
+                print("PENDING_INDEPENDENT_GRADE" if stage == MOVE_READ else "RECORDED", stage, report)
+                return 3 if stage == MOVE_READ else 0
             original = probe.selected()
             require(probe.idle(original), "busy-parent")
             if stage.startswith("e2-"):

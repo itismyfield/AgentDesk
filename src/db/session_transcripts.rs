@@ -16,10 +16,11 @@ pub use event::{SessionTranscriptEvent, SessionTranscriptEventKind};
 mod channel_clear_boundary;
 pub(crate) use channel_clear_boundary::record_native_context_boundary_tx;
 pub use channel_clear_boundary::{
-    PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
+    ClosedChannelPrompt, PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     SESSION_ROTATION_ATTEMPTS, at_clear_request, channel_edit_inputs, clear_request_floor,
-    defer_channel_clear, fetch_channel_prompt_since_clear, fetch_recent_channel_prompt_context,
-    record_recent_context_boundary, record_terminal_clear, without_context_restore,
+    defer_channel_clear, fetch_channel_prompt_since_clear, fetch_closed_channel_prompt,
+    fetch_recent_channel_prompt_context, record_recent_context_boundary, record_terminal_clear,
+    without_context_restore,
 };
 
 #[derive(Debug, Clone)]
@@ -796,6 +797,93 @@ fn normalize_events(events: &[SessionTranscriptEvent]) -> Vec<SessionTranscriptE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod moved_parent {
+        use super::*;
+        use clear_fence_pg_tests::{CLEARED, create_pool, entry};
+
+        async fn save_pair(pool: &PgPool, channel: &str, turn: &str, agent: &str) -> Result<()> {
+            let mut row = entry(turn, channel, 0);
+            row.turn_started_at_millis = None;
+            row.agent_id = Some(agent);
+            row.session_key = None;
+            row.user_message = turn;
+            assert!(persist_turn_db(Some(pool), row).await?);
+            Ok(())
+        }
+
+        async fn moved(pool: &PgPool) -> Result<Option<ClosedChannelPrompt>> {
+            fetch_closed_channel_prompt(pool, "reader", "22", &["22".into(), "33".into()], 3).await
+        }
+
+        #[tokio::test]
+        async fn resumed_parent_quotes_three_recent_pairs_from_closed_channel() -> Result<()> {
+            let (db, pool) = create_pool().await;
+            save_pair(&pool, "22", "old-session", "reader").await?;
+            for turn in ["before", "a", "b", "c"] {
+                save_pair(&pool, "11", turn, "reader").await?;
+            }
+            save_pair(&pool, "33", "still-bound", "reader").await?;
+            save_pair(&pool, "11", "other-agent", "other").await?;
+            let old = moved(&pool)
+                .await?
+                .ok_or_else(|| anyhow!("closed channel"))?;
+            assert_eq!(old.channel_id, "11");
+            assert_eq!(old.lookup_turn, "before");
+            assert_eq!(
+                old.pairs
+                    .iter()
+                    .map(|p| p.user_message.as_str())
+                    .collect::<Vec<_>>(),
+                ["a", "b", "c"]
+            );
+            pool.close().await;
+            db.drop().await;
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn second_message_does_not_repeat_closed_channel_context() -> Result<()> {
+            let (db, pool) = create_pool().await;
+            save_pair(&pool, "11", "a", "reader").await?;
+            assert!(moved(&pool).await?.is_some());
+            assert!(moved(&pool).await?.is_some());
+            save_pair(&pool, "22", "first-answer", "reader").await?;
+            assert!(moved(&pool).await?.is_none());
+            pool.close().await;
+            db.drop().await;
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn newer_destination_skips_closed_channel_context() -> Result<()> {
+            let (db, pool) = create_pool().await;
+            save_pair(&pool, "11", "a", "reader").await?;
+            save_pair(&pool, "22", "b", "reader").await?;
+            save_pair(&pool, "44", "c", "other").await?;
+            assert!(moved(&pool).await?.is_none());
+            pool.close().await;
+            db.drop().await;
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn neither_channel_can_restore_before_clear() -> Result<()> {
+            let (db, pool) = create_pool().await;
+            save_pair(&pool, "11", "before", "reader").await?;
+            record_recent_context_boundary(Some(&pool), "11", &CLEARED).await?;
+            assert!(moved(&pool).await?.is_none());
+            save_pair(&pool, "11", "after", "reader").await?;
+            let old = moved(&pool).await?.ok_or_else(|| anyhow!("post-clear"))?;
+            assert_eq!(old.lookup_turn, "after");
+            assert_eq!(old.pairs.len(), 1);
+            record_recent_context_boundary(Some(&pool), "22", &CLEARED).await?;
+            assert!(moved(&pool).await?.is_none());
+            pool.close().await;
+            db.drop().await;
+            Ok(())
+        }
+    }
 
     #[tokio::test]
     async fn late_native_completion_does_not_overwrite_a_same_turn_successor_pg() -> Result<()> {
