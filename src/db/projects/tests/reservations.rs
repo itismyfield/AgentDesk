@@ -970,3 +970,173 @@ async fn owner_device_hold_ignores_member_expired_and_revoked_sessions_pg() {
     );
     lab.close().await;
 }
+
+async fn repairs() -> Lab {
+    let mut lab = Lab::new().await;
+    let tools = &mut lab.workspaces.get_mut("lab").unwrap().tools;
+    let deploy = tools["join"].clone();
+    tools.insert("deploy_release".to_owned(), deploy);
+    lab.pipelines["code"] = json!({"pipeline":"code","release_after":"merge","roles":{
+        "designer":[{"agent":"lab-agent","provider":"claude"}],
+        "implementer":[{"agent":"lab-agent","provider":"claude"}],
+        "reviewer":[{"agent":"lab-agent","provider":"codex"}]
+    },"stages":[
+        {"id":"design","name":"설계","run":{"agent":"designer","brief":"설계한다"},"outputs":{"doc":"data"}},
+        {"id":"design_review","name":"설계 리뷰","judges":"design","run":{"agent":"reviewer","brief":"읽는다"},"criteria":"acceptance"},
+        {"id":"implement","name":"구현","needs":["design"],"run":{"agent":"implementer","brief":"고친다"},"outputs":{"commit":"commit"}},
+        {"id":"merge","name":"병합","needs":["implement"],"run":{"tool":"merge"},"outputs":{"main":"data"}},
+        {"id":"deploy","name":"배포","needs":["merge"],"run":{"tool":"deploy_release"},"outputs":{"rollout":"data"}},
+        {"id":"verify","name":"검증","judges":"deploy","needs":["merge"],"run":{"tool":"check"},
+         "pass":[{"measure":"score","op":">=","value":5}],"on_fail":"implement"}
+    ]});
+    lab.project("code", "code").await;
+    lab
+}
+
+async fn repair(lab: &Lab, id: &str, text: &str) -> Uuid {
+    let item = json!({"id":id,"title":"수리","priority":"1","repo":"org/repo","issue_number":7,
+        "acceptance":[{"id":"done","text":text}]});
+    let item = serde_json::from_value(item).unwrap();
+    let item = items::create(&lab.pool, "code", item, ME).await.unwrap();
+    item.uid
+}
+
+async fn design(lab: &Lab, uid: Uuid, doc: u32) {
+    lab.finish(uid, "design", "", made(json!({"doc":doc})))
+        .await;
+    let marks = json!([{"id":"done","pass":true,"reason":"확인"}]);
+    let report = json!({"status":"ok","criteria":marks});
+    lab.finish(uid, "design_review", "", report).await;
+}
+
+async fn ship(lab: &Lab, uid: Uuid, round: u32, score: u32) {
+    let commit = made(json!({"commit":format!("{round:040x}")}));
+    lab.finish(uid, "implement", "", commit).await;
+    lab.finish(uid, "merge", "", made(json!({"main":round})))
+        .await;
+    lab.finish(uid, "deploy", "", made(json!({"rollout":round})))
+        .await;
+    let checked = json!({"status":"ok","measures":{"score":score}});
+    lab.finish(uid, "verify", "", checked).await;
+}
+
+async fn held(lab: &Lab, uid: Uuid) -> Vec<Value> {
+    let (plan, runs) = lab.plan(uid).await;
+    assert!(runs.is_empty(), "{runs:?}");
+    plan.waiting.iter().map(|w| json!(w.reason)).collect()
+}
+
+#[tokio::test]
+async fn repeat_reason_precedes_the_first_design_pg() {
+    let lab = repairs().await;
+    let first = repair(&lab, "first", "저장").await;
+    design(&lab, first, 1).await;
+    ship(&lab, first, 1, 9).await;
+    let again = repair(&lab, "again", "저장").await;
+    assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
+    lab.close().await;
+}
+
+async fn explain_failure(lab: &Lab) {
+    let revision = lab.view("code", "again").await.item.revision;
+    let why = json!({"input":{"repeat_reason":"다시 켠 뒤의 처리를 빠뜨렸다"}});
+    let why = why.as_object().unwrap().clone();
+    let at = ("code", "again");
+    control::patch(&lab.pool, &lab.workspaces, at, revision, why, ME)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_second_item_for_a_deployed_criterion_starts_after_saying_why_the_first_fix_failed_pg() {
+    let lab = repairs().await;
+    let first = repair(&lab, "first", "알림이 온다").await;
+    design(&lab, first, 1).await;
+    ship(&lab, first, 1, 9).await;
+    let other = repair(&lab, "other", "소리가 난다").await;
+    design(&lab, other, 2).await;
+    lab.start(other, "implement", "").await;
+    let again = repair(&lab, "again", "알림이  온다").await;
+    assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
+    explain_failure(&lab).await;
+    design(&lab, again, 3).await;
+    lab.start(again, "implement", "").await;
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_twice_deployed_fix_is_not_implemented_again_without_a_newly_reviewed_design_pg() {
+    let lab = repairs().await;
+    let uid = repair(&lab, "fix", "알림이 온다").await;
+    design(&lab, uid, 1).await;
+    ship(&lab, uid, 1, 1).await;
+    ship(&lab, uid, 2, 1).await;
+    assert_eq!(held(&lab, uid).await, [json!("repeat_design")]);
+    let redo = Action::Redo {
+        stage: "design".to_owned(),
+        key: String::new(),
+        reason: "두 번 못 막았다".to_owned(),
+    };
+    let at = ("code", "fix");
+    act(&lab.pool, &lab.workspaces, at, &redo, ME)
+        .await
+        .unwrap();
+    design(&lab, uid, 2).await;
+    lab.start(uid, "implement", "").await;
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn review_of_another_criterion_cannot_unlock_a_fix_pg() {
+    let lab = repairs().await;
+    let a = repair(&lab, "save", "저장").await;
+    design(&lab, a, 1).await;
+    ship(&lab, a, 1, 1).await;
+    ship(&lab, a, 2, 1).await;
+    assert_eq!(held(&lab, a).await, [json!("repeat_design")]);
+    let b = repair(&lab, "restore", "복구").await;
+    design(&lab, b, 2).await;
+    assert_eq!(held(&lab, a).await, [json!("repeat_design")]);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn after_two_deployments_a_new_item_needs_a_reason_before_design_pg() {
+    let lab = repairs().await;
+    let a = repair(&lab, "first", "저장").await;
+    design(&lab, a, 1).await;
+    ship(&lab, a, 1, 1).await;
+    ship(&lab, a, 2, 9).await;
+    let b = repair(&lab, "again", "저장").await;
+    assert_eq!(held(&lab, b).await, [json!("repeat_reason")]);
+    explain_failure(&lab).await;
+    design(&lab, b, 2).await;
+    lab.start(b, "implement", "").await;
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn separate_criteria_do_not_add_up_to_two_fixes_pg() {
+    let mut lab = repairs().await;
+    for (id, text, n) in [("save", "저장", 1), ("restore", "복구", 2)] {
+        let uid = repair(&lab, id, text).await;
+        design(&lab, uid, n).await;
+        ship(&lab, uid, n, 9).await;
+    }
+    lab.pipelines["direct"] = json!({
+        "pipeline":"direct",
+        "roles":{"implementer":[{"agent":"lab-agent","provider":"claude"}]},
+        "stages":[{"id":"implement","name":"구현",
+            "run":{"agent":"implementer","brief":"고친다"},
+            "outputs":{"commit":"commit"}}]
+    });
+    lab.project("direct", "direct").await;
+    let data = json!({"id":"both","title":"수리","priority":"1",
+        "repo":"org/repo","issue_number":7,
+        "acceptance":[{"id":"a","text":"저장"},{"id":"b","text":"복구"}],
+        "input":{"repeat_reason":"두 고침에서 재시작 뒤의 처리를 빠뜨렸다"}});
+    let input = serde_json::from_value(data).unwrap();
+    let both = items::create(&lab.pool, "direct", input, ME).await.unwrap();
+    lab.start(both.uid, "implement", "").await;
+    lab.close().await;
+}
