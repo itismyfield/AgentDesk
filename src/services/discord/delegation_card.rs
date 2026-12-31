@@ -518,7 +518,8 @@ async fn routine_card_terminal(
         Some((status, false, paused_at, done, error, scheduled))
             if matches!(status.as_str(), "failed" | "interrupted" | "skipped") =>
         {
-            let failure = failure_reason(error.as_deref());
+            let failure =
+                failure_reason(error.as_deref(), "예약 실행을 시작하거나 마치지 못했어요.");
             let reason = if let Some(paused_at) = paused_at {
                 let seconds = crate::config::snapshot()
                     .map_or(0, |config| config.routines.failure_pause_auto_resume_secs);

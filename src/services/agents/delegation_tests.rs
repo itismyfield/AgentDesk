@@ -90,16 +90,17 @@ async fn caller_result_wakes_requester_and_preserves_transcript_parent_pg() {
     assert_eq!(waker.wakes.lock().unwrap()[0].1, 7000001);
     let marker:bool=sqlx::query_scalar("SELECT EXISTS (SELECT FROM audit_logs WHERE entity_type='delegation_result' AND entity_id=$1 AND action LIKE '%(turn discord:7340901:6)')").bind(caller_id).fetch_one(&pool).await.unwrap();
     assert!(marker);
-    use adk_runtime::services::transcript_view::list_transcripts_pg;
+    use adk_runtime::services::transcript_view::{TranscriptListOptions, list_transcripts_page_pg};
     sqlx::query("INSERT INTO session_transcripts (turn_id, agent_id) VALUES ($1, 'worker-a')")
         .bind(caller_turn)
         .execute(&pool)
         .await
         .unwrap();
     let child = json!(
-        list_transcripts_pg(&pool, "worker-a", 1, None)
+        list_transcripts_page_pg(&pool, "worker-a", TranscriptListOptions::full(1, None))
             .await
             .unwrap()
+            .transcripts
     );
     assert_eq!(child[0]["parent_turn_id"], "discord:7000001:15");
     let (joined, _) = admit_origin(&pool, "requester", "worker-a", true, None, None)
@@ -117,9 +118,10 @@ async fn caller_result_wakes_requester_and_preserves_transcript_parent_pg() {
     let extra = metadata_receipt_origins(joined.as_ref()).next().unwrap();
     end_turn(&pool, caller_turn, &[&extra], TerminalOutcome::Completed).await;
     let merged = json!(
-        list_transcripts_pg(&pool, "worker-a", 1, None)
+        list_transcripts_page_pg(&pool, "worker-a", TranscriptListOptions::full(1, None))
             .await
             .unwrap()
+            .transcripts
     );
     assert_eq!(merged[0]["turn_id"], caller_turn);
     assert!(merged[0].get("parent_turn_id").is_none());

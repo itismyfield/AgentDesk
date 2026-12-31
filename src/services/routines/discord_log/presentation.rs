@@ -18,14 +18,17 @@ pub fn resume_guidance(scheduled: bool) -> &'static str {
 }
 
 pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> String {
+    let name = compact(public_name(routine), 80);
+    let resume = resume_hint(routine);
+    format!("‘{name}’ {summary}{resume}\n{ROUTINE_HISTORY_GUIDANCE}")
+}
+
+fn resume_hint(routine: &RoutineRecord) -> String {
     let resumable = routine.status == "paused"
         && routine.pause_reason.as_deref() != Some(PAUSE_REASON_DECISION);
-    let resume = resumable.then(|| resume_guidance(routine.schedule.is_some()).to_owned() + "\n");
-    let resume = resume.unwrap_or_default();
-    format!(
-        "‘{}’ {summary}\n{resume}{ROUTINE_HISTORY_GUIDANCE}",
-        compact(public_name(routine), 80)
-    )
+    resumable
+        .then(|| format!("\n{}", resume_guidance(routine.schedule.is_some())))
+        .unwrap_or_default()
 }
 
 impl RoutineDiscordLogger {
@@ -85,30 +88,24 @@ impl RoutineDiscordLogger {
             return Ok(false);
         }
         let thread = attention == AttentionTarget::Thread;
-        let failure_paused = routine.status == "paused"
+        let include_run = !has_card
+            && routine.status == "paused"
             && (thread || routine.pause_reason.as_deref() == Some(PAUSE_REASON_FAILURE));
         let mut repeated = false;
         let message = match status.as_str() {
             "failed" => {
-                let (count, fresh, lookup_retry, error) = failure_streak(
-                    &self.pool,
-                    &routine.id,
-                    run_id,
-                    !thread,
-                    failure_paused && !has_card,
-                )
-                .await
-                .map_err(|error| error.to_string())?;
+                let streak = failure_streak(&self.pool, &routine.id, run_id, !thread, include_run);
+                let (count, fresh, lookup_retry, error) =
+                    streak.await.map_err(|e| e.to_string())?;
                 let threshold = self.failure_threshold;
                 repeated = threshold > 1 && count == i64::from(threshold);
                 let first = !has_card && !lookup_retry && (fresh == 1 || once && fresh > 1);
-                if !repeated && !first {
-                    return Ok(false);
-                }
                 let summary = if repeated {
-                    format!("{threshold}번 연속으로 실행에 실패했어요.\n마지막 실패 이유: ")
-                } else {
+                    format!("{threshold}번 연속 실패했어요.\n마지막 실패 이유: ")
+                } else if first {
                     "실행에 실패했어요.\n실패 이유: ".to_owned()
+                } else {
+                    return Ok(false);
                 };
                 let next = match routine.status.as_str() {
                     "paused" => "\n예약 작업이 멈췄어요.",
@@ -117,8 +114,11 @@ impl RoutineDiscordLogger {
                     }
                     _ => "",
                 };
-                let reason = failure_reason(error.as_deref().or(outcome.error.as_deref()));
-                attention_message(routine, &format!("{summary}{reason}{next}"))
+                let error = error.as_deref().or(outcome.error.as_deref());
+                let reason = failure_reason(error, "알 수 없어요.");
+                let name = super::super::text::compact_multiline(public_name(routine), 80);
+                let resume = resume_hint(routine);
+                format!("### {name}\n{summary}{reason}{next}{resume}")
             }
             "paused" if !has_card => attention_message(routine, "예약 작업이 멈췄어요."),
             _ => return Ok(false),
@@ -127,11 +127,8 @@ impl RoutineDiscordLogger {
             (RUN_ATTENTION_REASON, "attention", LogDedupe::Persistent)
         } else {
             let ttl = LogDedupe::AlertTtl(CONSECUTIVE_FAILURES_ALERT_TTL_SECS);
-            (
-                CONSECUTIVE_FAILURES_REASON_CODE,
-                "consecutive_failures",
-                ttl,
-            )
+            let reason = CONSECUTIVE_FAILURES_REASON_CODE;
+            (reason, "consecutive_failures", ttl)
         };
         let subject = self
             .run_log_subject(store, routine, run_id, attention)

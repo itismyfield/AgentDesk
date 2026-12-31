@@ -215,7 +215,7 @@ pub struct TurnViewStartRecord {
 }
 
 impl TurnViewStartRecord {
-    pub(in crate::services::chat) fn delivered(self) -> bool {
+    pub fn delivered(self) -> bool {
         self.delivered
     }
 

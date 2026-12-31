@@ -346,7 +346,7 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
     assert_eq!(queued.as_deref(), Some("channel:1696981466667000000"));
     let notices = routine_notices(&pool).await;
     assert_eq!(notices.len(), 1);
-    assert!(notices[0].contains("실패 이유: 웹 페이지를 열 수 없어요.\n"));
+    assert!(notices[0].contains("실패 이유: 웹 페이지를 열 수 없어요."));
     let owner = routine_thread_delivery_bot(&pool, &bots, 1696981466667000000).await;
     assert_eq!(
         owner.expect("routine thread").expect("readable parent"),
@@ -418,7 +418,8 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         (Some("codex"), "6553003"),
     ] {
         let saved_thread = "1696981466667000001";
-        let new = new_routine("channel-alert", Some("alert-agent"), Some(saved_thread));
+        let mut new = new_routine("channel-alert", Some("alert-agent"), Some(saved_thread));
+        new.name = format!("날씨\n{}", "가".repeat(90));
         let definition = ExecutionDefinition {
             mode: RoutineExecutionMode::Channel,
             runner: RunnerSpec::quickjs(new.script_ref.as_deref().unwrap()),
@@ -518,7 +519,7 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
             .bind(format!("routine:{}:%", routine.id)).bind(threshold).fetch_all(&pool).await.unwrap();
         let retry = "예약은 켜져 있고 다음 시각에 다시 해요";
         assert!(messages[0].contains("웹 페이지를 열 수 없어요.") && messages[0].contains(retry));
-        assert!(messages[0].contains("실행 기록") && !messages[0].contains("503"));
+        assert!(!messages[0].contains("실행 기록") && !messages[0].contains("503"));
         assert!(messages[1].contains("예약 작업이 멈췄어요."));
         assert!(!messages[1].contains(retry) && !messages[1].contains("fixture failure"));
         assert!(store.resume_routine(&routine.id, None).await.unwrap());
@@ -593,8 +594,9 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         check(&expected).await;
         let notices = routine_notices(&pool).await;
         let stopped = notices.last().unwrap();
-        assert!(stopped.contains("‘channel-alert’"));
-        assert!(stopped.contains("멈췄어요.\n이 채널에 다시 켜 달라고 쓰면 돼요.\n대시보드"));
+        let heading = format!("### 날씨 / {}...\n실행에 실패했어요.\n", "가".repeat(75));
+        assert!(stopped.starts_with(&heading), "{stopped}");
+        assert!(stopped.ends_with("멈췄어요.\n이 채널에 다시 켜 달라고 쓰면 돼요."));
         assert!(stopped.contains("실패 이유: 예약 조건을"));
     }
     pool.close().await;
@@ -662,7 +664,7 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     fail_once().await;
     let notices = routine_notices(&pool).await;
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("실패 이유:"));
+    assert!(notices[0].contains("\n실행에 실패했어요.\n실패 이유: 알 수 없어요."));
     make_due().await;
 
     let (_, outcomes) = run_due_tick(&store, &loader, None, Some(&logger), 10, false)
@@ -677,7 +679,9 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     fail_once().await;
     let notices = routine_notices(&pool).await;
     assert_eq!(notices.len(), 2, "{notices:?}");
-    assert!(notices[1].contains("3번 연속으로") && notices[1].contains("마지막 실패 이유:"));
+    assert!(
+        notices[1].contains("\n3번 연속 실패했어요.\n") && notices[1].contains("마지막 실패 이유:")
+    );
 
     make_due().await;
     let run = store.claim_due_runs(1).await.unwrap().pop().unwrap();

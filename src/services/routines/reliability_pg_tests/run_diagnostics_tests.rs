@@ -283,7 +283,17 @@ async fn i8117_failed_paused_notices_are_safe_and_nonturn_pg() {
             "one notice per run"
         );
         let (text, reason) = notices.last().unwrap();
-        assert!(text.contains("대시보드의 ‘루틴’ 화면"), "{text}");
+        assert_eq!(
+            text.contains("대시보드의 ‘루틴’ 화면"),
+            status == "paused",
+            "{text}"
+        );
+        if status == "failed" {
+            assert!(
+                text.starts_with("### failed\n실행에 실패했어요.\n실패 이유: 알 수 없어요."),
+                "{text}"
+            );
+        }
         for raw in [
             "raw-error-fixture",
             "raw-preview-fixture",

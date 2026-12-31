@@ -317,16 +317,18 @@ mod tests {
 
     #[test]
     fn operational_alert_delivery_adds_non_turn_provenance() {
-        for (reason, title) in [
-            ("routine_consecutive_failures", "예약 작업 확인"),
-            ("routine_run_attention", "예약 작업 확인"),
-            ("routine_paused", "예약 작업 멈춤"),
-            ("routine_paused_stale", "예약 작업 멈춤"),
+        for (reason, content, title) in [
+            ("routine_consecutive_failures", "### 날씨\n본문", "날씨"),
+            ("routine_run_attention", "### 알림\n본문", "알림"),
+            ("routine_run_attention", "###   \n본문", "예약 작업 확인"),
+            ("routine_run_attention", "본문", "예약 작업 확인"),
+            ("routine_paused", "본문", "예약 작업 멈춤"),
+            ("routine_paused_stale", "본문", "예약 작업 멈춤"),
         ] {
             let row = super::PendingMessageOutboxRow {
                 id: 1,
                 target: String::new(),
-                content: String::new(),
+                content: content.into(),
                 bot: String::new(),
                 source: "routine-runtime".into(),
                 reason_code: Some(reason.into()),
@@ -335,10 +337,9 @@ mod tests {
                 claim_owner: String::new(),
                 claimed_at: chrono::DateTime::from_timestamp(1700000000, 0).unwrap(),
             };
-            assert_eq!(
-                super::routing_notice::notice_title(&row).as_deref(),
-                Some(format!("{title} · <t:1700000000:t>").as_str())
-            );
+            let (heading, body) = super::routing_notice::notice(&row).unwrap();
+            assert_eq!(heading, format!("{title} · <t:1700000000:t>"));
+            assert_eq!(body, "본문");
         }
         let routine = delivery_content(
             "루틴 실패 · 실행 이력 /routines",

@@ -1026,7 +1026,6 @@ mod catch_up_recovery_tests {
     };
     use super::retry_state::merge_catch_up_retry_checkpoint;
     use super::{
-        super::shared_state::catch_up_retry::take_catch_up_retry_checkpoint_after_queue_drain,
         CATCH_UP_RECENT_MAX_PAGES, CATCH_UP_RETRY_DEFERRED_REARM_LIMIT,
         CATCH_UP_SCAN_PACE_DEFAULT_MS, CatchUpClassification, CatchUpDeps, CatchUpDiscordApi,
         CatchUpFetchMode, CatchUpMessageView, CatchUpRetryScanDecision, CatchUpRetryState,
@@ -1840,7 +1839,13 @@ mod catch_up_recovery_tests {
         assert!(hold.is_exhausted_hold());
         assert_eq!((hold.checkpoint, hold.armed_at), (checkpoint, armed_at));
         assert!(collect_catch_up_retry_pending_channels(&shared).is_empty());
-        assert!(take_catch_up_retry_checkpoint_after_queue_drain(&shared, channel_id, 0).is_none());
+        assert_eq!(
+            shared
+                .catch_up_retry_pending
+                .get(&channel_id)
+                .map(|state| *state),
+            Some(hold)
+        );
         shared.catch_up_retry_pending.remove(&channel_id);
 
         let almost = CatchUpRetryState {

@@ -638,7 +638,7 @@ jobs:
     # explicitly selected and enforced through the required-context judge.
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       SCCACHE_GHA_ENABLED: "true"
       # Cross-OS failures need compiler/test diagnostics, not native debug
@@ -716,7 +716,7 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 95
+    timeout-minutes: 80
     env:
       SCCACHE_GHA_ENABLED: "true"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -770,7 +770,7 @@ jobs:
       - name: Writer namespace exact Windows targets
         if: runner.os == 'Windows'
         # Healthy runs took 24-46 min on 2026-10-15/16 and three PRs were cut at 45.
-        timeout-minutes: 60
+        timeout-minutes: 50
         shell: bash
         env:
           BASH_ENV: /dev/null
@@ -823,7 +823,7 @@ jobs:
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) &&
       vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-24.04"]') }}
     # Timeout, permissions and checkout depth stay equal to CI Main's rust_build, which hardening compares.
-    timeout-minutes: 100
+    timeout-minutes: 80
     permissions:
       actions: read
       contents: read
@@ -969,7 +969,7 @@ jobs:
     needs: [changes, rust_build]
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     permissions:
       actions: read
       contents: read
@@ -1278,7 +1278,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py b5708248090f5448ca14e3466a35216fdb384ff91df816dd3bbc636be34f789c
-          pin scripts/check-ci-runner-hardening.sh 08a916d2a1829290f97d03e2080dcd7eb4b1ccd8582e48443abb145d8c353350
+          pin scripts/check-ci-runner-hardening.sh 5c3cbfafb2fd5ce99f6d5e484155189a332811a9fa0170b6d526b0709bef878d
           scripts/check-ci-runner-hardening.sh
       - name: Mark cancelled run
         id: cancellation
@@ -1298,7 +1298,7 @@ jobs:
     needs: [changes, rust_build]
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 45
     env:
       RUST_BACKTRACE: 1
       POSTGRES_SERVICE_IMAGE: postgres:15
@@ -1759,7 +1759,7 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 50
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -1830,7 +1830,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
         shell: bash
-        timeout-minutes: 75
+        timeout-minutes: 35
         run: bash scripts/run_relay_authority_mutations.sh
       - name: End runner memory step
         if: always()

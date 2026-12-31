@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn tui_launch_disables_update_checks_and_requests_reasoning_summaries() {
-    let args = codex_tui_option_args(&CodexLaunchOptions::new("prompt"));
+    let args = tui_option_args(&CodexLaunchOptions::new("prompt"), false);
     for setting in [
         "check_for_update_on_startup=false",
         "model_reasoning_summary=detailed",
@@ -41,7 +41,7 @@ fn managed_project_trust_is_exact_and_tui_only() {
             let options = CodexLaunchOptions::new("prompt")
                 .with_cwd(cwd.to_str())
                 .with_resume_session_id(resume);
-            let args = codex_tui_option_args(&options);
+            let args = tui_option_args(&options, false);
             let value = args
                 .windows(2)
                 .find(|pair| pair[0] == "-c" && pair[1].starts_with("projects="))
@@ -86,7 +86,10 @@ fn managed_project_trust_rejects_escapes_and_external_git_root() {
         root.path().join("workspaces/project"),
         root.path().join("workspaces/missing"),
     ] {
-        let args = codex_tui_option_args(&CodexLaunchOptions::new("prompt").with_cwd(cwd.to_str()));
+        let args = tui_option_args(
+            &CodexLaunchOptions::new("prompt").with_cwd(cwd.to_str()),
+            false,
+        );
         assert!(
             !args.iter().any(|arg| arg.starts_with("projects=")),
             "{}",
@@ -117,10 +120,11 @@ fn managed_project_trust_roundtrips_through_launch_script_without_config_writes(
     std::fs::write(&cli, "#!/bin/sh\nprintf '%s\\0' \"$@\"\n").unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
     for resume in [None, Some("native-session")] {
-        let args = codex_tui_option_args(
+        let args = tui_option_args(
             &CodexLaunchOptions::new("--literal 'prompt'")
                 .with_cwd(cwd.to_str())
                 .with_resume_session_id(resume),
+            false,
         );
         let script = render_codex_tui_launch_script("", cli.to_str().unwrap(), &args);
         let output = std::process::Command::new("bash")
@@ -193,7 +197,10 @@ fn project_trust_requires_registered_roots_or_their_git_worktrees() {
         (&nested, false),
         (&other, false),
     ] {
-        let args = codex_tui_option_args(&CodexLaunchOptions::new("prompt").with_cwd(cwd.to_str()));
+        let args = tui_option_args(
+            &CodexLaunchOptions::new("prompt").with_cwd(cwd.to_str()),
+            false,
+        );
         let mut agy = crate::services::agy_acp::Launch {
             program: "agy".into(),
             resolution: None,

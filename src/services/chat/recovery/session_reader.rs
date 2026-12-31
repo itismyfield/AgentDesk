@@ -775,6 +775,7 @@ pub fn local_reconnect_health() -> Option<(ReconnectCounts, HeldInputs)> {
     }))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn reconnect_counts() -> ReconnectCounts {
     with_pass(&pass_store(), |pass| counts_for(pass))
 }

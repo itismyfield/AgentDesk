@@ -14,8 +14,6 @@ pub use start::input_payload;
 mod transition_wake;
 pub mod turn_start;
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use super::queue::input_owner::ingress::TRANSIENT_HELD;
 #[cfg(any(test, feature = "test-support"))]
 pub use super::queue::transport::IntakeDeps;
 pub use crate::services::cluster::intake_turn::IntakeExecution;
