@@ -133,10 +133,7 @@ pub(super) async fn prepare_queued(
     let channels = queued
         .iter()
         .map(|id| id.get())
-        .filter(|&id| {
-            snapshot.execution_for(id, provider.as_str()).is_none()
-                && (snapshot.kind(id).is_none() || snapshot.pane(id, provider.as_str()).is_some())
-        })
+        .filter(|&id| snapshot.execution_for(id, provider.as_str()).is_none())
         .collect();
     prepare_channels(snapshot, provider, pool, channels).await;
 }
