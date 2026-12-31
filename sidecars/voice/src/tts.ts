@@ -4,7 +4,7 @@ import type { Utterance, VoiceScope } from './classify.ts'
 
 export interface SpokenClip { text: string; pcm16: Buffer; stream?: 'chunk' | 'end' }
 export type Synthesis = { clip: SpokenClip } | { error: 'rate-limit' | 'external' | 'cancelled' }
-const maxTextBytes = 5000
+export const maxTextBytes = 5000
 
 function varint(value: number) {
   const out = []

@@ -85,7 +85,7 @@ impl RoutineStore {
             campaign_wait: None,
             recipient: None,
             stage_run_id: None,
-            scope: Scope::Both,
+            scope: Scope::Forum,
         };
         self.pause_run(run_id, saved, last_result, Some(&decision))
             .await

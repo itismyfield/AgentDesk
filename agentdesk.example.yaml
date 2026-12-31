@@ -373,6 +373,7 @@ remote_agents:
 
 projects:
   max_agent_runs: 8
+  pick_order_command: []
   paused_providers: []
   paused_build_nodes: []
   resources: {}

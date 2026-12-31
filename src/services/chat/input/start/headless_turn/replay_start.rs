@@ -66,16 +66,28 @@ impl Request<'_> {
             self.reservation.user_msg_id().get(),
             self.text,
             async {
-                Some(frame(
+                let frame = frame(
                     self.text,
                     self.owner.get(),
                     self.owner_name,
                     self.source,
                     self.metadata,
-                ))
+                );
+                Some((frame, self.queued_input()))
             },
         )
         .await
+    }
+
+    fn queued_input(&self) -> crate::services::turn_orchestrator::Intervention {
+        crate::services::chat::mailbox_ops::soft_input(
+            self.reservation.user_msg_id(),
+            self.owner,
+            decision_drain::turn_input(self.text),
+            self.metadata,
+            Some("http_start"),
+            build_headless_trigger_context(self.source, self.metadata),
+        )
     }
 
     pub(super) async fn offer_busy(
@@ -91,20 +103,13 @@ impl Request<'_> {
     }
 
     pub(super) async fn enqueue(&self) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
-        use crate::services::chat::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
+        use crate::services::chat::mailbox_ops::mailbox_enqueue_intervention;
         if has_delivery_options(self.metadata) {
             return Err(HeadlessTurnStartError::Internal(
                 "queued input cannot preserve delivery options".into(),
             ));
         }
-        let entry = soft_input(
-            self.reservation.user_msg_id(),
-            self.owner,
-            decision_drain::turn_input(self.text),
-            self.metadata,
-            Some("http_start"),
-            build_headless_trigger_context(self.source, self.metadata),
-        );
+        let entry = self.queued_input();
         let outcome =
             mailbox_enqueue_intervention(self.shared, self.provider, self.channel, entry).await;
         if !outcome.enqueued || outcome.persistence_error.is_some() {

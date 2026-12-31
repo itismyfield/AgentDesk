@@ -1354,6 +1354,24 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
         assert!(!asks(&Claude, 41, true) && !asks(&Claude, 43, false));
         thread_host::note_live(42, Some((HostKind::Rex, thread_host::Mode::Tui)));
         assert!(asks(&Claude, 42, false));
+        assert!(!asks(&Codex, 42, false));
+        thread_host::note_live(42, Some((HostKind::Rex, thread_host::Mode::Stream)));
+        for provider in [&Claude, &Codex] {
+            let prompt = ChannelContext::new(None, None, provider, false)
+                .render(
+                    ChannelId::new(42),
+                    std::iter::empty(),
+                    "/tmp",
+                    "full",
+                    false,
+                )
+                .unwrap()
+                .text;
+            assert!(prompt.contains("facts only, related questions in one call"));
+            assert!(!prompt.contains("one single-choice") && asks(provider, 42, false));
+        }
+        assert!(!asks(&Antigravity, 42, false) && !asks(&Codex, 42, true));
+        thread_host::note_live(42, None);
     });
 }
 
@@ -1380,7 +1398,7 @@ fn forum_decisions_leave_only_an_acknowledgement_in_chat() {
                 .text;
             assert!(prompt.contains("바로 실행할 동작 → Button"));
             assert!(prompt.contains(
-                "방향·범위·승인을 묻는 결정은 `agentdesk decision ask`로 포럼과 DM에 보낸다"
+                "방향·범위·승인을 묻는 결정은 `agentdesk decision ask`로 포럼에만 올린다. 기억 정리·가족·메일·건강·계정처럼 공개하기 어려운 내용은 `dm_only`로만 보낸다"
             ));
             assert!(prompt.contains("`agentdesk decision ask`로 한 번만 묻는다"));
             assert!(prompt.contains("게시 성공을 확인한 뒤 결과의 `chat_reply`만 채팅에 쓴다"));

@@ -16,7 +16,7 @@ pub use definition::{
     Part, Price, Problem, Stage, Tool, ToolCall, Work, WorkspaceConfig, digest,
 };
 pub(crate) use plan::WAIT_LABELS;
-pub use plan::{Desk, Plan, StageView, WaitReason, Waiting};
+pub use plan::{Desk, PickOrder, PickRequest, Plan, StageView, WaitReason, Waiting};
 pub use run::{
     Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, Outcome, Ref, Run, Spec,
     State, TOOL_INTENT, Verdict,

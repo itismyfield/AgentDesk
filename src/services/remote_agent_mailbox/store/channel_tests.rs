@@ -12,10 +12,12 @@ fn mailbox() -> Mailbox {
 
 fn question<'a>(mailbox: &'a Mailbox, id: u64, channel: u64, agent: &'a str) -> NewRequest<'a> {
     NewRequest {
+        human_author: true,
         discord_message_id: id,
         origin_guild_id: 10,
         origin_channel_id: channel,
         reply_bot_identity: 30,
+        display_name: None,
         service: "grokbot",
         grok_agent: Some(agent),
         mailbox,
@@ -149,16 +151,61 @@ async fn channel_wait_and_expiry_pg() {
     install(&config, false, true);
     let request = NewRequest {
         service,
+        display_name: Some("fixture-reader"),
         grok_agent: None,
         ..question(&m, 201, 23, "question")
     };
     let id = accept(&pool, request).await.unwrap().request_id;
+    assert_eq!(
+        posted(&pool).await,
+        [(
+            "channel:23".into(),
+            "다음에 확인할 때 가져가요(10분마다). 받는 곳: fixture-reader".into()
+        )]
+    );
+    let receipt: i64 = sqlx::query_scalar(
+        "SELECT progress_outbox_ids[1] FROM remote_agent_requests WHERE request_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    let pool = PgPool::connect(&db.database_url).await.unwrap();
+    let duplicate = accept(
+        &pool,
+        NewRequest {
+            service,
+            grok_agent: None,
+            ..question(&m, 201, 23, "question")
+        },
+    )
+    .await
+    .unwrap();
+    assert!(duplicate.duplicate && duplicate.request_id == id);
+    let (tx, registered) = lock_pull_display(&pool, receipt).await.unwrap().unwrap();
+    assert_eq!(
+        (registered.origin, registered.state.as_str()),
+        (201, "registered")
+    );
+    assert_eq!(registered.receipt.as_ref().unwrap().0, receipt);
+    finish_pull_display(tx).await.unwrap();
     let wake = begin_wake(&pool, &m, None).await.unwrap().pop().unwrap();
     assert!(wake.direct);
     assert_eq!(wake.request_id, id);
     let mut reply = final_reply(id, "picked up");
     reply.kind = Kind::PickleProgress;
     assert_eq!(receive(&pool, &m, reply).await, Err(Error::Denied));
+    let collected_at = || async {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT collected_at FROM remote_agent_requests WHERE request_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(collected_at().await, None);
     let reply = || Reply {
         request_id: id,
         kind: Kind::PickleFinal,
@@ -175,24 +222,97 @@ async fn channel_wait_and_expiry_pg() {
     )
     .await
     .unwrap();
+    let first_pickup = collected_at().await.expect("first pickup time");
+    receive(
+        &pool,
+        &m,
+        Reply {
+            kind: Kind::PickleProgress,
+            ..reply()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(collected_at().await, Some(first_pickup));
+    let pending = posted(&pool).await;
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[1], ("channel:23".into(), PICKED_UP.into()));
+    let (tx, progress) = lock_pull_display(&pool, receipt).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            progress.origin,
+            progress.state.as_str(),
+            progress.receipt.as_ref().unwrap().0
+        ),
+        (201, "progress", receipt)
+    );
+    finish_pull_display(tx).await.unwrap();
     let start = wake.deadline_at - chrono::Duration::minutes(40);
     for minute in [2, 9, 10, 11, 39, 40, 41] {
         expire_at(&pool, start + chrono::Duration::minutes(minute))
             .await
             .unwrap();
         let notices = posted(&pool).await;
-        assert_eq!(
-            notices.len(),
-            usize::from(minute >= 10) + usize::from(minute >= 40)
-        );
-        if minute >= 10 {
-            assert_eq!(notices[0], ("channel:23".into(), WAIT_NOTICE.into()));
-        }
+        assert_eq!(notices.len(), 2 + usize::from(minute >= 40));
+        assert!(notices.iter().all(|(_, text)| text != WAIT_NOTICE));
         if minute >= 40 {
-            assert!(notices[1].1.contains("시간이 지났어요"));
+            assert!(notices[2].1.contains("시간이 지났어요"));
         }
     }
     assert_eq!(receive(&pool, &m, reply()).await, Err(Error::Expired));
+    let untouched = accept(
+        &pool,
+        NewRequest {
+            service,
+            display_name: Some("fixture-reader"),
+            grok_agent: None,
+            ..question(&m, 202, 23, "no pickup")
+        },
+    )
+    .await
+    .unwrap()
+    .request_id;
+    let together = accept(
+        &pool,
+        NewRequest {
+            service,
+            grok_agent: None,
+            ..question(&m, 203, 23, "same channel")
+        },
+    )
+    .await
+    .unwrap()
+    .request_id;
+    let wakes = begin_wake(&pool, &m, None).await.unwrap();
+    let no_pick = wakes.iter().find(|by| by.request_id == untouched).unwrap();
+    for _ in 0..2 {
+        receive(
+            &pool,
+            &m,
+            Reply {
+                request_id: together,
+                kind: Kind::PickleFinal,
+                service: Some(service.into()),
+                text: "answer".into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    expire_at(&pool, no_pick.deadline_at).await.unwrap();
+    let disposition: Vec<(String,String,String)> = sqlx::query_as("SELECT r.discord_message_id,r.state,o.content FROM remote_agent_requests r JOIN message_outbox o ON o.id=r.outbox_id WHERE r.request_id IN ($1,$2) ORDER BY r.discord_message_id")
+        .bind(untouched).bind(together).fetch_all(&pool).await.unwrap();
+    assert_eq!(disposition, [
+        ("202".into(),"timed_out".into(),"fixture-reader에서 확인하러 오지 않아 전하지 못했어요. 앱이 켜져 있는지 보고 다시 보내 주세요.".into()),
+        ("203".into(),"final".into(),"answer".into()),
+    ]);
+    let (tx, terminal) = lock_pull_display(&pool, receipt).await.unwrap().unwrap();
+    assert_eq!(
+        (terminal.origin, terminal.state.as_str()),
+        (201, "timed_out")
+    );
+    finish_pull_display(tx).await.unwrap();
+    let before_ask = posted(&pool).await.len();
     let start = Utc::now();
     let call = ask(
         &pool,
@@ -226,7 +346,28 @@ async fn channel_wait_and_expiry_pg() {
     }
     let done = answer(&pool, "reader", call.request_id).await.unwrap();
     assert_eq!(done.reply.as_deref(), Some("found"));
-    assert_eq!(posted(&pool).await.len(), 2);
+    assert_eq!(posted(&pool).await.len(), before_ask);
+    sqlx::query("ALTER TABLE message_outbox ADD CONSTRAINT reject_receipt CHECK(reason_code<>'remote_agent.pull_receipt') NOT VALID")
+        .execute(&pool).await.unwrap();
+    let without_display = accept(
+        &pool,
+        NewRequest {
+            service,
+            grok_agent: None,
+            ..question(&m, 204, 23, "still delivered")
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(posted(&pool).await.len(), before_ask);
+    assert_eq!(
+        begin_wake(&pool, &m, None).await.unwrap()[0].request_id,
+        without_display.request_id
+    );
+    sqlx::query("ALTER TABLE message_outbox DROP CONSTRAINT reject_receipt")
+        .execute(&pool)
+        .await
+        .unwrap();
     pool.close().await;
     db.drop().await;
 }

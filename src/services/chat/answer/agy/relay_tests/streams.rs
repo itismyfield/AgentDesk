@@ -894,7 +894,7 @@ async fn adapter_options_follow_advertised_capabilities() {
             let (done, seen) = stream
                 .turn(request, async |agent: &mut Agent| {
                     agent.greet().await;
-                    assert_eq!(agent.forms, dialect == Dialect::Codex);
+                    assert!(agent.forms);
                     let id = agent.peer.request("session/new").await;
                     let mut opened = agent.opened();
                     let options = opened["configOptions"].as_array_mut().unwrap();
@@ -934,12 +934,40 @@ async fn adapter_options_follow_advertised_capabilities() {
 
 #[tokio::test]
 async fn steering_waits_for_the_recorded_outcome() {
-    for (dialect, answer, expected) in [
-        (Dialect::Claude, Some("injected"), Steered::Joined),
-        (Dialect::Codex, Some("startedNewTurn"), Steered::Started),
-        (Dialect::Claude, Some("promptRequired"), Steered::Declined),
-        (Dialect::Codex, Some("failed"), Steered::Declined),
-        (Dialect::Codex, None, Steered::Refused),
+    for (dialect, answer, expected, stop) in [
+        (Dialect::Claude, Some("injected"), Steered::Joined, None),
+        (
+            Dialect::Codex,
+            Some("startedNewTurn"),
+            Steered::Started,
+            None,
+        ),
+        (
+            Dialect::Claude,
+            Some("promptRequired"),
+            Steered::Declined,
+            None,
+        ),
+        (Dialect::Codex, Some("failed"), Steered::Declined, None),
+        (Dialect::Codex, None, Steered::Refused, None),
+        (
+            Dialect::Claude,
+            Some("injected"),
+            Steered::Joined,
+            Some("quiet"),
+        ),
+        (
+            Dialect::Claude,
+            Some("injected"),
+            Steered::Joined,
+            Some("tool"),
+        ),
+        (
+            Dialect::Claude,
+            Some("injected"),
+            Steered::Joined,
+            Some("partial"),
+        ),
     ] {
         within(async {
             let mut stream = Stream::start(dialect).await;
@@ -948,11 +976,16 @@ async fn steering_waits_for_the_recorded_outcome() {
             let source = (relay.launch.dir(), relay.launch.header(), relay.key);
             let written = Notify::new();
             let mut seen = Seen(|_: &output::RecordedPrompt| written.notify_one());
-            let request = relay.request(None);
+            let token=CancelToken::from_persisted_turn_nonce(Some(relay.key.nonce.to_string()));
+            let request=relay.request(stop.map(|_|&token));
             let drive = prompt_recorded(&relay.launch, request, authority, &mut seen);
             let (done, ()) = tokio::join!(drive, async {
                 let prompt = agent.open().await;
                 written.notified().await;
+                if stop.is_some() {
+                    agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"old","kind":"execute","status":"in_progress","title":"pwd"})).await;
+                    Stream::wait_for_record(relay,"old").await;
+                }
                 let steer = SteerRequest {
                     header: source.1.clone(),
                     epoch: records(relay)
@@ -985,6 +1018,19 @@ async fn steering_waits_for_the_recorded_outcome() {
                     steering_outcome(source, 405, Duration::ZERO).await.unwrap(),
                     Steered::Absent
                 );
+                if let Some(mode)=stop {
+                    agent.reply(id,json!({"outcome":"injected"})).await;
+                    agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"old","status":"completed"})).await;
+                    match mode {
+                        "tool"=>agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"new","kind":"execute","status":"in_progress","title":"ls"})).await,
+                        "partial"=>agent.say("partial").await,
+                        _=>(),
+                    }
+                    token.publish_cancel("explicit_stop");
+                    assert_eq!(agent.frame().await["method"],"session/cancel");
+                    agent.reply(prompt,json!({"stopReason":"cancelled"})).await;
+                    return;
+                }
                 agent.say("answer").await;
                 agent.end(prompt).await;
                 match answer {
@@ -1003,6 +1049,12 @@ async fn steering_waits_for_the_recorded_outcome() {
                 );
             });
             done.unwrap();
+            if let Some(mode)=stop {
+                let prompt=snapshot(relay,relay.key);
+                assert!(prompt.user_stopped() && prompt.steered.contains(&404));
+                assert_eq!(prompt.stopped_inputs.contains(&404),mode=="quiet");
+                return;
+            }
             let status = crate::services::chat::watch::supervisor::status(CHANNEL).unwrap();
             assert_eq!(status["reason"], "done");
             assert!(status["activity_since"].is_string(), "{answer:?}");
@@ -1154,6 +1206,119 @@ async fn codex_form_returns_one_answer_even_after_end_turn() {
         assert_eq!(stream.replies(), 2);
         stream.restart().await;
     }).await;
+}
+
+#[tokio::test]
+async fn several_questions_reach_the_adapter_as_one_answer() {
+    within(async {
+        for dialect in [Dialect::Claude, Dialect::Codex] {
+            let mut stream = Stream::start(dialect).await;
+            let request = stream.relay.request(None);
+            let claude = dialect == Dialect::Claude;
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.open().await;
+                    assert!(agent.forms);
+                    let options = json!([{"const":"Red","title":"Red"},{"const":"Blue","title":"Blue"}]);
+                    let other = json!({"const":"None of the above","title":"None of the above",
+                        "description":"Provide a different answer in the note field."});
+                    let properties = if claude {
+                        json!({
+                            "question_0":{"type":"string","title":"Color","description":"Which color?","oneOf":options},
+                            "question_0_custom":{"type":"string","title":"Other"},
+                            "question_1":{"type":"array","title":"Mix","description":"Which mix?","items":{"anyOf":options}},
+                            "question_1_custom":{"type":"string","title":"Other"}})
+                    } else {
+                        let meta = json!({"codex":{"isSecret":false}});
+                        let mut offered = options.clone();
+                        offered.as_array_mut().unwrap().push(other);
+                        json!({
+                            "question_0":{"type":"string","title":"Which color?","oneOf":offered,"_meta":meta},
+                            "question_0_note":{"type":"string","_meta":{"codex":{"role":"user_note","questionId":"question_0"}}},
+                            "question_1":{"type":"string","title":"Which mix?","_meta":meta},
+                            "question_2":{"type":"string","title":"Which size?","enum":["S","L"],"_meta":meta},
+                            "question_3":{"type":"string","title":"Which shape?","anyOf":options,"_meta":meta}})
+                    };
+                    let sid = agent.session();
+                    agent.peer.send(json!({"jsonrpc":"2.0","id":"form","method":"elicitation/create",
+                        "params":{"sessionId":sid,"mode":"form","toolCallId":claude.then_some("ask"),
+                            "message":"Please answer the following questions.",
+                            "_meta":{"codex":{"delivery":"async"}},
+                            "requestedSchema":{"type":"object","properties":properties}}})).await;
+                    let mut steps = vec![("question_0", "Which color?", json!({"written":"teal, maybe"}))];
+                    if claude {
+                        steps.push(("question_1", "Which mix?", json!(["Red","Blue"])));
+                    } else {
+                        steps.push(("question_1", "Which mix?", json!({"written":"both"})));
+                        steps.push(("question_2", r#"Which size?","options":[["S",""],["L",""]]"#, json!("L")));
+                        steps.push(("question_3", r#"Which shape?","options":[["Red",""],["Blue",""]]"#, json!("Blue")));
+                    }
+                    let many = steps.len();
+                    for (at, (key, title, picked)) in steps.into_iter().enumerate() {
+                        let title = format!("{}/{many} · {title}", at + 1);
+                        let asked = || recorded_state(CHANNEL).filter(|t| {
+                            t.question.as_ref().is_some_and(|q| q.1 == key)
+                        });
+                        until(|| asked().is_some()).await;
+                        let turn = asked().unwrap();
+                        assert!(serde_json::to_string(&turn.question).unwrap().contains(&title));
+                        turn.permission_shown();
+                        assert!(turn.pick(picked, || {}).is_some());
+                    }
+                    let frame = agent.frame().await;
+                    assert_eq!(frame["id"], "form");
+                    let content = if claude {
+                        json!({"question_0_custom":"teal, maybe","question_1":["Red","Blue"]})
+                    } else {
+                        json!({"question_0":"None of the above","question_0_note":"teal, maybe","question_1":"both",
+                            "question_2":"L","question_3":"Blue"})
+                    };
+                    assert_eq!(frame["result"], json!({"action":"accept","content":content}));
+                    if !claude {
+                        agent.peer.send(json!({"jsonrpc":"2.0","id":"secret","method":"elicitation/create",
+                            "params":{"sessionId":sid,"mode":"form","_meta":{"codex":{"delivery":"async"}},
+                                "requestedSchema":{"type":"object","properties":{"question_0":{
+                                    "type":"string","title":"Key?","format":"password",
+                                    "_meta":{"codex":{"isSecret":false}}}}}}})).await;
+                        let refused = agent.frame().await;
+                        assert_eq!(refused["id"], "secret");
+                        assert!(refused["error"].is_object());
+                    }
+                    agent.say("answered").await;
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            assert_eq!(stream.replies(), if claude { 1 } else { 2 }, "{dialect:?}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn claude_question_during_an_autonomous_turn_is_answered() {
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        stream.agent.say("working").await;
+        stream.watch(&Wire::default());
+        let sid = stream.agent.session();
+        stream.agent.peer.send(json!({"jsonrpc":"2.0","id":"form","method":"elicitation/create",
+            "params":{"sessionId":sid,"mode":"form","toolCallId":"ask","message":"Which color?",
+                "requestedSchema":{"type":"object","properties":{
+                    "question_0":{"type":"string","oneOf":[{"const":"Red","title":"Red"},{"const":"Blue","title":"Blue"}]},
+                    "question_0_custom":{"type":"string","title":"Other"}}}}})).await;
+        until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
+        let turn = recorded_state(CHANNEL).unwrap();
+        turn.permission_shown();
+        assert!(turn.pick("Red".into(), || {}).is_some());
+        let frame = stream.agent.frame().await;
+        assert_eq!(frame["id"], "form");
+        assert_eq!(
+            frame["result"],
+            json!({"action":"accept","content":{"question_0":"Red"}})
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1426,6 +1591,7 @@ fn restarted_turns(restart: Restart) {
             quota::publish("codex", &profile, &data.to_string(), now);
         }
         let source = TranscriptSource {
+            resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key,
             logical_channel: channel,
@@ -2177,7 +2343,7 @@ async fn agy_compact_posts_confirmation_after_empty_end_turn() {
     .await;
 }
 
-const STOPPED: &str = "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요.";
+const STOPPED: &str = "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요. 이어 쓴 글이 다시 대기 중이면 바로 이어서 처리해요.";
 const UNKNOWN: &str = "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요.";
 const LIMIT: &str = "-# 답변 실행 실패\n계정 사용량 한도에 도달했어요.\n\
     한도가 재설정될 때까지 기다리거나, 사용 가능한 다른 계정으로 전환해 주세요.";
@@ -2525,7 +2691,7 @@ async fn prompt_required_keeps_the_input_at_the_front_pg() {
                     &pool,
                     "fixture",
                     404,
-                    "steer".into(),
+                    ("steer".into(), None),
                     |action| {
                         action();
                         true

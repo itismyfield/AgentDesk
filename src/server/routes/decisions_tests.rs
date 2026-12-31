@@ -190,9 +190,6 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     for id in [request_id, other_request_id] {
         begin_publication(&pool, id, 11, 12, 13, &[]).await.unwrap();
     }
-    crate::db::decisions::requests::claim(&pool, other_request_id, None, None, (12, 13), &[])
-        .await
-        .unwrap();
     let question = ask_body("질문");
     for (owner, body, path, outcome, expected) in [
         (
@@ -241,6 +238,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
         ] {
             let (status, response) = call(&app, method, Some(owner), payload).await;
             assert_eq!(status, expected_status, "{response}");
+            assert!(response.get("dm_state").is_none() && response.get("dm_error").is_none());
             if expected[0] == "disabled" {
                 assert_eq!(
                     response["chat_reply"],

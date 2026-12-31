@@ -773,6 +773,7 @@ async fn dashboard_opinion_is_noticed_once_and_a_choice_closes_the_post_pg() {
     let bot = discord_mock::BOT_ID;
     let left = store::live_requests(&rig.pool, bot, bot).await.unwrap();
     assert!(left.is_empty(), "{left:?}");
+    assert!(rig.mock.lock().unwrap().dm_cards.is_empty());
     rig.close().await;
 }
 
@@ -976,6 +977,7 @@ async fn dashboard_member_connects_by_own_dm_and_only_the_owner_manages_users_pg
     let direct = json!({"recipient":{"dm_only":STRANGER.to_string()}});
     let (posted, body) = rig.post_ask(direct).await;
     assert_eq!(posted, 201, "{body}");
+    assert!(body.get("chat_reply").is_none() && body.get("dm_error").is_none());
     let id = body["request_id"].as_str().unwrap();
     let changed = await_within(events.recv(), WAIT_CAP).await.unwrap();
     let change: Value = serde_json::from_str(changed.payload()).unwrap();
@@ -1055,6 +1057,12 @@ impl Rig {
         let mock = self.mock.lock().unwrap();
         for card in [&mock.starter, mock.dm_edits.last().unwrap()] {
             assert!(card.to_string().contains(text), "{text} {card}");
+            assert!(Self::card_controls(card).is_empty());
+            for part in card["components"][0]["components"].as_array().unwrap() {
+                if part["type"] == 9 {
+                    assert_eq!(part["accessory"]["disabled"], true);
+                }
+            }
         }
     }
 }
@@ -1062,7 +1070,7 @@ impl Rig {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_rolling_workers_recover_dm_and_deliver_only_the_first_pick_pg() {
     let rig = Rig::new().await;
-    let id = rig.ask().await;
+    let id = rig.legacy_both(json!({})).await;
     let old = sqlx::query(
         "INSERT INTO decision_publications
         (request_id,forum_id,provider_bot_id,provider_application_id)
@@ -1130,7 +1138,9 @@ async fn decision_dm_multi_pick_reaches_forum_and_inbox_then_result_pg() {
     let rig = Rig::new().await;
     let app = rig.api(Some(OWNER));
     let id = rig
-        .ask_with(json!({"multiple":true,"options":[{"label":"가"},{"label":"나"},{"label":"다"}]}))
+        .legacy_both(
+            json!({"multiple":true,"options":[{"label":"가"},{"label":"나"},{"label":"다"}]}),
+        )
         .await;
     rig.run_worker().await;
     let dm = rig.dm(id).await;
@@ -1185,7 +1195,7 @@ async fn decision_forum_and_http_picks_refresh_dm_and_reject_late_input_pg() {
     for web in [false, true] {
         let rig = Rig::new().await;
         let app = rig.api(Some(OWNER));
-        let id = rig.ask().await;
+        let id = rig.legacy_both(json!({})).await;
         rig.run_worker().await;
         let detail = format!("{INBOX}/{id}");
         let before = http(&app, ("GET", &detail), "", Value::Null).await;
@@ -1239,7 +1249,7 @@ async fn decision_recorded_pick_is_delivered_after_its_recipient_is_delisted_pg(
     let rig = Rig::new().await;
     rig.allow(&[RECIPIENT]).await;
     let id = rig
-        .ask_with(json!({"recipient": RECIPIENT.to_string()}))
+        .legacy_both(json!({"recipient": RECIPIENT.to_string()}))
         .await;
     rig.run_worker().await;
     let dm = rig.dm(id).await;
@@ -1288,7 +1298,7 @@ async fn decision_delisted_before_post_never_redirects_a_dm_pg() {
     let rig = Rig::new().await;
     rig.allow(&[RECIPIENT]).await;
     let public = rig
-        .ask_with(json!({"recipient":RECIPIENT.to_string()}))
+        .legacy_both(json!({"recipient":RECIPIENT.to_string()}))
         .await;
     let private = rig
         .ask_with(json!({"ref":"r2","recipient":{"dm_only":RECIPIENT.to_string()}}))
@@ -1341,7 +1351,7 @@ async fn decision_forum_edit_failure_does_not_block_history_or_reminder_pg() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_close_during_delivery_refreshes_both_cards_after_settlement_pg() {
     let rig = Rig::new().await;
-    let id = rig.ask().await;
+    let id = rig.legacy_both(json!({})).await;
     rig.run_worker().await;
     let dm = rig.dm(id).await;
     let pick = click(&dm, OWNER, &dm.button_handles[0], 9001);
@@ -1375,7 +1385,7 @@ async fn decision_cancel_and_expiry_close_both_cards_pg() {
         let rig = Rig::new().await;
         rig.allow(&[RECIPIENT]).await;
         let id = rig
-            .ask_with(json!({"recipient": RECIPIENT.to_string()}))
+            .legacy_both(json!({"recipient": RECIPIENT.to_string()}))
             .await;
         rig.run_worker().await;
         rig.allow(&[]).await;
@@ -1428,17 +1438,18 @@ async fn decision_dm_failure_never_redirects_and_does_not_hide_forum_success_pg(
             .await,
         0
     );
-    let (status, both) = rig.post_ask(json!({"ref":"another"})).await;
-    assert_eq!(status, 201, "{both}");
-    assert_eq!(both["dm_error"], "decision_dm_forbidden");
-    assert_eq!(both["forum_thread_id"], "800");
+    let id = rig.legacy_both(json!({"ref":"another"})).await;
+    rig.run_worker().await;
+    let both = rig.read(id).await.publication;
+    assert_eq!(both.dm_error.as_deref(), Some("decision_dm_forbidden"));
+    assert_eq!(both.forum_thread_id.as_deref(), Some("800"));
     rig.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_dm_survives_forum_deletion_without_reposting_pg() {
     let rig = Rig::new().await;
-    let id = rig.ask().await;
+    let id = rig.legacy_both(json!({})).await;
     rig.run_worker().await;
     rig.mock.lock().unwrap().history_error = Some((StatusCode::NOT_FOUND, 10008));
     rig.sweep().await;

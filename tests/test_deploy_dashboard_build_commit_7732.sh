@@ -5,6 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEPLOY_SH="${AGENTDESK_TEST_DEPLOY_SH:-$REPO_ROOT/scripts/deploy-release.sh}"
 BUILD_LIB="${AGENTDESK_TEST_DASHBOARD_LIB:-$REPO_ROOT/scripts/lib/dashboard_build_commit.sh}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-dashboard-build.XXXXXX")
+export GIT_CEILING_DIRECTORIES="$WORK"
 trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$WORK"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -38,6 +39,12 @@ NEW=$(git -C "$REPO" rev-parse HEAD)
 git -C "$REPO" checkout -q "$TARGET"
 
 npm() {
+    [ "$1" = run ] || fail "unexpected npm command $*"
+    if [ "$2" = lint ]; then
+        echo lint >>"$TRACE"
+        return 0
+    fi
+    [ "$2" = build ] || fail "unexpected npm command $*"
     echo build >>"$TRACE"
     case "${scenario:-}" in
         head-moved|standalone-head-moved) git -C "$REPO" checkout -q "$NEW" ;;
@@ -102,7 +109,7 @@ run_case() (
         [ -f "$ADK_REL/dashboard/dist.new/sentinel" ] || fail 'newer staging changed'
         [ -f "$ADK_REL/dashboard/dist.old/sentinel" ] || fail 'newer backup changed'
     else
-        [ "$(cat "$TRACE")" = build ] || fail "$scenario did not build exactly once"
+        [ "$(cat "$TRACE")" = "$(printf 'lint\nbuild')" ] || fail "$scenario did not lint then build exactly once"
         [ "$(cat "$ADK_REL/dashboard/dist/index.html")" = rebuilt ] || fail "$scenario did not replace dist"
         expected="$TARGET"
         [ "$scenario" != target-dirty ] || expected="$TARGET+dirty"
@@ -135,12 +142,12 @@ run_dashboard_load_gate() (
         ) >"$ADK_REL/build.log" 2>&1
         rc=$?
         set -e
-        actual_trace="$(cat "$TRACE")"
+        actual_trace="$(paste -sd, "$TRACE")"
         if [ "$rc" != "$expected_rc" ] || [ "$actual_trace" != "$expected_trace" ]; then
             fail "$scenario expected rc=$expected_rc trace=$expected_trace, got rc=$rc trace=$actual_trace"
         fi
     done <<'CASES'
-source-after-peer-fallback|0|/fixture/peer-artifact||0|build
+source-after-peer-fallback|0|/fixture/peer-artifact||0|lint,build
 peer-accepted|1|/fixture/peer-artifact||1|gate
 external-binary|0||/fixture/agentdesk|1|gate
 CASES
@@ -161,7 +168,7 @@ run_standalone() (
     TRACE="$WORK/$scenario-trace"
     # shellcheck disable=SC1091
     . "$WORK/standalone" >"$WORK/$scenario.log"
-    [ "$(cat "$TRACE")" = build ] || fail "$scenario did not build exactly once"
+    [ "$(cat "$TRACE")" = "$(printf 'lint\nbuild')" ] || fail "$scenario did not lint then build exactly once"
     [ "$(cat "$AGENTDESK_ROOT_DIR/dashboard/dist/index.html")" = rebuilt ] || fail "$scenario did not deploy dist"
     if [ "$scenario" = standalone-non-git ]; then
         [ ! -e "$AGENTDESK_ROOT_DIR/dashboard/dist/.build-commit" ] || fail 'standalone non-git recorded an unproven commit'

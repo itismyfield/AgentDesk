@@ -184,7 +184,7 @@ async function mcp(
       if (!arg.success) return answer('invalid arguments', true)
       const b = mail.s.box(arg.data.request_id)
       if (!b || b.phase || b.final || !b.body || b.expires <= mail.hooks.now()) return answer('not open', true)
-      return answer(JSON.stringify({ service: b.service, text: mail.s.open(b.id, b.body) }))
+      return answer(JSON.stringify({ service: b.service, text: question(b.direct === 1, mail.s.open(b.id, b.body)) }))
     }
     const text = z.string().refine((x) =>
       x.length <= maxLength && x.isWellFormed() && !x.includes('\0') && x.trim().length > 0 && !privateText(mail.s.cfg, x),
@@ -329,6 +329,8 @@ function identify(entries: ReturnType<typeof pickupKeys>, hash: Buffer) {
   return matches.length === 1 ? matches[0] : undefined
 }
 
+const channelAnswer = '답은 Discord 채널에 그대로 올라간다. 첫 줄에 결론을 쓰고 짧은 문단과 목록으로 1,500자 안쪽으로 답한다. 표와 HTML은 쓰지 않는다.'
+const question = (direct: boolean, text: string) => (direct ? channelAnswer : readOnly) + '\n' + text
 const readOnly = '찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다'
 const pickupReply = read.extend({
   text: z.string().max(8000).refine(x => x.isWellFormed() && !!x.trim() && !x.includes('\0')),
@@ -369,7 +371,7 @@ function pickupRoutes(mail: Mailbox) {
       const task = mail.s.pull(mail.hooks.now(), owner)
       if (!task) return end(res, 204)
       mail.kick()
-      return end(res, 200, { request_id: task.request_id, text: task.direct ? task.text : readOnly + '\n' + task.text })
+      return end(res, 200, { request_id: task.request_id, text: question(task.direct, task.text) })
     }
     const publish = action === 'publish'
     if (publish && !profile.publishToken) return end(res, 404)
@@ -435,7 +437,7 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
         if (privateText(cfg, p.text)) return end(res, 400)
         const profile = cfg.pulls.find(account => account.service === p.service)
         const direct = h['x-mailbox-direct']
-        if (direct !== undefined && (direct !== '1' || !profile)) return end(res, 400)
+        if (direct !== undefined && direct !== '1') return end(res, 400)
         if (profile) {
           const entries = pickupKeys(mail)
           const account = entries.find(a => a.profile === profile)
@@ -443,7 +445,7 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
         } else if (h['x-mailbox-deadline-ms'] !== undefined) return end(res, 403)
         const status = profile
           ? mail.s.register(p.request_id, p.service, p.text, hooks.now(), undefined, Number(h['x-mailbox-deadline-ms']), direct === '1')
-          : await mail.events.register(p.request_id, p.service, p.text)
+          : await mail.events.register(p.request_id, p.service, p.text, direct === '1')
         end(res, status)
         if (status === 202) mail.kick()
         return
