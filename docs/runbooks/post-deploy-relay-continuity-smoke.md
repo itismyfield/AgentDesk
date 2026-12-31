@@ -16,21 +16,13 @@ For a coordinator-approved degraded cause, set `AGENTDESK_DEPLOY_ALLOW_DEGRADED=
 
 ## Offline Checks
 
-These modes are CI-safe and do not require Discord credentials:
+This check does not require Discord credentials:
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py --self-check
-python3 scripts/e2e/post_deploy_relay_continuity.py --fixture pass
-python3 scripts/e2e/post_deploy_relay_continuity.py --fixture relay-missing
-python3 scripts/e2e/post_deploy_relay_continuity.py --fixture bad-state
 ```
 
-`relay-missing` and `bad-state` are expected to fail. They validate that the
-smoke distinguishes local output from Discord relay continuity and catches
-ownerless inflight, relay-dead, stale proof, and orphaned target states.
-
-Offline checks report `agent_mode: none` and `real_provider_contacted: false`.
-They are fixtures only; they must never satisfy a required live relay gate.
+A self-check reports `agent_mode: none` and `real_provider_contacted: false`. It does not satisfy a required live relay gate.
 
 ## Live Dry Run
 
