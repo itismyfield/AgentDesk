@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       red_tests:
-        description: RED test names separated by commas or spaces, optionally prefixed with -p PACKAGE and --lib, --bin or --test
+        description: Use --changed to require passing changed tests, or give comma/space-separated RED names with optional -p PACKAGE and --lib, --bin or --test
         type: string
         default: ''
       cold_build:
@@ -88,7 +88,7 @@ jobs:
       - name: Ensure swap for the lib test build
         uses: ./.github/actions/ensure-swap
         with: {size-gb: "24"}
-      - name: Run requested RED tests
+      - name: Run requested tests
         id: red
         env:
           RUST_BACKTRACE: 1
