@@ -740,7 +740,8 @@ async fn expect_relay_start(
     );
     use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};
     let (parent, seat) = tokio::task::spawn_blocking(move || {
-        assert!(cutover::project_execution(child));
+        let view = cutover::with_boot_channels(|boot| boot?.execution(child)).unwrap();
+        assert!(view.permit.unwrap().project_run.is_some());
         let parent = cutover::writer_policy_channel(child);
         (parent, recorded_seat(child, parent))
     })
