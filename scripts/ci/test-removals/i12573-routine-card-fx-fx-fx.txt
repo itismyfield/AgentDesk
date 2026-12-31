@@ -1,2 +1,0 @@
-agentdesk ke_routines_tests::execution_mode_pg::post_prompt_off_posts_only_non_turn_start_line_while_delivering_full_prompt_pg | removed | i12573-routine-card-fx-fx-fx (landing train): test removed by the item, justification row restored at assembly
-agentdesk ke_routines_tests::execution_mode_pg::post_prompt_on_splits_over_2000_chars_with_non_turn_marker_and_starts_intact_turn_pg | removed | i12573-routine-card-fx-fx-fx (landing train): test removed by the item, justification row restored at assembly
