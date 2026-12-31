@@ -272,7 +272,8 @@ async fn failed_agy_cc_run(pool: &PgPool, store: &RoutineStore) -> RoutineRunOut
     .await
     .unwrap();
     let thread = Some("1696981466667000000");
-    let routine = new_routine("agy-cc-routine", Some("agy-agent"), thread);
+    let mut routine = new_routine("agy-cc-routine", Some("agy-agent"), thread);
+    routine.schedule = None;
     store.attach_routine(routine).await.unwrap();
     let claimed = store
         .claim_due_runs(1)
@@ -280,7 +281,8 @@ async fn failed_agy_cc_run(pool: &PgPool, store: &RoutineStore) -> RoutineRunOut
         .unwrap()
         .pop()
         .expect("due run");
-    let failed = store.fail_run(&claimed.run_id, "provider down", None, None);
+    let error = "웹 페이지를 열 수 없어요. (HTTP 503)";
+    let failed = store.fail_run(&claimed.run_id, error, None, None);
     failed.await.unwrap();
     RoutineRunOutcome {
         run_id: claimed.run_id,
@@ -291,6 +293,15 @@ async fn failed_agy_cc_run(pool: &PgPool, store: &RoutineStore) -> RoutineRunOut
         result_json: None,
         error: Some("provider down".to_string()),
     }
+}
+
+async fn routine_notices(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT content FROM message_outbox WHERE source = 'routine-runtime' ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 async fn queued_attention(pool: &PgPool) -> Option<(String, String)> {
@@ -333,6 +344,9 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
     assert_eq!(status.status, "ok", "{:?}", status.warning);
     let queued = queued_attention(&pool).await.map(|(target, _)| target);
     assert_eq!(queued.as_deref(), Some("channel:1696981466667000000"));
+    let notices = routine_notices(&pool).await;
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("실패 이유: 웹 페이지를 열 수 없어요.\n"));
     let owner = routine_thread_delivery_bot(&pool, &bots, 1696981466667000000).await;
     assert_eq!(
         owner.expect("routine thread").expect("readable parent"),
@@ -470,8 +484,6 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
             let failed = store.fail_run(&run_id, error, result, None);
             assert!(failed.await.unwrap());
             let failed = outcome(&run_id, "failed");
-            let logged = logger.log_run_outcome(&store, &failed).await;
-            assert_eq!(logged.status, "skipped");
             if pause {
                 assert!(
                     store
@@ -480,24 +492,26 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
                         .unwrap()
                 );
             }
-            let alert = logger.alert_consecutive_failures(&store, &failed, 3).await;
-            assert_ne!(alert.status, "failed", "{:?}", alert.warning);
+            let logged = logger.log_run_outcome(&store, &failed).await;
+            assert_ne!(logged.status, "failed", "{:?}", logged.warning);
         };
         let threshold = "routine_consecutive_failures";
-        for alerts in [0, 0, 1, 1] {
+        let first = "routine_run_attention";
+        let sent = [first, threshold, first, threshold];
+        for cards in [1, 1, 2, 2] {
             fail(None, false).await;
-            check(&[threshold; 2][..alerts]).await;
+            check(&sent[..cards]).await;
         }
         let succeeded = claim().await.run_id;
         let finished = store.finish_run(&succeeded, None, None, None, None);
         assert!(finished.await.unwrap());
         for _ in 0..3 {
             fail(Some(json!({"delivery": "turn_start"})), false).await;
-            check(&[threshold]).await;
+            check(&sent[..2]).await;
         }
-        for alerts in [1, 1, 2] {
-            fail(None, alerts == 2).await;
-            check(&[threshold; 2][..alerts]).await;
+        for cards in [3, 3, 4] {
+            fail(None, cards == 4).await;
+            check(&sent[..cards]).await;
         }
 
         let messages: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox WHERE session_key LIKE $1 AND reason_code = $2 ORDER BY id")
@@ -505,6 +519,7 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         let retry = "예약은 켜져 있고 다음 시각에 다시 해요";
         assert!(messages[0].contains("웹 페이지를 열 수 없어요.") && messages[0].contains(retry));
         assert!(messages[0].contains("실행 기록") && !messages[0].contains("503"));
+        assert!(messages[1].contains("예약 작업이 멈췄어요."));
         assert!(!messages[1].contains(retry) && !messages[1].contains("fixture failure"));
         assert!(store.resume_routine(&routine.id, None).await.unwrap());
 
@@ -524,7 +539,7 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
             let logged = logger.log_routine_event_by_id(&store, &routine.id, event);
             assert_eq!(logged.await.status, status);
         }
-        let mut expected = vec![threshold, threshold, "routine_paused"];
+        let mut expected = [&sent[..], &["routine_paused"]].concat();
         check(&expected).await;
         let failed = store.fail_run(&running, "fixture failure", None, None);
         assert!(failed.await.unwrap());
@@ -576,6 +591,11 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         assert_eq!(logged.status, "ok");
         expected.push("routine_run_attention");
         check(&expected).await;
+        let notices = routine_notices(&pool).await;
+        let stopped = notices.last().unwrap();
+        assert!(stopped.contains("‘channel-alert’"));
+        assert!(stopped.contains("멈췄어요.\n이 채널에 다시 켜 달라고 쓰면 돼요.\n대시보드"));
+        assert!(stopped.contains("실패 이유: 예약 조건을"));
     }
     pool.close().await;
     db.drop().await;
@@ -614,14 +634,6 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
             .await
             .unwrap();
     };
-    let alerts = || async {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM message_outbox WHERE reason_code = 'routine_consecutive_failures'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap()
-    };
     let fail_once = || async {
         make_due().await;
         let claimed = store
@@ -643,14 +655,17 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
             result_json: None,
             error: Some("provider down".to_string()),
         };
-        logger.alert_consecutive_failures(&store, &outcome, 3).await;
+        logger.log_run_outcome(&store, &outcome).await;
     };
 
     fail_once().await;
     fail_once().await;
+    let notices = routine_notices(&pool).await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("실패 이유:"));
     make_due().await;
 
-    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 10, false)
+    let (_, outcomes) = run_due_tick(&store, &loader, None, Some(&logger), 10, false)
         .await
         .unwrap();
     assert_eq!(outcomes.len(), 1, "{outcomes:?}");
@@ -659,12 +674,17 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
         status, "failed",
         "the store rejects the oversized checkpoint"
     );
-    logger
-        .alert_consecutive_failures(&store, &outcomes[0], 3)
-        .await;
-    assert_eq!(alerts().await, 1);
     fail_once().await;
-    assert_eq!(alerts().await, 1);
+    let notices = routine_notices(&pool).await;
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices[1].contains("3번 연속으로") && notices[1].contains("마지막 실패 이유:"));
+
+    make_due().await;
+    let run = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    let finished = store.finish_run(&run.run_id, None, None, None, None);
+    assert!(finished.await.unwrap());
+    fail_once().await;
+    assert_eq!(routine_notices(&pool).await.len(), 3);
 
     pool.close().await;
     db.drop().await;

@@ -333,7 +333,9 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     }
     state.health_registry = Some(Arc::new(registry));
     let store = super::helpers::routine_store(&state).unwrap();
-    let logger = super::helpers::routine_discord_logger(&state).unwrap();
+    let logger = super::helpers::routine_discord_logger(&state)
+        .unwrap()
+        .with_failure_threshold(3);
     let app = conditional_router(state);
     let register = async |channel: &str| {
         let body = json!({"agent_id":"prompt-agent","requester_channel_id":channel,
@@ -344,6 +346,19 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     };
     let loader = RoutineScriptLoader::new().unwrap();
     register(&PROMPT_CLAUDE.to_string()).await;
+    for _ in 0..4 {
+        let (_, runs) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
+            .await
+            .unwrap();
+        assert_eq!(runs[0].status, "failed");
+    }
+    let cards: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE source='routine-runtime'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert!(cards[0].contains("‘알림’") && !cards[0].contains("stretch now"));
     let port = PromptInputProbe::new(
         Arc::new(Http::new("test")),
         ("claude", PROMPT_CLAUDE, false),
@@ -392,7 +407,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
         .await
         .0;
     let logs: Vec<(String, String)> = sqlx::query_as(
-        "SELECT target,reason_code FROM message_outbox WHERE source='routine-runtime' ORDER BY id",
+        "SELECT target,reason_code FROM message_outbox WHERE source='routine-runtime' ORDER BY id OFFSET 1",
     )
     .fetch_all(&pool)
     .await
@@ -1064,23 +1079,35 @@ async fn thread_prompt_lands(
     remember_thread_parent(thread.into(), route.1.into());
     let state = conditional_state(pool.clone(), dir.path());
     let store = super::helpers::routine_store(&state).unwrap();
-    let logger = super::helpers::routine_discord_logger(&state).unwrap();
+    let logger = super::helpers::routine_discord_logger(&state)
+        .unwrap()
+        .with_failure_threshold(3);
     let app = conditional_router(state);
     let mut body = json!({"agent_id":"prompt-agent","requester_channel_id":thread.to_string(),"source_message_url":format!("https://discord.com/channels/1234/{thread}/17"),"prompt":"Check the weather","next_due_at":chrono::Utc::now()-chrono::Duration::seconds(1)});
     if let Some(schedule) = schedule {
         body["schedule"] = json!(schedule);
+    }
+    let hidden = schedule.is_none() || thread_answer == 403;
+    if hidden {
+        body["post_prompt"] = json!(false);
     }
     if let Some(chosen) = chosen {
         body["delivery_channel_id"] = json!(chosen.to_string());
     }
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let targets: Vec<String> =
-        sqlx::query_scalar("SELECT target FROM message_outbox WHERE source='routine-runtime'")
+    let posted: Vec<(String, String)> =
+        sqlx::query_as("SELECT target,content FROM message_outbox WHERE source='routine-runtime'")
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(targets, [format!("channel:{thread}")]);
+    let name = if hidden {
+        "알림"
+    } else {
+        "Check the weather"
+    };
+    let made = format!("‘{name}’ 예약 작업을 만들었어요.");
+    assert_eq!(posted, [(format!("channel:{thread}"), made)]);
     let mock = MockDiscord::start_with(Arc::new(move |_, path| {
         (path == format!("/api/v10/channels/{thread}")).then(|| (thread_answer, json!({
             "id":thread.to_string(), "type":if answer_parent.is_some() {11} else {0},
@@ -1093,16 +1120,24 @@ async fn thread_prompt_lands(
     let loader = RoutineScriptLoader::new().unwrap();
     let id = created["routine"]["id"].as_str().unwrap();
     let original = store.get_routine(id).await.unwrap().unwrap();
-    let tick = async || {
-        let (_, mut runs) =
-            run_due_tick(&store, &loader, Some(&port), Some(&logger), 1, auto_pause)
-                .await
-                .unwrap();
-        let outcome = runs.pop().unwrap();
-        logger.alert_consecutive_failures(&store, &outcome, 2).await;
-        outcome
+    let tick = async |port: Option<&PromptInputProbe>| {
+        let (_, mut runs) = run_due_tick(
+            &store,
+            &loader,
+            port.map(|port| port as _),
+            Some(&logger),
+            1,
+            auto_pause,
+        )
+        .await
+        .unwrap();
+        runs.pop().unwrap()
     };
-    let outcome = tick().await;
+    let retried_once = thread_answer == 403 && schedule.is_none() && !auto_pause;
+    if retried_once {
+        assert_eq!(tick(None).await.status, "failed");
+    }
+    let outcome = tick(Some(&port)).await;
     let after = store.get_routine(id).await.unwrap().unwrap();
     let result = if matches!(thread_answer, 200 | 404) {
         if thread_answer == 404 {
@@ -1118,8 +1153,8 @@ async fn thread_prompt_lands(
         if thread_answer == 503 {
             assert_eq!(after.status, "enabled");
             assert_eq!(after.next_due_at, original.next_due_at);
-            for _ in 0..2 {
-                assert_eq!(tick().await.status, "failed");
+            for port in [Some(&port), None] {
+                assert_eq!(tick(port).await.status, "failed");
             }
             let notices: Vec<(String, String)> = sqlx::query_as(
                 "SELECT target,reason_code FROM message_outbox WHERE source='routine-runtime' AND reason_code <> 'routine_attached'"
@@ -1131,19 +1166,37 @@ async fn thread_prompt_lands(
                     String::from("routine_consecutive_failures")
                 )]
             );
-        } else if auto_pause {
-            assert_eq!(after.pause_reason.as_deref(), Some("failure"));
-            assert!(after.next_due_at.is_none());
-        } else if schedule.is_some() {
-            assert_eq!(after.status, "enabled");
-            assert!(
-                after
-                    .next_due_at
-                    .is_some_and(|due| due > chrono::Utc::now())
-            );
         } else {
-            assert!(after.next_due_at.is_none());
-            assert_ne!(after.pause_reason.as_deref(), Some("completed"));
+            let cards: Vec<String> = sqlx::query_scalar(
+                "SELECT content FROM message_outbox WHERE reason_code='routine_run_attention'",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let [card] = cards.as_slice() else {
+                panic!("expected one failure card: {cards:?}");
+            };
+            assert!(card.contains("‘알림’") && !card.contains("Check the weather"));
+            assert_eq!(
+                card.contains("이 채널에 다시 켜 달라고 쓰면 돼요."),
+                auto_pause
+            );
+            let asks_time = auto_pause && schedule.is_none();
+            assert_eq!(card.contains("시각과 함께 써 주세요."), asks_time);
+            if auto_pause {
+                assert_eq!(after.pause_reason.as_deref(), Some("failure"));
+                assert!(after.next_due_at.is_none());
+            } else if schedule.is_some() {
+                assert_eq!(after.status, "enabled");
+                assert!(
+                    after
+                        .next_due_at
+                        .is_some_and(|due| due > chrono::Utc::now())
+                );
+            } else {
+                assert!(after.next_due_at.is_none());
+                assert_ne!(after.pause_reason.as_deref(), Some("completed"));
+            }
         }
         assert!(after.in_flight_run_id.is_none());
         assert!(port.starts.lock().unwrap().is_empty() && port.notices.lock().unwrap().is_empty());
@@ -1198,7 +1251,7 @@ async fn prompt_follows_the_registered_channel_when_the_thread_has_another_paren
 async fn thread_permission_denial_ends_the_attempt_without_parent_delivery_pg() {
     let route = ("claude", PROMPT_CLAUDE, false);
     let daily = Some("@every 1d");
-    for (schedule, pause) in [(daily, false), (daily, true), (None, false)] {
+    for (schedule, pause) in [(daily, false), (daily, true), (None, false), (None, true)] {
         let landed = thread_prompt_lands(route, 8484176, None, 403, None, schedule, pause).await;
         assert_eq!(landed, None);
     }
