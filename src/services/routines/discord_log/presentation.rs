@@ -1,12 +1,19 @@
-use super::super::store::{PAUSE_REASON_FAILURE, ROUTINE_HISTORY_GUIDANCE};
+use super::super::store::{PAUSE_REASON_DECISION, PAUSE_REASON_FAILURE, ROUTINE_HISTORY_GUIDANCE};
 use super::failure_alert::{consecutive_failed_runs, failure_message};
 use super::*;
 
 const RUN_ATTENTION_REASON: &str = "routine_run_attention";
 
 pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> String {
+    let resumable = routine.status == "paused"
+        && routine.pause_reason.as_deref() != Some(PAUSE_REASON_DECISION);
+    let resume = if resumable {
+        "이 채널에 다시 켜 달라고 쓰면 돼요.\n"
+    } else {
+        ""
+    };
     format!(
-        "‘{}’ {summary}\n{ROUTINE_HISTORY_GUIDANCE}",
+        "‘{}’ {summary}\n{resume}{ROUTINE_HISTORY_GUIDANCE}",
         compact(&routine.name, 80)
     )
 }

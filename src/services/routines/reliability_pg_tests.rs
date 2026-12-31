@@ -595,7 +595,9 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         check(&expected).await;
         let notices = routine_notices(&pool).await;
         let stopped = notices.last().unwrap();
-        assert!(stopped.contains("멈췄어요") && stopped.contains("실패 이유: 예약 조건을"));
+        assert!(stopped.contains("‘channel-alert’"));
+        assert!(stopped.contains("멈췄어요.\n이 채널에 다시 켜 달라고 쓰면 돼요.\n대시보드"));
+        assert!(stopped.contains("실패 이유: 예약 조건을"));
     }
     pool.close().await;
     db.drop().await;

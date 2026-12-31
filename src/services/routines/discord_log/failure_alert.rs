@@ -42,7 +42,7 @@ pub(super) fn failure_message(
     error: Option<&str>,
 ) -> String {
     let next = match routine.status.as_str() {
-        "paused" => "\n예약 작업이 멈췄어요. 확인한 뒤 작업을 다시 시작해 주세요.",
+        "paused" => "\n예약 작업이 멈췄어요.",
         "enabled" if routine.next_due_at.is_some() => "\n예약은 켜져 있고 다음 시각에 다시 해요.",
         _ => "",
     };

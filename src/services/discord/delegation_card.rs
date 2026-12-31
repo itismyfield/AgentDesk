@@ -527,7 +527,7 @@ async fn routine_card_terminal(
                     let resume = paused_at.timestamp().saturating_add_unsigned(seconds);
                     format!("예약 작업이 멈췄어요. <t:{resume}:F> 이후 자동으로 다시 시작해요.")
                 } else {
-                    "예약 작업이 멈췄어요. 확인한 뒤 다시 시작해 주세요.".to_owned()
+                    "예약 작업이 멈췄어요. 이 채널에 다시 켜 달라고 쓰면 돼요.".to_owned()
                 }
             } else if status == "interrupted" {
                 "중간에 끊김".to_owned()

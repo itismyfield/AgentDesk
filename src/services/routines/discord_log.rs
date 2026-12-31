@@ -541,10 +541,7 @@ fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEve
 fn stale_paused_message(routine: &RoutineRecord, paused_for_secs: i64) -> String {
     presentation::attention_message(
         routine,
-        &format!(
-            "{} 동안 멈춰 있어요. 확인한 뒤 작업을 다시 시작해 주세요.",
-            humanize_secs(paused_for_secs)
-        ),
+        &format!("{} 동안 멈춰 있어요.", humanize_secs(paused_for_secs)),
     )
 }
 
