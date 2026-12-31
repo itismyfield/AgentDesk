@@ -18,7 +18,7 @@ export type { AgentSortMode };
 const agentToForm = (agent: Agent): FormData => ({
   name: agent.name ?? "",
   name_ko: agent.name_ko ?? "",
-  cli_provider: agent.cli_provider ?? "claude",
+  cli_provider: agent.provider ?? "claude",
   avatar_emoji: agent.avatar_emoji ?? "🤖",
   personality: agent.personality ?? "",
   prompt_content: agent.prompt_content ?? "",

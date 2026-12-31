@@ -222,7 +222,9 @@ impl Writer {
             parent_hint: pending.and_then(|p| p.parent_hint.clone()),
             evidence: BindingEvidence {
                 hook_event: Some(hook.event.clone()),
-                received_at: hook.received_at,
+                received_at: pending
+                    .filter(|p| p.cause == BindingCause::Clear)
+                    .map_or(hook.received_at, |p| p.evidence.received_at),
             },
             committed_at: Utc::now(),
         })

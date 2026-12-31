@@ -73,7 +73,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
         if only.is_some() {
             signal_screen(channel, true);
         }
-        let (seat, _, activity) = seat(channel, execution, signal, None)?;
+        let (seat, _, activity) = seat(channel, scope.provider.as_str(), execution, signal, None)?;
         let parent = window.path.parent()?.to_owned();
         let (pool, port) = (scope.pool.clone(), connect.clone().await?);
         let (delivery, projection) = ports();

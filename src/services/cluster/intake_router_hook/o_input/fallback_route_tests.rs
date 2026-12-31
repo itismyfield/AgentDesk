@@ -535,7 +535,7 @@ async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
         .await;
         let _node = crate::config::session_hosts::force_for_test(Some("mac-b"), &[]);
         thread_host::DIRECT_FOR_TEST.lock().unwrap().insert(8486017);
-        let seat = thread_host::recorded_seat(8486017, 8486016);
+        let seat = thread_host::recorded_seat(8486017, 8486016, "claude");
         thread_host::DIRECT_FOR_TEST
             .lock()
             .unwrap()

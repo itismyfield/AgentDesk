@@ -58,7 +58,7 @@ pub(in crate::services::chat::input) async fn original_still_queued(
 }
 
 pub(super) struct IntakeGateQueueEffects<'a> {
-    pub(super) ctx: &'a serenity::Context,
+    pub(super) receiver: &'a Data,
     pub(super) data: &'a Data,
 }
 
@@ -120,12 +120,7 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
     }
 
     fn advance_checkpoint(&mut self, channel_id: ChannelId, message_id: MessageId) -> u64 {
-        crate::services::chat::advance_last_message_checkpoint(
-            &self.data.shared,
-            &self.data.provider,
-            channel_id,
-            message_id,
-        )
+        self.receiver.checkpoint(channel_id, message_id)
     }
 }
 

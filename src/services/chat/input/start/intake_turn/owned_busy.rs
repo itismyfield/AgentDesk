@@ -1,7 +1,9 @@
 use super::acp_input::recheck_join;
 use super::*;
 use crate::services::chat::grant_fence::GrantFence;
-use crate::services::chat::queue::input_owner::{claude_handoff, held_watch, restart_gate};
+use crate::services::chat::queue::input_owner::{
+    claude_handoff, held_watch, origin::InputOrigin, refusal::Cause, restart_gate,
+};
 use crate::services::claude_tui::host_input::busy::{BusyObservation, BusyProbe, BusyState};
 
 #[path = "owned_busy/missing_watch.rs"]
@@ -59,9 +61,22 @@ pub async fn handoff(
                     return Err(veto(Cause::RestartRecovery, "restart_recovery"));
                 }
             }
-            let _transition = transition
+            let guard = transition
                 .transpose()
                 .map_err(|_| veto(Cause::SessionSwitch, "session_transition_busy"))?;
+            if origin == InputOrigin::Discord
+                && let Some(shared) = runtime
+                && let Some(pool) = &shared.pg_pool
+                && !crate::db::agents::can_join_turn(pool, channel, provider.as_str()).await
+            {
+                let held = acp_input::hold(mailbox, front.clone(), None, false).await;
+                drop(guard);
+                if let Some(token) = &row.token {
+                    shared.native_effects().settle_idle(id, token).await;
+                }
+                let _ = shared.transfer_waiting(id).await;
+                return held;
+            }
             let at = (mailbox.clone(), pool, provider.clone(), runtime.cloned());
             hand_running(at, row, (front, origin)).await
         }

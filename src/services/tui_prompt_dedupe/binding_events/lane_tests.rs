@@ -350,4 +350,8 @@ fn log_outage_defers_a_hook_adoption_and_the_idle_poll_adopts_b_without_another_
         "the original hook is the evidence"
     );
     assert_eq!(switch.evidence.hook_event.as_deref(), Some("session_start"));
+    assert_eq!(
+        latest_clear(channel).unwrap(),
+        Some(switch.evidence.received_at)
+    );
 }

@@ -96,10 +96,10 @@ impl ProviderKind {
         Self::from_str(raw).unwrap_or_else(|| Self::Unsupported(raw.trim().to_string()))
     }
 
-    pub fn default_context_window(&self) -> u64 {
+    pub fn default_context_window(&self) -> Option<u64> {
         self.catalog_entry()
+            .filter(|entry| entry.context_window_known && entry.default_context_window > 0)
             .map(|entry| entry.default_context_window)
-            .unwrap_or(200_000)
     }
 
     pub fn compact_cli_config(&self, percent: u64, context_window: u64) -> Vec<(String, String)> {

@@ -72,7 +72,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         Ok(())
     }
 
-    pub(super) fn record_image_outcome(
+    pub(super) async fn record_image_outcome(
         &mut self,
         serial: u64,
         outcome: PostOutcome,
@@ -96,7 +96,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     confirmation,
                     settled_coord,
                 };
-                return self.record(entry).map_or_else(|step| step, |()| Step::Done);
+                return self
+                    .record_post(entry)
+                    .await
+                    .map_or_else(|step| step, |()| Step::Done);
             }
             PostOutcome::Created(_) => "image_unconfirmed: different author".into(),
             PostOutcome::Refused(status) => format!("image_refused:{status}"),
@@ -331,6 +334,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     .map_or_else(|step| step, |()| Step::Done);
             }
         };
-        self.record(entry).map_or_else(|step| step, |()| Step::Done)
+        self.record_post(entry)
+            .await
+            .map_or_else(|step| step, |()| Step::Done)
     }
 }

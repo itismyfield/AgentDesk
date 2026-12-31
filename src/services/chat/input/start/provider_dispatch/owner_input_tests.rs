@@ -171,6 +171,66 @@ fn hosted_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement(
     drop(entered);
 }
 
+#[tokio::test]
+async fn switched_input_waits_past_the_cap_for_the_previous_ai_pg() {
+    use crate::db::agents::{channel_ai, finish_switch};
+    use crate::services::chat::queue::input_owner::drive::grant_stalled_for_tests;
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    use ProviderKind::{Claude, Codex};
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = 100_000_012_551_293;
+    let _on = scope::force_pre_key_hold_for_test(channel);
+    let _writer = crate::services::tui_o::writer::host::process_readiness().claim_for_test(channel);
+    channel_ai(&pool, channel, channel, &Codex, Some(&Claude))
+        .await
+        .unwrap();
+    let mailbox = shared.mailbox(ChannelId::new(channel));
+    let path = crate::services::chat::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join(format!("claude/switched/{channel}.json"));
+    mailbox.v2_adopt(path, "switched".into()).await.unwrap();
+    let item = queue_item(channel, channel + 1, 7, 1, PROMPT);
+    admit(&mailbox, &item, AdmissionTicket::new()).await;
+    let drive = owner_drive(
+        (mailbox.clone(), Some(pool.clone())),
+        (Claude, channel),
+        Arc::new(|_| panic!("previous AI still answering")),
+        Some(shared.clone()),
+    );
+    let grant = || grant_stalled_for_tests(mailbox.clone(), channel);
+    let result = (drive.handoff)(grant().await.unwrap()).await;
+    let later = chrono::Utc::now().timestamp_millis() as u64 + 601_000;
+    let kept = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            owner.tick(later)?;
+            Ok(owner.front().map(|front| front.1.message_id))
+        })
+        .await
+        .unwrap();
+    assert_eq!(kept, Some(item.message_id));
+    assert_eq!(
+        result.unwrap_err().proof(),
+        Refusal::BeforeKey(Cause::TurnRunning)
+    );
+    assert!(!shared.ready_for_input(ChannelId::new(channel), true).await);
+    finish_switch(&pool, channel, &Codex, &Claude)
+        .await
+        .unwrap();
+    assert!(shared.ready_for_input(ChannelId::new(channel), true).await);
+    let (_, next) = grant().await.unwrap();
+    assert_eq!(next.message_id, item.message_id);
+    assert_eq!(next.text, PROMPT);
+    assert!(grant().await.is_none());
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_start_held_behind_a_waiting_writer_is_kept_unsent_at_the_cap() {
     use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;

@@ -23,6 +23,7 @@ pub fn failure_reply(error: &anyhow::Error) -> String {
         .unwrap_or_else(|| SESSION_CLEAR_FAILED_RESPONSE.to_owned())
 }
 
+#[derive(Clone)]
 pub enum ClearCommand {
     Slash(u64),
     Text(u64),
@@ -216,9 +217,7 @@ impl<'a> ClearAudit<'a> {
 
 mod command {
     use super::super::clear_report::{ClearReport, RemoteClear};
-    use super::super::{
-        clear_channel_session_state, clear_channel_session_state_with_audit as clear,
-    };
+    use super::super::{clear_channel_session_state, clear_with_audit as clear};
     use super::{ClearAudit, ClearCommand, ClearOwnerRefused};
     use crate::domain::{ids::ChannelId, provider::ProviderKind};
     use crate::services::chat::{
@@ -227,6 +226,53 @@ mod command {
     };
     use std::sync::Arc;
     impl ClearCommand {
+        pub(in crate::services::chat) async fn clear_all(
+            self,
+            io: &TurnIo,
+            data: &crate::services::chat::Data,
+            channel: ChannelId,
+            user: &poise::serenity_prelude::User,
+        ) -> anyhow::Result<ClearReport> {
+            let (shared, provider) = (&data.shared, &data.provider);
+            let actor = user.id.get();
+            let report = Box::pin(self.clone().run(io, shared, provider, channel, actor)).await?;
+            let Some(pool) = &shared.pg_pool else {
+                return Ok(report);
+            };
+            if !report.confirmed() {
+                return Ok(report);
+            }
+            for p in super::super::super::session::PROVIDERS {
+                if p == *provider {
+                    continue;
+                }
+                let Ok(target) = shared.channel_runtime(channel, &p).await else {
+                    continue;
+                };
+                let Some(port) = target.shared.turn_io() else {
+                    continue;
+                };
+                if !target.shared.accepts_command(user).await
+                    || !crate::db::agents::has_open_session(pool, channel.get(), p.as_str()).await?
+                {
+                    continue;
+                }
+                let clear = self.clone().run(&port, &target.shared, &p, channel, actor);
+                let result = Box::pin(clear).await?;
+                if !result.confirmed() {
+                    return Ok(result);
+                }
+            }
+            let state = crate::db::agents::channel_snapshot(pool, channel.get()).await?;
+            if !state["previous"].is_null() {
+                shared
+                    .transfer_waiting(channel)
+                    .await
+                    .map_err(anyhow::Error::from_boxed)?;
+            }
+            Ok(report)
+        }
+
         pub async fn run(
             self,
             io: &TurnIo,
@@ -246,6 +292,8 @@ mod command {
                 Self::Http { reason } => ("POST /api/channels/{id}/clear", Some(reason), None),
                 Self::Forwarded(command) => (command, None, None),
             };
+            use crate::db::session_transcripts::{at_clear_request, clear_request_floor};
+            let floor = event.unwrap_or_else(clear_request_floor);
             let Some(pool) = shared.pg_pool.as_ref() else {
                 anyhow::ensure!(!forwarded, "clear owner unavailable");
                 return clear_channel_session_state(io.clone(), shared, provider, channel, command)
@@ -278,7 +326,7 @@ mod command {
                         channel,
                         body,
                         None,
-                        &event.to_string(),
+                        &format!("{event}:{}", provider.as_str()),
                     )
                     .await
                     .map_err(refused)?;
@@ -302,7 +350,15 @@ mod command {
             }
             let mut audit = ClearAudit::new(pool, channel, actor, command);
             audit.reason = reason;
-            let report = clear(io, shared, provider, channel, command, Some(&mut audit)).await?;
+            let result = clear(
+                io,
+                shared,
+                provider,
+                channel,
+                Some(command),
+                Some(&mut audit),
+            );
+            let report = at_clear_request(floor, result).await?;
             audit.finish(&report).await;
             Ok(report)
         }

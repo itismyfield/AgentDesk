@@ -36,7 +36,7 @@ async fn route_thread(rig: &Rig, parent: u64) -> cutover::test_override::Channel
         .unwrap_err();
     cutover::boot_snapshot()
         .unwrap()
-        .suspend_execution_observation(id, remote);
+        .suspend_execution_observation("claude", id, remote);
     assert_eq!(
         cutover::intake_route::remote_writer("claude", id)
             .unwrap()
@@ -248,7 +248,7 @@ async fn retired_thread_on_hub(id: u64, active_owner: bool) {
     assert!(released.remote_owner.is_none());
     cutover::boot_snapshot()
         .unwrap()
-        .suspend_execution_observation(id, released);
+        .suspend_execution_observation("claude", id, released);
     let follower = LiveSupervisor::new(hub.clone(), provider, id);
     observe(&follower, id, "idle").await;
     assert!(

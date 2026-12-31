@@ -61,7 +61,7 @@ impl GatewayPort {
     fn recorded_origin(&self, channel: u64, piece: &Piece) -> Option<Artifact> {
         piece.output_origin.clone().or_else(|| {
             let scope = self.owner.clone()?;
-            let execution = execution_of(channel);
+            let execution = execution_of(channel, &scope.provider);
             Scope { execution, ..scope }.stamp_for(channel)
         })
     }
@@ -82,6 +82,11 @@ fn post_result(outcome: PostOutcome, action: &str) -> Post {
 }
 
 impl Transport for GatewayPort {
+    fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
+        let scope = self.owner.as_ref()?;
+        Some((&scope.pool, &scope.provider))
+    }
+
     async fn answer_display(
         &self,
         channel: u64,
@@ -303,19 +308,22 @@ mod tests {
     #[tokio::test]
     async fn boot_recovers_two_relays_with_one_bot_identity_pg() {
         use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+        use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
         use crate::services::agy_acp::relay::{Header, Relay};
         use crate::services::chat::agy_delivery::{autonomous, boot_recovery};
         use crate::services::chat::test_fixtures::{discord_http::MockDiscord, discord_user_json};
-        use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
+        use crate::services::tui_o::{cutover, ownership};
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
-        let config = serde_json::from_value(serde_json::json!({"server": {}})).unwrap();
-        let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        for (provider, pane) in [
+            (ProviderKind::Claude, CodexTui),
+            (ProviderKind::Codex, ClaudeTui),
+        ] {
+            let _boot = cutover::test_override::force_channels(&[(83101, pane), (83102, pane)]);
             let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
             let gate = ownership::gate(provider.as_str());

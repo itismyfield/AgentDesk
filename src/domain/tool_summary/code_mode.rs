@@ -124,13 +124,16 @@ fn shown_path(tokens: &[Token], argument: usize) -> Option<String> {
     else {
         return None;
     };
+    value(sole_assignment(tokens, variable)? + 2)
+}
+
+fn sole_assignment(tokens: &[Token], variable: &Token) -> Option<usize> {
     let mut assigned = (0..tokens.len()).filter(|&at| {
         tokens[at] == *variable
             && tokens.get(at + 1) == Some(&Token::Mark('='))
             && !is_member(tokens, at)
     });
-    let only = assigned.next().filter(|_| assigned.next().is_none())?;
-    value(only + 2)
+    assigned.next().filter(|_| assigned.next().is_none())
 }
 
 fn literal_executable(tokens: &[Token]) -> Option<String> {
@@ -338,4 +341,45 @@ fn object(tokens: &[Token], mut at: usize) -> Option<(Value, usize)> {
         }
     }
     Some((Value::Object(map), at + 1))
+}
+
+pub(super) fn literal_patches(source: &str, mut add: impl FnMut(&str)) {
+    use Token::{Mark, String as Literal, Word};
+    let tokens = tokens(source);
+    if tokens.iter().any(|t| matches!(t, Word(w) if matches!(w.as_str(), "if" | "catch" | "function" | "switch" | "for" | "while")))
+        || tokens.windows(2).any(|pair| matches!(pair, [Mark('='), Mark('>')] | [Mark('&'), Mark('&')] | [Mark('|'), Mark('|')] | [Mark('?'), _]))
+    {
+        return;
+    }
+    for (at, call) in tokens.windows(7).enumerate().rev() {
+        if let [
+            Word(wait),
+            Word(tools),
+            Mark('.'),
+            Word(name),
+            Mark('('),
+            argument,
+            Mark(')'),
+        ] = call
+            && wait == "await"
+            && tools == "tools"
+            && name == "apply_patch"
+        {
+            match argument {
+                Literal(patch) => add(patch),
+                Word(_) => {
+                    if let Some(i) = sole_assignment(&tokens, argument)
+                        && i > 0
+                        && i + 3 <= at
+                        && matches!(&tokens[i - 1], Word(kind) if kind == "const")
+                        && let Literal(patch) = &tokens[i + 2]
+                        && (i + 3 == at || tokens[i + 3] == Mark(';'))
+                    {
+                        add(patch);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }

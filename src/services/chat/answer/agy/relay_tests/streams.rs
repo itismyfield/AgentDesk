@@ -253,6 +253,7 @@ impl Stream {
             self.root.path().to_owned(),
             self.source(),
             self.gate.clone(),
+            self.agent.dialect.id(),
             (share(wire), Delivery, Settled),
         );
     }
@@ -1419,7 +1420,7 @@ async fn stop_during_an_autonomous_turn_ends_the_execution_and_resumes() {
         assert_eq!(autonomous::stop(CHANNEL).await, None);
         stream.agent.say("partial answer").await;
         let stopped = loop {
-            if let Some(stopped) = autonomous::stop(CHANNEL).await {
+            if let Some(stopped) = autonomous::stop_for(CHANNEL, "claude").await {
                 break stopped;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1707,6 +1708,10 @@ fn restarted_turns(restart: Restart) {
                 .is_some()
         })
         .await;
+        if dialect != Dialect::Agy {
+            until(|| autonomous::progressing(channel, dialect.id())).await;
+            assert!(!autonomous::progressing(channel, Dialect::Agy.id()));
+        }
         if adopt && both.wait().await.is_leader() {
             skip(Duration::from_secs(11)).await;
         }
@@ -1784,7 +1789,11 @@ fn restarted_turns(restart: Restart) {
         let ns = format!("{}/{}", d.id(), test_support::TOKEN);
         ChannelOwners::new(ActivationRoot::activate(&authority, &base, &ns).unwrap()).unwrap()
     };
-    let channels = [(88341, ClaudeTui), (88342, CodexTui)];
+    let channels = if matches!(restart, Restart::Adopt) {
+        [(88341, CodexTui), (88342, ClaudeTui)]
+    } else {
+        [(88341, ClaudeTui), (88342, CodexTui)]
+    };
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let agy = matches!(restart, Restart::AgyQuestion);
     let adopt = !matches!(restart, Restart::Sweep);
@@ -1871,6 +1880,7 @@ async fn consecutive_autonomous_turns_are_each_published_once_pg() {
             stream.root.path().to_owned(),
             stream.source(),
             stream.gate.clone(),
+            dialect.id(),
             (share(&wire), Delivery, AgyProjection(shared)),
         );
         let ended = poll_within(
@@ -2805,16 +2815,16 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
     use crate::config::session_hosts::force_for_test;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::domain::provider::ProviderKind;
+    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
     use crate::services::chat::agy_delivery::boot_recovery::{RecoveryScope, recover_pending};
-    use crate::services::chat::agy_delivery::record_custody_scan;
-    use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
+    use crate::services::chat::agy_delivery::{has_clear_work, record_custody_scan};
+    use crate::services::tui_o::cutover::test_override;
     use std::future::ready;
 
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let _hosts = force_for_test(Some("test-node"), &[]);
-    let config = serde_json::from_value(json!({"server": {}})).unwrap();
-    let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let _boot = test_override::force_channels(&[(CHANNEL, CodexTui)]);
     within(async {
         let mut stream = Stream::settled(Dialect::Claude).await;
         let root = stream.root.path().to_owned();
@@ -2835,7 +2845,7 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
         .await
         .unwrap();
         record_custody_scan(&root, [CHANNEL]);
-        let wire = Wire::default();
+        let wire = Wire::for_channel(&pool, stream.agent.dialect.id());
         let recover = async || {
             let scope = RecoveryScope {
                 root: &root,
@@ -2855,6 +2865,8 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
         until(|| stream.open_journals() == 1).await;
         recover().await;
         assert_eq!(stream.open_journals(), 1);
+        assert!(has_clear_work(&root, CHANNEL, "claude").unwrap());
+        assert!(!has_clear_work(&root, CHANNEL, "antigravity").unwrap());
         stream.agent.over().await;
         until(|| stream.sealed().is_some()).await;
         assert_eq!(stream.sealed().unwrap().0, "working");

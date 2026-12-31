@@ -8,6 +8,8 @@ use crate::domain::provider::ProviderKind;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentChannelBindings {
+    pub selected: Option<ProviderKind>,
+    pub previous: Option<ProviderKind>,
     pub provider: Option<String>,
     pub provider_channels: BTreeMap<String, String>,
     pub discord_channel_id: Option<String>,
@@ -52,7 +54,17 @@ impl AgentChannelBindings {
         }
     }
 
+    pub fn switchable_channel(&self) -> Option<&str> {
+        (channel_switchable(std::slice::from_ref(self), None) == Some(true))
+            .then(|| self.channel_values().next())?
+    }
+
     pub fn bound_parent_channel(&self, provider: &ProviderKind) -> Option<String> {
+        if provider.is_supported()
+            && let Some(channel) = self.switchable_channel()
+        {
+            return Some(channel.to_owned());
+        }
         if self.resolved_primary_provider_kind().as_ref() == Some(provider) {
             return self.primary_channel();
         }
@@ -147,6 +159,9 @@ impl AgentChannelBindings {
     }
 
     pub fn resolved_primary_provider_kind(&self) -> Option<ProviderKind> {
+        if let Some(selected) = self.previous.as_ref().or(self.selected.as_ref()) {
+            return Some(selected.clone());
+        }
         if self.retired_provider().is_none()
             && let Some(kind) = self.sole_mapped_provider_kind()
         {
@@ -160,6 +175,11 @@ impl AgentChannelBindings {
     }
 
     pub fn primary_channel(&self) -> Option<String> {
+        if self.selected.is_some()
+            && let Some(channel) = self.switchable_channel()
+        {
+            return Some(channel.to_owned());
+        }
         self.resolved_primary_provider_kind()
             .and_then(|provider| self.provider_specific_channel(&provider))
             .or_else(|| self.legacy_primary_channel())
@@ -176,7 +196,40 @@ impl AgentChannelBindings {
             .filter(|channel| channel != &primary_channel)
     }
 
+    pub fn provider_for_request(
+        &self,
+        requested: Option<&ProviderKind>,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<ProviderKind> {
+        if let Some(requested) = requested.filter(|p| p.is_supported())
+            && self.switchable_channel().is_some_and(&matches)
+        {
+            return Some(requested.clone());
+        }
+        self.provider_for_channel(matches)
+    }
+
     pub fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind> {
+        if let Some(selected) = self.previous.as_ref().or(self.selected.as_ref())
+            && self.switchable_channel().is_some_and(&matches)
+        {
+            return Some(selected.clone());
+        }
+        self.configured_provider_for_channel(matches)
+    }
+
+    pub fn configured_provider_for_channel(
+        &self,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<ProviderKind> {
+        self.provider_for_binding(matches, || self.primary_provider_kind())
+    }
+
+    fn provider_for_binding(
+        &self,
+        matches: impl Fn(&str) -> bool,
+        default: impl FnOnce() -> Option<ProviderKind>,
+    ) -> Option<ProviderKind> {
         let legacy = [
             (ProviderKind::Claude, self.discord_channel_cc.as_deref()),
             (ProviderKind::Codex, self.discord_channel_cdx.as_deref()),
@@ -197,7 +250,7 @@ impl AgentChannelBindings {
             self.discord_channel_id
                 .as_deref()
                 .filter(|c| matches(c.trim()))
-                .and_then(|_| self.primary_provider_kind())
+                .and_then(|_| default())
         })
     }
 
@@ -213,7 +266,15 @@ impl AgentChannelBindings {
                 (!channel.is_empty()).then(|| (key.clone(), channel.to_owned()))
             })
             .collect();
+        let choice = |key: &str| {
+            row.try_get::<&str, _>(key)
+                .ok()
+                .and_then(ProviderKind::from_str)
+                .filter(ProviderKind::is_supported)
+        };
         Ok(Self {
+            selected: choice("selected"),
+            previous: choice("previous_provider"),
             provider_channels,
             provider: row.try_get("provider")?,
             discord_channel_id: row.try_get("discord_channel_id")?,
@@ -256,6 +317,7 @@ pub async fn begin_definition_edit_pg(
 pub enum DefinitionWrite<'a> {
     Create,
     Refresh,
+    SetProvider,
     Onboard {
         description: Option<&'a str>,
         system_prompt: Option<&'a str>,
@@ -274,7 +336,14 @@ pub async fn upsert_agent_from_config_pg(
         } => (description, system_prompt),
         _ => (None, None),
     };
-    sqlx::query(
+    let prior = if matches!(write, DefinitionWrite::Create) {
+        None
+    } else {
+        load_agent_channel_bindings_on(&mut *connection, agent.id)
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    let written = sqlx::query(
         "INSERT INTO agents (
             id, name, name_ko, provider, avatar_emoji,
             discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx,
@@ -313,10 +382,51 @@ pub async fn upsert_agent_from_config_pg(
     .bind(prompt)
     .bind(matches!(write, DefinitionWrite::Onboard { .. }))
     .bind(matches!(write, DefinitionWrite::Create))
-    .execute(connection)
+    .execute(&mut *connection)
     .await
     .map(|result| result.rows_affected() == 1)
-    .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))
+    .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))?;
+    if written
+        && let Some(before) = prior
+        && let Some(old) = before
+            .configured_provider_kind()
+            .filter(ProviderKind::is_supported)
+        && let Some(target) =
+            ProviderKind::from_str(agent.provider).filter(ProviderKind::is_supported)
+        && (old != target || matches!(write, DefinitionWrite::SetProvider))
+        && let Some(channel) = before.switchable_channel()
+        && let Ok(id) = channel.parse::<u64>()
+        && id > 0
+        && let Some(after) = load_agent_channel_bindings_on(&mut *connection, agent.id)
+            .await
+            .map_err(|e| e.to_string())?
+        && after.switchable_channel() == Some(channel)
+    {
+        change_channel_default(connection, id, old, target)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(written)
+}
+
+async fn change_channel_default(
+    db: &mut PgConnection,
+    id: u64,
+    old: ProviderKind,
+    target: ProviderKind,
+) -> Result<()> {
+    let key = id.to_string();
+    let address = Setting("channel_ai", &key);
+    let saved = address.lock_preference(db).await?;
+    let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
+    let selected = selection_from(&state)?;
+    let current = selected.as_ref().map_or(&old, |s| &s.0);
+    if current != &target {
+        choose_channel_ai(&mut state, current, &target);
+        address.put(&mut *db, &state.to_string(), true).await?;
+        wake_switch_receiver(db, id).await?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -380,6 +490,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_first_input_floor_can_move_back_to_a_clear_request() {
+        let mut state = serde_json::json!({"floor": 200});
+        assert_eq!(preserve_stored_floor(&state, 100), 200);
+        for (input, expected) in [
+            (false.into(), 200),
+            (true.into(), 100),
+            (250_u64.into(), 200),
+        ] {
+            state["floor_from_input"] = input;
+            assert_eq!(preserve_stored_floor(&state, 100), expected);
+        }
+    }
+
+    #[test]
     fn provider_channels_refuse_ambiguous_owners_and_retired_keys() {
         let mut bindings = AgentChannelBindings {
             discord_channel_cc: Some("101".into()),
@@ -410,6 +534,101 @@ mod tests {
         bindings.discord_channel_cc = Some("103".into());
         bindings.provider_channels.remove("codex");
         assert_eq!(bindings.provider_for_channel(|c| c == "103"), None);
+    }
+
+    #[tokio::test]
+    async fn only_one_bound_channel_can_switch_and_retain_an_ai_pg() -> Result<()> {
+        use ProviderKind::{Claude, Codex};
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        insert_agent_channels_for_tests(&pool, "pair", Some("101"), Some("102")).await;
+        insert_agent_channels_for_tests(&pool, "solo", Some("103"), None).await;
+        for (channel, expected, other) in [(101, Claude, Codex), (102, Codex, Claude)] {
+            assert_eq!(
+                channel_ai(&pool, channel, channel, &other, None).await?,
+                expected
+            );
+            assert!(
+                channel_ai(&pool, channel, channel, &expected, Some(&other))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                channel_ai(&pool, channel + 100, channel, &expected, Some(&other))
+                    .await
+                    .is_err()
+            );
+        }
+        channel_ai(&pool, 103, 103, &Claude, Some(&Codex)).await?;
+        let pending = load_agent_channel_bindings_pg(&pool, "solo")
+            .await?
+            .unwrap();
+        assert_eq!(pending.previous, Some(Claude));
+        assert_eq!(pending.selected, Some(Codex));
+        finish_switch(&pool, 103, &Claude, &Codex).await?;
+        let bound = load_agent_channel_bindings_pg(&pool, "solo")
+            .await?
+            .unwrap();
+        assert_eq!(bound.previous, None);
+        assert_eq!(bound.provider.as_deref(), Some("claude"));
+        assert_eq!(bound.discord_channel_cc.as_deref(), Some("103"));
+        assert_eq!(
+            bound.configured_provider_for_channel(|id| id == "103"),
+            Some(Claude)
+        );
+        assert_eq!(bound.bound_parent_channel(&Claude).as_deref(), Some("103"));
+        assert_eq!(bound.resolved_primary_provider_kind(), Some(Codex));
+        assert_eq!(bound.provider_for_channel(|c| c == "103"), Some(Codex));
+        assert_eq!(bound.primary_channel().as_deref(), Some("103"));
+        let all = load_all_agent_channel_bindings_pg(&pool).await?;
+        assert_eq!(all["solo"], bound);
+        assert_eq!(
+            all["pair"].provider_for_channel(|c| c == "101"),
+            Some(Claude)
+        );
+        assert_eq!(channel_owners_on(&pool, 103).await?, [bound]);
+        let listed = crate::db::agent_read::load_agent_row(&pool, "solo")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            sqlx::Row::try_get::<String, _>(&listed, "provider")?,
+            "claude"
+        );
+        assert_eq!(
+            sqlx::Row::try_get::<String, _>(&listed, "cli_provider")?,
+            "codex"
+        );
+        let status =
+            crate::db::dispatched_sessions::load_agent_status_payload_pg(&pool, "solo", "absent")
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(status["cli_provider"], "codex");
+        assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Codex);
+        assert_eq!(channel_ai(&pool, 203, 103, &Claude, None).await?, Codex);
+        channel_ai(&pool, 103, 103, &Codex, Some(&Claude)).await?;
+        finish_switch(&pool, 103, &Codex, &Claude).await?;
+        assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Claude);
+        assert_eq!(
+            load_agent_channel_bindings_pg(&pool, "solo")
+                .await?
+                .unwrap()
+                .resolved_primary_provider_kind(),
+            Some(Claude)
+        );
+        insert_agent_channels_for_tests(&pool, "shared", Some("101"), None).await;
+        assert_eq!(channel_ai(&pool, 101, 101, &Claude, None).await?, Claude);
+        assert!(
+            channel_ai(&pool, 101, 101, &Claude, Some(&Codex))
+                .await
+                .is_err()
+        );
+        pool.close().await;
+        db.drop().await;
+        Ok(())
     }
 
     #[tokio::test]
@@ -450,12 +669,471 @@ mod tests {
     }
 }
 
-pub const CHANNEL_AGENTS_SQL: &str = "(SELECT agents.*, mapped.provider AS mapped_provider,
-            COALESCE(mapped.provider,
+use crate::db::postgres::shared_config::Setting;
+
+pub fn channel_switchable(
+    owners: &[AgentChannelBindings],
+    config: Option<&crate::config::Config>,
+) -> Option<bool> {
+    let live = crate::config_live_reload::current();
+    if !config
+        .or(live.as_deref())
+        .is_some_and(|c| c.discord.channel_ai_switch)
+    {
+        return Some(false);
+    }
+    match owners {
+        [] => None,
+        [owner] => {
+            let mut channels = owner.channel_values();
+            Some(
+                channels
+                    .next()
+                    .is_some_and(|first| channels.all(|id| id == first)),
+            )
+        }
+        _ => Some(false),
+    }
+}
+
+pub async fn channel_owners_on<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    parent: u64,
+) -> Result<Vec<AgentChannelBindings>> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT * FROM {CHANNEL_AGENTS_SQL}"
+    )))
+    .bind(parent.to_string())
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(AgentChannelBindings::from_row)
+        .collect::<Result<_, _>>()?)
+}
+
+pub async fn check_channel_choice<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    key: &str,
+    state: &Value,
+    initial: &ProviderKind,
+    target: &ProviderKind,
+) -> Result<()> {
+    anyhow::ensure!(
+        target.is_supported() && channel_provider(state, "provider").as_ref() == Some(initial),
+        "채널 담당이 바뀌었습니다. 다시 선택해 주세요."
+    );
+    anyhow::ensure!(
+        state["previous"].is_null(),
+        "앞선 AI 전환을 마친 뒤에 다시 선택해 주세요."
+    );
+    anyhow::ensure!(
+        !crate::db::dispatched_sessions::hosted_execution::external::thread_is_external_pg(db, key)
+            .await
+            .map_err(|_| anyhow::anyhow!("외부 연결 상태를 확인하지 못했어요."))?,
+        "외부 연결을 해제한 뒤 AI를 바꿀 수 있습니다."
+    );
+    Ok(())
+}
+
+pub async fn channel_ai(
+    pool: &PgPool,
+    id: u64,
+    parent: u64,
+    initial: &ProviderKind,
+    change: Option<&ProviderKind>,
+) -> Result<ProviderKind> {
+    resolve_channel_ai(pool, id, parent, initial, change, None).await
+}
+
+fn choose_channel_ai(state: &mut Value, current: &ProviderKind, target: &ProviderKind) {
+    if target != current {
+        let previous = channel_provider(state, "previous").unwrap_or_else(|| current.clone());
+        state["previous"] = if &previous == target {
+            Value::Null
+        } else {
+            previous.as_str().into()
+        };
+    }
+    state["provider"] = target.as_str().into();
+    state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
+}
+
+pub fn channel_history_floor(state: &Value) -> Option<u64> {
+    state["floor"].as_u64().filter(|&floor| floor > 0)
+}
+
+pub(crate) fn discord_floor_at(at: chrono::DateTime<chrono::Utc>) -> u64 {
+    let millis = u64::try_from(at.timestamp_millis() - 1_420_070_400_000).unwrap_or_default();
+    (millis << 22) | ((1 << 22) - 1)
+}
+
+pub async fn channel_clear_floor(
+    db: impl sqlx::PgExecutor<'_>,
+    channel: u64,
+    state: &Value,
+) -> Result<u64> {
+    if (state["floor_from_input"] == false || state["floor_from_input"].is_u64())
+        && let Some(floor) = channel_history_floor(state)
+    {
+        return Ok(floor);
+    }
+    let cleared = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+        "SELECT cleared_at FROM channel_session_clear_boundaries
+         WHERE channel_id = $1 AND cleared_at > TIMESTAMPTZ 'epoch'",
+    )
+    .bind(channel.to_string())
+    .fetch_optional(db)
+    .await?;
+    Ok(preserve_stored_floor(
+        state,
+        cleared.map_or(0, discord_floor_at),
+    ))
+}
+
+fn preserve_stored_floor(state: &Value, requested: u64) -> u64 {
+    if state["floor_from_input"] == true {
+        requested
+    } else {
+        requested.max(channel_history_floor(state).unwrap_or_default())
+    }
+}
+
+pub fn record_initial_message(state: &mut Value, id: u64) -> bool {
+    if let Some(floor) = channel_history_floor(state)
+        && (state["floor_from_input"] != true || id > floor)
+    {
+        return false;
+    }
+    state["floor"] = id.saturating_sub(1).into();
+    state["floor_from_input"] = true.into();
+    true
+}
+
+pub async fn resolve_channel_ai(
+    pool: &PgPool,
+    id: u64,
+    parent: u64,
+    initial: &ProviderKind,
+    change: Option<&ProviderKind>,
+    message_id: Option<u64>,
+) -> Result<ProviderKind> {
+    let mut tx = pool.begin().await?;
+    let key = id.to_string();
+    let address = Setting("channel_ai", &key);
+    let saved = address.lock_preference(&mut tx).await?;
+    let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
+    let owners = channel_owners_on(&mut *tx, parent).await?;
+    let fixed = channel_switchable(&owners, None) == Some(false);
+    let missing = state["provider"].is_null();
+    if missing && !fixed {
+        let parent_key = parent.to_string();
+        let inherited = if parent == id {
+            None
+        } else {
+            Setting("channel_ai", &parent_key).read(&mut *tx).await?
+        };
+        let inherited: Value = serde_json::from_str(inherited.as_deref().unwrap_or("{}"))?;
+        state["provider"] = inherited["provider"]
+            .as_str()
+            .unwrap_or(initial.as_str())
+            .into();
+    }
+    let mut reset = false;
+    if fixed {
+        anyhow::ensure!(
+            change.is_none(),
+            "여러 채널을 쓰는 에이전트는 AI를 바꿀 수 없어요."
+        );
+        let key = parent.to_string();
+        let provider = match owners.as_slice() {
+            [owner] => owner.provider_for_binding(|id| id == key, || None),
+            _ => None,
+        }
+        .unwrap_or_else(|| initial.clone());
+        reset = state["provider"] != provider.as_str() || !state["previous"].is_null();
+        state["provider"] = provider.as_str().into();
+        state["previous"] = Value::Null;
+    }
+    let current = channel_provider(&state, "provider")
+        .ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?;
+    if let Some(target) = change {
+        check_channel_choice(&mut *tx, &key, &state, initial, target).await?;
+        choose_channel_ai(&mut state, &current, target);
+    }
+    let remember_parent = parent != id && state["parent"].as_u64() != Some(parent);
+    if remember_parent {
+        state["parent"] = parent.into();
+    }
+    let earlier = message_id.is_some_and(|id| record_initial_message(&mut state, id));
+    if change.is_some() || missing || reset || remember_parent || earlier {
+        address.put(&mut *tx, &state.to_string(), true).await?;
+    }
+    tx.commit().await?;
+    Ok(change.cloned().unwrap_or(current))
+}
+
+use serde_json::Value;
+
+pub async fn update_channel<T>(
+    pool: &PgPool,
+    id: u64,
+    change: impl FnOnce(&mut Value) -> T,
+) -> Result<T> {
+    let mut tx = pool.begin().await?;
+    let key = id.to_string();
+    let setting = Setting("channel_ai", &key);
+    let saved = setting.lock_preference(&mut tx).await?;
+    let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
+    let switching = !state["previous"].is_null();
+    let out = change(&mut state);
+    setting.put(&mut *tx, &state.to_string(), true).await?;
+    if switching && state["previous"].is_null() {
+        let mode = Setting("channel_pref:tuimode", &key);
+        let raw = mode.lock_preference(&mut tx).await?;
+        let mut surface: Value = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
+        surface["mode"] = "stream".into();
+        mode.put(&mut *tx, &surface.to_string(), false).await?;
+        wake_switch_receiver(&mut *tx, id).await?;
+    }
+    tx.commit().await?;
+    Ok(out)
+}
+
+pub async fn has_open_session(pool: &PgPool, id: u64, p: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$2 AND closed_at IS NULL
+        AND (NULLIF(BTRIM(claude_session_id),'') IS NOT NULL OR NULLIF(BTRIM(raw_provider_session_id),'') IS NOT NULL
+        OR status IN ('working','turn_active','awaiting_bg')
+        OR (hosted_execution IS NOT NULL AND hosted_execution->>'state' IS DISTINCT FROM 'retired')))").bind(p).bind(id.to_string()).fetch_one(pool).await
+}
+
+pub async fn background(pool: &PgPool, id: u64, p: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$2 AND closed_at IS NULL AND status='awaiting_bg')").bind(p).bind(id.to_string()).fetch_one(pool).await
+}
+
+pub async fn answering(pool: &PgPool, channel: u64, p: &str) -> sqlx::Result<bool> {
+    let done =
+        crate::db::turns::input_recorded_sql("('discord:'||r.channel_id||':'||r.user_msg_id)");
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$2 AND closed_at IS NULL AND status IN ('working','turn_active'))
+        OR EXISTS(SELECT 1 FROM intake_outbox r WHERE r.provider=$1 AND r.channel_id=$2 AND r.replay_request_key LIKE 'discord:%' AND NOT {done}
+        AND (r.replay_disposition='started_unclassified' OR r.replay_disposition='registered_not_started' AND EXISTS(
+        SELECT 1 FROM intake_outbox d WHERE d.routing_receipt_id=r.id AND d.routing_state IN ('held','admitted'))))")))
+    .bind(p).bind(channel.to_string()).fetch_one(pool).await
+}
+
+pub async fn wake_switch_receiver(db: impl sqlx::PgExecutor<'_>, channel: u64) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT pg_notify('adk_cluster_intake', json_build_array('channel-ai', $1::text)::text)",
+    )
+    .bind(channel.to_string())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn switching_channels(pool: &PgPool) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT scope_key FROM kv_meta WHERE setting_name='channel_ai'
+        AND (CASE WHEN setting_name='channel_ai' THEN value::jsonb END)->>'previous' IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn finish_switch(
+    pool: &PgPool,
+    id: u64,
+    old: &ProviderKind,
+    new: &ProviderKind,
+) -> Result<()> {
+    finish_switch_with_background(pool, id, old, new, false).await
+}
+
+pub async fn finish_switch_with_background(
+    pool: &PgPool,
+    id: u64,
+    old: &ProviderKind,
+    new: &ProviderKind,
+    running: bool,
+) -> Result<()> {
+    let state = channel_snapshot(pool, id).await?;
+    let mut tree = state["worktree"].clone();
+    if state["parent"].is_u64() && tree.is_null()
+        && let Some((node, cwd)) = sqlx::query_as::<_, (String, String)>(
+            "SELECT COALESCE(NULLIF(hosted_execution#>>'{location,execution_node}',''),instance_id,''), COALESCE(cwd,'')
+             FROM sessions WHERE provider=$1 AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$2
+             ORDER BY COALESCE(last_heartbeat,created_at) DESC, session_key DESC LIMIT 1",
+        )
+        .bind(old.as_str()).bind(id.to_string()).fetch_optional(pool).await?
+    {
+        tree = serde_json::json!({"node":node, "cwd":cwd});
+    }
+    if !tree.is_null() {
+        tree["busy"] = (running || background(pool, id, old.as_str()).await?).into();
+        tree["at"] = chrono::Utc::now().timestamp().into();
+    }
+    update_channel(pool, id, |state| {
+        if state["previous"] == old.as_str() && state["provider"] == new.as_str() {
+            if !tree.is_null() {
+                state["worktree"] = tree;
+            }
+            state["previous"] = Value::Null;
+        }
+    })
+    .await
+}
+
+pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u64>) -> Result<()> {
+    update_channel(pool, id, |s| {
+        for &m in ids {
+            if m <= s["floor"].as_u64().unwrap_or_default() {
+                continue;
+            }
+            if let Some(bot) = bot {
+                s["bots"][p] = bot.into();
+            } else {
+                s["consumed"] = m.max(s["consumed"].as_u64().unwrap_or_default()).into();
+                let r = &mut s["read"][p];
+                if r["pending"]["id"] == m {
+                    r["seen"] = r["pending"]["high"].clone();
+                    r["session"] = r["pending"]["session"].clone();
+                    if r["pending"]["revision"] == r["revision"] {
+                        r["from"] = Value::Null;
+                    } else if !r["pending"]["from"].is_null() {
+                        r["from"] = r["pending"]["from"].take();
+                    }
+                    r["pending"] = Value::Null;
+                }
+            }
+            s["last"] = m.max(s["last"].as_u64().unwrap_or_default()).into();
+            if let Some(readers) = s["read"].as_object_mut() {
+                for (name, r) in readers {
+                    if name != p {
+                        let pending = &r["pending"];
+                        if let Some(high) = pending["high"].as_u64()
+                            && (pending["revision"] == r["revision"] || pending["from"].is_u64())
+                        {
+                            let start = pending["from"].as_u64().unwrap_or(high);
+                            r["pending"]["from"] = start.min(m - 1).into();
+                        }
+                        r["revision"] = (r["revision"].as_u64().unwrap_or_default() + 1).into();
+                        let start = r["from"]
+                            .as_u64()
+                            .or_else(|| r["seen"].as_u64())
+                            .unwrap_or_default();
+                        r["from"] = start.min(m - 1).into();
+                    }
+                }
+            }
+        }
+    })
+    .await
+}
+
+pub async fn channel_snapshot(pool: &PgPool, channel: u64) -> Result<Value> {
+    let raw = Setting("channel_ai", &channel.to_string())
+        .read(pool)
+        .await?;
+    Ok(serde_json::from_str(raw.as_deref().unwrap_or("{}"))?)
+}
+
+pub async fn channel_selection(
+    pool: &PgPool,
+    channel: u64,
+) -> Result<Option<(ProviderKind, Option<ProviderKind>)>> {
+    selection_from(&channel_snapshot(pool, channel).await?)
+}
+
+pub fn allows_channel_input(state: &Value, provider: &str) -> bool {
+    state.is_object()
+        && state["previous"].is_null()
+        && (state["provider"].is_null() || state["provider"] == provider)
+}
+
+pub async fn can_join_turn(pool: &PgPool, channel: u64, provider: &str) -> bool {
+    channel_snapshot(pool, channel).await.is_ok_and(|state| {
+        allows_channel_input(&state, provider)
+            && state["reset"][provider] != true
+            && state["read"][provider]["from"].is_null()
+    })
+}
+
+pub fn selection_from(state: &Value) -> Result<Option<(ProviderKind, Option<ProviderKind>)>> {
+    if state["provider"].is_null() {
+        return Ok(None);
+    }
+    Ok(Some((
+        channel_provider(state, "provider").ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?,
+        channel_provider(state, "previous"),
+    )))
+}
+
+fn channel_provider(state: &Value, key: &str) -> Option<ProviderKind> {
+    state[key]
+        .as_str()
+        .and_then(ProviderKind::from_str)
+        .filter(ProviderKind::is_supported)
+}
+
+pub async fn retire_transferred(
+    pool: &PgPool,
+    id: u64,
+    old: &str,
+    message: u64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE intake_outbox d SET status='unknown',routing_state='superseded'
+        FROM intake_outbox r WHERE r.id=d.routing_receipt_id AND r.provider=$1 AND r.channel_id=$2
+        AND $3=ANY(r.replay_source_message_ids) AND r.replay_disposition='registered_not_started'
+        AND d.routing_state IN ('held','admitted')",
+    )
+    .bind(old)
+    .bind(id.to_string())
+    .bind(message.to_string())
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
+macro_rules! agent_ai_join {
+    () => {
+        " LEFT JOIN LATERAL (
+            SELECT CASE WHEN k.setting_name='channel_ai' THEN k.value::jsonb->>'provider' END AS provider,
+                   CASE WHEN k.setting_name='channel_ai' THEN k.value::jsonb->>'previous' END AS previous_provider
+            FROM kv_meta k
+            WHERE k.setting_name='channel_ai' AND k.scope_key=(
+                SELECT min(id) FROM (
+                    SELECT btrim(unnest(ARRAY[a.discord_channel_id, a.discord_channel_alt,
+                                             a.discord_channel_cc, a.discord_channel_cdx])) AS id
+                    UNION ALL
+                    SELECT btrim(value) FROM jsonb_each_text(
+                        CASE jsonb_typeof(a.provider_channels) WHEN 'object' THEN a.provider_channels END)
+                    WHERE key IN ('claude','codex','antigravity')
+                ) ids WHERE id <> '' HAVING count(DISTINCT id)=1
+            )
+        ) choice ON choice.provider IN ('claude','codex','antigravity') "
+    };
+}
+pub(crate) use agent_ai_join;
+
+macro_rules! agent_bindings_sql {
+    () => {
+        concat!(
+            "SELECT a.id, a.execution_requirements, a.default_execution_node_id, a.preferred_intake_node_labels,
+                    a.provider, a.provider_channels, a.discord_channel_id, a.discord_channel_alt,
+                    a.discord_channel_cc, a.discord_channel_cdx, choice.provider AS selected, choice.previous_provider
+               FROM agents a ",
+            agent_ai_join!()
+        )
+    };
+}
+
+pub const CHANNEL_AGENTS_SQL: &str = concat!("(SELECT agents.*, COALESCE(selected, mapped.provider) AS mapped_provider,
+            COALESCE(selected, mapped.provider,
                      CASE WHEN $1 IN (discord_channel_cc, discord_channel_id) THEN 'claude'
                           WHEN $1 IN (discord_channel_cdx, discord_channel_alt) THEN 'codex'
                      END) AS channel_provider
-       FROM agents
+       FROM (", agent_bindings_sql!(), ") agents
       CROSS JOIN LATERAL (
             SELECT count(*) > 0 AS bound, CASE WHEN count(*) = 1 THEN min(key) END AS provider
               FROM jsonb_each_text(CASE jsonb_typeof(provider_channels) WHEN 'object' THEN provider_channels END)
@@ -463,7 +1141,7 @@ pub const CHANNEL_AGENTS_SQL: &str = "(SELECT agents.*, mapped.provider AS mappe
             ) mapped
       WHERE mapped.bound
          OR $1 IN (discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx)
-     ) channel_agents";
+     ) channel_agents");
 
 pub async fn load_agent_channel_bindings_pg(
     pool: &PgPool,
@@ -476,14 +1154,10 @@ pub async fn load_agent_channel_bindings_on<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     agent_id: &str,
 ) -> Result<Option<AgentChannelBindings>, sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-         FROM agents
-         WHERE id = $1",
-    )
-    .bind(agent_id)
-    .fetch_optional(executor)
-    .await?;
+    let row = sqlx::query(concat!(agent_bindings_sql!(), " WHERE a.id = $1"))
+        .bind(agent_id)
+        .fetch_optional(executor)
+        .await?;
 
     row.as_ref().map(AgentChannelBindings::from_row).transpose()
 }
@@ -491,12 +1165,7 @@ pub async fn load_agent_channel_bindings_on<'e>(
 pub async fn load_all_agent_channel_bindings_pg(
     pool: &PgPool,
 ) -> Result<BTreeMap<String, AgentChannelBindings>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT id, provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-         FROM agents",
-    )
-    .fetch_all(pool)
-    .await?;
+    let rows = sqlx::query(agent_bindings_sql!()).fetch_all(pool).await?;
 
     rows.iter()
         .map(|row| Ok((row.try_get("id")?, AgentChannelBindings::from_row(row)?)))

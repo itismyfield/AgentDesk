@@ -120,7 +120,7 @@ pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQue
     if first == 0 && at <= owner.followers().len() {
         owner.revoke_front();
     }
-    let item = next.take_cancelled(at + first, super::origin::now_ms());
+    let item = next.take_cancelled(at + first);
     if let Err(error) = owner.commit(next) {
         return failed(error);
     }
@@ -136,8 +136,8 @@ pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQue
 }
 
 impl SnapshotV2 {
-    pub(super) fn take_cancelled(&mut self, index: usize, now: u64) -> PendingQueueItem {
-        self.owe_queued([index], TerminalOutcome::Cancelled, now);
+    pub(super) fn take_cancelled(&mut self, index: usize) -> PendingQueueItem {
+        self.owe_queued([index], TerminalOutcome::Cancelled, super::origin::now_ms());
         let item = self.items.remove(index);
         super::effort_continue::close_dropped(
             self,

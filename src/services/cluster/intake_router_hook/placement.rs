@@ -66,7 +66,7 @@ pub(super) async fn route_by_preference(
         ));
     }
 
-    let auth_profile = readiness::expected_auth_profile(ctx.provider, ctx.channel_id, &agent_id);
+    let auth_profile = ctx.auth_profile(&agent_id)?;
     let mut waiting_for_first_evidence = false;
     let (target, evidence) = match ctx.nodes(pool).await {
         Ok(mut nodes) => {

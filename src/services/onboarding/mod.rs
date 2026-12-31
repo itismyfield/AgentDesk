@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::config::DiscordConfig;
 use crate::config::session_hosts::configure_onboarding_core;
 use crate::db::postgres::shared_config;
 use crate::domain::bot_role::UtilityBotRole;
@@ -47,7 +48,7 @@ use crate::utils::discord::parse_owner_id;
 
 const ONBOARDING_DRAFT_VERSION: u8 = 1;
 const MAX_ONBOARDING_DRAFT_BYTES: usize = 128 * 1024;
-const MAX_ONBOARDING_DRAFT_PROVIDER_BOTS: usize = 4;
+const MAX_ONBOARDING_DRAFT_PROVIDER_BOTS: usize = DiscordConfig::PROVIDER_SLOTS.len();
 const MAX_ONBOARDING_DRAFT_AGENTS: usize = 64;
 const MAX_ONBOARDING_DRAFT_CHANNEL_ASSIGNMENTS: usize = 64;
 const MAX_ONBOARDING_DRAFT_PROVIDER_STATUSES: usize = 8;
@@ -330,6 +331,7 @@ struct OnboardingAgent {
 struct BotProviders {
     provider: Option<String>,
     provider2: Option<String>,
+    provider3: Option<String>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -339,6 +341,7 @@ struct RedactedBotTokens {
     command: (),
     notify: (),
     provider2: (),
+    provider3: (),
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -401,6 +404,7 @@ const GUILD_KEY: &str = "onboarding_guild_id";
 const OWNER_KEY: &str = "onboarding_owner_id";
 const PROVIDER_KEY: &str = "onboarding_provider";
 const SECOND_PROVIDER_KEY: &str = "onboarding_provider_provider_2";
+const THIRD_PROVIDER_KEY: &str = "onboarding_provider_provider_3";
 
 async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, String> {
     use crate::db::agents::AgentChannelBindings;
@@ -421,7 +425,13 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, St
     .fetch_all(pool)
     .await
     .map_err(|error| format!("load postgres onboarding agents: {error}"))?;
-    let keys = [GUILD_KEY, OWNER_KEY, PROVIDER_KEY, SECOND_PROVIDER_KEY];
+    let keys = [
+        GUILD_KEY,
+        OWNER_KEY,
+        PROVIDER_KEY,
+        SECOND_PROVIDER_KEY,
+        THIRD_PROVIDER_KEY,
+    ];
     let rows = shared_config::values::<String>(pool, &keys)
         .await
         .map_err(|error| format!("load postgres onboarding kv_meta: {error}"))?;
@@ -434,6 +444,7 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, St
         BotProviders {
             provider: saved.remove(PROVIDER_KEY),
             provider2: saved.remove(SECOND_PROVIDER_KEY),
+            provider3: saved.remove(THIRD_PROVIDER_KEY),
         },
     ))
 }
@@ -512,6 +523,7 @@ fn status_config(config: crate::config::Config) -> OnboardingConnectionStatus {
         BotProviders {
             provider: provider("provider"),
             provider2: provider("provider_2"),
+            provider3: provider("provider_3"),
         },
     )
 }
@@ -607,6 +619,8 @@ pub struct CompleteBody {
     pub notify_token: Option<String>,
     pub provider_token_2: Option<String>,
     pub provider_provider_2: Option<String>,
+    pub provider_token_3: Option<String>,
+    pub provider_provider_3: Option<String>,
     #[serde(default)]
     pub guild_id: String,
     #[serde(skip)]
@@ -617,6 +631,35 @@ pub struct CompleteBody {
     pub template: Option<String>,
     pub rerun_policy: Option<String>,
     pub engine: Option<String>,
+}
+
+impl CompleteBody {
+    fn secondary_provider(&self, primary: &str) -> &str {
+        self.provider_provider_2
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(if primary == "codex" {
+                "claude"
+            } else {
+                "codex"
+            })
+    }
+
+    fn provider_bots<'a>(
+        &'a self,
+        primary: &'a str,
+    ) -> [Option<(&'a str, &'a str)>; MAX_ONBOARDING_DRAFT_PROVIDER_BOTS] {
+        [
+            Some((primary, self.token.as_str())),
+            self.provider_token_2
+                .as_deref()
+                .map(|token| (self.secondary_provider(primary), token)),
+            self.provider_provider_3
+                .as_deref()
+                .zip(self.provider_token_3.as_deref()),
+        ]
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -1150,15 +1193,6 @@ mod credential_token_permission_tests {
     }
 }
 
-fn secondary_provider(body: &CompleteBody, provider: &str) -> String {
-    normalized_optional_text(body.provider_provider_2.as_deref()).unwrap_or_else(
-        || match provider {
-            "codex" => "claude".into(),
-            _ => "codex".into(),
-        },
-    )
-}
-
 fn representatives(
     channels: &[ResolvedChannelMapping],
 ) -> impl Iterator<Item = &ResolvedChannelMapping> {
@@ -1382,12 +1416,14 @@ async fn persist_onboarding_pg(
 
     let owner = normalized_optional_text(body.owner_id.as_deref());
     let second = normalized_optional_text(body.provider_provider_2.as_deref());
+    let third = normalized_optional_text(body.provider_provider_3.as_deref());
     let settings = [
         ("onboarding_command_provider_2", None),
         (GUILD_KEY, Some(body.guild_id.trim().to_string())),
         (PROVIDER_KEY, Some(provider.to_string())),
         (OWNER_KEY, owner),
         (SECOND_PROVIDER_KEY, second),
+        (THIRD_PROVIDER_KEY, third),
         ("onboarding_complete", Some("true".to_string())),
     ];
     let (keys, values): (Vec<_>, Vec<_>) = settings.into_iter().unzip();
@@ -1536,6 +1572,14 @@ fn validate_complete_request(
         validate_unique_roles(body.channels.iter().map(|mapping| mapping.role_id.as_str()))
             .map_err(|error| ctx.bad_request(error))?;
     }
+    if body.provider_token_2.is_some() != body.provider_provider_2.is_some()
+        || body.provider_token_3.is_some() != body.provider_provider_3.is_some()
+        || (body.provider_token_3.is_some() && body.provider_token_2.is_none())
+    {
+        return Err(
+            ctx.bad_request("Supply each additional provider and its token in order".into())
+        );
+    }
     let mut targets = std::collections::BTreeSet::new();
     for mapping in &body.channels {
         let id = mapping.channel_id.trim();
@@ -1656,9 +1700,18 @@ fn write_agentdesk_config(
         prompts.push((prompt, c));
         agent.channels.insert(provider, channel);
     }
-    let mut upsert = |secondary, token: &str, provider: &str| {
-        let discord = &mut config.discord;
-        let bot = discord.upsert_provider_bot(secondary, token, provider);
+    for (key, entry) in DiscordConfig::PROVIDER_SLOTS
+        .into_iter()
+        .zip(body.provider_bots(provider))
+    {
+        let Some((kind, token)) = entry else {
+            config.discord.bots.remove(key);
+            continue;
+        };
+        if ProviderKind::from_str(kind) == Some(ProviderKind::Antigravity) {
+            config.agy_acp.enabled = true;
+        }
+        let bot = config.discord.upsert_provider_bot(key, token, kind);
         if let Some(ids) = &mut bot.auth.allowed_channel_ids
             && !ids.is_empty()
         {
@@ -1666,12 +1719,6 @@ fn write_agentdesk_config(
             ids.sort_unstable();
             ids.dedup();
         }
-    };
-    upsert(false, &body.token, provider);
-    if let Some(token) = normalized_optional_text(body.provider_token_2.as_deref()) {
-        upsert(true, &token, &secondary_provider(body, provider));
-    } else {
-        config.discord.bots.remove("provider_2");
     }
     let rendered =
         crate::config::render_config_for_path(&path, &config).map_err(|e| e.to_string())?;
@@ -1749,17 +1796,20 @@ pub fn plan_completion(
     body: &CompleteBody,
 ) -> Result<CompletionPlan, CompleteReply> {
     let mut body = channel::apply_config_defaults(config, body);
-    if let Some(provider) = body.provider.as_deref().and_then(ProviderKind::from_str) {
-        body.provider = Some(provider.as_str().into());
-    }
+    let normalize = |name: &mut Option<String>| {
+        if let Some(provider) = name.as_deref().and_then(ProviderKind::from_str) {
+            *name = Some(provider.as_str().into());
+        }
+    };
+    normalize(&mut body.provider);
     if body.provider_token_2.is_some() {
-        let second = secondary_provider(&body, body.provider.as_deref().unwrap_or("claude"));
         body.provider_provider_2 = Some(
-            ProviderKind::from_str(&second)
-                .map(|p| p.as_str().to_owned())
-                .unwrap_or(second),
+            body.secondary_provider(body.provider.as_deref().unwrap_or("claude"))
+                .to_owned(),
         );
+        normalize(&mut body.provider_provider_2);
     }
+    normalize(&mut body.provider_provider_3);
     for mapping in &mut body.channels {
         mapping.role_id = mapping.role_id.trim().to_string();
     }

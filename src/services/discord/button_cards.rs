@@ -47,6 +47,12 @@ mod owned_messages;
 #[path = "button_cards/tests.rs"]
 mod tests;
 
+fn bound_agent(id: ChannelId) -> Option<String> {
+    let cfg = crate::config::runtime_config_optional()?;
+    let (agent, ..) = find_channel_binding(&cfg, id, None)?;
+    Some(agent.id.clone())
+}
+
 fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
     let cfg = crate::config::runtime_config_optional()?;
     let (agent, key, ch) = find_channel_binding(&cfg, id, None)?;
@@ -311,7 +317,7 @@ impl SharedData {
             }
             text
         };
-        let Some((agent, provider)) = binding(parent).filter(|(_, p)| *p == self.provider) else {
+        let Some(agent) = bound_agent(parent) else {
             return self
                 .lifecycle_notice(
                     channel,
@@ -366,7 +372,7 @@ impl SharedData {
             pool,
             &http,
             (channel, parent),
-            (&agent, provider.as_str()),
+            (&agent, self.provider.as_str()),
             &card,
             &token,
             (None, None),
@@ -534,9 +540,8 @@ pub(super) async fn auto_continue(
         interaction: None,
         automatic: Some((input, turn.session, notice)),
     };
-    let enabled = bound(&ProviderKind::Claude);
     let pool = shared.pg_pool.clone()?;
-    let token = accept(&pool, t, "claude", None, enabled)
+    let token = accept(&pool, t, "claude", None, bound)
         .await
         .inspect_err(|error| tracing::warn!(%error, "automatic continuation unavailable"))
         .ok()??;
@@ -738,9 +743,7 @@ async fn accept<'a>(
             }
             _ => logical.filter(|id| *id != t.channel),
         };
-        let Some((agent, _)) =
-            binding(parent.unwrap_or(t.channel)).filter(|(_, p)| p.as_str() == provider)
-        else {
+        let Some(agent) = bound_agent(parent.unwrap_or(t.channel)) else {
             return Ok(None);
         };
         if resend.is_some() && !i.is_some_and(|i| may_resend(i, parent.is_some())) {
@@ -1135,8 +1138,8 @@ async fn allowed(data: &Data, user: &User) -> bool {
     !user.bot && data.shared.settings.read().await.allows_human_input(id)
 }
 
-fn bound(provider: &ProviderKind) -> impl Fn(u64, &str) -> bool + '_ {
-    move |id, agent| binding(id.into()).is_some_and(|(a, p)| a == agent && &p == provider)
+fn bound(id: u64, agent: &str) -> bool {
+    bound_agent(id.into()).as_deref() == Some(agent)
 }
 
 struct Form {
@@ -1179,7 +1182,7 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
     let t = Trigger::from(i);
     let provider = &data.provider;
-    let Some(card) = load(pool, &t, "a2m", provider.as_str(), bound(provider)).await? else {
+    let Some(card) = load(pool, &t, "a2m", provider.as_str(), bound).await? else {
         return Ok(None);
     };
     if card
@@ -1260,7 +1263,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
         interaction: None,
         automatic: None,
     };
-    let Some(card) = load(pool, &t, "a2m", provider, bound(&data.provider)).await? else {
+    let Some(card) = load(pool, &t, "a2m", provider, bound).await? else {
         return Ok(false);
     };
     let Some(form) = form(&card.surface, card.token, card.revision, t.id)? else {
@@ -1330,8 +1333,7 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
         return Ok(press(id.to_owned(), source).await.map_err(Refusal)?);
     }
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    let enabled = bound(&data.provider);
-    let Some(token) = accept(pool, i, data.provider.as_str(), Some((http, data)), enabled).await?
+    let Some(token) = accept(pool, i, data.provider.as_str(), Some((http, data)), bound).await?
     else {
         return Ok(false);
     };

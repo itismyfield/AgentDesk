@@ -173,15 +173,21 @@ mod live {
         )
     }
 }
-pub async fn offered(data: &Data, live: &LiveText<'_>) -> bool {
+pub async fn offered((receiver, data): (&Data, &Data), live: &LiveText<'_>) -> bool {
+    if let Some(pool) = &data.shared.pg_pool
+        && !crate::db::agents::can_join_turn(pool, live.channel_id.get(), data.provider.as_str())
+            .await
+    {
+        return false;
+    }
     if let Some(offer) = acp_steer::offer(data, live).await {
-        settle(data, live, offer).await;
+        settle((receiver, data), live, offer).await;
         return true;
     }
     false
 }
 
-pub async fn settle(data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
+pub async fn settle((receiver, data): (&Data, &Data), live: &LiveText<'_>, offer: BusyOffer) {
     let shared = &data.shared;
     let (channel, message) = (live.channel_id, live.message_id);
     match offer {
@@ -190,7 +196,7 @@ pub async fn settle(data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
         }
         BusyOffer::Joined => {
             shared
-                .confirm_discord_injection(&data.provider, channel, message)
+                .confirm_discord_injection(Some(receiver), channel, message)
                 .await;
         }
     }
@@ -199,15 +205,24 @@ pub async fn settle(data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
 impl SharedData {
     pub(in crate::services::chat::input) async fn confirm_discord_injection(
         &self,
-        provider: &ProviderKind,
+        receiver: Option<&Data>,
         channel: ChannelId,
         message: MessageId,
     ) {
-        crate::services::chat::advance_last_message_checkpoint(self, provider, channel, message);
+        if let Some(receiver) = receiver {
+            receiver.checkpoint(channel, message);
+        } else {
+            crate::services::chat::advance_last_message_checkpoint(
+                self,
+                &self.provider,
+                channel,
+                message,
+            );
+        }
         let target = TurnViewTarget::intake_user_message(channel, message);
         let identity = TurnViewIdentity::IntakeShared;
         self.turn_view_reconciler
-            .note_confirmed_injection(self, provider, target, identity)
+            .note_confirmed_injection(self, &self.provider, target, identity)
             .await;
     }
 }

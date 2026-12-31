@@ -16,7 +16,7 @@ from scripts.e2e.tui_relay.message_text import visible_messages
 from .discord_http import USER_AGENT
 from .files import InstanceError, _open_dir, open_attempt_text, read_regular_text
 from .identity import _credential, _transport, recheck_credentials
-from .profile import snowflake
+from .profile import PROFILE_NAMES, snowflake
 
 CREATED_THREAD = 'created-thread-'
 ARCHIVE_SECONDS = 10
@@ -111,7 +111,7 @@ class Client:
 
     def select_parent(self, provider):
         profile = self.admission.manifest['profile']
-        if profile['name'] != 'tui-live' or provider not in ('claude', 'codex'):
+        if profile['name'] not in PROFILE_NAMES or provider not in ('claude', 'codex'):
             raise InstanceError('provider has no direct test parent')
         parent = snowflake(profile['channels'][('claude', 'codex').index(provider)])
         self.prompt_targets.add(parent)

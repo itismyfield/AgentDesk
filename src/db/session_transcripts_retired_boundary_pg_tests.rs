@@ -113,6 +113,11 @@ async fn clear_prompt_context_survives_upgrade_and_expires_at_the_next_legacy_cl
         let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].user_message, "before clear");
+        let (visible, guard) = fetch_channel_prompt_since_clear(&pool, CHANNEL, 3).await?;
+        assert!(visible.is_empty());
+        let guard = guard.unwrap();
+        assert_eq!(guard.kind, RecentContextBoundaryKind::Cleared);
+        assert!(guard.previous_session.is_none());
         assert_eq!(
             boundary.unwrap().previous_session.unwrap().session_id,
             "session-before-clear"
@@ -130,6 +135,9 @@ async fn clear_prompt_context_survives_upgrade_and_expires_at_the_next_legacy_cl
     advance_legacy_boundary(begin_channel_clear_boundary_tx(&pool).await?, CHANNEL).await?;
     let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
     assert!(pairs.is_empty() && boundary.is_none());
+    let (visible, guard) = fetch_channel_prompt_since_clear(&pool, CHANNEL, 0).await?;
+    assert!(visible.is_empty());
+    assert_eq!(guard.unwrap().kind, RecentContextBoundaryKind::Cleared);
     record_recent_context_boundary(Some(&pool), CHANNEL, &fresh).await?;
     let (_, boundary) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
     assert!(boundary.unwrap().previous_session.is_none());

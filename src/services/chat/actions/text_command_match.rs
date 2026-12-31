@@ -1,16 +1,22 @@
 use crate::domain::host_observation::hosted_kinds;
+use crate::domain::provider::ProviderKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
 pub enum TuiMode {
+    #[name = "on"]
     On,
+    #[name = "off"]
     Off,
+    #[name = "on-new"]
+    OnNew,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextCommand {
     Clear,
     Restart,
     Stop,
+    Model(ProviderKind),
     TuiMode(Option<TuiMode>),
     Terminal(&'static str),
 }
@@ -64,19 +70,29 @@ const RETIRED_TEXT_COMMANDS: &[(&str, Option<&str>)] = &[
     ("!removeuser", None),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextCommandMatch {
     Kept(TextCommand),
     Retired(&'static str, Option<&'static str>),
 }
 
 pub fn match_text_command(text: &str) -> Option<TextCommandMatch> {
-    match_text_command_for(text, crate::config::test_instance::requested())
+    match_text_command_for(
+        text,
+        matches!(crate::config::test_instance::current(), Ok(Some(_))),
+    )
 }
 
 pub(super) fn match_text_command_for(text: &str, test_instance: bool) -> Option<TextCommandMatch> {
     let mut words = text.split_whitespace();
     let first = words.next()?;
+    if test_instance
+        && first == "!model"
+        && let (Some(name), None) = (words.next(), words.next())
+        && let Some(provider) = ProviderKind::from_str(name).filter(ProviderKind::is_supported)
+    {
+        return Some(TextCommandMatch::Kept(TextCommand::Model(provider)));
+    }
     if test_instance && first == "!tuimode" {
         let mode = match (words.next(), words.next()) {
             (None, _) => None,
@@ -100,15 +116,19 @@ pub(super) fn match_text_command_for(text: &str, test_instance: bool) -> Option<
         if *command == TextCommand::Clear && words.next().is_some() {
             return None;
         }
-        return Some(TextCommandMatch::Kept(*command));
+        return Some(TextCommandMatch::Kept(command.clone()));
     }
-    if let Some((name, replacement)) = RETIRED_TEXT_COMMANDS
+    RETIRED_TEXT_COMMANDS
         .iter()
         .find(|(name, _)| *name == first)
-    {
-        return Some(TextCommandMatch::Retired(name, *replacement));
-    }
-    None
+        .map(|&(name, replacement)| TextCommandMatch::Retired(name, replacement))
+}
+
+pub(in crate::services::chat) fn is_stop_command(text: &str) -> bool {
+    matches!(
+        match_text_command_for(without_leading_mention(text), false),
+        Some(TextCommandMatch::Kept(TextCommand::Stop))
+    )
 }
 
 pub fn is_text_command(text: &str) -> bool {

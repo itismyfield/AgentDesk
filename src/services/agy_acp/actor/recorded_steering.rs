@@ -23,7 +23,8 @@ use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 const STEERING_REPLY: std::time::Duration = std::time::Duration::from_secs(10);
 
-static ACTIVE: LazyLock<Mutex<HashMap<u64, Arc<Active>>>> = LazyLock::new(Default::default);
+type ActiveRegistry = HashMap<(u64, &'static str), Arc<Active>>;
+static ACTIVE: LazyLock<Mutex<ActiveRegistry>> = LazyLock::new(Default::default);
 
 #[derive(Default)]
 pub(crate) struct ScreenInputs {
@@ -107,7 +108,7 @@ impl SteeringSeat {
         ACTIVE
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.destination.get(), seat.clone());
+            .insert((key.destination.get(), dialect.id()), seat.clone());
         Self(seat)
     }
 
@@ -130,7 +131,7 @@ impl SteeringSeat {
 impl Drop for SteeringSeat {
     fn drop(&mut self) {
         let mut entries = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
-        let channel = self.0.key.destination.get();
+        let channel = (self.0.key.destination.get(), self.0.dialect.id());
         if entries
             .get(&channel)
             .is_some_and(|seat| Arc::ptr_eq(seat, &self.0))
@@ -140,16 +141,27 @@ impl Drop for SteeringSeat {
     }
 }
 
-pub fn active(channel: u64) -> Option<Arc<Active>> {
+pub fn active_for(channel: u64, provider: &str) -> Option<Arc<Active>> {
     ACTIVE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&channel)
+        .get(&(channel, Dialect::named(provider)?.id()))
         .cloned()
 }
-
+pub fn active(channel: u64) -> Option<Arc<Active>> {
+    let mut all = Dialect::ALL
+        .into_iter()
+        .filter_map(|d| active_for(channel, d.id()));
+    let seat = all.next()?;
+    all.next().is_none().then_some(seat)
+}
+pub(crate) fn active_key(key: TurnKey) -> Option<Arc<Active>> {
+    Dialect::ALL
+        .into_iter()
+        .find_map(|d| active_for(key.destination.get(), d.id()).filter(|s| s.key == key))
+}
 pub fn cancel_recovered(key: TurnKey, execution: uuid::Uuid) -> bool {
-    let Some(cancel) = active(key.destination.get())
+    let Some(cancel) = active_key(key)
         .filter(|seat| {
             seat.key == key
                 && seat.header.execution_nonce == execution
@@ -186,7 +198,7 @@ pub async fn prior_offer(
         Ok(Some((true, true))) => Joined,
         Ok(None) => Queue,
         Ok(Some((false, _))) if provider == ProviderKind::Antigravity => {
-            let Some(seat) = active(channel) else {
+            let Some(seat) = active_for(channel, provider.as_str()) else {
                 return Held;
             };
             let accepted = match &seat.target {
@@ -299,7 +311,9 @@ impl Active {
                 Ok(Ok(_)) => return prior.await,
                 _ => return SteeringOffer::Held,
             }
-        } else if !active(channel).is_some_and(|seat| std::ptr::eq(self, &*seat)) {
+        } else if !active_for(channel, self.dialect.id())
+            .is_some_and(|seat| std::ptr::eq(self, &*seat))
+        {
             return prior.await;
         }
         let owner = (self.dialect.id(), token);

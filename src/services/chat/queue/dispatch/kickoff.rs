@@ -58,7 +58,10 @@ pub(in crate::services::chat) async fn wake_owner(
         }
         #[cfg(any(test, feature = "test-support"))]
         owner_race_pause(channel, "owner_wake_before_dispatch").await;
-        if waiting && mailbox.cancel_active_background_turn_if_current().await {
+        if waiting
+            && !shared.reset_pending(channel).await.unwrap_or(true)
+            && mailbox.cancel_active_background_turn_if_current().await
+        {
             return;
         }
         if shared
@@ -72,11 +75,17 @@ pub(in crate::services::chat) async fn wake_owner(
     let _ = (shared, provider, channel);
 }
 
-pub async fn kickoff_idle_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
+pub async fn kickoff_idle_queues(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    waiting_only: bool,
+) {
     for (channel, snapshot) in shared.mailboxes.snapshot_all().await {
         if (snapshot.cancel_token.is_none() || snapshot.active_turn_kind.is_background())
             && snapshot.recovery_started_at.is_none()
-            && snapshot.v2_queue.is_some_and(|(_, held)| held)
+            && snapshot
+                .v2_queue
+                .is_some_and(|(depth, held)| held && (!waiting_only || depth > 0))
         {
             wake_owner(shared, provider, channel).await;
         }

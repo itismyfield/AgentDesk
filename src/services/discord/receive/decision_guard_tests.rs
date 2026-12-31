@@ -104,6 +104,22 @@ async fn decision_forum_message_stops_at_the_gate_before_agent_intake_pg() {
 
 #[test]
 fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg() {
+    use crate::services::chat::session_termination::route_tests;
+    if !route_tests::in_child(concat!(
+        module_path!(),
+        "::remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg"
+    )) {
+        return;
+    }
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(remote_mailbox_case)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn remote_mailbox_case() {
     use crate::domain::{agent_handoff::AgentHandoffChannelKind, bot_role::UtilityBotRole};
     use crate::services::chat::command_audit::CommandActor;
     use crate::services::chat::handoff::{AgentCommandRequest, send_agent_handoff};
@@ -117,12 +133,6 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
     use adk_runtime::services::remote_agent_mailbox as mailbox;
     use futures::StreamExt;
 
-    if !route_tests::in_child(concat!(
-        module_path!(),
-        "::remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg"
-    )) {
-        return;
-    }
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     route_tests::current_thread().block_on(Box::pin(async {
         let database = TestPostgresDb::create().await;

@@ -136,8 +136,8 @@ export function Step5OwnerConfirm({
           <SettingsNotice tone="warn">
             <span className="font-medium">{tr("이미 설정이 있어요.", "You already have a setup.")}</span>{" "}
             {tr(
-              "지금 구성은 이 화면에 불러오지 않아요. ID가 같은 에이전트와 채널 연결은 새 내용으로 바뀔 수 있어요.",
-              "It is not loaded on this screen. Agents with the same ID and their channel links may change.",
+              "지금 구성은 이 화면에 불러오지 않아요. ID가 같은 에이전트와 채널 연결은 새 내용으로 바뀔 수 있어요. 이번에 입력하지 않은 AI 봇의 연결은 지워져요.",
+              "It is not loaded on this screen. Agents with the same ID and their channel links may change. Any AI bots you leave out will be disconnected.",
             )}
           </SettingsNotice>
           <label className="flex min-h-11 items-start gap-2.5 py-1.5 text-[13px] leading-5 break-keep text-[var(--fg)]">

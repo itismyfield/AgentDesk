@@ -5,7 +5,7 @@ use crate::db::projects::runs::{ThreadSession, thread_session};
 use crate::domain::outbound::intent::direct_intent;
 use crate::services::chat::mailbox_finish::release_unstarted_turn;
 use crate::services::chat::previous_provider_session::{self, ExpiryTarget};
-use crate::services::chat::{adk_session, e2e_channels, models, session_identity, session_locator};
+use crate::services::chat::{adk_session, models, session_identity, session_locator};
 use crate::services::cluster::attachment_transfer::materialize;
 use crate::services::provider::session_prompt;
 use crate::services::session_host::surface_policy::uses_relay;
@@ -14,6 +14,8 @@ use crate::services::turn_orchestrator::ResetStart;
 use race_loss::ChannelInput;
 
 mod adk_thread;
+#[cfg(test)]
+mod thread_worktree_tests;
 use super::agy_recorded;
 pub mod claim_bootstrap;
 mod host_refusal;
@@ -64,7 +66,7 @@ pub(super) async fn handle_text_message(
             preserve_on_cancel: _,
         } = request;
         let verified_human_origin = prompt_origin.verified_human() && !turn_kind.is_background_trigger();
-        let retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
+        let mut retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
         use crate::services::chat::shared_state::channel::ReadMode;
@@ -84,30 +86,13 @@ pub(super) async fn handle_text_message(
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
         };
-        let early_channel_name = session_channel_name(shared, channel_id).await;
         let early_thread_parent = super::super::super::resolve_thread_parent(io, channel_id).await;
-        let agy_ready = {
-            let name = match early_channel_name {
-                Some(name) => Some(name),
-                None => resolve_channel_category(io, cache, channel_id).await.0,
-            };
-            let early_role_binding = resolve_thread_role_binding(
-                channel_id,
-                name.as_deref(),
-                early_thread_parent.as_ref(),
-            )
-            .role_binding;
-            let early_provider = early_role_binding
-                .as_ref()
-                .and_then(|binding| binding.provider.clone())
-                .unwrap_or_else(|| settings_provider.clone());
-            agy_recorded::admission(
-                shared,
-                (&early_provider, &settings_provider),
-                early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
-                (channel_id, user_msg_id),
-            )
-        };
+        let agy_ready = agy_recorded::admission(
+            shared,
+            &settings_provider,
+            early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
+            (channel_id, user_msg_id),
+        );
         let inbound = (channel_id, channel_id);
         let input = (preloaded_uploads, agy_ready);
         let channel = channel_lookup.as_ref().and_then(|read| read.as_ref().ok()?.as_ref());
@@ -181,7 +166,7 @@ pub(super) async fn handle_text_message(
                                     );
                                 let provider_isolation_required =
                                     provider_isolation_policy.as_ref().is_some_and(|policy| {
-                                        should_force_provider_worktree_isolation(
+                                        super::provider_isolation::should_force_provider_worktree_isolation(
                                             policy.non_main_provider_channel,
                                             policy.isolate_override,
                                         )
@@ -241,7 +226,7 @@ pub(super) async fn handle_text_message(
                                 };
                                 (wt_info, provider_isolation_required && fresh_worktree)
                             };
-                            let selected_worktree = wt_info.is_some();
+                            let selected_worktree = wt_info.is_some() || thread.workspace.is_some();
                             let eff_path = wt_info
                                 .as_ref()
                                 .map(|wt| wt.worktree_path.clone())
@@ -345,15 +330,6 @@ pub(super) async fn handle_text_message(
 
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
-
-        let provider = if route.role.is_some() || e2e_channels::is_e2e_channel(channel_id) {
-            role_binding
-                .as_ref()
-                .and_then(|rb| rb.provider.clone())
-                .unwrap_or(provider)
-        } else {
-            provider
-        };
 
         let mut session = Selection::settle(
             (io, shared, &provider),
@@ -466,6 +442,13 @@ pub(super) async fn handle_text_message(
         let recorded_candidate =
             agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id));
         let recorded_selected = recorded_candidate.is_some();
+        if retry_prompt_context.raw.is_some()
+            && (_queued_drain || durable_reply_context)
+            && !HistoryFloor::load(shared.pg_pool.as_ref(), channel_id.get()).await
+                .is_ok_and(|floor| user_msg_id.get() > floor.human)
+        {
+            retry_prompt_context.raw = None;
+        }
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         crate::services::chat::increment_global_active(shared, "intake_after_mailbox_slot");
         let mut turn = ExecutionContext::new(
@@ -518,11 +501,16 @@ pub(super) async fn handle_text_message(
             Ok(prepared) => prepared,
             Err(refused) => {
                 release_unstarted_turn(shared, channel_id, &cancel_token).await;
-                drop(replay_start::pending_setup(start.owner.take(), &cancel_token).await);
+                let owner = replay_start::pending_setup(start.owner.take(), &cancel_token).await;
                 clear_view("attachment_prepare_failed").await;
+                if let Some(owner) = owner {
+                    let outcome = refused.settle(owner, io, channel_id).await;
+                    let _ = shared.transfer_waiting(channel_id).await;
+                    return Ok(outcome);
+                }
                 return Err(match refused {
-                    Unprepared::Uploads(error) => error.into(),
-                    Unprepared::NoConversation => "agy has no conversation to compact".into(),
+                    Unprepared::Retry(error) => error.into(),
+                    Unprepared::Rejected(reason) => reason.into(),
                 });
             }
         };
@@ -585,6 +573,8 @@ pub(super) async fn handle_text_message(
 pub struct ThreadStart {
     pub(super) cwd: Option<String>,
     project: Option<ThreadSession>,
+    workspace: Option<String>,
+    notify: bool,
 }
 
 impl ThreadStart {
@@ -638,7 +628,55 @@ impl Selection {
         } else {
             bound_cwd(pool, channel.get(), provider.as_str(), token_hash).await?
         };
-        Ok(ThreadStart { cwd, project })
+        let mut start = ThreadStart {
+            cwd,
+            project,
+            ..Default::default()
+        };
+        if start.cwd.is_none()
+            && start.project.is_none()
+            && parent.is_some()
+            && let Some(repo) = resolve_thread_workspace(channel, None, parent)
+        {
+            use crate::db::agents::{allows_channel_input, channel_snapshot, update_channel};
+            let id = channel.get();
+            let state = channel_snapshot(pool, id).await?;
+            let tree = &state["worktree"];
+            if allows_channel_input(&state, provider.as_str())
+                && let Some(cwd) = tree["cwd"].as_str()
+            {
+                let node = crate::config::session_hosts::local_node().unwrap_or_else(
+                    crate::services::platform::resolve_self_instance_id_without_config,
+                );
+                start.cwd = Some(
+                    if tree["node"] == node
+                        && tree["busy"] != true
+                        && session_runtime::db_cwd_is_reusable_worktree(Some(&repo), Some(cwd))
+                    {
+                        start.notify = tree["notice"] == true;
+                        cwd.to_owned()
+                    } else {
+                        start.notify = true;
+                        update_channel(pool, id, |current| -> anyhow::Result<String> {
+                            anyhow::ensure!(
+                                current["worktree"] == *tree
+                                    && allows_channel_input(current, provider.as_str()),
+                                "thread selection changed"
+                            );
+                            let (path, _) =
+                                create_git_worktree(&repo, &id.to_string(), provider.as_str())
+                                    .map_err(anyhow::Error::msg)?;
+                            current["worktree"] = serde_json::json!({"cwd":path,"node":node,
+                            "notice":true,"at":chrono::Utc::now().timestamp()});
+                            Ok(path)
+                        })
+                        .await??
+                    },
+                );
+                start.workspace = Some(repo);
+            }
+        }
+        Ok(start)
     }
 
     pub async fn settle(
@@ -651,11 +689,40 @@ impl Selection {
     ) -> Self {
         let channel_name = session_channel_name(shared, channel).await;
         let isolation = if let Some(cwd) = thread.cwd {
+            use crate::db::agents::{allows_channel_input, update_channel};
+            if thread.notify
+                && let Some(pool) = &shared.pg_pool
+                && update_channel(pool, channel.get(), |state| {
+                    allows_channel_input(state, provider.as_str())
+                        && state["worktree"]["cwd"] == cwd
+                        && state["worktree"]["notice"].take() == true
+                })
+                .await
+                .unwrap_or(false)
+            {
+                let _ = shared
+                    .say(
+                        channel,
+                        "앞 AI의 작업 폴더를 이어받을 수 없어 새 작업 폴더에서 시작합니다.",
+                        false,
+                    )
+                    .await;
+            }
             let mut core = shared.core.lock().await;
             let session = core.session_entry(channel);
             path = cwd;
             session.current_path = Some(path.clone());
-            session.worktree = None;
+            if thread.workspace.is_none()
+                || session
+                    .worktree
+                    .as_ref()
+                    .is_some_and(|wt| wt.worktree_path != path)
+            {
+                session.worktree = None;
+            }
+            if let Some(repo) = thread.workspace.as_deref() {
+                session_runtime::reconstruct_managed_worktree_metadata(session, &path, Some(repo));
+            }
             Default::default()
         } else {
             let name = channel_name.as_deref();
@@ -679,15 +746,14 @@ impl Selection {
         ))
         .unwrap_or(DispatchProfile::Full);
         let fast_mode_channel = feature_key(shared, channel, parent).await;
-        if let Some(start) = pending_reset {
-            use crate::services::chat::actions::control::reset_provider_session_if_pending;
-            let _ = reset_provider_session_if_pending(
+        if pending_reset.is_some() {
+            crate::services::chat::actions::control::reset_provider_session_if_pending(
                 io.clone(),
                 shared,
                 provider,
                 channel,
                 fast_mode_channel,
-                Some(start),
+                pending_reset,
             )
             .await;
         }
@@ -750,6 +816,9 @@ impl Selection {
         transition: &tokio::sync::OwnedMutexGuard<()>,
         claimed: Option<&Arc<CancelToken>>,
     ) -> Result<(), &'static str> {
+        if shared.reset_pending(channel).await.unwrap_or(true) {
+            return Err("provider_reset_pending");
+        }
         if let Some(name) = self.channel_name.as_deref() {
             let preferred = adk_session::build_namespaced_session_key(
                 &shared.token_hash,
@@ -813,6 +882,8 @@ impl Selection {
     }
 }
 
+use crate::services::chat::shared_state::HistoryFloor;
+
 pub(super) async fn session_channel_name(
     shared: &SharedData,
     channel: ChannelId,
@@ -865,8 +936,29 @@ pub(super) struct Prepared {
 }
 
 pub(super) enum Unprepared {
-    Uploads(String),
-    NoConversation,
+    Retry(String),
+    Rejected(&'static str),
+}
+
+impl Unprepared {
+    pub(super) const UPLOAD_REJECTED: &'static str =
+        "첨부 파일을 확인하지 못했어요. 수와 크기를 확인한 뒤 다시 보내 주세요.";
+
+    pub(super) async fn settle(
+        &self,
+        owner: OwnerTurn,
+        io: &TurnIo,
+        channel: ChannelId,
+    ) -> IntakeExecution {
+        if let Self::Rejected(reason) = self
+            && (io.replay.send)(channel, reason).await.is_ok()
+        {
+            owner.fail_locally().await;
+            return IntakeExecution::ConsumedProtected;
+        }
+        owner.hold_before_submit("prepare_failed").await;
+        IntakeExecution::Deferred
+    }
 }
 
 pub(super) enum Running {
@@ -908,6 +1000,11 @@ impl RecordedTurn {
 }
 
 impl TurnStart<'_> {
+    async fn refuse_preparation(&mut self, reason: Unprepared) -> Result<Prepared, Unprepared> {
+        self.channel_input.deferred(&self.cancel, None).await;
+        Err(reason)
+    }
+
     pub(super) async fn prepare(
         &mut self,
         context: PromptContext,
@@ -940,7 +1037,11 @@ impl TurnStart<'_> {
         let injection =
             build_memory_injection_plan(provider, session.session_id.is_some(), session.dispatch);
         let agy_resume = match self.recorded.as_mut() {
-            Some(candidate) if !session.expired && !session.cleared => {
+            Some(candidate) if session.expired || session.cleared => {
+                candidate.planned_resume = Some(false);
+                None
+            }
+            Some(candidate) => {
                 let known = session.session_id.is_some();
                 candidate
                     .prompt_selector(shared, session.key.as_deref(), known)
@@ -949,7 +1050,9 @@ impl TurnStart<'_> {
             _ => None,
         };
         if self.compact && agy_resume.is_none() {
-            return Err(Unprepared::NoConversation);
+            return self
+                .refuse_preparation(Unprepared::Rejected("agy has no conversation to compact"))
+                .await;
         }
         let starter = match self.parent {
             Some((parent, _))
@@ -977,25 +1080,97 @@ impl TurnStart<'_> {
             .owner
             .as_ref()
             .is_some_and(|owner| owner.restart_operation().is_some());
+        let reset = session.expired || session.cleared;
         let codex_fallback = *provider == ProviderKind::Codex
             && (session.session_id.is_some() || restarts)
-            && !session.expired
-            && !session.cleared;
-        let recent = if self.compact {
-            None
+            && !reset;
+        let resume = agy_resume.as_deref().or(session.session_id.as_deref());
+        let parent = self.parent.map_or(channel, |(id, _)| *id);
+        use crate::db::agents::{channel_owners_on, channel_switchable};
+        let fixed = channel_switchable(&[], None) == Some(false)
+            || match pool {
+                Some(pool) => channel_owners_on(pool, parent.get())
+                    .await
+                    .map_or(true, |owners| {
+                        channel_switchable(&owners, None) == Some(false)
+                    }),
+                None => false,
+            };
+        let skip_history = self.compact || self.opening;
+        let mut recent = if fixed {
+            if self.compact {
+                None
+            } else {
+                crate::services::chat::prompt::load_bound_channel_recent_context(
+                    pool,
+                    channel,
+                    agy_resume.as_deref().or(session.session_id.as_deref()),
+                    session.expired,
+                    session.cleared,
+                    false,
+                    session.dispatch,
+                    codex_fallback || agy_resume.is_some(),
+                )
+                .await
+            }
         } else {
-            load_channel_recent_context(
-                pool,
-                channel,
-                agy_resume.as_deref().or(session.session_id.as_deref()),
-                session.expired,
-                session.cleared,
-                false,
-                session.dispatch,
-                codex_fallback || agy_resume.is_some(),
-            )
-            .await
+            let history = if !skip_history {
+                crate::services::chat::prompt::ChannelRecentContextManifestInput::unread_in(
+                    pool,
+                    provider.as_str(),
+                    crate::services::chat::outbound::bot_http::bot(&shared.http).as_deref(),
+                    channel,
+                    (if reset { None } else { resume }, &session.path),
+                    (message.get(), &turn.source_message_ids),
+                    crate::services::chat::actions::text_command_match::is_text_command,
+                )
+                .await
+            } else {
+                HistoryFloor::prepare_without_message(pool, channel.get())
+                    .await
+                    .map(|first| (first, None))
+            };
+            match history {
+                Err(e) => {
+                    let reason =
+                        Unprepared::Retry(format!("이전 글 조회 실패로 입력을 보류했습니다. {e}"));
+                    return self.refuse_preparation(reason).await;
+                }
+                Ok((first, None)) if !skip_history => {
+                    load_channel_recent_context(
+                        pool,
+                        channel,
+                        if first { None } else { resume },
+                        session.expired,
+                        first,
+                        false,
+                        session.dispatch,
+                        !first && (codex_fallback || agy_resume.is_some()),
+                    )
+                    .await
+                }
+                Ok((_, history)) => history,
+            }
         };
+        if !fixed
+            && self.parent.is_none()
+            && !skip_history
+            && let (Some(input), Some(pool), Some(binding)) = (&mut recent, pool, role)
+            && let Err(reason) = input
+                .include_closed_channel(
+                    pool,
+                    crate::services::chat::outbound::bot_http::bot(&shared.http).as_deref(),
+                    &binding.role_id,
+                    channel,
+                    session.dispatch,
+                )
+                .await
+        {
+            tracing::warn!(channel_id = channel.get(), %reason, "closed channel context omitted");
+        }
+        let recent_from_channel = recent.as_ref().is_some_and(|r| {
+            r.audit_reason.starts_with("channel_history") && !r.rendered_context.is_empty()
+        });
         let strategy = turn_context::panel_strategy(
             session.session_id.clone(),
             session.reason,
@@ -1005,7 +1180,12 @@ impl TurnStart<'_> {
             .channel_input
             .prepare_uploads(pool, &self.cancel)
             .await
-            .map_err(|error| Unprepared::Uploads(error.to_string()))?;
+            .map_err(|error| match error {
+                crate::services::cluster::attachment_transfer::store::ReadError::Rejected(_) => {
+                    Unprepared::Rejected(Unprepared::UPLOAD_REJECTED)
+                }
+                other => Unprepared::Retry(other.to_string()),
+            })?;
         let (mut prompt, system) = if self.compact {
             ("/compact".to_owned(), String::new())
         } else {
@@ -1069,6 +1249,16 @@ impl TurnStart<'_> {
             );
             (prompt, system)
         };
+        if recent_from_channel
+            && let Some(limit) = provider.default_context_window()
+            && (system.len() + prompt.len() + 8192) as u64 > limit
+        {
+            return self
+                .refuse_preparation(Unprepared::Rejected(
+                    "이전 글과 현재 지시를 담을 공간이 부족해요. 입력을 줄여 다시 보내 주세요.",
+                ))
+                .await;
+        }
         if self.opening {
             prompt.clear();
         }
@@ -1358,7 +1548,7 @@ impl TurnStart<'_> {
                     native_fast_mode: fast_mode,
                     effort: effort.as_deref(),
                     compact_token_limit,
-                    force_fresh: session.expired,
+                    force_fresh: session.expired || session.cleared,
                 };
                 provider_dispatch::execute(turn, tx.clone(), owner)
             };

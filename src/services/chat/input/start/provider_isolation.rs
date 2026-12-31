@@ -92,10 +92,13 @@ pub fn prelaunch_runtime_kind(
     channel: u64,
     logical: Option<&str>,
 ) -> Option<RuntimeHandoffKind> {
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
     use crate::services::turn_host::ExecutionMode;
     (ExecutionMode::for_request(provider, channel, logical) == ExecutionMode::Interactive
-        && matches!(parent_policy(channel), PolicyHost::Hosted { .. }))
+        && matches!(
+            parent_policy_for(channel, provider.as_str()),
+            PolicyHost::Hosted { .. }
+        ))
     .then(|| crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str()))
     .flatten()
 }

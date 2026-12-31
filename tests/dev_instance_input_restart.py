@@ -23,7 +23,7 @@ def run(name, instance, held):
     from scripts.dev_instance import driver, host, keeper, resources
     from scripts.dev_instance.discord_rest import Client
     from scripts.dev_instance.driver_admission import admit
-    from scripts.dev_instance.profile import PROFILE_NAME
+    from scripts.dev_instance.profile import PROFILE_NAMES
 
     def wait_for(check, interval):
         while time.monotonic() < deadline:
@@ -42,7 +42,7 @@ def run(name, instance, held):
     admitted = admit(base, instance, deadline)
     manifest = admitted.manifest
     root = Path(manifest["root"])
-    require(manifest["profile"]["name"] == PROFILE_NAME and provider + "_login" in manifest)
+    require(manifest["profile"]["name"] in PROFILE_NAMES and provider + "_login" in manifest)
     bots = manifest["profile"]["bots"]
     bot = bots[provider]
     client = Client(admitted, deadline)

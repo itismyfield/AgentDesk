@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod clear_paths;
+
 use crate::services::chat::status::test_support::queued_for_process;
 use crate::services::session_host;
 use std::sync::Arc;
@@ -87,12 +89,19 @@ struct Rig {
     db: crate::db::test_postgres_db::TestPostgresDb,
     gateway: tokio::task::JoinHandle<()>,
     faults: std::sync::Mutex<Vec<Box<dyn std::any::Any + Send>>>,
+    _switch: Option<crate::config_live_reload::TestLiveGuard>,
     _root: crate::config::TestRuntimeRootGuard,
 }
 
 impl Rig {
     async fn start() -> Self {
         Self::start_with_api(Recorder::start().await, PROVIDER).await
+    }
+
+    async fn switching() -> Self {
+        let mut rig = Self::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+        rig._switch = Some(crate::config_live_reload::enable_channel_ai_switch_for_test());
+        rig
     }
 
     async fn start_with_api(api: Recorder, provider: ProviderKind) -> Self {
@@ -119,6 +128,7 @@ impl Rig {
             db,
             gateway,
             faults: Default::default(),
+            _switch: None,
             _root: root,
         }
     }
@@ -429,6 +439,196 @@ async fn slash_clear_commits_and_warns_once_whatever_fails_pg() {
     for entry in [Entry::Slash, Entry::Text] {
         run_matrix(entry).await;
     }
+}
+
+#[tokio::test]
+async fn one_channel_clear_leaves_offline_sessions_alone_pg() {
+    use crate::db::agents::{answering, background, channel_snapshot, resolve_channel_ai, visible};
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let channel = ChannelId::new(900_000_000_125_510_001);
+    let id = channel.get();
+    map_channel(rig.shared(), channel, "one-clear").await;
+    visible(&rig.pool, id, "claude", &[id + 10], None)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, thread_channel_id, status, raw_provider_session_id)
+        VALUES ('offline','codex',$1,NULL,'idle','old'), ('child','codex',$1,$2,'awaiting_bg','child'),
+               ('sibling','codex',$1,$3,'turn_active','sibling')")
+        .bind(id.to_string()).bind((id+1).to_string()).bind((id+2).to_string()).execute(&rig.pool).await.unwrap();
+    assert!(
+        crate::db::agents::has_open_session(&rig.pool, id, "codex")
+            .await
+            .unwrap()
+    );
+    rig.clear(Entry::Text, channel).await;
+    assert_eq!(
+        channel_snapshot(&rig.pool, id).await.unwrap()["floor"],
+        id + 3
+    );
+    assert!(
+        crate::db::agents::has_open_session(&rig.pool, id, "codex")
+            .await
+            .unwrap()
+    );
+    crate::db::dispatched_sessions::reset_provider_session_pg(&rig.pool, "offline", true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !crate::db::agents::has_open_session(&rig.pool, id, "codex")
+            .await
+            .unwrap()
+    );
+    assert!(background(&rig.pool, id + 1, "codex").await.unwrap());
+    assert!(!background(&rig.pool, id, "codex").await.unwrap());
+    assert!(answering(&rig.pool, id + 2, "codex").await.unwrap());
+    assert!(!answering(&rig.pool, id, "codex").await.unwrap());
+    resolve_channel_ai(
+        &rig.pool,
+        id,
+        id,
+        &ProviderKind::Claude,
+        None,
+        Some(id + 10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        channel_snapshot(&rig.pool, id).await.unwrap()["floor"],
+        id + 3
+    );
+    rig.clear(Entry::Slash, channel).await;
+    resolve_channel_ai(&rig.pool, id, id, &ProviderKind::Claude, None, Some(id + 5))
+        .await
+        .unwrap();
+    assert_eq!(
+        channel_snapshot(&rig.pool, id).await.unwrap()["floor"],
+        id + 3
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn clear_stops_background_and_starts_next_input_by_default_pg() {
+    use crate::services::chat::{
+        mailbox_finish_turn, mailbox_try_start_turn, mailbox_try_start_turn_kinded,
+        ready_gateway_for_test,
+    };
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let shared = rig.shared();
+    ready_gateway_for_test(shared, rig.ctx.clone());
+    let channel = ChannelId::new(900_000_000_125_511_002);
+    map_channel(shared, channel, "clear-background").await;
+    assert_eq!(
+        crate::db::agents::channel_switchable(&[], None),
+        Some(false)
+    );
+    let token = Arc::new(CancelToken::new());
+    assert!(
+        mailbox_try_start_turn_kinded(
+            shared,
+            channel,
+            token.clone(),
+            UserId::new(OWNER),
+            MessageId::new(channel.get() + 1),
+            ActiveTurnKind::Background,
+        )
+        .await
+    );
+    rig.clear(Entry::Slash, channel).await;
+    assert!(token.cancelled.load(Ordering::SeqCst));
+    assert!(shared.ready_for_input(channel, true).await);
+    assert!(
+        mailbox_try_start_turn(
+            shared,
+            channel,
+            Arc::new(CancelToken::new()),
+            UserId::new(OWNER),
+            MessageId::new(channel.get() + 2)
+        )
+        .await
+    );
+    mailbox_finish_turn(shared, &ProviderKind::Claude, channel).await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn one_channel_clear_finishes_after_background_before_next_input_pg() {
+    use crate::services::chat::{
+        mailbox_finish_turn, mailbox_try_start_turn_kinded, ready_gateway_for_test,
+    };
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+    let rig = Rig::switching().await;
+    let shared = rig.shared();
+    ready_gateway_for_test(shared, rig.ctx.clone());
+    let channel = ChannelId::new(900_000_000_125_511_001);
+    map_channel(shared, channel, "after-background").await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, channel_id, status, claude_session_id)
+        VALUES ($1, 'claude', $2, 'idle', 'previous')",
+    )
+    .bind(rig.key(channel).await)
+    .bind(channel.to_string())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let token = Arc::new(CancelToken::new());
+    assert!(
+        mailbox_try_start_turn_kinded(
+            shared,
+            channel,
+            token.clone(),
+            UserId::new(OWNER),
+            MessageId::new(channel.get() + 1),
+            ActiveTurnKind::Background
+        )
+        .await
+    );
+    rig.clear(Entry::Text, channel).await;
+    crate::db::agents::visible(
+        &rig.pool,
+        channel.get(),
+        "claude",
+        &[channel.get() + 4],
+        Some(17),
+    )
+    .await
+    .unwrap();
+    let before = crate::db::agents::channel_snapshot(&rig.pool, channel.get())
+        .await
+        .unwrap();
+    assert_eq!(before["floor"], channel.get() + 3);
+    assert_eq!(before["last"], channel.get() + 4);
+    assert!(!token.cancelled.load(Ordering::SeqCst));
+    assert_eq!(before["reset"]["claude"], true);
+    let check_previous = async || {
+        use crate::db::session_transcripts::fetch_recent_channel_prompt_context;
+        let key = channel.to_string();
+        let (_, boundary) = fetch_recent_channel_prompt_context(&rig.pool, &key, 3)
+            .await
+            .unwrap();
+        let previous = boundary.unwrap().previous_session.unwrap();
+        assert_eq!(previous.provider, "claude");
+        assert_eq!(previous.session_id, "previous");
+    };
+    check_previous().await;
+    assert!(!shared.ready_for_input(channel, true).await);
+    assert_eq!(
+        rig.stored_selector(channel).await.as_deref(),
+        Some("previous")
+    );
+    mailbox_finish_turn(shared, &ProviderKind::Claude, channel).await;
+    assert!(shared.ready_for_input(channel, true).await);
+    assert_eq!(rig.stored_selector(channel).await, None);
+    let after = crate::db::agents::channel_snapshot(&rig.pool, channel.get())
+        .await
+        .unwrap();
+    assert_eq!(after["floor"], before["floor"]);
+    assert_eq!(after["last"], before["last"]);
+    assert_eq!(after["reset"]["claude"], false);
+    check_previous().await;
+    rig.finish().await;
 }
 
 #[tokio::test]

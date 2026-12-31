@@ -40,7 +40,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
 
             purge_legacy_durable_handoffs();
 
-            kickoff_idle_queues(&shared_for_restart_reports, &provider_for_restore).await;
+            kickoff_idle_queues(&shared_for_restart_reports, &provider_for_restore, false).await;
 
             super::queued_recovery::complete_active_reconcile(&shared_for_restart_reports).await;
         }
@@ -60,7 +60,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             );
         }
 
-        kickoff_idle_queues(&shared_for_restart_reports, &provider_for_restore).await;
+        kickoff_idle_queues(&shared_for_restart_reports, &provider_for_restore, false).await;
 
         reconcile.arrive(Some(&provider_for_restore)).await;
 

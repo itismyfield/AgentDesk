@@ -41,9 +41,9 @@ mod relay_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use recovery::recover_custody;
 pub use recovery::{
-    SettledInput, Unfinished, close_for_clear, custody_open, finish_live_recorded, finish_recorded,
-    has_clear_work, idle_clear, idle_scan_complete, record_custody_scan, settled_input, unfinished,
-    unfinished_all, wait_for_channel_writers,
+    SettledInput, Unfinished, close_for_clear, custody_for, custody_open, finish_live_recorded,
+    finish_recorded, has_clear_work, idle_clear, idle_scan_complete, pending_for,
+    record_custody_scan, settled_input, unfinished, unfinished_all, wait_for_channel_writers,
 };
 
 mod replay;
@@ -61,7 +61,8 @@ pub(crate) mod recovery_tests {
     use super::*;
     use crate::services::tui_o::ownership::OwnershipGate;
     pub(crate) use agy_delivery_tests::{
-        Delivery, Settled, Wire, check_timer_settlement, contents, restarted_footer,
+        Delivery, Settled, Wire, check_timer_settlement, contents, finish_switch_reply,
+        restarted_footer,
     };
     use std::num::NonZeroU64;
 
