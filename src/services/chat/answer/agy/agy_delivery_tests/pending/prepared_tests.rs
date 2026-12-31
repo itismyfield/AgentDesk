@@ -173,7 +173,8 @@ while line := stdin.readline():
         with open(at("prompts"), "a") as prompts:
             prompts.write(text[:20] + "\n")
         rejected = {"expired-login": (-32000, "Authentication required"),
-                    "spent-quota": (-32603, "Usage limit exceeded")}
+                    "spent-quota": (-32603, "Usage limit exceeded"),
+                    "spent-budget": (-32003, "Your organization is out of credits")}
         if text in rejected:
             code, message = rejected[text]
             send(id=frame["id"], error={"code": code, "message": message})
@@ -764,6 +765,7 @@ fn login_refusal_waits_for_a_new_message_without_reposting_pg() {
     for (prompt, notices) in [
         ("expired-login", ["로그인", "Authentication required"]),
         ("spent-quota", ["사용량 한도", "Usage limit exceeded"]),
+        ("spent-budget", ["사용량 한도", "out of credits"]),
     ] {
         official_turns(async |rig: &Rig, log: Log| {
             let (new, failed) = rig.send(prompt, rig.channel + 11).await;
