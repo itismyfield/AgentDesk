@@ -89,10 +89,7 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
     };
     let (label, color, default_action) = card_status(state);
     let stage = request_stage_label(state);
-    let label = if stage == label
-        || label.ends_with("대기")
-        || request_stage(state) == Some(RequestStage::Processed)
-    {
+    let label = if stage == label || label.ends_with("대기") || !state["done"].is_null() {
         label.to_owned()
     } else {
         format!("{stage} · {label}")
@@ -753,7 +750,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cancelled_card_preserves_last_request_stage() {
+    fn cancelled_card_tells_whether_the_work_had_started() {
         let origin = DelegationOrigin::parse("dlg:7340920:0123456789abcdef:worker").unwrap();
         let render = |stage: RequestStage| {
             let state = json!({
@@ -766,7 +763,7 @@ mod tests {
         };
         let waiting = render(RequestStage::Queued);
         let started = render(RequestStage::Read);
-        assert!(waiting.contains("중단") && started.contains("중단"));
-        assert_ne!(waiting, started);
+        assert!(waiting.contains("**시작 전에 취소**"), "{waiting}");
+        assert!(started.contains("**중단**"), "{started}");
     }
 }

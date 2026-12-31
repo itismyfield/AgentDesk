@@ -111,7 +111,6 @@ struct RecordedDelegation {
     requester_agent: Option<String>,
     requester_user: Option<String>,
     channel: Option<DelegatedChannel>,
-    stage: Option<RequestStage>,
 }
 
 async fn sole_agent_on(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
@@ -134,10 +133,9 @@ async fn recorded_delegation(
         String,
         Option<sqlx::types::Json<DelegationTerms>>,
         Option<sqlx::types::Json<CallerRoute>>,
-        Option<i64>,
     );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT a.action, a.detail, route.value::JSONB, (a.detail->>'progress_step')::bigint FROM audit_logs a
+        "SELECT a.action, a.detail, route.value::JSONB FROM audit_logs a
            LEFT JOIN kv_meta route ON route.key = a.entity_id AND a.entity_id = $3
           WHERE a.entity_type = $1 AND a.entity_id IN ($2, $3) ORDER BY a.id LIMIT 1",
     )
@@ -147,7 +145,7 @@ async fn recorded_delegation(
     .fetch_optional(pool)
     .await
     .map_err(|error| format!("read delegation target failed: {error}"))?;
-    let Some((action, terms, route, step)) = row else {
+    let Some((action, terms, route)) = row else {
         return Ok(None);
     };
     let route = route.map(|route| route.0);
@@ -169,7 +167,6 @@ async fn recorded_delegation(
         requester_agent,
         requester_user,
         channel: recorded_target(&action).map(|id| DelegatedChannel { id, own_thread }),
-        stage: step.and_then(RequestStage::from_number),
     }))
 }
 
@@ -291,7 +288,6 @@ pub async fn delegation_rows(
             requester_agent: route.map(|r| r.0.requester_agent).or(terms.requester_agent),
             requester_user: terms.requester_user,
             channel: recorded_target(&action).map(|id| DelegatedChannel { id, own_thread }),
-            stage: None,
         };
         let outcome = match outcome {
             None => recorded.ended_as(pool).await,
@@ -1707,8 +1703,7 @@ pub async fn observe_request_stage(
         };
         let key = d.origin.reference();
         let Some(target) = d.channel else { continue };
-        if d.stage >= Some(stage)
-            || !inputs.contains(&key)
+        if !inputs.contains(&key)
             || channel != target.id
                 && !d
                     .channels(pool)
@@ -1780,6 +1775,9 @@ pub fn card_status(state: &Value) -> (&'static str, &'static str, &'static str) 
         _ if state["mixed"] == true && !state["done"].is_null() => ("답변 확인", "멈춤", check),
         Some("partial") => ("일부 완료", "멈춤", "남은 작업을 확인해 주세요."),
         Some("success") => ("결과 전달", "완료", quiet),
+        Some("cancelled") if request_stage(state) < Some(RequestStage::Received) => {
+            ("시작 전에 취소", "멈춤", quiet)
+        }
         Some("cancelled") => ("중단", "멈춤", quiet),
         Some("retained") => ("보관", "멈춤", "보관한 글을 확인해 주세요."),
         _ if state["done"].is_null() && state["overdue"] == true => ("확인 기한 경과", "대기", ""),
