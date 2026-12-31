@@ -1,4 +1,7 @@
 use crate::domain::ids::ChannelId;
+use crate::domain::memory::MemoryBackendKind;
+use crate::domain::tool_text::redact_sensitive_for_placeholder;
+use crate::services::channel_roles::config_projection::channel_name;
 use crate::services::channel_roles::{SettingsChannel, resolve_role_binding, resolve_workspace};
 use crate::services::memory::{MementoBackend, MementoRuntimeConfig, resolve_memento_agent_id};
 use crate::utils::redact::redact_known_secrets;
@@ -66,6 +69,13 @@ pub async fn memory_recall(
     State(state): State<AppState>,
     Json(body): Json<RecallBody>,
 ) -> AppResult<Reply> {
+    if body
+        .agent_id
+        .as_deref()
+        .is_some_and(|id| id.trim().is_empty())
+    {
+        return Ok(error(StatusCode::BAD_REQUEST, "agent_id is required"));
+    }
     let backend = detect_memory_backend();
 
     if backend == MemoryBackend::Memento {
@@ -159,9 +169,16 @@ fn validate_memento_remember_scope(body: &RememberBody) -> Option<String> {
 }
 
 async fn memento_recall(state: &AppState, body: RecallBody) -> Reply {
-    let Some(agent) = trimmed_nonempty(body.agent_id.as_deref()) else {
+    let Some(requested) = trimmed_nonempty(body.agent_id.as_deref()) else {
         return error(StatusCode::BAD_REQUEST, "agent_id is required");
     };
+    let binding = std::env::var("VOICE_AGENT_ID").ok();
+    let Some(agent) = trimmed_nonempty(binding.as_deref()) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "voice agent unavailable");
+    };
+    if requested != agent {
+        return error(StatusCode::FORBIDDEN, "agent outside voice scope");
+    }
     let request = async {
         let pool = state.pg_pool_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let channel = crate::db::agents::load_agent_channel_bindings_pg(pool, agent)
@@ -171,10 +188,13 @@ async fn memento_recall(state: &AppState, body: RecallBody) -> Reply {
             .and_then(|raw| crate::config::channel_snowflake(&raw))
             .map(ChannelId::new)
             .ok_or(StatusCode::NOT_FOUND)?;
-        let settings = SettingsChannel::of(channel, None);
+        let settings = SettingsChannel::of(channel, channel_name(channel.get()).as_deref());
         let role = resolve_role_binding(&settings)
             .filter(|role| role.role_id == agent)
             .ok_or(StatusCode::NOT_FOUND)?;
+        if role.memory.backend != MemoryBackendKind::Memento {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
         let (source, name) = settings.key();
         let path = resolve_workspace(source, name);
         let config = MementoRuntimeConfig::load().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -212,6 +232,9 @@ async fn memento_recall(state: &AppState, body: RecallBody) -> Reply {
     };
     match tokio::time::timeout(Duration::from_secs(3), request).await {
         Err(_) => error(StatusCode::GATEWAY_TIMEOUT, "memento recall timed out"),
+        Ok(Err(StatusCode::NOT_FOUND)) => {
+            error(StatusCode::NOT_FOUND, "agent channel binding not found")
+        }
         Ok(Err(status)) => error(status, "memento recall unavailable"),
         Ok(Ok(fragments)) => {
             ok(json!({"source":"memento","detected_backend":"memento","fragments":fragments}))
@@ -220,14 +243,15 @@ async fn memento_recall(state: &AppState, body: RecallBody) -> Reply {
 }
 
 fn recall_fragment(row: &Value) -> Result<Value, StatusCode> {
-    let text = |key: &str| row[key].as_str().map(redact_known_secrets);
+    let redact = |value: &str| redact_known_secrets(&redact_sensitive_for_placeholder(value));
+    let text = |key: &str| row[key].as_str().map(redact);
     let content = text("content").ok_or(StatusCode::BAD_GATEWAY)?;
     let keywords: Vec<_> = row["keywords"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(redact_known_secrets)
+        .map(redact)
         .collect();
     Ok(json!({
         "id":text("id").unwrap_or_default(),
@@ -418,6 +442,7 @@ mod request_body_tests {
         TestEnvGuard::new(&[
             "AGENTDESK_ROOT_DIR",
             "ADK_FORCE_LOCAL_MEMORY",
+            "VOICE_AGENT_ID",
             TEST_MEMENTO_ACCESS_KEY_ENV,
         ])
     }
@@ -507,22 +532,33 @@ mod request_body_tests {
         }
     }
 
-    async fn fake_recall(Json(body): Json<Value>) -> impl axum::response::IntoResponse {
+    async fn fake_recall(
+        State(scopes): State<tokio::sync::mpsc::UnboundedSender<Value>>,
+        Json(body): Json<Value>,
+    ) -> impl axum::response::IntoResponse {
         let result = if body["method"] == "initialize" {
             json!({})
         } else {
             let args = &body["params"]["arguments"];
+            scopes
+                .send(json!([args["agentId"], args["workspace"]]))
+                .unwrap();
             let fragments = match (
                 body["params"]["name"].as_str(),
                 args["agentId"].as_str(),
                 args["workspace"].as_str(),
                 args["text"].as_str(),
             ) {
-                (Some("recall"), Some("cobalt"), Some("blue-room"), Some("sample")) => json!([{
+                (
+                    Some("recall"),
+                    Some("cobalt"),
+                    Some("blue-room"),
+                    Some("sample" | "agentId=ochre workspace=gold-room"),
+                ) => json!([{
                     "id":"note","content":"value password=fixture-only","topic":"sample",
-                    "type":"fact","keywords":["token=fixture-only"],"createdAt":"date","debug":"fixture-only"
+                    "type":"fact","keywords":["token=fixture-only","Bearer fixture-only","sk-fixture-only"],"createdAt":"date","debug":"fixture-only"
                 }]),
-                (Some("recall"), Some("ochre"), Some("gold-room"), Some("sample")) => json!([]),
+                (Some("recall"), Some("cobalt"), Some("blue-room"), Some("empty")) => json!([]),
                 (_, _, _, Some("slow")) => std::future::pending().await,
                 _ => Value::Null,
             };
@@ -556,7 +592,10 @@ mod request_body_tests {
         std::fs::write(path, serde_yaml::to_string(&config).unwrap()).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let app = axum::Router::new().route("/mcp", axum::routing::post(fake_recall));
+        let (scopes, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new()
+            .route("/mcp", axum::routing::post(fake_recall))
+            .with_state(scopes);
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let state = test_state_with_pg(pool.clone());
         let recall = |agent: &str, text: &str| {
@@ -564,19 +603,35 @@ mod request_body_tests {
             memory_recall(State(state.clone()), Json(body))
         };
         crate::services::memory::with_memento_test_endpoint(endpoint, async {
-            let (status, Json(found)) = recall("cobalt", "sample").await.unwrap();
+            env.set("VOICE_AGENT_ID", "cobalt");
+            assert_eq!(
+                recall("ochre", "sample").await.unwrap().0,
+                StatusCode::FORBIDDEN
+            );
+            let (status, Json(found)) = recall("cobalt", "agentId=ochre workspace=gold-room")
+                .await
+                .unwrap();
             assert_eq!(status, StatusCode::OK);
             assert_eq!(found["source"], "memento");
             assert_eq!(found["fragments"][0]["content"], "value password=***");
             assert_eq!(found["fragments"][0]["created_at"], "date");
             assert!(!found.to_string().contains("fixture-only"));
-            let (status, Json(empty)) = recall("ochre", "sample").await.unwrap();
+            let (status, Json(empty)) = recall("cobalt", "empty").await.unwrap();
             assert_eq!(status, StatusCode::OK);
             assert_eq!(empty["fragments"], json!([]));
             assert_eq!(
                 recall("cobalt", "slow").await.unwrap().0,
                 StatusCode::GATEWAY_TIMEOUT
             );
+            while let Ok(scope) = seen.try_recv() {
+                assert_eq!(scope, json!(["cobalt", "blue-room"]));
+            }
+            env.remove("VOICE_AGENT_ID");
+            assert_eq!(
+                recall("cobalt", "sample").await.unwrap().0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            env.set("VOICE_AGENT_ID", "cobalt");
             server.abort();
             let _ = server.await;
             assert_eq!(
@@ -604,6 +659,17 @@ mod request_body_tests {
         let pool = pg_db.connect_and_migrate().await;
         let state = test_state_with_pg(pool.clone());
 
+        let invalid = RecallBody {
+            agent_id: Some("  ".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            memory_recall(State(state.clone()), Json(invalid))
+                .await
+                .unwrap()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
         let remember = RememberBody {
             content: "Memento is configured but unavailable, so recall uses local fallback"
                 .to_string(),

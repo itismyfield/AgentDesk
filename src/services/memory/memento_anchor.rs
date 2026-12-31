@@ -255,14 +255,13 @@ impl MementoBackend {
         } else if let Some(group) = self.settings.memory_group.as_ref() {
             group.clone()
         } else {
-            let path = current_path.map(str::to_owned);
-            tokio::task::spawn_blocking(move || path.as_deref().and_then(project_workspace))
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| {
-                    resolve_memento_workspace(role_id, memory_scope_channel_id, None)
-                })
+            if let Some(path) = current_path.map(str::to_owned)
+                && let Ok(Some(workspace)) =
+                    tokio::task::spawn_blocking(move || project_workspace(&path)).await
+            {
+                return workspace;
+            }
+            resolve_memento_workspace(role_id, memory_scope_channel_id, None)
         }
     }
 
