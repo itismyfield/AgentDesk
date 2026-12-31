@@ -155,11 +155,8 @@ mod tests {
     use super::*;
 
     fn from_cache(raw: &[u8], model: &str) -> Result<Vec<String>, String> {
-        cached_model(
-            serde_json::from_slice(raw).map_err(|e| e.to_string())?,
-            model,
-        )
-        .and_then(levels)
+        let cache = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+        cached_model(cache, model).and_then(levels)
     }
 
     fn metadata(models: &[(&str, &[&str])]) -> Vec<u8> {
