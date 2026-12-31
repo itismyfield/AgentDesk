@@ -106,6 +106,34 @@ fn ids(listed: &Value) -> Vec<&str> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mobile_card_list_is_not_filled_by_channels_without_an_agent_pg() {
+    let rig = Rig::new().await;
+    let open = rig.cards_server(true);
+    rig.start_bot();
+    let phone = Phone::new();
+    phone.connect(&rig, &open).await;
+    let mut config = crate::config::Config::default();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]",
+    )
+    .unwrap();
+    crate::config_live_reload::install(config);
+    let kept = rig
+        .card(1, Some("card"), None, surface(button("yes").to_vec()))
+        .await;
+    rig.sql(
+        "INSERT INTO discord_chat_cards(card_token,channel_id,agent_id,provider,card_message_id,
+            snapshot,expires_at,kind,created_at)
+         SELECT 'gone'||n,77,'gone','claude',1000+n,'{}','9999-01-01','card',now()+interval '1 minute'
+         FROM generate_series(1,100) n",
+    )
+    .await;
+    let listed = phone.sync(&open, &json!({})).await;
+    assert_eq!(ids(&listed), [&kept]);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mobile_card_answer_is_taken_once_and_only_while_cards_are_open_pg() {
     let rig = Rig::new().await;
     let (closed, open) = (rig.cards_server(false), rig.cards_server(true));

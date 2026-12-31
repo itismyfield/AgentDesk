@@ -12,9 +12,9 @@ pub async fn advance_answer(pool: &PgPool, id: u64, at: DateTime<Utc>) -> Result
     let cutoff = Setting("answer_cutoff", &key);
     if advance_kv_meta_time(&mut *tx, cutoff, &at.to_rfc3339()).await? {
         let close = sqlx::query(
-            "UPDATE discord_chat_cards SET status='closed',revision=revision+(revision>0)::int,
-            delivery_state=CASE WHEN delivery_state='pending' THEN 'idle' ELSE delivery_state END
+            "UPDATE discord_chat_cards SET status='closed',revision=revision+(revision>0)::int
             WHERE channel_id=$1 AND card_token LIKE 'a1157e12a1157e12%' AND status='active'
+            AND delivery_state IN ('idle','confirmed')
             AND (snapshot#>>'{createSurface,dataModel,start}')::timestamptz<$2",
         );
         close.bind(id as i64).bind(at).execute(&mut *tx).await?;
@@ -162,7 +162,9 @@ pub async fn settle(
         "UPDATE discord_chat_cards SET delivery_state=CASE WHEN $3='idle' AND EXISTS(
                 SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
                 AND admission!='refused') THEN 'unknown' ELSE $3 END,
-            status=CASE WHEN $4 OR card_token LIKE 'a1157e12a1157e12%' AND status='closed' THEN 'closed' ELSE 'active' END,
+            status=CASE WHEN $4 OR card_token LIKE 'a1157e12a1157e12%' AND (status='closed' OR $3='idle' AND EXISTS(
+                SELECT FROM kv_meta WHERE setting_name='answer_cutoff' AND scope_key=channel_id::text
+                AND value::timestamptz>(snapshot#>>'{createSurface,dataModel,start}')::timestamptz)) THEN 'closed' ELSE 'active' END,
             displayed_revision=LEAST(displayed_revision,revision-1),pending_payload=COALESCE($5,pending_payload)
             WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND delivery_state=$2",
     )
@@ -199,19 +201,16 @@ pub async fn withdraw_continuation(
 
 pub async fn displayed(pool: &PgPool, token: &str, shown: i64, gone: bool) -> Result<(), Error> {
     let sql = if gone {
-        "UPDATE discord_chat_cards SET status='closed',expires_at=now() WHERE card_token=$1 AND revision=$2"
+        "UPDATE discord_chat_cards SET displayed_revision=$2,discord_view='none',
+            status=CASE WHEN kind IS NULL AND revision=$2 THEN 'closed' ELSE status END,
+            expires_at=CASE WHEN kind IS NULL AND revision=$2 THEN now() ELSE expires_at END
+            WHERE card_token=$1"
     } else {
         "UPDATE discord_chat_cards SET displayed_revision=$2 WHERE card_token=$1"
     };
     let update = sqlx::query(sql).bind(token).bind(shown);
     update.execute(pool).await?;
     Ok(())
-}
-
-pub async fn hide(pool: &PgPool, token: &str, shown: i64) -> Result<(), Error> {
-    let sql = "UPDATE discord_chat_cards SET displayed_revision=$2,discord_view='none' WHERE card_token=$1";
-    let hidden = sqlx::query(sql).bind(token).bind(shown).execute(pool);
-    hidden.await.map(drop)
 }
 
 pub async fn reopen(

@@ -61,8 +61,8 @@ pub async fn sync(
     pool: &PgPool,
     known: &HashMap<String, String>,
 ) -> Result<(Vec<Listed>, Vec<AppCard>, bool), Refused> {
-    let mut listed = app::newest(pool).await?;
-    listed.retain(|card| held(card.parent, &card.agent_id, &card.provider));
+    let shown = |card: &Listed| held(card.parent, &card.agent_id, &card.provider);
+    let listed = app::newest(pool, shown).await?;
     let mut changed: Vec<_> = listed
         .iter()
         .filter(|card| known.get(&card.card_token) != Some(&card.mark))
@@ -147,11 +147,11 @@ pub async fn press(
         && let Some(shared) = registry
             .shared_for_provider_on_channel(&provider, ChannelId::new(row.parent as u64))
             .await
-        && let Some(http) = bot_http::bot(&shared.http)
     {
         let (pool, token) = (pool.clone(), token.to_owned());
+        let http = bot_http::bot(&shared.http);
         tokio::spawn(async move {
-            if let Err(error) = resume(&pool, &http, &token, &shared.http).await {
+            if let Err(error) = resume(&pool, http.as_deref(), &token, &shared.http).await {
                 tracing::warn!(%error, "app answer delivery deferred");
             }
         });

@@ -118,9 +118,9 @@
 | `GET` | `/api/mobile/v2/bridge/keys/{key_thumbprint}` | `mobile::relay_key` | `src/server/routes/mobile.rs:356` | `src/server/routes/domains/runtime.rs:322` |
 | `POST` | `/api/mobile/v2/bridge/keys/{key_thumbprint}/revoke` | `mobile::relay_revoke` | `src/server/routes/mobile.rs:393` | `src/server/routes/domains/runtime.rs:326` |
 | `GET` | `/api/mobile/v2/bridge/revocations` | `mobile::relay_revocations` | `src/server/routes/mobile.rs:374` | `src/server/routes/domains/runtime.rs:330` |
-| `POST` | `/api/mobile/v2/cards/sync` | `mobile::cards::sync` | `src/server/routes/mobile/cards.rs:104` | `src/server/routes/domains/runtime.rs:309` |
-| `GET` | `/api/mobile/v2/cards/{card_id}/assets/{index}` | `mobile::cards::asset` | `src/server/routes/mobile/cards.rs:170` | `src/server/routes/domains/runtime.rs:314` |
-| `POST` | `/api/mobile/v2/cards/{card_id}/press` | `mobile::cards::press` | `src/server/routes/mobile/cards.rs:129` | `src/server/routes/domains/runtime.rs:310` |
+| `POST` | `/api/mobile/v2/cards/sync` | `mobile::cards::sync` | `src/server/routes/mobile/cards.rs:72` | `src/server/routes/domains/runtime.rs:309` |
+| `GET` | `/api/mobile/v2/cards/{card_id}/assets/{index}` | `mobile::cards::asset` | `src/server/routes/mobile/cards.rs:138` | `src/server/routes/domains/runtime.rs:314` |
+| `POST` | `/api/mobile/v2/cards/{card_id}/press` | `mobile::cards::press` | `src/server/routes/mobile/cards.rs:97` | `src/server/routes/domains/runtime.rs:310` |
 | `DELETE` | `/api/mobile/v2/device` | `mobile::revoke_own_device` | `src/server/routes/mobile.rs:336` | `src/server/routes/domains/runtime.rs:305` |
 | `GET` | `/api/mobile/v2/device` | `mobile::own_device` | `src/server/routes/mobile.rs:322` | `src/server/routes/domains/runtime.rs:305` |
 | `GET` | `/api/mobile/v2/devices` | `mobile::list_devices` | `src/server/routes/mobile.rs:403` | `src/server/routes/domains/runtime.rs:338` |

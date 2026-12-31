@@ -42,13 +42,23 @@ macro_rules! listed {
     };
 }
 
-pub async fn newest(pool: &PgPool) -> Result<Vec<Listed>, Error> {
+pub async fn newest(pool: &PgPool, shown: impl Fn(&Listed) -> bool) -> Result<Vec<Listed>, Error> {
     let sql = concat!(
         "SELECT ",
         listed!(),
-        " FROM discord_chat_cards WHERE kind IS NOT NULL ORDER BY created_at DESC,card_token LIMIT 100"
+        " FROM discord_chat_cards WHERE kind IS NOT NULL ORDER BY created_at DESC,card_token LIMIT $1"
     );
-    sqlx::query_as(sql).fetch_all(pool).await
+    let mut limit = 100_i64;
+    loop {
+        let mut rows: Vec<Listed> = sqlx::query_as(sql).bind(limit).fetch_all(pool).await?;
+        let all = (rows.len() as i64) < limit;
+        rows.retain(&shown);
+        if all || rows.len() >= 100 {
+            rows.truncate(100);
+            return Ok(rows);
+        }
+        limit *= 10;
+    }
 }
 
 pub async fn read(pool: &PgPool, tokens: &[&str]) -> Result<Vec<AppCard>, Error> {

@@ -1551,6 +1551,29 @@ mod s1a {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn accepted_answer_survives_a_new_message_and_is_delivered_once_pg() {
+        let f = Fixture::create(8_624_525).await;
+        let _busy = f.busy().await;
+        let token = crate::services::chat::button_cards::fixtures::answer_token(23);
+        let body = json!({
+            "text": "네", "author_discord_user_id": "200", "provider": "claude",
+            "channel_id": f.channel.to_string(), "source": "a2ui_card", "oneShot": true,
+            "origin_id": format!("a2ui:{token}:r1:0"),
+        });
+        stored_card(&f, 23, &token, Some(&body)).await;
+        let typed = f.call(input("typed", "새 글", 200)).await;
+        assert_eq!(typed.0, StatusCode::OK, "{}", typed.1);
+        let kept = ("active".to_owned(), "pending".to_owned());
+        assert_eq!(card_state(&f, &token).await, kept);
+        let before = f.calls.load(Ordering::SeqCst);
+        let answered = f.call(body.clone()).await;
+        assert_eq!(answered.0, StatusCode::OK, "{}", answered.1);
+        assert_eq!(f.call(body).await, answered);
+        assert_eq!(f.calls.load(Ordering::SeqCst) - before, 1);
+        f.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn s1a_pg_failure_no_effect() {
         let f = Fixture::create(8_624_508).await;
         let _busy = f.busy().await;

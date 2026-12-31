@@ -238,7 +238,7 @@ pub(in crate::services::chat) async fn attach(
         let card = snapshot(&answers, through);
         Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
         if cards::show_answer(pool, &token, card, &post.text).await? {
-            resume(pool, http, &token, &Default::default()).await?;
+            resume(pool, Some(http), &token, &Default::default()).await?;
         }
     }
     Ok(())

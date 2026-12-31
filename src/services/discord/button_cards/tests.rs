@@ -26,6 +26,7 @@ struct Mock {
     edits: Vec<Value>,
     delivery: Option<(Code, Value)>,
     patch: Option<Code>,
+    send_limit: Option<usize>,
     hold: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
@@ -213,6 +214,9 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         return (code, Json(result));
                     }
                     (Method::POST, path @ ("/api/v10/channels/42/messages" | "/api/v10/channels/860301/messages" | "/api/v10/channels/860302/messages")) => {
+                        if m.send_limit.is_some_and(|limit| m.sent.len() >= limit) {
+                            return (Code::FORBIDDEN, Json(json!({"message":"Missing Access","code":50001})));
+                        }
                         m.sent.push(body);
                         m.sent_paths.push(path.to_owned());
                     }
@@ -380,7 +384,7 @@ impl Fixture {
         super::super::local_api::with_scoped_for_tests(
             self.port,
             Some(self.pool.clone()),
-            resume(&self.pool, &self.http, &self.token, &self.cache),
+            resume(&self.pool, Some(&self.http), &self.token, &self.cache),
         )
         .await
     }
@@ -1510,12 +1514,8 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
         f.recover().await.unwrap();
         if code == Code::BAD_REQUEST {
             f.check("confirmed", 0, "active").await;
-        } else if code == Code::OK {
-            f.check("confirmed", 1, "active").await;
-        } else if code == Code::FORBIDDEN {
-            f.check("confirmed", 1, "active").await;
         } else {
-            f.check("confirmed", 0, "closed").await;
+            f.check("confirmed", 1, "active").await;
         }
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
         assert_eq!(f.mock.lock().unwrap().edits.len(), edits);
@@ -1533,15 +1533,101 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
 
 #[tokio::test]
 async fn delivered_card_takes_the_next_answer_while_discord_refuses_edits_pg() {
-    let f = fixture().await;
-    f.mock.lock().unwrap().patch = Some(Code::INTERNAL_SERVER_ERROR);
-    for revision in 0..2 {
-        assert!(f.press(revision, 1).await, "answer {revision}");
-        assert!(!f.press(revision, 0).await);
-        f.recover().await.unwrap();
-        f.check("confirmed", 0, "active").await;
+    for (code, displayed) in [
+        (Code::INTERNAL_SERVER_ERROR, [0, 0]),
+        (Code::NOT_FOUND, [1, 2]),
+    ] {
+        let f = fixture().await;
+        f.mock.lock().unwrap().patch = Some(code);
+        for (revision, displayed) in (0..).zip(displayed) {
+            assert!(f.press(revision, 1).await, "{code} answer {revision}");
+            assert!(!f.press(revision, 0).await);
+            f.recover().await.unwrap();
+            f.check("confirmed", displayed, "active").await;
+        }
+        assert_eq!(f.mock.lock().unwrap().inputs.len(), 2);
+        f.finish().await;
     }
-    assert_eq!(f.mock.lock().unwrap().inputs.len(), 2);
+}
+
+#[test]
+fn app_answer_reaches_the_engine_without_a_discord_connection_pg() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                use crate::services::chat::make_shared_data_for_tests_with_storage;
+
+                let mut config = crate::config::Config::default();
+                config.agents = serde_yaml::from_str(
+                    "[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]",
+                )
+                .unwrap();
+                crate::config_live_reload::install(config);
+                let mut delivered = Vec::new();
+                for cut_after_press in [false, true] {
+                    let f = fixture().await;
+                    super::super::local_api::init(f.port, Some(f.pool.clone()));
+                    let registry =
+                        Arc::new(crate::services::chat::outbound::registry::new_registry());
+                    let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+                    shared.settings.write().await.allowed_channel_ids = vec![41];
+                    registry.register("claude".into(), shared.clone()).await;
+                    let press = app::Press {
+                        card: &f.token,
+                        request: "phone",
+                        channel: 42,
+                        revision: 0,
+                        component: "a",
+                        input: app::Input::Button,
+                    };
+                    let live = (!cut_after_press).then_some(&*registry);
+                    assert!(app::press(&f.pool, live, 9, press).await.is_ok());
+                    if cut_after_press {
+                        recover(&shared, &registry);
+                    }
+                    for _ in 0..100 {
+                        if app::read(&f.pool, &f.token)
+                            .await
+                            .is_ok_and(|card| card.state == "open")
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    }
+                    delivered.push(f.mock.lock().unwrap().inputs.len());
+                    drop((shared, registry));
+                    f.finish().await;
+                }
+                assert_eq!(delivered, [1, 1]);
+            });
+    });
+}
+
+#[tokio::test]
+async fn card_whose_second_part_was_refused_is_not_left_in_the_app_pg() {
+    let f = fixture().await;
+    let mut large = question();
+    let nodes = large["createSurface"]["components"].as_array_mut().unwrap();
+    nodes[0]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("body"));
+    nodes.push(json!({"id":"body","component":"Text","text":"가".repeat(4001)}));
+    let sent = f.mock.lock().unwrap().sent.len();
+    f.mock.lock().unwrap().send_limit = Some(sent + 1);
+    let at = (ChannelId::new(42), ChannelId::new(41));
+    let agent = ("relay", "claude");
+    let posted = publish(&f.pool, &f.http, at, agent, &large, (None, None)).await;
+    assert!(posted.is_err());
+    assert_eq!(f.mock.lock().unwrap().sent.len(), sent + 1);
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM discord_chat_cards")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
     f.finish().await;
 }
 
@@ -5137,11 +5223,14 @@ async fn first_answer_wins() {
         auto::advance(&f.pool, 42, chrono::Utc::now())
             .await
             .unwrap();
-        assert!(!cards::claim_pending(&f.pool, "local", &body).await);
+        assert_eq!(
+            cards::claim_pending(&f.pool, "local", &body).await,
+            !claimed
+        );
         cards::settle(
             &f.pool,
             body["origin_id"].as_str(),
-            if claimed { "unknown" } else { "pending" },
+            "unknown",
             "idle",
             false,
             Some(json!({})),
@@ -5149,9 +5238,9 @@ async fn first_answer_wins() {
         .await
         .unwrap();
         f.recover().await.unwrap();
-        f.check("idle", 2, "closed").await;
+        f.check("idle", 1, "closed").await;
         assert!(f.mock.lock().unwrap().inputs.is_empty());
-        assert!(!f.press(2, 0).await);
+        assert!(!f.press(1, 0).await);
         f.finish().await;
     }
     let f = answer_fixture().await;

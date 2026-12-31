@@ -465,14 +465,13 @@ async fn publish_card(
         Err(_) => {
             for content in surface.fallback().map_err(PostError::Invalid)? {
                 let body = json!({"content":content,"allowed_mentions":{"parse":[]}});
-                let sent = send(body).await?;
-                if ids.is_empty() && resend.is_none() && !keep(sent.id.get()).await {
-                    tracing::warn!(channel = id.get(), "card was not kept for the app");
-                }
-                ids.push(sent.id.to_string());
+                ids.push(send(body).await?.id.to_string());
             }
-            if ids.is_empty() {
+            let Some(first) = ids.first().and_then(|id| id.parse().ok()) else {
                 return Err(Code::BAD_REQUEST.into());
+            };
+            if resend.is_none() && !keep(first).await {
+                tracing::warn!(channel = id.get(), "card was not kept for the app");
             }
         }
     }
@@ -537,8 +536,8 @@ pub(super) async fn auto_continue(
         .await
         .inspect_err(|error| tracing::warn!(%error, "automatic continuation unavailable"))
         .ok()??;
-    let http = bot_http::bot(&shared.http)?;
-    tokio::spawn(async move { resume(&pool, &http, &token, &shared.http).await });
+    let http = bot_http::bot(&shared.http);
+    tokio::spawn(async move { resume(&pool, http.as_deref(), &token, &shared.http).await });
     Some(())
 }
 
@@ -857,7 +856,7 @@ struct Card {
 
 async fn resume(
     pool: &PgPool,
-    http: &Http,
+    http: Option<&Http>,
     token: &str,
     cache: &RuntimeHttpCache,
 ) -> Result<bool, Error> {
@@ -874,7 +873,9 @@ async fn resume(
         return Ok(true);
     };
     let edit = async |card: &Card| {
-        if let Err(error) = project(pool, http, token, card, cache).await {
+        if let Some(http) = http
+            && let Err(error) = project(pool, http, token, card, cache).await
+        {
             tracing::warn!(%error,"card edit deferred");
         }
     };
@@ -976,7 +977,7 @@ async fn project(
         _ => Phase::Live,
     };
     let Ok(rendered) = surface.card(token, card.revision, phase) else {
-        return Ok(cards::hide(pool, token, shown).await?);
+        return Ok(cards::displayed(pool, token, shown, true).await?);
     };
     let mut body = json!(rendered.message);
     if token == auto::token(card.card_message_id as u64) {
@@ -993,7 +994,7 @@ async fn project(
         };
         if message.components.iter().any(|row| row.components.iter().any(|control| !matches!(control,
             ActionRowComponent::Button(b) if json!(b)["custom_id"].as_str().is_some_and(|id| id.starts_with(&format!("a2c:{token}:")))))) {
-            cards::displayed(pool, token, card.revision, true).await?;
+            cards::displayed(pool, token, shown, true).await?;
             return Ok(());
         }
         body = if card.closed || card.delivery_state != "idle" {
@@ -1032,12 +1033,13 @@ async fn project(
         }
         Err(e)
             if done
-                && card.app
-                && matches!(super::decision_forums::status(&e), Some(400 | 403)) =>
+                && matches!(
+                    (super::decision_forums::status(&e), card.app),
+                    (Some(403 | 404), _) | (Some(400), true)
+                ) =>
         {
-            return Ok(cards::hide(pool, token, shown).await?);
+            true
         }
-        Err(e) if done && matches!(super::decision_forums::status(&e), Some(403 | 404)) => true,
         Err(e) => return Err(e.into()),
     };
     cards::displayed(pool, token, shown, gone).await?;
@@ -1053,9 +1055,11 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
             let (Some(s), Some(r)) = (shared.upgrade(), registry.upgrade()) else {
                 break;
             };
-            let (Some(pool), Some(ctx)) = (&s.pg_pool, bot_http::context(&s.http)) else {
-                break;
-            };
+            let Some(pool) = &s.pg_pool else { break };
+            let http = bot_http::context(&s.http).map(|ctx| &*ctx.http);
+            let offline = !s.bot_connected.load(Ordering::SeqCst)
+                && !s.restart.shutting_down.load(Ordering::Acquire)
+                && s.restart.recovery_started_at.elapsed().as_secs() > 60;
             if let Err(error) = cards::expire_answers(pool, s.provider.as_str()).await {
                 tracing::warn!(%error,"answer expiration deferred");
             }
@@ -1083,12 +1087,12 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
             }
             for (token, parent, channel) in rows {
                 let id = ChannelId::new(parent as u64);
-                if s.delivery_ready(ChannelId::new(channel as u64))
+                if (offline || s.delivery_ready(ChannelId::new(channel as u64)))
                     && channel_has_agent_binding(id, None)
                     && r.shared_for_provider_on_channel(&s.provider, id)
                         .await
                         .is_some_and(|bot| Arc::ptr_eq(&s, &bot))
-                    && let Err(error) = resume(pool, &ctx.http, &token, &s.http).await
+                    && let Err(error) = resume(pool, http, &token, &s.http).await
                 {
                     tracing::warn!(%error,"card recovery deferred");
                 }
@@ -1245,7 +1249,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     let Some(token) = commit(pool, t, provider, card, "a2ui-modal", action).await? else {
         return Ok(false);
     };
-    resume(pool, http, &token, &data.shared.http).await
+    resume(pool, Some(http), &token, &data.shared.http).await
 }
 
 pub(super) async fn modal_submit(
@@ -1291,7 +1295,7 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
     else {
         return Ok(false);
     };
-    resume(pool, http, &token, &data.shared.http).await
+    resume(pool, Some(http), &token, &data.shared.http).await
 }
 
 pub(super) async fn component(
