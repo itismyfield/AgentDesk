@@ -206,21 +206,6 @@ Keyboard: ↑/↓ navigate  ←/→ effort  enter select  esc go back
                                                               auto · Gemini Neon · medium"#;
 
 #[cfg(unix)]
-pub const AGY_TRUST: &str = r#"Accessing workspace:
-
-{folder}
-
-Do you trust the contents of this project?
-
-Antigravity CLI requires permission to read, edit, and execute files here.
-
-> Yes, I trust this folder
-  No, exit
-
-  ↑/↓ navigate · enter confirm
-                                                              auto · Gemini Neon · medium"#;
-
-#[cfg(unix)]
 pub use desk::*;
 
 #[cfg(unix)]

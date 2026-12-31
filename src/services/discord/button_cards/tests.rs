@@ -2719,43 +2719,52 @@ fn a_pending_folder_trust_checks_the_same_host_and_directory_pg() {
             }
         });
     }
-    for (id, choice, moved, keys) in [
-        (86_032_410, 0, false, &["enter"][..]),
-        (86_032_411, 1, false, &["down", "enter"][..]),
-        (86_032_412, 0, true, &[][..]),
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_folder_trust_is_one_nonblocking_notice_until_the_window_closes_pg() {
+    use crate::services::session_host::HostKind;
+    for (kind, id, parent) in [
+        (HostKind::HerdrCore, 86_032_410, None),
+        (HostKind::Rex, 86_032_411, Some(86_032_412)),
     ] {
-        let agy = Some(ProviderKind::Antigravity);
-        provider_desk(agy, HostKind::HerdrCore, (id, None), false, async |desk| {
-            let stand_in = |folder: &str| {
-                let mut world = desk.core.world();
-                let session = &mut world.sessions[0];
-                session.cwd = json!(folder);
-                session.screen = AGY_TRUST.replace("{folder}", folder);
-            };
-            stand_in("/tmp/fresh project");
-            desk.ask("permission", "Trust this folder?").await;
-            let card = desk.shown(1).await;
-            let body = card.to_string();
-            let labels: Vec<_> = buttons(&card).into_iter().map(|b| b.0).collect();
-            assert_eq!(labels, ["신뢰", "거절"]);
-            assert!(
-                ["test-node", "/tmp/fresh project", "하위 폴더", "훅이 명령"]
-                    .iter()
-                    .all(|shown| body.contains(shown)),
-                "{card}"
-            );
-            if moved {
-                stand_in("/tmp/other");
-            }
-            assert!(desk.press(1, &card, choice).await);
-            if moved {
-                desk.disabled(1).await;
-            } else {
-                await_within(desk.keyed.notified(), WAIT_CAP).await;
-            }
-            assert_eq!(desk.keys(), keys);
-            assert_eq!(desk.posts(), 1);
-        });
+        provider_desk(
+            Some(ProviderKind::Antigravity),
+            kind,
+            (id, parent),
+            false,
+            async |desk| {
+                desk.core.world().sessions[0].cwd = json!("/tmp/fresh project");
+                desk.ask("permission", "Trust this folder?").await;
+                let card = desk.shown(1).await;
+                let body = card.to_string();
+                assert!(buttons(&card).is_empty(), "{card}");
+                assert!(
+                    ["test-node", "/tmp/fresh project", "폴더 신뢰", "터미널"]
+                        .iter()
+                        .all(|shown| body.contains(shown)),
+                    "{card}"
+                );
+                assert_eq!(
+                    super::super::session_choice::waiting(&desk.rig.shared, id).await,
+                    Ok(None)
+                );
+                desk.ask("permission", "Trust this folder?").await;
+                if parent.is_some() {
+                    desk.restart(|_| {}).await;
+                    desk.card(Method::PATCH, 1, "폴더 신뢰").await;
+                    desk.answerable(1).await;
+                    desk.core.world().sessions[0].end(Some(0));
+                } else {
+                    desk.core.world().sessions[0].report("working");
+                }
+                desk.tick().await;
+                desk.card(Method::PATCH, 1, "창이 닫혔어요").await;
+                assert_eq!(desk.posts(), 1);
+                assert!(desk.keys().is_empty());
+            },
+        );
     }
 }
 

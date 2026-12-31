@@ -8,7 +8,8 @@ use crate::services::chat::a2ui::{OPENUI, Phase, Surface};
 use crate::services::chat::watch::activity::choice_window::{
     CHOICE_WINDOWS, ChoiceWindow,
     QuestionInput::{CursorAndEnter, Direct, NumberAndEnter, Text},
-    TRUST, WindowQuestion, admitted_execution, channel_execution,
+    TRUST, WindowQuestion, admitted_execution, channel_execution, is_trust_window_text,
+    trust_window_text,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state_for};
 use poise::serenity_prelude::{
@@ -42,7 +43,7 @@ use crate::services::claude_tui::hook_server::{
     self, CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request,
     keep_choice_request, restore_choice_request, settle_choice_request,
 };
-use crate::services::session_host::model::{BlockedKind, HostError, Osc7501State};
+use crate::services::session_host::model::{BlockedKind, Osc7501State};
 use crate::services::session_host::registry::CoreExecution;
 use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};
 
@@ -285,28 +286,16 @@ fn repository_scope(dir: &Path) -> Option<String> {
     (!path.chars().any(char::is_control)).then(|| path.to_owned())
 }
 
-fn permission_prompt(
-    window: &ChoiceWindow,
-    core: &CoreExecution,
-    project: bool,
-) -> Result<Option<Prompt>, HostError> {
-    let supported = window.is_agy() || matches!(window.owner.provider.as_str(), "claude" | "codex");
+fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool) -> Option<Prompt> {
+    let record = window.record.as_ref()?;
     if !window.folder_trust()
-        || !supported
-        || window.is_agy() && window.agy_trust_keys(core, true)?.is_none()
+        || record.says("multiple prompts")
+        || !matches!(window.owner.provider.as_str(), "claude" | "codex")
     {
-        return Ok(None);
+        return None;
     }
-    Ok(trust_prompt(window, core, project))
-}
-
-fn trust_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool) -> Option<Prompt> {
-    let record = window
-        .record
-        .as_ref()
-        .filter(|r| !r.says("multiple prompts"))?;
     let claude = window.owner.provider == "claude";
-    let mut prompt = described(window, project)?;
+    let mut prompt = describe(window, project)?;
     prompt.request = Some((record.window_stamp()? as u64, String::new()));
     let dir = core.working_dir()?;
     let path = dir.to_str()?;
@@ -325,8 +314,6 @@ fn trust_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool) -> O
         format!("신뢰 범위는 이 저장소 전체예요.\n```\n{repo}\n```\n")
     } else if claude {
         "저장소와 홈 폴더가 함께 포함될 수 있어요. ".into()
-    } else if window.is_agy() {
-        "신뢰하면 agy가 이 폴더와 하위 폴더의 파일을 읽고 고치고 실행할 수 있어요. ".into()
     } else {
         String::new()
     };
@@ -358,15 +345,6 @@ pub(super) async fn active_project_thread(
 }
 
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
-    let kind = window.record.as_ref().and_then(|r| r.kind);
-    let noticed_in_chat =
-        window.is_agy() && window.question.is_none() && kind == Some(BlockedKind::Permission);
-    (!noticed_in_chat)
-        .then(|| described(window, project))
-        .flatten()
-}
-
-fn described(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
     if window.first_screen && window.record.is_none() {
         let text = "시작하지 못함 · Claude 시작 신호가 오지 않았어요. 실행 컴퓨터의 Claude 창에서 화면에 나온 로그인, 폴더 신뢰 또는 첫 안내 절차를 마쳐 주세요. 신호가 오면 작업을 이어 가요.";
@@ -383,6 +361,11 @@ fn described(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let message = record.map_or("", |r| r.message());
     let choice = window.question.as_ref().map(|q| &q.request);
     let kind = match choice {
+        None if window.owner.provider == ProviderKind::Antigravity.as_str()
+            && record.is_some_and(|r| r.kind == Some(Permission)) =>
+        {
+            return None;
+        }
         Some((_, _, ChoiceRequest::Approval { .. })) => Some(Permission),
         Some(_) => Some(Question),
         None => record.and_then(|r| r.kind),
@@ -1375,9 +1358,6 @@ fn send<W: FnOnce()>(
             if menu && let Answer::Option(number, _) = choice {
                 return window.menu_keys(&core, *number);
             }
-            if window.is_agy() && matches!(choice, Answer::Trust | Answer::Deny) {
-                return window.agy_trust_keys(&core, choice == &Answer::Trust);
-            }
             let down = choice == &Answer::Trust && card.prompt.down;
             let first = if down {
                 Some(HostKey::Down)
@@ -1400,9 +1380,8 @@ fn send<W: FnOnce()>(
             if !matches!(choice, Answer::Option(..)) {
                 return same
                     && !hook_server::permission_open(&window.nonce)
-                    && permission_prompt(window, &core, card.prompt.waiting.is_some())
-                        .is_ok_and(|now| now.as_ref() == Some(&card.prompt))
-                    && keys().is_ok_and(|now| now.as_ref() == Some(&planned));
+                    && permission_prompt(window, &core, card.prompt.waiting.is_some()).as_ref()
+                        == Some(&card.prompt);
             }
             if menu {
                 return same
@@ -1661,13 +1640,7 @@ impl Worker {
         }
         self.nonce = None;
         let Some((window, prompt)) = now else {
-            return Ok(seen.flatten().map(|window| {
-                if window.folder_trust() {
-                    RETRY
-                } else {
-                    pg_wakeup::FALLBACK
-                }
-            }));
+            return Ok(seen.flatten().map(|_| pg_wakeup::FALLBACK));
         };
         if self.seen().await.flatten().as_ref() != Some(&window) {
             return Ok(Some(Duration::ZERO));
@@ -1730,12 +1703,23 @@ impl Worker {
             && run.execution_nonce == w.nonce
             && run.owner == w.owner
             && run.location == w.location
-            && let Some(core) = CoreExecution::of(&run)
         {
+            if w.agy_trust_notice() {
+                let text = tokio::task::spawn_blocking(move || trust_window_text(&run)).await?;
+                return Ok(text.map(|text| Prompt {
+                    title: "agy 폴더 신뢰 확인".into(),
+                    text,
+                    nonblocking: true,
+                    reported_at: w.record.as_ref().and_then(|r| r.window_stamp()),
+                    ..Default::default()
+                }));
+            }
+            let Some(core) = CoreExecution::of(&run) else {
+                return Ok(describe(w, project));
+            };
             let snapshot = w.clone();
             tokio::task::spawn_blocking(move || permission_prompt(&snapshot, &core, project))
                 .await?
-                .map_err(|error| format!("folder trust screen unavailable: {error:?}"))?
                 .or_else(|| describe(w, project))
         } else {
             window.and_then(|w| describe(w, project))
@@ -1760,6 +1744,7 @@ impl Worker {
             if let Some(kept) = card.prompt.kept.clone().filter(|_| same) {
                 restore_choice_request(&window.nonce, kept);
             } else if !window.answers_with(Text)
+                && !window.agy_trust_notice()
                 && !same
                 && ((!project && !window.first_screen) || card.prompt.request.is_some())
             {
@@ -1922,6 +1907,7 @@ impl Worker {
                     _ if row.card.prompt.first_screen => {
                         "첫 화면의 확인 창이 닫혔어요. 첫 글의 전달 여부를 확인해 주세요."
                     }
+                    _ if is_trust_window_text(&row.card.prompt.text) => "확인 창이 닫혔어요.",
                     _ => "카드를 누르기 전에 창이 닫혔어요. 터미널이나 일반 글로 답했을 수 있어요.",
                 };
                 let abandoned = ended

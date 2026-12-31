@@ -285,37 +285,6 @@ fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, u
     Some((question, at))
 }
 
-fn agy_trust(screen: &str) -> Option<(&str, usize)> {
-    static SCREEN: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"(?m)^Accessing workspace: *\n\s*(/[^\n]*?) *\n\s*",
-            r"Do you trust the contents of this project\? *\n\s*",
-            r"Antigravity CLI requires permission to read, edit, and execute files here\. *\n\s*?\n",
-            r"([> ]) Yes, I trust this folder *\n([> ]) No, exit *\n\s*",
-            r"↑/↓ navigate · enter confirm *(?:\s*\n {20,}\S[^\n]*)?\s*\z"
-        ))
-        .unwrap()
-    });
-    let seen = SCREEN.captures(screen)?;
-    let cursor = match (&seen[2], &seen[3]) {
-        (">", " ") => 0,
-        (" ", ">") => 1,
-        _ => return None,
-    };
-    Some((seen.get(1)?.as_str(), cursor))
-}
-
-fn cursor_keys(cursor: usize, target: usize) -> Vec<HostKey> {
-    let step = if target < cursor {
-        HostKey::Up
-    } else {
-        HostKey::Down
-    };
-    let mut keys = vec![step; target.abs_diff(cursor)];
-    keys.push(HostKey::Enter);
-    keys
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChoiceWindow {
     pub first_screen: bool,
@@ -328,35 +297,28 @@ pub struct ChoiceWindow {
 }
 
 impl ChoiceWindow {
-    pub fn is_agy(&self) -> bool {
+    pub fn agy_trust_notice(&self) -> bool {
         self.owner.provider == ProviderKind::Antigravity.as_str()
+            && self.question.is_none()
+            && self.record.as_ref().is_some_and(|r| {
+                r.state == Osc7501State::Blocked
+                    && r.kind == Some(BlockedKind::Permission)
+                    && r.says("Trust this folder?")
+            })
     }
 
     pub fn folder_trust(&self) -> bool {
+        if self.agy_trust_notice() {
+            return true;
+        }
         self.record.as_ref().is_some_and(|r| {
             r.kind == Some(BlockedKind::Permission)
                 && (r.status_id.as_deref() == Some("startup/trust")
-                    || r.status_id.is_none()
-                        && ((self.owner.provider == "claude" || self.is_agy())
-                            && r.says("trust this folder")
-                            || self.is_agy() && r.says("Trust this folder?")))
+                    || (self.owner.provider == "claude"
+                        || self.owner.provider == ProviderKind::Antigravity.as_str())
+                        && r.status_id.is_none()
+                        && r.says("trust this folder"))
         })
-    }
-
-    pub fn agy_trust_keys(
-        &self,
-        core: &CoreExecution,
-        trust: bool,
-    ) -> Result<Option<Vec<HostKey>>, HostError> {
-        let Some(dir) = core.working_dir().filter(|_| self.is_agy()) else {
-            return Ok(None);
-        };
-        let screen = core.host().visible_screen(core.session())?;
-        Ok(screen
-            .as_deref()
-            .and_then(agy_trust)
-            .filter(|(folder, _)| dir.to_str() == Some(*folder))
-            .map(|(_, cursor)| cursor_keys(cursor, usize::from(!trust))))
     }
 
     pub fn claude_dialog(&self) -> bool {
@@ -421,7 +383,15 @@ impl ChoiceWindow {
             if question.input == QuestionInput::Number {
                 return HostKey::digit(number).map(|key| vec![key]);
             }
-            Some(cursor_keys(cursor, number.checked_sub(1)?))
+            let target = number.checked_sub(1)?;
+            let step = if target < cursor {
+                HostKey::Up
+            } else {
+                HostKey::Down
+            };
+            let mut keys = vec![step; target.abs_diff(cursor)];
+            keys.push(HostKey::Enter);
+            Some(keys)
         }))
     }
 
@@ -595,8 +565,9 @@ fn show(
             && last.question == question
             && (question.is_some()
                 || (last.record.as_ref() == record
-                    && last.record.as_ref().and_then(|r| r.window_stamp())
-                        == record.and_then(|r| r.window_stamp())))
+                    && (last.agy_trust_notice()
+                        || last.record.as_ref().and_then(|r| r.window_stamp())
+                            == record.and_then(|r| r.window_stamp()))))
         {
             let changed = last.record.as_ref() != record;
             last.record = record.cloned();
