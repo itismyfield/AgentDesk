@@ -187,6 +187,7 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
 
     for case in [
         "normal", "stopped", "failed", "draft", "foreign", "old", "unknown", "early", "late",
+        "followup", "message", "carried",
     ] {
         let completed = if case == "old" {
             now - 660_000
@@ -206,12 +207,36 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
             "completed_at_ms":completed,"item":{"type":"SubAgentActivity",
             "agent_thread_id":child,"agent_path":"/root/worker","kind":kind,"id":id}}})
         };
+        if matches!(case, "followup" | "message") {
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"before"}}),
+            );
+            for kind in ["started", "completed"] {
+                let mut prior = activity(kind, "before-call");
+                prior["payload"]["turn_id"] = json!("before");
+                rows.push(prior);
+            }
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"before"}}),
+            );
+        }
         rows.push(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":case}}));
         if case == "late" {
             rows.push(
                 json!({"type":"event_msg","payload":{"type":"sub_agent_activity",
                 "agent_thread_id":child,"agent_path":"/root/worker","kind":"started"}}),
             );
+        } else if matches!(case, "followup" | "message") {
+            let name = if case == "followup" {
+                "followup_task"
+            } else {
+                "send_message"
+            };
+            rows.push(
+                json!({"type":"response_item","payload":{"type":"function_call",
+                "name":name,"call_id":"next","arguments":"{}"}}),
+            );
+            rows.push(activity("interacted", "next"));
         } else if case != "unknown" {
             rows.push(activity("started", "spawn"));
         }
@@ -220,6 +245,14 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
         }
         let stop = if case == "normal" {
             json!({"type":"task_complete","turn_id":case})
+        } else if case == "carried" {
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":case}}),
+            );
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"later"}}),
+            );
+            json!({"type":"turn_aborted","turn_id":"later","reason":"interrupted"})
         } else {
             json!({"type":"turn_aborted","turn_id":case,"reason":"interrupted"})
         };
@@ -239,7 +272,12 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
             json!({"type":"response_item","payload":{"type":"message","role":"assistant",
                 "phase":"commentary","content":[{"type":"output_text","text":"PRIVATE_DRAFT"}]}}),
         ];
-        let answer = format!("FINAL_{case}");
+        let answer = if case == "late" {
+            "FINAL_late `users` 표에 primary key를 추가했습니다. @everyone\ntoken=fixture0001abc"
+                .to_owned()
+        } else {
+            format!("FINAL_{case}")
+        };
         let terminal = match case {
             "stopped" => json!({"type":"turn_aborted","turn_id":task,"reason":"interrupted"}),
             "draft" => {
@@ -282,10 +320,15 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
         write(&rows);
         cards.relay(&shared).await;
         let sent = posts();
-        if case == "late" {
+        if matches!(case, "late" | "followup" | "carried") {
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert!(sent[0].starts_with(&format!("POST /api/v10/channels/{CHANNEL}/messages ")));
-            assert!(sent[0].contains("FINAL_late"));
+            assert!(sent[0].contains(&format!("FINAL_{case}")));
+            if case == "late" {
+                assert!(sent[0].contains("`users` 표에 primary key를 추가했습니다."));
+                assert!(sent[0].contains("***") && !sent[0].contains("fixture0001abc"));
+                assert!(sent[0].contains("@\u{200b}everyone"));
+            }
             assert!(!sent[0].contains("PRIVATE_DRAFT") && !sent[0].contains("OTHER_TURN"));
         } else {
             assert!(sent.is_empty(), "{sent:?}");

@@ -172,7 +172,7 @@ fn interrupted_turn_reports_only_live_delegations() {
         }
         let work = derive.derive(&record(json!({"type":"user","uuid":"abort","message":{
             "role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}})));
-        let notice = "맡긴 일은 계속 돌고, 끝나면 답이 와요.";
+        let notice = "맡긴 일은 계속 돌고, 성공하면 답이 와요.";
         assert_eq!(summaries(&work)[0].payload.contains(notice), !finished);
 
         for legacy in [true, false] {
@@ -202,6 +202,68 @@ fn interrupted_turn_reports_only_live_delegations() {
             ));
             assert_eq!(summaries(&work)[0].payload.contains(notice), !finished);
         }
+    }
+}
+
+#[test]
+fn codex_stop_tracks_followups_and_unfinished_children_across_turns() {
+    for (version, call, expected) in [
+        ("v2", "followup_task", true),
+        ("v2", "send_message", false),
+        ("v3", "send_message", true),
+        ("v2", "unmatched", false),
+        ("v2", "running", true),
+        ("v2", "finished_late", false),
+    ] {
+        let mut derive = enabled(ShadowProvider::Codex, inputs(None));
+        derive.derive(&record(
+            json!({"type":"session_meta","payload":{"multi_agent_version":version}}),
+        ));
+        derive.derive(&event("task_started", Some("first"), None));
+        derive.derive(&record(json!({"type":"event_msg","payload":{
+            "type":"sub_agent_activity","agent_thread_id":"child","kind":"started","event_id":"start"}})));
+        let done = record(json!({"type":"event_msg","payload":{
+            "type":"item_completed","turn_id":"first","item":{"type":"SubAgentActivity",
+            "agent_thread_id":"child","kind":"completed","id":"subagent-completed-old"}}}));
+        if !matches!(call, "running" | "finished_late") {
+            derive.derive(&done);
+        }
+        derive.derive(&event("task_complete", Some("first"), None));
+        derive.derive(&event(
+            "task_started",
+            Some("second"),
+            Some("2026-12-25T06:00:00Z"),
+        ));
+        if call == "finished_late" {
+            derive.derive(&done);
+        } else if call != "running" {
+            let name = if call == "unmatched" {
+                "followup_task"
+            } else {
+                call
+            };
+            let id = if call == "unmatched" {
+                "another"
+            } else {
+                "next"
+            };
+            derive.derive(&record(json!({"type":"response_item","payload":{
+                "type":"function_call","name":name,"call_id":"next","arguments":"{}"}})));
+            derive.derive(&record(json!({"type":"event_msg","payload":{
+                "type":"sub_agent_activity","agent_thread_id":"child","agent_path":"/root/child",
+                "kind":"interacted","event_id":id}})));
+        }
+        let work = derive.derive(&record(
+            json!({"type":"event_msg","timestamp":"2026-12-25T06:00:02Z",
+            "payload":{"type":"turn_aborted","turn_id":"second","reason":"interrupted"}}),
+        ));
+        assert_eq!(
+            summaries(&work)[0]
+                .payload
+                .contains("맡긴 일은 계속 돌고, 성공하면 답이 와요."),
+            expected,
+            "{version} {call}"
+        );
     }
 }
 
