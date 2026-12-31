@@ -81,6 +81,8 @@ async fn native_8148_b2b2_registered_scope_defers_host_termination() {
     let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let shared = r3_shared(&root, &singleton, None, 1);
     let channel = 8148965;
+    let _screen =
+        crate::config::session_hosts::screen_test_support::Screen::new([(channel, "claude")]);
     let (_, id, attempt, key) = bound_fixture(&shared, &dir, channel).await;
     r3_keyed(&shared, channel, &id, &attempt).await;
     let mailbox = shared.mailbox(key.channel_id);
@@ -117,6 +119,8 @@ async fn native_8148_review_v2_release_keeps_terminal_accounting() {
     use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
     use std::sync::atomic::Ordering;
     let channel = ChannelId::new(81489850);
+    let _screen =
+        crate::config::session_hosts::screen_test_support::Screen::new([(channel.get(), "claude")]);
     let shared = b2b_shared(None);
     use crate::services::chat::session_termination::{
         TerminationResult, capture_turn, settle_captured,

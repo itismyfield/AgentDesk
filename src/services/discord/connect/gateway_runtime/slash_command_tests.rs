@@ -1003,6 +1003,7 @@ fn effort_fixture(work: impl std::future::Future<Output = ()>) {
         for provider in ["claude", "codex"] {
             let hosted = crate::config::ProviderConfig {
                 tui_hosting: Some(true),
+                runtime: Some("tui".into()),
                 ..Default::default()
             };
             config.providers.insert(provider.into(), hosted);

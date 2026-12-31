@@ -502,6 +502,7 @@ async fn resume_thread(fault: Option<StartFault>) {
     data.api_port = world.port;
     data.settings.get_mut().allowed_channel_ids = vec![PARENT];
     data.http.cached_bot_token.set("test-token".into()).unwrap();
+    chat::finish::native_prepare::fixtures::activate(&shared, &root);
     chat::host_defer_gate::tests::map_channel(&shared, ChannelId::new(PARENT), "일감").await;
     chat::agy_delivery::boot_recovery::scan_journal_custody(&ProviderKind::Claude).unwrap();
     registry

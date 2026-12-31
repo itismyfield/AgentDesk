@@ -1,3 +1,6 @@
+use super::super::super::receive::busy_inject::payload_tests::{
+    deliver_fresh_prompt, send_fresh_prompt,
+};
 use super::super::serenity;
 use super::*;
 use crate::domain::ids::{ChannelId, UserId};
@@ -10,7 +13,7 @@ use crate::services::chat::outbound::bot_http::test_outbound;
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::session_host::{
     HostKind,
-    registry::session_core_rig_tests::{FakeCore, boot_config},
+    registry::session_core_rig_tests::{FakeCore, boot_config, boot_with_runtime},
 };
 use crate::services::tui_o::ownership;
 use std::sync::atomic::Ordering;
@@ -436,7 +439,6 @@ async fn unlaunched_front(state: Front, bound: bool) {
         input::replay_admission::discord_input,
         make_shared_data_for_tests_with_storage,
         queue::input_owner::drive,
-        status::HealthRegistry,
     };
     use crate::services::cluster::intake_router_hook::owner_record::{
         custody, input_start::admit_source,
@@ -723,7 +725,7 @@ fn received_by_acp(root: &std::path::Path, text: &str) -> usize {
 
 fn acp_launch(
     channel: ChannelId,
-    root: std::path::PathBuf,
+    root: PathBuf,
 ) -> Box<dyn FnOnce(super::super::OwnerTurn, &str) -> Result<(), String>> {
     Box::new(move |owner, text| {
         let next = acp_launch(channel, root.clone());
@@ -1935,6 +1937,14 @@ async fn recorded_sealed_exit(
 
 #[tokio::test(flavor = "current_thread")]
 async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
+    check_capped_setup(Some(crate::services::agy_acp::MISSING_ADAPTER)).await;
+    check_capped_setup(Some(crate::services::agy_acp::RESTRICTED_TOOLS)).await;
+    check_capped_setup(Some("Claude CLI not found")).await;
+    check_capped_setup(Some("agy recorded placement has another provider")).await;
+    check_capped_setup(Some(
+        "Codex CLI 1.0.0 이상이 필요해요. 지금 버전은 0.1.0이에요.",
+    ))
+    .await;
     check_capped_setup(Some("session_mismatch")).await;
     check_capped_setup(Some("timer_woken")).await;
     check_capped_setup(Some("agy recorded custody held: private relay detail")).await;
@@ -2084,6 +2094,18 @@ async fn check_capped_setup(failure: Option<&str>) {
     let notice = &posted[0];
     assert!(notice.contains("보관") && notice.contains("다시 보내 주세요"));
     assert!(!notice.contains("private relay detail"));
+    match failure {
+        Some(crate::services::agy_acp::MISSING_ADAPTER) => {
+            assert!(notice.contains("통신 프로그램"))
+        }
+        Some(crate::services::agy_acp::RESTRICTED_TOOLS) => assert!(notice.contains("읽기 전용")),
+        Some("Claude CLI not found") => assert!(notice.contains("CLI를 찾지 못해")),
+        Some("agy recorded placement has another provider") => {
+            assert!(notice.contains("지원하지 않아"))
+        }
+        Some(why) if why.starts_with("Codex CLI") => assert!(notice.contains("CLI 버전")),
+        _ => {}
+    }
     pool.close().await;
     db.drop().await;
 }
@@ -2176,8 +2198,7 @@ async fn attempt_setup(
 }
 
 fn official_channels(run: impl AsyncFn(&Arc<SharedData>, ChannelId, &FakeCore)) {
-    use crate::services::chat::runtime_store::channel_prefs::change_surface;
-    use crate::services::session_host::{terminal_choice::Mode, terminal_switch::restore_choices};
+    use crate::services::session_host::terminal_switch::restore_choices;
     use crate::services::{
         chat::agy_delivery::record_custody_scan, tui_o::channel_policy::BootChannels,
     };
@@ -2189,7 +2210,9 @@ fn official_channels(run: impl AsyncFn(&Arc<SharedData>, ChannelId, &FakeCore)) 
         let host = crate::config::pin_runtime_host_for_test();
         let core = FakeCore::start(HostKind::HerdrCore);
         let name = id.to_string();
-        let mut config = boot_config(("test-node", &name, &provider), core.kind(), &[&core]);
+        let mut config =
+            boot_with_runtime(("test-node", &name, &provider), core.kind(), &[&core], None);
+        let _hosting = crate::services::provider_hosting::ForcedHosting::install(&config);
         let writer = serde_json::json!({"writer": {"channels": [id]}});
         config.tui_o = Some(serde_json::from_value(writer).unwrap());
         let selection = BootChannels::validate(&config).unwrap();
@@ -2205,8 +2228,6 @@ fn official_channels(run: impl AsyncFn(&Arc<SharedData>, ChannelId, &FakeCore)) 
         runtime.block_on(async {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let chosen = change_surface(&pool, id, |saved| saved.mode = Some(Mode::Stream));
-            chosen.await.unwrap();
             restore_choices(&pool).await.unwrap();
             record_custody_scan(host.root.path(), [id]);
             let mut shared =
@@ -2278,6 +2299,17 @@ fn official_first_input_after_boot_has_no_tui_effect_pg() {
         assert_eq!(hand().await.map_err(String::from), Ok(()));
         assert_eq!(*started.lock().unwrap(), [first.get()]);
         assert!(core.world().sessions.is_empty());
+        shared.settings.write().await.allowed_tools = vec!["Read".into()];
+        let ready = crate::services::chat::agy_delivery::official_ready(
+            &provider,
+            channel.get(),
+            &shared.settings,
+        )
+        .await;
+        assert_eq!(
+            ready.unwrap_err(),
+            crate::services::agy_acp::RESTRICTED_TOOLS
+        );
     });
 }
 
@@ -4132,106 +4164,6 @@ async fn clear_during_reaction(
         ["posted", DONE_FOOTER, "fresh answer", "-# ✅ · agy-fixture"]
     );
     server.abort();
-}
-
-async fn send_fresh_prompt(
-    root: &std::path::Path,
-    turn: TurnKey,
-    fresh: uuid::Uuid,
-    text: &str,
-) -> (PathBuf, crate::services::agy_acp::relay::Header) {
-    use super::super::super::receive::busy_inject::payload_tests::acp_child;
-    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
-    use serde_json::json;
-
-    let dir = root.join(format!("r{:x}", fresh.as_u64_pair().0));
-    let header = Header::new(turn.destination.get(), fresh, "fixture".into());
-    let relay = Relay::create(&dir, header.clone()).unwrap();
-    let child = acp_child(fresh, &["fresh answer"], &root.join("acp-received"));
-    let running = tokio::spawn(relay.run(child));
-    let mut controller = Controller::attach(&dir, &header).await.unwrap();
-    let cause = controller
-        .intent(output::prompt_intent(turn))
-        .await
-        .unwrap()
-        .start;
-    let prompt = json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
-            "sessionId":fresh,"prompt":[{"type":"text","text":text}]}});
-    controller
-        .accept(Action {
-            key: output::prompt_action(turn),
-            cause,
-            members: Vec::new(),
-            direction: Direction::Request,
-            rpc_id: Some(1.into()),
-            raw: format!("{prompt}\n").into_bytes(),
-        })
-        .await
-        .unwrap();
-    let cause = controller
-        .intent(json!({"kind":"complete_fixture"}))
-        .await
-        .unwrap()
-        .start;
-    let done = json!({"jsonrpc":"2.0","method":"fixture/complete"});
-    if let Err(error) = controller
-        .accept(Action {
-            key: "fixture-complete".into(),
-            cause,
-            members: Vec::new(),
-            direction: Direction::Notification,
-            rpc_id: None,
-            raw: format!("{done}\n").into_bytes(),
-        })
-        .await
-    {
-        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
-    }
-    running.await.unwrap().unwrap();
-    (dir, header)
-}
-
-async fn deliver_fresh_prompt(
-    root: &std::path::Path,
-    turn: TurnKey,
-    fresh: uuid::Uuid,
-    text: &str,
-    wire: &super::super::super::receive::busy_inject::payload_tests::AcpSink,
-    projection: &AgyProjection,
-) {
-    use crate::services::chat::agy_delivery::{LiveReplay, recover_custody};
-    use crate::services::session_host::HostRecovery;
-
-    let gate = ownership::gate(projection.0.provider.as_str());
-    let channel = turn.destination.get();
-    let lease = TurnLease {
-        key: turn,
-        revision: NonZeroU64::MIN,
-    };
-    LiveReplay::reserve_for_test(
-        root,
-        &gate,
-        gate.current().epoch().unwrap(),
-        lease,
-        (fresh, &[], None),
-    );
-    let (dir, header) = send_fresh_prompt(root, turn, fresh, text).await;
-    let leases = ChannelLeases::from_shared(projection.0.clone());
-    for _ in 0..2 {
-        assert!(
-            recover_custody(
-                root,
-                channel,
-                (&dir, &header, Some(HostRecovery::Gone), None),
-                &gate,
-                wire,
-                &leases,
-                projection
-            )
-            .await
-            .unwrap()
-        );
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]
