@@ -403,11 +403,12 @@ fn claude() -> Value {
 
 #[cfg(target_os = "linux")]
 async fn wake_worker(world: &World) {
-    wake_engine(world, tick_engine(world, Some(world.bots()))).await;
+    let engine = tick_engine(world, Some(world.bots()));
+    run_worker_until(world, engine, std::future::ready(())).await;
 }
 
 #[cfg(target_os = "linux")]
-async fn wake_engine(world: &World, engine: Engine) {
+async fn run_worker_until(world: &World, engine: Engine, after_delivery: impl Future<Output = ()>) {
     use futures::stream;
     let (done, received) = tokio::sync::oneshot::channel();
     let wake = stream::once(async move {
@@ -422,7 +423,10 @@ async fn wake_engine(world: &World, engine: Engine) {
     );
     tokio::select! {
         _ = work => unreachable!(),
-        result = received => result.unwrap(),
+        () = async {
+            received.await.unwrap();
+            after_delivery.await;
+        } => {}
     }
 }
 
@@ -2007,10 +2011,12 @@ async fn project_session_failure_rechecks_login_and_starts_the_live_account_pg()
                 Some("Claude acp session/new failed (-32603): Internal error");
         }
         login_sample(&exe, &ids, "relogin_required", second);
+        let _repo = (second == 100).then(|| world.repository());
         if second == 100 {
             world.channels(json!({"codex":"4343"})).await;
             world
                 .shaped("code", thread(), |body| {
+                    world::commits(body);
                     body["pipeline"]["roles"]["writer"] = json!([claude(), codex()]);
                 })
                 .await;

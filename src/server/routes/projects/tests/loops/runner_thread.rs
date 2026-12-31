@@ -382,14 +382,15 @@ fn run_thread(name: &'static str, fault: Option<StartFault>) {
     }
 }
 
-#[tokio::test]
-async fn repeated_project_thread_activation_failure_stops_with_a_reason_pg() {
-    if cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::repeated_project_thread_activation_failure_stops_with_a_reason_pg"
-    )) {
-        resume_thread(Some(StartFault::Activation)).await;
-    }
+#[test]
+fn repeated_project_thread_activation_failure_stops_with_a_reason_pg() {
+    run_thread(
+        concat!(
+            module_path!(),
+            "::repeated_project_thread_activation_failure_stops_with_a_reason_pg"
+        ),
+        Some(StartFault::Activation),
+    );
 }
 
 fn claude_fixture(root: &Path, fault: Option<&StartFault>) -> crate::config::TestEnvVarGuard {
@@ -545,10 +546,12 @@ async fn resume_thread(fault: Option<StartFault>) {
     }
     crate::services::cluster::node_registry::bootstrap(&config, Some(world.site.pool.clone()))
         .await;
-    let worker = Box::pin(wake_engine(
-        &world,
-        tick_engine(&world, Some(registry.clone())),
-    ));
+    let engine = tick_engine(&world, Some(registry.clone()));
+    let worker = Box::pin(run_worker_until(&world, engine, async {
+        if !matches!(fault, Some(StartFault::Adapter)) {
+            expect_relay_start(&world, &item, child, &root).await;
+        }
+    }));
     let writer = poll_within(
         async || start_writer().ok_or_else(|| "no thread writer".to_string()),
         WAIT_CAP,
@@ -576,43 +579,6 @@ async fn resume_thread(fault: Option<StartFault>) {
         world.site.close().await;
         return;
     }
-    poll_within(
-        async || {
-            host::channel_accepts(child)
-                .then_some(())
-                .ok_or_else(|| format!("{:?}", host::channel_startup_failure(child)))
-        },
-        WAIT_CAP,
-        "runner writer readiness",
-    )
-    .await
-    .unwrap();
-    let store = OStore::existing(&root).unwrap();
-    assert_eq!(
-        store.read_init(child).unwrap().unwrap().policy_parent,
-        Some(PARENT)
-    );
-    let received = poll_within(
-        async || {
-            let line =
-                std::fs::read_to_string(root.join("claude.started")).map_err(|e| e.to_string())?;
-            serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
-        },
-        WAIT_CAP,
-        "Claude process start",
-    )
-    .await;
-    let received = match received {
-        Ok(request) => request,
-        Err(error) => {
-            let run = &world.runs(&item).await[1];
-            panic!(
-                "{error}, state={}, outcome={}, reason={}",
-                run["state"], run["outcome"], run["evidence"]["error"]
-            )
-        }
-    };
-    assert_eq!(received["method"], "initialize");
     if matches!(fault, Some(StartFault::Login)) {
         poll_within(
             async || {
@@ -646,4 +612,44 @@ async fn resume_thread(fault: Option<StartFault>) {
     }
     writer.stop_and_join().await.unwrap();
     world.site.close().await;
+}
+
+async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path) {
+    poll_within(
+        async || {
+            host::channel_accepts(child)
+                .then_some(())
+                .ok_or_else(|| format!("{:?}", host::channel_startup_failure(child)))
+        },
+        WAIT_CAP,
+        "runner writer readiness",
+    )
+    .await
+    .unwrap();
+    let store = OStore::existing(root).unwrap();
+    assert_eq!(
+        store.read_init(child).unwrap().unwrap().policy_parent,
+        Some(PARENT)
+    );
+    let received = poll_within(
+        async || {
+            let line =
+                std::fs::read_to_string(root.join("claude.started")).map_err(|e| e.to_string())?;
+            serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
+        },
+        WAIT_CAP,
+        "Claude process start",
+    )
+    .await;
+    let received = match received {
+        Ok(request) => request,
+        Err(error) => {
+            let run = &world.runs(item).await[1];
+            panic!(
+                "{error}, state={}, outcome={}, reason={}",
+                run["state"], run["outcome"], run["evidence"]["error"]
+            )
+        }
+    };
+    assert_eq!(received["method"], "initialize");
 }
