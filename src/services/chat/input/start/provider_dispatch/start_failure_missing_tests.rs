@@ -1296,6 +1296,23 @@ fn silent_start(id: u64, event: StartEvent) {
                 .expect("the original input needs a delay notice");
             assert_eq!(notice.reply_to, Some(first.message_id));
             assert!(!notice.delivered);
+            use crate::services::chat::queue::input_owner::delay_notice::{
+                DelayNotice, waiting_text,
+            };
+            let body = waiting_text(&DelayNotice::Discord(shared.clone()), id, &notice).await;
+            assert!(
+                body.contains("Claude를 처음 켜면 동의 창이 뜰 수 있어요"),
+                "{body}"
+            );
+            assert!(
+                body.contains(&desk.owner.owner_node) && body.contains(&desk.owner.logical_key),
+                "{body}"
+            );
+            assert!(body.contains("터미널") && body.contains("열고"), "{body}");
+            assert!(
+                !body.contains('@') && !body.contains("자동으로 전달"),
+                "{body}"
+            );
             let retry = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
             assert_eq!(retry.1.message_id, first.message_id);
             assert_eq!(desk.posts(), 0);
