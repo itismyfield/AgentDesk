@@ -179,6 +179,7 @@ async fn switched_input_waits_past_the_cap_for_the_previous_ai_pg() {
     use ProviderKind::{Claude, Codex};
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));

@@ -22,40 +22,40 @@ pub(in crate::services::chat) async fn cmd_usage(
 
     ctx.defer().await?;
 
-    let provider = ctx.data().provider.clone();
     let now = chrono::Utc::now();
     let (start, label) = match period.unwrap_or_default() {
         UsagePeriod::Month => (now - chrono::Duration::days(30), "최근 30일"),
         UsagePeriod::Ratelimit => {
-            let window = match &ctx.data().shared.pg_pool {
-                Some(pool) => receipt::window_for(pool, provider.as_str()).await,
+            let window_start = match ctx.data().shared.pg_pool.as_ref() {
+                Some(pg_pool) => receipt::ratelimit_window_start_pg(pg_pool).await,
                 None => None,
             };
-            match window {
-                Some(start) => (start, "현재 한도 기간"),
-                None => (
-                    now - chrono::Duration::days(7),
-                    "최근 7일 · 한도 기간 확인 불가",
-                ),
-            }
+            (
+                window_start.unwrap_or_else(|| now - chrono::Duration::days(7)),
+                if window_start.is_some() {
+                    "현재 한도 기간"
+                } else {
+                    "최근 7일 · 한도 기간 확인 불가"
+                },
+            )
         }
     };
 
-    let name = provider.display_name().to_owned();
-    let data = tokio::task::spawn_blocking(move || {
-        receipt::collect_for(start, now, label, provider.as_str())
-    })
-    .await
-    .map_err(|e| format!("사용량을 집계하지 못했어요. {}", command_reason(e)))?;
+    let label_owned = label.to_string();
+    let data = tokio::task::spawn_blocking(move || receipt::collect(start, now, &label_owned))
+        .await
+        .map_err(|e| format!("사용량을 집계하지 못했어요. {}", command_reason(e)))?;
 
-    let report = build_usage_report(&data).replacen('\n', &format!("\n{name} · "), 1);
-    reply(ctx, &report, None, vec![]).await?;
+    reply(ctx, &build_usage_report(&data), None, vec![]).await?;
     Ok(())
 }
 
 fn receipt_fmt_cost(c: f64) -> String {
-    let precision = if c >= 1.0 { 2 } else { 4 };
-    format!("${c:.precision$}")
+    if c >= 1.0 {
+        format!("${:.2}", c)
+    } else {
+        format!("${:.4}", c)
+    }
 }
 
 fn usage_fmt_tokens(tokens: u64) -> String {
@@ -71,17 +71,24 @@ fn usage_fmt_tokens(tokens: u64) -> String {
 
 fn build_usage_report(data: &receipt::ReceiptData) -> String {
     let total_tokens: u64 = data.models.iter().map(|model| model.total_tokens).sum();
-    let cost = receipt_fmt_cost(data.total);
-    let saved = receipt_fmt_cost(data.cache_discount);
-    let estimated = if data.models.iter().all(|m| m.cost.is_none()) && !data.models.is_empty() {
+    let priced = data
+        .models
+        .iter()
+        .filter(|model| model.cost.is_some())
+        .count();
+    let estimated = if priced == 0 && !data.models.is_empty() {
         "예상 비용 · 가격 미공개".to_owned()
     } else {
-        let note = if data.models.iter().any(|m| m.cost.is_none()) {
+        let note = if priced < data.models.len() {
             " (가격 미공개 모델 제외)"
         } else {
             ""
         };
-        format!("예상 비용 {cost}{note} · 캐시 절감액 {saved}")
+        format!(
+            "예상 비용 {}{note} · 캐시 절감액 {}",
+            receipt_fmt_cost(data.total),
+            receipt_fmt_cost(data.cache_discount)
+        )
     };
     let mut lines = vec![
         format!(

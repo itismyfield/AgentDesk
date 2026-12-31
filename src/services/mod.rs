@@ -135,7 +135,11 @@ mod onboarding_tests {
             "channels": [{"role_id":"assistant", "channel_id":"101", "channel_name":"help"}]
         });
         let body = serde_json::from_value(request.clone()).unwrap();
-        let load = || load_agent_setup_config(root.path()).unwrap().0;
+        let load = || {
+            let mut config = load_agent_setup_config(root.path()).unwrap().0;
+            config.discord.channel_ai_switch = true;
+            config
+        };
         let plan = plan_completion(&load(), &body).unwrap_or_else(|_| panic!("invalid request"));
         save_existing_for_test(&pool, plan)
             .await

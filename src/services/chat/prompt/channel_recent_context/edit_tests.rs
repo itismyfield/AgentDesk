@@ -71,6 +71,8 @@ async fn handoff(
     use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
     use crate::services::chat::terminal::relay_e2e::discord_mock as mock;
 
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let ch = mock::CHANNEL_ID;

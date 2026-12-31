@@ -1,4 +1,7 @@
-use super::{HookBundleConfig, hook_relay_command, render_claude_hook_settings, session_state};
+use super::{
+    HookBundleConfig, PERMISSION_TIMEOUT_SECS, hook_relay_command, render_claude_hook_settings,
+    session_state,
+};
 use serde_json::Value;
 use std::path::Path;
 
@@ -21,7 +24,8 @@ pub fn write_claude_launch_settings(
     }
     if channel {
         settings["showThinkingSummaries"] = Value::Bool(true);
-        settings["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"] = Value::from(86400);
+        settings["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"] =
+            PERMISSION_TIMEOUT_SECS.into();
     }
     settings["fastMode"] = Value::Bool(fast_mode.unwrap_or(false));
     if let Some(enabled) = ultracode {

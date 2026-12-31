@@ -207,19 +207,6 @@ pub enum AutoPlan {
     Pick(AutoPick),
 }
 
-fn fixed_provider(
-    owner: &AgentChannelBindings,
-    parent: u64,
-    initial: &ProviderKind,
-) -> Option<ProviderKind> {
-    let key = parent.to_string();
-    owner.sole_channel().is_none().then(|| {
-        owner
-            .provider_for_channel(|c| c == key)
-            .unwrap_or_else(|| initial.clone())
-    })
-}
-
 pub async fn prepare_auto_channel(
     pool: &PgPool,
     id: u64,
@@ -245,7 +232,7 @@ pub async fn prepare_auto_channel(
     let Some((agent, owner)) = owner(&mut tx, parent).await? else {
         return Ok(Ready(Current));
     };
-    let fixed = fixed_provider(&owner, parent, initial);
+    let fixed = super::fixed_channel_provider(&[owner], parent, initial);
     let provider = fixed
         .clone()
         .or_else(|| channel_provider(&state, "provider"))
@@ -283,7 +270,7 @@ impl AutoPick {
         let Some((agent, owner)) = owner(&mut tx, self.parent).await? else {
             return Ok(Stale);
         };
-        let fixed = fixed_provider(&owner, self.parent, &self.provider);
+        let fixed = super::fixed_channel_provider(&[owner], self.parent, &self.provider);
         if mode != self.mode
             || agent != self.agent
             || !choice.provider.is_supported()

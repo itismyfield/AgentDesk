@@ -226,9 +226,10 @@ class InstanceDeclarationTests(unittest.TestCase):
     def test_decisions_are_quiet_with_or_without_human_user(self):
         from scripts.dev_instance.config import build_config
 
-        for selected in (dict(profile(), human_user="900006"), profile()):
+        for selected in (dict(profile(), human_user="900006"), profile(), dict(profile(), name="tui-live-2")):
             validate_profile(selected)
             config = build_config(self.base / self.instance_id, selected, 18080, 25432, self.instance_id)
+            self.assertIs(config["discord"]["channel_ai_switch"], True)
             self.assertEqual(config["discord"].get("decisions", {}).get("quiet_categories"), [selected["category_id"]])
 
     def test_validate_accepts_yaml_config_after_clear(self):
@@ -981,11 +982,11 @@ for name in ('claude-agent-acp', 'codex-acp'):
                 "provider": provider, "home": home, "env": {},
             })
             self.assertEqual(org["provider_auth_primary_profiles"][provider], named)
-            self.assertEqual(org["agents"][provider]["auth_profile"], named)
-            self.assertEqual(org["channels"]["by_id"][channel]["auth_profile"], named)
+            self.assertNotIn("auth_profile", org["agents"][provider])
+            self.assertNotIn("auth_profile", org["channels"]["by_id"][channel])
             agent = next(item for item in config["agents"] if item["provider"] == provider)
-            self.assertEqual(agent["auth_profile"], named)
-            self.assertEqual(agent["channels"][provider]["auth_profile"], named)
+            self.assertNotIn("auth_profile", agent)
+            self.assertNotIn("auth_profile", agent["channels"][provider])
             self.assertEqual(list(Path(home).iterdir()), [], "independent auth remains unprepared")
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
 

@@ -51,13 +51,18 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::for_turn(turn_lease(7, 100))
+    }
+
+    fn for_turn(lease: TurnLease) -> Self {
+        let key = lease.key;
         let root = tempfile::tempdir().unwrap();
         let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
             .unwrap()
             .unwrap();
         let now = chrono::Utc::now();
         let era = store
-            .begin_fixture_era(&[7], now, |channel| {
+            .begin_fixture_era(&[key.destination.get()], now, |channel| {
                 Ok(Initialized {
                     initial_binding_seq: None,
                     channel,
@@ -69,8 +74,6 @@ impl Fixture {
                 })
             })
             .unwrap();
-        let lease = turn_lease(7, 100);
-        let key = lease.key;
         let gate = OwnershipGate::default();
         gate.acquired();
         Self {
@@ -88,7 +91,10 @@ impl Fixture {
     }
 
     fn open_store(&self) -> ChannelStore {
-        self.store.open_channel(&self.era, 7).unwrap().unwrap()
+        self.store
+            .open_channel(&self.era, self.key.destination.get())
+            .unwrap()
+            .unwrap()
     }
 
     fn replay<'a>(&'a self, store: &'a mut ChannelStore, plan: &'a Plan) -> Replay<'a> {
@@ -126,7 +132,7 @@ impl Fixture {
 #[derive(Default)]
 pub(crate) struct Wire {
     store: Option<(sqlx::PgPool, &'static str)>,
-    answers: Mutex<Vec<(i64, Option<i64>)>>,
+    answers: Mutex<Vec<(i64, Option<i64>, Option<String>)>>,
     titles: Arc<Mutex<Vec<Option<&'static str>>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Arc<Mutex<Vec<(String, u64)>>>,
@@ -214,7 +220,7 @@ impl Transport for Wire {
             self.answers
                 .lock()
                 .unwrap()
-                .push((start, posted.through_ms));
+                .push((start, posted.through_ms, posted.after_turn_id));
         }
     }
 
@@ -435,7 +441,7 @@ impl Projection for Effects {
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
         *self.delivered_events.borrow_mut() = source
-            .and_then(|_| metadata.events(outcome, body))
+            .and_then(|_| metadata.events("antigravity", outcome, body))
             .unwrap_or_default();
         *self.transcript.borrow_mut() = body.map(str::to_owned);
         std::future::ready(Ok(()))
@@ -480,7 +486,111 @@ impl Projection for Effects {
     }
 }
 
-async fn finish(replay: &mut Replay<'_>, wire: &Wire, effects: &Effects) {
+#[tokio::test]
+async fn empty_recorded_reply_runs_owner_settlement_once_pg() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::services::chat::{
+        increment_global_active, input::start::provider_dispatch::OwnerTurn,
+        mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
+        queue::cancel_backstop_test_support::owner_wakes,
+    };
+    use crate::services::provider::CancelToken;
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(940_487_400_013_091);
+    let message = channel.get() + 1;
+    shared
+        .mailbox(channel)
+        .v2_ensure_channel(&shared.queue_persistence_context(&shared.provider), channel)
+        .await
+        .unwrap();
+    let token = Arc::new(CancelToken::new());
+    assert!(
+        mailbox_try_start_turn(
+            &shared,
+            channel,
+            token.clone(),
+            UserId::new(7),
+            MessageId::new(message)
+        )
+        .await
+    );
+    increment_global_active(&shared, "empty recorded reply");
+    let gate = Arc::new(OwnershipGate::default());
+    gate.acquired();
+    let settlements = || {
+        OwnerTurn::drive_results(channel.get())
+            .iter()
+            .filter(|s| *s == "loop-settled")
+            .count()
+    };
+    let before = settlements();
+    let wakes = owner_wakes(channel);
+    finish_switch_reply(
+        shared.clone(),
+        gate,
+        message,
+        channel.get(),
+        token.turn_nonce().unwrap(),
+    )
+    .await;
+    crate::test_support::wait::poll_within(
+        async || {
+            (settlements() > before)
+                .then_some(())
+                .ok_or_else(|| "no owner settlement".into())
+        },
+        std::time::Duration::from_secs(3),
+        "empty agy_done",
+    )
+    .await
+    .unwrap();
+    assert_eq!(settlements(), before + 1);
+    assert_eq!(owner_wakes(channel), wakes + 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+pub(crate) async fn finish_switch_reply(
+    shared: Arc<crate::services::chat::SharedData>,
+    gate: Arc<OwnershipGate>,
+    message: u64,
+    channel: u64,
+    nonce: &str,
+) {
+    let mut lease = turn_lease(channel, message);
+    lease.key.nonce = nonce.parse().unwrap();
+    let fixture = Fixture::for_turn(lease);
+    let plan = fixture.plan("completed reply");
+    let wire = Wire::default();
+    let effects = super::projection::AgyProjection(shared);
+    let mut store = fixture.open_store();
+    let epoch = gate.current().epoch().unwrap();
+    let mut replay = Replay::open(&mut store, &gate, epoch, lease, &plan).unwrap();
+    while replay.journal.state().ended != Some(Stage::Queue) {
+        assert_eq!(
+            replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+            Progress::More
+        );
+    }
+    drop(replay);
+    drop(store);
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, &gate, epoch, &plan).unwrap();
+    let reader = gate.clone();
+    let ((), observed) = tokio::join!(biased;
+        finish(&mut replay, &wire, &effects),
+        async { tokio::task::spawn_blocking(move || reader.current().epoch()).await.unwrap() }
+    );
+    assert_eq!(observed, Some(epoch));
+    let posts = wire.posts();
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(wire.posts(), posts);
+}
+
+async fn finish(replay: &mut Replay<'_>, wire: &Wire, effects: &impl Projection) {
     for _ in 0..30 {
         match replay.advance(wire, &Delivery, effects).await.unwrap() {
             Progress::More => {}
@@ -3455,7 +3565,8 @@ async fn recorded_start_in_the_same_second_keeps_buttons() {
             wire.answers.lock().unwrap().as_slice(),
             &[(
                 second + accepted.unwrap_or(200),
-                recover.then_some(second + 850)
+                recover.then_some(second + 850),
+                Some(crate::db::turns::discord_turn_id(7, lease.key.id.get()))
             )]
         );
     }

@@ -87,7 +87,8 @@ impl Control {
 }
 
 pub(super) fn validate(surface: &Surface) -> Result<(), SurfaceError> {
-    message(surface, |_, i| i.to_string(), true, Phase::Live).map(drop)
+    let strict = !surface.publication;
+    message(surface, |_, i| i.to_string(), strict, Phase::Live).map(drop)
 }
 
 pub(super) fn message<'a>(
@@ -99,6 +100,7 @@ pub(super) fn message<'a>(
     if !surface.model.is_object() {
         return Err(SurfaceError("data model must be an object"));
     }
+    let cap = |limit| if strict { limit } else { usize::MAX };
     let mut index = component_index(&surface.nodes)?;
     let mut take = |id: &str| {
         index
@@ -113,8 +115,8 @@ pub(super) fn message<'a>(
         |node: &'a Value, take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>| {
             if open && node["component"] == "LinkButton" {
                 fields(node, &["id", "component", "url", "label"], &[])?;
-                let url = limited(surface.resolve(&node["url"])?, 512)?;
-                let label = limited(surface.resolve(&node["label"])?, 80)?;
+                let url = limited(surface.resolve(&node["url"])?, cap(512))?;
+                let label = limited(surface.resolve(&node["label"])?, cap(80))?;
                 let valid = url
                     .strip_prefix("https://")
                     .is_some_and(|s| !s.starts_with('/'))
@@ -270,7 +272,7 @@ pub(super) fn message<'a>(
                         }
                         let node = take(text(action)?)?;
                         let start = parts.len();
-                        if !menus(node, &mut parts, &mut take, &mut mount)? {
+                        if !menus(node, &mut parts, &mut take, &mut mount, strict)? {
                             parts.insert(start, display(&line));
                             continue;
                         }
@@ -293,20 +295,20 @@ pub(super) fn message<'a>(
             Some("Row") => {
                 fields(node, &["id", "component", "children"], &[])?;
                 let children = components(&node["children"])?;
-                if !(1..=5).contains(&children.len()) {
+                if !(1..=cap(5)).contains(&children.len()) {
                     return Err(SurfaceError("expected 1–5 controls in a row"));
                 }
                 let mut row = Vec::with_capacity(children.len());
                 for child in children {
                     let node = take(text(child)?)?;
-                    if menus(node, &mut parts, &mut take, &mut mount)? {
+                    if menus(node, &mut parts, &mut take, &mut mount, strict)? {
                         row.push(mount(node, &mut take)?);
                     }
                 }
                 if row.is_empty() {
                     continue;
                 }
-                if row.len() > 1 && row.iter().any(|item| item["type"] == 3) {
+                if strict && row.len() > 1 && row.iter().any(|item| item["type"] == 3) {
                     return Err(SurfaceError("a picker must occupy its own row"));
                 }
                 json!({"type":1,"components":row})
@@ -319,10 +321,10 @@ pub(super) fn message<'a>(
                 json!({"type": 14})
             }
             Some("Text") => display(label(surface, node, usize::MAX)?),
-            Some("Image") => image(surface, node)?,
+            Some("Image") => image(surface, node, cap(1024))?,
             Some("Section") if open => {
                 fields(node, &["id", "component", "text", "image"], &[])?;
-                let content = limited(surface.resolve(&node["text"])?, TEXT_LIMIT)?;
+                let content = limited(surface.resolve(&node["text"])?, cap(TEXT_LIMIT))?;
                 let url = text(surface.resolve(&node["image"])?)?;
                 if !IMAGE_URL.is_match(url) {
                     return Err(SurfaceError("invalid thumbnail URL"));
@@ -333,6 +335,7 @@ pub(super) fn message<'a>(
                 let chart = super::chart::Chart::parse(node).map_err(SurfaceError)?;
                 parts.push(display(&chart.caption()));
                 if !strict {
+                    charts.push(chart);
                     continue;
                 }
                 if charts.len() >= 10 {
@@ -343,7 +346,7 @@ pub(super) fn message<'a>(
                 json!({"type":12,"items":[{"media":{"url":url}}]})
             }
             Some("Button" | "ChoicePicker" | "Select" | "Modal" | "Overflow") => {
-                if !menus(node, &mut parts, &mut take, &mut mount)? {
+                if !menus(node, &mut parts, &mut take, &mut mount, strict)? {
                     continue;
                 }
                 json!({"type":1,"components":[mount(node,&mut take)?]})
@@ -438,15 +441,21 @@ fn menus<'a>(
     parts: &mut Vec<Value>,
     take: Take<'_, 'a>,
     mount: &mut dyn FnMut(&'a Value, Take<'_, 'a>) -> Result<Value, SurfaceError>,
+    strict: bool,
 ) -> Result<bool, SurfaceError> {
     if node["component"] != "Modal" || node.get("selections").is_none() {
         return Ok(true);
     }
-    for selection in components(&node["selections"])? {
+    let fields = components(&node["fields"])?;
+    let selections = components(&node["selections"])?;
+    if strict && fields.len() + selections.len() > 5 {
+        return Err(SurfaceError("expected 1–5 modal fields"));
+    }
+    for selection in selections {
         let menu = mount(take(text(&selection["menu"])?)?, take)?;
         parts.push(json!({"type":1,"components":[menu]}));
     }
-    Ok(!components(&node["fields"])?.is_empty())
+    Ok(!fields.is_empty())
 }
 
 pub(super) fn check_flags(node: &Value) -> Result<(), SurfaceError> {
@@ -466,15 +475,16 @@ fn control<'a>(
     strict: bool,
 ) -> Result<(Value, Control), SurfaceError> {
     check_flags(node)?;
+    let cap = |limit| if strict { limit } else { usize::MAX };
     Ok(match node["component"].as_str() {
         Some("Modal") if surface.catalog == OPENUI => {
-            let title = limited(&node["title"], 45)?;
-            let label = limited(&node["label"], 80)?;
+            let title = limited(&node["title"], cap(45))?;
+            let label = limited(&node["label"], cap(80))?;
             let inputs = components(&node["fields"])?;
-            if !(1..=5).contains(&inputs.len()) {
+            if inputs.is_empty() || (strict && inputs.len() > 5) {
                 return Err(SurfaceError("expected 1–5 modal fields"));
             }
-            let (rows, numbers) = modal_rows(surface, inputs)?;
+            let (rows, numbers) = modal_rows(surface, inputs, strict)?;
             let mut selections = Map::new();
             let mut ready = true;
             for selection in node["selections"].as_array().into_iter().flatten() {
@@ -531,7 +541,7 @@ fn control<'a>(
                 Some(v) if surface.catalog == OPENUI && v == "danger" => 4,
                 _ => return Err(SurfaceError("unsupported component variant")),
             };
-            let label = label(surface, take(text(&data["child"])?)?, 80)?;
+            let label = label(surface, take(text(&data["child"])?)?, cap(80))?;
             (
                 json!({"type": 2, "style": style, "label": label}),
                 Control::Button {
@@ -551,7 +561,7 @@ fn label<'a>(surface: &'a Surface, node: &'a Value, limit: usize) -> Result<&'a 
     limited(surface.resolve(&node["text"])?, limit)
 }
 
-fn image(surface: &Surface, node: &Value) -> Result<Value, SurfaceError> {
+fn image(surface: &Surface, node: &Value, limit: usize) -> Result<Value, SurfaceError> {
     let data = fields(node, &["id", "component", "url"], &["description"])?;
     let url = text(surface.resolve(&data["url"])?)?;
     if !IMAGE_URL.is_match(url) {
@@ -561,7 +571,7 @@ fn image(surface: &Surface, node: &Value) -> Result<Value, SurfaceError> {
     }
     let mut item = json!({"media": {"url": url}});
     if let Some(description) = data.get("description") {
-        item["description"] = json!(limited(surface.resolve(description)?, 1024)?);
+        item["description"] = json!(limited(surface.resolve(description)?, limit)?);
     }
     Ok(json!({"type": 12, "items": [item]}))
 }
@@ -576,6 +586,7 @@ fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Contr
             &["variant", "label"]
         },
     )?;
+    let cap = |limit| if strict { limit } else { usize::MAX };
     let multi = variant(
         node.get("variant"),
         "mutuallyExclusive",
@@ -604,15 +615,15 @@ fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Contr
                 &[]
             },
         )?;
-        let value = limited(&option["value"], 100)?;
-        let label = limited(surface.resolve(&option["label"])?, 100)?;
+        let value = limited(&option["value"], cap(100))?;
+        let label = limited(surface.resolve(&option["label"])?, cap(100))?;
         if !values.insert(value) {
             return Err(SurfaceError("duplicate picker option"));
         }
         let mut item =
             json!({"value": value, "label": label, "default": selected.iter().any(|v| v == value)});
         if let Some(raw) = option.get("description") {
-            let description = limited(surface.resolve(raw)?, 100)?;
+            let description = limited(surface.resolve(raw)?, cap(100))?;
             if description
                 .chars()
                 .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
@@ -634,7 +645,7 @@ fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Contr
         payload["max_values"] = json!(maximum);
     }
     if let Some(label) = node.get("label") {
-        payload["placeholder"] = json!(limited(surface.resolve(label)?, 150)?);
+        payload["placeholder"] = json!(limited(surface.resolve(label)?, cap(150))?);
     }
     Ok((
         payload,
@@ -647,13 +658,15 @@ fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Contr
 fn modal_rows(
     surface: &Surface,
     inputs: &[Value],
+    strict: bool,
 ) -> Result<(Vec<Value>, Vec<String>), SurfaceError> {
+    let cap = |limit| if strict { limit } else { usize::MAX };
     let mut ids = HashSet::new();
     let mut numbers = Vec::new();
     let mut rows = Vec::new();
     for field in inputs {
-        let id = limited(&field["id"], 100)?;
-        let label = limited(surface.resolve(&field["label"])?, 45)?;
+        let id = limited(&field["id"], cap(100))?;
+        let label = limited(surface.resolve(&field["label"])?, cap(45))?;
         if !ids.insert(id) {
             return Err(SurfaceError("duplicate modal field"));
         }

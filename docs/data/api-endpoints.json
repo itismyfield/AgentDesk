@@ -481,6 +481,12 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "answerable_until": {
+        "description": "Last moment the card takes an answer, RFC 3339. Omit it for no limit. An answer taken in time is still delivered later.",
+        "location": "body",
+        "required": false,
+        "type": "string"
       }
     },
     "path": "/api/discord/card",
@@ -2253,7 +2259,7 @@
   },
   {
     "category": "dispatches",
-    "description": "List sessions",
+    "description": "List open sessions. sessions[].model reports the most recent model explicitly requested for a turn. A turn without a model leaves the previous value unchanged.",
     "method": "GET",
     "path": "/api/sessions",
     "subcategory": "sessions"
@@ -4037,7 +4043,7 @@
   },
   {
     "category": "queue",
-    "description": "List the waiting mailbox inputs of a channel: the same inputs the /cancel-queued autocomplete offers (message_id, author_kind user|bot|synthetic, queued_at_ms, source queued|retained). Read-only.",
+    "description": "List the waiting mailbox inputs of a channel: the same inputs the /cancel-queued autocomplete offers (message_id, author_kind user|bot|synthetic, queued_at_ms, source queued|retained). count is the number of inputs, including queued delegations. Read-only.",
     "example": {
       "request": {
         "path": {
@@ -4231,6 +4237,50 @@
       }
     },
     "path": "/api/channels/{id}/settings"
+  },
+  {
+    "category": "queue",
+    "description": "On a Full Unix server, POST {} to read a bound Discord thread's mode or set tui to true (screen) or false (official stream). Only this thread changes. Changes require the same owner as /tuimode. Parent IDs return 409. HTTP changes also return 409 during an active answer, during a concurrent switch or without required consent. For an old agy conversation that cannot continue, send confirm_new=true with tui=true only if starting a new conversation is acceptable. During a switch the notice identifies the target. Mode is tui or stream.",
+    "example": {
+      "request": {
+        "body": {
+          "tui": true
+        },
+        "path": {
+          "id": "1311000000000000002"
+        }
+      },
+      "response": {
+        "channel_id": "1311000000000000002",
+        "mode": "tui",
+        "notice": "다음 글부터 화면 모드로 답해요.",
+        "provider": "claude"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "confirm_new": {
+        "description": "Consent to start a new agy conversation. True requires tui=true (otherwise 400).",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
+      "id": {
+        "description": "Discord thread ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "tui": {
+        "description": "Enable screen mode. Omit to query the current mode.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      }
+    },
+    "path": "/api/channels/{id}/mode"
   },
   {
     "category": "ops",
@@ -6763,7 +6813,7 @@
   },
   {
     "category": "agents",
-    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true the choice and opinions are available through GET /api/decisions/{id} and stay out of the session. The choice archives and locks the thread. The target defaults to the agent's channel. After a selection has waited 24 hours for a result and its inputs have settled, the server reminds the requesting session or its parent channel once. Selections already overdue at the first sweep are excluded. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. When omitted, the server calculates percentages through decision_gate; if temporarily unavailable, the server can publish first and fill them in on the same post later. With multiple true the post lists the options under one menu with three buttons that confirm the picked, the recommended or no options; numbers joined by commas in a reply count as the same choice, no percentages are calculated or accepted, and nothing is delivered before a confirmation. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient or multiple. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication, dm_state and forum_state are pending before the attempt, posting during it or while its outcome is unknown, published once the post is confirmed and can be answered, or post_failed when Discord refused it; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true the choice and opinions are available through GET /api/decisions/{id} and stay out of the session. The choice archives and locks the thread. The target defaults to the agent's channel. After a selection has waited 24 hours for a result and its inputs have settled, the server reminds the requesting session or its parent channel once. Selections already overdue at the first sweep are excluded. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. When omitted, the server calculates percentages through decision_gate; if temporarily unavailable, the server can publish first and fill them in on the same post later. With multiple true the post lists the options under one menu with three buttons that confirm the picked, the recommended or no options; numbers joined by commas in a reply count as the same choice, no percentages are calculated or accepted, and nothing is delivered before a confirmation. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient or multiple. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "body": {
@@ -6811,7 +6861,7 @@
         "forum_message_id": "example-id-19d-05",
         "forum_thread_id": "example-id-19d-05",
         "ok": true,
-        "publication": "disabled",
+        "publication": "published",
         "request_id": "00000000-0000-4000-8000-000000000002"
       },
       "scenario": "happy",
@@ -6963,7 +7013,7 @@
             "recommendation_percent": 30
           }
         ],
-        "publication": "disabled",
+        "publication": "published",
         "record_only": false,
         "ref": "deploy-window",
         "request_id": "00000000-0000-4000-8000-000000000002",
@@ -7298,6 +7348,93 @@
     "description": "Disconnect this phone. {revoked, device_id}. Its keys never connect again. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
     "method": "DELETE",
     "path": "/api/mobile/v2/device",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Up to 100 cards the phone may show, newest first with card_id as the tie-breaker: {order, cards, more, next_after}. order lists every card_id on the page; cards carries only those whose mark differs from known, at most 20. If more is true, repeat the same after with the marks just received; when more is false, pass next_after for the next older page if non-null. Omit after for the newest page. Each card has its question, surface, revision, answer, refused reason, after_turn_id (the known source turn id or null), and state: open, view (no buttons), sending, unknown (delivery unconfirmed), answered, expired or withdrawn. Permission, folder trust, resend and delegation cards are never listed. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch, proof_reused, device_unknown, device_revoked or device_expired.",
+    "method": "POST",
+    "params": {
+      "known": {
+        "description": "card_id to mark for the cards the phone already holds",
+        "location": "body",
+        "required": false,
+        "type": "object"
+      },
+      "after": {
+        "description": "Opaque next_after from the completed previous page; omit for newest",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/mobile/v2/cards/sync",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Answer a card. {card} is its state after the answer was taken; delivery then continues on the server. kind button takes no values, choice takes a list of option values, form takes an object of field id to text. Encoded choice or form values (normalized JSON) are limited to 256 KiB; form text fields accept up to 4,000 UTF-16 units each. The signed press body is limited to 3 MiB plus 4 KiB, while other mobile endpoints keep their 16 KiB limit. Only one answer per revision wins across the phone and Discord. Repeating the body of the last answer taken on the card returns the current card without a second answer; once a later answer was taken, an older body gets 409 card_changed, so read the card again with POST /api/mobile/v2/cards/sync. 503 cards_not_open while mobile.cards is off, which is the default; 404 card_not_found; 409 card_changed, card_closed or card_expired; 400 invalid_request. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch, proof_reused, device_unknown, device_revoked or device_expired.",
+    "method": "POST",
+    "params": {
+      "card_id": {
+        "description": "card_id from POST /api/mobile/v2/cards/sync",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "channel_id": {
+        "description": "Channel of the card",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "revision": {
+        "description": "Revision the phone showed",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      },
+      "component_id": {
+        "description": "id of the pressed component in surface",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "kind": {
+        "description": "button, choice or form",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "values": {
+        "description": "Option values for choice, field values for form",
+        "location": "body",
+        "required": false,
+        "type": "object"
+      }
+    },
+    "path": "/api/mobile/v2/cards/{card_id}/press",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "One chart of a card as image/png, counted from 0 in the order the charts appear. 404 card_not_found. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch, proof_reused, device_unknown, device_revoked or device_expired.",
+    "method": "GET",
+    "params": {
+      "card_id": {
+        "description": "card_id from POST /api/mobile/v2/cards/sync",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "index": {
+        "description": "Position of the chart in the card",
+        "location": "path",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/mobile/v2/cards/{card_id}/assets/{index}",
     "subcategory": "auth"
   },
   {
@@ -7960,7 +8097,7 @@
         "type": "string"
       },
       "input": {
-        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository whose paths overlap do not start making stages together.",
+        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository whose paths overlap do not start making stages together. When a deployed fix for the same issue left the same criterion open, `input.repeat_reason` must say why it failed before a new item starts, including its first design stage. After two such deployments, implementation requires a new design reviewed by another AI.",
         "location": "body",
         "required": false,
         "type": "object"

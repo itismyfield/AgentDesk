@@ -1,0 +1,187 @@
+use super::*;
+use crate::db::chat_cards::app::{self, AppCard, Cursor, LIST_LIMIT, Listed};
+use std::collections::HashMap;
+
+const PAGE: usize = 20;
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Input {
+    Button,
+    Choice {
+        values: Vec<String>,
+    },
+    Form {
+        values: serde_json::Map<String, Value>,
+    },
+}
+
+pub struct Press<'a> {
+    pub card: &'a str,
+    pub request: &'a str,
+    pub channel: u64,
+    pub revision: i64,
+    pub component: &'a str,
+    pub input: Input,
+}
+
+pub enum Refused {
+    Unknown,
+    Changed,
+    Ended,
+    Expired,
+    Invalid,
+    Unavailable(Error),
+}
+
+impl From<Error> for Refused {
+    fn from(error: Error) -> Self {
+        Self::Unavailable(error)
+    }
+}
+
+impl From<sqlx::Error> for Refused {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Unavailable(error.into())
+    }
+}
+
+impl From<SurfaceError> for Refused {
+    fn from(error: SurfaceError) -> Self {
+        Self::Unavailable(error.into())
+    }
+}
+
+fn held(parent: i64, agent: &str, provider: &str) -> bool {
+    binding(ChannelId::new(parent as u64))
+        .is_some_and(|(a, p)| a == agent && p.as_str() == provider)
+}
+
+pub async fn sync(
+    pool: &PgPool,
+    known: &HashMap<String, String>,
+    after: Option<&Cursor>,
+) -> Result<(Vec<Listed>, Vec<AppCard>, bool), Refused> {
+    let shown = |card: &Listed| held(card.parent, &card.agent_id, &card.provider);
+    let listed = app::newest(pool, after, shown).await?;
+    let mut changed: Vec<_> = listed
+        .iter()
+        .take(LIST_LIMIT)
+        .filter(|card| known.get(&card.card_token) != Some(&card.mark))
+        .map(|card| card.card_token.as_str())
+        .collect();
+    let more = changed.len() > PAGE;
+    changed.truncate(PAGE);
+    let mut cards = app::read(pool, &changed).await?;
+    cards.retain(|card| held(card.parent, &card.agent_id, &card.provider));
+    Ok((listed, cards, more))
+}
+
+pub async fn read(pool: &PgPool, token: &str) -> Result<AppCard, Refused> {
+    let found = app::read(pool, &[token]).await?.pop();
+    found
+        .filter(|card| held(card.parent, &card.agent_id, &card.provider))
+        .ok_or(Refused::Unknown)
+}
+
+pub async fn chart(pool: &PgPool, token: &str, index: usize) -> Result<Vec<u8>, Refused> {
+    let card = read(pool, token).await?;
+    let surface = Surface::publication(&card.snapshot)?.unbounded(token, card.revision)?;
+    let chart = surface.charts.get(index).ok_or(Refused::Unknown)?;
+    chart
+        .png()
+        .map_err(|error| Refused::Unavailable(error.into()))
+}
+
+pub async fn press(
+    pool: &PgPool,
+    registry: Option<&HealthRegistry>,
+    owner: u64,
+    press: Press<'_>,
+) -> Result<AppCard, Refused> {
+    let row = read(pool, press.card).await?;
+    if row.channel_id as u64 != press.channel {
+        return Err(Refused::Unknown);
+    }
+    if row.answer_request.as_deref() == Some(press.request) {
+        return Ok(row);
+    }
+    match row.state.as_str() {
+        "expired" => return Err(Refused::Expired),
+        "view" | "withdrawn" | "answered" => return Err(Refused::Ended),
+        "open" if row.revision == press.revision => {}
+        _ => return Err(Refused::Changed),
+    }
+    let mut surface = Surface::publication(&row.snapshot)?;
+    let index = surface.index_of(press.component).ok_or(Refused::Invalid)?;
+    let token = row.card_token.as_str();
+    let modal = format!("a2m:{token}:{}:{index}", row.revision);
+    let (origin, action) = match press.input {
+        Input::Button => ("a2ui", surface.activate(index, None).ok()),
+        Input::Choice { values } => {
+            if serde_json::to_vec(&values)
+                .map_err(|_| Refused::Invalid)?
+                .len()
+                > crate::services::chat::a2ui::CARD_BYTES
+            {
+                return Err(Refused::Invalid);
+            }
+            ("a2ui", surface.activate(index, Some(&values)).ok())
+        }
+        Input::Form { values } => {
+            if serde_json::to_vec(&values)
+                .map_err(|_| Refused::Invalid)?
+                .len()
+                > crate::services::chat::a2ui::CARD_BYTES
+            {
+                return Err(Refused::Invalid);
+            }
+            let form = form(&surface, token, row.revision, &modal)?;
+            ("a2ui-modal", form.and_then(|form| fill(form, values)))
+        }
+    };
+    let action = action.ok_or(Refused::Invalid)?;
+    let channel = ChannelId::new(press.channel);
+    let trigger = Trigger {
+        id: "",
+        channel,
+        message: MessageId::new(row.card_message_id as u64),
+        user: owner,
+        interaction: None,
+        automatic: None,
+    };
+    let card = Active {
+        token,
+        revision: row.revision,
+        index,
+        parent: row.parent as u64,
+        surface,
+        request: Some(press.request),
+        late: late(row.created_at, row.question.as_deref()),
+    };
+    let won = commit(pool, trigger, &row.provider, card, origin, action).await?;
+    if won.is_some()
+        && let Some(registry) = registry
+        && let Some((_, provider)) = binding(ChannelId::new(row.parent as u64))
+        && let Some(shared) = registry
+            .shared_for_provider_on_channel(&provider, ChannelId::new(row.parent as u64))
+            .await
+    {
+        let (pool, token) = (pool.clone(), token.to_owned());
+        let http = bot_http::bot(&shared.http);
+        tokio::spawn(async move {
+            if let Err(error) = resume(&pool, http.as_deref(), &token, &shared.http, |channel| {
+                shared.delivery_ready(channel)
+            })
+            .await
+            {
+                tracing::warn!(%error, "app answer delivery deferred");
+            }
+        });
+    }
+    let now = read(pool, token).await?;
+    match won.is_some() || now.answer_request.as_deref() == Some(press.request) {
+        true => Ok(now),
+        false => Err(Refused::Changed),
+    }
+}

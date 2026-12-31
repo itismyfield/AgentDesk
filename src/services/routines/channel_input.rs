@@ -69,24 +69,21 @@ pub(super) async fn deliver(
         }
         claimed_input = true;
         result = json!({"agent_id":agent_id, "provider":provider, "delivery":"turn_start"});
+        let (name, script) = (&claimed.display_name, &claimed.script_ref);
+        let name = super::execution_mode::shown_name(name, script, post_prompt);
         let channel = if thread {
-            let thread = target.open_thread(parent, &claimed.display_name).await?;
+            let thread = target.open_thread(parent, name).await?;
             result["input_thread_id"] = json!(thread.to_string());
             thread
         } else {
             requested.unwrap_or(parent)
         };
-        let (origin_id, one_shot) = store
+        let origin_id = store
             .input_origin(claimed, provider, parent, channel)
             .await?;
         let prompt = match source_message_url {
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),
             _ => prompt,
-        };
-        let name = if !post_prompt && one_shot && claimed.script_ref == super::execution_mode::PROMPT {
-            "알림"
-        } else {
-            &claimed.display_name
         };
         result["prompt_post"] = post_routine_card(
             store,

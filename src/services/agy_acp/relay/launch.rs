@@ -313,6 +313,17 @@ impl RelayLaunch {
         config_id: String,
         relay_entry: &Path,
     ) -> io::Result<Self> {
+        Self::prepare_for_turn(root, plan, provider, config_id, relay_entry, None)
+    }
+
+    pub fn prepare_for_turn(
+        root: &Path,
+        plan: RecordedStdio,
+        provider: &Launch,
+        config_id: String,
+        relay_entry: &Path,
+        lane_review: Option<bool>,
+    ) -> io::Result<Self> {
         if plan
             .core
             .as_ref()
@@ -328,6 +339,7 @@ impl RelayLaunch {
         let nonce = plan.nonce();
         let context = context_path(&plan.owner.provider, &nonce)?;
         let mut header = Header::new(destination, plan.execution_nonce, config_id);
+        header.lane_review = lane_review;
         header.owner_node = Some(plan.owner.owner_node.clone());
         fs::create_dir_all(root)?;
         #[cfg(unix)]

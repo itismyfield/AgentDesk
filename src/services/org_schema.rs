@@ -11,7 +11,7 @@ use crate::services::agent_identity::{self, identity_from_parts, identity_label}
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::channel_roles::config_projection::org_role_binding;
 use crate::services::provider_auth_profile::{
-    ProviderAuthOverlay, ProviderAuthProfileDef, resolve,
+    AuthProfileError, ProviderAuthOverlay, ProviderAuthProfileDef, resolve,
 };
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
@@ -72,14 +72,16 @@ pub fn spawn_auth_overlay(
     spawn_auth_overlay_for_context(provider, channel_id, agent_id.as_deref())
 }
 
-fn configured_launch_profile(
+pub(crate) fn configured_launch_profile(
     schema: Option<&AuthCatalogSnapshot>,
     provider: &ProviderKind,
     channel_id: Option<u64>,
     agent_id: Option<&str>,
-) -> Option<String> {
-    let channel_profile = channel_id.and_then(|id| {
-        let snapshot = schema?;
+) -> Result<Option<String>, AuthProfileError> {
+    let Some(snapshot) = schema else {
+        return Ok(None);
+    };
+    let channel = channel_id.and_then(|id| {
         let channel = std::num::NonZeroU64::new(id)
             .and_then(|id| {
                 crate::services::channel_roles::SettingsChannel::of(id.into(), None)
@@ -87,36 +89,49 @@ fn configured_launch_profile(
             })
             .map_or(id, ChannelId::get)
             .to_string();
+        snapshot.bindings.iter().find(|input| {
+            input.channel_id.as_deref() == Some(channel.as_str())
+                && agent_id.is_none_or(|agent| agent == input.agent_id)
+                && snapshot
+                    .bindings
+                    .iter()
+                    .any(|agent| agent.channel_id.is_none() && agent.agent_id == input.agent_id)
+        })
+    });
+    let agent = agent_id.and_then(|id| {
         snapshot
             .bindings
             .iter()
-            .find(|input| {
-                input.channel_id.as_deref() == Some(channel.as_str())
-                    && agent_id.is_none_or(|agent| agent == input.agent_id)
-                    && snapshot
-                        .bindings
-                        .iter()
-                        .any(|agent| agent.channel_id.is_none() && agent.agent_id == input.agent_id)
-            })
-            .and_then(|input| input.channel_profile.clone())
-    });
-    let agent_profile = agent_id.and_then(|id| {
-        schema?
-            .bindings
-            .iter()
             .find(|input| input.channel_id.is_none() && input.agent_id == id)
-            .and_then(|input| input.agent_profile.clone())
     });
-    configured_auth_profile(channel_profile.as_deref(), agent_profile.as_deref())
-        .map(str::to_string)
-        .or_else(|| {
-            schema.map(|schema| {
-                crate::services::org_catalog::provider_primary_profile(
-                    Some(&schema.primary_profiles),
-                    Some(provider.as_str()),
-                )
-            })
-        })
+    let pin = crate::domain::provider_auth_profile::ProfileOverrides::new(
+        channel.and_then(|input| input.channel_profile.as_deref()),
+        agent.and_then(|input| input.agent_profile.as_deref()),
+    );
+    let declared = if pin.channel.is_some() {
+        channel
+    } else {
+        agent
+    };
+    crate::services::org_catalog::validate_pin(
+        declared.and_then(|input| input.provider.as_deref()),
+        pin.channel.or(pin.agent),
+        &snapshot.profiles,
+    )?;
+    let profile = configured_auth_profile(
+        pin.channel,
+        pin.agent,
+        Some(provider.as_str()),
+        Some(&snapshot.profiles),
+    )
+    .map(str::to_string)
+    .unwrap_or_else(|| {
+        crate::services::org_catalog::provider_primary_profile(
+            Some(&snapshot.primary_profiles),
+            Some(provider.as_str()),
+        )
+    });
+    Ok(Some(profile))
 }
 
 type LaunchParts = (ProviderAuthOverlay, Option<(u64, FallbackPolicy)>);
@@ -128,7 +143,8 @@ fn launch_overlay_parts(
     agent_id: Option<&str>,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
 ) -> Result<LaunchParts, String> {
-    let profile = configured_launch_profile(schema, provider, channel_id, agent_id);
+    let profile = configured_launch_profile(schema, provider, channel_id, agent_id)
+        .map_err(|error| error.to_string())?;
     let primary = resolve(provider.clone(), profile.as_deref(), None, catalog)
         .map_err(|error| error.to_string())?;
     let route = channel_id.map(|channel| {
@@ -148,7 +164,7 @@ pub fn configured_launch_profile_for_test(
     channel_id: Option<u64>,
     agent_id: Option<&str>,
 ) -> Option<String> {
-    configured_launch_profile(schema, provider, channel_id, agent_id)
+    configured_launch_profile(schema, provider, channel_id, agent_id).unwrap()
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -607,15 +623,21 @@ pub fn api_agent_identity(
         .or(db_provider)
         .and_then(ProviderKind::from_str)
         .unwrap_or_else(|| ProviderKind::Unsupported(db_provider.unwrap_or("unknown").to_string()));
-    let effective_profile =
-        configured_auth_profile(None, def.and_then(|def| def.auth_profile.as_deref()))
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                schema
-                    .as_ref()
-                    .map(|schema| provider_primary_profile(schema, Some(provider.as_str())))
-                    .unwrap_or_else(|| "default".to_string())
-            });
+    let effective_profile = configured_auth_profile(
+        None,
+        def.and_then(|def| def.auth_profile.as_deref()),
+        Some(provider.as_str()),
+        schema
+            .as_ref()
+            .and_then(|s| s.provider_auth_profiles.as_ref()),
+    )
+    .map(str::to_string)
+    .unwrap_or_else(|| {
+        schema
+            .as_ref()
+            .map(|schema| provider_primary_profile(schema, Some(provider.as_str())))
+            .unwrap_or_else(|| "default".to_string())
+    });
     identity_from_parts(
         agent_id,
         def.map(|def| def.display_name.clone())
@@ -735,6 +757,78 @@ mod tests {
     use super::*;
     use crate::services::agent_identity::identity_label;
     use crate::services::dashboard_response::AgentIdentityResponse;
+
+    #[test]
+    fn mismatched_profiles_allow_independent_repairs_and_isolate_runtime_launch_errors() {
+        use crate::services::org_catalog::{
+            RegistrationDocument, load_runtime_document_at, read_auth_catalog_at,
+        };
+        use crate::services::provider_auth_profile::queries::list_profile_bindings_from_snapshot;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("org.yaml");
+        let doc = r#"
+version: 1
+provider_auth_profiles:
+  foreign: {provider: claude, cswap_account: fixture}
+agents:
+  good: {display_name: Good, provider: codex}
+  bad: {display_name: Bad, provider: codex, auth_profile: foreign}
+channels:
+  by_id:
+    '61018514': {agent: good}
+    '61018515': {agent: good, auth_profile: foreign}
+    '61018516': {agent: bad}
+"#;
+        for raw in [
+            doc.replacen(", auth_profile: foreign", "", 1),
+            doc.replace("{agent: good, auth_profile: foreign}", "{agent: good}"),
+        ] {
+            assert!(parse_org_schema(&raw).is_err());
+            assert!(
+                RegistrationDocument::decode(&raw)
+                    .unwrap()
+                    .validated_channels()
+                    .is_err()
+            );
+        }
+        std::fs::write(&path, doc).unwrap();
+        let save = crate::services::provider_auth_profile::repository::set_agent_auth_profile_at;
+        save(&path, "good", Some("default")).unwrap();
+        let runtime = load_runtime_document_at(Some(&path)).unwrap();
+        assert_eq!(
+            runtime.channels.unwrap().by_id.unwrap()["61018514"].agent,
+            "good"
+        );
+        let catalog = read_auth_catalog_at(&path).unwrap().unwrap();
+        let launch = |id, agent| {
+            launch_overlay_parts(
+                Some(&catalog),
+                &ProviderKind::Codex,
+                Some(id),
+                Some(agent),
+                &catalog.profiles,
+            )
+        };
+        assert_eq!(launch(61018514, "good").unwrap().0.profile_id, "default");
+        for (id, agent) in [(61018515, "good"), (61018516, "bad")] {
+            assert!(launch(id, agent).unwrap_err().contains("foreign"));
+        }
+        let bindings = list_profile_bindings_from_snapshot(catalog);
+        assert!(bindings.iter().any(|b| {
+            b.channel_id.is_none()
+                && b.agent_id == "bad"
+                && b.is_explicit
+                && b.profile_id == "foreign"
+        }));
+        save(&path, "bad", None).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(parse_org_schema(&text).unwrap_err().contains("61018515"));
+        let invalid = crate::services::org_catalog::validate_org_edit(&path, doc).unwrap_err();
+        assert!(
+            invalid.contains("bad") && invalid.contains("foreign"),
+            "{invalid}"
+        );
+    }
 
     #[test]
     fn cswap_profiles_require_exclusive_claude_aliases() {

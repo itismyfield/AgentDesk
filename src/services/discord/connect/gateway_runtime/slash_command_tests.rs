@@ -2252,10 +2252,310 @@ async fn receiver_with_codex(pool: &sqlx::PgPool) -> (Data, Arc<status::HealthRe
     .await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut receiver = command_data(pool.clone());
+    let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+    config.discord.channel_ai_switch = true;
+    crate::config_live_reload::install(config);
     Arc::get_mut(&mut receiver.shared).unwrap().health_registry = Arc::downgrade(&registry);
     let codex = command_runtime_with_registry(pool.clone(), &registry, ProviderKind::Codex);
     registry.register_standby("codex".into(), codex).await;
     (receiver, registry)
+}
+
+async fn change_command_default(pool: &sqlx::PgPool, switching: bool) {
+    use crate::db::agents::channel_ai;
+    use crate::domain::provider::ProviderKind::Claude;
+    use crate::services::settings::startup::sync_agents_from_config_pg;
+    let id = COMMAND_CHANNEL;
+    bind_command_channel(json!({"id": id.to_string()}));
+    let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+    config.agents[0].provider = "claude".into();
+    sync_agents_from_config_pg(pool, &config.agents)
+        .await
+        .unwrap();
+    for channel in [id, id + 1] {
+        channel_ai(pool, channel, id, &Claude, None).await.unwrap();
+    }
+    config.agents = serde_json::from_value(json!([{
+        "id":"commands", "name":"commands", "provider":"codex",
+        "channels":{"codex":{"id":id.to_string()}}
+    }]))
+    .unwrap();
+    config.discord.channel_ai_switch = switching;
+    config.discord.bots = serde_json::from_value(json!({
+        "provider":{"provider":"codex"}, "provider_2":{"provider":"claude"}
+    }))
+    .unwrap();
+    crate::config_live_reload::install(config.clone());
+    sync_agents_from_config_pg(pool, &config.agents)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn default_change_finishes_when_the_previous_bot_is_gone_pg() {
+    isolated(async {
+        use crate::db::agents::channel_selection;
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        use crate::services::chat::queue::cancel_backstop_test_support::{
+            owner_wakes, set_owner_wake_for_tests,
+        };
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        change_command_default(&pool, true).await;
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let codex = command_runtime_with_registry(pool.clone(), &registry, Codex);
+        registry.register("codex".into(), codex.clone()).await;
+        let gate = crate::services::tui_o::ownership::gate("codex");
+        gate.acquired();
+        let channel = ChannelId::new(COMMAND_CHANNEL);
+        let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+        let before = owner_wakes(channel);
+        assert!(codex.transfer_waiting(channel).await.is_err());
+        assert_eq!(
+            channel_selection(&pool, COMMAND_CHANNEL).await.unwrap(),
+            Some((Codex, Some(Claude)))
+        );
+        assert_eq!(owner_wakes(channel), before);
+        let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+        config.discord.bots.remove("provider_2");
+        crate::config_live_reload::install(config);
+        assert!(codex.transfer_waiting(channel).await.unwrap());
+        assert_eq!(
+            channel_selection(&pool, COMMAND_CHANNEL).await.unwrap(),
+            Some((Codex, None))
+        );
+        assert_eq!(owner_wakes(channel), before + 1);
+        set_owner_wake_for_tests(channel, previous);
+        gate.lost();
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
+fn default_change_keeps_existing_thread_choice_only_when_switching_is_enabled_pg() {
+    isolated(async {
+        use crate::db::agents::channel_selection;
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        for switching in [true, false] {
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            change_command_default(&pool, switching).await;
+            let id = COMMAND_CHANNEL;
+            assert_eq!(
+                channel_selection(&pool, id).await.unwrap(),
+                if switching {
+                    Some((Codex, Some(Claude)))
+                } else {
+                    Some((Claude, None))
+                }
+            );
+            assert_eq!(
+                channel_selection(&pool, id + 1).await.unwrap(),
+                Some((Claude, None))
+            );
+            let thread = crate::db::agents::channel_ai(&pool, id + 1, id, &Claude, None)
+                .await
+                .unwrap();
+            assert_eq!(thread, if switching { Claude } else { Codex });
+            assert_eq!(
+                channel_selection(&pool, id + 1).await.unwrap(),
+                Some((thread, None))
+            );
+            pool.close().await;
+            db.drop().await;
+        }
+    });
+}
+
+#[test]
+fn recorded_reply_switch_wakes_the_next_ai_without_blocking_ownership_pg() {
+    isolated(async {
+        use crate::db::agents::channel_selection;
+        use crate::domain::ids::{MessageId, UserId};
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        use crate::services::chat::{
+            agy_delivery::recovery_tests::finish_switch_reply, increment_global_active,
+            mailbox_try_start_turn, queue::waiting_inputs::list_waiting_inputs,
+        };
+        use crate::services::provider::CancelToken;
+        use crate::services::turn_orchestrator::test_support::queue_item;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        const CHILD: &str = "ADK_TEST_REPLY_SWITCH_DB";
+        let Ok(url) = std::env::var(CHILD) else {
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            db.connect_and_migrate().await.close().await;
+            let name = concat!(
+                module_path!(),
+                "::recorded_reply_switch_wakes_the_next_ai_without_blocking_ownership_pg"
+            );
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
+                .env(CHILD, &db.database_url)
+                .kill_on_drop(true);
+            let result = await_within(child.output(), WAIT_CAP).await.unwrap();
+            db.drop().await;
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+            return;
+        };
+        let pool = crate::db::postgres::connect_test_pool(&url, "reply_switch")
+            .await
+            .unwrap();
+        let (data, registry) = receiver_with_codex(&pool).await;
+        let _ = data.shared.http.cached_bot_token.set(data.token.clone());
+        registry
+            .register("claude".into(), data.shared.clone())
+            .await;
+        let channel = ChannelId::new(COMMAND_CHANNEL);
+        let gate = crate::services::tui_o::ownership::gate("claude");
+        gate.acquired();
+        let target = data.shared.channel_runtime(channel, &Codex).await.unwrap();
+        target.shared.settings.write().await.owner_user_id = Some(7);
+        let old = data.shared.mailbox(channel);
+        old.v2_ensure_channel(&data.shared.queue_persistence_context(&Claude), channel)
+            .await
+            .unwrap();
+        let cancel = Arc::new(CancelToken::new());
+        let first = COMMAND_CHANNEL + 10;
+        let waiting = first + 1;
+        assert!(
+            mailbox_try_start_turn(
+                &data.shared,
+                channel,
+                cancel.clone(),
+                UserId::new(7),
+                MessageId::new(first)
+            )
+            .await
+        );
+        increment_global_active(&data.shared, "switch during recorded reply");
+        data.choose(channel, &Codex, std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        assert_eq!(
+            channel_selection(&pool, COMMAND_CHANNEL).await.unwrap(),
+            Some((Codex, Some(Claude)))
+        );
+        old.v2_admit_ticket(
+            queue_item(COMMAND_CHANNEL, waiting, 7, 1, "follow up"),
+            "follow-up".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            old.snapshot().await.active_user_message_id,
+            Some(MessageId::new(first))
+        );
+        use crate::services::chat::queue::cancel_backstop_test_support::{
+            owner_wakes, set_owner_wake_for_tests,
+        };
+        let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+        let wakes = owner_wakes(channel);
+        finish_switch_reply(
+            data.shared.clone(),
+            gate.clone(),
+            first,
+            COMMAND_CHANNEL,
+            cancel.turn_nonce().unwrap(),
+        )
+        .await;
+        set_owner_wake_for_tests(channel, previous);
+        assert_eq!(owner_wakes(channel), wakes + 1);
+        assert!(old.snapshot().await.cancel_token.is_none());
+        assert!(list_waiting_inputs(&old).await.unwrap().is_empty());
+        assert_eq!(
+            channel_selection(&pool, COMMAND_CHANNEL).await.unwrap(),
+            Some((Codex, None))
+        );
+        let moved = list_waiting_inputs(&target.shared.mailbox(channel))
+            .await
+            .unwrap();
+        assert_eq!(
+            moved.iter().map(|m| m.message_id).collect::<Vec<_>>(),
+            [waiting]
+        );
+        gate.lost();
+        pool.close().await;
+    });
+}
+
+#[test]
+fn late_switch_wakes_transferred_messages_before_the_unmovable_head_pg() {
+    isolated(async {
+        use crate::db::agents::channel_selection;
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        use crate::services::chat::queue::{
+            cancel_backstop_test_support::{owner_wakes, set_owner_wake_for_tests},
+            waiting_inputs::list_waiting_inputs,
+        };
+        use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+        use crate::services::turn_orchestrator::test_support::queue_item;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (data, registry) = receiver_with_codex(&pool).await;
+        let _ = data.shared.http.cached_bot_token.set(data.token.clone());
+        registry
+            .register("claude".into(), data.shared.clone())
+            .await;
+        let channel = ChannelId::new(COMMAND_CHANNEL);
+        let gate = crate::services::tui_o::ownership::gate("claude");
+        gate.acquired();
+        let target = data.shared.channel_runtime(channel, &Codex).await.unwrap();
+        target.shared.settings.write().await.owner_user_id = Some(7);
+        let old = data.shared.mailbox(channel);
+        old.v2_ensure_channel(&data.shared.queue_persistence_context(&Claude), channel)
+            .await
+            .unwrap();
+        let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+        data.choose(channel, &Codex, std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        assert_eq!(
+            channel_selection(&pool, COMMAND_CHANNEL).await.unwrap(),
+            Some((Codex, None))
+        );
+        let first = COMMAND_CHANNEL + 21;
+        let api = SYNTHETIC_KEY_BASE + 2;
+        for id in [first, first + 1] {
+            old.v2_admit_ticket(
+                queue_item(COMMAND_CHANNEL, id, 7, 1, "late"),
+                id.to_string(),
+            )
+            .await
+            .unwrap();
+        }
+        old.v2_admit_ticket_with_context(
+            queue_item(COMMAND_CHANNEL, api, 7, 1, "api"),
+            "api".into(),
+            json!({"origin":"headless","source":"api","request_owner":7,"is_dm":false}),
+        )
+        .await
+        .unwrap();
+        let before = owner_wakes(channel);
+        data.shared.transfer_waiting(channel).await.unwrap();
+        let moved = list_waiting_inputs(&target.shared.mailbox(channel))
+            .await
+            .unwrap();
+        assert_eq!(
+            moved.iter().rev().map(|m| m.message_id).collect::<Vec<_>>(),
+            [first, first + 1]
+        );
+        let left = list_waiting_inputs(&old).await.unwrap();
+        assert_eq!(left.iter().map(|m| m.message_id).collect::<Vec<_>>(), [api]);
+        assert_eq!(owner_wakes(channel), before + 1);
+        data.shared.transfer_waiting(channel).await.unwrap();
+        assert_eq!(owner_wakes(channel), before + 1);
+        set_owner_wake_for_tests(channel, previous);
+        gate.lost();
+        pool.close().await;
+        db.drop().await;
+    });
 }
 
 #[test]
@@ -2413,12 +2713,41 @@ fn data_choose_before_first_message_inherits_parent_pg() {
         use crate::db::agents::{channel_selection, finish_switch};
         use crate::domain::provider::ProviderKind::{Antigravity, Claude, Codex};
         use crate::services::channel_roles::config_projection::remember_thread_parent;
+        use crate::services::chat::actions::config::{
+            ModelPickerAction, build_model_picker_components_from_snapshot,
+            effective_model_snapshot, parse_model_picker_custom_id,
+        };
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (data, _registry) = receiver_with_codex(&pool).await;
         let parent = ChannelId::new(COMMAND_CHANNEL);
         let child = ChannelId::new(COMMAND_CHANNEL + 131);
         let prepare = || std::future::ready(Ok(()));
+        let enabled = crate::config_live_reload::current().unwrap();
+        let mut off = (*enabled).clone();
+        off.discord = Default::default();
+        crate::config_live_reload::install(off);
+        let rows = build_model_picker_components_from_snapshot(
+            effective_model_snapshot(&data.shared, parent).await,
+            parent,
+            Claude,
+            None,
+            data.can_switch_ai(parent).await.unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        let menu = &json!(rows)[0]["components"][0]["custom_id"];
+        assert_eq!(
+            parse_model_picker_custom_id(menu.as_str().unwrap(), parent),
+            Some((ModelPickerAction::Select(Some(Claude)), parent))
+        );
+        assert!(data.choose(parent, &Codex, prepare()).await.is_err());
+        assert_eq!(
+            channel_selection(&pool, parent.get()).await.unwrap(),
+            Some((Claude, None))
+        );
+        crate::config_live_reload::install((*enabled).clone());
         assert!(data.can_switch_ai(parent).await.unwrap());
         assert!(!data.can_switch_ai(child).await.unwrap());
         data.choose(parent, &Codex, prepare())
@@ -2461,6 +2790,7 @@ fn split_gateway_receiver_completes_remote_provider_switch_pg() {
         let channel = ChannelId::new(id);
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         bind_command_channel(json!({"id": COMMAND_CHANNEL.to_string(), "tui_hosting":false}));
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
         let cap = Duration::from_secs(2);
         if let Ok(url) = std::env::var(WORKER) {
             let pool = crate::db::postgres::connect_test_pool(&url, "standby")

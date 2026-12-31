@@ -262,7 +262,7 @@ impl Rig {
             &self.root,
             &self.pool,
             (self.channel, self.channel),
-            (&self.session_key(), &self.owner.discord_token_hash),
+            (&self.session_key(), &self.owner.discord_token_hash, None),
             (request, resume, resident),
             ProviderExecutionContext::default(),
             (&transition, (&self.gate, self.epoch)),

@@ -553,7 +553,7 @@ impl Data {
         };
         let parent = session_runtime::known_thread_parent(channel).unwrap_or(channel.get());
         let owners = crate::db::agents::channel_owners_on(pool, parent).await?;
-        Ok(crate::db::agents::channel_switchable(&owners)
+        Ok(crate::db::agents::channel_switchable(&owners, None)
             .unwrap_or_else(|| settings::single_channel(ChannelId::new(parent))))
     }
 
@@ -586,7 +586,7 @@ impl Data {
             return prepare.await;
         }
         if !self.can_switch_ai(channel).await? {
-            return Err("채널 하나만 쓰는 에이전트에서 AI를 바꿀 수 있어요.".into());
+            return Err("이 채널에서는 AI를 바꿀 수 없어요.".into());
         }
         let source = if current == self.provider {
             self.shared.clone()

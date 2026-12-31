@@ -351,6 +351,15 @@ pub fn test_live_guard_after_shared_test_env_lock() -> TestLiveGuard {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn enable_channel_ai_switch_for_test() -> TestLiveGuard {
+    let guard = test_live_guard_after_shared_test_env_lock();
+    let mut config = current().as_deref().cloned().unwrap_or_default();
+    config.discord.channel_ai_switch = true;
+    install(config);
+    guard
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -89,6 +89,75 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
         .collect()
 }
 
+impl super::TranscriptMetadata<'_> {
+    #[cfg(feature = "test-support")]
+    pub fn completed_events_for_test(
+        output: &crate::services::agy_acp::relay::output::TurnOutput,
+    ) -> Vec<crate::db::session_transcripts::SessionTranscriptEvent> {
+        let rendered = render_body(output, Default::default());
+        Self {
+            final_start: rendered.final_start,
+            ..Self::default()
+        }
+        .events(
+            output.dialect.id(),
+            crate::db::turns::TerminalOutcome::Completed,
+            Some(&rendered.body),
+        )
+        .unwrap_or_default()
+    }
+}
+
+struct RenderedBody {
+    body: String,
+    posted: usize,
+    stripped: bool,
+    final_start: Option<usize>,
+}
+
+fn render_body(output: &TurnOutput, mut boundaries: BTreeSet<usize>) -> RenderedBody {
+    let full = &output.body;
+    boundaries.retain(|offset| full.is_char_boundary(*offset));
+    let split = boundaries.last().copied().unwrap_or(0);
+    let mut body = String::new();
+    let (mut start, mut posted, mut stripped) = (0, 0, false);
+    boundaries.insert(full.len());
+    let last = if output.dialect.streams() {
+        let end = full.trim_end().len();
+        output
+            .activity
+            .iter()
+            .rev()
+            .map(|(offset, _)| *offset)
+            .find(|offset| *offset < end)
+    } else {
+        boundaries.extend(output.activity.iter().map(|(offset, _)| *offset));
+        None
+    };
+    boundaries.extend(last);
+    let mut final_start = None;
+    for end in boundaries {
+        if end > start {
+            let (part, removed) = render_speech(output, &output.reply_text(start, end));
+            body.push_str(&part);
+            stripped |= removed;
+            start = end;
+        }
+        if Some(end) == last && !body.trim().is_empty() {
+            final_start = Some(body.len());
+        }
+        if end == split {
+            posted = body.len();
+        }
+    }
+    RenderedBody {
+        body,
+        posted,
+        stripped,
+        final_start,
+    }
+}
+
 fn render_speech(output: &TurnOutput, mut text: &str) -> (String, bool) {
     use pulldown_cmark::{Event, Parser, Tag};
     const OPEN: &str = "[System Message]:";
@@ -616,10 +685,11 @@ impl<'a> LiveReplay<'a> {
         {
             return self.seal(prompt, times, steering, quota);
         }
-        let start = self.posted_speech().last().copied().unwrap_or_default();
-        let display = if start < full.len() && full.is_char_boundary(start) {
-            let tail = prompt.output.reply_text(start, full.len());
-            let raw = render_speech(&prompt.output, &tail).0;
+        let rendered = render_body(&prompt.output, self.posted_speech());
+        let raw = rendered.body[rendered.posted..].to_owned();
+        let display = if raw.is_empty() {
+            None
+        } else {
             let turn = times.map(|(start, end)| {
                 (
                     prompt
@@ -631,8 +701,6 @@ impl<'a> LiveReplay<'a> {
             port.answer_display(self.lease.key.destination.get(), turn, &raw)
                 .await
                 .map(|display| (raw, display))
-        } else {
-            None
         };
         self.seal_with_display(prompt, times, steering, quota, display)
     }
@@ -696,28 +764,12 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let failure = prompt.failure.as_ref();
-        let full = &prompt.output.body;
-        let mut boundaries = self.posted_speech();
-        boundaries.retain(|offset| full.is_char_boundary(*offset));
-        let split = boundaries.last().copied().unwrap_or(0);
-        let mut body = String::new();
-        let (mut start, mut posted, mut stripped) = (0, 0, false);
-        boundaries.insert(full.len());
-        if !dialect.streams() {
-            boundaries.extend(prompt.output.activity.iter().map(|(offset, _)| *offset));
-        }
-        for end in boundaries {
-            if end > start {
-                let (part, removed) =
-                    render_speech(&prompt.output, &prompt.output.reply_text(start, end));
-                body.push_str(&part);
-                stripped |= removed;
-                start = end;
-            }
-            if end == split {
-                posted = body.len();
-            }
-        }
+        let RenderedBody {
+            mut body,
+            mut posted,
+            stripped,
+            final_start,
+        } = render_body(&prompt.output, self.posted_speech());
         if !body.trim().is_empty()
             && (!stripped || !crate::utils::format::is_no_reply_only(&body))
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
@@ -841,16 +893,21 @@ impl<'a> LiveReplay<'a> {
         if cancelled && let Some(pending) = &prompt.screen_pending {
             members.extend(pending);
         }
-        let plan = self.save_seal(
-            *last_seq,
+        let seal = Seal {
+            steered: members.into_iter().collect(),
+            key: self.lease.key,
+            last_seq: *last_seq,
             terminal,
+        };
+        let plan = self.save_seal(
+            seal,
             if silent {
                 String::new()
             } else {
                 with_notice(footer, restored, cancelled, outcome == Outcome::Completed)
             },
-            members.into_iter().collect(),
             Some(prompt),
+            final_start.filter(|_| answered && !silent && !prompt.compact),
             display,
         )?;
         if restored && dialect.streams() {
@@ -897,31 +954,35 @@ impl<'a> LiveReplay<'a> {
         if !self.cards().is_empty() {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, footer, Vec::new(), None, None)
+        self.save_failed(0, footer)
     }
 
     pub(super) fn seal_interrupted(&mut self, notice: &str) -> Result<Plan, Error> {
         let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
-        self.save_seal(1, Terminal::Failed, footer, Vec::new(), None, None)
+        self.save_failed(1, footer)
+    }
+
+    fn save_failed(&mut self, last_seq: u64, footer: String) -> Result<Plan, Error> {
+        let seal = Seal {
+            steered: Vec::new(),
+            key: self.lease.key,
+            last_seq,
+            terminal: Terminal::Failed,
+        };
+        self.save_seal(seal, footer, None, None, None)
     }
 
     fn save_seal(
         &mut self,
-        last_seq: u64,
-        terminal: Terminal,
+        seal: Seal,
         footer: String,
-        steered: Vec<u64>,
         prompt: Option<&RecordedPrompt>,
+        final_start: Option<usize>,
         display: Option<String>,
     ) -> Result<Plan, Error> {
         let output = prompt.map(|p| &p.output);
         let mut plan = Plan::record_with_display(
-            Seal {
-                steered,
-                key: self.lease.key,
-                last_seq,
-                terminal,
-            },
+            seal,
             self.origin,
             Some(footer),
             output.and_then(TurnOutput::token_usage),
@@ -947,6 +1008,8 @@ impl<'a> LiveReplay<'a> {
                     .map(|model| model.id.clone()),
                 spans,
                 thoughts,
+                final_start,
+                prompt.is_some_and(RecordedPrompt::permission_timeout),
             )
         })
         .map_err(damage)?;

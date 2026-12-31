@@ -106,7 +106,17 @@ fn instance_reentry_accepts_yaml_org_with_same_scope() {
     }
     let (_temp, root) = tests::fixture();
     let path = root.join("config/org.yaml");
-    let org = read_json(&path).unwrap();
+    let mut org = read_json(&path).unwrap();
+    for provider in ["claude", "codex"] {
+        org["agents"][provider]
+            .as_object_mut()
+            .unwrap()
+            .remove("auth_profile");
+    }
+    org["channels"]["by_id"] = serde_json::json!({
+        "21": {"agent":"claude","provider":"claude"},
+        "22": {"agent":"codex","provider":"codex"}
+    });
     let mut child = tests::command(&root);
     std::fs::write(&path, serde_yaml::to_string(&org).unwrap()).unwrap();
     let result = child
@@ -117,6 +127,17 @@ fn instance_reentry_accepts_yaml_org_with_same_scope() {
     tests::assert_single_test_passed(
         &result,
         "krx_config_unix_tests::environment_tests::instance_reentry_accepts_yaml_org_with_same_scope",
+    );
+    let mut changed = org.clone();
+    changed["channels"]["by_id"]["21"]["auth_profile"] = "test-codex".into();
+    std::fs::write(&path, serde_yaml::to_string(&changed).unwrap()).unwrap();
+    assert!(
+        load_instance_declaration(
+            &root.join("manifest.json"),
+            &root,
+            &root.join("config/agentdesk.yaml")
+        )
+        .is_err()
     );
     let mut changed = org;
     changed["provider_auth_profiles"]["test-codex"]["home"] =
@@ -1457,7 +1478,8 @@ fn codex_approval_is_scoped_to_the_test_channel_and_its_threads() {
         let expected = if mode == "enabled" {
             baseline.replace(
                 bypass,
-                "'--sandbox' 'read-only' '--ask-for-approval' 'on-request'",
+                "'--sandbox' 'read-only' '--ask-for-approval' 'on-request' \
+                 '-c' 'features.code_mode.default_exec_yield_time_ms=86400000'",
             )
         } else {
             baseline

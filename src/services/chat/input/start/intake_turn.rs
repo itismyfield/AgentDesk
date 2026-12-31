@@ -1088,14 +1088,16 @@ impl TurnStart<'_> {
             && !reset;
         let resume = agy_resume.as_deref().or(session.session_id.as_deref());
         let parent = self.parent.map_or(channel, |(id, _)| *id);
-        let fixed = match pool {
-            Some(pool) => crate::db::agents::channel_owners_on(pool, parent.get())
-                .await
-                .map_or(true, |owners| {
-                    crate::db::agents::channel_switchable(&owners) == Some(false)
-                }),
-            None => false,
-        };
+        use crate::db::agents::{channel_owners_on, channel_switchable};
+        let fixed = channel_switchable(&[], None) == Some(false)
+            || match pool {
+                Some(pool) => channel_owners_on(pool, parent.get())
+                    .await
+                    .map_or(true, |owners| {
+                        channel_switchable(&owners, None) == Some(false)
+                    }),
+                None => false,
+            };
         let skip_history = self.compact || self.opening;
         let mut recent = if fixed {
             if self.compact {
@@ -1436,12 +1438,15 @@ impl TurnStart<'_> {
         let resident = owner.as_ref().and_then(OwnerTurn::resident);
         #[cfg(windows)]
         let resident = None;
-        let (recorded, host): (_, TurnHost) = if resident.is_some()
+        let lane_review = session.project.as_ref().and_then(|p| p.lane_review);
+        let (recorded, host): (_, TurnHost) = if lane_review.is_some()
+            || resident.is_some()
             || self.recorded.is_some()
             || uses_relay(provider, channel.get())
         {
             let handoff = match self.recorded {
-                Some(candidate) => {
+                Some(mut candidate) => {
+                    candidate.lane_review = lane_review;
                     candidate.stamp_target(&mut turn);
                     let input = agy_recorded::Input {
                         resident,

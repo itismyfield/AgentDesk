@@ -140,8 +140,7 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Resul
     let mut user = serenity::User::default();
     user.id = serenity::UserId::new(OWNER);
     let clear = |cmd: ClearCommand| cmd.clear_all(&io, &rig.data, channel, &user);
-    let run =
-        |cmd: ClearCommand| cmd.run(&io, shared, &rig.data.provider, channel, OWNER, Vec::new());
+    let run = |cmd: ClearCommand| cmd.run(&io, shared, &rig.data.provider, channel, OWNER);
     match path {
         Slash | Text | Background | Notice | Scheduled | Failed | Retry => {
             if path == Background {
@@ -196,7 +195,7 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
     use Path::*;
     use ProviderKind::{Antigravity, Claude, Codex};
     use discord_mock::{BOT_ID, DiscordMockState, history_message_json};
-    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let rig = Rig::switching().await;
     ready_gateway_for_test(rig.shared(), rig.ctx.clone());
     let pool = &rig.pool;
     let paths = [
@@ -298,7 +297,7 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
                 msg["message_reference"] = reference(first - 2);
                 msg["referenced_message"] = notice;
                 let reply = serde_json::from_value(msg)?;
-                let quote = build_reply_context(&ctx.http, pg, channel, &reply)
+                let quote = build_reply_context(&ctx.http, channel, &reply)
                     .await
                     .unwrap();
                 assert!(quote.contains("notice-card"), "{quote}");

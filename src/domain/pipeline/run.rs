@@ -6,7 +6,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::definition::{
-    Candidate, Criterion, DEFAULT_CLASS, Definition, OutputKind, Stage, ToolCall,
+    Candidate, Criterion, DEFAULT_CLASS, Definition, LandingRules, OutputKind, Stage, ToolCall,
+    WorkspaceConfig,
 };
 use crate::domain::decision_options::AskOption;
 
@@ -232,6 +233,13 @@ impl Failure {
 }
 
 impl Executor {
+    pub fn landing_rules<'a>(&self, by: &'a WorkspaceConfig) -> Option<&'a LandingRules> {
+        let tool = self.tool()?;
+        by.landing_rules
+            .as_ref()
+            .filter(|rules| rules.tools.contains(tool))
+    }
+
     pub fn tool(&self) -> Option<&String> {
         match self {
             Self::Tool(call) => Some(&call.tool),

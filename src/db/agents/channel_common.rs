@@ -4,6 +4,7 @@ use anyhow::Result;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 
+use super::channel_switchable;
 use crate::db::{normalized_opt, postgres::shared_config::Setting};
 use crate::domain::provider::ProviderKind;
 
@@ -55,15 +56,14 @@ impl AgentChannelBindings {
         }
     }
 
-    pub fn sole_channel(&self) -> Option<&str> {
-        let mut channels = self.channel_values();
-        let first = channels.next()?;
-        channels.all(|id| id == first).then_some(first)
+    pub fn switchable_channel(&self) -> Option<&str> {
+        (channel_switchable(std::slice::from_ref(self), None) == Some(true))
+            .then(|| self.channel_values().next())?
     }
 
     pub fn bound_parent_channel(&self, provider: &ProviderKind) -> Option<String> {
         if provider.is_supported()
-            && let Some(channel) = self.sole_channel()
+            && let Some(channel) = self.switchable_channel()
         {
             return Some(channel.to_owned());
         }
@@ -177,8 +177,10 @@ impl AgentChannelBindings {
     }
 
     pub fn primary_channel(&self) -> Option<String> {
-        if self.selected.is_some() {
-            return self.sole_channel().map(str::to_owned);
+        if self.selected.is_some()
+            && let Some(channel) = self.switchable_channel()
+        {
+            return Some(channel.to_owned());
         }
         self.resolved_primary_provider_kind()
             .and_then(|provider| self.provider_specific_channel(&provider))
@@ -202,7 +204,7 @@ impl AgentChannelBindings {
         matches: impl Fn(&str) -> bool,
     ) -> Option<ProviderKind> {
         if let Some(requested) = requested.filter(|p| p.is_supported())
-            && self.sole_channel().is_some_and(&matches)
+            && self.switchable_channel().is_some_and(&matches)
         {
             return Some(requested.clone());
         }
@@ -211,7 +213,7 @@ impl AgentChannelBindings {
 
     pub fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind> {
         if let Some(selected) = self.previous.as_ref().or(self.selected.as_ref())
-            && self.sole_channel().is_some_and(&matches)
+            && self.switchable_channel().is_some_and(&matches)
         {
             return Some(selected.clone());
         }
@@ -221,6 +223,14 @@ impl AgentChannelBindings {
     pub fn configured_provider_for_channel(
         &self,
         matches: impl Fn(&str) -> bool,
+    ) -> Option<ProviderKind> {
+        self.provider_for_binding(matches, || self.primary_provider_kind())
+    }
+
+    pub(super) fn provider_for_binding(
+        &self,
+        matches: impl Fn(&str) -> bool,
+        default: impl FnOnce() -> Option<ProviderKind>,
     ) -> Option<ProviderKind> {
         let legacy = [
             (ProviderKind::Claude, self.discord_channel_cc.as_deref()),
@@ -242,7 +252,7 @@ impl AgentChannelBindings {
             self.discord_channel_id
                 .as_deref()
                 .filter(|c| matches(c.trim()))
-                .and_then(|_| self.primary_provider_kind())
+                .and_then(|_| default())
         })
     }
 

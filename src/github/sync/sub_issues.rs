@@ -170,6 +170,18 @@ impl Event {
 }
 
 impl Child {
+    fn landing_metrics(&self) -> Option<Value> {
+        let has = |name: &str| self.labels.nodes.iter().any(|label| label["name"] == name);
+        let mut metrics = Vec::new();
+        if has("measure:speed") {
+            metrics.push("latency_ms");
+        }
+        if has("measure:memory") {
+            metrics.push("memory_bytes");
+        }
+        (!metrics.is_empty() || has("measure:none")).then(|| json!(metrics))
+    }
+
     fn priority(&self) -> Option<Priority> {
         self.labels
             .nodes
@@ -465,6 +477,10 @@ async fn follow(
             issue_number: Some(child.number),
             closes_issue: true,
             priority: child.priority(),
+            input: child
+                .landing_metrics()
+                .map(|metrics| Map::from_iter([("landing_metrics".to_owned(), metrics)]))
+                .unwrap_or_default(),
             ..ItemInput::default()
         };
         return match items::add(conn, project, input, ACTOR, true).await {
@@ -539,6 +555,13 @@ async fn follow(
 
 fn changes(item: &Item, child: &Child) -> Map<String, Value> {
     let mut changes = Map::new();
+    if item.spec.input["landing_metrics"].is_null()
+        && let Some(metrics) = child.landing_metrics()
+    {
+        let mut input = item.spec.input.clone();
+        input["landing_metrics"] = metrics;
+        changes.insert("input".to_owned(), input);
+    }
     if item.title != child.title {
         changes.insert("title".to_owned(), json!(child.title));
     }

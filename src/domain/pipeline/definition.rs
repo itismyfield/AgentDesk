@@ -467,9 +467,19 @@ impl Stage {
         }
     }
 
+    pub fn single_data_output(&self) -> Option<&str> {
+        let outputs = &self.maker()?.outputs;
+        let (name, kind) = outputs.first_key_value()?;
+        (self.drafts() == 1 && outputs.len() == 1 && *kind == OutputKind::Data).then_some(name)
+    }
+
     pub fn commits(&self) -> bool {
         let mut kinds = self.maker().into_iter().flat_map(|by| by.outputs.values());
         kinds.any(|kind| *kind == OutputKind::Commit)
+    }
+
+    pub fn implements(&self) -> bool {
+        matches!(self.run, Work::Agent { .. }) && self.commits()
     }
 
     pub(super) fn takes_best(&self) -> bool {

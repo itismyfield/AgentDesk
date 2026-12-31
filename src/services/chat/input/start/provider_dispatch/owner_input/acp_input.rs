@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::retry_wait::RetryCause;
 use crate::services::agy_acp::recorded_steering::active_for;
 use crate::services::chat::agy_delivery::pending_for;
 use crate::services::chat::input::start::intake_turn::replay_start::OwnedEnd;
@@ -249,35 +248,69 @@ impl OwnerTurn {
             OwnedEnd::Cancelled => {
                 return self.finish_claim(QueueOwner::cancel_claimed_locally).await;
             }
-            OwnedEnd::SetupFailed(reason) => {
-                use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED};
-                let problem = match reason.as_str() {
-                    MISSING_ADAPTER | "고정 버전 통신 프로그램을 설치하고 초기화를 확인하세요." => {
-                        Some("adapter_missing")
-                    }
-                    crate::services::agy_acp::RESTRICTED_TOOLS => Some("restricted_tools"),
-                    NODE_REQUIRED | "Node.js 22 이상이 필요해요." => Some("node_required"),
-                    "agy recorded placement has another provider"
-                    | "this provider has no recorded ACP launch"
-                    | "no official protocol" => Some("unsupported_provider"),
-                    why if why.contains("CLI not found") => Some("cli_missing"),
-                    why if why.contains(" CLI ") && why.contains("이상이 필요해요") => {
-                        Some("cli_version")
-                    }
-                    _ => None,
-                };
-                let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-                let entered = self.mailbox.v2_request(move |slot| {
-                    let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    owner.retry_claimed((&front, number), RetryCause::AcpSetup, now, problem)
-                });
-                if let Err(error) = entered.await {
-                    tracing::warn!(message_id = self.claim.front().1.message_id, %error, "agy setup retry not recorded");
-                }
-                Err(Failure::veto(NoKey::new(Cause::AcpSetup, reason)))
-            }
         };
         let _ = self.settled.send(result);
+    }
+
+    pub async fn setup_failed(self, reason: String) -> Option<&'static str> {
+        use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED};
+        let (front, number) = (self.claim.front().clone(), self.claim.number());
+        let problem = match reason.as_str() {
+            why if why.contains("provider auth profile resolution failed") => Some("auth_profile"),
+            MISSING_ADAPTER | "고정 버전 통신 프로그램을 설치하고 초기화를 확인하세요." => {
+                Some("adapter_missing")
+            }
+            crate::services::agy_acp::RESTRICTED_TOOLS => Some("restricted_tools"),
+            NODE_REQUIRED | "Node.js 22 이상이 필요해요." => Some("node_required"),
+            "agy recorded placement has another provider"
+            | "this provider has no recorded ACP launch"
+            | "no official protocol" => Some("unsupported_provider"),
+            why if why.contains("CLI not found") => Some("cli_missing"),
+            why if why.contains(" CLI ") && why.contains("이상이 필요해요") => {
+                Some("cli_version")
+            }
+            _ => None,
+        };
+        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let entered = self.mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            owner.retry_setup_claimed((&front, number), now, problem)
+        });
+        let first = entered.await.unwrap_or_else(|error| {
+            tracing::warn!(
+                message_id = self.claim.front().1.message_id, %error, "agy setup retry not recorded"
+            );
+            false
+        });
+        let _ = self
+            .settled
+            .send(Err(Failure::veto(NoKey::new(Cause::AcpSetup, reason))));
+        if !first || !matches!(self.origin, InputOrigin::Discord) {
+            return None;
+        }
+        Some(match problem {
+            Some("auth_profile") => {
+                "선택한 AI의 계정 설정을 확인할 수 없어 글을 대기열에 두었어요. 설정을 확인해 주세요. 자동으로 다시 시도합니다."
+            }
+            Some("adapter_missing") => {
+                "공식 통신 프로그램을 찾지 못했어요. 설치 상태를 확인해 주세요. 자동으로 다시 시도합니다."
+            }
+            Some("restricted_tools") => {
+                "읽기 전용 설정 때문에 AI를 시작하지 못했어요. 실행 설정을 확인해 주세요. 자동으로 다시 시도합니다."
+            }
+            Some("node_required") => {
+                "AI를 시작하려면 Node.js 22 이상이 필요해요. 자동으로 다시 시도합니다."
+            }
+            Some("unsupported_provider") => {
+                "선택한 AI가 공식 통신을 지원하지 않아요. AI 설정을 확인해 주세요. 자동으로 다시 시도합니다."
+            }
+            Some("cli_missing" | "cli_version") => {
+                "AI 실행 프로그램의 설치 상태와 버전을 확인해 주세요. 자동으로 다시 시도합니다."
+            }
+            _ => {
+                "AI가 대화를 시작할 준비를 마치지 못해 글을 대기열에 두었어요. 자동으로 다시 시도합니다."
+            }
+        })
     }
 }
 

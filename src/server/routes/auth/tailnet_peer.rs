@@ -11,10 +11,7 @@ pub(in crate::server::routes) fn is_tailnet_peer(peer: Option<SocketAddr>) -> bo
     }
 }
 
-pub(super) fn behind_local_proxy(
-    peer: SocketAddr,
-    headers: &axum::http::HeaderMap,
-) -> Option<SocketAddr> {
+fn behind_local_proxy(peer: SocketAddr, headers: &axum::http::HeaderMap) -> Option<SocketAddr> {
     let mut sources = headers.get_all("x-forwarded-for").iter();
     let Some(source) = sources.next() else {
         return Some(peer);
@@ -30,6 +27,9 @@ pub(in crate::server::routes) async fn from_registered_node(
     headers: &axum::http::HeaderMap,
 ) -> bool {
     let Some(pool) = caller.pg_pool.as_ref() else {
+        return false;
+    };
+    let Some(peer) = behind_local_proxy(peer, headers) else {
         return false;
     };
     is_tailnet_peer(Some(peer))

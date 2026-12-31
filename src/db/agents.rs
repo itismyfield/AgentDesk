@@ -52,6 +52,7 @@ pub async fn begin_definition_edit_pg(
 pub enum DefinitionWrite<'a> {
     Create,
     Refresh,
+    SetProvider,
     Onboard {
         description: Option<&'a str>,
         system_prompt: Option<&'a str>,
@@ -70,7 +71,14 @@ pub async fn upsert_agent_from_config_pg(
         } => (description, system_prompt),
         _ => (None, None),
     };
-    sqlx::query(
+    let prior = if matches!(write, DefinitionWrite::Create) {
+        None
+    } else {
+        load_agent_channel_bindings_on(&mut *connection, agent.id)
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    let written = sqlx::query(
         "INSERT INTO agents (
             id, name, name_ko, provider, avatar_emoji,
             discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx,
@@ -109,10 +117,52 @@ pub async fn upsert_agent_from_config_pg(
     .bind(prompt)
     .bind(matches!(write, DefinitionWrite::Onboard { .. }))
     .bind(matches!(write, DefinitionWrite::Create))
-    .execute(connection)
+    .execute(&mut *connection)
     .await
     .map(|result| result.rows_affected() == 1)
-    .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))
+    .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))?;
+    if written
+        && let Some(before) = prior
+        && let Some(old) = before
+            .configured_provider_kind()
+            .filter(ProviderKind::is_supported)
+        && let Some(target) =
+            ProviderKind::from_str(agent.provider).filter(ProviderKind::is_supported)
+        && (old != target || matches!(write, DefinitionWrite::SetProvider))
+        && let Some(channel) = before.switchable_channel()
+        && let Ok(id) = channel.parse::<u64>()
+        && id > 0
+        && let Some(after) = load_agent_channel_bindings_on(&mut *connection, agent.id)
+            .await
+            .map_err(|e| e.to_string())?
+        && after.switchable_channel() == Some(channel)
+    {
+        change_channel_default(connection, id, old, target)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(written)
+}
+
+async fn change_channel_default(
+    db: &mut PgConnection,
+    id: u64,
+    old: ProviderKind,
+    target: ProviderKind,
+) -> Result<()> {
+    let key = id.to_string();
+    let address = Setting("channel_ai", &key);
+    let saved = address.lock_preference(db).await?;
+    let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
+    let selected = selection_from(&state)?;
+    let current = selected.as_ref().map_or(&old, |s| &s.0);
+    if current != &target {
+        choose_channel_ai(&mut state, current, &target);
+        clear_auto_assignment(&mut state);
+        address.put(&mut *db, &state.to_string(), true).await?;
+        wake_switch_receiver(db, id).await?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -227,6 +277,8 @@ mod tests {
     #[tokio::test]
     async fn only_one_bound_channel_can_switch_and_retain_an_ai_pg() -> Result<()> {
         use ProviderKind::{Claude, Codex};
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         insert_agent_channels_for_tests(&pool, "pair", Some("101"), Some("102")).await;
@@ -324,6 +376,8 @@ mod tests {
             RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
         };
         use ProviderKind::{Claude, Codex};
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         insert_agent_channels_for_tests(&pool, "auto-solo", Some("103"), None).await;
@@ -508,6 +562,8 @@ mod tests {
     async fn fixed_channels_can_choose_models_but_cannot_change_company_automatically_pg()
     -> Result<()> {
         use ProviderKind::{Claude, Codex};
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         insert_agent_channels_for_tests(&pool, "auto-pair", Some("101"), Some("102")).await;
@@ -584,12 +640,44 @@ mod tests {
 
 use crate::db::postgres::shared_config::Setting;
 
-pub fn channel_switchable(owners: &[AgentChannelBindings]) -> Option<bool> {
+pub fn channel_switchable(
+    owners: &[AgentChannelBindings],
+    config: Option<&crate::config::Config>,
+) -> Option<bool> {
+    let live = crate::config_live_reload::current();
+    if !config
+        .or(live.as_deref())
+        .is_some_and(|c| c.discord.channel_ai_switch)
+    {
+        return Some(false);
+    }
     match owners {
         [] => None,
-        [owner] => Some(owner.sole_channel().is_some()),
+        [owner] => {
+            let mut channels = owner.channel_values();
+            Some(
+                channels
+                    .next()
+                    .is_some_and(|first| channels.all(|id| id == first)),
+            )
+        }
         _ => Some(false),
     }
+}
+
+fn fixed_channel_provider(
+    owners: &[AgentChannelBindings],
+    parent: u64,
+    initial: &ProviderKind,
+) -> Option<ProviderKind> {
+    (channel_switchable(owners, None) == Some(false)).then(|| {
+        let key = parent.to_string();
+        match owners {
+            [owner] => owner.provider_for_binding(|id| id == key, || None),
+            _ => None,
+        }
+        .unwrap_or_else(|| initial.clone())
+    })
 }
 
 pub async fn check_channel_choice<'e>(
@@ -664,9 +752,9 @@ pub async fn resolve_channel_ai(
     let saved = address.lock_preference(&mut tx).await?;
     let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
     let owners = channel_owners_on(&mut *tx, parent).await?;
-    let fixed = channel_switchable(&owners) == Some(false);
+    let fixed = fixed_channel_provider(&owners, parent, initial);
     let missing = state["provider"].is_null();
-    if missing {
+    if missing && fixed.is_none() {
         let parent_key = parent.to_string();
         let inherited = if parent == id {
             None
@@ -680,17 +768,11 @@ pub async fn resolve_channel_ai(
             .into();
     }
     let mut reset = false;
-    if fixed {
+    if let Some(provider) = fixed {
         anyhow::ensure!(
             change.is_none(),
             "여러 채널을 쓰는 에이전트는 AI를 바꿀 수 없어요."
         );
-        let key = parent.to_string();
-        let provider = match owners.as_slice() {
-            [owner] => owner.provider_for_channel(|id| id == key),
-            _ => None,
-        }
-        .unwrap_or_else(|| initial.clone());
         reset = state["provider"] != provider.as_str() || !state["previous"].is_null();
         state["provider"] = provider.as_str().into();
         state["previous"] = Value::Null;

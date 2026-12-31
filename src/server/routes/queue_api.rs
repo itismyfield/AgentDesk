@@ -384,6 +384,7 @@ mod cancel_queue_preserve_pg_tests {
             crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
         let handle = mailboxes.handle(channel);
         handle.v2_adopt(path, namespace).await.unwrap();
+        let app = registered_app(&pool, &shared).await;
         for (id, context) in [
             (
                 41_u64,
@@ -398,8 +399,20 @@ mod cancel_queue_preserve_pg_tests {
             let ticket = format!("t-{id}");
             let admitted = handle.v2_admit_ticket_with_context(item, ticket, context);
             admitted.await.unwrap();
+            if id == 41 {
+                let request = Request::builder()
+                    .uri(format!("/channels/{}/queued-inputs", channel.get()))
+                    .header(header::AUTHORIZATION, format!("Bearer {AUTH_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["count"], 1, "{body}");
+                assert_eq!(body["inputs"][0]["message_id"], id.to_string());
+            }
         }
-        let app = registered_app(&pool, &shared).await;
         let fence = serde_json::json!({"requester_agent_id": "requester",
             "delegation_origin_id": origin});
         let stop = || async {

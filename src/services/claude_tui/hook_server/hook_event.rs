@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 pub use crate::services::agent_protocol::choice::{
-    CHOICE_REQUESTS, ChoiceRequest, permission_open,
+    CHOICE_REQUESTS, ChoiceRequest, permission_open, permission_stopped,
 };
 use crate::services::agent_protocol::choice::{Pending, stop_pending};
 use chrono::{DateTime, Utc};
@@ -277,16 +277,18 @@ impl Drop for Open {
     }
 }
 
-pub fn permission_channels() -> Vec<u64> {
+pub fn permission_channels(provider: &str) -> Vec<u64> {
     CHOICE_REQUESTS
         .borrow()
         .live
         .values()
+        .filter(|p| p.provider == provider)
         .map(|p| p.channel)
         .collect()
 }
 
 pub fn permission(
+    provider: &str,
     channel: u64,
     preferred: Option<&str>,
 ) -> Option<(String, (u64, String, ChoiceRequest))> {
@@ -294,7 +296,7 @@ pub fn permission(
     let (&seq, p) = requests
         .live
         .iter()
-        .filter(|(_, p)| p.channel == channel)
+        .filter(|(_, p)| p.provider == provider && p.channel == channel)
         .min_by_key(|(_, p)| Some(p.id.as_str()) != preferred)?;
     Some((p.nonce.clone(), (seq, p.id.clone(), p.question.clone())))
 }
@@ -353,7 +355,7 @@ impl Permission {
         {
             return None;
         }
-        let path = context_path("claude", &ctx.execution_nonce)
+        let path = context_path(&ctx.provider, &ctx.execution_nonce)
             .ok()?
             .with_extension(format!("{uuid}.key"));
         let mut key = [0; 32];
@@ -386,13 +388,14 @@ impl Permission {
 }
 
 pub(super) async fn ask(
-    nonce: &str,
+    ctx: &BindingContext,
     channel: u64,
     p: Value,
     live: Permission,
     current: impl Fn() -> bool,
 ) -> Option<Value> {
     use serde_json::json;
+    let nonce = &ctx.execution_nonce;
     let Some(name) = p["tool_name"].as_str().filter(|n| !n.is_empty()) else {
         return Some(json!({}));
     };
@@ -418,6 +421,10 @@ pub(super) async fn ask(
             Some("deny".into()),
         )
     };
+    let unanswered = || match ctx.provider.as_str() {
+        "codex" if current() => live.reply(input, "deny".into()),
+        _ => Some(json!({})),
+    };
     let (sender, mut rx) = tokio::sync::oneshot::channel();
     let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
     let mut stopped = false;
@@ -432,6 +439,7 @@ pub(super) async fn ask(
         requests.live.insert(
             open.0,
             Pending {
+                provider: ctx.provider.clone(),
                 channel,
                 id: live.id.clone(),
                 started: live.started,
@@ -443,7 +451,7 @@ pub(super) async fn ask(
         );
         true
     }) {
-        return stopped.then(|| json!({}));
+        return if stopped { unanswered() } else { None };
     }
     loop {
         tokio::select! {
@@ -458,5 +466,5 @@ pub(super) async fn ask(
             _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => if !current() { break; }
         }
     }
-    Some(json!({}))
+    unanswered()
 }

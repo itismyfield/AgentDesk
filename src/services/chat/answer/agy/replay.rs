@@ -182,7 +182,9 @@ pub(super) fn transcript_start(source: &TranscriptSource) -> Option<chrono::Date
 
 #[derive(Default)]
 pub struct TranscriptMetadata<'a> {
-    model: Option<&'a str>,
+    pub(super) model: Option<&'a str>,
+    pub(super) final_start: Option<usize>,
+    pub(super) permission_timeout: bool,
     pub(super) answer: Option<u64>,
     pub(super) events: Vec<SessionTranscriptEvent>,
 }
@@ -235,6 +237,8 @@ impl<'a> TranscriptMetadata<'a> {
         events.sort_by_key(|(position, _)| *position);
         Self {
             model: recorded.model.as_deref(),
+            final_start: recorded.final_start,
+            permission_timeout: recorded.permission_timeout,
             answer: None,
             events: events.into_iter().map(|(_, event)| event).collect(),
         }
@@ -242,19 +246,31 @@ impl<'a> TranscriptMetadata<'a> {
 
     pub fn events(
         self,
+        provider: &str,
         outcome: crate::db::turns::TerminalOutcome,
         body: Option<&str>,
     ) -> Option<Vec<SessionTranscriptEvent>> {
+        let body = body.and_then(|text| text.get(self.final_start.unwrap_or_default()..));
         let body = body.filter(|text| text.chars().any(|c| c != '\0' && !c.is_whitespace()));
         let mut events = self.events;
+        if self.permission_timeout {
+            events.push(SessionTranscriptEvent::permission_timeout());
+        }
         if events.is_empty() && body.is_none() {
             return None;
         }
         if outcome == crate::db::turns::TerminalOutcome::Completed
             && let Some(body) = body
         {
+            if provider == "codex" {
+                events.push(SessionTranscriptEvent {
+                    content: body.to_owned(),
+                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
+                });
+            }
             events.push(SessionTranscriptEvent {
                 content: body.to_owned(),
+                status: matches!(provider, "claude" | "codex").then(|| "success".to_owned()),
                 model: self.model.map(str::to_owned),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
             });
@@ -506,6 +522,10 @@ impl<'a> Replay<'a> {
                             text: body.to_owned(),
                             through_ms: joined.copied().map(input_ms),
                             origin: recorded.output_origin.clone(),
+                            after_turn_id: Some(crate::db::turns::discord_turn_id(
+                                lease.key.destination.get(),
+                                lease.key.id.get(),
+                            )),
                         }),
                     );
                 }
@@ -553,17 +573,12 @@ impl<'a> Replay<'a> {
                 )
                 .await
             }
-            Some(Stage::Queue) => {
-                self.project(
-                    async {
-                        match projection.wake_queue(lease).await? {
-                            QueueEvidence::CheckedEmpty | QueueEvidence::DurableHandoff => Ok(()),
-                        }
-                    },
-                    Stage::Complete,
-                )
-                .await
-            }
+            Some(Stage::Queue) => match projection.wake_queue(lease).await {
+                Ok(QueueEvidence::CheckedEmpty | QueueEvidence::DurableHandoff) => {
+                    self.commit(|state| state.ended = Some(Stage::Complete))
+                }
+                Err(reason) => Ok(Progress::Held(reason)),
+            },
             Some(Stage::Complete | Stage::Cleared) => Ok(Progress::Complete),
         }
     }

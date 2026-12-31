@@ -5,10 +5,11 @@ use crate::services::provider::runtime::ProviderRuntimeExt;
 pub fn single_channel(id: ChannelId) -> bool {
     let key = id.to_string();
     crate::config_live_reload::current().is_some_and(|cfg| {
-        cfg.agents.iter().any(|agent| {
-            let mut targets = agent.channels.iter().filter_map(|(_, c)| c.channel_id());
-            targets.next().as_ref() == Some(&key) && targets.all(|other| other == key)
-        })
+        crate::db::agents::channel_switchable(&[], Some(&cfg)) != Some(false)
+            && cfg.agents.iter().any(|agent| {
+                let mut targets = agent.channels.iter().filter_map(|(_, c)| c.channel_id());
+                targets.next().as_ref() == Some(&key) && targets.all(|other| other == key)
+            })
     })
 }
 

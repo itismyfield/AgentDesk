@@ -109,6 +109,9 @@ pub(crate) static ORG_PROFILE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mute
 pub(crate) fn persist_org_document(path: &Path, document: &OrgDocument) -> Result<(), String> {
     let rendered = serde_yaml::to_string(document)
         .map_err(|e| format!("Failed to serialize '{}': {e}", path.display()))?;
+    if !document.agents.is_empty() {
+        crate::services::org_catalog::validate_org_edit(path, &rendered)?;
+    }
     crate::domain::atomic_write::prepare(path, &rendered)
         .and_then(|prepared| prepared.publish())
         .map_err(|failed| {

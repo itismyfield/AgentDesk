@@ -188,14 +188,13 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
             .unwrap()
             .contains("fixture-command-value")
     );
-    let other = "/api/agents/audit-fixture/prompt-audit?provider=antigravity";
-    let (status, bytes) = get(&router, other, true).await;
-    assert_eq!(status, StatusCode::OK);
-    let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(response["origin"], "unavailable");
-    assert_eq!(response["sections"], json!([]));
     for (path, authenticated, expected) in [
         (agy_uri, false, StatusCode::UNAUTHORIZED),
+        (
+            "/api/agents/audit-fixture/prompt-audit?provider=antigravity",
+            true,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         (uri, false, StatusCode::UNAUTHORIZED),
         (
             "/api/agents/missing/prompt-audit",

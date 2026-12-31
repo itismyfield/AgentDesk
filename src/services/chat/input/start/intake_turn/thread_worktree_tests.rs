@@ -6,7 +6,7 @@ use crate::services::chat::make_shared_data_for_tests_with_storage;
 use crate::services::git::GitCommand;
 use std::path::Path;
 
-fn repository(root: &Path) -> anyhow::Result<String> {
+fn repository(root: &Path) -> anyhow::Result<(String, crate::config_live_reload::TestLiveGuard)> {
     let repo = root.join("project");
     std::fs::create_dir(&repo)?;
     let repo = repo.to_str().unwrap();
@@ -25,12 +25,14 @@ fn repository(root: &Path) -> anyhow::Result<String> {
             .run_text()
             .unwrap();
     }
-    crate::services::chat::agentdesk_config::write_bindings_for_test(
-        root,
+    let guard = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+    config.agents = serde_json::from_value(
         serde_json::json!([{"id":"thread","name":"Thread","provider":"claude",
             "channels":{"claude":{"id":"1255100","workspace":repo}}}]),
-    );
-    Ok(repo.to_owned())
+    )?;
+    crate::config_live_reload::install(config);
+    Ok((repo.to_owned(), guard))
 }
 
 async fn start(
@@ -98,7 +100,7 @@ async fn thread_worktree_switch_keeps_uncommitted_files_pg() -> anyhow::Result<(
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let repo = repository(root.path())?;
+    let (repo, _switch) = repository(root.path())?;
     let node = crate::services::platform::resolve_self_instance_id_without_config();
     for (id, from, to) in [(1255101, Claude, Codex), (1255102, Codex, Claude)] {
         let (tree, _) = create_git_worktree(&repo, &id.to_string(), from.as_str()).unwrap();
@@ -138,7 +140,7 @@ async fn thread_worktree_fallback_notifies_once_pg() -> anyhow::Result<()> {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let repo = repository(root.path())?;
+    let (repo, _switch) = repository(root.path())?;
     let local = crate::services::platform::resolve_self_instance_id_without_config();
     for (id, node, status) in [
         (1255103, "elsewhere", "idle"),
@@ -185,7 +187,7 @@ async fn thread_worktree_survives_source_retirement_pg() -> anyhow::Result<()> {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let repo = repository(root.path())?;
+    let (repo, _switch) = repository(root.path())?;
     let node = crate::services::platform::resolve_self_instance_id_without_config();
     let id = 1255106;
     let (tree, _) = create_git_worktree(&repo, &id.to_string(), "claude").unwrap();

@@ -107,10 +107,10 @@ pub(super) fn routine_bot_http(state: &AppState) -> Option<&dyn RoutineBotHttpPo
 }
 
 pub(super) fn routine_discord_logger(state: &AppState) -> AppResult<RoutineDiscordLogger> {
-    Ok(build_routine_discord_logger(
-        routine_pool(state)?,
-        state.health_registry.clone(),
-    ))
+    Ok(
+        build_routine_discord_logger(routine_pool(state)?, state.health_registry.clone())
+            .with_failure_threshold(state.config.routines.max_consecutive_failures),
+    )
 }
 
 pub(super) async fn log_run(
@@ -119,12 +119,7 @@ pub(super) async fn log_run(
     outcome: &RoutineRunOutcome,
 ) -> AppResult<RoutineDiscordLogStatus> {
     let logger = routine_discord_logger(state)?;
-    let discord_log = logger.log_run_outcome(routines.store(), outcome).await;
-    let threshold = state.config.routines.max_consecutive_failures;
-    logger
-        .alert_consecutive_failures(routines.store(), outcome, threshold)
-        .await;
-    Ok(discord_log)
+    Ok(logger.log_run_outcome(routines.store(), outcome).await)
 }
 
 pub(super) fn request_error(error: RoutineRequestError) -> AppError {

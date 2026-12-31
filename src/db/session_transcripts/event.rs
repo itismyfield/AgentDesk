@@ -78,6 +78,14 @@ impl SessionTranscriptEvent {
         }
     }
 
+    pub fn permission_timeout() -> Self {
+        Self {
+            status: Some("permission_timeout".into()),
+            summary: Some("권한 요청에 답이 없어 턴이 중단됐습니다.".into()),
+            ..Self::new(SessionTranscriptEventKind::System)
+        }
+    }
+
     pub fn redacted_thinking() -> Self {
         Self {
             status: Some("info".to_string()),

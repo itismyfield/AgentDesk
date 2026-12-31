@@ -35,6 +35,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.bots.*.agent` | restart | `src/services/chat/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
 | `discord.bots.*.auth` | restart | `src/services/chat/settings/read.rs` load_bot_settings (channel access and mention lists update live in owner_cleanup) |
 | `discord.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
+| `discord.channel_ai_switch` | live | `src/db/agents.rs` channel_switchable |
 | `discord.decisions` | live | `src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run) |
 | `discord.dm_default_agent` | live | `src/config/discord.rs` ignore_retired_dm_agent (retired, value ignored) |
 | `discord.message_read_channel_ids` | live | `src/server/routes/discord.rs` channel_messages (validated snapshot per request) |
@@ -138,7 +139,7 @@ seconds with content comparison, independently of native filesystem notification
 | `routines.stale_paused_alert_ttl_secs` | live | `src/server/routine_runtime.rs` routine_upkeep_loop (current() on each pass) |
 | `routines.failure_pause_auto_resume_secs` | restart | `src/services/routines/requests.rs` Routines::run_claimed (AppState.config) |
 | `routines.startup_grace_secs` | live | `src/server/routine_runtime.rs` routine_upkeep_loop and routine_execution_loop (current() on each pass) |
-| `routines.max_consecutive_failures` | restart | `src/server/routes/routines/helpers.rs` log_run (AppState.config) |
+| `routines.max_consecutive_failures` | restart | `src/server/routes/routines/helpers.rs` routine_discord_logger (AppState.config) |
 | `onboarding.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id) |
 | `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_config_defaults (OnboardingConfig::resolve_category) |
 | `onboarding.provider_suffix_map` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current()) |
@@ -159,7 +160,7 @@ seconds with content comparison, independently of native filesystem notification
 | `tui_o.tool_cards.default_thinking` | live | `src/services/tui_o/store/tool_card_switch.rs` policy (current()) |
 | `tui_o.turn` | restart | `src/services/chat/finish/retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
 | `tui_o.alert_channel_id` | restart | `src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot) |
-| `mobile` | restart | `src/server/routes/mobile.rs` caller and relay_key (AppState.config Arc built in server::run) |
+| `mobile` | restart | `src/server/routes/mobile.rs` caller, relay_key and card answers (AppState.config Arc built in server::run) |
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/chat/answer/agy/translate.rs` configured_endpoint (current()) |
 | `session_idle.close_minutes` | live | `src/config.rs` session_idle (each sweep and termination check) |

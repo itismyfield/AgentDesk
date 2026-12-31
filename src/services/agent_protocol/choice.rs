@@ -13,6 +13,7 @@ pub struct Requests {
 }
 
 pub(crate) struct Pending {
+    pub(crate) provider: String,
     pub(crate) channel: u64,
     pub(crate) nonce: String,
     pub(crate) id: String,
@@ -29,25 +30,31 @@ pub fn stop_pending(nonce: &str, at: DateTime<Utc>, agent: Option<&Value>) -> bo
     CHOICE_REQUESTS.send_modify(|requests| {
         let before = Utc::now() - chrono::Duration::days(1);
         requests.stopped.retain(|_, end| *end > before);
-        let mut mark = |id: &Value| {
-            let who = (nonce.to_owned(), id.as_str().map(str::to_owned));
+        let mut mark = |owner: &str, id: &Value| {
+            let who = (owner.to_owned(), id.as_str().map(str::to_owned));
             let end = requests.stopped.entry(who).or_insert(at);
             *end = (*end).max(at);
         };
         if let Some(id) = agent {
-            mark(id);
+            mark(nonce, id);
         }
         requests.live.retain(|_, p| {
             let matches = agent.map_or_else(|| p.agent.is_string(), |id| *id == p.agent);
             if p.nonce != nonce || p.started > at || !matches {
                 return true;
             }
-            mark(&p.agent);
+            mark(nonce, &p.agent);
+            mark(&p.id, &Value::Null);
             removed = true;
             false
         });
     });
     removed
+}
+
+pub fn permission_stopped(id: &str) -> bool {
+    let requests = CHOICE_REQUESTS.borrow();
+    requests.stopped.contains_key(&(id.to_owned(), None))
 }
 
 pub fn permission_open(nonce: &str) -> bool {

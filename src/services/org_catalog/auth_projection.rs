@@ -1,4 +1,4 @@
-use super::document::OrgSchema;
+use super::document::{OrgSchema, other_provider};
 use crate::services::provider_auth_profile::{ProviderAuthProfileDef, fallback::FallbackPolicy};
 use std::collections::HashMap;
 
@@ -67,9 +67,14 @@ impl From<&OrgSchema> for AuthCatalogSnapshot {
 pub fn configured_auth_profile<'a>(
     channel: Option<&'a str>,
     agent: Option<&'a str>,
+    provider: Option<&str>,
+    profiles: Option<&HashMap<String, ProviderAuthProfileDef>>,
 ) -> Option<&'a str> {
     let input = crate::domain::provider_auth_profile::ProfileOverrides::new(channel, agent);
-    input.channel.or(input.agent)
+    input
+        .channel
+        .or(input.agent)
+        .filter(|id| other_provider(id, provider, profiles).is_none())
 }
 
 pub fn provider_primary_profile(

@@ -2014,6 +2014,10 @@ async fn recorded_sealed_exit(
 
 #[tokio::test(flavor = "current_thread")]
 async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
+    check_capped_setup(Some(
+        "provider auth profile resolution failed: private profile detail",
+    ))
+    .await;
     check_capped_setup(Some(crate::services::agy_acp::MISSING_ADAPTER)).await;
     check_capped_setup(Some(crate::services::agy_acp::RESTRICTED_TOOLS)).await;
     check_capped_setup(Some("Claude CLI not found")).await;
@@ -2067,7 +2071,7 @@ async fn check_capped_setup(failure: Option<&str>) {
     admit_fixture(&shared, channel, message, "preserved input").await;
     let mailbox = shared.mailbox(channel);
     for attempt in 0..6 {
-        attempt_owned(&shared, channel, message, async |state, cancel| {
+        let sent = attempt_owned(&shared, channel, message, async |state, cancel| {
             state.user_text = "preserved input".into();
             if let Some(failure) = failure {
                 return SetupError::from(failure);
@@ -2075,6 +2079,7 @@ async fn check_capped_setup(failure: Option<&str>) {
             let candidate = Candidate {
                 restart: RestartHold::new(&shared),
                 planned_resume: None,
+                lane_review: None,
                 channel: ReadyChannel {
                     root: root.path().to_owned(),
                     gate: gate.clone(),
@@ -2109,6 +2114,13 @@ async fn check_capped_setup(failure: Option<&str>) {
                 .expect("damaged journal must prevent handoff")
         })
         .await;
+        if failure.is_some_and(|why| why.starts_with("provider auth profile")) {
+            assert_eq!(sent.len(), usize::from(attempt == 0));
+            if let Some(body) = sent.first() {
+                assert!(body.contains("계정") && body.contains("다시 시도"));
+                assert!(!body.contains("private"));
+            }
+        }
         if attempt < 5 {
             mailbox
                 .v2_request(|slot| {
@@ -2172,6 +2184,9 @@ async fn check_capped_setup(failure: Option<&str>) {
     assert!(notice.contains("보관") && notice.contains("다시 보내 주세요"));
     assert!(!notice.contains("private relay detail"));
     match failure {
+        Some(why) if why.starts_with("provider auth profile") => {
+            assert!(notice.contains("계정") && !notice.contains("private"));
+        }
         Some(crate::services::agy_acp::MISSING_ADAPTER) => {
             assert!(notice.contains("통신 프로그램"))
         }
@@ -2226,11 +2241,11 @@ async fn attempt_owned(
     channel: ChannelId,
     expected: MessageId,
     fail: impl AsyncFnOnce(&mut ExecutionContext, &Arc<CancelToken>) -> SetupError,
-) {
+) -> Vec<&'static str> {
     attempt_setup(shared, channel, expected, async |state, cancel| {
         Err(fail(state, cancel).await)
     })
-    .await;
+    .await
 }
 
 async fn attempt_setup(
@@ -2238,7 +2253,7 @@ async fn attempt_setup(
     channel: ChannelId,
     expected: MessageId,
     setup: impl AsyncFnOnce(&mut ExecutionContext, &Arc<CancelToken>) -> Result<(), SetupError>,
-) {
+) -> Vec<&'static str> {
     use super::super::OwnerTurn;
     use crate::services::chat::{
         increment_global_active, queue::mailbox_try_start_turn_behind_queue as start_front,
@@ -2258,20 +2273,18 @@ async fn attempt_setup(
         "waiting".into(),
     );
     state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+    let mut replay = GatewayPort::replay_io(&offline_http());
+    let (send, received) = std::sync::mpsc::channel();
+    replay.send = Arc::new(move |to, body| {
+        assert_eq!(to, channel);
+        send.send(body).unwrap();
+        Box::pin(async { Ok(()) })
+    });
     match setup(&mut state, &cancel).await {
         Ok(()) => owner.settle(OwnedEnd::HandOff).await,
-        Err(error) => {
-            settle_owner_setup(
-                &GatewayPort::replay_io(&offline_http()),
-                shared,
-                &state,
-                &cancel,
-                owner,
-                error,
-            )
-            .await
-        }
+        Err(error) => settle_owner_setup(&replay, shared, &state, &cancel, owner, error).await,
     }
+    received.try_iter().collect()
 }
 
 fn official_channels(run: impl AsyncFn(&Arc<SharedData>, ChannelId, &FakeCore)) {
@@ -3199,6 +3212,7 @@ async fn prepare_again(
     let candidate = Candidate {
         restart: RestartHold::new(shared),
         planned_resume: None,
+        lane_review: None,
         channel: ReadyChannel {
             root: root.to_owned(),
             gate: gate.clone(),
@@ -4433,6 +4447,7 @@ async fn failed_start(
         candidate: Candidate {
             restart: RestartHold::new(&shared),
             planned_resume: None,
+            lane_review: None,
             channel: ReadyChannel {
                 root: root.to_owned(),
                 gate: gate.clone(),

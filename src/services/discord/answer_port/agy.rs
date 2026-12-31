@@ -770,6 +770,12 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn expired_lane_permission_returns_only_the_unread_instruction_pg() {
+        codex_steers_pg("expired").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn late_injected_steer_blocks_thread_reentry_pg() {
         codex_steers_pg("retry").await;
     }
@@ -797,6 +803,8 @@ mod tests {
                 *'"initialize"'*) reply='{"agentInfo":{"name":"@agentclientprotocol/codex-acp"}}';;
                 *fixture/inject*) id=$steer; steer=; reply='{"outcome":"injected"}';;
                 *fixture/text*) printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"019b0a2c-7a3e-7c11-8b52-3f1e0d9c4a77","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial"}}}}'; continue;;
+                *fixture/ask*) printf '%s\n' '{"jsonrpc":"2.0","id":"ask","method":"session/request_permission","params":{"sessionId":"019b0a2c-7a3e-7c11-8b52-3f1e0d9c4a77","options":[{"kind":"allow_once","optionId":"allow_once"},{"kind":"reject_once","optionId":"cancel"}],"toolCall":{"toolCallId":"call","kind":"execute"}}}'; continue;;
+                *'"outcome":"cancelled"'*) id=$prompt; reply='{"stopReason":"cancelled"}';;
                 *_session/steering*) if [ "$1" = late ] || [ "$1" = retry ]; then steer=$id; continue; fi
                     reply='{"outcome":"injected"}';;
                 *session/prompt*) prompt=$id; continue;;
@@ -842,7 +850,11 @@ mod tests {
         let mailbox = shared.mailbox(channel);
         let context = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
         mailbox.v2_ensure_channel(&context, channel).await.unwrap();
-        let [opening, first, second] = [511, 512, 513].map(|id| 940_000_008_834_000 + id);
+        let [opening, mut first, mut second] = [511, 512, 513].map(|id| 940_000_008_834_000 + id);
+        let expired = answer == "expired";
+        if expired {
+            [first, second] = [1, 2].map(|id| crate::domain::human_input::SYNTHETIC_KEY_BASE + id);
+        }
         let key = TurnKey {
             destination: channel.into(),
             id: MessageId::new(opening).into(),
@@ -946,7 +958,31 @@ mod tests {
             "late" | "retry" => &[first][..],
             _ => &[first, second],
         };
+        let mut asked = 0;
         for &message in sent {
+            if expired && message == second {
+                for step in ["fixture/text", "fixture/ask"] {
+                    let intent = (json!(step), step.to_owned());
+                    send(&mut controller, intent, None, (step, json!({}))).await;
+                }
+                asked = poll_within(
+                    async || {
+                        let mut log = Prefix::open(&dir, &header).unwrap();
+                        let end = log.durable_end().unwrap();
+                        std::iter::from_fn(|| log.next_until(end).unwrap())
+                            .find(|entry| {
+                                matches!(&entry.record, Record::Inbound { raw, .. }
+                                    if String::from_utf8_lossy(raw).contains("request_permission"))
+                            })
+                            .map(|entry| entry.span.start)
+                            .ok_or_else(|| "the agent has not asked".into())
+                    },
+                    WAIT_CAP,
+                    "the agent asks for permission",
+                )
+                .await
+                .unwrap();
+            }
             let seat = active(channel.get()).unwrap();
             let follow = grouped && message == second;
             let same = if follow { &other } else { &same };
@@ -974,6 +1010,11 @@ mod tests {
                 input.pending_uploads.push("attachment".into());
                 chat::agy_delivery::projection::save_steering(channel, same, &input).unwrap()
             });
+            let saved = if expired {
+                Some(crate::services::agy_acp::steering::LANE_INPUT.to_owned())
+            } else {
+                saved
+            };
             let offer = |id| {
                 seat.offer(
                     &pool,
@@ -1051,6 +1092,18 @@ mod tests {
                 ("session/cancel", json!({"sessionId":THREAD})),
             )
             .await;
+        } else if expired {
+            let refusal =
+                json!({"jsonrpc":"2.0","id":"ask","result":{"outcome":{"outcome":"cancelled"}}});
+            let action = Action {
+                key: format!("expired:reply:{asked}"),
+                cause: asked,
+                members: Vec::new(),
+                direction: Direction::Response,
+                rpc_id: Some("ask".into()),
+                raw: format!("{refusal}\n").into_bytes(),
+            };
+            controller.accept(action).await.unwrap();
         } else {
             let finish = (json!("finish"), "finish".to_owned());
             send(&mut controller, finish, None, ("fixture/finish", json!({}))).await;
@@ -1075,6 +1128,13 @@ mod tests {
             (found.joined, found.refused, found.unread)
         };
         if answer == "retry" {
+            pool.close().await;
+            return db.drop().await;
+        }
+        if expired {
+            for _ in 0..2 {
+                assert_eq!(settled().await, ([first].into(), false, true));
+            }
             pool.close().await;
             return db.drop().await;
         }

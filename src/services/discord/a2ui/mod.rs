@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) use render::TEXT_LIMIT;
 pub use render::{Control, DiscordMessage, OPENUI, Phase, RenderedSurface};
 
+pub const CARD_BYTES: usize = 256 * 1024;
 pub const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 
 fn overflow(mut items: Vec<Value>) -> Value {
@@ -49,6 +50,15 @@ impl Surface {
 
     pub fn publication(envelope: &Value) -> Result<Self, SurfaceError> {
         Self::parse(envelope, true)
+    }
+
+    pub fn posted(envelope: &Value) -> Result<Self, SurfaceError> {
+        if envelope.to_string().len() > CARD_BYTES {
+            return Err(SurfaceError("card larger than 256 KB"));
+        }
+        let surface = Self::publication(envelope)?;
+        render::validate(&surface)?;
+        Ok(surface)
     }
 
     fn parse(envelope: &Value, publication: bool) -> Result<Self, SurfaceError> {
@@ -94,9 +104,6 @@ impl Surface {
                 continue;
             };
             render::check_flags(node)?;
-            if fields.len() > 5 {
-                return Err(SurfaceError("expected 1–5 modal fields"));
-            }
             let modal = text(&node["id"])?.to_owned();
             let mut names = HashSet::new();
             for field in fields {
@@ -197,6 +204,32 @@ impl Surface {
         revision: i64,
         phase: Phase<'_>,
     ) -> Result<RenderedSurface, SurfaceError> {
+        self.addressed(token, revision, true, phase)
+    }
+
+    pub fn unbounded(&self, token: &str, revision: i64) -> Result<RenderedSurface, SurfaceError> {
+        self.addressed(token, revision, false, Phase::Live)
+    }
+
+    pub fn index_of(&self, component: &str) -> Option<usize> {
+        let mut found = None;
+        let id = |node: &Value, i: usize| {
+            if node["id"] == component {
+                found = Some(i);
+            }
+            i.to_string()
+        };
+        render::message(self, id, false, Phase::Live).ok()?;
+        found
+    }
+
+    fn addressed(
+        &self,
+        token: &str,
+        revision: i64,
+        strict: bool,
+        phase: Phase<'_>,
+    ) -> Result<RenderedSurface, SurfaceError> {
         let id = |node: &Value, i| {
             let prefix = if node["component"] == "Modal" {
                 "a2m"
@@ -205,7 +238,7 @@ impl Surface {
             };
             format!("{prefix}:{token}:{revision}:{i}")
         };
-        render::message(self, id, true, phase)
+        render::message(self, id, strict, phase)
     }
 
     pub fn activate(
@@ -222,7 +255,7 @@ impl Surface {
                 }
                 i.to_string()
             },
-            true,
+            !self.publication,
             Phase::Live,
         )?;
         let node = target.ok_or(SurfaceError("unknown control"))?;

@@ -40,7 +40,7 @@ pub(super) fn excluded(text: &str) -> Option<Decision> {
     }
 }
 
-fn question(plain: &str) -> Option<&str> {
+pub(super) fn question(plain: &str) -> Option<&str> {
     plain
         .lines()
         .rev()
@@ -101,8 +101,10 @@ pub(super) async fn classify(
     };
     if !work(agent) {
         static DANGER: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new("어느|어떤|어떻게|언제|어디|무엇|얼마|몇 |삭제|지우|지울|지워|없애|제거|비우|버리|결제|주문|구매|송금|보내|보낼|보냅|발송|외부|공개|게시|업로드|올리|올릴").unwrap()
+            Regex::new("삭제|지우|지울|지워|없애|제거|비우|버리|결제|주문|구매|송금|보내|보낼|보냅|발송|외부|공개|게시|업로드|올리|올릴").unwrap()
         });
+        static OPEN: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new("어느|어떤|어떻게|언제|어디|무엇|얼마|몇 ").unwrap());
         static SINGLE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?:할까요|맞나요|될까요|볼까요|드릴까요|괜찮나요|좋을까요)[?？]?$")
                 .unwrap()
@@ -117,7 +119,7 @@ pub(super) async fn classify(
             _ if DANGER.is_match(text) => ("rule_skip", "danger", None),
             _ if multiple => ("rule_skip", "many_questions", None),
             None => ("not_question", "no_question", None),
-            Some(q) if PICK.is_match(q) => list(),
+            Some(q) if PICK.is_match(q) || OPEN.is_match(q) => list(),
             Some(_) if SINGLE.is_match(plain.trim()) => yes_no(),
             Some(_) if closing => ("rule_skip", "not_single", None),
             _ => ("not_question", "not_closing", None),
@@ -177,9 +179,9 @@ pub(super) async fn free(
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT NOT EXISTS(
         SELECT FROM discord_chat_cards c WHERE c.channel_id=$1 AND c.agent_id=$2 AND c.created_at>=$3
-        AND c.card_token NOT LIKE 'a1157e12a1157e12%' AND EXISTS (
-          SELECT FROM jsonb_array_elements(c.snapshot#>'{createSurface,components}') AS e
-          WHERE e->>'component' IN ('Button','LinkButton','Select','ChoicePicker','Overflow','Modal')))
+        AND c.card_token NOT LIKE 'a1157e12a1157e12%' AND c.discord_view<>'text' AND CASE WHEN c.kind IS NOT NULL
+          THEN c.kind<>'view' ELSE EXISTS (SELECT FROM jsonb_array_elements(c.snapshot#>'{createSurface,components}') AS e
+          WHERE e->>'component' IN ('Button','LinkButton','Select','ChoicePicker','Overflow','Modal')) END)
         AND NOT EXISTS(SELECT FROM decision_requests WHERE requester_agent_id=$2 AND logical_channel_id=$4
           AND target_channel_id=$1::bigint::text AND created_at>=$3)
         AND NOT EXISTS(SELECT FROM kv_meta WHERE setting_name='session_choice'
@@ -237,7 +239,7 @@ pub(in crate::services::chat) async fn display(
             "SELECT snapshot,COALESCE(parent_channel_id,channel_id),agent_id
              FROM discord_chat_cards WHERE channel_id=$1 AND provider=$2 AND created_at BETWEEN $3 AND $4
              AND card_token NOT LIKE 'a1157e12a1157e12%' AND displayed_revision=revision
-             AND revision=0 AND card_message_id>0",
+             AND revision=0 AND card_message_id>0 AND discord_view<>'text'",
         )
         .bind(channel as i64)
         .bind(&scope.provider)
@@ -311,7 +313,6 @@ pub(in crate::services::chat) async fn attach(
         let mut pending = snapshot(&[], through);
         pending["createSurface"]["dataModel"]["observer"] = json!(*OBSERVER);
         if provider.as_str() != scope.provider
-            || MessageId::new(message).created_at() < Utc::now() - chrono::Duration::hours(24)
             || !available().await?
             || !cards::publish(
                 pool,
@@ -332,8 +333,16 @@ pub(in crate::services::chat) async fn attach(
         {
             let card = snapshot(answers, through);
             Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
-            if cards::show_answer(pool, &token, card).await? {
-                resume(pool, http, &token, &Default::default()).await?;
+            if cards::show_answer(
+                pool,
+                &token,
+                card,
+                &post.text,
+                post.after_turn_id.as_deref(),
+            )
+            .await?
+            {
+                resume(pool, Some(http), &token, &Default::default(), |_| false).await?;
             }
         }
         Ok(())

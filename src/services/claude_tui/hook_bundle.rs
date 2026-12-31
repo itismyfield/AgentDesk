@@ -15,6 +15,8 @@ pub struct HookBundleConfig {
     pub agentdesk_exe: String,
 }
 
+const PERMISSION_TIMEOUT_SECS: u64 = 86400;
+
 const SHARED_HOOK_EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
@@ -70,7 +72,8 @@ pub fn render_codex_hook_config_override(config: &HookBundleConfig) -> String {
             _ => "",
         };
         let command = toml_edit::Value::from(relay_command(config, event, LoginRelay::Codex));
-        format!(r#"{event}=[{{{matcher}hooks=[{{type="command",command={command},timeout=5,statusMessage="AgentDesk {event} hook relay",async=false}}]}}]"#)
+        let timeout = if event == "PermissionRequest" { PERMISSION_TIMEOUT_SECS } else { 5 };
+        format!(r#"{event}=[{{{matcher}hooks=[{{type="command",command={command},timeout={timeout},statusMessage="AgentDesk {event} hook relay",async=false}}]}}]"#)
     }).collect::<Vec<_>>();
     format!("hooks={{{}}}", events.join(","))
 }
