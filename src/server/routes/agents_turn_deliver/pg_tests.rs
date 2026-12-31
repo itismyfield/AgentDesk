@@ -1075,6 +1075,8 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
     use crate::services::chat::status::{
         end_turn, hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
     };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use adk_chat::services::chat::input::start::install_root_recovery_launch;
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 9_307_101_u64;
@@ -1095,9 +1097,19 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
         ProviderKind::Antigravity,
     )
     .await;
-    let wake = crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     let destination = crate::domain::ids::ChannelId::new(channel);
-    let previous = wake(destination, Some(Arc::new(|| {})));
+    let capture_launch = || {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let guard = install_root_recovery_launch(
+            destination,
+            Box::new(move |owner, text| {
+                tx.send((owner, text.to_owned()))
+                    .map_err(|_| "launch receiver dropped".to_owned())
+            }),
+        );
+        (guard, rx)
+    };
+    let (first_guard, first_launch) = capture_launch();
     let _busy = hold_busy_channel(&shared, channel).await;
     let app = router(Some(pool.clone()), Some(registry));
     let send = async |text: &str| {
@@ -1113,7 +1125,15 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
     assert_eq!(status, StatusCode::OK, "{second}");
     assert_eq!(second["delivery"], "queued", "{second}");
     assert_eq!(queue_texts(&shared, channel).await, ["first", "second"]);
-    wake(destination, previous);
+    let (owner, text) = await_within(first_launch, WAIT_CAP).await.unwrap();
+    assert_eq!(text, "first");
+    drop(first_guard);
+    let (_second_guard, second_launch) = capture_launch();
+    owner.complete_locally().await;
+    let (owner, text) = await_within(second_launch, WAIT_CAP).await.unwrap();
+    assert_eq!(text, "second");
+    owner.complete_locally().await;
+    assert!(queue_texts(&shared, channel).await.is_empty());
     end_turn(&shared, channel).await;
     drop(app);
     pool.close().await;
