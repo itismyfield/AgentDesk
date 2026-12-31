@@ -57,6 +57,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+          filter: blob:none
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
@@ -64,6 +65,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+          filter: blob:none
       - uses: ./.github/actions/pr-nextest-setup
         id: worker
         with:
