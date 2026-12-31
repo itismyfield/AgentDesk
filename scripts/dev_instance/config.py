@@ -375,7 +375,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             if provider == "claude":
                 owner["channels"][provider]["id"] = channels[0]
             else:
-                owner["channels"].clear()
+                del owner["channels"][provider]
         bots[provider] = {
             "provider": provider,
             "auth": {
