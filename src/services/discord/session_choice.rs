@@ -224,7 +224,7 @@ fn permission_window(channel: u64, live: &ChoiceWindow) -> Option<(Uuid, i64)> {
         return None;
     };
     let windows = CHOICE_WINDOWS.borrow();
-    let window = windows.get(&channel)?.as_ref()?;
+    let window = windows.active.get(&channel)?.as_ref()?;
     let record = window.record.as_ref()?;
     let same = if let Some(source) = &record.status_id {
         source == id
@@ -1219,7 +1219,7 @@ fn send<W: FnOnce()>(
         let planned = planned.filter(|_| claim()).ok_or(Sent::Changed)?;
         let current = || {
             let windows = CHOICE_WINDOWS.borrow();
-            let same = windows.get(&card.channel).and_then(Option::as_ref) == Some(window);
+            let same = windows.active.get(&card.channel).and_then(Option::as_ref) == Some(window);
             drop(windows);
             if !matches!(choice, Answer::Option(..)) {
                 return same
@@ -1369,7 +1369,7 @@ impl Worker {
             }
         }
         let windows = CHOICE_WINDOWS.borrow();
-        let window = windows.get(&self.channel)?;
+        let window = windows.active.get(&self.channel)?;
         window.as_ref().is_none_or(ours).then(|| window.clone())
     }
 
@@ -1705,7 +1705,7 @@ impl Worker {
             if row.card.state != State::Closed {
                 let ours = row.card.boot == self.boot;
                 let recorded = row.card.recorded();
-                let seen = ours && CHOICE_WINDOWS.borrow().contains_key(&self.channel);
+                let seen = ours && CHOICE_WINDOWS.borrow().active.contains_key(&self.channel);
                 let why = match (ours, recorded || seen, row.card.state) {
                     _ if row.card.prompt.missing_start => "시작 대기가 끝났어요.",
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
@@ -2001,7 +2001,7 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
                 }
             }
         }
-        for (&channel, window) in windows.borrow_and_update().iter() {
+        for (&channel, window) in &windows.borrow_and_update().active {
             if window.as_ref().is_some_and(active) {
                 pending.entry(channel).or_insert(None);
             }

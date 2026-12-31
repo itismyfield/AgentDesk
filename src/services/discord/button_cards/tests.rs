@@ -2099,7 +2099,7 @@ fn a_pending_folder_trust_checks_the_same_host_and_directory_pg() {
                     && body.contains("/workspace")
                     && body.contains("훅이 명령")
             );
-            let at = CHOICE_WINDOWS.borrow()[&id]
+            let at = CHOICE_WINDOWS.borrow().active[&id]
                 .as_ref()
                 .unwrap()
                 .location

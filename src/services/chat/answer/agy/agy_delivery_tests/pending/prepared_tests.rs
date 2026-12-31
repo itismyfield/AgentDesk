@@ -2577,7 +2577,7 @@ fn typed_screen(case: TypedCase) {
             }
             let mut windows = CHOICE_WINDOWS.subscribe();
             let asked = windows.wait_for(|all| {
-                let window = all.get(&channel).and_then(Option::as_ref);
+                let window = all.active.get(&channel).and_then(Option::as_ref);
                 window.is_some_and(|window| window.question.is_some())
             });
             tokio::time::timeout(Duration::from_secs(10), asked)

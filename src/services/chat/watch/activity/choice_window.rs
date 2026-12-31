@@ -8,8 +8,13 @@ use adk_runtime::services::agent_protocol::choice::ChoiceRequest;
 use std::sync::OnceLock;
 use tokio::sync::watch;
 
-pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWindow>>>> =
-    LazyLock::new(Default::default);
+#[derive(Default)]
+pub struct ChoiceWindows {
+    pub active: HashMap<u64, Option<ChoiceWindow>>,
+    reports: HashMap<u64, MenuReport>,
+}
+
+pub static CHOICE_WINDOWS: LazyLock<watch::Sender<ChoiceWindows>> = LazyLock::new(Default::default);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowQuestion {
@@ -35,15 +40,6 @@ struct MenuReport {
     question: Arc<OnceLock<ScreenQuestion>>,
 }
 
-static MENUS: LazyLock<Mutex<HashMap<u64, MenuReport>>> = LazyLock::new(Default::default);
-
-fn forget_menu(channel: u64, matches: impl FnOnce(&MenuReport) -> bool) {
-    let mut menus = lock(&MENUS);
-    if menus.get(&channel).is_some_and(matches) {
-        menus.remove(&channel);
-    }
-}
-
 fn dialog(provider: &str, status: &Osc7501Record) -> bool {
     provider == "claude"
         && status.state == Osc7501State::Blocked
@@ -56,7 +52,6 @@ pub(in crate::services::chat) fn screen_question(
     core: Option<&CoreExecution>,
     status: Option<&Osc7501Record>,
 ) -> ScreenQuestion {
-    use crate::services::session_host::HostKind;
     let (Some(core), Some(status), Ok(channel)) = (core, status, run.owner.channel_id.parse())
     else {
         return Ok(None);
@@ -70,32 +65,34 @@ pub(in crate::services::chat) fn screen_question(
         || status.window_stamp().is_none()
         || run.state != HostedState::Bound
         || run.external().is_some()
-        || core.host().kind() != HostKind::HerdrCore
         || !(matches!(provider, "claude" | "codex")
             || provider == ProviderKind::Antigravity.as_str())
         || permission_open(core.execution_nonce())
     {
         return Ok(None);
     }
-    let question = {
-        let mut menus = lock(&MENUS);
-        let entry = menus.entry(channel);
-        let new = || MenuReport {
-            owner: run.owner.clone(),
-            nonce: run.execution_nonce.clone(),
-            status: status.clone(),
-            question: Arc::default(),
-        };
-        let report = entry.or_insert_with(new);
-        if report.nonce != run.execution_nonce
-            || report.owner != run.owner
-            || report.status != *status
-            || report.status.window_stamp() != status.window_stamp()
+    let mut question = Arc::<OnceLock<ScreenQuestion>>::default();
+    CHOICE_WINDOWS.send_if_modified(|windows| {
+        if let Some(report) = windows.reports.get(&channel)
+            && report.nonce == run.execution_nonce
+            && report.owner == run.owner
+            && report.status == *status
+            && report.status.window_stamp() == status.window_stamp()
         {
-            *report = new();
+            question = report.question.clone();
+        } else {
+            windows.reports.insert(
+                channel,
+                MenuReport {
+                    owner: run.owner.clone(),
+                    nonce: run.execution_nonce.clone(),
+                    status: status.clone(),
+                    question: question.clone(),
+                },
+            );
         }
-        report.question.clone()
-    };
+        false
+    });
     question
         .get_or_init(|| {
             let result = visible_menu(provider, core, status).map(|menu| menu.map(|(q, _)| q));
@@ -347,11 +344,16 @@ impl ChoiceWindow {
         }
         if !self.claude_dialog()
             && let Ok(channel) = self.owner.channel_id.parse::<u64>()
-            && let Some(report) = lock(&MENUS).get_mut(&channel)
-            && report.nonce == self.nonce
-            && matches!(report.question.get(), Some(Ok(q)) if q == &self.question)
         {
-            report.question = Arc::new(OnceLock::from(Ok(seen.map(|(q, _)| q))));
+            CHOICE_WINDOWS.send_if_modified(|windows| {
+                if let Some(report) = windows.reports.get_mut(&channel)
+                    && report.nonce == self.nonce
+                    && matches!(report.question.get(), Some(Ok(q)) if q == &self.question)
+                {
+                    report.question = Arc::new(OnceLock::from(Ok(seen.map(|(q, _)| q))));
+                }
+                false
+            });
         }
         Ok(None)
     }
@@ -406,7 +408,7 @@ pub fn trust_window_text(record: &HostedExecution) -> Option<String> {
     let channel = owner.channel_id.parse::<u64>().ok()?;
     {
         let windows = CHOICE_WINDOWS.borrow();
-        let current = windows.get(&channel)?.as_ref()?;
+        let current = windows.active.get(&channel)?.as_ref()?;
         if current.nonce != record.execution_nonce
             || current.owner != *owner
             || current.location != record.location
@@ -488,17 +490,23 @@ fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<WindowQuestion
 
 pub(super) fn clear(channel: u64, nonce: &str) {
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        let current = windows.get(&channel).and_then(Option::as_ref);
+        let current = windows.active.get(&channel).and_then(Option::as_ref);
         current.is_none_or(|window| window.nonce == nonce)
-            && windows.insert(channel, None) != Some(None)
+            && windows.active.insert(channel, None) != Some(None)
     });
 }
 
 pub(in crate::services::chat) fn forget_execution(channel: u64, nonce: &str) {
-    forget_menu(channel, |report| report.nonce == nonce);
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        matches!(windows.get(&channel), Some(Some(w)) if w.nonce == nonce)
-            && windows.remove(&channel).is_some()
+        if windows
+            .reports
+            .get(&channel)
+            .is_some_and(|r| r.nonce == nonce)
+        {
+            windows.reports.remove(&channel);
+        }
+        matches!(windows.active.get(&channel), Some(Some(w)) if w.nonce == nonce)
+            && windows.active.remove(&channel).is_some()
     });
 }
 
@@ -571,7 +579,7 @@ fn show(
     question: Option<WindowQuestion>,
 ) {
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        if let Some(Some(last)) = windows.get_mut(&channel)
+        if let Some(Some(last)) = windows.active.get_mut(&channel)
             && last.first_screen == first_screen
             && last.nonce == nonce
             && last.owner == *owner
@@ -595,20 +603,24 @@ fn show(
             record: record.cloned(),
             question,
         };
-        windows.insert(channel, Some(window));
+        windows.active.insert(channel, Some(window));
         true
     });
 }
 
 pub(in crate::services::chat::watch) fn forget(channel: u64, bot: &str, provider: &str) {
-    forget_menu(channel, |report| {
-        report.owner.discord_token_hash == bot && report.owner.provider == provider
-    });
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        let known = windows.get(&channel).and_then(Option::as_ref);
-        known.is_none_or(|window| {
-            window.owner.discord_token_hash == bot && window.owner.provider == provider
-        }) && windows.remove(&channel).is_some()
+        let ours =
+            |owner: &HostedOwner| owner.discord_token_hash == bot && owner.provider == provider;
+        if windows
+            .reports
+            .get(&channel)
+            .is_some_and(|r| ours(&r.owner))
+        {
+            windows.reports.remove(&channel);
+        }
+        let known = windows.active.get(&channel).and_then(Option::as_ref);
+        known.is_none_or(|window| ours(&window.owner)) && windows.active.remove(&channel).is_some()
     });
 }
 
