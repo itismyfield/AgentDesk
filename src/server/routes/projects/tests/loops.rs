@@ -26,8 +26,13 @@ async fn lane_uses_the_completed_turn_and_finishes_archiving_a_deleted_thread_pg
     for provider in ["claude", "codex"] {
         check_lane(provider, "REVIEW_DONE\n조건을 확인했습니다.").await;
     }
-    for case in ["NO_REPLY", "timeout", "deny"] {
-        check_lane("codex", case).await;
+    for (provider, case) in [
+        ("claude", "timeout"),
+        ("codex", "timeout"),
+        ("codex", "NO_REPLY"),
+        ("codex", "deny"),
+    ] {
+        check_lane(provider, case).await;
     }
 }
 
@@ -123,12 +128,22 @@ async fn check_lane(provider: &str, output: &str) {
         };
     let expired = [crate::db::session_transcripts::SessionTranscriptEvent::permission_timeout()];
     let turn = if timeout {
+        world
+            .until(&path, "run", |r| r["evidence"]["turn_id"] == turn.origin)
+            .await;
+        let late =
+            json!({"run":id,"turn":turn.origin,"seq":2,"lane":"send","text":"끊긴 뒤에 할 일"});
+        world
+            .site
+            .done("POST", "/projects/code/items/audit/actions", late)
+            .await;
         save(&turn, "", &expired).await;
         finish(&turn, TerminalOutcome::Failed).await;
         let next = world.turn().await;
         assert_eq!(next.channel, turn.channel);
         assert_ne!(next.origin, turn.origin);
         assert!(next.prompt.contains("답이 없어 거절됐다. 거절된 일은 하지 않고, 다른 방법이나 다른 도구로 돌려서도 하지 않는다. 남은 지시를 이어 하고, 못 한 것을 결과에 적는다"));
+        assert_eq!(next.prompt.matches("끊긴 뒤에 할 일").count(), 1);
         next
     } else {
         turn
