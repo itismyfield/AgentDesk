@@ -280,6 +280,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (snowflake(id)) await send(`음성 요청 확인 https://discord.com/channels/${guildId}/${id}`)
   }
   async function entrust(u: Turn, { intent, mixed, grave }: Instruction) {
+    log.delegated(u)
     const asking = work.find('asking'), action = intent === 'research' || intent === 'work', lines = log.read()
     const text = [asking?.request, action || !asking ? u.text : ''].filter(Boolean).join('\n')
     const job: Job = asking ?? work.add({ ref: reference(u), origin: reference(u), agent: '', to: '', request: u.text, content: '', state: 'judging', told: 'full' })

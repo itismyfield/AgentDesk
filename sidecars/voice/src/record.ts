@@ -67,6 +67,7 @@ export function recording(db: DatabaseSync, call: string, generation: number, ch
       if (purpose === 'answer') for (const ref of refs) sound.run(Date.now(), ref)
     },
     missed,
+    delegated: (u: Turn) => { db.prepare('UPDATE voice_answers SET reason=6 WHERE ref=?').run(reference(u)) },
     paused: writeSpeech,
     heard(text: string, kind: string, refs?: string[], title?: string) {
       if (kind === 'interrupted') db.prepare("UPDATE voice_log SET transcript=rtrim(transcript)||' '||? WHERE ref=?").run(text, prefix + 'reply-' + serial)
@@ -77,21 +78,26 @@ export function recording(db: DatabaseSync, call: string, generation: number, ch
   }
 }
 
+const exclusions = { 1: 'backchannel', 3: 'notForMe', 5: 'stopSpeaking', 6: 'handoff' } as const
+
 export function answerLatency(rows: { reason?: unknown; sound_ms?: unknown; audio?: unknown }[]) {
-  const eligible = rows.filter(row => row.reason !== 1 && row.reason !== 3)
+  const excluded = { handoff: 0, backchannel: 0, notForMe: 0, stopSpeaking: 0 }
   const values: number[] = []
   const missing = { cancelled: 0, unanswered: 0, rateLimit: 0, external: 0 }
-  for (const row of eligible) {
-    if (typeof row.sound_ms === 'number' && row.sound_ms >= 0) values.push(row.sound_ms)
+  for (const row of rows) {
+    const exclusion = exclusions[row.reason as keyof typeof exclusions]
+    if (exclusion) excluded[exclusion]++
+    else if (typeof row.sound_ms === 'number' && row.sound_ms >= 0) values.push(row.sound_ms)
     else if (row.audio === 'rate-limit') missing.rateLimit++
-    else if (row.audio === 'cancelled' || row.reason === 5 || row.reason == null) missing.cancelled++
+    else if (row.audio === 'cancelled' || row.reason == null) missing.cancelled++
     else if (row.audio === 'external') missing.external++
     else missing.unanswered++
   }
   values.sort((a, b) => a - b)
-  const count = values.length, mid = Math.floor(count / 2)
-  return { count, missing: eligible.length - count, reasons: missing,
-    medianMs: count ? (values[mid] + values[Math.floor((count - 1) / 2)]) / 2 : null,
-    p95Ms: count ? values[Math.ceil(count * .95) - 1] : null,
-    verdict: count ? 'measured' : '판정 불가' }
+  const count = values.length, unheard = Object.values(missing).reduce((sum, n) => sum + n, 0), total = count + unheard
+  const low = values[Math.floor((total - 1) / 2)], high = values[Math.floor(total / 2)]
+  return { count, missing: unheard, reasons: missing, excluded,
+    medianMs: high === undefined ? null : (low + high) / 2,
+    p95Ms: values[Math.ceil(total * .95) - 1] ?? null,
+    verdict: count >= 5 ? 'measured' : '판정 불가' }
 }
