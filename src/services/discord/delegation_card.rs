@@ -324,9 +324,8 @@ impl DelegationControl for Loopback {
         user: u64,
         click: Click,
     ) -> Result<Value, String> {
-        use crate::services::agents::delegation::user_stop;
-        let pool = super::local_api::delegation_pool()?;
         if click == Click::Restart {
+            let pool = super::local_api::delegation_pool()?;
             let ticket = uuid::Uuid::new_v4().to_string();
             crate::db::chat_cards::prepare_delegation(&pool, &origin.reference(), &ticket, user)
                 .await?;
@@ -356,14 +355,6 @@ impl DelegationControl for Loopback {
         if own.next().is_some() || uncertain || (!confirmed && answer["ok"] != true) {
             return Ok(Value::Null);
         }
-        let mut result = result.clone();
-        if confirmed
-            && let Some(until) = user_stop::stop(&pool, &origin.id(), user)
-                .await
-                .map_err(|e| e.to_string())?
-        {
-            result["user_stopped_until"] = json!(until.timestamp());
-        }
-        Ok(result)
+        Ok(result.clone())
     }
 }
