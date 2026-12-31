@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { absent, handed, running } from './fillers.ts'
 import type { SpeechDecision } from './player.ts'
+import { maxTextBytes } from './tts.ts'
 
 export interface Target { agentId: string; channelId: string; parentId?: string }
 export type Speech = 'notice' | 'reply' | 'result' | 'progress'
@@ -222,6 +223,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   }
 
   const named = () => jobs.filter(job => job.request)
+  const subjectWords = (job: Job) => (job.name ?? '').split(' ').filter(word => word.length >= 2 && !/^(확인|검색|조사|작업|비교|생성|정리|\d+번)$/.test(word))
   function matching(text: string) {
     const candidates = named()
     const query = letters(text)
@@ -236,16 +238,34 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     if (/첫째|첫번째|첫번/.test(query)) return candidates.slice(0, 1)
     if (/방금|마지막|최근/.test(query)) return candidates.slice(-1)
     if (candidates.length === 1 && /맡긴일|그일|그작업|그조사/.test(query)) return candidates
-    const bySubject = candidates.filter(job => job.name?.split(' ').some(word => word.length >= 2 && !/^(확인|검색|조사|작업|비교|생성|정리|\d+번)$/.test(word) && query.includes(letters(word))))
+    const bySubject = candidates.filter(job => subjectWords(job).some(word => query.includes(letters(word))))
     if (bySubject.length) return bySubject
     const byAgent = candidates.filter(job => job.to && job.to !== self && query.includes(letters(job.to)))
     return byAgent.length ? byAgent : undefined
   }
-  const targets = (text: string) => matching(text) ?? named()
+  function selection(text: string) {
+    const query = letters(text)
+    const both = /둘다|두(?:일|작업|조사|가지|개)(?:다|모두)/.test(query)
+    const collective = both || /모두|전부/.test(query)
+    const groupQuery = /(?:둘다|모두|전부|두(?:일|작업|조사|가지|개)(?:다|모두))(?:의)?(?:(?:어떻게됐|어디까지됐|끝났)(?:어|니|나요)?|(?:결과(?:를)?|진행상황(?:을)?)(?:알려|말해|보여)(?:줘|줄래|주세요)?)$/.exec(query)
+    const group = !!groupQuery
+    const current = /^(?:지금|현재)(?:은)?(?:뭐|무엇)(?:를)?하고있(?:어|니|나요)?$/.test(query)
+    const subject = groupQuery ? query.slice(0, groupQuery.index) : ''
+    const specific = !!subject && !/^(?:그|아까|방금|내가)?(?:맡긴|부탁한)?(?:일|작업|조사)?(?:들)?(?:은|는)?$/.test(subject)
+    const matches = current ? undefined : group ? specific ? matching(subject) : undefined : matching(text)
+    const keys = specific ? (matches ?? []).flatMap(job => [job.name ?? '', job.to === self ? '' : job.to, ...subjectWords(job)])
+      .map(letters).filter(Boolean).sort((a, b) => b.length - a.length) : []
+    const remainder = keys.reduce((left, key) => left.replaceAll(key, ''), subject)
+    const multiple = collective || /다른일|몇개|어떤일들/.test(query)
+    const selected = matches ?? named()
+    const ambiguous = specific && (!matches?.length || !/^(?:과|와|랑|이랑|하고|그리고|및|의|은|는|도|일|작업|조사)*$/.test(remainder))
+      || (both ? selected.length !== 2 : !multiple && selected.length > 1)
+    return { selected, matches, current, group, ambiguous }
+  }
   function receipts(failed: () => void, text: string) {
     const ready: Receipts = new Map()
-    const selected = targets(text)
-    for (const job of selected.length === 1 || /모두|전부|다른 일|몇 개|어떤 일들/.test(text) ? selected : []) if (live(job)) {
+    const { selected, ambiguous, current } = selection(text)
+    for (const job of !ambiguous || current ? selected : []) if (live(job)) {
       ready.set(job, undefined)
       void outcome(read, job, id => assign(job, id)).then(value => { ready.set(job, value) }, failed)
     }
@@ -265,20 +285,25 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   }
 
   function tasks(active?: string, ready?: Receipts, text = '') {
-    const matches = matching(text), selected = matches ?? named()
+    const choice = selection(text), { selected, matches, group, current: currentOnly } = choice
     const list = selected.map(job => {
       const receipt = ready?.get(job), unanswered = ready?.has(job) && !receipt
       update(job, receipt)
       const item = task(job, unanswered && job.state === 'running' ? 'sent' : job.state)
       if (unanswered && live(job) && !awaitingRecord(job) && job.state !== 'held') item.unconfirmed = true
-      if (selected.length > 1) delete item.result
+      if (choice.ambiguous && group || selected.length > 1 && !group) delete item.result
       return item
     })
-    const current = active ? jobs.find(job => job.message === active) : list.length ? undefined : jobs.at(-1)
-    if (!matches && current?.message && !current.request && !current.quiet && (awaitingRecord(current) || partial(current)))
+    const current = active ? jobs.find(job => job.message === active || job.turn === prefix + active) : list.length ? undefined : jobs.at(-1)
+    if (!group && !matches && current?.message && !current.request && !current.quiet && (awaitingRecord(current) || partial(current)))
       list.push(task(current, current.state))
-    else if (!matches && active && (!current || !current.request && live(current))) list.push({ state: 'running' })
-    return list
+    else if (!group && !matches && active && (!current || !current.request && live(current))) list.push({ state: 'running' })
+    if (currentOnly) {
+      const running = list.filter(item => item.state === 'running')
+      const uncertain = list.filter(item => item.unconfirmed || item.state === 'sending' || item.state === 'sent' && !item.retained)
+      return { ...choice, selected: [], tasks: running.length ? running : uncertain, ambiguous: running.length + uncertain.length > 1 }
+    }
+    return { ...choice, tasks: list }
   }
 
   async function snapshot() {
@@ -381,6 +406,25 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     }
   }
 
+  function tellGroup(reply: Answering, selected: Job[], tasks: Task[]) {
+    let text = '', refs: string[] = []
+    const flush = () => {
+      if (!text) return
+      say(text, refs.length ? 'result' : 'reply', [...refs, ...reply.asked], undefined, reply.asked)
+      text = ''
+      refs = []
+    }
+    for (const [index, task] of tasks.entries()) {
+      const job = selected[index], ended = task.state === 'done' || task.state === 'failed'
+      const status = ended ? report(job) : statusText([task])
+      const part = !ended && task.name && task.state !== 'running' && !awaitingRecord(task) ? task.name + '. ' + status : status
+      if (Buffer.byteLength(text + ' ' + part) > maxTextBytes) flush()
+      text = text ? text + ' ' + part : part
+      if (ended && job.told === 'no') { job.told = 'queued'; refs.push(job.ref) }
+    }
+    flush()
+  }
+
   async function poll(failed: () => void) {
     const id = await snapshot().then(current => current()).catch(failed)
     if (id) track(id)
@@ -413,5 +457,5 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     answering = undefined
     for (const job of jobs) if (job.told === 'queued') job.told = 'no'
   }
-  return { targets, matching, add(job: Job) { jobs.push(job); return job }, find, waiting, store, stage, fail, told, tell, tasks, receipts, snapshot, cancel, stop, poll, speechDecision, busy, begin, end, take, sounded, leave }
+  return { matching, add(job: Job) { jobs.push(job); return job }, find, waiting, store, stage, fail, told, tell, tellGroup, tasks, receipts, snapshot, cancel, stop, poll, speechDecision, busy, begin, end, take, sounded, leave }
 }
