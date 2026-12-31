@@ -1,5 +1,8 @@
+use crate::services::process::{configure_child_process_group, output_within};
 use serde_json::{Value, json};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[derive(clap::Args)]
@@ -58,30 +61,116 @@ pub(crate) struct Args {
     resume_prompt: String,
 }
 
-fn windows(driver: Option<&Path>, filter: Value) -> Result<Value, String> {
-    use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
+#[derive(Debug, thiserror::Error)]
+enum DriverError {
+    #[error("화면 조작 프로그램이 꺼져 있어요. CuaDriver를 켠 뒤 다시 시도해 주세요.")]
+    Stopped,
+    #[error("화면 조작 프로그램(cua-driver)을 찾지 못했어요. 설치 여부를 확인해 주세요.")]
+    Missing,
+    #[error("화면 조작 프로그램에 필요한 권한이 없어요. 실행 및 화면 접근 권한을 확인해 주세요.")]
+    Permission,
+    #[error("화면 조작 프로그램의 응답 시간이 초과됐어요. 잠시 후 다시 시도해 주세요.")]
+    Timeout,
+    #[error("화면 조작 프로그램에서 창 목록을 읽지 못했어요.")]
+    Failed,
+}
+
+impl From<io::Error> for DriverError {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::NotFound => Self::Missing,
+            io::ErrorKind::PermissionDenied => Self::Permission,
+            io::ErrorKind::TimedOut => Self::Timeout,
+            _ => Self::Failed,
+        }
+    }
+}
+
+fn driver_error(output: &std::process::Output) -> DriverError {
+    let message = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+    .to_ascii_lowercase()
+    .replace(['_', '-'], " ");
+    let mentions = |words: &[&str]| words.iter().any(|word| message.contains(word));
+    if mentions(&[
+        "permission denied",
+        "permission required",
+        "permissions required",
+        "missing permission",
+        "access denied",
+        "not permitted",
+        "not authorized",
+        "not granted",
+    ]) {
+        DriverError::Permission
+    } else if mentions(&["timed out", "timeout"]) {
+        DriverError::Timeout
+    } else if mentions(&["not running", "connection refused", "daemon unavailable"]) {
+        DriverError::Stopped
+    } else {
+        DriverError::Failed
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn start_driver() -> Result<(), DriverError> {
+    let mut open = Command::new("/usr/bin/open");
+    open.args(["-g", "-a", "CuaDriver", "--args", "serve"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    configure_child_process_group(&mut open);
+    let result = output_within(open.spawn()?, Duration::from_secs(4), "open CuaDriver")?;
+    if !result.status.success() {
+        return Err(DriverError::Stopped);
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start_driver() -> Result<(), DriverError> {
+    Err(DriverError::Stopped)
+}
+
+fn window_rows(mut reply: Value) -> Option<Vec<Value>> {
+    for field in ["structuredContent", "windows"] {
+        if reply["isError"] == true || reply["ok"] == false || !reply["error"].is_null() {
+            return None;
+        }
+        if let Some(body) = reply.get_mut(field) {
+            reply = body.take();
+        }
+    }
+    match reply {
+        Value::Array(rows) => Some(rows),
+        _ => None,
+    }
+}
+
+fn windows(driver: Option<&Path>, filter: &Value) -> Result<Vec<Value>, DriverError> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut cmd = Command::new(driver.ok_or("cua-driver unavailable")?);
+    let mut cmd = Command::new(driver.ok_or(DriverError::Missing)?);
     cmd.args(["call", "list_windows"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     configure_child_process_group(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd.spawn()?;
     if let Some(mut input) = child.stdin.take() {
         let _ = input.write_all(filter.to_string().as_bytes());
     }
-    let out = wait_with_output_timeout(child, Duration::from_secs(4), "list_windows")?;
-    let mut reply: Value =
-        serde_json::from_slice(&out.stdout).map_err(|_| "invalid list_windows reply")?;
-    if !out.status.success() || reply["isError"] == true {
-        return Err("list_windows failed".into());
+    let out = output_within(child, Duration::from_secs(4), "list_windows")?;
+    if !out.status.success() {
+        return Err(driver_error(&out));
     }
-    if let Some(body) = reply.get_mut("structuredContent") {
-        return Ok(body.take());
-    }
-    Ok(reply)
+    serde_json::from_slice(&out.stdout)
+        .ok()
+        .and_then(window_rows)
+        .ok_or_else(|| driver_error(&out))
 }
 
 #[cfg(target_os = "macos")]
@@ -130,10 +219,62 @@ fn terminal(_: &std::path::Path, _: &str) -> Result<(tempfile::TempDir, String),
     Err("Terminal requires macOS".into())
 }
 
+fn window_choices<'a>(message: &str, windows: impl Iterator<Item = (i32, u64, &'a str)>) -> String {
+    use std::fmt::Write;
+    let mut result = message.to_owned();
+    for (_, id, title) in windows {
+        let _ = write!(result, "\n  --window-id {id}  {title:?}");
+    }
+    result
+}
+
+fn choose(rows: &[Value], args: &Args, title: Option<&str>) -> Result<Option<(i32, u64)>, String> {
+    let candidates = rows.iter().filter_map(|row| {
+        let id = row["window_id"].as_u64()?;
+        let pid = i32::try_from(row["pid"].as_i64()?).ok()?;
+        if pid <= 0
+            || id == 0
+            || matches!(
+                row["kind"].as_str(),
+                Some("window_sharing_indicator" | "passive_popup")
+            )
+        {
+            return None;
+        }
+        Some((pid, id, row["title"].as_str().unwrap_or_default()))
+    });
+    let matching = candidates.clone().filter(|(_, id, name)| {
+        args.window_id == Some(*id)
+            || title.is_some_and(|text| !text.trim().is_empty() && name.contains(text))
+    });
+    let mut found = matching.clone();
+    if let Some((pid, id, _)) = found.next() {
+        if found.next().is_none() {
+            return Ok(Some((pid, id)));
+        }
+        let message = "일치하는 창이 여럿이에요. --window-id로 골라 주세요.";
+        return Err(if args.title.is_some() {
+            window_choices(message, matching)
+        } else {
+            message.into()
+        });
+    }
+    if args.title.is_none() {
+        return Ok(None);
+    }
+    if candidates.clone().next().is_none() {
+        return Err("선택할 수 있는 열린 창이 없어요. 창을 연 뒤 다시 시도해 주세요.".into());
+    }
+    Err(window_choices(
+        "제목과 일치하는 창이 없어요. 열린 창 중 하나를 --window-id로 골라 주세요.",
+        candidates,
+    ))
+}
+
 fn select(
     args: &Args,
     driver: Option<&Path>,
-    _start: impl FnOnce() -> bool,
+    start: impl FnOnce() -> Result<(), DriverError>,
 ) -> Result<(i32, u64), String> {
     let launched = args
         .dir
@@ -145,19 +286,24 @@ fn select(
         .as_ref()
         .map(|(_, tag)| tag.as_str())
         .or(args.title.as_deref());
+    let filter = if launched.is_some() {
+        json!({"app":"com.apple.Terminal"})
+    } else {
+        json!({})
+    };
+    let list = || windows(driver, &filter);
+    let mut start = Some(start);
     let until = Instant::now() + Duration::from_secs(10);
     loop {
-        let reply = windows(
-            driver,
-            if launched.is_some() {
-                json!({"app":"com.apple.Terminal"})
-            } else {
-                json!({})
-            },
-        );
+        let mut reply = list();
+        if matches!(reply, Err(DriverError::Stopped))
+            && let Some(launch) = start.take()
+        {
+            reply = launch().and_then(|()| list());
+        }
         #[cfg(target_os = "macos")]
         let reply = reply.or_else(|error| {
-            if args.channel.is_none() {
+            if args.channel.is_none() || !matches!(error, DriverError::Missing) {
                 return Err(error);
             }
             crate::server::routes::desktop_handoff::window_list(
@@ -166,37 +312,11 @@ fn select(
                 None,
                 0,
             )
+            .and_then(window_rows)
             .ok_or(error)
         });
-        let reply = reply?;
-        let rows = reply
-            .get("windows")
-            .unwrap_or(&reply)
-            .as_array()
-            .ok_or("missing windows")?;
-        let mut found = rows.iter().filter_map(|row| {
-            let id = row["window_id"].as_u64()?;
-            let pid = i32::try_from(row["pid"].as_i64()?).ok()?;
-            if pid <= 0
-                || id == 0
-                || matches!(
-                    row["kind"].as_str(),
-                    Some("window_sharing_indicator" | "passive_popup")
-                )
-            {
-                return None;
-            }
-            (args.window_id == Some(id)
-                || title.is_some_and(|text| {
-                    !text.trim().is_empty()
-                        && row["title"].as_str().is_some_and(|t| t.contains(text))
-                }))
-            .then_some((pid, id))
-        });
-        if let Some(window) = found.next() {
-            if found.next().is_some() {
-                return Err("일치하는 창이 여럿이에요. --window-id로 골라 주세요.".into());
-            }
+        let rows = reply.map_err(|e| e.to_string())?;
+        if let Some(window) = choose(&rows, args, title)? {
             if let Some((temp, _)) = &launched {
                 std::fs::write(temp.path().join("handoff.command.go"), [])
                     .map_err(|e| e.to_string())?;
@@ -247,7 +367,7 @@ pub(super) fn run(args: Args) -> Result<(), String> {
     )
     .map_err(|why| format!("--tried, --blocked / --human-only: {why}"))?;
     let driver = crate::services::platform::binary_resolver::desktop_driver_path();
-    let (pid, window) = select(&args, driver.as_deref(), || false)?;
+    let (pid, window) = select(&args, driver.as_deref(), start_driver)?;
     let mut body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
         "tried":args.tried,"blocked":args.blocked,"human_only":args.human_only,
         "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
@@ -269,15 +389,16 @@ mod tests {
         args: Args,
     }
 
-    fn select_title(driver: &Path, title: &str) -> Result<(i32, u64), String> {
+    fn select_window(driver: &Path, flag: &str, value: &str) -> Result<(i32, u64), String> {
         let Cli { args } =
-            Cli::try_parse_from(["screen-handoff", "--agent", "test", "--title", title]).unwrap();
+            Cli::try_parse_from(["screen-handoff", "--agent", "test", flag, value]).unwrap();
         select(&args, Some(driver), || {
-            std::process::Command::new(driver)
+            Command::new(driver)
                 .arg("serve")
-                .status()
-                .unwrap()
+                .status()?
                 .success()
+                .then_some(())
+                .ok_or(DriverError::Stopped)
         })
     }
 
@@ -302,7 +423,19 @@ fi
 echo '{"structuredContent":{"windows":[{"window_id":41,"pid":7,"title":"새 탭"}]}}'
 "#,
         );
-        assert_eq!(select_title(&driver, "새 탭"), Ok((7, 41)));
+        assert_eq!(select_window(&driver, "--title", "새 탭"), Ok((7, 41)));
+
+        let stopped = tempfile::tempdir().unwrap();
+        let driver = fake_driver(
+            stopped.path(),
+            r#"
+if [ "$1" = serve ]; then exit 0; fi
+echo 'Cua Driver daemon is not running on /private/socket.' >&2
+exit 1
+"#,
+        );
+        let error = select_window(&driver, "--window-id", "41").unwrap_err();
+        assert!(error.contains("꺼져") && !error.contains("private"));
 
         let denied = tempfile::tempdir().unwrap();
         let driver = fake_driver(
@@ -313,7 +446,7 @@ echo 'Permission denied: /private/socket' >&2
 exit 1
 "#,
         );
-        let error = select_title(&driver, "새 탭").unwrap_err();
+        let error = select_window(&driver, "--title", "새 탭").unwrap_err();
         assert!(error.contains("권한") && !error.contains("private"));
         assert!(!denied.path().join("cua-driver.running").exists());
     }
@@ -326,16 +459,21 @@ exit 1
             r#"
 echo '{"windows":[{"window_id":41,"pid":7,"title":"새 탭"},
                   {"window_id":53,"pid":9,"title":"새 문서"},
+                  {"window_id":64,"pid":9,"title":"본문"},
                   {"window_id":68,"pid":7,"title":"비공개","kind":"passive_popup"}]}'
 "#,
         );
         for title in ["페이지 제목", "새"] {
-            let error = select_title(&driver, title).unwrap_err();
+            let error = select_window(&driver, "--title", title).unwrap_err();
             assert!(
                 error.contains("--window-id") && error.contains("41") && error.contains("새 탭")
             );
             assert!(error.contains("53") && error.contains("새 문서"));
+            assert_eq!(error.contains("본문"), title == "페이지 제목");
             assert!(!error.contains("비공개"));
         }
+        assert_eq!(select_window(&driver, "--window-id", "53"), Ok((9, 53)));
+        let error = select_window(&driver, "--window-id", "68").unwrap_err();
+        assert!(!error.contains("새 탭") && !error.contains("본문"));
     }
 }
