@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::durable;
-pub use super::tool_card_level::Level;
+pub use crate::config::runtime_settings::ToolCardLevel as Level;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 
 const DIR_NAME: &str = "o_tool_card_switch";
@@ -109,10 +109,17 @@ fn inherited_from(channel: u64, own: &Value) -> Option<u64> {
     inherited_settings_parent(ChannelId::new(channel)).map(|(parent, _)| parent.get())
 }
 
-pub fn effective(global: bool, value: &Value) -> Level {
-    match value {
-        Ok(value) if global => value.as_ref().map_or(Level::Detail, |v| v.enabled),
-        _ => Level::Off,
+pub struct DisplayPolicy {
+    pub global_enabled: bool,
+    default: Level,
+}
+
+impl DisplayPolicy {
+    pub fn effective(&self, value: &Value) -> Level {
+        match value {
+            Ok(value) if self.global_enabled => value.as_ref().map_or(self.default, |v| v.enabled),
+            _ => Level::Off,
+        }
     }
 }
 
@@ -131,11 +138,17 @@ impl ToolCardSwitch {
         }
     }
 
-    pub fn global_enabled(self) -> bool {
-        self == Self::Thinking
-            || crate::config_live_reload::current()
-                .and_then(|config| config.tui_o.as_ref().map(|o| o.tool_cards.enabled))
-                .unwrap_or(true)
+    pub fn policy(self) -> DisplayPolicy {
+        let config = crate::config_live_reload::current();
+        let section = config.as_ref().and_then(|config| config.tui_o.as_ref());
+        let cards = &crate::config::TuiOConfig::or_default(section).tool_cards;
+        DisplayPolicy {
+            global_enabled: self == Self::Thinking || cards.enabled,
+            default: match self {
+                Self::Tool => cards.default_level,
+                Self::Thinking => cards.default_thinking.into(),
+            },
+        }
     }
 
     pub(crate) fn for_channel(self, channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {
@@ -151,15 +164,10 @@ impl ToolCardSwitch {
             );
             return Arc::new(|| Level::Off);
         };
-        self.for_root(&root, channel, Arc::new(move || self.global_enabled()))
+        self.for_root(&root, channel)
     }
 
-    fn for_root(
-        self,
-        root: &Path,
-        channel: u64,
-        global: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Arc<dyn Fn() -> Level + Send + Sync> {
+    fn for_root(self, root: &Path, channel: u64) -> Arc<dyn Fn() -> Level + Send + Sync> {
         let value = subscribe(root, channel, self);
         let inherited = OnceLock::new();
         let root = root.to_path_buf();
@@ -172,7 +180,7 @@ impl ToolCardSwitch {
                     .clone(),
                 None => own,
             };
-            effective(global(), &shown)
+            self.policy().effective(&shown)
         })
     }
 

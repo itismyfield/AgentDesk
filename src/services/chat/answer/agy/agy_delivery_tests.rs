@@ -974,7 +974,13 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     let config = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
-    crate::config_live_reload::install(crate::config::Config::default());
+    crate::config_live_reload::install(
+        serde_json::from_value(serde_json::json!({
+            "server": {},
+            "tui_o": {"tool_cards": {"default_level": "off", "default_thinking": false}}
+        }))
+        .unwrap(),
+    );
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let lease = turn_lease(7, 100);
@@ -1002,10 +1008,15 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     };
     output.activity.extend([
         (0, Activity::Thought("hidden".into())),
-        (0, Activity::Tool("visible".into())),
+        (0, Activity::Tool("initial".into())),
     ]);
+    output.tools.insert("initial".into(), tool());
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    assert!(observe().is_empty());
+    ToolCardSwitch::Tool.set(root, 7, true, 456).unwrap();
+    output.activity.push((0, Activity::Tool("visible".into())));
     output.tools.insert("visible".into(), tool());
-    ToolCardSwitch::Thinking.set(root, 7, false, 456).unwrap();
     live.capture(root, &output, None).unwrap();
     live.drain_all(&wire, &Delivery).await.unwrap();
     let pending = observe();

@@ -237,15 +237,35 @@ impl TuiOConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolCardLevel {
+    Detail,
+    Minimal,
+    Off,
+}
+
+impl From<bool> for ToolCardLevel {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::Detail } else { Self::Off }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolCardsConfig {
     pub enabled: bool,
+    pub default_level: ToolCardLevel,
+    pub default_thinking: bool,
 }
 
 impl Default for ToolCardsConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            default_level: ToolCardLevel::Detail,
+            default_thinking: true,
+        }
     }
 }
 
