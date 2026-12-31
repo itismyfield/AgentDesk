@@ -1059,3 +1059,56 @@ async fn a_twice_deployed_fix_is_not_implemented_again_without_a_newly_reviewed_
     lab.start(uid, "implement", "").await;
     lab.close().await;
 }
+
+#[tokio::test]
+async fn review_of_another_criterion_cannot_unlock_a_fix_pg() {
+    let lab = repairs().await;
+    let a = repair(&lab, "save", "저장").await;
+    design(&lab, a, 1).await;
+    ship(&lab, a, 1, 1).await;
+    ship(&lab, a, 2, 1).await;
+    assert_eq!(held(&lab, a).await, [json!("repeat_design")]);
+    let b = repair(&lab, "restore", "복구").await;
+    design(&lab, b, 2).await;
+    assert_eq!(held(&lab, a).await, [json!("repeat_design")]);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_new_design_does_not_supply_the_missing_reason_pg() {
+    let lab = repairs().await;
+    let a = repair(&lab, "first", "저장").await;
+    design(&lab, a, 1).await;
+    ship(&lab, a, 1, 1).await;
+    ship(&lab, a, 2, 9).await;
+    let b = repair(&lab, "again", "저장").await;
+    design(&lab, b, 2).await;
+    assert_eq!(held(&lab, b).await, [json!("repeat_reason")]);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn separate_criteria_do_not_add_up_to_two_fixes_pg() {
+    let mut lab = repairs().await;
+    for (id, text, n) in [("save", "저장", 1), ("restore", "복구", 2)] {
+        let uid = repair(&lab, id, text).await;
+        design(&lab, uid, n).await;
+        ship(&lab, uid, n, 9).await;
+    }
+    lab.pipelines["direct"] = json!({
+        "pipeline":"direct",
+        "roles":{"implementer":[{"agent":"lab-agent","provider":"claude"}]},
+        "stages":[{"id":"implement","name":"구현",
+            "run":{"agent":"implementer","brief":"고친다"},
+            "outputs":{"commit":"commit"}}]
+    });
+    lab.project("direct", "direct").await;
+    let data = json!({"id":"both","title":"수리","priority":"1",
+        "repo":"org/repo","issue_number":7,
+        "acceptance":[{"id":"a","text":"저장"},{"id":"b","text":"복구"}],
+        "input":{"repeat_reason":"두 고침에서 재시작 뒤의 처리를 빠뜨렸다"}});
+    let input = serde_json::from_value(data).unwrap();
+    let both = items::create(&lab.pool, "direct", input, ME).await.unwrap();
+    lab.start(both.uid, "implement", "").await;
+    lab.close().await;
+}
