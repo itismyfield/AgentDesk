@@ -239,7 +239,6 @@ pub struct Snapshot {
     policy_host: PolicyHost,
     ended_at: Option<ChannelEndpoint>,
     nameless_session_free: bool,
-    unassigned: bool,
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
@@ -393,7 +392,6 @@ impl Snapshot {
             policy_host,
             ended_at,
             nameless_session_free,
-            unassigned: scope::unassigned(channel),
             files,
             exact,
             canonical,
@@ -464,7 +462,6 @@ impl Snapshot {
             && self.policy_host == other.policy_host
             && self.ended_at == other.ended_at
             && self.nameless_session_free == other.nameless_session_free
-            && self.unassigned == other.unassigned
             && (!self.tracks_session() || self.core_basis == other.core_basis)
             && self.files.same(&other.files)
             && self.exact == other.exact
@@ -529,7 +526,6 @@ impl Snapshot {
     }
     fn policy_current(&self) -> bool {
         self.policy_host == thread_host::parent_policy(self.channel.get())
-            && self.unassigned == scope::unassigned(self.channel)
             && crate::services::tui_o::cutover::intake_route::remote_writer(
                 self.provider.as_str(),
                 self.channel.get(),

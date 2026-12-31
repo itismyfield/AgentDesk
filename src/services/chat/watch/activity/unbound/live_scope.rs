@@ -1,11 +1,5 @@
 use super::*;
 
-pub(super) fn unassigned(channel: ChannelId) -> bool {
-    crate::services::tui_o::cutover::with_boot_channels(|boot| {
-        boot.is_some_and(|b| b.execution(channel.get()).is_none())
-    })
-}
-
 pub(super) fn checked_child_parent(
     provider: &ProviderKind,
     channel: ChannelId,
@@ -223,9 +217,6 @@ impl Snapshot {
             exact: &self.exact,
             canonical: &self.canonical,
             ended_legacy,
-            released_thread: registration != self.channel.get()
-                && self.core_basis.session_id.is_none()
-                && self.unassigned,
             runtime,
             marker: &trace.marker,
         });

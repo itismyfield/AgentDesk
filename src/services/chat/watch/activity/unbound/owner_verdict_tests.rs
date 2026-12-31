@@ -183,7 +183,46 @@ async fn retired_direct_thread_clears_only_the_observed_conversation_pg() {
     assert!(core.lock().await.sessions[&channel].session_id.is_none());
     drop(local);
     let _hosts = crate::config::session_hosts::force_for_test(Some("hub"), &[(parent, "hub")]);
-    let _channels = cutover::test_override::force_channels(&[(parent, ClaudeTui), (id, ClaudeTui)]);
     let hub = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    observe(&LiveSupervisor::new(hub, provider, id), id, "idle").await;
+    {
+        let _channels =
+            cutover::test_override::force_channels(&[(parent, ClaudeTui), (id, ClaudeTui)]);
+        let follower = LiveSupervisor::new(hub.clone(), provider.clone(), id);
+        observe(&follower, id, "idle").await;
+    }
+    hub.core
+        .lock()
+        .await
+        .session_entry(channel)
+        .restore_provider_session(Some("previous-hub-session".into()));
+    execution::tests::admission(pool, "claude", id, &owner.owner_node).await;
+    let _channels = route_thread(&rig, parent).await;
+    sqlx::query(
+        "UPDATE intake_session_owners SET status='released'
+         WHERE provider=$1 AND raw_channel_id=$2 AND owner_instance_id=$3 AND status='active'",
+    )
+    .bind(&owner.provider)
+    .bind(&owner.channel_id)
+    .bind(&owner.owner_node)
+    .execute(pool)
+    .await
+    .unwrap();
+    let released = execution::read_observation(pool, "claude", id, "hub")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        released.reason,
+        "managed channel has no active execution owner"
+    );
+    assert!(released.remote_owner.is_none());
+    cutover::boot_snapshot()
+        .unwrap()
+        .suspend_execution_observation(id, released);
+    let follower = LiveSupervisor::new(hub.clone(), provider, id);
+    observe(&follower, id, "idle").await;
+    assert!(
+        hub.core.lock().await.sessions[&channel]
+            .session_id
+            .is_none()
+    );
 }

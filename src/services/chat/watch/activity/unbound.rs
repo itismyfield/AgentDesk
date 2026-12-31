@@ -137,7 +137,6 @@ struct HostReads<'a> {
     exact: &'a HostedLookup,
     canonical: &'a HostedLookup,
     ended_legacy: bool,
-    released_thread: bool,
     runtime: Option<RuntimeHandoffKind>,
     marker: &'a HostKindMarker,
 }
@@ -206,7 +205,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         if prior == owner {
             return Scope::HostedRetired;
         }
-        if reads.released_thread
+        if reads.registration != reads.channel
             && prior.owner_node != owner.owner_node
             && prior.provider == owner.provider
             && prior.channel_id == owner.channel_id
