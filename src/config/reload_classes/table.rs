@@ -17,6 +17,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("discord.bots.*.agent", Restart, "`src/services/chat/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings)"),
     row("discord.bots.*.auth", Restart, "`src/services/chat/settings/read.rs` load_bot_settings (channel access and mention lists update live in owner_cleanup)"),
     row("discord.guild_id", Restart, "`src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override)"),
+    row("discord.channel_ai_switch", Live, "`src/db/agents.rs` channel_switchable"),
     row("discord.decisions", Live, "`src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run)"),
     row("discord.dm_default_agent", Live, "`src/config/discord.rs` ignore_retired_dm_agent (retired, value ignored)"),
     row("discord.message_read_channel_ids", Live, "`src/server/routes/discord.rs` channel_messages (validated snapshot per request)"),

@@ -116,10 +116,6 @@ mod framework_setup {
             bot_http::clients(health_registry_for_setup).clone(),
         );
         super::super::user_pairing::spawn(&shared);
-        crate::services::chat::queue::spawn_turn_completion_idle_queue_listener(
-            shared.clone(),
-            provider_for_setup.clone(),
-        );
         bot_http::clients(health_registry_for_setup)
             .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
             .await;
@@ -239,7 +235,7 @@ fn agy_imessage_writer(
         return None;
     }
     let ready = || {
-        let target = cutover::boot_snapshot()?.agy_target(destination)?;
+        let target = cutover::boot_snapshot()?.relay_target(destination)?;
         let root = crate::config::runtime_root()?;
         if !idle_scan_complete(&root) {
             return None;

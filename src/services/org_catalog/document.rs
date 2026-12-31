@@ -1,7 +1,9 @@
 use crate::domain::memory::MemoryConfigOverride;
 use crate::domain::provider::ProviderKind;
 use crate::services::provider_auth_profile::fallback::{self, FallbackPolicyRuntime};
-use crate::services::provider_auth_profile::{ProviderAuthProfileDef, validate_catalog};
+use crate::services::provider_auth_profile::{
+    AuthProfileError, ProviderAuthProfileDef, validate_catalog,
+};
 use serde::Deserialize;
 use std::{collections::HashMap, path::Path};
 
@@ -68,7 +70,7 @@ pub struct ChannelsByName {
 
 pub fn parse_org_schema(content: &str) -> Result<OrgSchema, String> {
     let schema = decode_org_schema(content)?;
-    validate_org_schema(&schema)?;
+    validate_org_schema(&schema, PinPolicy::Strict)?;
     Ok(schema)
 }
 
@@ -79,7 +81,100 @@ fn decode_org_schema(content: &str) -> Result<OrgSchema, String> {
     Ok(schema)
 }
 
-fn validate_org_schema(schema: &OrgSchema) -> Result<(), String> {
+pub(super) fn other_provider<'a>(
+    id: &str,
+    provider: Option<&str>,
+    profiles: Option<&'a HashMap<String, ProviderAuthProfileDef>>,
+) -> Option<&'a str> {
+    let actual = &profiles?.get(id.trim())?.provider;
+    (ProviderKind::from_str(actual)? != ProviderKind::from_str(provider?)?).then_some(actual)
+}
+
+pub(in crate::services) fn validate_pin(
+    provider: Option<&str>,
+    id: Option<&str>,
+    catalog: &HashMap<String, ProviderAuthProfileDef>,
+) -> Result<(), AuthProfileError> {
+    if let (Some(expected), Some(id)) = (provider, id)
+        && let Some(actual) = other_provider(id, provider, Some(catalog))
+    {
+        return Err(AuthProfileError::ProviderMismatch {
+            profile_id: id.trim().into(),
+            expected: expected.into(),
+            actual: actual.into(),
+        });
+    }
+    Ok(())
+}
+
+enum PinPolicy<'a> {
+    Strict,
+    Runtime,
+    Edit(&'a Path),
+}
+
+pub(in crate::services) fn validate_org_edit(path: &Path, rendered: &str) -> Result<(), String> {
+    validate_org_schema(&decode_org_schema(rendered)?, PinPolicy::Edit(path))
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct PinLocation<'a> {
+    section: &'static str,
+    name: &'a str,
+    agent: &'a str,
+}
+
+fn invalid_pins(schema: &OrgSchema) -> HashMap<PinLocation<'_>, AuthProfileError> {
+    let mut errors = HashMap::new();
+    let Some(catalog) = &schema.provider_auth_profiles else {
+        return errors;
+    };
+    let mut check = |section, name, agent, provider, id| {
+        if let Err(error) = validate_pin(provider, id, catalog) {
+            errors.insert(
+                PinLocation {
+                    section,
+                    name,
+                    agent,
+                },
+                error,
+            );
+        }
+    };
+    for (name, agent) in &schema.agents {
+        check(
+            "agents",
+            name.as_str(),
+            name.as_str(),
+            agent.provider.as_deref(),
+            agent.auth_profile.as_deref(),
+        );
+    }
+    if let Some(channels) = &schema.channels {
+        let named = channels
+            .by_name
+            .as_ref()
+            .and_then(|names| names.mappings.as_ref());
+        for (section, bindings) in [("by_id", channels.by_id.as_ref()), ("by_name", named)] {
+            for (name, binding) in bindings.into_iter().flatten() {
+                let provider = binding
+                    .provider
+                    .as_deref()
+                    .or_else(|| schema.agents.get(&binding.agent)?.provider.as_deref());
+                check(
+                    section,
+                    name.as_str(),
+                    binding.agent.as_str(),
+                    provider,
+                    binding.auth_profile.as_deref(),
+                );
+            }
+        }
+    }
+    errors
+}
+
+fn validate_org_schema(schema: &OrgSchema, pins: PinPolicy<'_>) -> Result<(), String> {
     if let Some(catalog) = schema.provider_auth_profiles.as_ref() {
         validate_catalog(catalog).map_err(|error| error.to_string())?;
     }
@@ -88,6 +183,23 @@ fn validate_org_schema(schema: &OrgSchema) -> Result<(), String> {
         .provider_auth_profiles
         .as_ref()
         .unwrap_or(&empty_catalog);
+    let mut errors = invalid_pins(schema);
+    if let PinPolicy::Edit(path) = pins
+        && !errors.is_empty()
+        && path.exists()
+    {
+        let original =
+            decode_org_schema(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+        let prior = invalid_pins(&original);
+        errors.retain(|location, error| prior.get(location) != Some(error));
+    }
+    for (location, error) in errors {
+        let binding = location.name;
+        if !matches!(pins, PinPolicy::Runtime) {
+            return Err(format!("{binding}: {error}"));
+        }
+        tracing::error!(binding, %error, "org account binding rejected");
+    }
     for (name, policy) in &schema.provider_auth_fallbacks {
         let provider = crate::services::provider_auth_profile::intern_provider(name)
             .map_err(|error| error.to_string())?;
@@ -130,7 +242,7 @@ impl RegistrationDocument {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        validate_org_schema(&self.0)
+        validate_org_schema(&self.0, PinPolicy::Strict)
     }
 
     pub fn validated_channels(
@@ -174,7 +286,11 @@ fn drop_retired_provider_auth(schema: &mut OrgSchema) {
 pub(in crate::services) fn read_document_at(path: &Path) -> Result<Option<OrgSchema>, String> {
     crate::config::test_instance::environment::validate_path(path)?;
     match std::fs::read_to_string(path) {
-        Ok(content) => parse_org_schema(&content)
+        Ok(content) => decode_org_schema(&content)
+            .and_then(|schema| {
+                validate_org_schema(&schema, PinPolicy::Runtime)?;
+                Ok(schema)
+            })
             .map(Some)
             .map_err(|error| format!("org schema rejected: {error}")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

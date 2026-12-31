@@ -21,7 +21,10 @@ struct ChildReservation {
 }
 
 pub fn of(turn: &HostedTurn<'_>, nonce: &str) -> Result<Option<Arc<dyn ChildExecution>>, String> {
-    let inherited = matches!(thread_host::hosted_parent(turn.channel_id), Ok(Some(_)));
+    let inherited = matches!(
+        thread_host::hosted_parent(turn.channel_id, "claude"),
+        Ok(Some(_))
+    );
     let parent =
         execution_context("claude", nonce).map(|context| context.claude_thread_writer_parent());
     if !inherited && !matches!(parent, Ok(Some(_))) {
@@ -136,9 +139,11 @@ impl ChildExecution for ChildReservation {
     }
 
     fn is_child(&self) -> bool {
-        matches!(thread_host::hosted_parent(self.channel), Ok(Some(_)))
-            || execution_context("claude", &self.nonce)
-                .is_ok_and(|context| context.claude_thread_writer_parent().is_some())
+        matches!(
+            thread_host::hosted_parent(self.channel, "claude"),
+            Ok(Some(_))
+        ) || execution_context("claude", &self.nonce)
+            .is_ok_and(|context| context.claude_thread_writer_parent().is_some())
     }
 
     fn can_bind(&self, source: &SourceId) -> bool {

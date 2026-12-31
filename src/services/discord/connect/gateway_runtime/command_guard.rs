@@ -11,7 +11,6 @@ use crate::services::chat::outbound::rest::channel as fetch_channel;
 
 struct ChannelPolicy {
     binding: ChannelId,
-    name: Option<String>,
     provider_name: Option<String>,
     is_dm: bool,
 }
@@ -78,8 +77,18 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
         }
         poise::CommandInteractionType::Command => {
             let content = match route {
-                Route::Rejected(channel) => guidance(ctx, target_provider(ctx, &channel)),
-                _ => "이 채널 담당 여부를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".into(),
+                Route::Rejected(channel) => {
+                    let target = settings::direct_role_binding(
+                        channel.binding,
+                        channel.provider_name.as_deref(),
+                    )
+                    .and_then(|r| r.provider)
+                    .or_else(crate::config_live_reload::default_channel_provider);
+                    guidance(ctx, target.filter(|p| p != &ctx.data().provider))
+                }
+                _ => {
+                    "이 채널 담당 여부를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".to_owned()
+                }
             };
             text_reply::send(
                 ctx,
@@ -91,6 +100,25 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
         }
     }
     Ok(false)
+}
+
+fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
+    let command = ctx
+        .parent_commands()
+        .iter()
+        .map(|command| command.name.as_ref())
+        .chain(std::iter::once(ctx.command().name.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    match target {
+        Some(provider) => format!(
+            "이 채널에서는 `{}` 봇의 `/{command}` 명령을 선택해 주세요.",
+            provider.as_str()
+        ),
+        None => format!(
+            "이 봇은 처리할 수 없어요. 이 채널 담당 봇의 `/{command}` 명령을 선택해 주세요."
+        ),
+    }
 }
 
 async fn route(ctx: Context<'_>, interaction: &serenity::CommandInteraction) -> Route {
@@ -107,7 +135,13 @@ async fn route(ctx: Context<'_>, interaction: &serenity::CommandInteraction) -> 
         return Route::Unverified;
     };
     let settings = ctx.data().shared.settings.read().await.clone();
-    if validates(&settings, &ctx.data().provider, &channel) {
+    if validates(&settings, &ctx.data().provider, &channel)
+        && settings::receives(
+            channel.binding,
+            channel.provider_name.as_deref(),
+            &ctx.data().provider,
+        )
+    {
         Route::Allowed(channel.provider_name.map(|name| {
             if channel.binding == ids::channel_id(ctx.channel_id()) {
                 name
@@ -128,11 +162,10 @@ fn validates(
     provider: &ProviderKind,
     channel: &ChannelPolicy,
 ) -> bool {
-    settings::validate_bot_channel_routing_with_provider_channel(
+    settings::validate_bot_channel_routing(
         settings,
         provider,
         channel.binding,
-        channel.name.as_deref(),
         channel.provider_name.as_deref(),
         channel.is_dm,
     )
@@ -261,11 +294,10 @@ async fn channel_policy(
             remember_thread_parent(id, parent);
             name
         }
-        None => channel.name.clone(),
+        None => channel.name,
     };
     Ok(ChannelPolicy {
         binding: parent.unwrap_or(id),
-        name: channel.name,
         provider_name,
         is_dm,
     })
@@ -296,52 +328,40 @@ pub(super) async fn provider_data(
     {
         return Err("unbound_channel");
     }
-    let mut selected = None;
-    for shared in runtimes {
-        let provider = shared.provider.clone();
-        if validates(&*shared.settings.read().await, &provider, &policy) {
-            if selected.is_some() {
-                return Err("multiple_providers");
-            }
-            let Some(token) = shared.http.cached_bot_token.get().cloned() else {
-                return Err("provider_not_ready");
+    policy.runtime(registry, None).await
+}
+
+impl ChannelPolicy {
+    async fn runtime(
+        self,
+        registry: &status::HealthRegistry,
+        target: Option<&ProviderKind>,
+    ) -> Result<Data, &'static str> {
+        let mut selected = None;
+        for shared in registry.provider_runtimes().await {
+            let p = &shared.provider;
+            let matches = match target {
+                Some(target) => target == p,
+                None => settings::receives(self.binding, self.provider_name.as_deref(), p),
             };
-            selected = Some(Data {
-                shared,
-                provider,
-                token,
-            });
+            if matches && validates(&*shared.settings.read().await, p, &self) {
+                if selected.is_some() {
+                    return Err("multiple_providers");
+                }
+                selected = Some(shared.clone());
+            }
         }
-    }
-    selected.ok_or("no_matching_provider")
-}
-
-fn target_provider(ctx: Context<'_>, channel: &ChannelPolicy) -> Option<ProviderKind> {
-    crate::services::provider::registry::provider_registry()
-        .iter()
-        .filter_map(|entry| entry.kind())
-        .find(|candidate| {
-            *candidate != ctx.data().provider
-                && validates(&DiscordBotSettings::default(), candidate, channel)
+        let shared = selected.ok_or("no_matching_provider")?;
+        Ok(Data {
+            token: shared
+                .http
+                .cached_bot_token
+                .get()
+                .ok_or("provider_not_ready")?
+                .clone(),
+            provider: shared.provider.clone(),
+            shared,
         })
-}
-
-fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
-    let command = ctx
-        .parent_commands()
-        .iter()
-        .map(|command| command.name.as_ref())
-        .chain(std::iter::once(ctx.command().name.as_ref()))
-        .collect::<Vec<_>>()
-        .join(" ");
-    match target {
-        Some(provider) => format!(
-            "이 채널에서는 `{}` 봇의 `/{command}` 명령을 선택해 주세요.",
-            provider.as_str()
-        ),
-        None => format!(
-            "이 봇은 처리할 수 없어요. 이 채널 담당 봇의 `/{command}` 명령을 선택해 주세요."
-        ),
     }
 }
 
@@ -415,5 +435,182 @@ pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
     };
     if let Err(error) = text_reply::send(ctx, reply).await {
         tracing::error!(%error, "Discord command error response failed");
+    }
+}
+
+impl SharedData {
+    pub(in crate::services::chat) async fn channel_runtime(
+        &self,
+        channel: ChannelId,
+        provider: &ProviderKind,
+    ) -> Result<Data, Error> {
+        let id = session_runtime::known_thread_parent(channel).unwrap_or(channel.get());
+        let policy = ChannelPolicy {
+            binding: ChannelId::new(id),
+            provider_name: channel_name(id),
+            is_dm: false,
+        };
+        direct_role_binding(policy.binding, policy.provider_name.as_deref())
+            .ok_or("채널에 등록된 에이전트가 없어요.")?;
+        let registry = self
+            .health_registry()
+            .ok_or("봇 연결을 확인하지 못했어요.")?;
+        policy
+            .runtime(&registry, Some(provider))
+            .await
+            .map_err(|_| "선택한 AI의 봇 연결을 확인해 주세요.".into())
+    }
+}
+impl Data {
+    pub(in crate::services::chat) async fn authorized_target(
+        &self,
+        channel: ChannelId,
+        user: crate::domain::ids::UserId,
+        name: &str,
+        provider: &ProviderKind,
+    ) -> Result<Self, Error> {
+        let data = self.shared.channel_runtime(channel, provider).await?;
+        if !settings::check_auth(user, name, &data.shared, &data.token).await {
+            return Err("선택한 AI를 사용할 권한이 없어요.".into());
+        }
+        Ok(data)
+    }
+
+    pub(in crate::services::chat) async fn selected(
+        &self,
+        channel: ChannelId,
+        parent: ChannelId,
+        stop: bool,
+        message_id: Option<u64>,
+    ) -> Result<Option<Self>, Error> {
+        let Some(pool) = self.shared.pg_pool.as_ref() else {
+            return Ok(None);
+        };
+        if stop
+            && self
+                .shared
+                .observed_mailbox(channel)
+                .await
+                .is_ok_and(|snapshot| {
+                    snapshot.is_some_and(|s| {
+                        s.cancel_token.is_some() && !s.active_turn_kind.is_background()
+                    })
+                })
+        {
+            return Ok(None);
+        }
+        crate::services::chat::terminal::clears::sync(pool, channel.get()).await?;
+        let provider = crate::db::agents::resolve_channel_ai(
+            pool,
+            channel.get(),
+            parent.get(),
+            &self.provider,
+            None,
+            message_id,
+        )
+        .await?;
+        let provider = if stop
+            && let Some((_, Some(answering))) =
+                crate::db::agents::channel_selection(pool, channel.get()).await?
+        {
+            answering
+        } else {
+            provider
+        };
+        if provider == self.provider {
+            return Ok(None);
+        }
+        self.shared
+            .channel_runtime(channel, &provider)
+            .await
+            .map(Some)
+    }
+
+    pub(in crate::services::chat) async fn selected_for_command(
+        &self,
+        channel: ChannelId,
+        user: crate::domain::ids::UserId,
+        name: &str,
+    ) -> Result<Option<Self>, Error> {
+        let parent = session_runtime::known_thread_parent(channel)
+            .map(ChannelId::new)
+            .unwrap_or(channel);
+        let selected = self.selected(channel, parent, false, None).await?;
+        if let Some(target) = &selected
+            && !settings::check_auth(user, name, &target.shared, &target.token).await
+        {
+            return Err("선택한 AI를 사용할 권한이 없어요.".into());
+        }
+        Ok(selected)
+    }
+
+    pub(in crate::services::chat) async fn can_switch_ai(
+        &self,
+        channel: ChannelId,
+    ) -> Result<bool, Error> {
+        let Some(pool) = &self.shared.pg_pool else {
+            return Ok(false);
+        };
+        let parent = session_runtime::known_thread_parent(channel).unwrap_or(channel.get());
+        let owners = crate::db::agents::channel_owners_on(pool, parent).await?;
+        Ok(crate::db::agents::channel_switchable(&owners, None)
+            .unwrap_or_else(|| settings::single_channel(ChannelId::new(parent))))
+    }
+
+    pub(in crate::services::chat) async fn choose<T>(
+        &self,
+        channel: ChannelId,
+        target: &ProviderKind,
+        prepare: impl std::future::Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        use crate::db::agents::{channel_ai, check_channel_choice};
+        let Some(pool) = &self.shared.pg_pool else {
+            if target == &self.provider {
+                return prepare.await;
+            }
+            return Err("채널 저장소가 없습니다.".into());
+        };
+        let id = channel.get();
+        let parent = session_runtime::known_thread_parent(channel).unwrap_or(id);
+        let receiver =
+            settings::direct_role_binding(ChannelId::new(parent), channel_name(parent).as_deref())
+                .and_then(|binding| binding.provider)
+                .unwrap_or_else(|| self.provider.clone());
+        let current = channel_ai(pool, id, parent, &receiver, None)
+            .await
+            .map_err(|_| "채널 담당을 확인하지 못했어요.")?;
+        if self.provider != receiver && current != self.provider {
+            return Err("채널 담당이 바뀌었습니다. 다시 선택해 주세요.".into());
+        }
+        if target == &current {
+            return prepare.await;
+        }
+        if !self.can_switch_ai(channel).await? {
+            return Err("이 채널에서는 AI를 바꿀 수 없어요.".into());
+        }
+        let source = if current == self.provider {
+            self.shared.clone()
+        } else {
+            self.shared.channel_runtime(channel, &current).await?.shared
+        };
+        let guard = source
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .map_err(|_| "대화 전환이 진행 중이에요. 잠시 후 다시 시도해 주세요.")?;
+        let state = crate::db::agents::channel_snapshot(pool, id).await?;
+        check_channel_choice(pool, &id.to_string(), &state, &current, target).await?;
+        let result = prepare.await?;
+        channel_ai(pool, id, parent, &current, Some(target))
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "channel selection commit failed");
+                "대상 AI 준비 후 선택 저장을 확인하지 못했어요. /status에서 확인해 주세요."
+            })?;
+        drop(guard);
+        if let Err(error) = self.shared.transfer_waiting(channel).await {
+            tracing::warn!(%error, "queued channel transfer deferred");
+        }
+        Ok(result)
     }
 }

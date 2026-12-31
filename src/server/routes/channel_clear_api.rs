@@ -26,6 +26,8 @@ pub async fn clear_channel(
     peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     body: Result<Json<ChannelClearBody>, JsonRejection>,
 ) -> Result<Response, Reply> {
+    use crate::db::session_transcripts::{at_clear_request, clear_request_floor};
+    let mut floor = clear_request_floor();
     let (channel_id, body) = channel_request(&channel_id, body)?;
     if body.reason.trim().is_empty() {
         return Err(refusal(StatusCode::BAD_REQUEST, "reason is required"));
@@ -44,12 +46,23 @@ pub async fn clear_channel(
             tracing::warn!(%channel_id, reason="unverified forwarded clear", "clear refused");
             return Err(refusal(StatusCode::CONFLICT, "unverified forwarded clear"));
         }
+        if body.discord_actor.is_some()
+            && let Some(id) = headers
+                .get(crate::services::chat::actions::channel_control::CLEAR_EVENT)
+                .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+                .filter(|id| *id != 0)
+        {
+            floor = id;
+        }
     }
     let operation = headers
         .get("x-agentdesk-node-operation")
         .and_then(|s| s.to_str().ok()?.parse().ok());
-    let ControlReply(status, body, deliveries) =
-        receive(registry, channel_id, &body, &actor, operation, local, None).await;
+    let ControlReply(status, body, deliveries) = at_clear_request(
+        floor,
+        receive(registry, channel_id, &body, &actor, operation, local, None),
+    )
+    .await;
     let status = StatusCode::from_u16(status).map_err(|_| unavailable())?;
     let mut response = (status, Json(body)).into_response();
     if let Some(deliveries) = deliveries {

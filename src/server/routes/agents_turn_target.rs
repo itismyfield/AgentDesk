@@ -98,7 +98,9 @@ mod binding {
             .map(str::to_owned)
             .or_else(|| {
                 if provider_override.is_some() {
-                    bindings.channel_for_provider(provider_override)
+                    bindings
+                        .selected_channel(provider_override)
+                        .or_else(|| bindings.channel_for_provider(provider_override))
                 } else {
                     bindings.primary_channel()
                 }
@@ -110,7 +112,9 @@ mod binding {
                 )
             })?;
         let provider = bindings
-            .provider_for_channel(|channel| channel_identifier_matches(channel, &primary_channel))
+            .provider_for_request(requested.as_ref(), |channel| {
+                channel_identifier_matches(channel, &primary_channel)
+            })
             .ok_or_else(|| {
                 target_error(
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -439,7 +443,7 @@ pub async fn resolve_agent_turn_target(
     }
 
     let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, id).await;
-    let Some(bindings) = bindings.map_err(|_| {
+    let Some(mut bindings) = bindings.map_err(|_| {
         target_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "channel bindings unavailable",
@@ -450,9 +454,26 @@ pub async fn resolve_agent_turn_target(
         return Err(target_error(StatusCode::NOT_FOUND, error));
     };
 
-    if let Some(raw) = channel_override
-        && !channel_override_is_allowed(raw, &bindings)
+    let thread = channel_override.filter(|raw| !channel_override_is_allowed(raw, &bindings));
+    if bindings.switchable_channel().is_some()
+        && let Some(channel) = thread
+            .and_then(|raw| raw.parse::<u64>().ok())
+            .filter(|id| *id != 0)
     {
+        let choice = crate::db::agents::channel_selection(pool, channel)
+            .await
+            .map_err(|_| {
+                target_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "thread selection unavailable",
+                )
+            })?;
+        bindings.previous = choice.as_ref().and_then(|(_, previous)| previous.clone());
+        if let Some((selected, _)) = choice {
+            bindings.selected = Some(selected);
+        }
+    }
+    if let Some(raw) = thread {
         return thread::resolve(registry, &bindings, id, provider_override, raw).await;
     }
     resolve_direct_bound_target(&bindings, id, provider_override, channel_override)

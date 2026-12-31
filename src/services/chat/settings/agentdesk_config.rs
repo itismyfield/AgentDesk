@@ -402,10 +402,13 @@ pub fn agent_bot_names(config: &Config) -> HashSet<String> {
     let mut provider_keys = HashSet::new();
     let mut agent_ids = HashSet::new();
     let mut concrete_channel_ids = HashSet::new();
+    let mut has_single_channel_agent = false;
     for agent in &config.agents {
         agent_ids.insert(agent.id.trim().to_ascii_lowercase());
+        let mut targets = HashSet::new();
         for (provider_key, channel) in agent.channels.iter() {
-            if channel.target().is_some() {
+            if let Some(target) = channel.target() {
+                targets.insert(target);
                 provider_keys.insert(provider_key.to_ascii_lowercase());
             }
             if let Some(channel_id) = channel
@@ -415,6 +418,7 @@ pub fn agent_bot_names(config: &Config) -> HashSet<String> {
                 concrete_channel_ids.insert(channel_id);
             }
         }
+        has_single_channel_agent |= targets.len() == 1;
     }
 
     config
@@ -442,11 +446,16 @@ pub fn agent_bot_names(config: &Config) -> HashSet<String> {
             let is_runner_provider_bot = !config.cluster.runtime_profile.is_full()
                 && normalized_provider.as_deref() == Some(normalized_name.as_str())
                 && ProviderKind::from_str(&normalized_name).is_some();
-            let is_provider_alias =
-                matches!(
-                    normalized_provider.as_deref(),
-                    Some(provider) if provider_keys.contains(provider)
-                ) && matches!(normalized_name.as_str(), "provider" | "provider_2");
+            let is_provider_alias = if has_single_channel_agent
+                && crate::db::agents::channel_switchable(&[], Some(config)) != Some(false)
+            {
+                crate::config::DiscordConfig::PROVIDER_SLOTS.contains(&normalized_name.as_str())
+            } else {
+                matches!(normalized_name.as_str(), "provider" | "provider_2")
+                    && normalized_provider
+                        .as_ref()
+                        .is_some_and(|p| provider_keys.contains(p))
+            };
             let has_explicit_agent = normalized_agent
                 .as_deref()
                 .is_some_and(|agent_id| agent_ids.contains(agent_id));
@@ -521,6 +530,7 @@ mod worktree_isolation_policy_tests {
             "discord": {"bots": {
                 "provider": {"provider":"claude"},
                 "provider_2": {"provider":"codex"},
+                "provider_3": {"provider":"antigravity"},
                 "command": {"provider":"claude"},
                 "command_2": {"provider":"codex"},
                 "announce": {"provider":"claude"},

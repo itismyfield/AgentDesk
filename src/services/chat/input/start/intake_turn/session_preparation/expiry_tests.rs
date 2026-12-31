@@ -858,6 +858,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                 };
                 use crate::services::session_host::{HostKind, thread_host};
                 let note = TerminalMove {
+                    provider: String::new(),
                     was_screen: false,
                     host: "rex".into(),
                     resume: Some(crate::domain::host_observation::EffortResume {

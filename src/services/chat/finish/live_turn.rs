@@ -249,7 +249,7 @@ impl Run {
                         end: self.start,
                         ..self.clone()
                     },
-                    fold: RunFold::open(&self.source, Some(self.opener), range, file)?,
+                    fold: RunFold::open(&self.source, Some(self.opener), range, file)?.live(),
                     revision,
                     marks: vec![(revision, 0)],
                 }
@@ -638,6 +638,53 @@ mod tests {
                 let full = transcript.read(Some(unknown));
                 assert!(!full.partial, "{provider}: {unknown}");
                 assert_eq!(events(&full), events(&whole));
+            }
+        }
+    }
+
+    #[test]
+    fn tool_result_alone_advances_the_live_card_to_its_recorded_status() {
+        for provider in ["claude", "codex"] {
+            for failed in [false, true] {
+                let mut run = transcript(provider);
+                let first = run.read(None);
+                let mut row: Value =
+                    serde_json::from_str(run.later.lines().next().unwrap()).unwrap();
+                if provider == "claude" {
+                    row["message"]["content"][0]["is_error"] = failed.into();
+                } else {
+                    row["payload"]["is_error"] = failed.into();
+                }
+                run.append(rows(&[row]).as_bytes());
+                run.capture_all();
+                let delta = run.read(Some(first.revision));
+                assert!(
+                    delta.partial && delta.revision > first.revision,
+                    "{provider}"
+                );
+                let outcome = events(&delta);
+                assert_eq!(outcome.len(), 1);
+                let result = &outcome[0];
+                assert_eq!(result["kind"], "tool_result");
+                assert!(result["content"].is_null());
+                assert_eq!(result["span_id"], events(&first)[1]["span_id"]);
+                assert_eq!(result["is_error"], failed);
+                assert_eq!(result["status"], if failed { "error" } else { "success" });
+                assert_eq!(
+                    [events(&first), outcome.clone()].concat(),
+                    events(&run.read(None))
+                );
+                assert!(events(&run.read(Some(delta.revision))).is_empty());
+                let source = &run.live().run;
+                let range = (source.start, source.end);
+                let file = File::open(&source.source.transcript).unwrap();
+                let mut recorded =
+                    RunFold::open(&source.source, Some(source.opener), range, &file).unwrap();
+                recorded.read(range, &file).unwrap();
+                let call = json!(recorded.events());
+                for key in ["span_id", "tool_name", "status", "is_error"] {
+                    assert_eq!(result[key], call[1][key], "{provider} {key}");
+                }
             }
         }
     }

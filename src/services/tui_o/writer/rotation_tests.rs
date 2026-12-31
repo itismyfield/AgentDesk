@@ -566,6 +566,7 @@ async fn first_bind_after_official(channel: u64, provider: ShadowProvider, unrea
         std::fs::write(&path, &body).unwrap();
         if official {
             ranges.push(Range {
+                provider: String::new(),
                 conversation: "s1".into(),
                 file: Some(path.canonicalize().unwrap()),
                 from,
@@ -627,6 +628,7 @@ async fn official_range_excludes_only_its_own_records() {
         polls(3).await;
         let end = || path.metadata().unwrap().len();
         let range = |from, to| Range {
+            provider: String::new(),
             conversation: source.session_id.clone(),
             file: Some(path.canonicalize().unwrap()),
             from,
@@ -806,6 +808,7 @@ async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
         }
         let official = |to| {
             let range = Range {
+                provider: String::new(),
                 conversation: old.session_id.clone(),
                 file: Some(old_path.canonicalize().unwrap()),
                 from: previous.len() as u64,

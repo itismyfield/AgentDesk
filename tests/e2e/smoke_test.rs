@@ -2591,7 +2591,18 @@ mod fake_discord {
                     .find(|m| m["id"] == id)
                     .unwrap()
                     .clone();
-                let menu = &card["components"][0]["components"][0];
+                let rows = card["components"].as_array().unwrap();
+                assert_eq!(rows.len(), 4);
+                for provider in ["claude", "codex", "antigravity"] {
+                    let id = format!("agentdesk:model-picker:{}:{provider}", crate::discord_mock::CHANNEL_ID);
+                    let row = rows.iter().find(|row| row["components"][0]["custom_id"] == id).unwrap();
+                    let menus = row["components"].as_array().unwrap();
+                    assert_eq!(menus.len(), 1);
+                    let options = menus[0]["options"].as_array().unwrap();
+                    assert!(!options.is_empty());
+                    assert!(options.iter().all(|o| o["value"].as_str().is_some_and(|v| !v.is_empty() && !v.contains('|'))));
+                }
+                let menu = &rows[0]["components"][0];
                 assert!(
                     menu["options"]
                         .as_array()
@@ -2608,10 +2619,11 @@ mod fake_discord {
                         }),
                     )
                     .await;
-                let save = selected["components"][1]["components"]
+                let save = selected["components"]
                     .as_array()
                     .unwrap()
                     .iter()
+                    .flat_map(|row| row["components"].as_array().unwrap())
                     .find(|button| button["label"] == "저장")
                     .unwrap();
                 assert_eq!(save["disabled"], false);

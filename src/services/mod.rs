@@ -123,6 +123,76 @@ mod onboarding_tests {
     use crate::config::config_path::load_agent_setup_config;
 
     #[tokio::test(flavor = "current_thread")]
+    async fn onboarding_three_bots_share_one_agent_channel_pg() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let mut request = serde_json::json!({
+            "token": "first", "provider": "codex", "guild_id": "100",
+            "provider_token_2": "second", "provider_provider_2": "claude",
+            "provider_token_3": "third", "provider_provider_3": "antigravity",
+            "command_token": "command", "template": "solo",
+            "channels": [{"role_id":"assistant", "channel_id":"101", "channel_name":"help"}]
+        });
+        let body = serde_json::from_value(request.clone()).unwrap();
+        let load = || {
+            let mut config = load_agent_setup_config(root.path()).unwrap().0;
+            config.discord.channel_ai_switch = true;
+            config
+        };
+        let plan = plan_completion(&load(), &body).unwrap_or_else(|_| panic!("invalid request"));
+        save_existing_for_test(&pool, plan)
+            .await
+            .unwrap_or_else(|_| panic!("save failed"));
+        let config = load();
+        let [agent] = config.agents.as_slice() else {
+            panic!("expected one agent");
+        };
+        assert_eq!(
+            agent.channels.get("codex").unwrap().channel_id().as_deref(),
+            Some("101")
+        );
+        let launch = super::chat::load_discord_bot_launch_configs(&config);
+        assert_eq!(launch.len(), 3, "expected one launch per selected AI bot");
+        for (provider, token) in [
+            ("codex", "first"),
+            ("claude", "second"),
+            ("antigravity", "third"),
+        ] {
+            assert!(
+                launch
+                    .iter()
+                    .any(|bot| bot.provider.as_str() == provider && bot.token == token)
+            );
+        }
+        assert!(config.discord.bots.values().all(|bot| {
+            bot.auth
+                .allowed_channel_ids
+                .as_ref()
+                .is_none_or(|ids| ids.is_empty() || ids.contains(&101))
+        }));
+        assert!(config.agy_acp.enabled);
+        let fields = request.as_object_mut().unwrap();
+        fields.remove("provider_token_3");
+        fields.remove("provider_provider_3");
+        request["rerun_policy"] = "replace_existing".into();
+        let reduced = serde_json::from_value(request).unwrap();
+        let plan = plan_completion(&config, &reduced).unwrap_or_else(|_| panic!("invalid rerun"));
+        save_existing_for_test(&pool, plan)
+            .await
+            .unwrap_or_else(|_| panic!("rerun failed"));
+        let remaining = super::chat::load_discord_bot_launch_configs(&load());
+        assert_eq!(remaining.len(), 2);
+        assert!(
+            remaining
+                .iter()
+                .all(|bot| bot.provider.as_str() != "antigravity")
+        );
+        pool.close().await;
+        fixture.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn web_onboarding_keeps_new_agent_channels_authorized_pg() {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;

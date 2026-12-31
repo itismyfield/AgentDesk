@@ -457,7 +457,7 @@ pub(super) async fn recover_execution(
         .ok_or("agy recorded destination is not authorized")?;
     let seat = match record.direct {
         true => Some(RecordedSeat::Direct),
-        false => recorded_seat(channel, target.logical_channel()),
+        false => recorded_seat(channel, target.logical_channel(), &record.owner.provider),
     };
     let resolved = available(
         pool,
@@ -660,8 +660,8 @@ pub async fn prepare_recorded(
             owner.discord_token_hash == token_hash && Path::new(&owner.runtime_root) == root
         })
         .ok_or("agy recorded owner is unavailable")?;
-    let seat =
-        recorded_seat(channel, logical_channel).ok_or("agy recorded endpoint is not local")?;
+    let seat = recorded_seat(channel, logical_channel, provider.as_str())
+        .ok_or("agy recorded endpoint is not local")?;
     let identity = SessionIdentityKind::DiscordChannel;
     let reconnect = || ProduceFailure::Held("resident relay needs host reconnect".into());
     if resident
@@ -1040,7 +1040,15 @@ pub async fn produce_recorded<'a>(
     let streams = Dialect::named(&plan.owner.provider).is_some_and(Dialect::streams);
     let project = crate::services::project_engine::agent::project_input(turn.inputs).is_some();
     let source = (plan.execution_nonce, turn.inputs, Some(turn.transcript));
-    let reserve = || Journal::live_recorded(turn.root, turn.lease, source, turn.origin, true);
+    let reserve = || {
+        Journal::live_for(
+            turn.root,
+            turn.lease,
+            source,
+            turn.origin,
+            Some(&plan.owner.provider),
+        )
+    };
     let mut live = LiveReplay::start(
         (turn.gate, turn.epoch.get()),
         (turn.lease, plan.execution_nonce),
@@ -1155,8 +1163,8 @@ pub(super) async fn launch_bound(
             .await
             .map_err(problem)??;
     }
-    let seat =
-        recorded_seat(channel, plan.logical_channel).ok_or("agy recorded endpoint is not local")?;
+    let seat = recorded_seat(channel, plan.logical_channel, &owner.provider)
+        .ok_or("agy recorded endpoint is not local")?;
     let bind = async {
         let (db, launch, gate) = (pool.clone(), relay.clone(), gate.clone());
         let location = tokio::task::spawn_blocking(move || match seat {

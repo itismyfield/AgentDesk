@@ -460,6 +460,7 @@ reintroducing bespoke clamp expressions.
 <!-- BEGIN GENERATED: GIANT PATHS -->
 Measured giant paths (planning metadata remains manual):
 
+- `src/db/agents.rs`
 - `src/db/postgres.rs`
 - `src/db/projects/runs.rs`
 - `src/domain/pipeline/definition.rs`
@@ -475,10 +476,13 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/chat/answer/agy/boot_recovery.rs`
 - `src/services/chat/answer/agy/live.rs`
 - `src/services/chat/answer/agy/producer.rs`
+- `src/services/chat/answer/agy/recovery.rs`
 - `src/services/chat/answer/agy/replay.rs`
 - `src/services/chat/finish/active_supply.rs`
 - `src/services/chat/input/start/intake_turn.rs`
 - `src/services/chat/input/start/provider_dispatch/owner_input.rs`
+- `src/services/chat/queue/input_owner/drive.rs`
+- `src/services/chat/queue/input_owner/ingress.rs`
 - `src/services/chat/session/previous.rs`
 - `src/services/chat/session/terminate.rs`
 - `src/services/chat/watch/activity.rs`
@@ -488,6 +492,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/onboarding/mod.rs`
 - `src/services/project_engine/agent.rs`
 - `src/services/project_engine/planner.rs`
+- `src/services/session_host/registry.rs`
 - `src/services/tui_o/store/agy_delivery.rs`
 - `src/services/tui_o/store/ledger.rs`
 - `src/services/tui_o/writer/deliver.rs`
@@ -498,5 +503,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/turn_orchestrator.rs`
 - `src/services/turn_orchestrator/native_settlement.rs`
 - `src/services/turn_orchestrator/native_settlement/state.rs`
+- `src/services/turn_orchestrator/queued_head/v2.rs`
 - `src/services/turn_orchestrator/queued_head/v2/source_admission.rs`
 <!-- END GENERATED: GIANT PATHS -->

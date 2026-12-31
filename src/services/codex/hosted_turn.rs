@@ -279,7 +279,7 @@ fn fresh_launch<T: CodexSeat>(
     ),
     launcher: Launcher<'_>,
 ) -> Result<String, String> {
-    let needs_child = hosted_parent(turn.channel_id)?.is_some() && child.is_none();
+    let needs_child = hosted_parent(turn.channel_id, "codex")?.is_some() && child.is_none();
     if needs_child
         && previous.is_none()
         && !matches!(turn.row, Some(HostedRecord::Known(record)) if record.state == HostedState::Pending)

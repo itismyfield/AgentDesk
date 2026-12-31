@@ -1,4 +1,5 @@
 use super::super::{Data, Error, check_auth, formatting::Context};
+pub use super::text_command_match::TuiMode;
 use crate::domain::ids::ChannelId;
 #[cfg(unix)]
 use crate::domain::provider::ProviderKind;
@@ -9,16 +10,6 @@ use crate::services::chat::queue::input_owner::{ingress, restart_gate};
 #[cfg(unix)]
 use crate::services::chat::{outbound::bot_http::provider_http, status::e2e_cells::E2eCells};
 use poise::serenity_prelude as serenity;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
-pub enum TuiMode {
-    #[name = "on"]
-    On,
-    #[name = "off"]
-    Off,
-    #[name = "on-new"]
-    OnNew,
-}
 
 #[cfg(unix)]
 const NOT_READY: &str = "agy의 화면 모드는 아직 준비 중이에요. 지금 방식 그대로 써 주세요.";
@@ -269,7 +260,7 @@ pub(in crate::services::chat) mod native {
         let fresh = adopted && !old && conversation.is_none();
         if let Some(pool) = shared.pg_pool.as_ref().filter(|_| fresh) {
             let lookup = canonical_lookup(pool, &shared.token_hash, provider, channel);
-            if Switch::save_first_mode(pool, channel.get(), wanted, lookup).await? {
+            if Switch::save_first_mode(pool, channel.get(), provider, wanted, lookup).await? {
                 return Ok(None);
             }
         }

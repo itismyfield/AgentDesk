@@ -97,14 +97,14 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
     foreign.identity.provider = "codex".into();
     assert!(store::load(&pool, &foreign).await.is_err());
     assert!(
-        store::validate_refs(
-            &pool,
-            std::slice::from_ref(&reference),
-            "claude",
-            "other-channel"
-        )
-        .await
-        .is_err()
+        store::validate_refs(&pool, &[foreign], "8120")
+            .await
+            .is_err()
+    );
+    assert!(
+        store::validate_refs(&pool, std::slice::from_ref(&reference), "other-channel")
+            .await
+            .is_err()
     );
     let mut incomplete = reference.clone();
     incomplete.source_count = 1;
@@ -118,7 +118,6 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
         store::check_refs(
             &pool,
             std::slice::from_ref(&reference),
-            &reference.identity.provider,
             &reference.identity.channel_id,
             true
         )

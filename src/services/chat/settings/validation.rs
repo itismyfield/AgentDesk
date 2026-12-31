@@ -2,6 +2,23 @@ use super::*;
 pub use crate::services::channel_roles::list_registered_channel_bindings;
 use crate::services::provider::runtime::ProviderRuntimeExt;
 
+pub fn single_channel(id: ChannelId) -> bool {
+    let key = id.to_string();
+    crate::config_live_reload::current().is_some_and(|cfg| {
+        crate::db::agents::channel_switchable(&[], Some(&cfg)) != Some(false)
+            && cfg.agents.iter().any(|agent| {
+                let mut targets = agent.channels.iter().filter_map(|(_, c)| c.channel_id());
+                targets.next().as_ref() == Some(&key) && targets.all(|other| other == key)
+            })
+    })
+}
+
+pub fn receives(channel: ChannelId, name: Option<&str>, provider: &ProviderKind) -> bool {
+    direct_role_binding(channel, name)
+        .and_then(|r| r.provider)
+        .is_none_or(|p| p == *provider)
+}
+
 pub fn channel_supports_provider(
     provider: &ProviderKind,
     channel_name: Option<&str>,
@@ -93,11 +110,18 @@ pub fn validate_bot_channel_routing_with_provider_channel(
     {
         return Err(BotChannelRoutingGuardFailure::AgentMismatch);
     }
-    if !channel_supports_provider(
-        provider,
-        provider_channel_name.or(binding_channel_name),
-        role_binding.as_ref(),
-    ) {
+    if !(single_channel(allowlist_channel_id)
+        && role_binding
+            .as_ref()
+            .and_then(|r| r.provider.as_ref())
+            .is_some_and(ProviderKind::is_supported)
+        && provider.is_supported())
+        && !channel_supports_provider(
+            provider,
+            provider_channel_name.or(binding_channel_name),
+            role_binding.as_ref(),
+        )
+    {
         return Err(BotChannelRoutingGuardFailure::ProviderMismatch);
     }
 

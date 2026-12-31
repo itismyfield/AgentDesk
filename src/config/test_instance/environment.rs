@@ -105,6 +105,9 @@ impl Environment {
         if org["provider_auth_profiles"]
             .as_object()
             .is_none_or(|map| map.len() != PROVIDERS.len())
+            || org["provider_auth_primary_profiles"]
+                .as_object()
+                .is_none_or(|map| map.len() != PROVIDERS.len())
         {
             return Err(rejected("environment.org_profiles"));
         }
@@ -116,9 +119,24 @@ impl Environment {
                 || def["home"] != home.to_string_lossy().as_ref()
                 || def["env"].as_object().is_none_or(|map| !map.is_empty())
                 || org["provider_auth_primary_profiles"][provider] != profile
-                || org["agents"][provider]["auth_profile"] != profile
+                || org["agents"][provider]["provider"] != provider
             {
                 return Err(rejected("environment.org_profile"));
+            }
+        }
+        for binding in [&org["agents"], &org["channels"]["by_id"]]
+            .into_iter()
+            .filter_map(Value::as_object)
+            .flat_map(|map| map.values())
+        {
+            if let Some(pin) = binding.get("auth_profile") {
+                let provider = binding["provider"]
+                    .as_str()
+                    .filter(|id| PROVIDERS.contains(id))
+                    .ok_or_else(|| rejected("environment.org_provider"))?;
+                if pin != &org["provider_auth_primary_profiles"][provider] {
+                    return Err(rejected("environment.org_pin"));
+                }
             }
         }
         let flags: BTreeMap<String, String> =

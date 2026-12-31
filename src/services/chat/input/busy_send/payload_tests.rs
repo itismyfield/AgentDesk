@@ -192,16 +192,16 @@ pub async fn steer_bot(
     let mailbox = shared.mailbox(channel);
     let queue = || mailbox.v2_request(|slot| slot.as_ref().map(|owner| owner.json()).transpose());
     let before = queue().await.unwrap();
-    assert!(offered(&data, &input).await);
+    assert!(offered((&data, &data), &input).await);
     crate::services::chat::actions::while_switching(shared, channel, async {
         let next = message(channel.get(), "first after switch", 0);
-        assert!(!offered(&data, &live(&next, &[])).await);
-        assert!(offered(&data, &input).await);
+        assert!(!offered((&data, &data), &live(&next, &[])).await);
+        assert!(offered((&data, &data), &input).await);
     })
     .await;
     assert_eq!(queue().await.unwrap(), before);
     assert!(mock.written_texts().is_empty());
-    settle(&data, &input, BusyOffer::Held).await;
+    settle((&data, &data), &input, BusyOffer::Held).await;
     assert!(
         mock.written_texts()
             .iter()
@@ -209,6 +209,68 @@ pub async fn steer_bot(
     );
     server.abort();
     bot
+}
+
+pub async fn unread_context(
+    shared: &SharedData,
+    channel: ChannelId,
+    message: u64,
+    http: Option<&serenity::Http>,
+) -> String {
+    crate::services::chat::prompt::ChannelRecentContextManifestInput::unread(
+        shared.pg_pool.as_ref(),
+        shared.provider.as_str(),
+        http,
+        channel,
+        Some("agy-session"),
+        (message, &[]),
+        crate::services::chat::actions::text_command_match::is_text_command,
+    )
+    .await
+    .unwrap()
+    .1
+    .unwrap()
+    .rendered_context
+}
+
+pub async fn check_unread_steering(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    message: &serenity::Message,
+    admit: impl std::future::Future<Output = ()>,
+) {
+    use crate::services::chat::{input::start::owner_drive_for_test, queue::input_owner::drive};
+    let ch = channel.get();
+    assert!(shared.ready_for_input(channel, true).await);
+    let data = Data {
+        shared: shared.clone(),
+        provider: shared.provider.clone(),
+        token: String::new(),
+    };
+    assert!(!offered((&data, &data), &live(message, &[])).await);
+    admit.await;
+    let mailbox = shared.mailbox(channel);
+    let drive = owner_drive_for_test(
+        (mailbox.clone(), shared.pg_pool.clone()),
+        (shared.provider.clone(), ch),
+        Arc::new(|_| panic!("first turn is still active")),
+        Some(shared.clone()),
+    );
+    assert!(
+        !drive::steer_waiting(drive.clone()).await,
+        "m2 joined m1 without the Claude result"
+    );
+    let front = mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            let front = owner.front().ok_or("m2 missing")?;
+            owner.grant_front(&front)?;
+            Ok(front)
+        })
+        .await
+        .unwrap();
+    let held = (drive.handoff)(front).await.map_err(String::from);
+    assert_eq!(held, Err(r#"NotSent("acp_turn_running")"#.into()));
 }
 
 use crate::services::chat::agy_delivery::{

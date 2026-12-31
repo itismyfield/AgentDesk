@@ -4,8 +4,8 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use super::{
-    HostIo, ReadinessClaim, Waiting, accepts_writer, hold, owned_now, release, stop, stopped,
-    unless_stopped, until_owned,
+    HostIo, ReadinessClaim, Waiting, hold, owned_now, release, stop, stopped, unless_stopped,
+    until_owned,
 };
 use crate::services::session_host::adopted::source_id;
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
@@ -36,13 +36,9 @@ impl ReadinessClaim {
         stopping: &watch::Receiver<bool>,
         alarms: &impl AlarmSink,
     ) -> Option<Result<Recovered, Unrecovered>> {
-        recover::recover_boot(
-            root,
-            self.channel,
-            stopping,
-            accepts_writer,
-            |detail, alarm| hold_after_policy(alarms, self.channel, detail, alarm),
-        )
+        recover::recover_boot(root, self.channel, stopping, |detail, alarm| {
+            hold_after_policy(alarms, self.channel, detail, alarm)
+        })
         .await
     }
 

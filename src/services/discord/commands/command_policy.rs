@@ -79,6 +79,17 @@ mod command_policy_tests {
         for (text, expected) in cases {
             assert_eq!(match_text_command(text), expected, "{text:?}");
         }
+        let guide = Some(Retired("!model", Some("/model")));
+        assert_eq!(match_text_command_for("!model codex", false), guide);
+        for text in ["!model", "!model unknown", "!model codex\nclaude"] {
+            assert_eq!(match_text_command_for(text, true), guide);
+        }
+        assert_eq!(
+            match_text_command_for("!model Codex", true),
+            Some(Kept(TextCommand::Model(
+                crate::domain::provider::ProviderKind::Codex
+            )))
+        );
         for (text, expected) in [
             ("!tuimode", Some(Kept(TextCommand::TuiMode(None)))),
             (

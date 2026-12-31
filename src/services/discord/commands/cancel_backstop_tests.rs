@@ -826,7 +826,7 @@ mod tool_call_tests {
             (301, ProviderKind::Antigravity, None),
         ] {
             let _boot = match kind {
-                Some(kind) => test_override::force_channels(&[(parent, kind)]),
+                Some(kind) => test_override::force_channels(&[(parent, kind)]).with_screen(),
                 None => crate::services::chat::catch_up::classification_order_tests::agy_boot(
                     parent, "book",
                 ),

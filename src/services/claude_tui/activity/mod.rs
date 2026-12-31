@@ -426,6 +426,17 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
 }
 
 #[cfg(unix)]
+pub fn pending_child(session: &str, channel: u64, nonce: &str) -> bool {
+    poll::start();
+    observe_with(session, clock(session), false, None, read_caught_up).is_some_and(|snapshot| {
+        snapshot.background == Background::ChildPending
+            && snapshot
+                .source
+                .is_some_and(|source| source.channel == channel && source.nonce == nonce)
+    })
+}
+
+#[cfg(unix)]
 pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
     poll::start();
     observe_with(session, clock(session), false, None, read_caught_up)

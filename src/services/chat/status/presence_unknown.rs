@@ -130,7 +130,7 @@ mod tests {
         };
         let cell_alarm =
             json!({"kind": "turn_presence_unknown_hosted_active_or_unknown", "channel_id": CELL});
-        let existing = json!({"kind": "provider_conflict", "channel_id": CELL});
+        let existing = json!({"kind": "halted", "channel_id": CELL});
         for mixed in [false, true] {
             let mut snapshots = vec![snapshot(CELL, 120), snapshot(CELL, 90)];
             let mut body = json!({});

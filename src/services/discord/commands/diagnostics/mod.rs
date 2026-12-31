@@ -194,12 +194,23 @@ pub(in crate::services::chat) async fn cmd_status(
 
 pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let (text, details) = build_status_report(
+    let (mut text, details) = build_status_report(
         &ctx.data().shared,
         &ctx.data().provider,
         ids::channel_id(ctx.channel_id()),
     )
     .await;
+    if let Some(pool) = &ctx.data().shared.pg_pool
+        && let Some((next, Some(old))) =
+            crate::db::agents::channel_selection(pool, ctx.channel_id().get()).await?
+    {
+        text.state = format!(
+            "현재 답변은 {}, 다음 글부터는 {}입니다.\n{}",
+            old.display_name(),
+            next.display_name(),
+            text.state
+        );
+    }
     super::super::a2ui::command::report(
         ctx,
         &text.state,

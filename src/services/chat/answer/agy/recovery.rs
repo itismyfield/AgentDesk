@@ -23,7 +23,7 @@ use crate::services::provider::CancelToken;
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::StoreError;
-use crate::services::tui_o::store::agy_delivery::{Card, Journal, TurnKey, survey};
+use crate::services::tui_o::store::agy_delivery::{Card, Journal, TurnKey, survey, survey_for};
 use crate::services::tui_o::writer::DeliveryLease;
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -166,7 +166,19 @@ pub(super) async fn recover(
         Recovery::Screen(screen) => screen.turn.execution,
     };
     let mut settled = true;
-    for state in survey(root, channel)? {
+    let states = match port.channel_store() {
+        Some((_, provider)) => survey_for(root, channel, provider)?,
+        None => survey(root, channel)?
+            .into_iter()
+            .filter(|state| {
+                state
+                    .live
+                    .as_ref()
+                    .is_some_and(|live| live.execution_nonce == execution)
+            })
+            .collect(),
+    };
+    for state in states {
         if state.autonomous() || state.is_terminal() {
             continue;
         }
@@ -734,7 +746,24 @@ pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreErr
 }
 
 pub fn unfinished_all(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreError> {
-    Ok(survey(root, channel)?
+    unfinished_from(survey(root, channel)?)
+}
+pub fn pending_for(
+    root: &Path,
+    channel: u64,
+    provider: &str,
+    all: bool,
+) -> Result<Vec<Unfinished>, StoreError> {
+    let mut turns = unfinished_from(survey_for(root, channel, provider)?)?;
+    if !all {
+        turns.retain(|t| !t.lease.key.is_autonomous(t.execution))
+    }
+    Ok(turns)
+}
+fn unfinished_from(
+    states: Vec<crate::services::tui_o::store::agy_delivery::State>,
+) -> Result<Vec<Unfinished>, StoreError> {
+    Ok(states
         .into_iter()
         .filter(|state| !state.is_terminal())
         .filter_map(|state| {
@@ -771,8 +800,8 @@ pub fn settled_input(
         }))
 }
 
-pub fn has_clear_work(root: &Path, channel: u64) -> Result<bool, StoreError> {
-    Ok(survey(root, channel)?
+pub fn has_clear_work(root: &Path, channel: u64, provider: &str) -> Result<bool, StoreError> {
+    Ok(survey_for(root, channel, provider)?
         .iter()
         .any(|state| state.live.is_some() && (!state.is_terminal() || state.cleared())))
 }
@@ -780,8 +809,9 @@ pub fn has_clear_work(root: &Path, channel: u64) -> Result<bool, StoreError> {
 pub(super) fn cleared_turns(
     root: &Path,
     channel: u64,
+    provider: &str,
 ) -> Result<Vec<(TurnLease, Uuid)>, StoreError> {
-    Ok(survey(root, channel)?
+    Ok(survey_for(root, channel, provider)?
         .into_iter()
         .filter(|state| state.cleared())
         .filter_map(|state| Some((state.lease(), state.live.as_ref()?.execution_nonce)))
@@ -834,14 +864,16 @@ impl LockRetry {
 
 pub async fn wait_for_channel_writers(
     root: PathBuf,
+    provider: &str,
     channel: u64,
     deadline: tokio::time::Instant,
 ) -> Result<(), StoreError> {
     let mut retry = LockRetry::new(deadline);
     loop {
         let root = root.clone();
+        let provider = provider.to_string();
         let busy = tokio::task::spawn_blocking(move || {
-            for state in survey(&root, channel)? {
+            for state in survey_for(&root, channel, &provider)? {
                 if state.live.is_some()
                     && crate::services::tui_o::store::agy_delivery::writer_busy(
                         &root,
@@ -880,6 +912,11 @@ pub async fn close_for_clear(
     Ok(())
 }
 
+pub fn custody_for(channel: u64, provider: &str) -> bool {
+    crate::config::runtime_root().is_some_and(|root| {
+        !pending_for(&root, channel, provider, false).is_ok_and(|turns| turns.is_empty())
+    })
+}
 pub fn custody_open(channel: u64) -> bool {
     crate::config::runtime_root()
         .is_some_and(|root| !unfinished(&root, channel).is_ok_and(|turns| turns.is_empty()))
@@ -926,8 +963,12 @@ pub(super) fn seal_interrupted(
     Ok(true)
 }
 
-pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, StoreError> {
-    survey(root, channel)?
+pub(super) fn sealed_plans(
+    root: &Path,
+    channel: u64,
+    provider: &str,
+) -> Result<Vec<Plan>, StoreError> {
+    survey_for(root, channel, provider)?
         .into_iter()
         .filter(|state| state.live.is_some() && state.sealed() && (!state.is_terminal()))
         .map(|state| Plan::restore(&state))

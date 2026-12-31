@@ -74,7 +74,13 @@ static SLASH_COMMAND_CONTROL_LAST_POSTED: LazyLock<
     Mutex<std::collections::HashMap<String, std::time::Instant>>,
 > = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
+pub(in crate::services::chat) mod clears;
+
 pub fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: ProviderKind) {
+    let runtime = Arc::downgrade(&shared);
+    clears::listen(provider.as_str().to_owned(), move || {
+        runtime.upgrade()?.pg_pool.clone()
+    });
     #[cfg(unix)]
     if matches!(provider, ProviderKind::Codex) {
         spawn_codex_idle_rollout_relay(shared.clone());

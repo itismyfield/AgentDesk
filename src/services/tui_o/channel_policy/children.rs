@@ -309,6 +309,10 @@ pub(super) fn seeded_from_store(
                 if let Ok(Some(init)) = store.read_init(channel)
                     && let Some(parent) = init.policy_parent
                 {
+                    if boot.agy_selected(parent) {
+                        children.push(channel);
+                        continue;
+                    }
                     if boot.site(parent) != &Site::Home {
                         foreign.push((channel, Arc::new(Once::new())));
                     }
@@ -325,9 +329,7 @@ pub(super) fn seeded_from_store(
     };
     let mut seeded = boot.clone().seeded(config, states)?;
     seeded.foreign_stores.extend(foreign);
-    if let Some(root) = root {
-        seeded.report_agy_conflicts(root);
-    }
+
     Ok(seeded)
 }
 
@@ -410,6 +412,13 @@ impl BootChannels {
 
     pub(super) fn execution_child(&self, channel: u64) -> Option<Result<Child, ChildHeld>> {
         self.with_entry(channel, |entry| entry.read())?
+            .map(|child| {
+                child.map(|mut c| {
+                    c.kind = crate::services::session_host::surface_policy::writer_kind(channel)
+                        .unwrap_or(c.kind);
+                    c
+                })
+            })
     }
 
     pub(crate) fn unresolved_child(&self, channel: u64) -> Option<Candidate> {

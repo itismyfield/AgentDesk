@@ -16,6 +16,7 @@ export interface Agent {
   name: string;
   name_ko: string;
   acts_as_planning_leader?: number | null;
+  provider?: CliProvider;
   cli_provider?: CliProvider;
   role_id?: string | null;
   session_info?: string | null;

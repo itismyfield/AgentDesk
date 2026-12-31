@@ -10,7 +10,7 @@ use crate::services::chat::watch::activity::choice_window::{
     QuestionInput::{CursorAndEnter, Direct, NumberAndEnter, Text},
     TRUST, WindowQuestion, admitted_execution, channel_execution,
 };
-use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
+use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state_for};
 use poise::serenity_prelude::{
     self as serenity_prelude, ActionRowComponent, ApplicationId, ComponentInteraction,
     ComponentInteractionDataKind as Kind, Context, GuildId, Http, Message, ModalInteraction, User,
@@ -1313,7 +1313,7 @@ fn send<W: FnOnce()>(
                 return Sent::Pending(name, written);
             }
         } else if claim()
-            && let Some(turn) = recorded_state(card.channel)
+            && let Some(turn) = recorded_state_for(card.channel, &card.provider)
             && turn.execution == window.opened
             && turn.question.as_ref() == window.question.as_ref().map(|q| &q.request)
             && turn.relay_running()
@@ -1512,7 +1512,7 @@ impl Worker {
             return Some(Some(live(run, opened, request, true)));
         }
         let bot = &self.shared.token_hash;
-        if let Some(turn) = recorded_state(self.channel)
+        if let Some(turn) = recorded_state_for(self.channel, self.provider.as_str())
             && let Some(request) = turn.question
             && let Some(run) = channel_execution(&self.pool, bot, &self.provider, channel).await
             && run.execution_nonce == turn.execution.simple().to_string()
@@ -1625,7 +1625,7 @@ impl Worker {
                     && row.card.state == State::Open
                     && row.card.shown == row.card.revision
                     && let Some(q) = &w.question
-                    && let Some(turn) = recorded_state(self.channel)
+                    && let Some(turn) = recorded_state_for(self.channel, self.provider.as_str())
                     && turn.execution == w.opened
                     && turn.question.as_ref() == Some(&q.request)
                     && let Some(access) = self.shared.choice_access()
@@ -2167,7 +2167,7 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
         }
         {
             for channel in recorded_channels() {
-                if recorded_state(channel).is_some_and(|s| {
+                if recorded_state_for(channel, provider.as_str()).is_some_and(|s| {
                     s.question.is_some()
                         && s.owner.as_ref().is_none_or(|o| {
                             o.provider == provider.as_str()
@@ -2240,7 +2240,7 @@ pub(super) mod tests {
         channel: u64,
         run: &HostedExecution,
     ) -> impl Future<Output = ()> + use<> {
-        let turn = recorded_state(channel).unwrap();
+        let turn = recorded_state_for(channel, "antigravity").unwrap();
         let window = ChoiceWindow {
             first_screen: false,
             opened: turn.execution,

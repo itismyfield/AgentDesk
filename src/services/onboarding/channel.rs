@@ -429,6 +429,7 @@ pub(super) async fn targets(
         Some(command),
         Some(body.token.as_str()),
         body.provider_token_2.as_deref(),
+        body.provider_token_3.as_deref(),
         body.notify_token.as_deref(),
     ];
     let mut distinct = std::collections::BTreeSet::new();
@@ -440,7 +441,7 @@ pub(super) async fn targets(
     let (channels, guild_create) = guild_channel_access(
         id.get(),
         command,
-        tokens,
+        &tokens,
         body.notify_token.as_deref(),
         denied,
     )

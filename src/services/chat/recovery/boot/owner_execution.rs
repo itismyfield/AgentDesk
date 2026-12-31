@@ -3,10 +3,8 @@ use super::instance;
 #[cfg(any(test, feature = "test-support"))]
 use super::*;
 use crate::logging::pg_census;
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::channel_policy::BootChannels;
-use crate::services::tui_o::writer::host;
-use crate::services::tui_o::{cutover, ownership::execution};
+use crate::services::tui_o::{cutover, ownership::execution, writer::host};
 use futures::StreamExt as _;
 use std::future::Future;
 use std::time::Instant;
@@ -91,7 +89,7 @@ async fn read_with_deadline<T, E>(
     result
 }
 
-async fn read_mode(
+pub(crate) async fn read_mode(
     pool: &sqlx::PgPool,
     provider: &ProviderKind,
     channel: u64,
@@ -135,12 +133,7 @@ pub(super) async fn prepare_queued(
     let channels = queued
         .iter()
         .map(|id| id.get())
-        .filter(|&id| {
-            snapshot.execution(id).is_none()
-                && snapshot
-                    .kind(id)
-                    .is_none_or(|kind| Some(kind) == tui_kind(provider))
-        })
+        .filter(|&id| snapshot.execution_for(id, provider.as_str()).is_none())
         .collect();
     prepare_channels(snapshot, provider, pool, channels).await;
 }
@@ -188,15 +181,7 @@ async fn prepare_channels(
                 tracing::warn!(provider=provider.as_str(),channel_id=channel,reason=%error.reason,"execution restore held");
             }
         }
-        snapshot.install_execution_observation(channel, result);
-    }
-}
-
-fn tui_kind(provider: &ProviderKind) -> Option<RuntimeHandoffKind> {
-    match provider {
-        ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
-        ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
+        snapshot.observe_for(provider.as_str(), channel, result);
     }
 }
 
@@ -296,7 +281,7 @@ fn remember_installed(
     channel: u64,
 ) {
     let permit = snapshot
-        .execution(channel)
+        .execution_for(channel, provider.as_str())
         .and_then(|view| view.permit.ok());
     let mut installed = INSTALLED
         .lock()
@@ -319,7 +304,7 @@ fn settled(
     local: &str,
     authority: &Authority,
 ) -> bool {
-    let view = snapshot.execution(channel);
+    let view = snapshot.execution_for(channel, provider.as_str());
     if authority.external {
         return view.is_some_and(|view| view.refuses_execution());
     }
@@ -357,17 +342,19 @@ fn local_channels(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
     provider: &ProviderKind,
 ) -> Option<Vec<u64>> {
-    if *provider == ProviderKind::Antigravity {
-        return snapshot
-            .agy_acp_enabled()
-            .then(|| snapshot.agy_destinations());
+    if !provider.is_supported()
+        || *provider == ProviderKind::Antigravity && !snapshot.agy_acp_enabled()
+    {
+        return None;
     }
     snapshot.refresh_child_records();
-    let kind = tui_kind(provider)?;
     let channels = snapshot
         .proactive_channels()
         .into_iter()
-        .filter(|channel| snapshot.kind(*channel) == Some(kind))
+        .chain(snapshot.agy_destinations())
+        .filter(|&channel| snapshot.receives(channel))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect();
     Some(channels)
 }
@@ -397,18 +384,20 @@ impl Settled {
         {
             return false;
         }
-        let ready = host::process_readiness();
         if channels.iter().all(|&channel| {
-            ready.is_hosted(channel)
+            snapshot.pane_provider(channel) != Some(provider.as_str())
+                || snapshot.writer_aligned(channel)
                 || snapshot
-                    .execution(channel)
+                    .execution_for(channel, provider.as_str())
                     .is_some_and(|view| view.permit.is_err())
         }) {
             return true;
         }
         let missing = |owned: host::OwnedChannels| {
             owned.into_iter().any(|(channel, _, candidate)| {
-                candidate.is_some() && self.0.contains_key(&channel) && !ready.is_hosted(channel)
+                candidate.is_some()
+                    && self.0.contains_key(&channel)
+                    && !snapshot.writer_aligned(channel)
             })
         };
         !(writers && missing(execution_candidates())
@@ -453,10 +442,28 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
             .is_some_and(|(row, local)| settled(&snapshot, provider, channel, local, row))
     };
     let readiness = crate::services::tui_o::writer::host::process_readiness();
+    let retire_writer =
+        |channel| tokio::time::timeout(Duration::from_secs(3), readiness.retire(channel));
+    let owns_writer = |channel| {
+        readiness.hosted_kind(channel).is_some_and(|kind| {
+            Some(kind) == cutover::intake_route::provider_kind(provider.as_str())
+        })
+    };
     let mut changed = Vec::new();
     for channel in channels {
+        if snapshot.pane_provider(channel) == Some(provider.as_str())
+            && let Some(generation) = readiness.hosted_by(channel)
+            && !snapshot.writer_aligned(channel)
+            && matches!(host::no_debt(channel, &[]).await, Ok((_, None)))
+            && readiness.hosted_by(channel) == Some(generation)
+        {
+            snapshot.finish_writer_recovery(channel);
+            if !snapshot.writer_aligned(channel) {
+                let _ = retire_writer(channel).await;
+            }
+        }
         if stable(channel) {
-            match snapshot.execution(channel) {
+            match snapshot.execution_for(channel, provider.as_str()) {
                 Some(view) if view.permit.is_err() => record_hold(provider.as_str(), channel),
                 _ => record_readmission(provider.as_str(), channel),
             }
@@ -486,7 +493,7 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
             Err(error) => {
                 record_hold(provider.as_str(), channel);
                 let held = snapshot
-                    .execution(channel)
+                    .execution_for(channel, provider.as_str())
                     .and_then(|view| view.permit.err());
                 let changed_owner = held.as_deref() != Some(error.reason.as_str());
                 if changed_owner && error.remote_owner.is_none() {
@@ -502,39 +509,42 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
                 }
                 let retire = !error.temporary;
                 let remote = changed_owner && error.remote_owner.is_some();
-                snapshot.suspend_execution_observation(channel, error);
+                snapshot.suspend_execution_observation(provider.as_str(), channel, error);
                 if remote {
                     wake(ChannelId::new(channel)).await;
                 }
-                if retire {
-                    let _ = tokio::time::timeout(Duration::from_secs(3), readiness.retire(channel))
-                        .await;
+                if retire && owns_writer(channel) {
+                    let _ = retire_writer(channel).await;
                 }
                 continue;
             }
             Ok(permit) => permit,
         };
-        if snapshot.resume_execution(channel, permit.as_ref()) {
+        if snapshot.resume_for(provider.as_str(), channel, permit.as_ref()) {
             remember_installed(&snapshot, provider, channel);
             record_readmission(provider.as_str(), channel);
             continue;
         }
-        if permit.is_some() || snapshot.execution(channel).is_some() {
+        if permit.is_some() || snapshot.execution_for(channel, provider.as_str()).is_some() {
             record_hold(provider.as_str(), channel);
-            if let Some(old) = snapshot.execution(channel).and_then(|view| view.verified()) {
+            if let Some(old) = snapshot
+                .execution_for(channel, provider.as_str())
+                .and_then(|view| view.verified())
+            {
                 old.gate().close();
             }
-            snapshot.suspend_execution(channel, "execution identity changed".into(), true);
-            if tokio::time::timeout(Duration::from_secs(3), readiness.retire(channel))
-                .await
-                .is_err()
-            {
+            snapshot.suspend_execution_observation(
+                provider.as_str(),
+                channel,
+                execution::ReadError::temporary("execution identity changed"),
+            );
+            if owns_writer(channel) && retire_writer(channel).await.is_err() {
                 record_retirement(provider.as_str(), channel, "wait_timeout_continue");
                 continue;
             }
             record_retirement(provider.as_str(), channel, "retired_host_install");
         }
-        snapshot.install_execution(channel, permit.map(Ok));
+        snapshot.observe_for(provider.as_str(), channel, Ok(permit));
         remember_installed(&snapshot, provider, channel);
         record_readmission(provider.as_str(), channel);
     }

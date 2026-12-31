@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
+use crate::services::chat::agentdesk_config::agent_bot_names;
 use axum::{Json, http::StatusCode};
 use serde_json::json;
 
@@ -29,10 +31,13 @@ pub(super) async fn resolve(
         .filter(|id| *id != 0)
         .map(ChannelId::new)
         .ok_or_else(forbidden)?;
+    let requested = provider.filter(|_| bindings.switchable_channel().is_some());
     let candidates: Vec<_> = bindings
         .all_channels()
         .iter()
-        .filter_map(|bound| resolve_direct_bound_target(bindings, agent, None, Some(bound)).ok())
+        .filter_map(|bound| {
+            resolve_direct_bound_target(bindings, agent, requested, Some(bound)).ok()
+        })
         .filter(|target| target.channel_id != 0)
         .collect();
     if candidates.is_empty() {
@@ -55,6 +60,25 @@ pub(super) async fn resolve(
     let mut unread = false;
     for (candidate, read) in candidates.into_iter().zip(reads) {
         let Ok((parent, runtime)) = read else {
+            if requested.is_some()
+                && !registry
+                    .provider_runtimes()
+                    .await
+                    .iter()
+                    .any(|bot| bot.provider == candidate.provider)
+                && !crate::config_live_reload::current().is_some_and(|config| {
+                    agent_bot_names(&config).iter().any(|name| {
+                        let id = config.discord.bots[name].provider.as_deref();
+                        let provider = id.and_then(ProviderKind::from_str);
+                        provider.unwrap_or(ProviderKind::Claude) == candidate.provider
+                    })
+                })
+            {
+                return Err(target_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "provider override does not match channel binding",
+                ));
+            }
             unread = true;
             continue;
         };

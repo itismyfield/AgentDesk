@@ -50,6 +50,73 @@ fn wait(owner: &Owner) -> RetryWait {
 }
 
 #[test]
+fn switch_moves_a_message_waiting_for_the_previous_ai_login() {
+    let dir = queue_dir();
+    let mut owner = adopt(&dir);
+    admit(&mut owner, 10);
+    claim(&mut owner);
+    assert_eq!(owner.wait_for_login(10).unwrap(), Some(false));
+    drop(owner);
+    let mut owner = adopt(&dir);
+    assert!(owner.front().is_none());
+    let (moved, number) = owner
+        .claim_transfer()
+        .unwrap()
+        .expect("previous AI login wait");
+    assert_eq!(moved.1.message_id, 10);
+    owner.hand_off_claimed((&moved, number), 0).unwrap();
+    drop(owner);
+    let owner = adopt(&dir);
+    assert!(owner.snapshot.items.is_empty());
+    assert!(owner.snapshot.login_wait.is_none());
+}
+
+#[test]
+fn switch_closes_only_the_previous_effort_continuation_before_moving_users() {
+    for queued in [false, true] {
+        let dir = queue_dir();
+        let mut owner = adopt(&dir);
+        admit(&mut owner, 10);
+        let request = serde_json::from_value(json!({"operation":"switch-effort",
+            "native_session":"old","interrupted_episode":"episode","ready":queued}))
+        .unwrap();
+        let intent = owner.prepare_effort(Some(request), 7788002, 7).unwrap();
+        if queued {
+            let c = intent.pending().unwrap();
+            owner
+                .admit_with_context(
+                    &c.original,
+                    Ticket::new(&c.ticket).unwrap(),
+                    intent.context(),
+                )
+                .unwrap();
+        }
+        let (front, number) = owner.claim_transfer().unwrap().unwrap();
+        assert_eq!(front.1.message_id, 10);
+        owner.hand_off_claimed((&front, number), 0).unwrap();
+        drop(owner);
+        let restored = adopt(&dir);
+        assert!(restored.snapshot.effort_restart.as_ref().unwrap().cancelled);
+        assert!(!restored.snapshot.holds_input());
+    }
+}
+
+#[test]
+fn switch_can_move_a_held_message_but_cannot_take_an_active_claim() {
+    let dir = queue_dir();
+    let mut owner = adopt(&dir);
+    admit(&mut owner, 10);
+    admit(&mut owner, 11);
+    refuse(&mut owner, unstarted("waiting"), 0);
+    let (original, number) = owner.claim_transfer().unwrap().unwrap();
+    assert!(owner.claim_transfer().unwrap().is_none());
+    owner.hand_off_claimed((&original, number), 0).unwrap();
+    drop(owner);
+    let mut restored = adopt(&dir);
+    assert_eq!(claim(&mut restored).0.1.message_id, 11);
+}
+
+#[test]
 fn restored_wait_keeps_attempts_and_consumes_overdue_once() {
     let dir = queue_dir();
     let mut owner = adopt(&dir);

@@ -3,16 +3,19 @@ import type { Agent, AuditLogEntry } from "../types";
 import type { AgentDuplicateResponse, AgentListResponse, AgentSetupResponse } from "./generated/dashboardResponses";
 import { request, type RequestOptions } from "./httpClient";
 
+function cliProvider(value: string | null): Agent["cli_provider"] {
+  return value === "claude" || value === "codex" || value === "gemini" ||
+    value === "copilot" || value === "antigravity" || value === "api" ? value : undefined;
+}
+
 function normalizeListedAgent(agent: AgentListResponse["agents"][number]): Agent {
-  const { cli_provider, status, created_at, ...fields } = agent;
-  const provider = cli_provider === "claude" || cli_provider === "codex" ||
-    cli_provider === "gemini" || cli_provider === "copilot" ||
-    cli_provider === "antigravity" || cli_provider === "api" ? cli_provider : undefined;
+  const { provider, cli_provider, status, created_at, ...fields } = agent;
   return {
     ...fields,
     name_ko: agent.name_ko ?? agent.name,
     avatar_emoji: agent.avatar_emoji ?? "",
-    cli_provider: provider,
+    provider: cliProvider(provider),
+    cli_provider: cliProvider(cli_provider),
     status: status === "idle" || status === "working" || status === "break" ? status : "offline",
     created_at: parsePgTimestamp(created_at) ?? 0,
   };
