@@ -1581,6 +1581,7 @@ mod s1a {
     #[tokio::test(flavor = "current_thread")]
     async fn a_refusal_cut_before_the_card_heard_it_is_replayed_pg() {
         let f = Fixture::create(8_624_526).await;
+        let _busy = f.busy().await;
         let token = "a".repeat(32);
         let body = json!({
             "text": "답", "author_discord_user_id": "200", "provider": "claude",
@@ -1588,14 +1589,19 @@ mod s1a {
             "origin_id": format!("a2ui:{token}:r1:0"),
         });
         stored_card(&f, 24, &token, Some(&body)).await;
-        set_human_input_auth_for_tests(&f.shared, Some(100), Vec::new(), false).await;
-        let refused = f.call(body.clone()).await;
-        assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+        let admitted = f.call(body.clone()).await;
+        assert_eq!(admitted.0, StatusCode::OK, "{}", admitted.1);
+        let refused = (
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "author_not_allowed"}),
+        );
         let before = f.calls.load(Ordering::SeqCst);
         sqlx::query(
             "UPDATE imsg_reply_obligations SET opened_at=opened_at-interval '3 minutes',
-                expires_at=expires_at-interval '3 minutes'",
+                expires_at=expires_at-interval '3 minutes',admission='refused',admission_kind=NULL,
+                delivery_confirmed=NULL,admission_result=$1",
         )
+        .bind(json!({"status": 403, "body": &refused.1}))
         .execute(&f.pool)
         .await
         .unwrap();

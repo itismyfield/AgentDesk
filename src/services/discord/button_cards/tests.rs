@@ -1628,7 +1628,10 @@ async fn deleted_original_takes_no_more_answers_but_keeps_the_accepted_one_pg() 
         f.mock.lock().unwrap().patch = Some(Code::NOT_FOUND);
         assert!(f.press(0, 1).await);
         if unknown {
-            let body = pending_payload(&f.pool, &f.token).await;
+            let body: Value = sqlx::query_scalar("SELECT pending_payload FROM discord_chat_cards")
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
             assert!(cards::claim_pending(&f.pool, "", &body).await);
             assert!(f.recover().await.is_err());
             sqlx::query(
