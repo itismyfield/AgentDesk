@@ -287,7 +287,11 @@ function useHandoff(id: string, finish: (end: End) => void) {
           retry();
         };
       } catch {
-        if (opening === request) retry();
+        if (opening !== request) return;
+        if (mode === "active") return retry();
+        refused = true;
+        setBlocked(say("연결이 끊겼거나 준비가 늦어지고 있어요. 잠시 뒤 다시 열어 주세요.",
+          "The connection was lost or preparing is taking longer. Open it again in a moment."));
       } finally {
         window.clearTimeout(timeout);
         if (opening === request) opening = undefined;

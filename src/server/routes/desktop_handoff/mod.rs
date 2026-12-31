@@ -641,7 +641,7 @@ async fn open_screen(
         )
     };
     let result = match forwarding::resolve_forward_target(&context, owner, pool).await {
-        ForwardResolution::Local => open_here(state.0.clone(), sessions.0, hash).await,
+        ForwardResolution::Local => open_here(state.0.clone(), sessions.0, hash.clone()).await,
         ForwardResolution::Unavailable { .. } => offline(),
         ForwardResolution::Forward(node) => {
             let path = format!("/api/handoff/{id}/screen");
@@ -661,15 +661,27 @@ async fn open_screen(
         }
     };
     let (status, Json(mut body)) = result;
-    if !forwarded && driver::needs_agent(&body) {
+    if !forwarded
+        && driver::needs_agent(&body)
+        && let Ok(Some(_)) = shared_config::remote_handoff(pool, &hash).await
+    {
         body["agent_notified"] = json!(ask_to_prepare(&state, &card, &body).await);
     }
     Ok((status, Json(body)).into_response())
 }
 
 async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
+    let asked = Instant::now();
+    let limit = asked + forwarding::SCREEN_OPEN_TIMEOUT - std::time::Duration::from_secs(3);
     let opening = async move {
-        let _guard = sessions.desktop.cards.lock().await;
+        let waited = tokio::time::timeout_at(limit, sessions.desktop.cards.lock()).await;
+        let mut last = waited.map_err(|_| driver::still_preparing())?;
+        if let Some(same) = last.as_ref().filter(|o| o.hash == hash && o.at >= asked) {
+            return same.result.clone();
+        }
+        if asked.elapsed().as_secs() >= 10 {
+            return Err(driver::still_preparing());
+        }
         let _deployment = permit_creation(&state, &sessions)
             .await
             .map_err(HandoffError::reply)?;
@@ -678,15 +690,17 @@ async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
         if card.map_err(|_| Unavailable.reply())?.is_none() {
             return Err(Closed.reply());
         }
-        let limit = forwarding::SCREEN_OPEN_TIMEOUT - std::time::Duration::from_secs(3);
-        tokio::time::timeout(limit, sessions.desktop.open(&hash))
-            .await
-            .unwrap_or_else(|_| {
-                Err(driver::failed(
-                    "화면을 준비하는 데 너무 오래 걸렸어요.",
-                    "Preparing the screen took too long.",
-                ))
-            })
+        let connecting = last.as_ref().filter(|o| o.hash != hash && o.result.is_ok());
+        if let Some(at) = connecting.map(|o| o.at) {
+            tokio::time::sleep_until(at + std::time::Duration::from_secs(5)).await;
+        }
+        let result = sessions.desktop.open(&hash, limit).await;
+        *last = Some(driver::Opened {
+            hash,
+            at: Instant::now(),
+            result: result.clone(),
+        });
+        result
     };
     match tokio::spawn(opening).await {
         Ok(Ok(body)) => (StatusCode::OK, Json(body)),

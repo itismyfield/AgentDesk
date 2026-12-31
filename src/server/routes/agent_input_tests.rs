@@ -567,7 +567,8 @@ if marker.exists():
     sys.exit(1)
 context = Path(__file__).with_name(args["session"])
 if tool == "bring_to_front":
-    activated = args["pid"] == 41 and args["window_id"] == 93
+    lost = all(Path(__file__).with_name(name).exists() for name in ("front-lost", "virtual"))
+    activated = args["pid"] == 41 and args["window_id"] == 93 and not lost
     if activated:
         Path(__file__).with_name("foreground").write_text(str(args["window_id"]))
     print(json.dumps({"activated": activated}))
@@ -1064,7 +1065,7 @@ esac
             None,
         )
         .await;
-        for case in ["empty", "hidden", "other"] {
+        for case in ["empty", "hidden", "other", "front-lost"] {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path();
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -1099,7 +1100,12 @@ esac
                 std::fs::remove_file(dir.join("fail-remove")).unwrap();
             }
             let (status, opened) = open_card(&app, id).await;
-            assert_eq!((status, &opened["shared"]), (StatusCode::OK, &json!(true)));
+            if case == "front-lost" {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                assert!(dir.join("added").exists());
+            } else {
+                assert_eq!((status, &opened["shared"]), (StatusCode::OK, &json!(true)));
+            }
             assert!(!dir.join("virtual").exists());
             assert!(!dir.join("handoff-display").exists());
         }
@@ -1341,7 +1347,10 @@ esac
         let asked = queue_texts(&runtime, 7_896_451).await;
         assert_eq!(asked.len(), 1);
         assert!(asked[0].contains(failed["message"].as_str().unwrap()));
-        assert_eq!(open_card(&app, &ids[0]).await.0, StatusCode::OK);
+        let (one, two) = tokio::join!(open_card(&app, &ids[0]), open_card(&app, &ids[0]));
+        assert_eq!((one.0, two.0), (StatusCode::OK, StatusCode::OK));
+        let log = std::fs::read_to_string(dir.join("driver.log")).unwrap();
+        assert_eq!(log.matches("bring_to_front").count(), 3);
 
         std::fs::write(dir.join("busy"), []).unwrap();
         let (status, busy) = open_card(&app, &ids[1]).await;

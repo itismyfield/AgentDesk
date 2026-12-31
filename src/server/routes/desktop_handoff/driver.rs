@@ -22,7 +22,13 @@ pub(super) struct Desktop {
     pub tailremote: PathBuf,
     pub creation_root: Option<PathBuf>,
     pub backend: Arc<dyn CaptureBackend>,
-    pub cards: tokio::sync::Mutex<()>,
+    pub cards: tokio::sync::Mutex<Option<Opened>>,
+}
+
+pub(super) struct Opened {
+    pub hash: String,
+    pub at: Instant,
+    pub result: Result<Value, Reply>,
 }
 
 pub const CARDS: &str = "runtime/handoff-cards";
@@ -53,6 +59,13 @@ pub(super) struct Target {
 pub(super) fn failed(ko: &str, en: &str) -> Reply {
     let body = json!({"error":FAILED, "message":ko, "message_en":en});
     (StatusCode::SERVICE_UNAVAILABLE, Json(body))
+}
+
+pub(super) fn still_preparing() -> Reply {
+    let body = json!({"error":"screen_in_use",
+        "message":"앞에서 누른 화면을 아직 준비하고 있어요. 잠시 뒤 다시 열어 주세요.",
+        "message_en":"Another screen is still being prepared. Open this again in a moment."});
+    (StatusCode::CONFLICT, Json(body))
 }
 
 pub(super) fn needs_agent(body: &Value) -> bool {
@@ -149,8 +162,11 @@ impl Desktop {
     pub async fn show_space(&self, args: &Value, space: &mut Space) -> Result<Instant, Reply> {
         let others = self.space(space, true).await?;
         let plate_gone = Instant::now() + PLATE_LIFE + SECOND;
-        self.enlarge_space(args, &space.name, &others, plate_gone - 2 * SECOND)
-            .await?;
+        let until = plate_gone - 2 * SECOND;
+        if let Err(error) = self.enlarge_space(args, &space.name, &others, until).await {
+            sleep_until(plate_gone).await;
+            return Err(error);
+        }
         Ok(plate_gone)
     }
 
@@ -238,13 +254,15 @@ impl Desktop {
         serde_json::from_str(receipt.split_once('\n')?.1).ok()
     }
 
-    pub async fn open(&self, hash: &str) -> Result<Value, Reply> {
+    pub async fn open(&self, hash: &str, limit: Instant) -> Result<Value, Reply> {
         let mut target = self
             .target(hash)
             .ok_or_else(|| HandoffError::Closed.reply())?;
         let session = format!("handoff-{hash}");
         let args = json!({"session":session,"pid":target.pid,"window_id":target.window_id});
-        let result = self.arrange(hash, &args, target.space.as_mut()).await;
+        let result = self
+            .arrange(hash, &args, target.space.as_mut(), limit)
+            .await;
         close(&self.driver_bin, &session).await;
         result
     }
@@ -254,6 +272,7 @@ impl Desktop {
         hash: &str,
         args: &Value,
         space: Option<&mut Space>,
+        limit: Instant,
     ) -> Result<Value, Reply> {
         let no_remote = |_| {
             failed(
@@ -271,14 +290,38 @@ impl Desktop {
             Some(space) => Some(self.show_space(args, space).await?),
             None => None,
         };
-        let mac = self.backend.macos();
-        let own = if mac {
-            self.isolate(hash, &url, &displays, args).await
+        let ready = (Instant::now() + 8 * SECOND).max(plate_gone.unwrap_or_else(Instant::now));
+        let placed = if ready > limit {
+            Err(failed(
+                "화면을 준비하는 데 너무 오래 걸렸어요.",
+                "Preparing the screen took too long.",
+            ))
+        } else {
+            self.place(hash, args, &url, &displays).await
+        };
+        if placed.is_err() {
+            let _ = self.restore(Some(hash)).await;
+        }
+        if let Some(at) = plate_gone {
+            sleep_until(at).await;
+        }
+        placed
+    }
+
+    async fn place(
+        &self,
+        hash: &str,
+        args: &Value,
+        url: &str,
+        displays: &[Value],
+    ) -> Result<Value, Reply> {
+        let own = if self.backend.macos() {
+            self.isolate(hash, url, displays, args).await
         } else {
             self.pin(hash, args)?;
             None
         };
-        if mac && own.is_none() {
+        if self.backend.macos() && own.is_none() {
             let _ = self.restore(Some(hash)).await;
             if self.arrangement().is_some_and(|info| info["owner"] == hash) {
                 return Err(failed(
@@ -291,7 +334,7 @@ impl Desktop {
         let shared = own.is_none();
         let id = match own {
             Some(id) => Some(id),
-            None => self.shared_display(args, &displays).await,
+            None => self.shared_display(args, displays).await,
         };
         let id = id.filter(|id| {
             !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -302,9 +345,6 @@ impl Desktop {
                 "Could not find the display showing the window.",
             )
         })?;
-        if let Some(at) = plate_gone {
-            sleep_until(at).await;
-        }
         Ok(json!({"url":format!("{url}/display/{id}"), "shared":shared}))
     }
 
@@ -560,7 +600,7 @@ impl Desktop {
     }
 
     pub async fn restore(&self, hash: Option<&str>) -> Option<()> {
-        let info = self.arrangement()?;
+        let mut info = self.arrangement()?;
         let owner = info["owner"].as_str()?;
         hex::decode_to_slice(owner, &mut [0; 32]).ok()?;
         if hash.is_some_and(|id| id != owner) {
@@ -580,14 +620,6 @@ impl Desktop {
         let id = info["id"].as_str();
         let window = info["frame"]["window_id"].as_u64()?;
         let mut frames = self.backend.layout(id, window).unwrap_or_default();
-        match virtual_id(&list) {
-            Some(d) if id.is_none_or(|id| d["id"] == id) => {
-                tail(&self.tailremote, "display remove").await.ok()?;
-            }
-            None if list.is_empty() || (id.is_none() && hash.is_some()) => return None,
-            _ => {}
-        }
-        let now = self.settle(&info["screens"], window).await;
         if let Some(area) = frames.as_object_mut().and_then(|f| f.remove("display")) {
             frames
                 .as_object_mut()?
@@ -597,6 +629,27 @@ impl Desktop {
             frames[key] = frame.clone();
         }
         frames[window.to_string()] = info["frame"].clone();
+        let adding = || {
+            let changed = fs::metadata(self.path(DISPLAY).ok()?)
+                .ok()?
+                .modified()
+                .ok()?;
+            Some(changed.elapsed().ok()? < 10 * SECOND)
+        };
+        match virtual_id(&list) {
+            Some(d) if id.is_none_or(|id| d["id"] == id) => {
+                info["others"] = frames.clone();
+                self.record(&info).ok()?;
+                tail(&self.tailremote, "display remove").await.ok()?;
+            }
+            None if list.is_empty()
+                || (id.is_none() && hash.is_some() && adding() == Some(true)) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        let now = self.settle(&info["screens"], window).await;
         self.put_back(&frames, &now, "").await;
         self.backend.remirror(&info["screens"]).then_some(())?;
         self.forget_arrangement()

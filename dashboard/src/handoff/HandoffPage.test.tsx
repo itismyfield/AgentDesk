@@ -279,13 +279,22 @@ it("shows why the screen did not open and asks again only when pressed", async (
   expect(requests.at(-1)).toMatchObject({ url: "/api/handoff/remote/screen", init: { method: "POST" } });
 });
 
+it("does not press again by itself when the first open times out", async () => {
+  await act(async () => { root.render(<HandoffPage id="remote" />); });
+  const asked = requests.length;
+  await reply(Response.json({ code: "session_forward_failed", may_have_delivered: true }, { status: 502 }));
+  await tick(60000);
+  expect(requests).toHaveLength(asked);
+  expect(container.querySelector("button")!.textContent).toMatch(/화면 열기|Open screen/);
+});
+
 it("moves only to the verified TailRemote screen and warns when other windows show", async () => {
   const replace = vi.spyOn(location, "replace").mockImplementation(() => {});
   await act(async () => { root.render(<HandoffPage id="remote" />); });
   await reply(Response.json({ url: "https://elsewhere.example/display/D1" }));
   await tick(0);
   expect(replace).not.toHaveBeenCalled();
-  await tick(250);
+  await act(async () => { container.querySelector("button")!.click(); });
   const url = "https://node-a.tail1234.ts.net:7443/display/D1";
   await reply(Response.json({ url, shared: true }));
   expect(container.textContent).toMatch(/다른 창|Other windows/);
