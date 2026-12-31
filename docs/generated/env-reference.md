@@ -12,7 +12,7 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 54
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 56
 - Platform and third-party variables: 39
 
 ## AgentDesk variables
@@ -73,6 +73,8 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_TEST_RUNTIME` | `src/config/runtime_root_guard.rs` |  |
 | `AGENTDESK_TOKEN` | `src/cli/run.rs` |  |
 | `AGENTDESK_WATCH_MAIL_COMMAND` | `src/services/routines/builtin_check.rs` |  |
+| `AGENTDESK_WSL_NODE_BIN` | `src/services/platform/binary_resolver/runtime_path.rs` |  |
+| `AGENTDESK_WSL_NODE_MISSING` | `src/services/agy_acp/mod.rs` |  |
 
 ## Platform and third-party variables
 
