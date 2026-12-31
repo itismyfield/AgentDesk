@@ -14,9 +14,10 @@ function fixture(t: TestContext) {
   const played: VoiceFrame[] = []
   let stops = 0
   const clip = (text: string) => ({ text, pcm16: Buffer.alloc(1280, 7) })
-  const heard: string[] = []
+  const heard: string[] = [], pauses: unknown[][] = []
   const call = { play(frame: VoiceFrame) { played.push(frame); return true }, stopPlayback() { stops++ }, leave() {} }
-  const player = { ...voicePlayer(call, text => clip(text).pcm16, undefined, text => heard.push(text)), history: () => heard.join(' ') }
+  const player = { ...voicePlayer(call, text => clip(text).pcm16, undefined, text => heard.push(text), undefined,
+    { settled: ({ reason, pausedMs, resumedMs }) => pauses.push([reason, pausedMs, resumedMs]) }), history: () => heard.join(' ') }
   player.observe({ type: 'joined', generation: 1 })
   const observe = (type: 'speechStart' | 'speechEnd') => player.observe({ type, generation: 1, userId: 'one' })
   const progress = (acceptedBytes: number) => player.observe({ type: 'playbackProgress', generation: 1, userId: 'one', acceptedBytes })
@@ -24,7 +25,7 @@ function fixture(t: TestContext) {
   const finish = () => { progress(played.at(-1)!.pcm16.length); ended() }
   const start = () => player.stream(1, 'one')
   const answer = (play: ReturnType<typeof start>, text: string) => play(clip(text))
-  return { player, played, call, start, observe, progress, finish, answer, stops: () => stops }
+  return { pauses, player, played, call, start, observe, progress, finish, answer, stops: () => stops }
 }
 
 test('an interrupted clip keeps every sentence already sent', t => {
@@ -65,6 +66,37 @@ test('speech pauses at accepted PCM offset; cough resumes; genuine speech drops 
   f.answer(id, '늦은 문장')
   assert.equal(f.played.length, 3)
   assert.equal(f.player.history(), '첫 문장 둘째 문장 (말하다가 끊김)')
+})
+
+test('a pause between two chunks of one sentence is recorded where it stopped and resumed', t => {
+  const f = fixture(t), play = f.start(), pcm16 = Buffer.alloc(10 * ttsFrameBytes, 1)
+  for (let i = 0; i < 2; i++) play({ text: '한 문장', pcm16, stream: 'chunk' })
+  f.finish()
+  f.player.speechDecision(1, f.observe('speechStart')!, 'backchannel')
+  f.progress(ttsFrameBytes)
+  assert.deepEqual(f.pauses, [['backchannel', 200, 200]])
+})
+
+test('a pause counts as resumed only once sound is sent again', t => {
+  const f = fixture(t), pcm16 = Buffer.alloc(10 * ttsFrameBytes, 1)
+  f.start()({ text: '한 문장', pcm16 })
+  f.progress(ttsFrameBytes)
+  f.player.speechDecision(1, f.observe('speechStart')!, 'cough')
+  assert.equal(f.played.at(-1)!.pcm16.length, 9 * ttsFrameBytes)
+  f.player.observe({ type: 'playbackStopped', generation: 1, userId: 'one', reason: 'failed' })
+  assert.deepEqual(f.pauses, [['sound', 20, null]])
+})
+
+test('a pause keeps the cause of the sound that stopped it when a later question drops the reply', t => {
+  for (const order of [[0, 1], [1, 0]]) {
+    const f = fixture(t), pcm16 = Buffer.alloc(10 * ttsFrameBytes, 1)
+    f.start()({ text: '한 문장', pcm16 })
+    f.progress(ttsFrameBytes)
+    const ids = [f.observe('speechStart')!, f.observe('speechStart')!]
+    for (const i of order) f.player.speechDecision(1, ids[i], i ? 'continued' : 'cough')
+    assert.deepEqual(f.pauses, [['sound', 20, null]])
+    t.mock.timers.reset()
+  }
 })
 
 test('reconnect and leave discard voice queue and history does not accept stale events', t => {

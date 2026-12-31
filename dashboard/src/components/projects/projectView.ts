@@ -85,6 +85,8 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   closing: ["info", "이슈 닫는 중", "Closing issue"],
   seat: ["neutral", "자리 기다림", "Waiting for a slot"],
   file_conflict: ["neutral", "앞선 일감 기다림", "Waiting for another item"],
+  repeat_reason: ["warn", "앞 고침이 못 막은 까닭 기다림", "Awaiting why the last fix failed"],
+  repeat_design: ["warn", "새 설계 기다림", "Awaiting a new design"],
   repo_unmapped: ["neutral", "저장소 설정 기다림", "Waiting for repository configuration"],
   no_node: ["neutral", "컴퓨터 기다림", "Waiting for a computer"],
   paused_build_nodes: ["neutral", "컴퓨터 재개 기다림", "Waiting for a computer"],

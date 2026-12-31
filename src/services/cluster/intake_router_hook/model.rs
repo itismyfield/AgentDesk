@@ -85,6 +85,7 @@ pub enum IntakeBlockedReason {
     RemoteOWriter { owner_instance_id: String },
     ExternalSessionUnbound,
     StreamRequired,
+    ChannelUnknown { target_instance_id: String },
     WriterStartupFailed,
 }
 

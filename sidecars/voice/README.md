@@ -255,6 +255,8 @@ node src/main.ts prune
 
 통화 종료 보고의 `timing`에는 말끝 시각 `end_ms`(Unix 밀리초)와 그때부터 전사·분류·첫 글자·첫 송신까지 걸린 `asr_ms`, `classified_ms`, `text_ms`, `sound_ms`가 있다. 시간벌기 소리와 작업 접수 말은 뺀다. 해당 단계가 없으면 null이다. `reason`은 0 처리, 1 맞장구 등 단축, 2 낮은 전사 신뢰도, 3 비대상, 4 문맥 재변경, 5 말만 멈춤, 6 맡긴 일이다. `latency`는 말로 바로 답할 물음만 센다. 답을 못 낸 물음은 가장 느린 값으로 놓으며 가운데값이나 p95가 거기에 걸리면 null이다. 뺀 건수와 이유는 `excluded`에 있고 답한 물음이 다섯 건보다 적으면 `판정 불가`다. 답 생성·합성 실패는 `voice_answers`의 기존 `audio`와 요청 수·거절 수에 남는다. 실제 청취 시점은 별도로 잰다.
 
+`pauses`에는 봇 소리가 사람 소리 때문에 멈출 때마다 한 줄이 있고 같은 줄이 `voice_pauses`에 30일 남는다. 말 원문과 소리는 넣지 않는다. `start_ms`는 사람 소리로 처음 판정한 묶음(32ms)의 첫 음성이 도착한 시각(Unix 밀리초), `stop_ms`는 그때부터 송신을 멈출 때까지 걸린 시간이다. `paused_ms`와 `resumed_ms`는 합성한 문장 묶음 안에서 멈춘 자리와 다시 시작한 자리(밀리초)이고, 버렸거나 다시 보낸 소리가 없으면 `resumed_ms`가 null이다. `reason`은 처음 멈추게 한 소리의 판정으로, 사람 말 `speech`, 맞장구 `backchannel`, 글자로 안 잡힌 소리 `sound`, 봇 소리가 되들어온 것 `echo`이며 판정 전에 통화가 끝나면 null이다. 옆 사람에게 한 말은 `speech`이면서 이어 말한다. 문장 사이처럼 소리가 나가지 않던 순간은 적지 않는다.
+
 ### 맥미니 확인
 
 이미 의존성이 준비된 `sidecars/voice`에서 `node --test tests/connect.test.ts tests/isolation.test.ts tests/models.test.ts tests/gateway.test.ts`로 가짜 HTTP, 로컬 SQLite, 모의 음성을 확인한다. 비용과 Discord 전송은 없다. 실기는 통화 관리자가 연결된 승인된 시험 인스턴스에서만 한다. 이어폰과 스피커 각각에서 재생 문장이 요청이 되거나 자기 말을 끊는지, 입장하거나 합류할 때 먼저 말하지 않는지 확인한다. 승인 전 “응, 해”로 게시가 없어야 한다. 승인 버튼과 글 답을 따로 확인하고, 주인 퇴장 뒤에는 승인해도 실행되지 않아야 한다.

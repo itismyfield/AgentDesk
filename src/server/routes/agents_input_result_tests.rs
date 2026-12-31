@@ -215,7 +215,7 @@ async fn input_result_follows_the_live_owner_without_a_server_token_pg() {
 }
 
 #[cfg(unix)]
-async fn registered_node(
+pub(in crate::server::routes) async fn registered_node(
     pool: &sqlx::PgPool,
     id: &str,
     address: SocketAddr,
@@ -235,7 +235,10 @@ async fn registered_node(
 }
 
 #[cfg(unix)]
-fn trust_peer(receiver: &mut crate::config::Config, peer: &crate::config::Config) {
+pub(in crate::server::routes) fn trust_peer(
+    receiver: &mut crate::config::Config,
+    peer: &crate::config::Config,
+) {
     receiver.cluster.nodes.insert(
         peer.cluster.instance_id.clone().unwrap(),
         crate::config::ClusterNodeConfig {

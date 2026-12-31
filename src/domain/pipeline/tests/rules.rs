@@ -78,6 +78,7 @@ fn a_provider_never_reviews_its_own_commit() {
         seat: true,
         tools_allowed: true,
         files_available: true,
+        repeat: None,
         released: false,
         load: &|_, _, _| Ok(0),
         pick: Some(&pick),

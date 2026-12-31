@@ -1,6 +1,7 @@
 use super::{OwnerIdentity, custody, fallback::Target, snapshot};
 use crate::db::channel_custody_lock;
 use crate::db::dispatched_sessions::hosted_execution::external;
+use crate::services::cluster::intake_router_hook::model::IntakeBlockedReason;
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx,
 };
@@ -121,7 +122,7 @@ async fn notify_bound_input(
         return notify(
             tx,
             &format!("channel:{thread}"),
-            if observed.screen_unavailable {
+            if observed.refusal == Some(IntakeBlockedReason::StreamRequired) {
                 "담당 컴퓨터에서 이 채널을 화면 방식으로 열 수 없어 글을 보관했어요. 준비되면 순서대로 전달해요."
             } else {
                 "담당 컴퓨터에서 이 AI를 실행할 준비가 되지 않아 글을 보관했어요. 준비되면 순서대로 전달해요."

@@ -338,6 +338,7 @@ impl Flow {
             seat: true,
             tools_allowed: true,
             files_available: true,
+            repeat: None,
             released: false,
             load: &self.load,
             pick: None,
