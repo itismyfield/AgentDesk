@@ -347,6 +347,21 @@ fn resumed_project_thread_relay_started_without_a_terminal_pg() {
 }
 
 #[test]
+fn project_thread_starts_when_its_parent_chose_an_engine_from_another_computer_pg() {
+    if let Some(served) = crate::services::agy_acp::relay::launch::run_from_env(|_, _| {}) {
+        served.unwrap();
+        return;
+    }
+    run_thread(
+        concat!(
+            module_path!(),
+            "::project_thread_starts_when_its_parent_chose_an_engine_from_another_computer_pg"
+        ),
+        Some(StartFault::ParentEngine),
+    );
+}
+
+#[test]
 fn missing_adapter_stops_project_and_notifies_thread_once_pg() {
     run_thread(
         concat!(
@@ -376,6 +391,7 @@ enum StartFault {
     Activation,
     Adapter,
     Login,
+    ParentEngine,
 }
 
 fn run_thread(name: &'static str, fault: Option<StartFault>) {
@@ -451,9 +467,29 @@ exec "$CLAUDE_CODE_EXECUTABLE""#,
 }
 
 async fn resume_thread(fault: Option<StartFault>) {
-    let (mut world, config) = remote_stage("claude", PARENT).await;
+    let (mut world, mut config) = remote_stage("claude", PARENT).await;
     chat::local_api::init(world.port, Some(world.site.pool.clone()));
+    if matches!(fault, Some(StartFault::ParentEngine)) {
+        config.session_hosts =
+            serde_json::from_value(json!({"herdr_core": {"endpoints": {"local": {
+                "socket_path": world.tools.path().join("hc.sock"), "execution_node": world.node
+            }}}}))
+            .unwrap();
+    }
     crate::config::session_hosts::install(&config).unwrap();
+    if matches!(fault, Some(StartFault::ParentEngine)) {
+        use crate::domain::host_observation::HostKind;
+        use crate::services::session_host::terminal_switch::restore_choices;
+        let pool = &world.site.pool;
+        chat::runtime_store::channel_prefs::end_terminal_move(
+            pool,
+            PARENT,
+            Some(HostKind::Rex.as_str()),
+        )
+        .await
+        .unwrap();
+        restore_choices(pool).await.unwrap();
+    }
     let first = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     world.busy.store(true, Ordering::SeqCst);
     wake_worker(&world).await;
@@ -672,7 +708,6 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
     })
     .await
     .unwrap();
-    assert_eq!((parent, direct), (PARENT, true));
     let received = poll_within(
         async || {
             let line =
@@ -696,6 +731,7 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
             )
         }
     };
+    assert_eq!((parent, direct), (PARENT, true));
     assert_eq!(run["id"], delivered["id"]);
     assert_eq!(received["method"], "initialize");
 }

@@ -273,6 +273,12 @@ async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg
         world.add("code", id, "초안").await;
     }
     let (first, then) = (refused("first").await, refused("then").await);
+    let card = world.site.get("/projects/code/items/first").await;
+    let pending = card["item"]["pending"]["text"].as_str().unwrap_or_default();
+    assert!(
+        pending.contains("시작하지 못했어요") && pending.contains("Missing Permissions"),
+        "{card}"
+    );
 
     let path = "/projects/code/items/then";
     let revision = world.site.get(path).await["item"]["revision"].take();
