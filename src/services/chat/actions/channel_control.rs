@@ -86,7 +86,6 @@ pub(super) async fn destination_login(
     if local_node() == target {
         return local_login(provider).await;
     }
-    // An empty family cannot authorize a clear, including on older receivers.
     let body = ChannelClearBody {
         reason: LOGIN_CHECK.into(),
         provider: Some(provider.as_str().into()),
@@ -158,7 +157,6 @@ async fn generation(
     target: &str,
     lock: bool,
 ) -> Result<(Option<i64>, i64), Failure> {
-    // A read-only destination check precedes the transfer of ownership.
     if body.login_check() {
         return Ok((None, 0));
     }
