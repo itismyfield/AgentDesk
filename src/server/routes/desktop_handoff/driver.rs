@@ -332,7 +332,15 @@ impl Desktop {
         displays: &[Value],
     ) -> Result<Value, Reply> {
         let own = if self.backend.macos() {
-            self.isolate(hash, url, displays, args).await
+            self.isolate(hash, url, displays, args)
+                .await
+                .inspect_err(|reason| {
+                    tracing::warn!(
+                        reason = *reason,
+                        "handoff virtual display unavailable, falling back to shared display"
+                    );
+                })
+                .ok()
         } else {
             self.pin(hash, args)?;
             None
@@ -563,17 +571,23 @@ impl Desktop {
         url: &str,
         displays: &[Value],
         args: &Value,
-    ) -> Option<String> {
-        let window = args["window_id"].as_u64().filter(|w| *w > 0)?;
+    ) -> Result<String, &'static str> {
+        let window = args["window_id"]
+            .as_u64()
+            .filter(|w| *w > 0)
+            .ok_or("invalid window id")?;
         let key = window.to_string();
         let add = virtual_id(displays).is_none();
         let saved = self.arrangement();
         if saved.is_none() && !add {
-            return None;
+            return Err("unowned virtual display");
         }
-        let before = self.backend.layout(None, window).ok()?;
+        let before = self
+            .backend
+            .layout(None, window)
+            .map_err(|_| "initial layout unavailable")?;
         if before[&key]["pid"] != args["pid"] {
-            return None;
+            return Err("target window not found");
         }
         let mut info =
             saved.unwrap_or_else(|| json!({"frame":before[&key],"screens":self.backend.screens()}));
@@ -584,7 +598,8 @@ impl Desktop {
         if add {
             info["others"] = before;
         }
-        self.record(&info).ok()?;
+        self.record(&info)
+            .map_err(|_| "cannot save display arrangement")?;
         if add
             && let Err(error) = tail(
                 &self.tailremote,
@@ -595,21 +610,36 @@ impl Desktop {
             if error.kind() != std::io::ErrorKind::TimedOut {
                 self.forget_arrangement();
             }
-            return None;
+            return Err("display add failed");
         }
-        let displays = self.backend.displays(url).await.ok()?;
-        let id = virtual_id(&displays)?["id"].as_str()?.to_owned();
-        uuid::Uuid::parse_str(&id).ok()?;
+        let displays = self
+            .backend
+            .displays(url)
+            .await
+            .map_err(|_| "display status unavailable")?;
+        let id = virtual_id(&displays)
+            .and_then(|d| d["id"].as_str())
+            .ok_or("missing virtual display id")?;
+        if id != "virtual" && uuid::Uuid::parse_str(id).is_err() {
+            return Err("invalid virtual display id");
+        }
         info["id"] = json!(id);
-        self.record(&info).ok()?;
+        self.record(&info)
+            .map_err(|_| "cannot save display arrangement")?;
         if !info["others"].is_null() {
             let now = self.settle(&info["screens"], window).await;
             self.put_back(&info["others"], &now, &key).await;
-            info.as_object_mut()?.remove("others");
-            self.record(&info).ok()?;
+            info.as_object_mut()
+                .ok_or("invalid arrangement")?
+                .remove("others");
+            self.record(&info)
+                .map_err(|_| "cannot save display arrangement")?;
         }
-        let current = self.backend.layout(Some(&id), window).ok()?;
-        for (other, frame) in current.as_object()? {
+        let current = self
+            .backend
+            .layout(Some(id), window)
+            .map_err(|_| "virtual display layout unavailable")?;
+        for (other, frame) in current.as_object().ok_or("invalid display layout")? {
             if other != &key && !frame["pid"].is_null() && overlaps(frame, &current["display"]) {
                 let mut frame = frame.clone();
                 frame["x"] = json!(0);
@@ -622,11 +652,17 @@ impl Desktop {
             area[attr] = args[attr].clone();
         }
         self.put(&area).await;
-        let checked = self.backend.layout(Some(&id), window).ok()?;
-        (checked["present"] == true
-            && checked["other"] != true
-            && checked[&key]["pid"] == args["pid"])
-            .then_some(id)
+        let checked = self
+            .backend
+            .layout(Some(id), window)
+            .map_err(|_| "virtual display layout unavailable")?;
+        if checked["other"] == true {
+            return Err("another window on virtual display");
+        }
+        if checked["present"] != true || checked[&key]["pid"] != args["pid"] {
+            return Err("target missing from virtual display");
+        }
+        Ok(id.to_owned())
     }
 
     pub async fn restore(&self, hash: Option<&str>) -> Option<()> {

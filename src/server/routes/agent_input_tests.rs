@@ -548,6 +548,10 @@ from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
     log.write(json.dumps([tool, args]) + "\n")
+if tool == "set_window_frame":
+    Path(__file__).with_name("frame").write_text(json.dumps({k:v for k,v in args.items() if k != "session"}))
+    print(json.dumps({"ok":True,"effect":"confirmed"}))
+    sys.exit()
 context = Path(__file__).with_name(args["session"])
 ended = context.with_suffix(".ended")
 if ended.exists():
@@ -631,7 +635,25 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 "#;
 
     async fn card_bot(registry: &HealthRegistry) -> MockDiscord {
-        let mock = MockDiscord::start().await;
+        let latest = Arc::new(std::sync::Mutex::new(None::<Value>));
+        let mock = MockDiscord::start_with_request(move |method, _, body| {
+            let mut card = latest.lock().unwrap();
+            if method.as_str() == "PATCH"
+                && let Some(start) = body.iter().position(|b| *b == b'{')
+                && let Some(Ok(doc)) = serde_json::Deserializer::from_slice(&body[start..])
+                    .into_iter::<Value>()
+                    .next()
+                && doc["components"][0]["components"][1]["custom_id"].is_string()
+            {
+                *card = Some(doc);
+            }
+            std::future::ready(if method.as_str() == "GET" {
+                card.clone().map(|doc| (200, doc))
+            } else {
+                None
+            })
+        })
+        .await;
         crate::services::chat::outbound::bot_http::clients(registry)
             .set_utility_bot_http_for_tests(UtilityBotRole::Notify, mock.http.clone())
             .await;
@@ -1234,7 +1256,7 @@ esac
                 assert!(bot.every_write().is_empty());
             }
             let display = match case {
-                "mac" => "00000000-0000-4000-8000-000000000001",
+                "mac" => "virtual",
                 _ => "DISPLAY1",
             };
             let hidden = case == "late";
@@ -1334,6 +1356,15 @@ esac
             assert!(!bot.every_write().last().unwrap().contains(hint));
             assert!(!root.path().join("virtual").exists());
             assert!(!root.path().join("handoff-display").exists());
+            if case == "mac" {
+                let restored: Value =
+                    serde_json::from_slice(&std::fs::read(root.path().join("frame")).unwrap())
+                        .unwrap();
+                assert_eq!(
+                    restored,
+                    json!({"pid":41,"window_id":93,"x":4,"y":8,"width":500,"height":300})
+                );
+            }
             let (status, _) = open_card(app.as_ref().or(restarted.as_ref()).unwrap(), id).await;
             assert_eq!(status, StatusCode::GONE);
             let messages = queue_texts(&runtime, channel).await;
@@ -1412,11 +1443,29 @@ esac
             serde_json::from_slice(&std::fs::read(dir.join("handoff-display")).unwrap()).unwrap()
         };
         let before = read();
-        assert_eq!(open_card(&app, &ids[1]).await.0, StatusCode::OK);
+        let (status, opened) = open_card(&app, &ids[1]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            opened,
+            json!({"url":"https://node-a.tail1234.ts.net:7443/display/virtual","shared":false})
+        );
         let after = read();
         assert_eq!(std::fs::read_to_string(dir.join("space")).unwrap(), "open");
         assert_ne!(before["owner"], after["owner"]);
         assert_eq!(before["frame"], after["frame"]);
+        let body = json!({"agent_id":"handoff-agent","id":ids[0]});
+        let closed = send(
+            &app,
+            "POST",
+            "/api/handoffs/close",
+            LOCAL,
+            &[("authorization", BEARER)],
+            body,
+        )
+        .await;
+        assert_eq!(closed.status(), StatusCode::OK);
+        wait_for_closed_card(&bot, "끝났").await;
+        assert!(dir.join("virtual").exists());
         assert_eq!(std::fs::read_to_string(dir.join("added")).unwrap(), "add\n");
         assert_eq!(queue_texts(&runtime, 7_896_451).await.len(), 1);
         drop(app);

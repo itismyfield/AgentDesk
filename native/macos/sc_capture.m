@@ -11,7 +11,17 @@ extern void adk_capture_failed(void *, bool);
 extern void adk_capture_release(void *);
 
 static CGDirectDisplayID display_id(const char *display) {
-    CFUUIDRef uuid = CFUUIDCreateFromString(NULL, (__bridge CFStringRef)[NSString stringWithUTF8String:display]);
+    NSString *identifier = [NSString stringWithUTF8String:display];
+    if ([identifier isEqualToString:@"virtual"]) {
+        CGDirectDisplayID match = kCGNullDirectDisplay;
+        for (NSScreen *screen in NSScreen.screens) {
+            if (![screen.localizedName isEqualToString:@"TailRemote Display"]) continue;
+            if (match) return kCGNullDirectDisplay;
+            match = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+        }
+        return match;
+    }
+    CFUUIDRef uuid = CFUUIDCreateFromString(NULL, (__bridge CFStringRef)identifier);
     if (!uuid) return kCGNullDirectDisplay;
     CGDirectDisplayID screen = CGDisplayGetDisplayIDFromUUID(uuid);
     CFRelease(uuid);
