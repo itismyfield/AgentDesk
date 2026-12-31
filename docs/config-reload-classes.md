@@ -33,7 +33,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.bots.*.token` | restart | `src/cli/dcserver.rs` handle_dcserver (load_discord_bot_launch_configs -> one run_bot per token) |
 | `discord.bots.*.provider` | restart | `src/services/chat/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
 | `discord.bots.*.agent` | restart | `src/services/chat/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
-| `discord.bots.*.auth` | restart | `src/services/chat/settings/read.rs` load_bot_settings (SharedData.settings at run_bot) |
+| `discord.bots.*.auth` | restart | `src/services/chat/settings/read.rs` load_bot_settings (channel access and mention lists update live in owner_cleanup) |
 | `discord.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
 | `discord.decisions` | live | `src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run) |
 | `discord.dm_default_agent` | live | `src/config/discord.rs` ignore_retired_dm_agent (retired, value ignored) |
@@ -44,7 +44,7 @@ seconds with content comparison, independently of native filesystem notification
 | `shared_prompt` | live | `src/services/chat/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
 | `remote_agents` | restart | `src/bootstrap.rs` prepare_and_install_boot_snapshots (loopback mailbox routing and home node) |
-| `agents.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
+| `agents.*.o_home` | live | `src/services/tui_o/channel_policy.rs` reconcile_channels |
 | `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
 | `agents.*.kind` | live | `src/config/agent_memory.rs` secretary_scope (validated snapshot and resolved role per prompt; no session restart) |
 | `agents.*.memory_group` | live | `src/services/channel_roles.rs` resolve_agent_memory_settings (agent from the validated snapshot) |
@@ -53,17 +53,17 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.provider` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider) |
 | `agents.*.link_previews` | live | `src/services/channel_roles/config_projection.rs` channel_link_previews_enabled (validated snapshot per lookup; defaults to false; applies to agent-authored text in the agent’s channels and their threads, including edits; slash responses and cards remain suppressed). |
 | `agents.*.claude.code_mode` | live | `src/services/claude/tui_session_launch.rs` launch_code_mode (validated snapshot per TUI launch). Set `claude: {code_mode: true}` on an agent entry to request Code Mode; omitted or `false` does not set or unset the mode on fresh TUI launches. Enabled launches request `1` through per-session `--settings` without exporting it in the shell. A user or managed `0` still wins. Reload affects new launches, not open panes. Resumes keep the verified transcript mode when known and otherwise do not override it. |
-| `agents.*.channels.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
-| `agents.*.channels.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx) |
+| `agents.*.channels.*.o_home` | live | `src/services/tui_o/channel_policy.rs` reconcile_channels |
+| `agents.*.channels.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx), input membership updates live via reconcile_channels |
 | `agents.*.channels.*.owner_id` | live | `src/services/discord/delegation_card.rs` component |
 | `agents.*.channels.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent) |
 | `agents.*.channels.*.aliases` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback only when id and name absent) |
 | `agents.*.channels.*.prompt_file` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
 | `agents.*.channels.*.workspace` | live | `src/services/channel_roles.rs` resolve_workspace |
-| `agents.*.channels.*.provider` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
-| `agents.*.channels.*.tui_hosting` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
+| `agents.*.channels.*.provider` | live | `src/services/tui_o/channel_policy.rs` reconcile_channels |
+| `agents.*.channels.*.tui_hosting` | live | `src/services/tui_o/channel_policy.rs` reconcile_channels |
 | `agents.*.channels.*.e2e_cell` | live | `src/services/chat/status/e2e_cells.rs` reads the validated snapshot |
-| `agents.*.channels.*.runtime` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
+| `agents.*.channels.*.runtime` | live | `src/services/tui_o/channel_policy.rs` reconcile_channels |
 | `agents.*.channels.*.model` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
 | `agents.*.channels.*.reasoning_effort` | live | `src/services/chat/models/launch.rs` channel_effort_level |
 | `agents.*.channels.*.thread_inherit` | live | `src/services/channel_roles/config_projection.rs` thread_inheritance_enabled (validated snapshot per intake) |
@@ -150,10 +150,10 @@ seconds with content comparison, independently of native filesystem notification
 | `memory.mcp.access_key_env` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/memory/memento.rs:runtime_config |
 | `memory.shared_knowledge_injection` | live | `src/services/chat/prompt/shared_memory.rs` load_shared_knowledge (per-call runtime_config_optional()) |
 | `prompt_manifest_retention` | restart | `src/db/prompt_manifests/retention.rs` install_retention_config (OnceLock set from bootstrap::initialize) |
-| `tui_o.writer.channels` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
-| `tui_o.writer.all_tui` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
-| `tui_o.writer.late_adopt` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) (late_adopt_capable) |
-| `tui_o.writer.dormant_channels` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
+| `tui_o.writer.channels` | live | `src/services/tui_o/channel_policy.rs` reconcile_channels |
+| `tui_o.writer.all_tui` | live | `src/services/tui_o/channel_policy.rs` reconcile_channels |
+| `tui_o.writer.late_adopt` | restart | `src/services/tui_o/channel_policy.rs` install (late_adopt_capable) |
+| `tui_o.writer.dormant_channels` | live | `src/services/tui_o/channel_policy.rs` reconcile_channels |
 | `tui_o.tool_cards.enabled` | live | `src/services/tui_o/store/tool_card_switch.rs` global_enabled (current()) |
 | `tui_o.turn` | restart | `src/services/chat/finish/retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
 | `tui_o.alert_channel_id` | restart | `src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot) |
@@ -161,7 +161,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/chat/answer/agy/translate.rs` configured_endpoint (current()) |
 | `session_idle.close_minutes` | live | `src/config.rs` session_idle (each sweep and termination check) |
 | `session_idle.new_session_hours` | live | `src/services/tui_input/human_frame/history/v2/transcript_evidence.rs` auto_clear_expired_at (each resume decision) |
-| `session_hosts` | restart | `src/config/session_hosts.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
+| `session_hosts` | restart | `src/config/session_hosts.rs` install (endpoints at boot, channel assignments via refresh_bindings) |
 | `integrations.google_calendar` | restart | `src/server/routes/personal_site.rs` Site (owner, calendar and OAuth credential file captured at boot) |
 | `integrations.reminders` | restart | `src/services/reminders/worker.rs` (owner, worker, bridge and command marker policy captured at boot) |
 | `projects` | live | `src/server/routes/projects/mod.rs` Scope (validated snapshot per request) |

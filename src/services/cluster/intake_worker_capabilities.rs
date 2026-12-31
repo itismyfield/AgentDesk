@@ -216,6 +216,19 @@ pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn screen_channels(tools: &Value) -> BTreeMap<u64, String> {
+    use crate::config::session_hosts::{boot::core_on, local_node};
+    let Some(node) = local_node().filter(|_| cfg!(unix)) else {
+        return BTreeMap::new();
+    };
+    crate::config::session_hosts::boot::screen_bindings()
+        .into_iter()
+        .filter(|(id, _)| {
+            core_on(*id, &node).is_some_and(|endpoint| tools[endpoint.host.label()] == true)
+        })
+        .collect()
+}
+
 pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     let mut capabilities = base.as_object().cloned().unwrap_or_default();
     capabilities.remove(RUNNING_BUILD_KEY);
@@ -248,12 +261,18 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
         });
         (providers, features)
     };
+    let screens = capabilities
+        .get("execution_readiness")
+        .and_then(|probe| probe.get("tools"))
+        .filter(|tools| tools.is_object())
+        .map(screen_channels);
     capabilities.insert(
         "intake_worker".to_string(),
         json!({
             "enabled": !providers.is_empty(),
             "providers": providers,
             "features": features,
+            "screen_channels": screens,
         }),
     );
     let owner = ROUTING_OWNER.read().unwrap_or_else(|e| e.into_inner());

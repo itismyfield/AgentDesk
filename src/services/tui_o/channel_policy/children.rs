@@ -117,6 +117,16 @@ pub(super) struct ChildEntries {
 }
 
 impl ChildEntries {
+    pub(super) fn replace_changed(&self, fresh: &Self, changed: &std::collections::BTreeSet<u64>) {
+        let mut entries = self.lock();
+        entries.retain(|id, _| !changed.contains(id));
+        entries.extend(
+            std::mem::take(&mut *fresh.lock())
+                .into_iter()
+                .filter(|(id, _)| changed.contains(id)),
+        );
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, ChildEntry>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
