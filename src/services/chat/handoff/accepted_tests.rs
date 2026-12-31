@@ -519,7 +519,7 @@ async fn check_self_dispatch(task: &str) {
         let posts = host.mock.channel_posts.lock().unwrap();
         let mut cards = posts
             .iter()
-            .filter(|(channel, text)| *channel == requester && text.contains("**줄 섬**"));
+            .filter(|(channel, text)| *channel == requester && text.contains("**대기 중**"));
         let (_, card) = cards.next().unwrap();
         assert!(card.contains(&format!("<#{requester}> → <#{}>", thread.get())));
         assert!(!card.contains("G-1") && !card.contains(&secret));
