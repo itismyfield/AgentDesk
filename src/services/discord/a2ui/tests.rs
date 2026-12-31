@@ -280,7 +280,7 @@ fn oversize_surface_posts_fallback() {
 
 #[test]
 fn answer_blocks_smoke() {
-    use super::answer_blocks;
+    use super::blocks::answer_blocks;
     let table = "| 구분 | 값 |\n| --- | --- |\n| 가 | 12 |";
     let tasks = "- [x] 첫째\n- [ ] 둘째";
     let source = format!("시작\n\n{table}\n\n{tasks}\n\n이 순서가 맞나요?");

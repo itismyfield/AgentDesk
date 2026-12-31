@@ -184,7 +184,7 @@ pub(in crate::services::chat) async fn display(
     turn: Option<(i64, i64)>,
     text: &str,
 ) -> Option<String> {
-    use super::super::a2ui::{TEXT_LIMIT, answer_blocks};
+    use super::super::a2ui::{TEXT_LIMIT, blocks::answer_blocks};
     if !(text.contains('|') || text.contains('[')) || text.encode_utf16().count() > TEXT_LIMIT {
         return None;
     }

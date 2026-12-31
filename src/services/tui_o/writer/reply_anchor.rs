@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use crate::domain::human_input::native_source::TranscriptRange;
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
-use crate::services::tui_o::shadow::SourceId;
+use crate::services::tui_o::shadow::{SourceId, identity::UnitContent, unit_plan::split_payload};
 use crate::services::tui_o::store::anchor_bindings::AnchorBinding;
 
 const STALE: Duration = Duration::from_secs(10);
@@ -18,10 +18,39 @@ pub struct Coord {
     pub range: Range<u64>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct FinalAnswer {
+    pub(super) turn: Option<(i64, i64)>,
+    pub(super) raw: String,
+    pub(super) version: u32,
+}
+
+impl FinalAnswer {
+    pub(super) fn project(&self, index: u32, display: String) -> Option<String> {
+        let split = |text| split_payload(&UnitContent::Payload(text), self.version).0;
+        let original = split(self.raw.clone());
+        if display.trim().is_empty() {
+            return (index == 0 && original.len() == 1).then(String::new);
+        }
+        let pieces = split(display);
+        let index = index as usize;
+        if pieces.len() != original.len()
+            || pieces
+                .iter()
+                .zip(original)
+                .enumerate()
+                .any(|(i, (shown, raw))| i != index && *shown != raw)
+        {
+            return None;
+        }
+        pieces.into_iter().nth(index).map(|(payload, _)| payload)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplyRef {
     At(Coord),
-    Answer(Option<Coord>, Arc<super::pieces::FinalAnswer>),
+    Answer(Option<Coord>, Arc<FinalAnswer>),
     Progress(Option<Coord>),
     Thinking(Option<Coord>, bool),
     Fixed(u64),
