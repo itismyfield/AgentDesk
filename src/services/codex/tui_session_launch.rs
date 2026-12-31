@@ -79,16 +79,31 @@ pub fn official_env(
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     channel: u64,
     compact_token_limit: Option<u64>,
+    lane: Option<(&std::path::Path, bool)>,
 ) -> Result<Vec<(String, String)>, String> {
     let home = codex_hosted_home(overlay).ok_or("no Codex home")?;
     let home = ("CODEX_HOME".to_owned(), home.to_string_lossy().into_owned());
-    let compact = compact_token_limit.filter(|limit| *limit > 0).map(|limit| {
-        let config = serde_json::json!({"model_auto_compact_token_limit": limit});
-        ("CODEX_CONFIG".to_owned(), config.to_string())
+    let mut config = serde_json::Map::new();
+    if let Some(limit) = compact_token_limit.filter(|limit| *limit > 0) {
+        config.insert("model_auto_compact_token_limit".into(), limit.into());
+    }
+    if let Some((cwd, false)) = lane
+        && let Some(roots) = crate::services::project_trust::commit_dirs(cwd)
+    {
+        config.insert(
+            "sandbox_workspace_write".into(),
+            serde_json::json!({"writable_roots": roots}),
+        );
+    }
+    let settings = (!config.is_empty()).then(|| {
+        (
+            "CODEX_CONFIG".to_owned(),
+            serde_json::Value::Object(config).to_string(),
+        )
     });
     Ok(deploy_report_env(Some(channel), Some(ProviderKind::Codex))
         .chain([home])
-        .chain(compact)
+        .chain(settings)
         .collect())
 }
 
