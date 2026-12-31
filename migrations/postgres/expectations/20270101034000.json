@@ -1,0 +1,6 @@
+[
+  "column:discord_chat_cards.after_turn_id",
+  "not_null_column:discord_chat_cards.fragment_message_ids",
+  "index:discord_chat_cards_app_page",
+  "index:discord_chat_cards_fragment_ids"
+]

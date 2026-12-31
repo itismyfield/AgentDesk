@@ -27,12 +27,13 @@ pub async fn show_answer(
     token: &str,
     card: Value,
     question: &str,
+    after_turn_id: Option<&str>,
 ) -> Result<bool, Error> {
-    let changed = sqlx::query("UPDATE discord_chat_cards SET revision=1,snapshot=$2,question=$3,kind='answer'
+    let changed = sqlx::query("UPDATE discord_chat_cards SET revision=1,snapshot=$2,question=$3,kind='answer',after_turn_id=$4
             WHERE card_token=$1 AND status='active' AND revision=0
             AND NOT EXISTS(SELECT FROM kv_meta WHERE setting_name='answer_cutoff'
               AND scope_key=channel_id::text AND value::timestamptz>(snapshot#>>'{createSurface,dataModel,start}')::timestamptz)")
-        .bind(token).bind(card).bind(question).execute(pool).await?;
+        .bind(token).bind(card).bind(question).bind(after_turn_id).execute(pool).await?;
     Ok(changed.rows_affected() == 1)
 }
 
@@ -78,20 +79,41 @@ pub async fn keep(
     snapshot: Value,
     shown: Option<Shown>,
 ) -> Result<bool, Error> {
+    keep_fragments(
+        pool,
+        token,
+        (channel, parent, message),
+        (agent, provider),
+        snapshot,
+        shown,
+        &[],
+    )
+    .await
+}
+
+pub async fn keep_fragments(
+    pool: &PgPool,
+    token: &str,
+    (channel, parent, message): (u64, Option<u64>, u64),
+    (agent, provider): (&str, &str),
+    snapshot: Value,
+    shown: Option<Shown>,
+    fragments: &[i64],
+) -> Result<bool, Error> {
     let (kind, until) = shown
         .as_ref()
         .map_or((None, None), |s| (Some(s.kind), s.until));
     let view = shown.as_ref().map_or("card", |s| s.view);
     let inserted = sqlx::query("INSERT INTO discord_chat_cards
         (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at,
-         kind,answerable_until,discord_view)
+         kind,answerable_until,discord_view,fragment_message_ids)
         VALUES($1,$2,$3,$4,$5,$6,jsonb_set($7::jsonb,'{createSurface,oneShot}',
             COALESCE($7::jsonb#>'{createSurface,oneShot}','true')),
             CASE WHEN $8::text IS NOT NULL OR $1 LIKE 'a1157e12a1157e12%' THEN COALESCE($9::timestamptz,'9999-01-01')
-                 ELSE now()+interval '24 hours' END,$8,$9,$10) ON CONFLICT DO NOTHING")
+                 ELSE now()+interval '24 hours' END,$8,$9,$10,$11) ON CONFLICT DO NOTHING")
         .bind(token).bind(channel as i64).bind(parent.map(|id| id as i64))
         .bind(agent).bind(provider).bind(message as i64).bind(&snapshot)
-        .bind(kind).bind(until).bind(view).execute(pool).await?;
+        .bind(kind).bind(until).bind(view).bind(fragments).execute(pool).await?;
     if inserted.rows_affected() == 1 || !token.starts_with("a1157e12a1157e12") {
         return Ok(inserted.rows_affected() == 1);
     }
@@ -160,14 +182,26 @@ pub async fn settle(
     refusal: Option<Value>,
 ) -> Result<(), Error> {
     sqlx::query(
-        "UPDATE discord_chat_cards SET delivery_state=CASE WHEN $3='idle' AND EXISTS(
+        "WITH next AS (
+            SELECT card_token,CASE WHEN $3='idle' AND EXISTS(
                 SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
-                AND admission!='refused') THEN 'unknown' ELSE $3 END,
-            status=CASE WHEN $4 OR card_token LIKE 'a1157e12a1157e12%' AND (status='closed' OR $3='idle' AND EXISTS(
-                SELECT FROM kv_meta WHERE setting_name='answer_cutoff' AND scope_key=channel_id::text
-                AND value::timestamptz>(snapshot#>>'{createSurface,dataModel,start}')::timestamptz)) THEN 'closed' ELSE 'active' END,
-            displayed_revision=LEAST(displayed_revision,revision-1),pending_payload=COALESCE($5,pending_payload)
-            WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND delivery_state=$2",
+                AND admission!='refused') THEN 'unknown' ELSE $3 END AS state
+            FROM discord_chat_cards WHERE card_token=split_part($1,':',2)
+            AND pending_origin=$1 AND delivery_state=$2
+        )
+        UPDATE discord_chat_cards c SET delivery_state=next.state,
+            status=CASE WHEN next.state IN ('pending','unknown') THEN c.status
+                WHEN $4 OR c.status='closed' OR c.answerable_until<=now() OR
+                c.card_token LIKE 'a1157e12a1157e12%' AND EXISTS(
+                SELECT FROM kv_meta WHERE setting_name='answer_cutoff' AND scope_key=c.channel_id::text
+                AND value::timestamptz>(c.snapshot#>>'{createSurface,dataModel,start}')::timestamptz)
+                THEN 'closed' ELSE 'active' END,
+            expires_at=CASE WHEN next.state IN ('idle','confirmed') AND c.answerable_until IS NOT NULL
+                THEN CASE WHEN c.answerable_until>now() THEN c.answerable_until ELSE now()+interval '24 hours' END
+                ELSE c.expires_at END,
+            displayed_revision=LEAST(c.displayed_revision,c.revision-1),
+            pending_payload=CASE WHEN next.state='idle' THEN COALESCE($5,c.pending_payload) ELSE c.pending_payload END
+            FROM next WHERE c.card_token=next.card_token AND c.pending_origin=$1 AND c.delivery_state=$2",
     )
     .bind(origin)
     .bind(previous)
@@ -215,9 +249,9 @@ pub async fn displayed(pool: &PgPool, token: &str, shown: i64, view: View) -> Re
             "UPDATE discord_chat_cards SET displayed_revision=$2,discord_view='none' WHERE card_token=$1"
         }
         View::Deleted => {
-            "UPDATE discord_chat_cards SET displayed_revision=$2,discord_view='none',answerable_until=now(),
-            status=CASE WHEN kind IS NOT NULL AND delivery_state='unknown' THEN status ELSE 'closed' END,
-            expires_at=CASE WHEN kind IS NULL THEN now() ELSE expires_at END
+            "UPDATE discord_chat_cards SET displayed_revision=$2,discord_view='none',answerable_until=LEAST(answerable_until,now()),
+            status=CASE WHEN delivery_state IN ('pending','unknown') THEN status ELSE 'closed' END,
+            expires_at=CASE WHEN kind IS NULL AND delivery_state NOT IN ('pending','unknown') THEN now() ELSE expires_at END
             WHERE card_token=$1 AND revision=$2"
         }
     };
@@ -232,7 +266,10 @@ pub async fn reopen(
     origin: &str,
 ) -> Result<(), Error> {
     sqlx::query(
-        "UPDATE discord_chat_cards SET revision=revision+1,status='active',
+        "UPDATE discord_chat_cards SET revision=revision+1,
+            status=CASE WHEN answerable_until<=now() THEN 'closed' ELSE 'active' END,
+            expires_at=CASE WHEN answerable_until IS NULL THEN expires_at
+                WHEN answerable_until>now() THEN answerable_until ELSE now()+interval '24 hours' END,
             delivery_state='idle',pending_origin=NULL,pending_user_id=NULL,
             pending_payload=CASE WHEN pending_payload ? 'auto_continue' THEN
                 jsonb_build_object('restored_notice', COALESCE(pending_payload->>'notice','')) END

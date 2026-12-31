@@ -27,6 +27,7 @@ use crate::services::chat::status::HealthRegistry;
 pub(super) mod cards;
 
 const BODY_LIMIT: usize = 16 * 1024;
+const PRESS_BODY_LIMIT: usize = 12 * crate::services::chat::a2ui::CARD_BYTES + 4096;
 const FOREIGN_CREDENTIALS: [&str; 4] = ["authorization", "cookie", "x-agent-id", "x-channel-id"];
 
 #[derive(Clone)]
@@ -78,6 +79,10 @@ fn conflict(reason: &str, message: &str) -> AppError {
 }
 
 async fn caller(mobile: &Mobile, request: Request) -> AppResult<Caller> {
+    caller_with_limit(mobile, request, BODY_LIMIT).await
+}
+
+async fn caller_with_limit(mobile: &Mobile, request: Request, limit: usize) -> AppResult<Caller> {
     let origin = mobile.config.public_origin.clone().ok_or_else(|| {
         refusal(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -98,9 +103,12 @@ async fn caller(mobile: &Mobile, request: Request) -> AppResult<Caller> {
             "a device request carries only its own signature",
         ));
     }
-    let body = to_bytes(body, BODY_LIMIT)
-        .await
-        .map_err(|_| invalid_request("the body is unreadable or larger than 16 KB"))?;
+    let body = to_bytes(body, limit).await.map_err(|_| {
+        invalid_request(&format!(
+            "the body is unreadable or larger than {} KB",
+            limit / 1024
+        ))
+    })?;
     let uri = parts
         .extensions
         .get::<OriginalUri>()

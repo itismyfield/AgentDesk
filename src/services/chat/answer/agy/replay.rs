@@ -503,6 +503,10 @@ impl<'a> Replay<'a> {
                             text: body.to_owned(),
                             through_ms: joined.copied().map(input_ms),
                             origin: recorded.output_origin.clone(),
+                            after_turn_id: Some(crate::db::turns::discord_turn_id(
+                                lease.key.destination.get(),
+                                lease.key.id.get(),
+                            )),
                         }),
                     );
                 }

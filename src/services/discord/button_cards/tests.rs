@@ -17,6 +17,8 @@ struct Mock {
     failure_card: Option<tokio::sync::oneshot::Sender<(u64, Value)>>,
     attachment_pool: Option<PgPool>,
     originals: Vec<Value>,
+    original_reads: usize,
+    original_failure: Option<Code>,
     sent: Vec<Value>,
     sent_paths: Vec<String>,
     deleted: Vec<String>,
@@ -149,7 +151,12 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                 }
                 if method == Method::GET {
                     if let Some(id) = uri.path().strip_prefix("/api/v10/channels/42/messages/") {
-                        let m = events.lock().unwrap();
+                        let mut m = events.lock().unwrap();
+                        m.original_reads += 1;
+                        if let Some(status) = m.original_failure {
+                            let code = if status == Code::FORBIDDEN { 50001 } else { 10008 };
+                            return (status, Json(json!({"message":"original unavailable","code":code})));
+                        }
                         return match m.originals.iter().find(|row| row["id"] == id) {
                             Some(row) => (Code::OK, Json(row.clone())),
                             None => (Code::NOT_FOUND, Json(json!({"message":"Unknown Message","code":10008}))),
@@ -390,9 +397,10 @@ async fn owned_delete_follows_card_answerability_pg() {
     for (split, until, foreign, expected) in [
         (true, None, false, kept),
         (true, ended, false, Ok(())),
+        (true, ended, true, Ok(())),
         (false, None, false, kept),
         (false, ended, false, Ok(())),
-        (false, ended, true, kept),
+        (false, ended, true, Ok(())),
     ] {
         let f = fixture().await;
         let mut card = question();
@@ -419,19 +427,35 @@ async fn owned_delete_follows_card_answerability_pg() {
             .await
             .unwrap();
         assert_eq!(posted["fallback"], split);
-        let id = posted["message_ids"][0].as_str().unwrap();
+        let ids = posted["message_ids"].as_array().unwrap();
+        assert_eq!(ids.len() > 1, split);
         {
             let mut mock = f.mock.lock().unwrap();
-            let mut parts = vec![mock.sent[start]["components"].clone()];
-            if foreign {
-                parts.push(json!([{"custom_id":"allow"}]));
+            for (index, id) in ids.iter().enumerate() {
+                let mut parts = vec![mock.sent[start + index]["components"].clone()];
+                if foreign && index + 1 == ids.len() {
+                    parts.push(json!([{"custom_id":"allow"}]));
+                }
+                mock.originals.push(json!({"id":id,"channel_id":"42",
+                    "author":{"bot":true,"id":"99"},"components":parts}));
             }
-            mock.originals.push(json!({"id":id,"channel_id":"42",
-                "author":{"bot":true,"id":"99"},"components":parts}));
         }
-        let message = MessageId::new(id.parse().unwrap());
-        let deleted = super::owned_messages::delete_verified(&f.http, &f.pool, at.0, message).await;
-        assert_eq!(deleted, expected, "{split} {until:?} {foreign}");
+        let mut expected_deleted = Vec::new();
+        for (index, id) in ids.iter().enumerate() {
+            let message = MessageId::new(id.as_str().unwrap().parse().unwrap());
+            let deleted =
+                super::owned_messages::delete_verified(&f.http, &f.pool, at.0, message).await;
+            let expected = if foreign && index + 1 == ids.len() {
+                kept
+            } else {
+                expected
+            };
+            assert_eq!(deleted, expected, "{split} {until:?} {foreign} {index}");
+            if expected.is_ok() {
+                expected_deleted.push(format!("/api/v10/channels/42/messages/{message}"));
+            }
+        }
+        assert_eq!(f.mock.lock().unwrap().deleted, expected_deleted);
         f.finish().await;
     }
 }
@@ -459,7 +483,13 @@ impl Fixture {
         super::super::local_api::with_scoped_for_tests(
             self.port,
             Some(self.pool.clone()),
-            resume(&self.pool, Some(&self.http), &self.token, &self.cache),
+            resume(
+                &self.pool,
+                Some(&self.http),
+                &self.token,
+                &self.cache,
+                |_| true,
+            ),
         )
         .await
     }
@@ -1642,14 +1672,20 @@ fn app_answer_reaches_the_engine_without_a_discord_connection_pg() {
                     "[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]",
                 )
                 .unwrap();
-                crate::config_live_reload::install(config);
-                let mut delivered = Vec::new();
-                for cut_after_press in [false, true] {
+                config.mobile.cards = true;
+                crate::config_live_reload::install(config.clone());
+                for (cut_after_press, restoring) in [(false, false), (true, false), (false, true), (true, true)] {
                     let f = fixture().await;
                     super::super::local_api::init(f.port, Some(f.pool.clone()));
                     let registry =
                         Arc::new(crate::services::chat::outbound::registry::new_registry());
-                    let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+                    let mut shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+                    if restoring {
+                        Arc::get_mut(&mut shared).unwrap().restart.recovery_started_at -= std::time::Duration::from_secs(61);
+                        shared.restart.restoring_inputs.store(true, Ordering::Release);
+                        f.mock.lock().unwrap().patch = Some(Code::FORBIDDEN);
+                    }
+                    let _http = restoring.then(|| crate::services::chat::outbound::test_rest::install(f.http.clone()));
                     shared.settings.write().await.allowed_channel_ids = vec![41];
                     registry.register("claude".into(), shared.clone()).await;
                     let press = app::Press {
@@ -1661,24 +1697,62 @@ fn app_answer_reaches_the_engine_without_a_discord_connection_pg() {
                         input: app::Input::Button,
                     };
                     let live = (!cut_after_press).then_some(&*registry);
+                    let oversized = app::Press {
+                        card: &f.token, request: "oversized", channel: 42, revision: 0,
+                        component: "a", input: app::Input::Choice { values: vec!["x".repeat(crate::services::chat::a2ui::CARD_BYTES)] },
+                    };
+                    assert!(matches!(app::press(&f.pool, live, 9, oversized).await, Err(app::Refused::Invalid)));
+                    assert_eq!(app::read(&f.pool, &f.token).await.ok().unwrap().revision, 0);
                     assert!(app::press(&f.pool, live, 9, press).await.is_ok());
                     if cut_after_press {
                         recover(&shared, &registry);
                     }
-                    for _ in 0..100 {
-                        if app::read(&f.pool, &f.token)
-                            .await
-                            .is_ok_and(|card| card.state == "open")
-                        {
-                            break;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    if restoring {
+                        await_within(async {
+                            loop {
+                                let pictured: bool = sqlx::query_scalar("SELECT displayed_revision=revision AND discord_view='none' FROM discord_chat_cards WHERE card_token=$1")
+                                    .bind(&f.token).fetch_one(&f.pool).await.unwrap();
+                                if pictured { break; }
+                                tokio::task::yield_now().await;
+                            }
+                        }, WAIT_CAP).await;
+                        f.check("pending", 1, "active").await;
+                        assert!(f.mock.lock().unwrap().inputs.is_empty());
+                        let origin: String = sqlx::query_scalar("SELECT pending_origin FROM discord_chat_cards WHERE card_token=$1")
+                            .bind(&f.token).fetch_one(&f.pool).await.unwrap();
+                        drop((shared, registry));
+                        let mut disabled = config.clone();
+                        disabled.mobile.cards = false;
+                        crate::config_live_reload::install(disabled);
+                        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+                        let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+                        shared.settings.write().await.allowed_channel_ids = vec![41];
+                        registry.register("claude".into(), shared.clone()).await;
+                        recover(&shared, &registry);
+                        await_within(async {
+                            loop {
+                                let card = app::read(&f.pool, &f.token).await.ok().unwrap();
+                                if card.state == "open" { break; }
+                                tokio::task::yield_now().await;
+                            }
+                        }, WAIT_CAP).await;
+                        let inputs = f.mock.lock().unwrap().inputs.clone();
+                        assert_eq!(inputs.len(), 1);
+                        assert_eq!(inputs[0]["origin_id"], origin);
+                        drop((shared, registry));
+                        crate::config_live_reload::install(config.clone());
+                    } else {
+                        await_within(async {
+                            loop {
+                                if app::read(&f.pool, &f.token).await.is_ok_and(|card| card.state == "open") { break; }
+                                tokio::task::yield_now().await;
+                            }
+                        }, WAIT_CAP).await;
+                        drop((shared, registry));
                     }
-                    delivered.push(f.mock.lock().unwrap().inputs.len());
-                    drop((shared, registry));
+                    assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
                     f.finish().await;
                 }
-                assert_eq!(delivered, [1, 1]);
             });
     });
 }
@@ -1775,7 +1849,8 @@ async fn an_unanswered_deadline_closes_the_row_but_an_accepted_answer_outlives_i
     };
     let (token, bounded) = read().await;
     assert!(bounded);
-    let answer = json!({"origin_id":format!("a2ui:{token}:r1:0"),"text":"답"});
+    let accepted_origin = format!("a2ui:{token}:r2:0");
+    let answer = json!({"origin_id":accepted_origin,"text":"답"});
     for (revision, payload, bounded) in [(0, None, true), (1, Some(answer), false)] {
         let click = (42, id, 9);
         let from = (revision, None);
@@ -1783,6 +1858,78 @@ async fn an_unanswered_deadline_closes_the_row_but_an_accepted_answer_outlives_i
         assert!(pressed.await.unwrap());
         assert_eq!(read().await.1, bounded, "{revision}");
     }
+    cards::settle(
+        &f.pool,
+        Some(&accepted_origin),
+        "pending",
+        "confirmed",
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(read().await.1);
+    let saved_until: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT answerable_until FROM discord_chat_cards WHERE card_token=$1")
+            .bind(&token)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        saved_until.map(|at| at.timestamp_millis()),
+        until.map(|at| at.timestamp_millis())
+    );
+    let next_origin = format!("a2ui:{token}:r3:0");
+    let click = (42, id, 9);
+    assert!(
+        cards::press(
+            &f.pool,
+            &token,
+            click,
+            "claude",
+            (2, None),
+            question(),
+            Some(json!({"origin_id":next_origin,"text":"다른 답"}))
+        )
+        .await
+        .unwrap()
+    );
+    cards::displayed(&f.pool, &token, 3, View::Deleted)
+        .await
+        .unwrap();
+    let state: (String, String, bool) = sqlx::query_as("SELECT status,delivery_state,answerable_until<=now() FROM discord_chat_cards WHERE card_token=$1")
+        .bind(&token).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(state, ("active".into(), "pending".into(), true));
+    cards::settle(
+        &f.pool,
+        Some(&next_origin),
+        "pending",
+        "confirmed",
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !cards::press(
+            &f.pool,
+            &token,
+            click,
+            "claude",
+            (3, None),
+            question(),
+            None
+        )
+        .await
+        .unwrap()
+    );
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM discord_chat_cards WHERE card_token=$1")
+            .bind(&token)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "closed");
     f.finish().await;
 }
 
@@ -5665,6 +5812,48 @@ async fn first_answer_wins() {
         json!([])
     );
     f.finish().await;
+    let f = answer_fixture().await;
+    assert!(f.press(0, 0).await);
+    auto::advance(&f.pool, 42, chrono::Utc::now())
+        .await
+        .unwrap();
+    f.recover().await.unwrap();
+    f.check("confirmed", 1, "closed").await;
+    assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
+    assert!(!f.press(1, 1).await);
+    f.finish().await;
+    for code in [Code::FORBIDDEN, Code::NOT_FOUND] {
+        let f = answer_fixture().await;
+        assert!(f.press(0, 0).await);
+        f.mock.lock().unwrap().original_failure = Some(code);
+        super::super::local_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
+            for _ in 0..2 {
+                assert!(
+                    resume(&f.pool, Some(&f.http), &f.token, &f.cache, |_| false)
+                        .await
+                        .unwrap()
+                );
+            }
+        })
+        .await;
+        f.check("pending", 1, "active").await;
+        {
+            let mock = f.mock.lock().unwrap();
+            assert_eq!(mock.original_reads, 1);
+            assert!(mock.inputs.is_empty());
+        }
+        f.recover().await.unwrap();
+        f.recover().await.unwrap();
+        f.check("confirmed", 1, "closed").await;
+        assert!(!f.press(1, 1).await);
+        {
+            let mock = f.mock.lock().unwrap();
+            assert_eq!(mock.original_reads, 1);
+            assert_eq!(mock.inputs.len(), 1);
+            assert_eq!(mock.inputs[0]["text"], "네");
+        }
+        f.finish().await;
+    }
 }
 
 async fn check_final_answer_logs(f: &Fixture) {
@@ -5696,6 +5885,7 @@ async fn check_final_answer_logs(f: &Fixture) {
             text: text.into(),
             through_ms: None,
             origin: None,
+            after_turn_id: None,
         };
         auto::attach(scope(), &f.http, 42, start, Some(post))
             .await
@@ -5741,7 +5931,8 @@ fn answer_delivery_smoke() {
                         pending["createSurface"]["dataModel"]["observer"]=json!("prior-process");
                         assert!(cards::publish(&f.pool,&auto::token(id),(42,Some(41),id),("relay",provider),pending).await.unwrap());
                     }
-                    let posted=Some(crate::services::tui_o::writer::PostedAnswer {id,text,through_ms:None,origin:None});
+                    let turn = (index == 0 || provider == "antigravity").then(|| crate::db::turns::discord_turn_id(42, 123+index));
+                    let posted=Some(crate::services::tui_o::writer::PostedAnswer {id,text,through_ms:None,origin:None,after_turn_id:turn.clone()});
                     if index==0 || provider=="antigravity" {
                         RecordedPort::bind(port).recorded_answer(42,start.timestamp_millis(),posted);
                     } else {
@@ -5756,6 +5947,8 @@ fn answer_delivery_smoke() {
                             tokio::task::yield_now().await;
                         }
                     },WAIT_CAP).await;
+                    let card = crate::db::chat_cards::app::read(&f.pool, &[&f.token]).await.unwrap().pop().unwrap();
+                    assert_eq!(card.after_turn_id, turn);
                     let mut click=f.click(1,0);
                     click.message.id=poise::serenity_prelude::MessageId::new(id);
                     assert!(accept(&f.pool,&click,provider,None,|parent,agent|parent==41 && agent=="relay").await.unwrap().is_some());
