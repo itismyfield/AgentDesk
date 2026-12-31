@@ -18,6 +18,7 @@ pub mod bot_http_tests;
 mod failure_alert;
 mod presentation;
 pub use failure_alert::failure_reason;
+pub use presentation::resume_guidance;
 mod thread_owner;
 use thread_owner::thread_owner_bot;
 pub use thread_owner::{ThreadOwnerUnread, routine_thread_delivery_bot};
@@ -120,7 +121,7 @@ impl RoutineDiscordLogger {
         store: &RoutineStore,
         outcome: &RoutineRunOutcome,
     ) -> RoutineDiscordLogStatus {
-        let posted = self.log_public_run_outcome(store, outcome).await;
+        let posted = self.post_run_notice(store, outcome, 1).await;
         let skipped = posted == Ok(false);
         let status = RoutineDiscordLogStatus::from(posted);
         if !skipped {
