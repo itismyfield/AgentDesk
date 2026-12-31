@@ -251,8 +251,10 @@ Each bot identity has a distinct role so message intent stays unambiguous:
 - **`notify`** delivers informational notifications — issue announcement cards and system alerts. Its user id is intentionally omitted from `allowed_bot_ids`, so its posts never trigger an agent turn.
 - **Per-provider bots** (`claude`, `codex`, optionally `antigravity`) are the user-facing identities humans @-mention in agent channels. A user message in a channel mapped to one of these bots starts a turn for that provider.
 
-### Hosted Terminal Sessions
-Claude Code and Codex channels run as interactive terminal sessions (`providers.<provider>.runtime: tui`, the default). A channel turn without a managed terminal is refused before it starts; only one-shot calls run the provider CLI directly.
+### Channel sessions
+Claude Code and Codex use the official Agent Client Protocol (ACP) by default. Threads inherit their parent channel’s choice. Use `/tuimode on` for a terminal on a supported host, `/tuimode off` for ACP, or `/tuimode` to check the current mode. Saved choices survive a restart. Bound terminals and live sessions keep their mode until they end.
+
+To default to terminals, set `providers.claude.runtime` and `providers.codex.runtime` to `tui` and restart the server. To use the ACP default after an upgrade, remove those keys and any unwanted `runtime: tui` overrides in `agents[].channels`. Keep the session host configuration. See [channel modes](docs/discord-session-lifecycle.md#starting-a-conversation).
 
 - **New managed TUI channels** — [Onboarding](docs/onboarding.md) selects the only responding engine. When both hc and rex are available, it lists hc first and asks you to choose. Threads inherit their parent channel’s selection unless assigned separately.
 - **Session permissions** — Interrupts and operator termination are available by default, subject to authorization checks. Set `runtime.session_cancel_enabled` to `false` to disable interrupts or `runtime.session_terminate_enabled` to `false` to disable termination and automatic expiry.

@@ -142,7 +142,7 @@ impl BootSessionHosts {
 
 #[derive(Default)]
 pub(crate) struct Hosting {
-    pub(crate) requests: BTreeMap<String, BTreeMap<Option<u64>, bool>>,
+    pub(crate) requests: crate::config::runtime_settings::HostingRequests,
     pub(super) hosts: Option<Arc<BootSessionHosts>>,
 }
 
@@ -152,9 +152,9 @@ pub(crate) fn screen_bindings() -> BTreeMap<u64, String> {
     let hosting = HOSTING.read().unwrap_or_else(PoisonError::into_inner);
     let mut channels = BTreeMap::new();
     for (provider, requests) in &hosting.requests {
-        for (&id, &enabled) in requests {
+        for (&id, request) in requests {
             if let Some(id) = id
-                && enabled
+                && request.enabled
             {
                 channels.insert(id, provider.clone());
             }
