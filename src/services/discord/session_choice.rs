@@ -1176,7 +1176,7 @@ async fn write_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Valu
     Ok(found.map(|_| {
         json!({"type":9,"data":{"custom_id":i.data.custom_id,"title":WRITE,"components":[
             {"type":1,"components":[{"type":4,"custom_id":"answer","label":"답","style":2,
-                "required":true,"max_length":4000}]}]}})
+                "required":true,"max_length":4000,"placeholder":"적은 답은 채널 카드에도 보여요"}]}]}})
     }))
 }
 

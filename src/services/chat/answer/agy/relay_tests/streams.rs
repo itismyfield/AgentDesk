@@ -1157,7 +1157,9 @@ async fn several_questions_reach_the_adapter_as_one_answer() {
                         json!({
                             "question_0":{"type":"string","title":"Which color?","oneOf":offered,"_meta":meta},
                             "question_0_note":{"type":"string","_meta":{"codex":{"role":"user_note","questionId":"question_0"}}},
-                            "question_1":{"type":"string","title":"Which mix?","_meta":meta}})
+                            "question_1":{"type":"string","title":"Which mix?","_meta":meta},
+                            "question_2":{"type":"string","title":"Which size?","enum":["S","L"],"_meta":meta},
+                            "question_3":{"type":"string","title":"Which shape?","anyOf":options,"_meta":meta}})
                     };
                     let sid = agent.session();
                     agent.peer.send(json!({"jsonrpc":"2.0","id":"form","method":"elicitation/create",
@@ -1165,17 +1167,23 @@ async fn several_questions_reach_the_adapter_as_one_answer() {
                             "message":"Please answer the following questions.",
                             "_meta":{"codex":{"delivery":"async"}},
                             "requestedSchema":{"type":"object","properties":properties}}})).await;
-                    for (key, title, picked) in [
-                        ("question_0", "1/2 · Which color?", json!({"written":"teal, maybe"})),
-                        ("question_1", "2/2 · Which mix?",
-                            if claude { json!(["Red","Blue"]) } else { json!({"written":"both"}) }),
-                    ] {
+                    let mut steps = vec![("question_0", "Which color?", json!({"written":"teal, maybe"}))];
+                    if claude {
+                        steps.push(("question_1", "Which mix?", json!(["Red","Blue"])));
+                    } else {
+                        steps.push(("question_1", "Which mix?", json!({"written":"both"})));
+                        steps.push(("question_2", r#"Which size?","options":[["S",""],["L",""]]"#, json!("L")));
+                        steps.push(("question_3", r#"Which shape?","options":[["Red",""],["Blue",""]]"#, json!("Blue")));
+                    }
+                    let many = steps.len();
+                    for (at, (key, title, picked)) in steps.into_iter().enumerate() {
+                        let title = format!("{}/{many} · {title}", at + 1);
                         let asked = || recorded_state(CHANNEL).filter(|t| {
                             t.question.as_ref().is_some_and(|q| q.1 == key)
                         });
                         until(|| asked().is_some()).await;
                         let turn = asked().unwrap();
-                        assert!(serde_json::to_string(&turn.question).unwrap().contains(title));
+                        assert!(serde_json::to_string(&turn.question).unwrap().contains(&title));
                         turn.permission_shown();
                         assert!(turn.pick(picked, || {}).is_some());
                     }
@@ -1184,15 +1192,26 @@ async fn several_questions_reach_the_adapter_as_one_answer() {
                     let content = if claude {
                         json!({"question_0_custom":"teal, maybe","question_1":["Red","Blue"]})
                     } else {
-                        json!({"question_0":"None of the above","question_0_note":"teal, maybe","question_1":"both"})
+                        json!({"question_0":"None of the above","question_0_note":"teal, maybe","question_1":"both",
+                            "question_2":"L","question_3":"Blue"})
                     };
                     assert_eq!(frame["result"], json!({"action":"accept","content":content}));
+                    if !claude {
+                        agent.peer.send(json!({"jsonrpc":"2.0","id":"secret","method":"elicitation/create",
+                            "params":{"sessionId":sid,"mode":"form","_meta":{"codex":{"delivery":"async"}},
+                                "requestedSchema":{"type":"object","properties":{"question_0":{
+                                    "type":"string","title":"Key?","format":"password",
+                                    "_meta":{"codex":{"isSecret":false}}}}}}})).await;
+                        let refused = agent.frame().await;
+                        assert_eq!(refused["id"], "secret");
+                        assert!(refused["error"].is_object());
+                    }
                     agent.say("answered").await;
                     agent.end(id).await;
                 })
                 .await;
             done.unwrap();
-            assert_eq!(stream.replies(), 1, "{dialect:?}");
+            assert_eq!(stream.replies(), if claude { 1 } else { 2 }, "{dialect:?}");
         }
     })
     .await;

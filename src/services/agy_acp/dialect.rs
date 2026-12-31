@@ -251,9 +251,11 @@ impl Dialect {
                         key: key.clone(),
                         request,
                         note: note.map(|(name, _)| (*name).clone()),
-                        offers_other: field["oneOf"]
-                            .as_array()
-                            .is_some_and(|all| all.iter().any(|it| it["const"] == OTHER_ANSWER)),
+                        offers_other: ["oneOf", "anyOf", "enum"]
+                            .iter()
+                            .filter_map(|options| field[options].as_array())
+                            .flatten()
+                            .any(|it| it == OTHER_ANSWER || it["const"] == OTHER_ANSWER),
                     })
             })
             .collect()
@@ -275,7 +277,11 @@ impl Dialect {
         if self == Self::Claude {
             field["title"] = field["description"].as_str().or(message)?.into();
         }
-        let free = field["type"] == "string" && field.get("oneOf").is_none();
+        let free = field["type"] == "string"
+            && field["format"] != "password"
+            && ["oneOf", "anyOf", "enum"]
+                .iter()
+                .all(|options| field.get(options).is_none());
         let mut request = if free && self == Self::Codex {
             ChoiceRequest::Question {
                 title: field["title"].as_str()?.to_owned(),
