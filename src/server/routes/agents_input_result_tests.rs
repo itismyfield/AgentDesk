@@ -235,7 +235,10 @@ pub(in crate::server::routes) async fn registered_node(
 }
 
 #[cfg(unix)]
-pub(in crate::server::routes) fn trust_peer(receiver: &mut crate::config::Config, peer: &crate::config::Config) {
+pub(in crate::server::routes) fn trust_peer(
+    receiver: &mut crate::config::Config,
+    peer: &crate::config::Config,
+) {
     receiver.cluster.nodes.insert(
         peer.cluster.instance_id.clone().unwrap(),
         crate::config::ClusterNodeConfig {
