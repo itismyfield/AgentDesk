@@ -778,7 +778,7 @@ async fn mode_boot_corruption_is_channel_scoped() {
             held,
             TurnHost::Refused(HostedRefusal::OWriterNotReady)
         ));
-        assert_eq!(sessions(&rig), [vec![(true, 1)], vec![]]);
+        assert_eq!(rig.conversation(), conversation);
         assert_eq!(mode(&rig.provider, whole), Ok(Mode::Stream));
 
         write(own, r#"{"mode":"tui","applied":"tui"}"#).await;

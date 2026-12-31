@@ -82,7 +82,7 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
                 let result = rig
                     .invoke_inner(&official, "usage-footer", Some(("action", action)), false)
                     .await;
-                assert_eq!(result["allowed"], true);
+                assert_eq!(result["allowed"], true, "{dialect:?} {action}: {result}");
                 let observed = footer_quota(&writer_pool, channel, &overlay, &output, now).await;
                 let footer =
                     output.summary_footer(Outcome::Completed, Some(1250), None, None, observed);

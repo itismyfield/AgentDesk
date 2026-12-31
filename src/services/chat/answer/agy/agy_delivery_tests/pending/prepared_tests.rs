@@ -730,8 +730,12 @@ impl Rig {
             .await
             .unwrap();
         assert!(self.finish(&plan).await);
+        let posts = contents(&self.wire);
+        assert!(
+            matches!(posts.as_slice(), [notice] if notice.contains("다시 로그인") && notice.contains("대기 중인 글")),
+            "{posts:?}"
+        );
         assert!(wake(mailbox, channel).await.is_none());
-        assert_eq!(contents(&self.wire).len(), 1);
         std::fs::remove_file(marker).unwrap();
         let restarted = self.shared();
         let mailbox = restarted.mailbox(channel.into());
