@@ -372,6 +372,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 config["session_hosts"]["herdr_core"]["channels"] =
                     json!({(THREAD_ID.to_string()):"local"});
             }
+            if name == "model8688" {
+                config["discord"]["channel_ai_switch"] = json!(true);
+            }
             configure(&mut config);
             fs::write(
                 r.join("agentdesk.yaml"),

@@ -174,7 +174,7 @@ pub async fn prompt_on(
     let result = {
         let (setup_done, setup) = oneshot::channel();
         let handed_off = &mut handed_off;
-        let forward = async {
+        let forward = Box::pin(async {
             let _typing;
             if !request.prompt.is_empty() {
                 let dir = screen.map_or(launch.dir(), |_| Path::new(""));
@@ -197,7 +197,7 @@ pub async fn prompt_on(
                     drive(at, request, authority, observer, handed_off, setup_done).await
                 }
             }
-        };
+        });
         tokio::select! {
             biased;
             _ = update.changed() => Err("agy recorded turn authority changed".into()),

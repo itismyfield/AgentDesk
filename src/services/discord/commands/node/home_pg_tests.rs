@@ -1571,10 +1571,14 @@ mod movement_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_open_thread_waiting_for_its_first_message_can_move_or_clear_pg() {
-        exercise(HerdrCore, Codex, 7930890, Some(7930891), Waiting).await;
-        exercise(Rex, Codex, 7930892, Some(7930893), Exited).await;
-        exercise(HerdrCore, Codex, 7930894, Some(7930895), TextClear).await;
-        exercise(Rex, Claude, 7930896, Some(7930897), Waiting).await;
+        for (host, provider, parent, scenario) in [
+            (HerdrCore, Codex, 7930890, Waiting),
+            (Rex, Codex, 7930892, Exited),
+            (HerdrCore, Codex, 7930894, TextClear),
+            (Rex, Claude, 7930896, Waiting),
+        ] {
+            Box::pin(exercise(host, provider, parent, Some(parent + 1), scenario)).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
