@@ -1,13 +1,15 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::{CACHE, Quota, bucket_window, fresh};
+use super::{BucketUsage, CACHE, Quota, bucket_usage, fresh};
+
+type Group = [Option<BucketUsage>; 2];
 
 pub(super) struct Sample {
     account: String,
     fetched: DateTime<Utc>,
-    gemini: Quota,
-    third_party: Quota,
+    gemini: Group,
+    third_party: Group,
 }
 
 impl Sample {
@@ -18,19 +20,43 @@ impl Sample {
     ) -> Option<Self> {
         let account = account.filter(|account| !account.trim().is_empty())?;
         let buckets = buckets?;
-        let quota = |five, seven| Quota {
-            five_hour: bucket_window(buckets, five, fetched),
-            seven_day: bucket_window(buckets, seven, fetched),
-            fable_seven_day: None,
-            codex_blocked_until: None,
-            as_of: fetched,
-        };
+        let group = |names: [&str; 2]| names.map(|name| bucket_usage(buckets, name));
         Some(Self {
             account: account.to_owned(),
             fetched,
-            gemini: quota("5h Gemini", "7d Gemini"),
-            third_party: quota("5h Claude·GPT", "7d Claude·GPT"),
+            gemini: group(["5h Gemini", "7d Gemini"]),
+            third_party: group(["5h Claude·GPT", "7d Claude·GPT"]),
         })
+    }
+
+    fn group(&self, model_id: &str) -> Option<Group> {
+        match model_id.split_once('-')? {
+            (_, "") => None,
+            ("gemini", _) => Some(self.gemini),
+            ("claude" | "gpt", _) => Some(self.third_party),
+            _ => None,
+        }
+    }
+
+    pub(super) fn has_capacity(
+        &self,
+        model: Option<&str>,
+        danger: u64,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let available = |group: Group| {
+            group.into_iter().all(|entry| {
+                entry.is_some_and(|usage| {
+                    usage.reset.is_some_and(|at| at <= now)
+                        || usage.percent < danger.min(100) as f64
+                })
+            })
+        };
+        fresh(self.fetched, now)
+            && match model {
+                Some(id) => self.group(id).is_some_and(available),
+                None => available(self.gemini) || available(self.third_party),
+            }
     }
 
     pub(super) fn for_prompt(
@@ -42,14 +68,11 @@ impl Sample {
         if account != Some(self.account.as_str()) || !fresh(self.fetched, now) {
             return None;
         }
-        let (family, model) = model_id?.split_once('-')?;
-        if model.is_empty() {
-            return None;
-        }
-        match family {
-            "gemini" => self.gemini,
-            "claude" | "gpt" => self.third_party,
-            _ => return None,
+        let [five, seven] = self.group(model_id?)?;
+        Quota {
+            five_hour: five.and_then(|u| u.window(now)),
+            seven_day: seven.and_then(|u| u.window(now)),
+            ..Quota::default()
         }
         .current(now)
     }
@@ -74,32 +97,22 @@ pub fn for_prompt(
         .for_prompt(account, model_id, now)
 }
 
-pub(super) fn has_capacity(quota: Quota, danger: u64) -> bool {
-    [quota.five_hour, quota.seven_day]
-        .into_iter()
-        .all(|window| {
-            window.is_some_and(|window| !window.exhausted && u64::from(window.percent) < danger)
-        })
-}
-
-pub fn model_has_capacity(model: &str, danger: u64, now: DateTime<Utc>) -> bool {
-    let profile = crate::services::provider_auth_profile::DEFAULT_PROFILE_ID;
-    for_prompt(Some(profile), Some(model), now).is_some_and(|quota| has_capacity(quota, danger))
-}
-
-pub fn any_model_has_capacity(danger: u64, now: DateTime<Utc>) -> bool {
+fn has_capacity(model: Option<&str>, danger: u64, now: DateTime<Utc>) -> bool {
     let Ok(cache) = CACHE.try_read() else {
         return false;
     };
-    let Some(sample) = &cache.antigravity else {
-        return false;
-    };
-    sample.account == crate::services::provider_auth_profile::DEFAULT_PROFILE_ID
-        && fresh(sample.fetched, now)
-        && [sample.gemini, sample.third_party]
-            .into_iter()
-            .filter_map(|quota| quota.current(now))
-            .any(|quota| has_capacity(quota, danger))
+    cache.antigravity.as_ref().is_some_and(|sample| {
+        sample.account == crate::services::provider_auth_profile::DEFAULT_PROFILE_ID
+            && sample.has_capacity(model, danger, now)
+    })
+}
+
+pub fn model_has_capacity(model: &str, danger: u64, now: DateTime<Utc>) -> bool {
+    has_capacity(Some(model), danger, now)
+}
+
+pub fn any_model_has_capacity(danger: u64, now: DateTime<Utc>) -> bool {
+    has_capacity(None, danger, now)
 }
 
 pub async fn for_recorded_prompt(pool: &sqlx::PgPool, model_id: Option<&str>) -> Option<Quota> {

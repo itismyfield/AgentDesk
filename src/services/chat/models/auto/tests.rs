@@ -41,6 +41,13 @@ const MESSAGES: &[(&str, bool)] = &[
     ("DB_PW=hunter2x 로 접속해줘", false),
     ("pw hunter2x 로 접속해줘", false),
     ("DB_PASS=hunter2x", false),
+    ("DBPW=hunter2x", false),
+    ("서비스 키는 9f8e7d6c5b4a", false),
+    ("password policy 확인 후 비밀번호를 1234 로 바꿔줘", false),
+    ("pass rate 확인 후 다음 열쇠를 써 줘\nvQ8tmz", false),
+    ("password policyXYZ", false),
+    ("password: policy", false),
+    ("pass through 확인\nDBPW=abcd", false),
     ("비밀 번호는 hunter2x 야", false),
     ("비밀키는 hunter2x 야", false),
     ("시크릿은 hunter2x 야", false),
@@ -88,6 +95,9 @@ const MESSAGES: &[(&str, bool)] = &[
     ),
     ("https://discord.com/api/webhooks/12345/samplehook", false),
     ("토큰은 3만 개를 썼고", true),
+    ("unit test pass rate 개선해줘", true),
+    ("pass through 로직 수정해줘", true),
+    ("password policy 변경해줘", true),
     ("암호는 저장하지 않습니다", true),
     ("암호를 저장하나요?", true),
     ("암호는 저장되나요?", true),
@@ -275,6 +285,43 @@ print(json.dumps(choice))"#;
         Err(Fallback::NoAssignment)
     ));
     server.abort();
+}
+
+#[test]
+fn auto_requires_both_decision_access_and_a_routing_command() {
+    let gate = |key| DecisionGate::for_test(Default::default(), [key, None], String::new());
+    let ready = gate(Some("model-routing-test"));
+    let command = ["pick".into()];
+    assert!(!can_route(&ready, &[]));
+    assert!(!can_route(&ready, &[" ".into()]));
+    assert!(!can_route(&gate(None), &command));
+    assert!(can_route(&ready, &command));
+}
+
+#[tokio::test]
+async fn live_deadline_uses_current_settings_only_for_the_active_receiver() {
+    use ConversationRoute::{Current, Stale};
+    use std::future::{pending, ready};
+    for (owned, expected) in [(true, Current), (false, Stale)] {
+        let route = live_route(Instant::now(), pending(), || owned)
+            .await
+            .unwrap();
+        assert_eq!(route, expected);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    for (resolved, expected) in [(Stale, Stale), (Current, Current)] {
+        let route = live_route(deadline, ready(Ok(resolved)), || true)
+            .await
+            .unwrap();
+        assert_eq!(route, expected);
+    }
+    assert!(
+        live_route(deadline, ready(Err(anyhow::anyhow!("read failed"))), || {
+            true
+        })
+        .await
+        .is_err()
+    );
 }
 
 #[tokio::test]

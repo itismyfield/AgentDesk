@@ -124,7 +124,12 @@ pub struct StatusSummary {
     pub environment: String,
 }
 
-fn auto_selection_line(choice: crate::db::agents::ChannelAssignment) -> String {
+fn auto_selection_line(
+    (enabled, choice): (bool, Option<crate::db::agents::ChannelAssignment>),
+) -> Option<String> {
+    let Some(choice) = choice else {
+        return enabled.then(|| "오토 · 다음 새 대화에서 모델과 추론 강도를 선택합니다".into());
+    };
     let reason = match choice.reason.as_str() {
         "selected:하" => "난이도 하",
         "selected:중" => "난이도 중",
@@ -145,12 +150,12 @@ fn auto_selection_line(choice: crate::db::agents::ChannelAssignment) -> String {
             truncate_chars(&value.replace(['\n', '\r'], " "), 50)
         }
     };
-    format!(
+    Some(format!(
         "오토 · {} · {} · 추론 강도 {} · {reason}",
         choice.provider.display_name(),
         display(&choice.model),
         display(&choice.effort)
-    )
+    ))
 }
 
 pub async fn build_status_report(
@@ -274,11 +279,14 @@ pub async fn build_status_report(
         missing.into()
     };
     let selection = match shared.pg_pool.as_ref() {
-        Some(pool) => crate::db::agents::auto_channel_assignment(pool, channel_id.get())
-            .await
-            .ok()
-            .flatten()
-            .map(auto_selection_line),
+        Some(pool) => {
+            let parent = crate::services::chat::session_runtime::known_thread_parent(channel_id)
+                .unwrap_or(channel_id.get());
+            crate::db::agents::auto_channel_status(pool, channel_id.get(), parent)
+                .await
+                .ok()
+                .and_then(auto_selection_line)
+        }
         None => None,
     };
     let summary_ai = selection.clone().unwrap_or_else(|| {
@@ -455,6 +463,10 @@ mod auto_status_tests {
 
     #[test]
     fn selection_and_reason_share_one_line() {
+        assert_eq!(auto_selection_line((false, None)), None);
+        let waiting = auto_selection_line((true, None)).unwrap();
+        assert!(waiting.starts_with("오토 · 다음 새 대화"));
+        assert_eq!(waiting.lines().count(), 1);
         let mut choice = crate::db::agents::ChannelAssignment {
             provider: ProviderKind::Claude,
             model: "sonnet".into(),
@@ -462,7 +474,7 @@ mod auto_status_tests {
             reason: "selected:중".into(),
         };
         assert_eq!(
-            auto_selection_line(choice.clone()),
+            auto_selection_line((true, Some(choice.clone()))).unwrap(),
             format!(
                 "오토 · {} · sonnet · 추론 강도 low · 난이도 중",
                 choice.provider.display_name()
@@ -470,7 +482,7 @@ mod auto_status_tests {
         );
         choice.reason = "deadline".into();
         choice.effort = "default".into();
-        let fallback = auto_selection_line(choice);
+        let fallback = auto_selection_line((true, Some(choice))).unwrap();
         assert_eq!(fallback.lines().count(), 1);
         assert!(fallback.contains("추론 강도 기본값 · 시간 초과로 평소 모델 사용"));
     }

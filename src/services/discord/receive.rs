@@ -349,10 +349,6 @@ pub async fn handle_event(
                     use crate::services::chat::models::auto::ConversationRoute;
                     if matches!(route, ConversationRoute::Stale) { return Ok(()); }
                     selected = receiver_data.selected(channel_id, observation.effective_channel_id(), false, Some(new_message.id.get())).await?;
-                    if let ConversationRoute::Assigned(assignment) = route {
-                        let chosen = selected.as_ref().unwrap_or(receiver_data);
-                        if chosen.provider != assignment.provider { return Ok(()); }
-                    }
                 }
             }
             let data=selected.as_ref().unwrap_or(data);

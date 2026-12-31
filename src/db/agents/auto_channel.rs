@@ -277,12 +277,16 @@ impl AutoPick {
             return Ok(Stale);
         };
         let fixed = fixed_channel_provider(&[owner], self.parent, &self.provider);
+        if agent != self.agent || !choice.provider.is_supported() {
+            return Ok(Stale);
+        }
         if mode != self.mode
-            || agent != self.agent
-            || !choice.provider.is_supported()
             || self.fixed != fixed.is_some()
-            || fixed.is_some_and(|p| p != choice.provider || p != self.provider)
+            || fixed.as_ref().is_some_and(|p| p != &self.provider)
         {
+            return Ok(Current);
+        }
+        if fixed.is_some_and(|p| p != choice.provider) {
             return Ok(Stale);
         }
         if self.parent != self.id {

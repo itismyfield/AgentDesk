@@ -790,8 +790,52 @@ fn default_claude_fills_windows_from_usage_whose_weekly_reset_matches_the_sessio
 }
 
 #[test]
+fn antigravity_idle_windows_allow_auto_without_inventing_footer_resets() {
+    use super::antigravity::{any_model_has_capacity, for_prompt, model_has_capacity, publish};
+    let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let account = Some("default");
+    let mut buckets = [
+        json!({"name":"7d Claude·GPT","used":0,"limit":100,"reset":null}),
+        json!({"name":"5h Claude·GPT","used":0,"limit":100,"reset":null}),
+        json!({"name":"5h Gemini","used":0,"limit":100,"reset":null}),
+        json!({"name":"7d Gemini","used":70,"limit":100,"reset":now.timestamp()+5400}),
+    ];
+    publish(account, Some(&buckets), now);
+    let gemini = "gemini-3.8-pro";
+    assert!(any_model_has_capacity(80, now));
+    assert!(model_has_capacity(gemini, 80, now));
+    assert!(model_has_capacity("gpt-5.3", 80, now));
+    assert!(!model_has_capacity(gemini, 70, now));
+    assert!(!any_model_has_capacity(
+        80,
+        now + chrono::Duration::minutes(16)
+    ));
+    assert!(for_prompt(account, Some("gpt-5.3"), now).is_none());
+    let footer = for_prompt(account, Some(gemini), now).unwrap();
+    assert!(footer.five_hour.is_none());
+    assert!(footer.seven_day.is_some());
+    assert!(!model_has_capacity("unknown-1", 80, now));
+    publish(Some("other"), Some(&buckets), now);
+    assert!(!any_model_has_capacity(80, now));
+    buckets[0]["used"] = json!(29);
+    publish(account, Some(&buckets), now);
+    assert!(!model_has_capacity("gpt-5.3", 29, now));
+    buckets[0]["used"] = json!(null);
+    buckets[3]["used"] = json!(100);
+    buckets[3]["reset"] = json!(now.timestamp() + 1);
+    publish(account, Some(&buckets), now);
+    assert!(!any_model_has_capacity(80, now));
+    assert!(model_has_capacity(
+        gemini,
+        80,
+        now + chrono::Duration::seconds(1)
+    ));
+    publish(account, None, now);
+}
+
+#[test]
 fn antigravity_footer_requires_both_account_witnesses_and_the_used_model_group() {
-    use super::antigravity::{Sample, has_capacity};
+    use super::antigravity::Sample;
     use crate::services::turn_summary_line::{Footer, Outcome, render};
     use chrono::Duration;
 
@@ -805,40 +849,15 @@ fn antigravity_footer_requires_both_account_witnesses_and_the_used_model_group()
     ];
     let account = "provider-account-a";
     let sample = Sample::observed(Some(account), Some(&buckets), observed).unwrap();
-    assert!(has_capacity(
-        sample
-            .for_prompt(Some(account), Some("gemini-3.8-pro"), observed)
-            .unwrap(),
-        80,
-    ));
-    assert!(!has_capacity(
-        sample
-            .for_prompt(Some(account), Some("claude-sonnet-4-6"), observed)
-            .unwrap(),
-        80,
-    ));
+    assert!(sample.has_capacity(Some("gemini-3.8-pro"), 80, observed));
+    assert!(!sample.has_capacity(Some("claude-sonnet-4-6"), 80, observed));
     let partial = Sample::observed(Some(account), Some(&buckets[..1]), observed).unwrap();
-    assert!(!has_capacity(
-        partial
-            .for_prompt(Some(account), Some("gemini-3.8-pro"), observed)
-            .unwrap(),
-        100,
-    ));
+    assert!(!partial.has_capacity(Some("gemini-3.8-pro"), 100, observed));
     let mut exhausted = buckets.clone();
     exhausted[0]["used"] = json!(100);
     let exhausted = Sample::observed(Some(account), Some(&exhausted), observed).unwrap();
-    assert!(!has_capacity(
-        exhausted
-            .for_prompt(Some(account), Some("gemini-3.8-pro"), observed)
-            .unwrap(),
-        100,
-    ));
-    assert!(has_capacity(
-        exhausted
-            .for_prompt(Some(account), Some("gpt-5.3"), observed)
-            .unwrap(),
-        100,
-    ));
+    assert!(!exhausted.has_capacity(Some("gemini-3.8-pro"), 100, observed));
+    assert!(exhausted.has_capacity(Some("gpt-5.3"), 100, observed));
     let footer = |outcome, model, now| {
         render(
             outcome,

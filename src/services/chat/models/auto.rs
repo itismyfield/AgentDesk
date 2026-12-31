@@ -12,6 +12,7 @@ use crate::services::decision_gate::{
     Question, Scope, installed,
 };
 use crate::services::project_engine::planner::pick_chat;
+use adk_runtime::services::provider_auth_profile::ProviderAuthOverlay;
 use adk_runtime::services::turn_summary_line::quota::antigravity;
 use regex::Regex;
 use serde_json::json;
@@ -33,30 +34,35 @@ const API: Scope = Scope {
 const CHOICE_BUDGET: Duration = Duration::from_millis(3900);
 
 pub fn available() -> bool {
-    gate().is_some()
+    routing().is_some()
 }
 
-fn gate() -> Option<&'static DecisionGate> {
-    installed()
-        .map(|g| g.as_ref())
-        .filter(|g| g.availability(&API).is_ok())
+fn can_route(gate: &DecisionGate, command: &[String]) -> bool {
+    command.first().is_some_and(|bin| !bin.trim().is_empty()) && gate.availability(&API).is_ok()
+}
+
+fn routing() -> Option<(&'static DecisionGate, Vec<String>)> {
+    let gate = installed()?.as_ref();
+    let config = crate::config::snapshot()?;
+    let command = &config.projects.pick_order_command;
+    can_route(gate, command).then(|| (gate, command.clone()))
 }
 
 fn sensitive_message(text: &str) -> bool {
     static LABEL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)비밀[\s_-]*(?:번호|값|키)|비번|암호|패스워드|시크릿|토큰|열쇠|",
-            r"(?:인증|액세스|보안|개인)[\s_-]*키|",
+            r"(?:인증|액세스|보안|개인|서비스)[\s_-]*키|",
             r"(?:api|access|private|auth)[\s_-]*(?:key|키)|credential|",
             r"password|passwd|passphrase|secret|token|bearer|",
-            r"(?:^|[^a-z0-9])(?:pwd?|pass|auth)(?:$|[^a-z0-9])",
+            r"(?:^|[^a-z0-9])(?:dbpwd?|pwd?|pass|auth)(?:$|[^a-z0-9])",
         ))
         .unwrap()
     });
     static PASSWORD_VALUE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)(?:비밀[\s_-]*번호|비번|암호|패스워드|",
-            r"(?:^|[^a-z0-9])(?:pw|pwd|pass|password|passwd|passphrase))",
+            r"(?:^|[^a-z0-9])(?:dbpwd?|pwd?|pass|password|passwd|passphrase))",
             r#"(?:\s*[은는이가을를]\s*[:=]?\s*|\s*['"`]?\s*[:=]\s*|\s+)"#,
             r#"['"`]?[!-~]{4,}"#,
         ))
@@ -65,7 +71,7 @@ fn sensitive_message(text: &str) -> bool {
     static ASSIGNED_VALUE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)(?:비밀[\s_-]*(?:값|키)|시크릿|토큰|열쇠|",
-            r"(?:인증|액세스|보안|개인)[\s_-]*키|",
+            r"(?:인증|액세스|보안|개인|서비스)[\s_-]*키|",
             r"(?:api|access|private|auth)[\s_-]*(?:key|키)|credential|",
             r"(?:^|[^a-z0-9])(?:auth|secret|token|bearer))",
             r#"\s*[은는이가을를]?['"`]?\s*[:=]\s*['"`]?[!-~]{4,}"#,
@@ -90,9 +96,14 @@ fn sensitive_message(text: &str) -> bool {
         ))
         .unwrap()
     });
-    crate::domain::tool_summary::contains_credentials(text)
+    static TERMS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:pass[ \t]+(?:rate|through)|password[ \t]+policy)(?:[ \t]+|$)")
+            .unwrap()
+    });
+    let prose = TERMS.replace_all(text, "technical_term ");
+    crate::domain::tool_summary::contains_credentials(&prose)
         || WEBHOOK.is_match(text)
-        || PASSWORD_VALUE.is_match(text)
+        || PASSWORD_VALUE.is_match(&prose)
         || ASSIGNED_VALUE.is_match(text)
         || KEY_OR_LOGIN.is_match(text)
         || LABEL.is_match(text)
@@ -259,13 +270,13 @@ fn receiver_owned(input: &ConversationInput<'_>) -> bool {
     gate.current() == (GatewayOwnership::Owned { epoch })
 }
 
-async fn candidate_ready(
+async fn candidate_profile(
     registry: &HealthRegistry,
     input: &ConversationInput<'_>,
     provider: &ProviderKind,
     danger: u64,
-) -> Option<String> {
-    use adk_runtime::services::{org_schema, platform, provider_auth_profile, provider_usage};
+) -> Option<ProviderAuthOverlay> {
+    use adk_runtime::services::{org_schema, provider_auth_profile, provider_usage};
     if !receiver_owned(input) {
         return None;
     }
@@ -309,7 +320,7 @@ async fn candidate_ready(
     let kind = provider.clone();
     let channel = input.channel.get();
     let agent = input.agent.to_string();
-    let checked = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let overlay =
             org_schema::preview_resume_launch_overlay(&kind, channel, Some(&agent), None).ok()?;
         let now = chrono::Utc::now();
@@ -324,22 +335,20 @@ async fn candidate_ready(
                 now.timestamp(),
             )
         };
-        if !capacity {
-            return None;
-        }
-        let resolution = match kind {
-            ProviderKind::Claude => {
-                adk_runtime::services::claude_command::ClaudeBinary::resolve()
-                    .ok()?
-                    .1
-            }
-            ProviderKind::Codex => platform::resolve_provider_binary("codex"),
-            ProviderKind::Antigravity => platform::resolve_agy_binary(),
-            ProviderKind::Unsupported(_) => return None,
-        };
-        Some((overlay, resolution))
-    });
-    let (overlay, resolution) = checked.await.ok()??;
+        capacity.then_some(overlay)
+    })
+    .await
+    .ok()?
+}
+
+async fn candidate_ready(
+    registry: &HealthRegistry,
+    input: &ConversationInput<'_>,
+    provider: &ProviderKind,
+    danger: u64,
+) -> Option<ProviderAuthOverlay> {
+    use adk_runtime::services::platform;
+    let overlay = candidate_profile(registry, input, provider, danger).await?;
     if !crate::services::cluster::readiness::gateway_execution_reasons_for_profile(
         provider,
         &overlay.profile_id,
@@ -349,13 +358,24 @@ async fn candidate_ready(
     {
         return None;
     }
+    let kind = provider.clone();
+    let resolution = tokio::task::spawn_blocking(move || match kind {
+        ProviderKind::Claude => adk_runtime::services::claude_command::ClaudeBinary::resolve()
+            .ok()
+            .map(|(_, binary)| binary),
+        ProviderKind::Codex => Some(platform::resolve_provider_binary("codex")),
+        ProviderKind::Antigravity => Some(platform::resolve_agy_binary()),
+        ProviderKind::Unsupported(_) => None,
+    })
+    .await
+    .ok()??;
     if !receiver_owned(input) {
         return None;
     }
     let logged_in =
         platform::binary_resolver::probe_provider_login_with_overlay(&resolution, Some(&overlay))
             .await?;
-    logged_in.then_some(overlay.profile_id)
+    logged_in.then_some(overlay)
 }
 
 async fn choose(
@@ -365,10 +385,8 @@ async fn choose(
     pick: &agents::AutoPick,
     deadline: Instant,
 ) -> Result<ChannelAssignment, Fallback> {
-    let config = crate::config::snapshot().ok_or(Fallback::Unavailable)?;
-    let gate = gate().ok_or(Fallback::Unavailable)?;
-    let command = &config.projects.pick_order_command;
-    if pick.agent != input.agent || !receiver_owned(input) || command.is_empty() {
+    let (gate, command) = routing().ok_or(Fallback::Unavailable)?;
+    if pick.agent != input.agent || !receiver_owned(input) {
         return Err(Fallback::Unavailable);
     }
     let danger = adk_runtime::services::provider_usage::policy::effective_danger_pct_pg(pool)
@@ -404,15 +422,15 @@ async fn choose(
         return Err(Fallback::Unavailable);
     }
     let [p, model, effort] =
-        assign(command, &level, message.as_deref(), &choices, deadline).await?;
+        assign(&command, &level, message.as_deref(), &choices, deadline).await?;
     let provider = ProviderKind::from_str(&p).ok_or(Fallback::NoAssignment)?;
-    let profile = candidate_ready(registry, input, &provider, danger)
+    let profile = candidate_profile(registry, input, &provider, danger)
         .await
         .ok_or(Fallback::NoCandidates)?;
     if !verified
         .iter()
         .flatten()
-        .any(|(p, id)| *p == provider && *id == profile)
+        .any(|(p, verified)| p == &provider && verified == &profile)
         || !capacity(&p, &model)
     {
         return Err(Fallback::NoCandidates);
@@ -439,6 +457,18 @@ async fn select_or_usual(
         })
 }
 
+async fn live_route(
+    deadline: Instant,
+    resolve: impl Future<Output = anyhow::Result<ConversationRoute>>,
+    owned: impl FnOnce() -> bool,
+) -> anyhow::Result<ConversationRoute> {
+    let route = timeout_at(deadline, resolve).await;
+    if !owned() {
+        return Ok(ConversationRoute::Stale);
+    }
+    route.unwrap_or(Ok(ConversationRoute::Current))
+}
+
 pub(in crate::services::chat) async fn resolve_conversation(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
@@ -449,7 +479,7 @@ pub(in crate::services::chat) async fn resolve_conversation(
     let deadline = now + Duration::from_secs(5);
     let choice = now + CHOICE_BUDGET;
     let (channel, parent) = (input.channel.get(), input.parent.get());
-    timeout_at(deadline, async {
+    let resolve = async {
         if !receiver_owned(&input) {
             return Ok(Stale);
         }
@@ -477,10 +507,9 @@ pub(in crate::services::chat) async fn resolve_conversation(
         if !receiver_owned(&input) {
             return Ok(Stale);
         }
-        let route = pick.finish(pool, selected).await?;
-        Ok(if receiver_owned(&input) { route } else { Stale })
-    })
-    .await?
+        pick.finish(pool, selected).await
+    };
+    live_route(deadline, resolve, || receiver_owned(&input)).await
 }
 
 #[cfg(test)]

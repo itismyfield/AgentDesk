@@ -410,7 +410,8 @@ mod tests {
         assert_eq!(pick.finish(&pool, assignment(Codex)).await?, Current);
         assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Claude);
         set_auto_channel_mode(&pool, 103, 103, true).await?;
-        assert_eq!(pick.finish(&pool, assignment(Codex)).await?, Stale);
+        assert_eq!(pick.finish(&pool, assignment(Codex)).await?, Current);
+        assert!(auto_channel_assignment(&pool, 103).await?.is_none());
         let before = channel_snapshot(&pool, 103).await?;
         let Pick(abandoned) = prepare_auto_channel(&pool, 103, 103, &Claude, None).await? else {
             panic!("re-enabling must allow a fresh decision")
