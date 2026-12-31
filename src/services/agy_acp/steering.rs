@@ -5,6 +5,8 @@ use uuid::Uuid;
 use crate::db::turns::{TurnReceipt, discord_delivery_origin, discord_turn_id};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
+pub const LANE_INPUT: &str = "project-lane";
+
 pub async fn input_fence(tx: &mut PgConnection, channel_id: &str) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('agy-steering:' || $1, 0))")
         .bind(channel_id)

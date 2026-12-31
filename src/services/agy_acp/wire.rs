@@ -232,8 +232,10 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let once = |kind: &str| {
-        let mut matches = options.iter().filter(|o| o["kind"] == kind);
+    let once = |kind: &str, required: Option<&str>| {
+        let mut matches = options
+            .iter()
+            .filter(|o| o["kind"] == kind && required.is_none_or(|id| o["optionId"] == id));
         let id = matches.next()?["optionId"].as_str()?;
         (!id.is_empty()
             && matches.next().is_none()
@@ -268,7 +270,7 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
         raw["justification"]
             .as_str()
             .or_else(|| p["permission_reason"].as_str()),
-        once("allow_once").filter(|_| identified),
-        once("reject_once"),
+        once("allow_once", None).filter(|_| identified),
+        once("reject_once", Some("decline")).or_else(|| once("reject_once", None)),
     )
 }
