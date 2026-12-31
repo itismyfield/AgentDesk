@@ -117,7 +117,7 @@ type Speech = {
 
 export function listen<T>(owner: string, hooks: {
   playing(): string
-  speech(userId: string): void | Settle
+  speech(userId: string, startMs: number): void | Settle
   record(turn: Turn): void
   classify(text: string, turn: Turn, signal: AbortSignal): Promise<T>
   accept(turn: Turn, intent: T, settle: Settle, signal: AbortSignal): void | Promise<void>
@@ -182,19 +182,19 @@ export function listen<T>(owner: string, hooks: {
       else controller.abort()
       if (isOwner) await previous
       if (!current()) return
-      if (failed) { settle(); return hooks.failed() }
-      if (!audible || !result.intent) return settle()
+      if (failed) { settle(result ? 'aside' : 'cough'); return hooks.failed() }
+      if (!audible || !result.intent) return settle(result ? 'echo' : 'cough')
       const intent = await result.intent
       if (!current()) return
       if (intent !== null) return await hooks.accept(result.turn, intent, settle, controller.signal)
-      settle()
+      settle('aside')
       hooks.failed()
     } catch {
       await until(pauseMs)
       if (!current()) return
       if (active.get(userId) === s) active.delete(userId)
       s.utterance = 0
-      settle()
+      settle('cough')
       hooks.failed()
     } finally { controller.abort(); release?.() }
   }
@@ -248,7 +248,7 @@ export function listen<T>(owner: string, hooks: {
     s ??= { chunks: [lead], bytes: lead.length, voiced: 0, playing: [], utterance: 0 }
     active.set(userId, s)
     if (playing && playing !== s.playing.at(-1)) s.playing.push(playing)
-    if (voiced) s.settle ??= hooks.speech(userId) || undefined
+    if (voiced) s.settle ??= hooks.speech(userId, at) || undefined
     if (!voiced && (s.chunks.length - s.voiced) * 32 >= pauseMs) return
     s.bytes += pcm16.length
     if (s.bytes <= maxSpeechBytes) s.chunks.push(pcm16)

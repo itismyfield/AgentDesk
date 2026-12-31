@@ -16,7 +16,7 @@ const owner = snow(1), channel = snow(2), job = snow(3)
 const usage = { total_input_tokens: 1, total_output_tokens: 1, total_tokens: 2 }
 
 export async function talk(lines: Line[], seconds: number, slow = {}) {
-  const wait = { transcribe: 200, decide: 300, write: 2500, speak: 500, ...slow }
+  const wait = { transcribe: 200, decide: 300, write: 2500, speak: 500, detect: 0, ...slow }
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-talk-'))
   using db = openVoiceDb(dir.path)
@@ -73,7 +73,10 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       yield { type: 'audio', pcm16: Buffer.from(new Int16Array(text.length * 2400).fill(texts.push(text)).buffer) }
     },
     prepared: prepareModels({
-      async detect(pcm: Buffer): Promise<[number, Buffer][]> { return pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : [] },
+      async detect(pcm: Buffer): Promise<[number, Buffer][]> {
+        if (now && wait.detect) await later(wait.detect)
+        return pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : []
+      },
       async end(pcm: Buffer) { return !lines[pcm.at(-1)! - 1]?.unfinished },
       async transcribe(pcm: Buffer) {
         if (now) await later(wait.transcribe)
@@ -106,7 +109,8 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       await setImmediate()
     }
     const timing = db.prepare("SELECT name FROM sqlite_master WHERE name='voice_answers'").get() ? db.prepare('SELECT * FROM voice_answers').all() : []
-    return { sounds, posts, cancels, handoffs, decisions, requests, timing }
+    const pauses = db.prepare("SELECT name FROM sqlite_master WHERE name='voice_pauses'").get() ? db.prepare('SELECT * FROM voice_pauses').all() : []
+    return { sounds, posts, cancels, handoffs, decisions, requests, timing, pauses }
   } finally {
     await session.leave()
     mock.timers.reset()
