@@ -70,6 +70,88 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
         "{unavailable}"
     );
 
+    #[cfg(unix)]
+    {
+        use crate::services::chat::{Data, actions::tuimode, terminal::relay_e2e::discord_mock};
+        use crate::services::cluster::intake_router_hook::{
+            IntakeRouterDecision, IntakeRoutingMode, pg_tests::ctx_for_channel, try_route_intake,
+        };
+        use crate::services::session_host::terminal_choice::{saved_mode, switch_mode};
+        let mock = discord_mock::DiscordMockState::new();
+        mock.add_thread(thread, parent);
+        let (proxy, gateway, server) = discord_mock::start(mock).await;
+        let ctx = discord_mock::serenity_context(proxy, gateway).await;
+        let user =
+            serde_json::from_value(discord_mock::discord_user_json(101, "person", false)).unwrap();
+        let data = Data {
+            shared: shared.clone(),
+            token: "test-token".into(),
+            provider: ProviderKind::Claude,
+        };
+        seed(None).await;
+        sqlx::query(
+            "UPDATE sessions SET instance_id='other', last_heartbeat=NOW() WHERE session_key=$1",
+        )
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let capabilities = serde_json::json!({"intake_worker": {"enabled":true,"providers":["claude"],
+            "features":["preserve_on_cancel_v1"]}});
+        sqlx::query("INSERT INTO worker_nodes (instance_id,status,role,effective_role,capabilities,last_heartbeat_at)
+            VALUES ('other','online','worker','worker',$1,NOW())")
+            .bind(capabilities).execute(&pool).await.unwrap();
+        let scope = parent.to_string();
+        let destination = thread.to_string();
+        sqlx::query("INSERT INTO agents (id,name,provider,discord_channel_id) VALUES ('thread-owner','Fixture','claude',$1)")
+            .bind(&scope).execute(&pool).await.unwrap();
+        let before = saved_mode(thread);
+        let replies = std::sync::Mutex::new(Vec::new());
+        tuimode::answer(
+            &data,
+            (&ctx, ChannelId::new(thread), &user),
+            99,
+            Some(tuimode::TuiMode::Off),
+            async { Ok(()) },
+            |reply| {
+                replies.lock().unwrap().push(reply);
+                std::future::ready(Ok(()))
+            },
+        )
+        .await
+        .unwrap();
+        let replies = replies.into_inner().unwrap();
+        assert!(
+            matches!(replies.as_slice(), [reply] if reply.contains("컴퓨터 `other`가 맡은 채널")),
+            "{replies:?}"
+        );
+        assert_eq!(saved_mode(thread), before);
+        assert_eq!(switch_mode(thread), None);
+        let mut input = ctx_for_channel(IntakeRoutingMode::Enforce, &destination);
+        input.policy_channel_id = &scope;
+        input.verified_human = true;
+        let sent = try_route_intake(&pool, &input).await;
+        assert!(
+            matches!(&sent, IntakeRouterDecision::Forwarded { target_instance_id, .. } if target_instance_id == "other"),
+            "{sent:?}"
+        );
+        let repeated = try_route_intake(&pool, &input).await;
+        assert!(
+            matches!(repeated, IntakeRouterDecision::SkippedDuplicate { .. }),
+            "{repeated:?}"
+        );
+        let claim = || {
+            crate::db::intake_outbox::claim_pending_for_target(&pool, "other", "claude", "fixture")
+        };
+        let item = claim().await.unwrap().unwrap();
+        assert_eq!(
+            (item.channel_id.as_str(), item.user_text.as_str()),
+            (destination.as_str(), input.user_text)
+        );
+        assert!(claim().await.unwrap().is_none());
+        server.abort();
+    }
+
     pool.close().await;
     db.drop().await;
 }
