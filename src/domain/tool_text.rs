@@ -33,24 +33,23 @@ impl CardChanges {
         if self.homes > 0 {
             items.push(format!("홈 폴더 이름 {}곳", self.homes));
         }
-        let mut text = if items.is_empty() {
-            "가린 내용 없음".to_owned()
-        } else {
-            format!("가린 내용 · {}", items.join(" · "))
-        };
+        let mut notes = Vec::new();
+        if !items.is_empty() {
+            notes.push(format!("가린 내용 · {}", items.join(" · ")));
+        }
         if self.controls > 0 {
-            text.push_str(&format!(
-                " 보이지 않는 문자 {}개를 U+ 코드로 표시했어요.",
+            notes.push(format!(
+                "보이지 않는 문자 {}개를 U+ 코드로 표시했어요.",
                 self.controls
             ));
         }
         if self.fences > 0 {
-            text.push_str(&format!(
-                " 코드 블록 끝 표시 {}곳을 U+0060으로 바꿨어요.",
+            notes.push(format!(
+                "코드 블록 끝 표시 {}곳을 U+0060으로 바꿨어요.",
                 self.fences
             ));
         }
-        text
+        notes.join(" ") + if notes.is_empty() { "" } else { "\n" }
     }
 
     pub(crate) fn visible(&mut self, text: &str) -> String {
