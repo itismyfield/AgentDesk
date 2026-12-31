@@ -661,6 +661,14 @@
       "status": 200
     },
     "method": "GET",
+    "params": {
+      "last_talk": {
+        "description": "Set to 1 to include last_talk for each agent. Returns null if no eligible conversation exists, otherwise role (assistant if a reply exists, else user), text (first 200 characters), channel_id and created_at (RFC 3339). Excludes turns marked as decision notices, routines or agent requests. Omitted by default.",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      }
+    },
     "path": "/api/agents"
   },
   {
