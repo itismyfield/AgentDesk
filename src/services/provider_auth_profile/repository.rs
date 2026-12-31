@@ -129,18 +129,14 @@ pub fn set_agent_auth_profile_at(
 }
 
 pub fn remove_provider_auth_profile(profile_id: &str, provider: &str) -> Result<(), WriteError> {
-    unlink_at(&org_yaml_path()?, profile_id, provider)
+    remove_provider_auth_profile_at(&org_yaml_path()?, profile_id, provider)
 }
 
 pub fn remove_provider_auth_profile_at(
     org_path: &Path,
     profile_id: &str,
     provider: &str,
-) -> Result<(), String> {
-    unlink_at(org_path, profile_id, provider).map_err(|e| e.to_string())
-}
-
-fn unlink_at(org_path: &Path, profile_id: &str, provider: &str) -> Result<(), WriteError> {
+) -> Result<(), WriteError> {
     let _guard = ORG_PROFILE_WRITE_LOCK
         .lock()
         .map_err(|_| "org profile writer lock poisoned".to_string())?;

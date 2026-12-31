@@ -1011,8 +1011,9 @@ pub(super) mod exhausted_recovery_tests {
             ..held
         };
         let handed = HashMap::from([(channel_id, handed_retry)]);
-        let deps = CatchUpDeps::new(&busy, &fx.shared, &fx.provider).with_clock(&clock);
-        run_catch_up_sweep(deps.with_retry_checkpoints(&handed)).await;
+        let mut deps = CatchUpDeps::new(&busy, &fx.shared, &fx.provider).with_clock(&clock);
+        deps.retry_checkpoints = &handed;
+        run_catch_up_sweep(deps).await;
         assert_eq!(
             fx.shared
                 .catch_up_scan_in_progress
@@ -1093,8 +1094,9 @@ pub(super) mod exhausted_recovery_tests {
         assert!(fx.pending(channel_id).is_none());
         let late_drain = api(&fx.shared, channel_id, &[b]);
         let late_handed = HashMap::from([(channel_id, handed_retry)]);
-        let deps = CatchUpDeps::new(&late_drain, &fx.shared, &fx.provider).with_clock(&clock);
-        run_catch_up_sweep(deps.with_retry_checkpoints(&late_handed)).await;
+        let mut deps = CatchUpDeps::new(&late_drain, &fx.shared, &fx.provider).with_clock(&clock);
+        deps.retry_checkpoints = &late_handed;
+        run_catch_up_sweep(deps).await;
         assert_eq!(
             late_drain.accepted(b),
             0,

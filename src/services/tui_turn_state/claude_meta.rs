@@ -10,10 +10,6 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
     observe_tail(path, false)
 }
 
-pub(super) fn observe_running(path: &Path) -> TuiTurnState {
-    observe_tail(path, true)
-}
-
 pub(crate) fn claude_idle_without_marker(path: &Path) -> bool {
     crate::services::claude::hosted_unanswered_stop::or_idle(path, |path| {
         window(path, decides_running)

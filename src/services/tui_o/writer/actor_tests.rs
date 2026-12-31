@@ -153,7 +153,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     use crate::services::tui_o::shadow::SourceBinding;
     use crate::services::tui_o::writer::input_facts::{InputFacts, TurnState};
     use crate::services::tui_turn_state::{
-        observe_claude_jsonl_running_turn_state, observe_claude_jsonl_turn_state,
+        claude_idle_without_marker, observe_claude_jsonl_turn_state,
     };
     use serde_json::json;
 
@@ -276,10 +276,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         observe_claude_jsonl_turn_state(&path),
         crate::services::tui_turn_state::TuiTurnState::Idle
     );
-    assert_eq!(
-        observe_claude_jsonl_running_turn_state(&path),
-        crate::services::tui_turn_state::TuiTurnState::Idle
-    );
+    assert!(claude_idle_without_marker(&path));
     halt(stop, task).await;
 
     let (stop, task) = spawn(harness.writer());

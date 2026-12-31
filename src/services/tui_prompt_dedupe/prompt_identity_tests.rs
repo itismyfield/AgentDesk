@@ -7,9 +7,8 @@ fn claude_input_quoting_a_codex_shell_record_is_observed() {
     let row = serde_json::json!({"type": "user", "uuid": "U", "message": {
         "role": "user", "content": [{"type": "text", "text": QUOTED}]}});
     assert_eq!(
-        crate::services::tui_prompt_dedupe::extract_claude_transcript_user_prompt_with_entry_id(
-            &row
-        ),
+        crate::services::tui_prompt_dedupe::extract_claude_writer_input_with_entry_id(&row)
+            .map(|input| (input.prompt, input.uuid)),
         Some((QUOTED.to_string(), Some("U".to_string())))
     );
     let _guard = TEST_LOCK

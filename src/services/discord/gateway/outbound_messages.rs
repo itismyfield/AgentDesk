@@ -43,8 +43,15 @@ mod placeholder_tests {
             axum::serve(listener, app).await.unwrap();
         });
         let shared = crate::services::chat::make_shared_data_for_tests();
-        let patch =
-            edit_intake_placeholder(http, shared, ChannelId::new(7), MessageId::new(99)).await;
+        let patch = edit_outbound_message_classified(
+            http,
+            shared,
+            ChannelId::new(7),
+            MessageId::new(99),
+            "⠋ 계속 처리 중",
+            None,
+        )
+        .await;
         server.abort();
         let writes = calls
             .lock()
@@ -82,16 +89,6 @@ mod placeholder_tests {
             );
         }
     }
-}
-
-pub async fn edit_intake_placeholder(
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-) -> Result<(), ClassifiedOutboundEditError> {
-    let placeholder = super::super::formatting::build_processing_status_block("⠋");
-    edit_outbound_message_classified(http, shared, channel_id, message_id, &placeholder, None).await
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
