@@ -175,10 +175,23 @@ pub async fn start_reserved_headless_turn_admitted(
     }
     let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
     let role_binding = resolved_role_binding.role_binding.take();
-    let provider = role_binding
+    let mut provider = role_binding
         .as_ref()
         .and_then(|binding| binding.provider.clone())
         .unwrap_or(settings_provider);
+    let target_channel = expected_parent
+        .or_else(|| early_thread_parent.as_ref().map(|p| p.0))
+        .unwrap_or(channel_id);
+    if let (Some(pool), Some(role)) = (&shared.pg_pool, &role_binding)
+        && let Some(bound) = crate::db::agents::load_agent_channel_bindings_pg(pool, &role.role_id)
+            .await
+            .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
+        && bound.all_channels().len() == 1
+        && let Some(selected) =
+            bound.provider_for_channel(|id| id == target_channel.get().to_string())
+    {
+        provider = selected;
+    }
     if provider != shared.provider {
         return Err(reject(
             StartFailureKind::ProviderUnsupported,

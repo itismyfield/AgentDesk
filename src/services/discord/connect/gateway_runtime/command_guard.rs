@@ -552,12 +552,9 @@ impl Data {
             return Ok(false);
         };
         let parent = session_runtime::known_thread_parent(channel).unwrap_or(channel.get());
-        Ok(crate::db::agents::channel_owner_on(pool, parent)
-            .await?
-            .map_or_else(
-                || settings::single_channel(ChannelId::new(parent)),
-                |binding| binding.all_channels().len() == 1,
-            ))
+        let owners = crate::db::agents::channel_owners_on(pool, parent).await?;
+        Ok(crate::db::agents::channel_switchable(&owners)
+            .unwrap_or_else(|| settings::single_channel(ChannelId::new(parent))))
     }
 
     pub(in crate::services::chat) async fn choose<T>(

@@ -1078,10 +1078,10 @@ impl TurnStart<'_> {
         let resume = agy_resume.as_deref().or(session.session_id.as_deref());
         let parent = self.parent.map_or(channel, |(id, _)| *id);
         let fixed = match pool {
-            Some(pool) => crate::db::agents::channel_owner_on(pool, parent.get())
+            Some(pool) => crate::db::agents::channel_owners_on(pool, parent.get())
                 .await
-                .map_or(true, |owner| {
-                    owner.is_some_and(|b| b.all_channels().len() > 1)
+                .map_or(true, |owners| {
+                    crate::db::agents::channel_switchable(&owners) == Some(false)
                 }),
             None => false,
         };

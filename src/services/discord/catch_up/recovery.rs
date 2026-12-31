@@ -181,19 +181,14 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             let id = channel_id.get();
             let state = channel_snapshot(pool, id).await?;
             floor = channel_history_floor(&state);
-            let (p, prior) = match selection_from(&state)? {
-                Some(pair) => pair,
-                None => {
-                    let Some(parent) = session_runtime::known_thread_parent(channel_id) else {
-                        return Ok(None);
-                    };
-                    (
-                        crate::db::agents::channel_ai(pool, id, parent, provider, None).await?,
-                        None,
-                    )
-                }
-            };
-            if prior.is_some() {
+            let known = session_runtime::known_thread_parent(channel_id);
+            let saved = selection_from(&state)?;
+            if saved.is_none() && known.is_none() {
+                return Ok(None);
+            }
+            let parent = known.unwrap_or_else(|| o_threads::policy_channel(provider, id));
+            let p = crate::db::agents::channel_ai(pool, id, parent, provider, None).await?;
+            if saved.is_some_and(|(selected, prior)| selected == p && prior.is_some()) {
                 shared.transfer_waiting(channel_id).await?;
             }
             if p != *provider {

@@ -451,11 +451,38 @@ mod tests {
         }
         channel_ai(&pool, 103, 103, &Claude, Some(&Codex)).await?;
         finish_switch(&pool, 103, &Claude, &Codex).await?;
+        let bound = load_agent_channel_bindings_pg(&pool, "solo")
+            .await?
+            .unwrap();
+        assert_eq!(bound.resolved_primary_provider_kind(), Some(Codex));
+        assert_eq!(bound.provider_for_channel(|c| c == "103"), Some(Codex));
+        assert_eq!(bound.primary_channel().as_deref(), Some("103"));
+        let all = load_all_agent_channel_bindings_pg(&pool).await?;
+        assert_eq!(all["solo"], bound);
+        assert_eq!(
+            all["pair"].provider_for_channel(|c| c == "101"),
+            Some(Claude)
+        );
+        assert_eq!(channel_owners_on(&pool, 103).await?, [bound]);
         assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Codex);
         assert_eq!(channel_ai(&pool, 203, 103, &Claude, None).await?, Codex);
         channel_ai(&pool, 103, 103, &Codex, Some(&Claude)).await?;
         finish_switch(&pool, 103, &Codex, &Claude).await?;
         assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Claude);
+        assert_eq!(
+            load_agent_channel_bindings_pg(&pool, "solo")
+                .await?
+                .unwrap()
+                .resolved_primary_provider_kind(),
+            Some(Claude)
+        );
+        insert_agent_channels_for_tests(&pool, "shared", Some("101"), None).await;
+        assert_eq!(channel_ai(&pool, 101, 101, &Claude, None).await?, Claude);
+        assert!(
+            channel_ai(&pool, 101, 101, &Claude, Some(&Codex))
+                .await
+                .is_err()
+        );
         pool.close().await;
         db.drop().await;
         Ok(())
@@ -501,21 +528,28 @@ mod tests {
 
 use crate::db::postgres::shared_config::Setting;
 
-pub async fn channel_owner_on<'e>(
+pub fn channel_switchable(owners: &[AgentChannelBindings]) -> Option<bool> {
+    match owners {
+        [] => None,
+        [owner] => Some(owner.all_channels().len() == 1),
+        _ => Some(false),
+    }
+}
+
+pub async fn channel_owners_on<'e>(
     db: impl sqlx::PgExecutor<'e>,
     parent: u64,
-) -> Result<Option<AgentChannelBindings>> {
+) -> Result<Vec<AgentChannelBindings>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT * FROM {CHANNEL_AGENTS_SQL}"
     )))
     .bind(parent.to_string())
     .fetch_all(db)
     .await?;
-    anyhow::ensure!(rows.len() <= 1, "채널 담당을 확인할 수 없어요.");
     Ok(rows
-        .first()
+        .iter()
         .map(AgentChannelBindings::from_row)
-        .transpose()?)
+        .collect::<Result<_, _>>()?)
 }
 
 pub async fn check_channel_choice<'e>(
@@ -629,10 +663,8 @@ pub async fn resolve_channel_ai(
     let address = Setting("channel_ai", &key);
     let saved = address.lock_preference(&mut tx).await?;
     let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
-    let owner = channel_owner_on(&mut *tx, parent).await?;
-    let fixed = owner
-        .as_ref()
-        .filter(|binding| binding.all_channels().len() != 1);
+    let owners = channel_owners_on(&mut *tx, parent).await?;
+    let fixed = channel_switchable(&owners) == Some(false);
     let missing = state["provider"].is_null();
     if missing {
         let parent_key = parent.to_string();
@@ -648,15 +680,17 @@ pub async fn resolve_channel_ai(
             .into();
     }
     let mut reset = false;
-    if let Some(binding) = fixed {
+    if fixed {
         anyhow::ensure!(
             change.is_none(),
             "여러 채널을 쓰는 에이전트는 AI를 바꿀 수 없어요."
         );
         let key = parent.to_string();
-        let provider = binding
-            .provider_for_channel(|id| id == key)
-            .unwrap_or_else(|| initial.clone());
+        let provider = match owners.as_slice() {
+            [owner] => owner.provider_for_channel(|id| id == key),
+            _ => None,
+        }
+        .unwrap_or_else(|| initial.clone());
         reset = state["provider"] != provider.as_str() || !state["previous"].is_null();
         state["provider"] = provider.as_str().into();
         state["previous"] = Value::Null;
@@ -901,12 +935,49 @@ pub async fn retire_transferred(
     .map(drop)
 }
 
-pub const CHANNEL_AGENTS_SQL: &str = "(SELECT agents.*, mapped.provider AS mapped_provider,
+macro_rules! agent_ai_join {
+    () => {
+        " LEFT JOIN LATERAL (
+            SELECT k.scope_key AS channel, CASE WHEN k.setting_name='channel_ai' THEN k.value::jsonb->>'provider' END AS provider
+            FROM kv_meta k
+            WHERE k.setting_name='channel_ai' AND k.scope_key=(
+                SELECT min(id) FROM (
+                    SELECT btrim(unnest(ARRAY[a.discord_channel_id, a.discord_channel_alt,
+                                             a.discord_channel_cc, a.discord_channel_cdx])) AS id
+                    UNION ALL
+                    SELECT btrim(value) FROM jsonb_each_text(
+                        CASE jsonb_typeof(a.provider_channels) WHEN 'object' THEN a.provider_channels END)
+                    WHERE key IN ('claude','codex','antigravity')
+                ) ids WHERE id <> '' HAVING count(DISTINCT id)=1
+            )
+        ) choice ON choice.provider IN ('claude','codex','antigravity') "
+    };
+}
+pub(crate) use agent_ai_join;
+
+macro_rules! agent_bindings_sql {
+    () => {
+        concat!(
+            "SELECT a.id, a.execution_requirements, a.default_execution_node_id, a.preferred_intake_node_labels,
+                    COALESCE(choice.provider, a.provider) AS provider,
+                    CASE WHEN choice.provider IS NULL THEN a.provider_channels
+                         ELSE jsonb_build_object(choice.provider, choice.channel) END AS provider_channels,
+                    COALESCE(choice.channel, a.discord_channel_id) AS discord_channel_id,
+                    CASE WHEN choice.provider IS NULL THEN a.discord_channel_alt END AS discord_channel_alt,
+                    CASE WHEN choice.provider IS NULL THEN a.discord_channel_cc END AS discord_channel_cc,
+                    CASE WHEN choice.provider IS NULL THEN a.discord_channel_cdx END AS discord_channel_cdx
+               FROM agents a ",
+            agent_ai_join!()
+        )
+    };
+}
+
+pub const CHANNEL_AGENTS_SQL: &str = concat!("(SELECT agents.*, mapped.provider AS mapped_provider,
             COALESCE(mapped.provider,
                      CASE WHEN $1 IN (discord_channel_cc, discord_channel_id) THEN 'claude'
                           WHEN $1 IN (discord_channel_cdx, discord_channel_alt) THEN 'codex'
                      END) AS channel_provider
-       FROM agents
+       FROM (", agent_bindings_sql!(), ") agents
       CROSS JOIN LATERAL (
             SELECT count(*) > 0 AS bound, CASE WHEN count(*) = 1 THEN min(key) END AS provider
               FROM jsonb_each_text(CASE jsonb_typeof(provider_channels) WHEN 'object' THEN provider_channels END)
@@ -914,7 +985,7 @@ pub const CHANNEL_AGENTS_SQL: &str = "(SELECT agents.*, mapped.provider AS mappe
             ) mapped
       WHERE mapped.bound
          OR $1 IN (discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx)
-     ) channel_agents";
+     ) channel_agents");
 
 pub async fn load_agent_channel_bindings_pg(
     pool: &PgPool,
@@ -927,14 +998,10 @@ pub async fn load_agent_channel_bindings_on<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     agent_id: &str,
 ) -> Result<Option<AgentChannelBindings>, sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-         FROM agents
-         WHERE id = $1",
-    )
-    .bind(agent_id)
-    .fetch_optional(executor)
-    .await?;
+    let row = sqlx::query(concat!(agent_bindings_sql!(), " WHERE a.id = $1"))
+        .bind(agent_id)
+        .fetch_optional(executor)
+        .await?;
 
     row.as_ref().map(AgentChannelBindings::from_row).transpose()
 }
@@ -942,12 +1009,7 @@ pub async fn load_agent_channel_bindings_on<'e>(
 pub async fn load_all_agent_channel_bindings_pg(
     pool: &PgPool,
 ) -> Result<BTreeMap<String, AgentChannelBindings>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT id, provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-         FROM agents",
-    )
-    .fetch_all(pool)
-    .await?;
+    let rows = sqlx::query(agent_bindings_sql!()).fetch_all(pool).await?;
 
     rows.iter()
         .map(|row| Ok((row.try_get("id")?, AgentChannelBindings::from_row(row)?)))
