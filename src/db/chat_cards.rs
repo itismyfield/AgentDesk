@@ -1,6 +1,56 @@
 use serde_json::Value;
 use sqlx::{Error, PgPool, Postgres, Transaction};
 
+use crate::db::postgres::shared_config::{Setting, advance_kv_meta_time};
+use chrono::{DateTime, Utc};
+
+pub async fn advance_answer(
+    pool: &PgPool,
+    channel: u64,
+    start: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let key = channel.to_string();
+    if advance_kv_meta_time(
+        &mut *tx,
+        Setting("answer_cutoff", &key),
+        &start.to_rfc3339(),
+    )
+    .await?
+    {
+        sqlx::query("UPDATE discord_chat_cards SET status='closed',revision=revision+(revision>0)::int
+            WHERE channel_id=$1 AND card_token LIKE 'a1157e12a1157e12%' AND status='active'
+            AND delivery_state='idle' AND (snapshot#>>'{createSurface,dataModel,start}')::timestamptz<$2")
+            .bind(channel as i64).bind(start).execute(&mut *tx).await?;
+    }
+    tx.commit().await
+}
+
+pub async fn show_answer(pool: &PgPool, token: &str, card: Value) -> Result<bool, Error> {
+    let changed = sqlx::query(
+        "UPDATE discord_chat_cards SET revision=1,snapshot=$2
+            WHERE card_token=$1 AND status='active' AND revision=0",
+    )
+    .bind(token)
+    .bind(card)
+    .execute(pool)
+    .await?;
+    Ok(changed.rows_affected() == 1)
+}
+
+pub async fn expire_answers(pool: &PgPool, provider: &str) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE discord_chat_cards SET status='closed',
+                expires_at=now()+interval '24 hours',revision=revision+1,delivery_state='idle'
+                WHERE provider=$1 AND status='active' AND card_token LIKE 'a1157e12a1157e12%'
+                AND revision>0 AND expires_at<=now()",
+    )
+    .bind(provider)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
 pub async fn publish(
     pool: &PgPool,
     token: &str,

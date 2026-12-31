@@ -338,11 +338,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self
     }
 
-    pub(super) fn answers(&self, run: &mut super::turn_summary::TurnSummaryRun) {
-        if let Some(start) = run.starting.take() {
+    pub(super) fn answers(
+        &self,
+        starting: Option<i64>,
+        finished: &mut Option<(i64, (UnitKey, u32, String))>,
+    ) {
+        if let Some(start) = starting {
             self.port.answer_event(self.channel, start, None);
         }
-        if let Some((start, (key, index, text))) = &run.finished
+        if let Some((start, (key, index, text))) = finished.as_ref()
             && let Some((_, record)) = self.store.ledger().latest_piece(key, *index)
             && let Some(id) = match record.outcome {
                 Some(PieceOutcome::Posted(id)) => Some(id),
@@ -351,7 +355,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         {
             self.port
                 .answer_event(self.channel, *start, Some((id, text)));
-            run.finished = None;
+            *finished = None;
         }
     }
 

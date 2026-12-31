@@ -4813,7 +4813,7 @@ fn codex_permission_without_options_waits_for_terminal_input_pg() {
 #[tokio::test]
 async fn answer_buttons_60() {
     let rows: Vec<(String, String, String, f64)> =
-        serde_json::from_str(include_str!("fixtures/answers_60.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/fixtures/answers_60.json")).unwrap();
     assert_eq!(rows.len(), 60);
     let mut hits = 0;
     let mut skipped = 0;

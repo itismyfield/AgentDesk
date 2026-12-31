@@ -236,7 +236,7 @@ where
         }
         actor.refilter_after_open();
         if can_resume && let Some(run) = &mut actor.deriver.summary {
-            actor.writer.answers(run);
+            actor.writer.answers(run.starting.take(), &mut run.finished);
         }
         let observe_drain = sources_resumed && !actor.owed.is_empty() && !observed_first_drain;
         observed_first_drain |= observe_drain;

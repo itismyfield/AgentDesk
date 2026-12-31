@@ -983,16 +983,7 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
             let (Some(pool), Some(ctx)) = (&s.pg_pool, bot_http::context(&s.http)) else {
                 break;
             };
-            if let Err(error) = sqlx::query(
-                "UPDATE discord_chat_cards SET status='closed',
-                expires_at=now()+interval '24 hours',revision=revision+1,delivery_state='idle'
-                WHERE provider=$1 AND status='active' AND card_token LIKE 'a1157e12a1157e12%'
-                AND revision>0 AND expires_at<=now()",
-            )
-            .bind(s.provider.as_str())
-            .execute(pool)
-            .await
-            {
+            if let Err(error) = cards::expire_answers(pool, s.provider.as_str()).await {
                 tracing::warn!(%error,"answer expiration deferred");
             }
             let rows = sqlx::query_as::<_, (String, i64, i64)>(
