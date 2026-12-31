@@ -52,10 +52,11 @@ IFS= read -r line
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
 IFS= read -r line
 if test -S "${0%/*}/needs-login"; then
-  printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
-  exec python3 -c 'import socket, sys
+  exec python3 -c 'import json, socket, sys
 with socket.socket(socket.AF_UNIX) as gate:
     gate.connect(sys.argv[1])
+    error = {"code": -32000, "message": "Authentication required"}
+    print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": error}), flush=True)
     gate.recv(1)' "${0%/*}/needs-login"
 fi
 if test -f "${0%/*}/resume-id"; then
