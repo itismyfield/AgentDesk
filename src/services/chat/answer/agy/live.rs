@@ -750,7 +750,7 @@ impl<'a> LiveReplay<'a> {
         if cancelled && let Some(pending) = &prompt.screen_pending {
             members.extend(pending);
         }
-        let plan = self.save_seal(
+        let mut plan = self.save_seal(
             *last_seq,
             terminal,
             if silent {
@@ -761,6 +761,7 @@ impl<'a> LiveReplay<'a> {
             members.into_iter().collect(),
             Some(&prompt.output),
         )?;
+        plan.accepted_ms = prompt.accepted_ms;
         if restored && dialect.streams() {
             recovery::publish(dialect.id(), self.lease.key.destination.get(), 0);
         }

@@ -555,40 +555,19 @@ impl UnitDeriver {
                             Some(without_uploads(bodies, uploads.map(|(_, reads)| reads)))
                         })
                         .flatten();
-                    let answer = match &content {
-                        UnitContent::Payload(text)
-                            if kind == UnitKind::Body
-                                && value["payload"]["phase"] != "commentary" =>
-                        {
-                            Some(text.clone())
-                        }
-                        _ => None,
-                    };
-                    let derived = self.unit(
+                    out.extend(self.unit(
                         unit_key,
                         content,
                         meta,
                         failed,
                         UnitProjection::Record(identity_version),
                         bodies,
-                    );
-                    if matches!(kind, UnitKind::Body | UnitKind::Tool)
+                    ));
+                    if (kind == UnitKind::Tool || value["payload"]["phase"] == "commentary")
                         && let Some(summary) = &mut self.summary
                     {
-                        summary.answer(answer.and_then(|text| {
-                            derived
-                                .iter()
-                                .rev()
-                                .find_map(|d| match d {
-                                    Derived::Piece(p) if p.unit_key.kind == UnitKind::Body => {
-                                        Some((p.unit_key.clone(), p.index))
-                                    }
-                                    _ => None,
-                                })
-                                .map(|(key, index)| (key, index, text))
-                        }));
+                        summary.clear_answer();
                     }
-                    out.extend(derived);
                 }
                 RecordFact::Blocked(reason) => out.push(Derived::Blocked { reason }),
                 RecordFact::UnplacedResumeChrome => {
@@ -920,6 +899,9 @@ impl UnitDeriver {
             return out;
         }
         let (pieces, labelled) = split_payload(&content, identity_version);
+        if normal && let Some(run) = &mut self.summary {
+            run.body(&unit_key, &content, pieces.len());
+        }
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
                 tool_card_members: Vec::new(),

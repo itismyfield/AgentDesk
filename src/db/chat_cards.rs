@@ -29,7 +29,9 @@ pub async fn advance_answer(
 pub async fn show_answer(pool: &PgPool, token: &str, card: Value) -> Result<bool, Error> {
     let changed = sqlx::query(
         "UPDATE discord_chat_cards SET revision=1,snapshot=$2
-            WHERE card_token=$1 AND status='active' AND revision=0",
+            WHERE card_token=$1 AND status='active' AND revision=0
+            AND NOT EXISTS(SELECT FROM kv_meta WHERE setting_name='answer_cutoff'
+              AND scope_key=channel_id::text AND value::timestamptz>(snapshot#>>'{createSurface,dataModel,start}')::timestamptz)",
     )
     .bind(token)
     .bind(card)
@@ -41,9 +43,9 @@ pub async fn show_answer(pool: &PgPool, token: &str, card: Value) -> Result<bool
 pub async fn expire_answers(pool: &PgPool, provider: &str) -> Result<(), Error> {
     sqlx::query(
         "UPDATE discord_chat_cards SET status='closed',
-                expires_at=now()+interval '24 hours',revision=revision+1,delivery_state='idle'
+                expires_at=now()+interval '24 hours',revision=revision+(revision>0)::int,delivery_state='idle'
                 WHERE provider=$1 AND status='active' AND card_token LIKE 'a1157e12a1157e12%'
-                AND revision>0 AND expires_at<=now()",
+                AND (expires_at<=now() OR (revision=0 AND created_at<now()-interval '1 minute'))",
     )
     .bind(provider)
     .execute(pool)
@@ -178,7 +180,10 @@ pub async fn reopen(
             pending_payload=CASE WHEN pending_payload ? 'auto_continue' THEN
                 jsonb_build_object('restored_notice', COALESCE(pending_payload->>'notice','')) END
             WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND channel_id::text=$2
-            AND provider=$3 AND expires_at>now() AND ($4 OR pending_payload ? 'auto_continue')",
+            AND provider=$3 AND expires_at>now() AND ($4 OR pending_payload ? 'auto_continue')
+            AND (card_token NOT LIKE 'a1157e12a1157e12%' OR status='active' AND NOT EXISTS(
+                SELECT FROM kv_meta WHERE setting_name='answer_cutoff' AND scope_key=channel_id::text
+                AND value::timestamptz>(snapshot#>>'{createSurface,dataModel,start}')::timestamptz))",
     )
     .bind(origin)
     .bind(receipt.channel_id)

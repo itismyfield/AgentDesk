@@ -14,6 +14,7 @@ use crate::utils::format::is_no_reply_only;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
+    pub accepted_ms: Option<i64>,
     pub key: TurnKey,
     pub last_seq: u64,
     pub fingerprint: Hash,
@@ -338,6 +339,7 @@ impl Plan {
             }
         }
         Ok(Self {
+            accepted_ms: None,
             key: seal.key,
             last_seq: seal.last_seq,
             fingerprint: identity.finalize().into(),

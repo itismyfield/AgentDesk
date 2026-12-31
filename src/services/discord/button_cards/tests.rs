@@ -4981,23 +4981,33 @@ async fn first_answer_wins() {
     assert!(f.mock.lock().unwrap().inputs.is_empty());
     f.finish().await;
     let f = answer_fixture().await;
-    sqlx::query("UPDATE discord_chat_cards SET expires_at=now()")
+    sqlx::query("UPDATE discord_chat_cards SET expires_at=now(), revision=1, displayed_revision=1")
         .execute(&f.pool)
         .await
         .unwrap();
-    assert!(!f.press(0, 1).await);
+    assert!(!f.press(1, 1).await);
+    cards::expire_answers(&f.pool, "claude").await.unwrap();
+    f.recover().await.unwrap();
+    f.check("idle", 2, "closed").await;
+    assert_eq!(
+        f.mock.lock().unwrap().edits.last().unwrap()["components"],
+        json!([])
+    );
     f.finish().await;
 }
 
 #[test]
 fn answer_delivery_smoke() {
+    use crate::services::chat::agy_delivery::{Transport, recovery_ports::RecordedPort};
+    use crate::services::chat::outbound::answer_port::GatewayPort;
+    use crate::services::tui_o::writer::DiscordPort;
     crate::config::snapshot_reader_support::isolated(|| {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             for provider in ["claude","codex","antigravity"] {
                 let mut config=crate::config::Config::default();
                 config.agents=serde_yaml::from_str(&format!("[{{id: relay, name: Relay, provider: {provider}, channels: {{{provider}: '41'}}}}]")).unwrap();
                 crate::config_live_reload::install(config);
-                let mut f=fixture().await;
+                let mut f=answer_fixture().await;
                 for index in 0..2 {
                     let start=chrono::Utc::now();
                     let id=(((start.timestamp_millis()-1420070400000) as u64)<<22)+index;
@@ -5006,10 +5016,22 @@ fn answer_delivery_smoke() {
                     original["content"]=json!("이 순서가 맞나요?");
                     f.mock.lock().unwrap().originals.push(original);
                     let text=format!("{}\n이 순서가 맞나요?", "가".repeat(2100));
-                    for _ in 0..2 {
-                        auto::attach(answer_scope(&f.pool,provider),&f.http,42,start,Some((id,text.clone()))).await.unwrap();
+                    let port=GatewayPort::new(f.http.clone(),99).with_owner_scope(answer_scope(&f.pool,provider));
+                    let posted=Some((id,text.as_str()));
+                    if index==0 || provider=="antigravity" {
+                        RecordedPort::bind(port).recorded_answer(42,start.timestamp_millis(),posted);
+                    } else {
+                        port.answer_event(42,start.timestamp_millis(),posted);
                     }
                     f.token=auto::token(id);
+                    await_within(async {
+                        loop {
+                            let ready:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision=1)")
+                                .bind(&f.token).fetch_one(&f.pool).await.unwrap();
+                            if ready { break; }
+                            tokio::task::yield_now().await;
+                        }
+                    },WAIT_CAP).await;
                     let mut click=f.click(1,0);
                     click.message.id=poise::serenity_prelude::MessageId::new(id);
                     assert!(accept(&f.pool,&click,provider,None,|parent,agent|parent==41 && agent=="relay").await.unwrap().is_some());

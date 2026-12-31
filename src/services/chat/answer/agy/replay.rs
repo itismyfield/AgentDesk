@@ -472,24 +472,16 @@ impl<'a> Replay<'a> {
                     .as_ref()
                     .and_then(transcript_start)
                     .map(|t| t.timestamp_millis())
+                    .or(plan.accepted_ms)
                     .or_else(|| {
-                        lease
-                            .key
-                            .discord_message()
-                            .map(|id| (id >> 22) as i64 + 1420070400000)
+                        lease.key.discord_message().map(|id| {
+                            crate::domain::ids::MessageId::new(id)
+                                .created_at()
+                                .timestamp_millis()
+                        })
                     });
-                let last = state.receipts.last().or_else(|| {
-                    state
-                        .live
-                        .as_ref()?
-                        .cards
-                        .iter()
-                        .rev()
-                        .find(|c| c.speech())?
-                        .receipt
-                        .as_ref()
-                });
-                if let (Some(start), Some(receipt), Some(body)) = (start, last, plan.done_body())
+                if let (Some(start), Some(receipt), Some(body)) =
+                    (start, state.answer_receipt(), plan.done_body())
                     && receipt.bot == bot
                     && plan.outcome() == crate::db::turns::TerminalOutcome::Completed
                 {

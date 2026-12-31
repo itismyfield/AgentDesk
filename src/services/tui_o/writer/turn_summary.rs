@@ -10,6 +10,7 @@ use super::progress::{TurnInfo, stop_notice};
 use crate::domain::provider_error::{FailureCause, FailureEvidence, claude_failure};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
+use crate::services::tui_o::shadow::identity::UnitContent;
 use crate::services::tui_o::shadow::{
     CODEX_BODYLESS_ABORT_VERSION, CODEX_ERROR_FOOTER_VERSION, ShadowProvider, SourceId,
     TURN_SUMMARY_SUFFIX, UnitKey, UnitKind,
@@ -97,9 +98,23 @@ impl TurnSummaryRun {
         Some(self.open.as_ref()?.info.clone())
     }
 
-    pub(super) fn answer(&mut self, answer: Option<(UnitKey, u32, String)>) {
+    pub(super) fn clear_answer(&mut self) {
         if let Some(turn) = &mut self.open {
-            turn.answer = answer;
+            turn.answer = None;
+        }
+    }
+
+    pub(super) fn body(&mut self, key: &UnitKey, content: &UnitContent, count: usize) {
+        if key.kind == UnitKind::Body
+            && let Some(turn) = &mut self.open
+            && turn.eligible
+        {
+            turn.answer = match content {
+                UnitContent::Payload(text) if count > 0 => {
+                    Some((key.clone(), (count - 1) as u32, text.clone()))
+                }
+                _ => None,
+            };
         }
     }
 

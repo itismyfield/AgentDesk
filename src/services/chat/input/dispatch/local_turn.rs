@@ -43,14 +43,13 @@ pub async fn finish_admitted_local(
         );
         return Ok(super::super::IntakeExecution::ConsumedProtected);
     }
-    if !matches!(submission.origin, IntakeOrigin::QueuedDrain(_))
-        && let Some(pool) = &deps.shared.pg_pool
-    {
-        let at = submission.request.user_msg_id.created_at();
-        if at <= chrono::Utc::now() {
-            crate::services::chat::button_cards::auto::advance(pool, permit.channel_id.get(), at)
-                .await?;
-        }
+    if !matches!(submission.origin, IntakeOrigin::QueuedDrain(_)) {
+        crate::services::chat::button_cards::auto::received(
+            deps.shared,
+            permit.channel_id,
+            submission.request.user_msg_id,
+        )
+        .await;
     }
     let source = match submission.origin {
         IntakeOrigin::QueuedDrain(_) => IntakeSource::QueuedDrain,

@@ -1,4 +1,7 @@
 use super::*;
+use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
+pub(in crate::services::chat) use cards::advance_answer as advance;
+use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::sync::LazyLock;
 use tokio::time::{Duration, timeout};
@@ -20,7 +23,9 @@ static ASK: LazyLock<Regex> = LazyLock::new(|| {
 static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+)[.)]\s+(.+)$").unwrap());
 
 pub(super) fn candidate(text: &str) -> bool {
-    if text.contains("승인") || text.contains("결정 포럼") || text.contains("discord.com/channels/")
+    if text.contains("결정 포럼")
+        || text.contains("discord.com/channels/")
+        || text.ends_with("답이 길이 한도에서 잘렸어요.)")
     {
         return false;
     }
@@ -35,13 +40,14 @@ pub(super) fn candidate(text: &str) -> bool {
 }
 
 fn numbered(text: &str) -> Option<Vec<String>> {
-    let plain = MARKUP.replace_all(text, "");
+    let plain = MARKUP.replace_all(text, "\0");
     let mut answers = Vec::new();
     let mut ended = false;
     for line in plain.lines().map(str::trim) {
         if let Some(item) = ITEM.captures(line) {
             let label = item[2].trim();
             if ended
+                || label.contains('\0')
                 || item[1].parse::<usize>().ok()? != answers.len() + 1
                 || label.ends_with('…')
                 || label.ends_with("...")
@@ -100,14 +106,22 @@ pub(super) async fn classify(
     }
 }
 
-use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
-use chrono::{DateTime, Utc};
-
 pub(super) fn token(id: u64) -> String {
     format!("a1157e12a1157e12{id:016x}")
 }
 
-pub(in crate::services::chat) use cards::advance_answer as advance;
+pub(in crate::services::chat) async fn received(
+    shared: &SharedData,
+    channel: ChannelId,
+    input: MessageId,
+) {
+    if let Some(pool) = &shared.pg_pool
+        && crate::domain::human_input::is_real_discord_message_id_value(input.get())
+        && let Err(error) = advance(pool, channel.get(), input.created_at()).await
+    {
+        tracing::warn!(%channel,%error,"answer withdrawal failed");
+    }
+}
 
 pub(super) async fn free(
     scope: &Scope,
@@ -172,7 +186,7 @@ pub(in crate::services::chat) fn observe(
     });
 }
 
-pub(super) async fn attach(
+async fn attach(
     scope: Scope,
     http: &Arc<Http>,
     channel: u64,
