@@ -6,7 +6,11 @@ use crate::services::chat::admin_host_guard::tests::Recorder;
 async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
     use super::super::config::{update_channel_fast_mode, update_channel_model_override};
 
-    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "CODEX_HOME",
+        root.path(),
+    );
     let discord = Recorder::start().await;
     let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
     let shared = crate::services::chat::make_shared_data_for_tests();
