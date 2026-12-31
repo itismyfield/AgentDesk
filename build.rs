@@ -15,7 +15,6 @@ fn main() {
             "Foundation",
             "AppKit",
             "CoreGraphics",
-            "ColorSync",
             "CoreVideo",
             "CoreMedia",
             "CoreImage",

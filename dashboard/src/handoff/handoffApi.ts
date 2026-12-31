@@ -19,7 +19,7 @@ export type Blocked = { blocked: string };
 
 const korean = navigator.language.toLowerCase().startsWith("ko");
 export const say = (ko: string, en: string) => korean ? ko : en;
-const remoteScreen = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net:7443\/display\/[a-z0-9-]+$/i;
+const remoteScreen = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net:7443\/display\/(?!\.{1,2}$)(?:[a-z0-9_.*-]|%[a-f0-9]{2})+$/i;
 
 export const reply = '일을 마쳤다면 아이메시지로 "했어"라고 답해 주세요.';
 export function closed(message = reply): End {
