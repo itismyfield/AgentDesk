@@ -3,6 +3,7 @@ use super::instance;
 #[cfg(any(test, feature = "test-support"))]
 use super::*;
 use crate::logging::pg_census;
+use crate::services::tui_o::channel_policy::BootChannels;
 use crate::services::tui_o::{cutover, ownership::execution, writer::host};
 use futures::StreamExt as _;
 use std::future::Future;
@@ -118,6 +119,34 @@ pub async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
     let Some(channels) = local_channels(&snapshot, provider) else {
         return;
     };
+    prepare_channels(snapshot, provider, pool, channels).await;
+}
+
+pub(super) async fn prepare_queued(
+    pool: Option<&sqlx::PgPool>,
+    provider: &ProviderKind,
+    queued: &std::collections::HashSet<ChannelId>,
+) {
+    let Some(snapshot) = cutover::boot_snapshot() else {
+        return;
+    };
+    let channels = queued
+        .iter()
+        .map(|id| id.get())
+        .filter(|&id| {
+            snapshot.execution_for(id, provider.as_str()).is_none()
+                && (snapshot.kind(id).is_none() || snapshot.pane(id, provider.as_str()).is_some())
+        })
+        .collect();
+    prepare_channels(snapshot, provider, pool, channels).await;
+}
+
+async fn prepare_channels(
+    snapshot: BootChannels,
+    provider: &ProviderKind,
+    pool: Option<&sqlx::PgPool>,
+    channels: Vec<u64>,
+) {
     if channels.is_empty() {
         return;
     }

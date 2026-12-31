@@ -573,6 +573,14 @@ async fn resume_thread(fault: Option<StartFault>) {
         assert_eq!(card["item"]["status"], "failed");
         assert_eq!(card["item"]["waiting"]["text"], why);
         assert_eq!(world.runs(&item).await.len(), 2);
+        assert!(!root.join("claude.started").try_exists().unwrap());
+        let mailbox = shared.mailbox(child.into());
+        assert!(
+            chat::queue::waiting_inputs::list_waiting_inputs(&mailbox)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let posts = world.discord.successful_requests_for(child);
         assert_eq!(posts.iter().filter(|body| body.contains(why)).count(), 1);
         writer.stop_and_join().await.unwrap();
@@ -615,6 +623,7 @@ async fn resume_thread(fault: Option<StartFault>) {
 }
 
 async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path) {
+    let delivered = &world.runs(item).await[1];
     poll_within(
         async || {
             host::channel_accepts(child)
@@ -641,15 +650,16 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
         "Claude process start",
     )
     .await;
+    let run = &world.runs(item).await[1];
     let received = match received {
         Ok(request) => request,
         Err(error) => {
-            let run = &world.runs(item).await[1];
             panic!(
                 "{error}, state={}, outcome={}, reason={}",
                 run["state"], run["outcome"], run["evidence"]["error"]
             )
         }
     };
+    assert_eq!(run["id"], delivered["id"]);
     assert_eq!(received["method"], "initialize");
 }

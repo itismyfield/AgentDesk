@@ -42,6 +42,12 @@ fn automatic_headless_receipt(context: &Value) -> bool {
 }
 
 impl SnapshotV2 {
+    pub(super) fn automatic_queued(&self, index: usize, original: &PendingQueueItem) -> bool {
+        let member = refused::refused_member(original);
+        queued_executions(self, index, &member)
+            .any(|(_, context)| context.is_some_and(automatic_headless_receipt))
+    }
+
     fn settle_automatic_readiness_refusal(
         &mut self,
         index: usize,
@@ -429,9 +435,7 @@ impl Owner {
         let reason = format!("readiness_cap: {}", expected.cause);
         next.owe_queued_with_reason(0..unit.len(), TerminalOutcome::Failed, now, Some(&reason));
         for (index, original) in unit.iter().enumerate() {
-            let member = refused::refused_member(original);
-            let receipt_owed = queued_executions(&next, index, &member)
-                .any(|(_, context)| context.is_some_and(automatic_headless_receipt));
+            let receipt_owed = next.automatic_queued(index, original);
             next.retained_inputs.push(RetainedInput::unattempted(
                 original,
                 reason.clone(),
