@@ -3984,7 +3984,11 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                     assert_eq!(desk.keys(), keys);
                     assert_eq!(desk.posts(), 1);
                     if provider == ProviderKind::Antigravity {
-                        desk.core.world().sessions[0].screen = screen.to_owned();
+                        {
+                            let mut host = desk.core.world();
+                            host.sessions[0].report("idle");
+                            host.sessions[0].screen = screen.to_owned();
+                        }
                         desk.tick().await;
                         let card = desk.shown(2).await;
                         desk.core.world().sessions[0].screen =
