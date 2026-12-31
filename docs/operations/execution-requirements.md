@@ -21,7 +21,7 @@ agent의 필수 조건은 PostgreSQL `agents.execution_requirements`가 소유�
 
 `os`, `arch`, `nodes`의 각 목록은 허용 값 중 하나를 만족해야 한다. `tools`,
 `repositories`, `backends`는 모두 갖추어야 한다. 빈 목록은 해당 차원의 제한이 없다.
-OS 값은 `windows/linux/macos`, CPU 값은 `x86_64/aarch64`, backend는 `process/tmux`다.
+OS 값은 `windows/linux/macos`, CPU 값은 `x86_64/aarch64`다. 현재 노드가 알리는 backend는 `process`뿐이다. 이전에 저장한 조건도 읽지만 현재 노드가 갖추지 않은 backend를 요구하면 배정을 거절한다.
 backend 조건은 기능의 존재를 요구하며 provider의 실행 backend 설정을 변경하지 않는다.
 저장소는 논리 ID를 사용한다. `github.repo_dirs`에 각 노드의 실제 경로를 설정해야 한다.
 도구 이름은 실행 파일 이름이고 추가 도구는 해당 노드의 `cluster.capabilities.tools`에서
