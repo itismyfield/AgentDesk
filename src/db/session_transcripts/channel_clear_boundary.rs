@@ -218,6 +218,7 @@ async fn persist_context_boundary_tx(
             }
             return Ok(());
         }
+        crate::db::agents::clear_auto_assignment(&mut state);
         state["floor"] = prior.max(requested).into();
         state["floor_from_input"] = false.into();
         state["read"] = serde_json::Value::Null;

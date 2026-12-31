@@ -143,8 +143,15 @@ fn provider_reasons(
 }
 
 pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
-    let now = chrono::Utc::now().timestamp_millis();
     let profile = expected_auth_profile(provider.as_str(), "", "");
+    gateway_execution_reasons_for_profile(provider, &profile).await
+}
+
+pub async fn gateway_execution_reasons_for_profile(
+    provider: &ProviderKind,
+    profile: &str,
+) -> Vec<String> {
+    let now = chrono::Utc::now().timestamp_millis();
     if let Some(reasons) = SNAPSHOT.read().ok().and_then(|snapshot| {
         snapshot
             .probe
@@ -154,7 +161,7 @@ pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
                 provider_reasons(
                     p.providers.get(provider.as_str()),
                     provider.as_str(),
-                    Some(&profile),
+                    Some(profile),
                 )
             })
     }) {
@@ -171,7 +178,7 @@ pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
         Ok(Err(_)) => Err(ProbeError::Unavailable),
         Err(_) => Err(ProbeError::Timeout),
     };
-    gateway_probe_reasons(result, provider, &profile)
+    gateway_probe_reasons(result, provider, profile)
 }
 
 fn gateway_probe_reasons(

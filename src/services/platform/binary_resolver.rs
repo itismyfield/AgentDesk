@@ -1229,6 +1229,13 @@ echo '{"Self":{"DNSName":"fixture.test.ts.net."}}'
 }
 
 pub async fn probe_provider_login(resolution: &BinaryResolution) -> Option<bool> {
+    probe_provider_login_with_overlay(resolution, None).await
+}
+
+pub async fn probe_provider_login_with_overlay(
+    resolution: &BinaryResolution,
+    overlay: Option<&crate::domain::provider_auth_profile::ProviderAuthOverlay>,
+) -> Option<bool> {
     use crate::config::test_instance::environment;
     use crate::services::claude_command::{ClaudeBinary, ClaudeCommandBuilder};
     let name = resolution.requested_binary.as_str();
@@ -1246,7 +1253,38 @@ pub async fn probe_provider_login(resolution: &BinaryResolution) -> Option<bool>
         apply_binary_resolution(&mut command, resolution);
         command
     };
+    if let Some(overlay) = overlay {
+        if crate::domain::provider::ProviderKind::from_str(name).as_ref() != Some(&overlay.provider)
+        {
+            return None;
+        }
+        crate::services::provider_auth_profile::validate_instance_overlay(overlay).ok()?;
+        if !overlay.is_default() && overlay.home.is_none() && overlay.env.is_empty() {
+            return None;
+        }
+        for key in &overlay.unset {
+            command.env_remove(key);
+        }
+        command.envs(&overlay.env);
+    }
     environment::configure_version_probe(&mut command, name).ok()?;
+    if let Some(overlay) = overlay {
+        use std::ffi::OsStr;
+        let value = |key: &str| {
+            command
+                .get_envs()
+                .find(|(name, _)| *name == OsStr::new(key))
+                .and_then(|(_, value)| value)
+        };
+        if overlay
+            .env
+            .iter()
+            .any(|(key, expected)| value(key) != Some(OsStr::new(expected.as_str())))
+            || overlay.unset.iter().any(|key| value(key).is_some())
+        {
+            return None;
+        }
+    }
     match crate::services::process::reaping::quiet_status(command, args, Duration::from_secs(10))
         .await
     {
