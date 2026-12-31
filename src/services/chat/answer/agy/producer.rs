@@ -722,9 +722,11 @@ pub async fn prepare_recorded(
             let expected = record.clone();
             let active = resident.is_some() || (dialect.streams() && writer_active(record)?);
             running = active
-                || match tokio::task::spawn_blocking(move || registry::recorded_liveness(&expected))
-                    .await
-                    .map_err(problem)?
+                || match tokio::task::spawn_blocking(move || {
+                    registry::recorded_root_liveness(&expected)
+                })
+                .await
+                .map_err(problem)?
                 {
                     HostLiveness::Live => true,
                     HostLiveness::DeadOrAbsent => false,

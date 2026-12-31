@@ -61,6 +61,7 @@ pub struct ExplicitTerminate {
 #[derive(PartialEq, Eq)]
 enum ExplicitProof {
     Recorded,
+    Postlude,
     Clear,
     ConfirmClear,
     Idle(HostedIdleGuard),
@@ -98,7 +99,7 @@ impl OperatorTerminate {
         ExplicitTerminate {
             request: self,
             after: Some(Box::new(move |held| after(held).boxed())),
-            proof: ExplicitProof::Recorded,
+            proof: ExplicitProof::Postlude,
         }
     }
 }
@@ -276,7 +277,10 @@ async fn relay_ended(record: &HostedExecution) -> bool {
 async fn read_end(record: &HostedExecution) -> Result<bool, TerminationResult> {
     match execution_ended(record).await {
         Ok(Some(ended)) => Ok(ended),
-        _ => Err(TerminationResult::Indeterminate(
+        Ok(None) => Err(TerminationResult::Refused(
+            "session host did not answer".into(),
+        )),
+        Err(_) => Err(TerminationResult::Indeterminate(
             "execution unavailable".into(),
         )),
     }
@@ -806,7 +810,7 @@ async fn terminate_with_scope(
         }
         match target {
             CloseTarget::Retired => {
-                if !read_end(record).await? {
+                if proof != ExplicitProof::Postlude && !read_end(record).await? {
                     return Err(Refused("execution identity differs".into()));
                 }
             }

@@ -815,9 +815,12 @@ fn recorded_root_on(
     }
 }
 
+pub fn recorded_root_liveness(record: &HostedExecution) -> HostLiveness {
+    recorded_root_on(record, local_node().as_deref()).0
+}
+
 pub fn relay_root_ended(record: &HostedExecution) -> bool {
-    record.is_recorded()
-        && recorded_root_on(record, local_node().as_deref()).0 == HostLiveness::DeadOrAbsent
+    record.is_recorded() && recorded_root_liveness(record) == HostLiveness::DeadOrAbsent
 }
 
 pub(crate) fn recorded_on(

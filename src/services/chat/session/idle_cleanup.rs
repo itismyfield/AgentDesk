@@ -374,7 +374,19 @@ pub async fn move_relay(
 }
 
 async fn relay_ended_for_move(record: &HostedExecution) -> bool {
-    matches!(registry::execution_ended(record).await, Ok(Some(true)))
+    match registry::execution_ended(record).await {
+        Ok(Some(true)) => true,
+        Ok(Some(false)) => {
+            let record = record.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::services::hosted_launch::relay_spec(&record)
+                    .is_some_and(|spec| matches!(spec.released_for_move(record.direct), Ok(true)))
+            })
+            .await
+            .unwrap_or(false)
+        }
+        _ => false,
+    }
 }
 
 pub async fn end_agy_relay(record: &HostedExecution, setup: bool) -> Result<IdleRelay, String> {
