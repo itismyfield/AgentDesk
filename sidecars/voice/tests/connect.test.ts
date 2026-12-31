@@ -24,6 +24,10 @@ const owner = snow(1), channel = snow(2), parent = snow(3), message = snow(4)
 const helperChannel = snow(7), archiveChannel = snow(8)
 const turn = (id: string) => `discord:${channel}:${id}`
 const origin = (id: string) => `dlg:${turn(id)}#delivered`
+const missingRecord = () => ({
+  outcome: 'completed', status: 'partial', summary: null, confirmed_at: new Date().toISOString(),
+  final_answer_text: null, final_answer_boundary: null, answer_absence_reason: 'record_missing',
+})
 
 type Task = { state: string; to?: string; name?: string; result?: string }
 
@@ -240,15 +244,16 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     },
     async leave() { await session.receive({ type: 'left', generation: 1 }); await setImmediate() },
     async restart(channelId?: string) { session = await start(channelId) },
-    settle(job: { to: string; origin_id: string }, text?: string, outcome = 'completed', thread = snow(40)) {
+    settle(job: { to: string; origin_id: string }, text?: string | object, outcome = 'completed', thread = snow(40)) {
       const turn_id = `discord:${thread}:${snow(41 + state.results.size)}`
       state.results.set(job.origin_id, { ok: true, contract: 'input-result-v1', origin_id: job.origin_id, agent_id: job.to, channel_id: thread,
-        turn_id, consumption: 'consumed', terminal: text === undefined ? null : { outcome, status: 'success', final_answer_boundary: { turn_id }, final_answer_text: text } })
+        turn_id, consumption: 'consumed', terminal: text === undefined ? null : { outcome, status: 'success', final_answer_boundary: { turn_id },
+          ...typeof text === 'string' ? { final_answer_text: text } : text } })
       return turn_id
     },
-    result(id: string, text: string, outcome = 'completed', target = parent) {
+    result(id: string, text: string, outcome = 'completed', target = parent, status = 'success') {
       state.results.set(origin(id), { ok: true, contract: 'input-result-v1', origin_id: origin(id), agent_id: 'agent',
-        channel_id: target, turn_id: turn(id), consumption: 'consumed', terminal: { outcome, status: 'success',
+        channel_id: target, turn_id: turn(id), consumption: 'consumed', terminal: { outcome, status,
           final_answer_boundary: { turn_id: turn(id) }, final_answer_text: text, summary: text } })
     },
   }
@@ -742,16 +747,31 @@ test('voice_request_delivery and voice_departure_keeps_text', async t => {
 test('voice_terminal_projection', async t => {
   const f = await room(t)
   const providers = ['claude', 'codex', 'antigravity']
-  f.state.transcripts = [...providers, 'failed', 'foreign', 'running', 'child'].map((provider, n) => {
+  f.state.transcripts = [...providers, 'failed', 'foreign', 'running', 'child', 'partial'].map((provider, n) => {
     const id = snow(20 + n)
-    f.result(id, provider + ' 끝.', n === 3 ? 'failed' : 'completed', n === 4 ? snow(9) : parent)
+    if (provider === 'partial') f.result(id, '초안만 있어.', 'completed', parent, 'partial')
+    else f.result(id, provider + ' 끝.', n === 3 ? 'failed' : 'completed', n === 4 ? snow(9) : parent)
     if (n === 5) f.state.results.set(origin(id), { terminal: null })
     return { turn_id: turn(id), channel_id: channel, provider, assistant_message: '중간', events: ['도구'], dispatch_id: n === 6 ? 'task' : null }
   })
   await f.poll()
   await f.poll()
   assert.deepEqual(f.spoken.filter(x => x.endsWith('끝.')).sort(), providers.map(p => p + ' 끝.').sort())
+  assert.deepEqual(f.spoken.filter(x => x.includes('초안')), ['일부 완료됐어. 초안만 있어.'])
   assert.ok(!f.spoken.some(x => /중간|도구/.test(x)))
+})
+
+test('voice_no_reply_is_silent_only_for_anonymous_text_turns', async t => {
+  const f = await room(t)
+  await f.nameFirst('오비서한테 보고서 찾아달라고 해 줘', '보고서 검색')
+  const before = f.played.length
+  const noReply = { ...missingRecord(), answer_absence_reason: 'no_reply' }
+  f.state.active = message
+  f.settle({ to: 'agent', origin_id: origin(message) }, noReply, 'completed', parent)
+  f.settle(f.state.handoffs[0], noReply)
+  await f.poll()
+  await f.drain()
+  assert.deepEqual(f.played.slice(before), ['오비서한테 맡긴 보고서 검색 일부 완료됐어. 확인된 답은 없어.'])
 })
 
 test('voice_stop_is_fenced', async t => {
@@ -804,14 +824,84 @@ test('voice_answer_waits_for_record', async t => {
   f.state.active = id
   f.result(id, '늦은 답.')
   const done = f.state.results.get(origin(id))!
-  f.state.results.set(origin(id), { ...done, terminal: { outcome: 'completed', status: 'partial', summary: null,
-    confirmed_at: new Date().toISOString(), final_answer_text: null, final_answer_boundary: null,
-    answer_absence_reason: 'record_missing' } })
+  f.state.results.set(origin(id), { ...done, terminal: missingRecord() })
   await f.poll()
+  t.mock.timers.tick(118_999)
+  await setImmediate()
+  await f.poll()
+  assert.deepEqual(f.spoken, [])
+  Object.assign(f.state, { active: '', answer: 'status' })
+  await f.say('답이 왔어?')
+  await f.drain()
+  assert.deepEqual(f.spoken, ['끝났는데 답을 아직 못 받았어.'])
   f.state.results.set(origin(id), done)
   await f.poll()
   await f.poll()
-  assert.equal(f.spoken.filter(x => x === '늦은 답.').length, 1)
+  assert.deepEqual(f.spoken.slice(1), ['늦은 답.'])
+})
+
+test('voice_partial_waits_for_the_record_then_answers_status_without_claiming_success', async t => {
+  const f = await room(t)
+  await f.nameFirst('오비서한테 보고서 찾아달라고 해 줘', '보고서 검색')
+  const [job] = f.state.handoffs
+  f.settle(job)
+  await f.poll()
+  const start = f.played.length
+  f.settle(job, missingRecord())
+  await f.poll()
+  Object.assign(f.state, { answer: 'status', compose: (tasks: Task[]) => tasks[0].result ?? '몰라.' })
+  await f.say('답이 왔어?')
+  await f.drain()
+  t.mock.timers.tick(117_999)
+  await setImmediate()
+  f.state.answerStatus = 503
+  await f.say('보고서 검색은 어떻게 됐어?')
+  await f.drain()
+  await f.poll()
+  const waiting = f.played.slice(start)
+  t.mock.timers.tick(1)
+  await f.poll()
+  await f.drain()
+  await f.poll()
+  const announcement = f.played.slice(start + waiting.length)
+  await f.say('다시 알려 줘')
+  await f.drain()
+  const partial = '오비서한테 맡긴 보고서 검색 일부 완료됐어. 확인된 답은 없어.'
+  const pending = '오비서한테 맡긴 보고서 검색 끝났는데 답을 아직 못 받았어.'
+  const repeated = f.played.slice(start + waiting.length + announcement.length)
+  assert.deepEqual({ waiting, announcement, repeated }, {
+    waiting: [pending, pending],
+    announcement: [partial], repeated: [partial],
+  })
+})
+
+test('voice_partial_reads_only_the_same_turn_summary_and_keeps_it_for_followup', async t => {
+  const f = await room(t)
+  await f.nameFirst('오비서한테 문서 찾아달라고 해 줘', '문서 검색')
+  const summary = '한 건 찾았어. 나머지는 미확인이야.'
+  f.settle(f.state.handoffs[0], { status: 'partial', summary: summary + ' 세 번째 문장.', final_answer_text: '긴 본문.' })
+  f.state.answer = 'status'
+  await f.say('어디까지 됐어?')
+  await f.drain()
+  await f.poll()
+  assert.equal(f.played.at(-1), '오비서한테 맡긴 문서 검색 일부 완료됐어. ' + summary)
+  const log = [...f.chat.values()].join('')
+  assert.ok(log.includes('**오비서 일부 완료 · 문서 검색** ' + summary))
+  assert.equal(log.match(/일부 완료/g)?.length, 1)
+  f.state.answer = 'chat'
+  f.state.compose = tasks => tasks[0].result ?? '몰라.'
+  const before = f.played.length
+  await f.say('아까 답을 다시 읽어 줘')
+  await f.drain()
+  assert.match(f.played.slice(before).join(' '), /일부 완료.*한 건 찾았어/)
+  f.state.answer = 'research'
+  await f.say('자료 비교해 줘')
+  await f.drain()
+  f.settle(f.commands()[0], { status: 'partial', summary: '다른 요약.', final_answer_text: '다른 본문.', final_answer_boundary: { turn_id: 'other' } })
+  await f.poll()
+  await f.drain()
+  assert.equal(f.played.at(-1), '내가 맡은 일이 일부 완료됐어. 확인된 답은 없어.')
+  assert.doesNotMatch(JSON.stringify([...f.chat.values()]), /다른 요약|다른 본문/)
 })
 
 test('voice_lost_auto_receipt_recovers_the_assigned_worker_without_resending', async t => {
@@ -1686,6 +1776,11 @@ test('voice_named_agent_gets_the_request_and_its_progress_and_result_come_back_t
   f.settle(f.state.handoffs[1], '', 'failed')
   await f.poll()
   assert.match(f.played.at(-1)!, /오비서한테 맡긴 일은 실패했어/)
+  await f.say('오비서한테 일정 찾아달라고 해 줘')
+  await f.drain()
+  f.settle(f.state.handoffs.at(-1)!, '읽지 않을 답.', 'cancelled')
+  await f.poll()
+  assert.equal(f.played.at(-1), '오비서한테 맡긴 일은 실패했어. 중간에 멈췄어.')
 })
 
 test('voice_named_creative_request_reaches_only_the_called_agent_despite_split_intent', async t => {

@@ -10,6 +10,7 @@ use crate::server;
 use crate::services;
 
 use super::VERSION;
+use super::systemd::{check_wsl_restart, systemctl_user};
 pub(crate) const AGENTDESK_DCSERVER_LAUNCHD_LABEL: &str = "com.agentdesk.release";
 #[cfg(target_os = "macos")]
 pub(crate) const AGENTDESK_DCSERVER_TMUX_FALLBACK_SESSION: &str =
@@ -129,28 +130,20 @@ pub fn kickstart_launchd_job(_label: &str) -> bool {
 
 const SYSTEMD_SERVICE_NAME: &str = "agentdesk-dcserver";
 
-fn systemctl_user(args: &[&str]) -> bool {
-    if config::test_instance::environment::refuse_service_management().is_err() {
-        return false;
-    }
-    std::process::Command::new("systemctl")
-        .arg("--user")
-        .args(args)
-        .arg(SYSTEMD_SERVICE_NAME)
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
 pub fn is_systemd_service_active() -> bool {
-    cfg!(target_os = "linux") && systemctl_user(&["is-active", "--quiet"])
+    cfg!(target_os = "linux") && systemctl_user(&["is-active", "--quiet", SYSTEMD_SERVICE_NAME])
 }
 
 pub fn is_systemd_service_enabled() -> bool {
-    cfg!(target_os = "linux") && systemctl_user(&["is-enabled", "--quiet"])
+    cfg!(target_os = "linux") && systemctl_user(&["is-enabled", "--quiet", SYSTEMD_SERVICE_NAME])
 }
 
 pub fn restart_systemd_service() -> bool {
-    cfg!(target_os = "linux") && systemctl_user(&["restart"])
+    cfg!(target_os = "linux")
+        && check_wsl_restart()
+            .inspect_err(|error| eprintln!("{error}"))
+            .is_ok()
+        && systemctl_user(&["restart", SYSTEMD_SERVICE_NAME])
 }
 
 pub fn restart_systemd_dcserver_and_verify(timeout: Duration) -> Result<(), String> {
@@ -360,6 +353,7 @@ pub fn handle_restart_dcserver(
     use services::chat::restart_report::{RestartAttempt, restart_report_context_from_env};
 
     config::test_instance::environment::refuse_service_management()?;
+    check_wsl_restart()?;
     let report_context = report_context_override.or_else(restart_report_context_from_env);
     if report_context.is_none() {
         eprintln!(
