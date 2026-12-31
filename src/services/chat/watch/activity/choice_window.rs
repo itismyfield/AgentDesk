@@ -33,12 +33,16 @@ pub(in crate::services::chat) fn screen_question(
     Ok(visible_menu(provider, core, status)?.map(|(question, _)| question))
 }
 
+const CLAUDE_LIMIT: &str = "What do you want to do?";
+
 fn visible_menu(
     provider: &str,
     core: &CoreExecution,
     status: &Osc7501Record,
 ) -> Result<Option<(WindowQuestion, usize)>, HostError> {
-    let Some(stamp) = status.window_stamp().filter(|_| status.rests()) else {
+    let dialog = provider == "claude" && status.kind.is_none() && status.says("dialog open");
+    let readable = status.rests() || dialog;
+    let Some(stamp) = status.window_stamp().filter(|_| readable) else {
         return Ok(None);
     };
     let screen = core.host().visible_screen(core.session())?;
@@ -62,6 +66,25 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
             r"((?: *(?:❯ )?[1-9]\. +\S[^\n]*\n){2,9})",
             r"(?: *(?:[^\s0-9❯][^\n]*)?\n)*",
             r" *↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\s*\z"
+        ))
+        .unwrap()
+    });
+    static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^ *(What do you want to do\?) *\n\s*?",
+            r"((?: *(?:❯ )?[1-9]\. +\S[^\n]*\n(?: {5,}\S[^\n]*\n)*){0,8}?",
+            r" *(?:❯ )?[1-9]\. +(?:Stop and wait for limit to reset|Wait here, then continue)[^\n]*\n",
+            r"(?: {5,}\S[^\n]*\n)*(?: *(?:❯ )?[1-9]\. +\S[^\n]*\n(?: {5,}\S[^\n]*\n)*){0,8})",
+            r"\s*enter to confirm · esc to cancel\s*\z"
+        ))
+        .unwrap()
+    });
+    static PAUSED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^ *(Session paused *\n\s*\S[^\n]*safeguards flagged this (?:message|session)\.[^\n]*\n",
+            r"(?: *\n| +[^\s❯][^\n]*\n){0,12}?)",
+            r"( *(?:❯ )?1\. Switch to \S[^\n]*\n *(?:❯ )?2\. Edit prompt and retry[^\n]*\n)",
+            r"\s*enter to confirm · esc to cancel\s*\z"
         ))
         .unwrap()
     });
@@ -102,7 +125,10 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
     });
     let numbered = provider != ProviderKind::Antigravity.as_str();
     let menu = match provider {
-        "claude" => CLAUDE.captures(screen),
+        "claude" => CLAUDE
+            .captures(screen)
+            .or_else(|| LIMIT.captures(screen))
+            .or_else(|| PAUSED.captures(screen)),
         "codex" => CODEX.captures(screen).or_else(|| EFFORT.captures(screen)),
         _ if !numbered => AGY.captures(screen),
         _ => None,
@@ -114,6 +140,7 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
         return None;
     };
     let mut options: Vec<(String, String)> = Vec::new();
+    let mut label_at = 0;
     for (_, line) in rows() {
         let row = line.trim().trim_start_matches(cursor).trim_start();
         if !numbered {
@@ -123,18 +150,25 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
         }
         let Some(text) = row.strip_prefix(&format!("{}. ", options.len() + 1)) else {
             let (label, about) = options.last_mut()?;
-            let wraps_label = !line.starts_with("      ");
+            let text = line.trim_start();
+            let wraps_label = line.len() - text.len() <= label_at;
             let wrapped = if wraps_label { label } else { about };
             wrapped.push(' ');
-            wrapped.push_str(line.strip_prefix("     ")?.trim());
+            wrapped.push_str(text.trim_end());
             continue;
         };
         let text = text.trim_start();
+        label_at = line.trim_end().chars().count() - text.chars().count();
         let (label, about) = text.split_once("  ").unwrap_or((text, ""));
         options.push((label.to_owned(), about.trim_start().to_owned()));
     }
     let question = ChoiceRequest::Question {
-        title: menu[1].to_owned(),
+        title: menu[1]
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
         options,
         multiple: false,
     };
@@ -162,6 +196,22 @@ impl ChoiceWindow {
                         && r.status_id.is_none()
                         && r.says("trust this folder"))
         })
+    }
+
+    pub fn takes_button(&self, label: &str) -> bool {
+        let title = self.question.as_ref().map(|q| &q.request.2);
+        let limit = self.owner.provider == "claude"
+            && self.reads_screen()
+            && matches!(title, Some(ChoiceRequest::Question { title, .. }) if title == CLAUDE_LIMIT);
+        let lower = label.to_lowercase();
+        let billed = ["usage", "credit", "plan"]
+            .iter()
+            .any(|w| lower.contains(w));
+        !limit
+            || lower == "stop and wait for limit to reset"
+            || lower.starts_with("wait here, then continue")
+            || lower.ends_with("continue automatically")
+            || lower.starts_with("switch to ") && !billed
     }
 
     pub fn answers_with(&self, input: QuestionInput) -> bool {

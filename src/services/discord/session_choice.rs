@@ -493,6 +493,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             multiple,
         } => {
             let mut labels = Vec::new();
+            let mut terminal_only = false;
             let mut text = format!("{title}\n");
             for (at, (label, about)) in options.into_iter().enumerate() {
                 let (name, detail) = if window.owner.provider == ProviderKind::Antigravity.as_str()
@@ -510,6 +511,8 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 text.push_str(&format!("\n{number}. {name}{dash}{detail}"));
                 if multiple {
                     labels.push(label);
+                } else if !window.takes_button(&label) {
+                    terminal_only = true;
                 } else {
                     prompt.choices.push(Answer::Option(number, label));
                 }
@@ -528,6 +531,8 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 prompt.kept = keep_choice_request(&window.nonce, &id);
                 if multiple {
                     "계속하려면 메뉴에서 해당하는 항목을 모두 골라 주세요."
+                } else if terminal_only {
+                    "계속하려면 아래 버튼에서 하나를 골라 주세요. 버튼이 없는 항목은 결제나 계정 확인이 필요할 수 있어 터미널에서만 골라 주세요."
                 } else {
                     "계속하려면 아래 버튼에서 하나를 골라 주세요."
                 }
