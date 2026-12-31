@@ -78,6 +78,7 @@ mod submission {
                 | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
                 | IntakeBlockedReason::AttachmentUnavailable { .. }
                 | IntakeBlockedReason::StreamRequired
+                | IntakeBlockedReason::ChannelUnknown { .. }
                 | IntakeBlockedReason::ExternalSessionUnbound
                 | IntakeBlockedReason::WriterStartupFailed
         )
