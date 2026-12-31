@@ -3,7 +3,10 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::dashboard_users::{OWNER, seat_owner};
-use super::user_sessions::{DmState, PAIRING_LIMIT, Pairing, PairingState, pairing_columns};
+use super::user_sessions::{
+    Pairing, PairingFor, PairingState, announce, expire_pairings, free_code, pairing_columns,
+    retry_after, still_usable,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -102,19 +105,7 @@ pub async fn open_pairing(
     let owner = owner.to_string();
     let mut tx = pool.begin().await?;
     seat_owner(&mut tx, &owner).await?;
-    sqlx::query(
-        "DELETE FROM mobile_pairings
-         WHERE expires_at <= NOW() AND created_at <= NOW() - INTERVAL '10 minutes'",
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "UPDATE mobile_pairings SET state = 'expired'
-         WHERE state IN ('pending', 'approved') AND (expires_at <= NOW() OR discord_user_id <> $1)",
-    )
-    .bind(&owner)
-    .execute(&mut *tx)
-    .await?;
+    expire_pairings(&mut tx, PairingFor::Mobile, Some(&owner)).await?;
     let keys: Vec<&str> = [Some(asked.key_thumbprint), asked.linked_thumbprint]
         .into_iter()
         .flatten()
@@ -156,43 +147,25 @@ pub async fn open_pairing(
     .bind(asked.linked_thumbprint)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(HeldPairing { pairing, same }) = held {
-        if pairing.state == PairingState::Approved || pairing.dm_state != DmState::Failed {
-            tx.commit().await?;
-            return Ok(if same {
-                Opened::Waiting(pairing)
-            } else {
-                Opened::Conflict
-            });
-        }
-        sqlx::query("UPDATE mobile_pairings SET state = 'expired' WHERE pairing_id = $1")
-            .bind(pairing.pairing_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    let (recent, retry_after): (i64, Option<i64>) = sqlx::query_as(
-        "SELECT COUNT(*),
-                CEIL(EXTRACT(EPOCH FROM MIN(created_at) + INTERVAL '10 minutes' - NOW()))::BIGINT
-         FROM (SELECT created_at FROM mobile_pairings
-               WHERE created_at > NOW() - INTERVAL '10 minutes'
-               ORDER BY created_at DESC LIMIT $1) recent",
-    )
-    .bind(PAIRING_LIMIT)
-    .fetch_one(&mut *tx)
-    .await?;
-    if recent >= PAIRING_LIMIT {
+    if let Some(HeldPairing { pairing, same }) = held
+        && still_usable(&mut tx, PairingFor::Mobile, &pairing).await?
+    {
         tx.commit().await?;
-        let retry_after = retry_after.unwrap_or(1).max(1);
+        return Ok(if same {
+            Opened::Waiting(pairing)
+        } else {
+            Opened::Conflict
+        });
+    }
+    if let Some(retry_after) = retry_after(&mut tx, PairingFor::Mobile, None).await? {
+        tx.commit().await?;
         return Ok(Opened::Limited { retry_after });
     }
+    let code = free_code(&mut tx, PairingFor::Mobile).await?;
     let created: Pairing = sqlx::query_as(concat!(
         "INSERT INTO mobile_pairings (pairing_id, key_thumbprint, linked_thumbprint, device_name,
                                       display_code, user_id, discord_user_id, expires_at)
-         SELECT $1, $2, $3, $4, code, $5, $6, NOW() + INTERVAL '5 minutes'
-         FROM generate_series(10, 99) code
-         WHERE NOT EXISTS (SELECT 1 FROM mobile_pairings other
-                           WHERE other.state = 'pending' AND other.display_code = code)
-         ORDER BY RANDOM() LIMIT 1 RETURNING ",
+         VALUES ($1, $2, $3, $4, $7, $5, $6, NOW() + INTERVAL '5 minutes') RETURNING ",
         pairing_columns!()
     ))
     .bind(Uuid::new_v4())
@@ -201,12 +174,10 @@ pub async fn open_pairing(
     .bind(asked.device_name)
     .bind(OWNER)
     .bind(&owner)
+    .bind(code)
     .fetch_one(&mut *tx)
     .await?;
-    sqlx::query("SELECT pg_notify('adk_user_pairing', '')")
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
+    announce(tx).await?;
     Ok(Opened::Created(created))
 }
 
