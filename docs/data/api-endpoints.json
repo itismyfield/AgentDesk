@@ -2253,7 +2253,7 @@
   },
   {
     "category": "dispatches",
-    "description": "List sessions",
+    "description": "List open sessions. sessions[].model reports the most recent model explicitly requested for a turn. A turn without a model leaves the previous value unchanged.",
     "method": "GET",
     "path": "/api/sessions",
     "subcategory": "sessions"
@@ -4037,7 +4037,7 @@
   },
   {
     "category": "queue",
-    "description": "List the waiting mailbox inputs of a channel: the same inputs the /cancel-queued autocomplete offers (message_id, author_kind user|bot|synthetic, queued_at_ms, source queued|retained). Read-only.",
+    "description": "List the waiting mailbox inputs of a channel: the same inputs the /cancel-queued autocomplete offers (message_id, author_kind user|bot|synthetic, queued_at_ms, source queued|retained). count is the number of inputs, including queued delegations. Read-only.",
     "example": {
       "request": {
         "path": {
