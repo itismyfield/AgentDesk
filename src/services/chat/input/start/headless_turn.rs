@@ -182,7 +182,9 @@ pub async fn start_reserved_headless_turn_admitted(
     let target_channel = expected_parent
         .or_else(|| early_thread_parent.as_ref().map(|p| p.0))
         .unwrap_or(channel_id);
-    if let (Some(pool), Some(role)) = (&shared.pg_pool, &role_binding)
+    if provider != shared.provider
+        && shared.provider.is_supported()
+        && let (Some(pool), Some(role)) = (&shared.pg_pool, &role_binding)
         && let Some(bound) = crate::db::agents::load_agent_channel_bindings_pg(pool, &role.role_id)
             .await
             .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
@@ -190,25 +192,7 @@ pub async fn start_reserved_headless_turn_admitted(
             .sole_channel()
             .is_some_and(|id| crate::config::channel_snowflake(id) == Some(target_channel.get()))
     {
-        let switching = if target_channel == channel_id {
-            bound.previous.is_some()
-        } else {
-            crate::db::agents::channel_selection(pool, channel_id.get())
-                .await
-                .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
-                .is_some_and(|(_, previous)| previous.is_some())
-        };
-        if switching {
-            if let Some(owner) = owner.take() {
-                owner.hold_before_submit("provider_switch_pending").await;
-            }
-            return Err(HeadlessTurnStartError::Conflict(
-                "provider_switch_pending".into(),
-            ));
-        }
-        if shared.provider.is_supported() {
-            provider = shared.provider.clone();
-        }
+        provider = shared.provider.clone();
     }
     if provider != shared.provider {
         return Err(reject(

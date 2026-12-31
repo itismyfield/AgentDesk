@@ -160,7 +160,7 @@ impl AgentChannelBindings {
     }
 
     pub fn resolved_primary_provider_kind(&self) -> Option<ProviderKind> {
-        if let Some(selected) = &self.selected {
+        if let Some(selected) = self.previous.as_ref().or(self.selected.as_ref()) {
             return Some(selected.clone());
         }
         if self.retired_provider().is_none()
@@ -209,7 +209,7 @@ impl AgentChannelBindings {
     }
 
     pub fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind> {
-        if let Some(selected) = &self.selected
+        if let Some(selected) = self.previous.as_ref().or(self.selected.as_ref())
             && self.sole_channel().is_some_and(&matches)
         {
             return Some(selected.clone());

@@ -2276,14 +2276,98 @@ fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
         use crate::domain::provider::ProviderKind::{Claude, Codex};
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let (data, _registry) = receiver_with_codex(&pool).await;
+        use crate::services::chat::queue::input_owner::drive::{
+            claim_turn, grant_stalled_for_tests,
+        };
+        use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+        use crate::services::turn_orchestrator::{ChannelMailboxHandle, test_support::queue_item};
+
+        async fn run_once(mailbox: ChannelMailboxHandle, id: u64) {
+            let front = grant_stalled_for_tests(mailbox.clone(), COMMAND_CHANNEL)
+                .await
+                .unwrap();
+            assert_eq!(front.1.message_id, id);
+            let claim = claim_turn(&mailbox, id, &front).await.unwrap().unwrap();
+            mailbox
+                .v2_request(move |slot| {
+                    slot.as_mut()
+                        .unwrap()
+                        .complete_claimed_locally((claim.front(), claim.number()), 0)
+                        .map_err(|e| format!("{e:?}"))
+                })
+                .await
+                .unwrap();
+            assert!(
+                grant_stalled_for_tests(mailbox, COMMAND_CHANNEL)
+                    .await
+                    .is_none()
+            );
+        }
+
+        let (data, registry) = receiver_with_codex(&pool).await;
+        let _ = data.shared.http.cached_bot_token.set(data.token.clone());
+        registry
+            .register("claude".into(), data.shared.clone())
+            .await;
         let channel = ChannelId::new(COMMAND_CHANNEL);
+        let old = data.shared.mailbox(channel);
+        old.v2_ensure_channel(&data.shared.queue_persistence_context(&Claude), channel)
+            .await
+            .unwrap();
+        let api = SYNTHETIC_KEY_BASE + 1;
+        old.v2_admit_ticket_with_context(
+            queue_item(COMMAND_CHANNEL, api, 7, 1, "queued"),
+            "queued".into(),
+            json!({"origin":"headless","source":"api","request_owner":7,"is_dm":false}),
+        )
+        .await
+        .unwrap();
+        let gate = crate::services::tui_o::ownership::gate("claude");
+        gate.acquired();
         data.choose(channel, &Codex, std::future::ready(Ok(())))
             .await
             .unwrap();
-        finish_switch(&pool, channel.get(), &Claude, &Codex)
+        assert_eq!(
+            channel_selection(&pool, channel.get()).await.unwrap(),
+            Some((Codex, Some(Claude)))
+        );
+        let bound = crate::db::agents::load_agent_channel_bindings_pg(&pool, "commands")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bound.resolved_primary_provider_kind(), Some(Claude));
+        assert_eq!(bound.provider_for_request(None, |_| true), Some(Claude));
+        assert_eq!(
+            bound.provider_for_request(Some(&Codex), |_| true),
+            Some(Codex)
+        );
+        run_once(old, api).await;
+        data.shared.transfer_waiting(channel).await.unwrap();
+        gate.lost();
+        assert_eq!(
+            channel_selection(&pool, channel.get()).await.unwrap(),
+            Some((Codex, None))
+        );
+
+        let message = COMMAND_CHANNEL + 1;
+        let next = data
+            .selected(channel, channel, false, Some(message))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.provider, Codex);
+        let new = next.shared.mailbox(channel);
+        new.v2_ensure_channel(&next.shared.queue_persistence_context(&Codex), channel)
             .await
             .unwrap();
+        new.v2_admit_ticket(
+            queue_item(COMMAND_CHANNEL, message, 7, 1, "next"),
+            "next".into(),
+        )
+        .await
+        .unwrap();
+        run_once(new, message).await;
+
         let resume = async {
             data.shared
                 .session_transition_locks

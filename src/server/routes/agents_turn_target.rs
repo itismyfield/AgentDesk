@@ -160,7 +160,7 @@ pub async fn delegation_requester(
         return Err(target_error(StatusCode::BAD_REQUEST, "delegation_required"));
     }
     let agent = requester.trim();
-    resolve_target(pool, Some(registry), agent, None, Some(raw), true)
+    resolve_agent_turn_target(pool, Some(registry), agent, None, Some(raw))
         .await
         .map(Some)
 }
@@ -425,25 +425,6 @@ pub async fn resolve_agent_turn_target(
     provider_override: Option<&str>,
     channel_override: Option<&str>,
 ) -> Result<AgentTurnTarget, (StatusCode, Json<serde_json::Value>)> {
-    resolve_target(
-        pool,
-        registry,
-        id,
-        provider_override,
-        channel_override,
-        false,
-    )
-    .await
-}
-
-async fn resolve_target(
-    pool: &sqlx::PgPool,
-    registry: Option<&HealthRegistry>,
-    id: &str,
-    provider_override: Option<&str>,
-    channel_override: Option<&str>,
-    requester: bool,
-) -> Result<AgentTurnTarget, (StatusCode, Json<serde_json::Value>)> {
     match crate::services::agents::query::agent_exists_pg(pool, id).await {
         Ok(true) => {}
         Ok(false) => return Err(target_error(StatusCode::NOT_FOUND, "agent not found")),
@@ -485,9 +466,6 @@ async fn resolve_target(
         if let Some((selected, _)) = choice {
             bindings.selected = Some(selected);
         }
-    }
-    if requester && bindings.previous.is_some() {
-        bindings.selected = bindings.previous.take();
     }
     if let Some(raw) = thread {
         return thread::resolve(registry, &bindings, id, provider_override, raw).await;
