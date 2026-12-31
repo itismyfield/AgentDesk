@@ -140,6 +140,13 @@ impl HostedObservation {
             .then_some(record)
     }
 
+    pub fn disconnected_managed(&self) -> Option<&HostedExecution> {
+        self.disconnected_retired().filter(|record| {
+            record.external().is_none()
+                && (record.direct || record.location.is_some() || record.expected.is_none())
+        })
+    }
+
     pub async fn reread_live_pg(
         &self,
         pool: &PgPool,
@@ -420,7 +427,7 @@ pub async fn install_pending_pg(
     next: HostedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_install(&observed.record, next)?;
-    compare_and_set_pg(pool, observed, &next, None).await
+    compare_and_set_pg(pool, observed, &next, None, false).await
 }
 
 pub async fn record_launch_evidence_pg(
@@ -441,7 +448,7 @@ pub async fn record_launch_evidence_pg(
         fill_once(&mut next.location, location)?;
     }
     fill_once(&mut next.expected, expected)?;
-    compare_and_set_pg(pool, observed, &next, None).await
+    compare_and_set_pg(pool, observed, &next, None, false).await
 }
 
 pub async fn bind_pg(
@@ -492,7 +499,8 @@ pub async fn bind_published_source_pg(
             .await
             .map_err(|error| HostedTransitionError::Database(error.to_string()))?;
     let database = |error: sqlx::Error| HostedTransitionError::Database(error.to_string());
-    if compare_and_set_pg(&mut *tx, observed, &next, None).await? != HostedCasOutcome::Written
+    if compare_and_set_pg(&mut *tx, observed, &next, None, false).await?
+        != HostedCasOutcome::Written
         || !resume_plan::complete_operator_bind_pg(
             &mut tx,
             observed.session_id,
@@ -536,7 +544,22 @@ pub async fn retire_turn_pg<'e>(
         execution_nonce,
         HostedState::Retired,
     )?;
-    compare_and_set_pg(executor, observed, &next, ended_dispatch).await
+    compare_and_set_pg(executor, observed, &next, ended_dispatch, false).await
+}
+
+pub async fn retire_before_disconnect_pg(
+    pool: &PgPool,
+    observed: &HostedObservation,
+    owner: &HostedOwner,
+    execution_nonce: &str,
+) -> Result<HostedCasOutcome, HostedTransitionError> {
+    let next = plan_state_change(
+        &observed.record,
+        owner,
+        execution_nonce,
+        HostedState::Retired,
+    )?;
+    compare_and_set_pg(pool, observed, &next, None, true).await
 }
 
 fn plan_install(
@@ -627,6 +650,7 @@ async fn compare_and_set_pg<'e>(
     observed: &HostedObservation,
     next: &HostedExecution,
     ended_dispatch: Option<Option<&str>>,
+    defer_disconnect: bool,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     if !next.is_consistent() {
         return Err(HostedTransitionError::Incomplete);
@@ -637,7 +661,7 @@ async fn compare_and_set_pg<'e>(
     let updated = sqlx::query(
         "UPDATE sessions SET hosted_execution = $2, (status, active_dispatch_id) = (
             SELECT CASE WHEN terminal THEN 'disconnected'
-                        WHEN status = 'idle' THEN session_idle_status(sessions, $2)
+                        WHEN status = 'idle' AND NOT $9::BOOLEAN THEN session_idle_status(sessions, $2)
                         ELSE sessions.status END,
                    CASE WHEN terminal THEN NULL ELSE sessions.active_dispatch_id END
             FROM (SELECT $7::BOOLEAN AND (active_dispatch_id IS NULL OR active_dispatch_id = $8::TEXT)
@@ -658,6 +682,7 @@ async fn compare_and_set_pg<'e>(
     .bind(&next.owner.channel_id)
     .bind(ended_dispatch.is_some())
     .bind(ended_dispatch.flatten())
+    .bind(defer_disconnect)
     .execute(executor)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;

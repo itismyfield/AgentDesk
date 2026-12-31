@@ -274,7 +274,11 @@ impl IdleTargets {
         };
         #[cfg(not(all(unix, any(test, feature = "test-support"))))]
         let ended = clear_idle(runtime, &clear, actor, routed).await?;
-        let ordered = self.ordered(clear, ended)?;
+        self.ordered(clear, ended).await
+    }
+
+    async fn ordered(&mut self, ids: Vec<u64>, proofs: Vec<IdleOutcome>) -> IdleResult {
+        let ordered = self.order_proofs(ids, proofs)?;
         for (&channel, (mailbox, expected)) in &self.queued {
             let proof = mailbox
                 .v2_request(|slot| slot.as_ref().ok_or("no queue")?.routed_items().map(|p| p.0));
@@ -288,7 +292,7 @@ impl IdleTargets {
         Ok(ordered)
     }
 
-    fn ordered(&mut self, ids: Vec<u64>, proofs: Vec<IdleOutcome>) -> IdleResult {
+    fn order_proofs(&mut self, ids: Vec<u64>, proofs: Vec<IdleOutcome>) -> IdleResult {
         if ids.len() != proofs.len() {
             return Err(true.into());
         }
@@ -323,6 +327,7 @@ async fn routed_queue(
     IdleClear(_, shared): IdleClear<'_>,
     channel: u64,
     old: &str,
+    local_relay: bool,
 ) -> Result<(ChannelMailboxHandle, String, Vec<i64>)> {
     use crate::services::chat::input::dispatch::replay_admission::discord_input;
     let mailbox = shared.mailbox(channel.into());
@@ -336,12 +341,17 @@ async fn routed_queue(
         let sources = item.source_message_ids;
         let input = discord_input(provider, channel, item.message_id, sources, &item.text);
         let found: Vec<i64> = sqlx::query_scalar("SELECT d.id FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id
-             JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation
+             LEFT JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation
              WHERE r.replay_disposition='registered_not_started' AND r.replay_request_key=$1 AND r.user_text=$2 AND r.replay_source_message_ids=$3
-             AND r.provider=d.provider AND r.channel_id=d.channel_id AND d.provider=$5 AND d.channel_id=$6 AND o.status='active' AND o.routing_cleanup IS NULL
-             AND d.routing_state='admitted' AND d.target_instance_id=$4 AND d.owner_instance_id=$4 AND d.status IN ('done','spawned') LIMIT 2")
+             AND r.provider=d.provider AND r.channel_id=d.channel_id AND d.provider=$5 AND d.channel_id=$6
+             AND (d.routing_state='held' AND d.status='unknown' AND d.claim_owner IS NULL
+               OR d.routing_state='admitted' AND d.target_instance_id=$4 AND d.owner_instance_id=$4
+                 AND o.status='active' AND o.routing_cleanup IS NULL
+                 AND (d.status IN ('pending','claimed','accepted','spawned') OR d.status='done' AND
+                   ($7 OR r.replay_preserved->'queued'=jsonb_build_object(
+                     'delivery',d.id,'owner',d.owner_instance_id,'generation',d.owner_generation,'front',NULL)))) LIMIT 2")
             .bind(input.request_key).bind(input.original_text).bind(input.sources).bind(old)
-            .bind(provider).bind(input.channel).fetch_all(&mut *db).await?;
+            .bind(provider).bind(input.channel).bind(local_relay).fetch_all(&mut *db).await?;
         ensure!(found.len() == 1 && !deliveries.contains(&found[0]));
         deliveries.push(found[0]);
     }
@@ -392,11 +402,10 @@ async fn check_idle(
         .v2_ensure_channel(&persistence, channel)
         .await
         .map_err(|_| blocked("queue_load"))?;
-    let local = moving && old == crate::config::session_hosts::local_node().as_deref();
     let queued = match mailbox_idle(&mailbox, None, false).await {
         Ok(()) => false,
         Err("cancel_token") => return Ok(None),
-        Err("v2_queue") if local && uses_relay(&shared.provider, channel.get()) => true,
+        Err("v2_queue") if moving => true,
         Err(why) => return Err(blocked(why).into()),
     };
     let transition = shared.session_transition_locks.lock(channel);
@@ -425,9 +434,14 @@ async fn idle_targets(
         }
         if let Some((attached, waiting)) = idle {
             if waiting {
-                let (mailbox, snapshot, deliveries) = routed_queue(tx, runtime, channel, old)
-                    .await
-                    .map_err(|_| IdleBlock::new(channel, "unproven"))?;
+                let relay = Some(old) == crate::config::session_hosts::local_node().as_deref()
+                    && uses_relay(&runtime.1.provider, channel);
+                let (mailbox, snapshot, deliveries) =
+                    routed_queue(tx, runtime, channel, old, relay)
+                        .await
+                        .map_err(|_| {
+                            IdleBlock::new(channel, if relay { "unproven" } else { "v2_queue" })
+                        })?;
                 targets.queued.insert(channel, (mailbox, snapshot));
                 targets.deliveries.insert(channel, deliveries);
             }
@@ -524,13 +538,22 @@ async fn clear(
     }
     let proofs =
         serde_json::from_value::<IdleResult>(body).map_err(|_| blocked("invalid_reply"))??;
+    let gateway = std::mem::take(&mut targets.deliveries);
     targets.deliveries = deliveries
         .as_deref()
         .map(serde_json::from_str)
         .transpose()
         .map_err(|_| true)?
         .unwrap_or_default();
-    targets.ordered(ids, proofs)
+    for (channel, ids) in gateway {
+        let remote = targets.deliveries.entry(channel).or_default();
+        for id in ids {
+            if !remote.contains(&id) {
+                remote.push(id);
+            }
+        }
+    }
+    targets.ordered(ids, proofs).await
 }
 
 pub async fn apply(
@@ -669,7 +692,10 @@ pub async fn apply(
     }
     ensure!(targets.deliveries.is_empty());
     tx.commit().await?;
-    targets.release().await;
+    if target != crate::services::cluster::node_registry::resolve_self_instance_id_without_config()
+    {
+        targets.release().await;
+    }
     use crate::services::session_host::thread_host::observe_home;
     observe_home(parent, saved.revision, saved.home_instance_id.clone());
     match homes::read(pool, id).await {

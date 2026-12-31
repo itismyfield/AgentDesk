@@ -231,7 +231,7 @@ impl OwnedGroup {
         self.runs().map(|runs| !runs)
     }
 
-    fn runs(&self) -> io::Result<bool> {
+    pub(crate) fn runs(&self) -> io::Result<bool> {
         let member = |line: &str| {
             let mut fields = line.split_whitespace();
             let mut id = || fields.next()?.parse::<i32>().ok();

@@ -205,6 +205,16 @@ impl HostedExecution {
                 .is_none_or(|launch| launch.host == RETIRED_HOST)
     }
 
+    pub fn retired_without_evidence(&self) -> bool {
+        self.state == HostedState::Retired
+            && self.external().is_none()
+            && self.expected.is_none()
+            && self
+                .location
+                .as_ref()
+                .is_none_or(|at| at.execution_node == self.owner.owner_node)
+    }
+
     pub fn bound_as(&self, current: &Self) -> bool {
         if self.state != HostedState::Pending || current.state != HostedState::Bound {
             return false;

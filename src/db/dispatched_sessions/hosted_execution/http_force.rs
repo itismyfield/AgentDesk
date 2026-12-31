@@ -41,6 +41,8 @@ pub async fn disconnect_retired_pg(
            AND hosted_execution->'owner'->>'owner_node' = $7
            AND hosted_execution->'owner'->>'runtime_root' = $8
            AND (active_dispatch_id IS NULL OR active_dispatch_id = $9::TEXT)
+           AND COALESCE(active_children,0)=0
+           AND NOT EXISTS (SELECT FROM sessions child WHERE child.parent_session_id=$1 AND child.closed_at IS NULL)
            AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)",
     )
     .bind(session_id)

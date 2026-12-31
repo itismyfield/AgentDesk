@@ -10,6 +10,8 @@ use crate::services::tui_o::{
     channel_policy::BootChannels, cutover, shadow::ShadowProvider, store::OStore, writer::host,
 };
 
+mod direct;
+
 const PARENT: u64 = 4242;
 
 async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
@@ -93,7 +95,7 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         let turn = world.try_turn().unwrap();
         let child = turn.channel;
         let channel = child.to_string();
-        let pool = &world.site.pool;
+        let pool = &world.site.pool.clone();
         ready_input_worker(pool, node, provider).await;
         let kind = ProviderKind::from_str(provider).unwrap();
         let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -187,6 +189,18 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
             world.site.get("/projects/remote").await["project"]["control"],
             "stopped"
         );
+        cleanup::advance_pending(pool, provider).await.unwrap();
+        assert!(claim().await.unwrap().is_none());
+        wake_worker(&world).await;
+        assert!(world.quiet());
+        world
+            .site
+            .done(
+                "POST",
+                "/projects/remote/resume",
+                json!({"reason":"입력 재개"}),
+            )
+            .await;
         drop(first);
         let _restart = boot();
         let io = chat::outbound::channel::turn_io(&world.discord.http);
@@ -232,7 +246,6 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         }
         cleanup::advance_pending(pool, provider).await.unwrap();
         assert!(claim().await.unwrap().is_none());
-        wake_worker(&world).await;
         assert!(world.quiet());
         world.site.close().await;
     }
@@ -425,7 +438,8 @@ IFS= read -r request && printf '%s\n' "$request" >> "$0.started"
     if !matches!(fault, Some(StartFault::Adapter)) {
         program(
             "acp-agents/node_modules/.bin/claude-agent-acp",
-            r#"exec "$CLAUDE_CODE_EXECUTABLE""#,
+            r#"printf 'start\n' >> "$CLAUDE_CODE_EXECUTABLE.invoked"
+exec "$CLAUDE_CODE_EXECUTABLE""#,
         );
     }
     crate::services::agy_acp::CLAUDE_CLI
@@ -439,9 +453,8 @@ IFS= read -r request && printf '%s\n' "$request" >> "$0.started"
 async fn resume_thread(fault: Option<StartFault>) {
     let (mut world, config) = remote_stage("claude", PARENT).await;
     chat::local_api::init(world.port, Some(world.site.pool.clone()));
-    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
-    let boot = || cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
-    let first = boot();
+    crate::config::session_hosts::install(&config).unwrap();
+    let first = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     world.busy.store(true, Ordering::SeqCst);
     wake_worker(&world).await;
     let path = "/projects/remote";
@@ -478,7 +491,7 @@ async fn resume_thread(fault: Option<StartFault>) {
     .unwrap();
     assert_eq!(world.runs(&item).await[0]["outcome"], "cancelled");
     drop(first);
-    let _restarted = boot();
+    crate::services::tui_o::channel_policy::install(&config).unwrap();
     let root = crate::config::runtime_root().unwrap();
     let _cli = claude_fixture(&root, fault.as_ref());
     let _rest = chat::test_fixtures::rest_for_test(world.discord.http.clone());
@@ -573,6 +586,7 @@ async fn resume_thread(fault: Option<StartFault>) {
         assert_eq!(card["item"]["status"], "failed");
         assert_eq!(card["item"]["waiting"]["text"], why);
         assert_eq!(world.runs(&item).await.len(), 2);
+        assert!(!root.join("claude.invoked").try_exists().unwrap());
         assert!(!root.join("claude.started").try_exists().unwrap());
         let mailbox = shared.mailbox(child.into());
         assert!(
@@ -617,7 +631,15 @@ async fn resume_thread(fault: Option<StartFault>) {
                 .count(),
             1
         );
+        assert!(
+            chat::queue::waiting_inputs::list_waiting_inputs(&shared.mailbox(child.into()))
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
+    let invoked = std::fs::read_to_string(root.join("claude.invoked")).unwrap();
+    assert_eq!(invoked.lines().count(), 1);
     writer.stop_and_join().await.unwrap();
     world.site.close().await;
 }
@@ -640,6 +662,15 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
         store.read_init(child).unwrap().unwrap().policy_parent,
         Some(PARENT)
     );
+    let (parent, direct) = tokio::task::spawn_blocking(move || {
+        use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};
+        let parent = cutover::writer_policy_channel(child);
+        let direct = matches!(recorded_seat(child, parent), Some(RecordedSeat::Direct));
+        (parent, direct)
+    })
+    .await
+    .unwrap();
+    assert_eq!((parent, direct), (PARENT, true));
     let received = poll_within(
         async || {
             let line =
@@ -654,8 +685,11 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
     let received = match received {
         Ok(request) => request,
         Err(error) => {
+            use adk_chat::services::chat::input::start::test_support::owner_input::OwnerTurn;
+            let invoked = root.join("claude.invoked").try_exists().unwrap();
+            let delivery = OwnerTurn::drive_results(child);
             panic!(
-                "{error}, state={}, outcome={}, reason={}",
+                "{error}, Claude adapter invoked={invoked}, delivery={delivery:?}, state={}, outcome={}, reason={}",
                 run["state"], run["outcome"], run["evidence"]["error"]
             )
         }

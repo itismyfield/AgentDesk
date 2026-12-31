@@ -267,7 +267,11 @@ impl ThreadTurnRuntime {
         {
             return Ok(match record {
                 HostedRecord::Known(row) if row.state == HostedState::Bound => {
-                    ThreadHost::Live { channel_name }
+                    match session_host::registry::execution_ended(&row).await {
+                        Ok(Some(true)) => ThreadHost::Cold { channel_name },
+                        Ok(Some(false)) => ThreadHost::Live { channel_name },
+                        _ => return Err("thread_execution_unverified"),
+                    }
                 }
                 _ => ThreadHost::Cold { channel_name },
             });
@@ -317,8 +321,15 @@ impl ThreadTurnRuntime {
                         observed.record == HostedRecord::Known(row.clone())
                     });
                 let verified = ours && same && switched_on;
-                if !verified || (row.direct && !registry::execution_alive(&row).await) {
+                if !verified {
                     return Err("thread_execution_unverified");
+                }
+                if row.direct {
+                    return match registry::execution_ended(&row).await {
+                        Ok(Some(true)) => Ok(ThreadHost::Cold { channel_name }),
+                        Ok(Some(false)) => Ok(ThreadHost::Live { channel_name }),
+                        _ => Err("thread_execution_unverified"),
+                    };
                 }
                 let live = tokio::task::spawn_blocking(move || registry::working_dir(&row))
                     .await

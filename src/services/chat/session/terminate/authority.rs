@@ -49,7 +49,8 @@ fn local_owner(
     if owner.discord_token_hash != token_hash
         || owner.owner_node != node
         || owner.runtime_root != root.display().to_string()
-        || !thread_launch::local_for_recovery(record, &endpoint)
+        || !(record.direct && endpoint.execution_node == node
+            || thread_launch::local_for_recovery(record, &endpoint))
     {
         return Err("local owner or endpoint differs".into());
     }
@@ -83,7 +84,7 @@ pub async fn check_child_clear(
         .session_key()
         .and_then(crate::domain::session_identity::SessionIdentity::parse)
         .ok_or("missing child key")?;
-    if record.expected.is_none()
+    if (!record.direct && record.expected.is_none())
         || identity.token_hash.as_ref() != Some(&record.owner.discord_token_hash)
         || identity.provider_from_key.as_ref() != Some(&record.owner.provider)
         || identity.tmux_name != record.owner.logical_key
@@ -91,7 +92,7 @@ pub async fn check_child_clear(
         return Err("child execution lacks exact launch evidence".into());
     }
     current(pool, row).await?;
-    if record.state == HostedState::Retired {
+    if record.state == HostedState::Retired || record.direct {
         return Ok(());
     }
     let target = registry::execution_host(record).ok_or("missing child target")?;
