@@ -2589,7 +2589,8 @@ fn typed_screen(case: TypedCase) {
             } else {
                 exit_screen();
             }
-            let closed = windows.wait_for(|all| all.get(&channel).is_none_or(Option::is_none));
+            let closed =
+                windows.wait_for(|all| all.active.get(&channel).is_none_or(Option::is_none));
             tokio::time::timeout(Duration::from_secs(5), closed)
                 .await
                 .expect("the model menu outlived the screen")
