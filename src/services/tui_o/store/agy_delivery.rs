@@ -105,6 +105,7 @@ pub struct Recorded {
 }
 
 pub struct PlanStamp<'a> {
+    accepted: Option<chrono::DateTime<chrono::Utc>>,
     pub key: TurnKey,
     pub fingerprint: Hash,
     pub legacy_fingerprint: Hash,
@@ -677,6 +678,14 @@ impl<'a> Journal<'a> {
         self.commit(|state| {
             if let Some(live) = &mut state.live {
                 live.screen_inputs = inputs.to_vec();
+                use crate::services::turn_summary_line::quota::legacy_started;
+                if let Some(source) = &mut live.transcript
+                    && let Some(at) = plan.accepted
+                    && let Some(start) = legacy_started(&source.started_at)
+                    && start.timestamp() == at.timestamp()
+                {
+                    source.started_at = at.to_rfc3339();
+                }
             }
             state.version = plan.version;
             state.last_seq = plan.last_seq;

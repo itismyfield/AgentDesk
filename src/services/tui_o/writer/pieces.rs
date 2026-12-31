@@ -59,6 +59,8 @@ pub enum Derived {
     Blocked { reason: String },
 }
 
+pub(super) type FinishedAnswer = (i64, Option<i64>, (UnitKey, u32, String));
+
 type OwedCoordKey = (UnitKey, Option<u32>);
 
 pub(super) fn owed_coord_key(item: &Derived) -> Option<(&UnitKey, Option<u32>)> {
@@ -563,6 +565,11 @@ impl UnitDeriver {
                         UnitProjection::Record(identity_version),
                         bodies,
                     ));
+                    if (kind == UnitKind::Tool || value["payload"]["phase"] == "commentary")
+                        && let Some(summary) = &mut self.summary
+                    {
+                        summary.clear_answer();
+                    }
                 }
                 RecordFact::Blocked(reason) => out.push(Derived::Blocked { reason }),
                 RecordFact::UnplacedResumeChrome => {
@@ -894,6 +901,9 @@ impl UnitDeriver {
             return out;
         }
         let (pieces, labelled) = split_payload(&content, identity_version);
+        if normal && let Some(run) = &mut self.summary {
+            run.body(&unit_key, &content, pieces.len());
+        }
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
                 tool_card_members: Vec::new(),

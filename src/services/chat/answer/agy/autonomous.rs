@@ -382,6 +382,13 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             LiveReplay::open_recorded(&self.root, gate, epoch, lease, execution, None)?
         } else {
             let source = (execution, &[][..], None);
+            self.port.recorded_answer(
+                key.destination.get(),
+                segment
+                    .accepted_ms
+                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+                None,
+            );
             LiveReplay::reserve_recorded(&self.root, gate, epoch, lease, source, None)?
         };
         if !live.sealed() {
