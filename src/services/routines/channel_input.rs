@@ -69,8 +69,10 @@ pub(super) async fn deliver(
         }
         claimed_input = true;
         result = json!({"agent_id":agent_id, "provider":provider, "delivery":"turn_start"});
+        let (name, script) = (&claimed.display_name, &claimed.script_ref);
+        let name = super::execution_mode::shown_name(name, script, post_prompt);
         let channel = if thread {
-            let thread = target.open_thread(parent, &claimed.display_name).await?;
+            let thread = target.open_thread(parent, name).await?;
             result["input_thread_id"] = json!(thread.to_string());
             thread
         } else {
@@ -83,8 +85,6 @@ pub(super) async fn deliver(
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),
             _ => prompt,
         };
-        let (name, script) = (&claimed.display_name, &claimed.script_ref);
-        let name = super::execution_mode::shown_name(name, script, post_prompt);
         result["prompt_post"] = post_routine_card(
             store,
             bot_http,
