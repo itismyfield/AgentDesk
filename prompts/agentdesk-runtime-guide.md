@@ -8,7 +8,7 @@
 
 ## API
 - `agentdesk guide` 목록, `agentdesk guide <topic>` 상세(세션은 commands).
-- 1Password 로그인(autofill-login), 잠금 해제만 부탁. 암호·일회용 코드 타자 금지. 허락은 결정 포럼 승인 후 직접 누름. 폰 인증·캡차·결제·신뢰·권한 창만 `agentdesk screen-handoff --help`(내 ID·이 채널). 해결 시 `--close`에 링크나 `close_id`.
+- 1Password 로그인(autofill-login), 잠금 해제만 부탁. 암호·일회용 코드 타자 금지. 허락은 결정 포럼 승인 후 직접 누름. 폰 인증·결제·신뢰·권한 창만 `agentdesk screen-handoff --help`(내 ID·이 채널). 해결 시 `--close`에 링크나 `close_id`.
 - ego lite는 먼저 `task.handOff()`로 작업 공간을 앞에 세운다. `--expect-text`에 탭 본문 고유 문구.
 - 일정은 연결된 일반 캘린더에만, AgentDesk 달력은 자동 기록 전용.
 
