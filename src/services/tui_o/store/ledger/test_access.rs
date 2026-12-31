@@ -6,6 +6,10 @@ use chrono::{DateTime, Utc};
 use super::{LedgerEntry, LedgerLine, LedgerState, StoreError};
 
 impl LedgerState {
+    pub fn summary_hashes_for_test(&self) -> std::collections::BTreeSet<u64> {
+        self.summary_text_and_piece_hashes().collect()
+    }
+
     pub fn starting_at_for_test(initial_anchor: u64) -> Self {
         Self::starting_at(initial_anchor)
     }

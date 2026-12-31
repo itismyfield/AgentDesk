@@ -108,7 +108,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             .any(|(root, _, _)| root.unit_key.card_last_member().is_some())
     }
 
-    pub async fn retry_local_with_boot_hold(
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn retry_local_for_test(&mut self, now: DateTime<Utc>) -> Step {
+        self.retry_local_with_boot_hold(now, false).await
+    }
+
+    pub(crate) async fn retry_local_with_boot_hold(
         &mut self,
         now: DateTime<Utc>,
         hold_progress: bool,

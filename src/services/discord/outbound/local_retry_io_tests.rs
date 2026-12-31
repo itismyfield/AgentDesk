@@ -126,7 +126,7 @@ async fn local_retry_http_uses_the_ledger_payload_and_spends_only_one_additional
         let when = local_retry::pending(writer.store().ledger())
             .map(|root| root.due)
             .unwrap_or_else(Utc::now);
-        let step = writer.retry_local_with_boot_hold(when, false).await;
+        let step = writer.retry_local_for_test(when).await;
         assert_eq!(
             step,
             if case == 5 { Step::Stopped } else { Step::Done },
@@ -153,7 +153,7 @@ async fn local_retry_http_uses_the_ledger_payload_and_spends_only_one_additional
             drop(writer);
             writer = open();
             writer
-                .retry_local_with_boot_hold(when + chrono::Duration::days(1), false)
+                .retry_local_for_test(when + chrono::Duration::days(1))
                 .await;
             assert!(!writer.has_local_retry_for_test());
         }
@@ -265,16 +265,10 @@ async fn a_card_blocked_by_429_is_posted_once_after_the_block_ends() {
             drop(writer);
             writer = open();
             let blocked = answered + chrono::Duration::seconds(119);
-            assert_eq!(
-                writer.retry_local_with_boot_hold(blocked, false).await,
-                Step::LeaseBusy
-            );
+            assert_eq!(writer.retry_local_for_test(blocked).await, Step::LeaseBusy);
             let due = local_retry::pending(writer.store().ledger()).unwrap().due;
             answered = Utc::now();
-            assert_eq!(
-                writer.retry_local_with_boot_hold(due, false).await,
-                Step::Done
-            );
+            assert_eq!(writer.retry_local_for_test(due).await, Step::Done);
         }
         for _ in 0..2 {
             let (_, piece) = writer.store().ledger().latest_piece(&key, 0).unwrap();

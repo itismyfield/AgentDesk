@@ -1580,7 +1580,7 @@ async fn an_old_answer_waits_for_an_unapplied_binding_then_posts_or_expires() {
         let now = std::time::SystemTime::now();
         actor.expire_sources_for_test(now).await;
         let writer = actor.writer_mut_for_test();
-        writer.retry_local_with_boot_hold(later, false).await;
+        writer.retry_local_for_test(later).await;
         actor.deliver_owed_for_test(&progress).await;
         let held: &[&str] = if refused { &[] } else { &["latest answer"] };
         assert_eq!(harness.port.posts(), held, "{case}");
@@ -1597,7 +1597,7 @@ async fn an_old_answer_waits_for_an_unapplied_binding_then_posts_or_expires() {
         actor.read_sources_for_test();
         actor.expire_sources_for_test(now).await;
         let writer = actor.writer_mut_for_test();
-        writer.retry_local_with_boot_hold(later, false).await;
+        writer.retry_local_for_test(later).await;
         actor.deliver_owed_for_test(&progress).await;
         assert!(!actor.writer_for_test().is_stopped(), "{case}");
         let closed = closed_as(&harness, &unit("old:0"));
@@ -1650,7 +1650,7 @@ async fn live_local_retry_from_aged_source_waits_and_expires() {
         let later = Utc::now() + chrono::TimeDelta::minutes(5);
         actor.expire_sources_for_test(now).await;
         let writer = actor.writer_mut_for_test();
-        writer.retry_local_with_boot_hold(later, false).await;
+        writer.retry_local_for_test(later).await;
         let case = format!("returned={returned}");
         assert_eq!(harness.port.posts(), ["old answer"], "{case}: undecided");
 
@@ -1658,7 +1658,7 @@ async fn live_local_retry_from_aged_source_waits_and_expires() {
         actor.read_sources_for_test();
         actor.expire_sources_for_test(now).await;
         let writer = actor.writer_mut_for_test();
-        writer.retry_local_with_boot_hold(later, false).await;
+        writer.retry_local_for_test(later).await;
         actor.deliver_owed_for_test(&progress).await;
         assert!(!actor.writer_for_test().is_stopped(), "{case}");
         let sent = harness.port.posts().len();
