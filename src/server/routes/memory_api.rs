@@ -1,8 +1,6 @@
 use crate::domain::ids::ChannelId;
 use crate::services::channel_roles::{SettingsChannel, resolve_role_binding, resolve_workspace};
-use crate::services::memory::{
-    MementoBackend, MementoRuntimeConfig, memento::session_workspace, resolve_memento_agent_id,
-};
+use crate::services::memory::{MementoBackend, MementoRuntimeConfig, resolve_memento_agent_id};
 use crate::utils::redact::redact_known_secrets;
 use std::time::Duration;
 
@@ -180,14 +178,10 @@ async fn memento_recall(state: &AppState, body: RecallBody) -> Reply {
         let (source, name) = settings.key();
         let path = resolve_workspace(source, name);
         let config = MementoRuntimeConfig::load().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let workspace = session_workspace(
-            &config,
-            &role.memory,
-            path.as_deref(),
-            &role.role_id,
-            source.get(),
-        )
-        .await;
+        let backend = MementoBackend::new(role.memory);
+        let workspace = backend
+            .session_workspace(&config, path.as_deref(), &role.role_id, source.get())
+            .await;
         let agent_id = resolve_memento_agent_id(&role.role_id, source.get());
         let limit = body.limit.unwrap_or(20).clamp(1, 200);
         let mut args =
@@ -204,7 +198,7 @@ async fn memento_recall(state: &AppState, body: RecallBody) -> Reply {
         if let Some(text) = trimmed_nonempty(body.text.as_deref()) {
             args["text"] = json!(text);
         }
-        let result = MementoBackend::new(role.memory)
+        let result = backend
             .call_tool(&config, "recall", args)
             .await
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
