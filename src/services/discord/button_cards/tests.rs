@@ -3774,14 +3774,14 @@ fn a_recovered_screen_checks_the_new_menu_before_sending_pg() {
             desk.core.world().sessions[0].screen = EFFORT.to_owned();
             desk.core.world().incomplete_screen = true;
             assert!(desk.press(1, &first, 0).await);
-            desk.closed_with(1, "창이 바뀌어").await;
+            desk.closed_with(1, "물음이 바뀌었어요").await;
             desk.tick().await;
             let effort = desk.shown(2).await;
             desk.core.world().sessions[0].screen = format!(
                 "{EFFORT}\nSelect login method:\n > 1. Continue with Google\n   2. Use enterprise SSO"
             );
             assert!(desk.press(2, &effort, 0).await);
-            desk.closed_with(2, "창이 바뀌어").await;
+            desk.closed_with(2, "물음이 바뀌었어요").await;
             desk.tick().await;
             assert_eq!(desk.posts(), 2);
             assert!(desk.keys().is_empty());
@@ -3806,7 +3806,7 @@ fn a_menu_click_cannot_answer_a_login_that_replaced_it_pg() {
   2. Use enterprise SSO"
             .to_owned();
         assert!(desk.press(1, &card, 0).await);
-        desk.closed_with(1, "창이 바뀌어").await;
+        desk.closed_with(1, "물음이 바뀌었어요").await;
         desk.tick().await;
         assert!(desk.keys().is_empty());
         assert_eq!(desk.posts(), 1);
@@ -3990,7 +3990,7 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                         desk.core.world().sessions[0].screen =
                             format!("{screen}\nSelect login method:\n> 1. Continue with Google");
                         assert!(desk.press(2, &card, 2).await);
-                        desk.closed_with(2, "창이 바뀌어").await;
+                        desk.closed_with(2, "물음이 바뀌었어요").await;
                         assert_eq!(desk.keys(), keys);
                     }
                 },
@@ -4050,6 +4050,8 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
             }
             desk.ask("", "dialog open").await;
             let card = desk.shown(1).await;
+            let held = super::super::session_choice::waiting(&desk.rig.shared, id).await;
+            assert_eq!(held, Ok(None));
             assert_eq!(
                 buttons(&card)
                     .iter()
@@ -4068,6 +4070,34 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
             assert_eq!(desk.posts(), 1);
         });
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_dialog_needs_a_new_report_and_rechecks_before_delivery_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(host, (86_032_824, None), async |desk| {
+        desk.core.world().sessions[0].screen = CLAUDE_LIMIT.replace("2. Usage", "3. Usage");
+        desk.ask("", "dialog open").await;
+        let notice = desk.card(Method::POST, 1, "").await;
+        assert!(buttons(&notice).is_empty());
+        assert!(notice.to_string().contains("터미널에서"));
+        assert!(!notice.to_string().contains("Usage credit"));
+        desk.core.world().sessions[0].screen = CLAUDE_LIMIT.replace(
+            "Usage credit requests are turned off for your organization.",
+            "Switch to a paid account to continue automatically",
+        );
+        desk.ask("", "dialog open").await;
+        let card = desk.shown(2).await;
+        let labels: Vec<_> = buttons(&card).into_iter().map(|b| b.0).collect();
+        assert_eq!(labels, ["1. Stop and wait for limit to reset"]);
+        desk.core.world().sessions[0].screen = CLAUDE_PAUSED.to_owned();
+        desk.tick().await;
+        assert!(desk.press(2, &card, 0).await);
+        desk.closed_with(2, "물음이 바뀌었어요").await;
+        assert!(desk.keys().is_empty());
+        assert_eq!(desk.posts(), 2);
+    });
 }
 
 #[cfg(unix)]
