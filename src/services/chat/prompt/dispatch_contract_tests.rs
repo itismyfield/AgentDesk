@@ -1354,6 +1354,24 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
         assert!(!asks(&Claude, 41, true) && !asks(&Claude, 43, false));
         thread_host::note_live(42, Some((HostKind::Rex, thread_host::Mode::Tui)));
         assert!(asks(&Claude, 42, false));
+        assert!(!asks(&Codex, 42, false));
+        thread_host::note_live(42, Some((HostKind::Rex, thread_host::Mode::Stream)));
+        for provider in [&Claude, &Codex] {
+            let prompt = ChannelContext::new(None, None, provider, false)
+                .render(
+                    ChannelId::new(42),
+                    std::iter::empty(),
+                    "/tmp",
+                    "full",
+                    false,
+                )
+                .unwrap()
+                .text;
+            assert!(prompt.contains("facts only, related questions in one call"));
+            assert!(!prompt.contains("one single-choice") && asks(provider, 42, false));
+        }
+        assert!(!asks(&Antigravity, 42, false) && !asks(&Codex, 42, true));
+        thread_host::note_live(42, None);
     });
 }
 

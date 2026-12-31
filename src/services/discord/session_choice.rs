@@ -12,7 +12,8 @@ use crate::services::chat::watch::activity::choice_window::{
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
 use poise::serenity_prelude::{
-    ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
+    self as serenity_prelude, ActionRowComponent, ApplicationId, ComponentInteraction,
+    ComponentInteractionDataKind as Kind, Context, GuildId, Http, Message, ModalInteraction, User,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,6 +50,9 @@ const ATTACHMENT_FAILED: &str = "전체 명령을 첨부하지 못해 거절만 
 const INCOMPLETE: &str = "카드가 보낸 내용과 일치하는지 확인할 수 없어 거절만 가능해요.";
 const COMMAND: &str = "command.txt";
 const PREFIX: &str = "sc:";
+const TAKEN: &str = "이미 답했거나 닫힌 선택이에요.";
+const WRITTEN: char = 'w';
+const WRITE: &str = "직접 쓰기";
 const CHOICE: &str = "session_choice";
 const CONFIRM_WITHIN: Duration = Duration::from_secs(5);
 const CONFIRM_EVERY: Duration = Duration::from_millis(200);
@@ -77,13 +81,14 @@ enum Answer {
     Deny,
     Option(usize, String),
     Select(Vec<String>),
+    Write,
 }
 
 impl Answer {
     fn key(&self) -> Option<HostKey> {
         match self {
             Self::Trust => Some(HostKey::Enter),
-            Self::AllowOnce | Self::Select(_) => None,
+            Self::AllowOnce | Self::Select(_) | Self::Write => None,
             Self::Deny => Some(HostKey::Escape),
             Self::Option(number, _) => HostKey::digit(*number),
         }
@@ -501,6 +506,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             title,
             options,
             multiple,
+            written,
         } => {
             let mut labels = Vec::new();
             let mut terminal_only = false;
@@ -530,16 +536,24 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             if multiple {
                 prompt.choices.push(Answer::Select(labels));
             }
+            let write_only = written && prompt.choices.is_empty();
+            if written {
+                prompt.choices.push(Answer::Write);
+            }
             let mut changes = CardChanges::default();
             let shown = QuestionText.render(&text, &mut changes);
-            let incomplete = text.chars().count() > 900 || discord_message_units(&shown) > 2400;
+            let terminal = record.is_some() || window.location.is_some();
+            let incomplete =
+                terminal && text.chars().count() > 900 || discord_message_units(&shown) > 2400;
             let instruction = if multiple && record.is_some() {
                 "여기선 여러 선택지를 보낼 수 없어요. 터미널에서 답해 주세요."
             } else if incomplete {
                 "질문을 그대로 표시할 수 없어요. 터미널에서만 답해 주세요."
             } else {
                 prompt.kept = keep_choice_request(&window.nonce, &id);
-                if multiple {
+                if write_only {
+                    "계속하려면 버튼을 눌러 답을 적어 주세요."
+                } else if multiple {
                     "계속하려면 메뉴에서 해당하는 항목을 모두 골라 주세요."
                 } else if prompt.choices.is_empty() {
                     "터미널에서 직접 골라 주세요."
@@ -624,7 +638,7 @@ impl Card {
     fn question_kind(&self) -> Option<(&'static str, &'static str)> {
         Some(match self.prompt.choices.first()? {
             Answer::Trust => ("folder_trust", "폴더 신뢰 요청"),
-            Answer::Option(..) | Answer::Select(_) => ("question", "질문"),
+            Answer::Option(..) | Answer::Select(_) | Answer::Write => ("question", "질문"),
             Answer::AllowOnce | Answer::Deny => ("permission", "권한 요청"),
         })
     }
@@ -642,6 +656,7 @@ impl Card {
             Some(Answer::Trust) => "trust".to_owned(),
             Some(Answer::Option(number, _)) => format!("option_{number}"),
             Some(Answer::Select(_)) => "multiple".to_owned(),
+            Some(Answer::Write) => "written".to_owned(),
             None => "closed_without_click".to_owned(),
         };
         let posted = MessageId::new(self.message).created_at();
@@ -698,6 +713,7 @@ impl Card {
                     Answer::Trust => ("신뢰".to_owned(), "success"),
                     Answer::AllowOnce => ("이번 한 번 허용".to_owned(), "success"),
                     Answer::Deny => ("거절".to_owned(), "danger"),
+                    Answer::Write => (WRITE.to_owned(), "secondary"),
                     Answer::Select(labels) => {
                         let mut options = Vec::new();
                         for (i, label) in labels.iter().enumerate() {
@@ -725,11 +741,13 @@ impl Card {
                     }
                 };
                 nodes.push(text(&format!("label{index}"), &label));
-                nodes.push(
-                    json!({"id":index.to_string(),"component":"Button","variant":style,
-                    "child":format!("label{index}"),"action":{"event":{"name":"choice"}}}),
-                );
-                buttons.push(json!(index.to_string()));
+                let node = match choice {
+                    Answer::Write => format!("{WRITTEN}{index}"),
+                    _ => index.to_string(),
+                };
+                nodes.push(json!({"id":node,"component":"Button","variant":style,
+                    "child":format!("label{index}"),"action":{"event":{"name":"choice"}}}));
+                buttons.push(json!(node));
             }
             if buttons.is_empty() {
                 continue;
@@ -969,57 +987,99 @@ async fn guild(
     }))
 }
 
+struct Press<'a> {
+    id: &'a str,
+    user: &'a User,
+    guild: Option<GuildId>,
+    channel: serenity_prelude::ChannelId,
+    application: ApplicationId,
+    message: &'a Message,
+}
+
+impl<'a> From<&'a ComponentInteraction> for Press<'a> {
+    fn from(i: &'a ComponentInteraction) -> Self {
+        Self {
+            id: &i.data.custom_id,
+            user: &i.user,
+            guild: i.guild_id,
+            channel: i.channel_id,
+            application: i.application_id,
+            message: &i.message,
+        }
+    }
+}
+
+async fn pressed(
+    pool: &PgPool,
+    access: &Access,
+    i: Press<'_>,
+    provider: &ProviderKind,
+) -> Result<Option<(Row, usize)>, Error> {
+    let fields: Vec<_> = i.id.split(':').collect();
+    let ["sc", nonce, opened, revision, index] = fields.as_slice() else {
+        return Ok(None);
+    };
+    let written = index.strip_prefix(WRITTEN);
+    let (Ok(opened), Ok(revision), Ok(index)) = (
+        opened.parse::<Uuid>(),
+        revision.parse::<u64>(),
+        written.unwrap_or(index).parse::<usize>(),
+    ) else {
+        return Ok(None);
+    };
+    if i.user.bot
+        || i.user.system
+        || i.guild.is_none()
+        || i.message.channel_id != i.channel
+        || !i.message.author.bot
+        || i.message.webhook_id.is_some()
+        || i.message.author.id.get() != i.application.get()
+    {
+        return Ok(None);
+    }
+    let Some(row) = Row::load(pool, nonce).await? else {
+        return Ok(None);
+    };
+    let card = &row.card;
+    let same_revision = if written.is_some() {
+        revision <= card.revision
+    } else {
+        card.revision == revision && card.shown == revision
+    };
+    let current = card.state == State::Open
+        && card.opened == opened
+        && same_revision
+        && card.guild == i.guild.map(|id| id.get())
+        && card.message == i.message.id.get()
+        && card.provider == provider.as_str()
+        && card
+            .prompt
+            .choices
+            .get(index)
+            .is_some_and(|choice| (*choice == Answer::Write) == written.is_some());
+    let channel = super::ids::channel_id(i.channel);
+    let allowed = current
+        && card
+            .authorized(access, channel, i.user.id.get())
+            .await
+            .unwrap_or(false);
+    Ok(allowed.then_some((row, index)))
+}
+
 pub(super) async fn click(
     pool: &PgPool,
     access: Option<Access>,
     i: &ComponentInteraction,
     provider: &ProviderKind,
 ) -> Result<bool, Error> {
-    let fields: Vec<_> = i.data.custom_id.split(':').collect();
-    let ["sc", nonce, opened, revision, index] = fields.as_slice() else {
-        return Ok(false);
-    };
-    let (Ok(opened), Ok(revision), Ok(index)) = (
-        opened.parse::<Uuid>(),
-        revision.parse::<u64>(),
-        index.parse::<usize>(),
-    ) else {
-        return Ok(false);
-    };
-    if i.user.bot
-        || i.user.system
-        || i.guild_id.is_none()
-        || i.message.channel_id != i.channel_id
-        || !i.message.author.bot
-        || i.message.webhook_id.is_some()
-        || i.message.author.id.get() != i.application_id.get()
-    {
-        return Ok(false);
-    }
-    let Some(mut row) = Row::load(pool, nonce).await? else {
-        return Ok(false);
-    };
-    let card = &row.card;
-    let current = card.state == State::Open
-        && card.opened == opened
-        && card.revision == revision
-        && card.shown == revision
-        && card.guild == i.guild_id.map(|id| id.get())
-        && card.message == i.message.id.get()
-        && card.provider == provider.as_str()
-        && index < card.prompt.choices.len();
     let Some(access) = access else {
         return Ok(false);
     };
-    let channel = super::ids::channel_id(i.channel_id);
-    if !current
-        || !card
-            .authorized(&access, channel, i.user.id.get())
-            .await
-            .unwrap_or(false)
-    {
+    let Some((mut row, index)) = pressed(pool, &access, i.into(), provider).await? else {
         return Ok(false);
-    }
+    };
+    let card = &row.card;
+    let channel = super::ids::channel_id(i.channel_id);
     if card.prompt.choices[index] == Answer::AllowOnce && matches!(&i.data.kind, Kind::Button) {
         let http = super::outbound::bot_http::owner_bot(&access.shared.http)?;
         let message =
@@ -1047,7 +1107,7 @@ pub(super) async fn click(
             }
             labels
         }
-        (Answer::Select(_), _) => return Ok(false),
+        (Answer::Select(_) | Answer::Write, _) => return Ok(false),
         (_, Kind::Button) => Vec::new(),
         _ => return Ok(false),
     };
@@ -1063,6 +1123,27 @@ pub(super) async fn component(
     if !i.data.custom_id.starts_with(PREFIX) {
         return Ok(false);
     }
+    let writes = i
+        .data
+        .custom_id
+        .rsplit(':')
+        .next()
+        .is_some_and(|index| index.starts_with(WRITTEN));
+    if writes {
+        let form = tokio::time::timeout(Duration::from_secs(2), write_form(i, data)).await;
+        let body = match form {
+            Ok(Ok(Some(form))) => form,
+            other => {
+                let failed = other.unwrap_or_else(|late| Err(late.into()));
+                let content = receipt(failed.map(|_| false));
+                json!({"type":4,"data":{"flags":64,"content":content}})
+            }
+        };
+        ctx.http
+            .create_interaction_response(i.id, &i.token, &body, Vec::new())
+            .await?;
+        return Ok(true);
+    }
     i.defer_ephemeral(ctx).await?;
     let taken = match &data.shared.pg_pool {
         Some(pool) if ctx.http.application_id() == Some(i.application_id) => {
@@ -1071,17 +1152,85 @@ pub(super) async fn component(
         Some(_) => Ok(false),
         None => Err("postgres unavailable".into()),
     };
-    let answer = match taken {
+    i.edit_response(ctx, text_reply::edit().content(receipt(taken)))
+        .await?;
+    Ok(true)
+}
+
+fn receipt(taken: Result<bool, Error>) -> &'static str {
+    match taken {
         Ok(true) => "답을 전달하는 중이에요. 결과는 카드에 표시할게요.",
-        Ok(false) => "이미 답했거나 닫힌 선택이에요.",
+        Ok(false) => TAKEN,
         Err(error) => {
             tracing::warn!(%error, "session choice click unconfirmed");
             "선택을 받았는지 확인하지 못했어요. 카드를 확인해 주세요."
         }
+    }
+}
+
+async fn write_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value>, Error> {
+    let (Some(pool), Some(access)) = (&data.shared.pg_pool, data.shared.choice_access()) else {
+        return Ok(None);
     };
-    i.edit_response(ctx, text_reply::edit().content(answer))
+    let found = pressed(pool, &access, i.into(), &data.provider).await?;
+    Ok(found.map(|_| {
+        json!({"type":9,"data":{"custom_id":i.data.custom_id,"title":WRITE,"components":[
+            {"type":1,"components":[{"type":4,"custom_id":"answer","label":"답","style":2,
+                "required":true,"max_length":4000,"placeholder":"적은 답은 채널 카드에도 보여요"}]}]}})
+    }))
+}
+
+pub(super) async fn modal_submit(
+    ctx: &Context,
+    m: &ModalInteraction,
+    data: &Data,
+) -> Result<bool, Error> {
+    if !m.data.custom_id.starts_with(PREFIX) {
+        return Ok(false);
+    }
+    m.defer_ephemeral(ctx).await?;
+    let taken = match &data.shared.pg_pool {
+        Some(pool) => write(pool, data.shared.choice_access(), m, &data.provider).await,
+        None => Err("postgres unavailable".into()),
+    };
+    m.edit_response(ctx, text_reply::edit().content(receipt(taken)))
         .await?;
     Ok(true)
+}
+
+pub(super) async fn write(
+    pool: &PgPool,
+    access: Option<Access>,
+    m: &ModalInteraction,
+    provider: &ProviderKind,
+) -> Result<bool, Error> {
+    let (Some(access), Some(message)) = (access, &m.message) else {
+        return Ok(false);
+    };
+    let text = m
+        .data
+        .components
+        .iter()
+        .flat_map(|row| &row.components)
+        .find_map(|part| match part {
+            ActionRowComponent::InputText(input) => input.value.clone(),
+            _ => None,
+        })
+        .filter(|text| !text.trim().is_empty());
+    let press = Press {
+        id: &m.data.custom_id,
+        user: &m.user,
+        guild: m.guild_id,
+        channel: m.channel_id,
+        application: m.application_id,
+        message,
+    };
+    let Some((text, (mut row, index))) = text.zip(pressed(pool, &access, press, provider).await?)
+    else {
+        return Ok(false);
+    };
+    row.change(pool, |card| card.select(index, m.user.id.get(), vec![text]))
+        .await
 }
 
 #[derive(Debug)]
@@ -1140,6 +1289,10 @@ fn send<W: FnOnce()>(
                     .collect::<Vec<_>>()
                     .join(", "),
             ),
+            Answer::Write => {
+                let text = card.selected.concat();
+                (json!({"written":text}), text)
+            }
             Answer::AllowOnce => (json!("allow"), "이번 한 번 허용".into()),
             Answer::Deny => (json!("deny"), "거절".into()),
             Answer::Trust => return Sent::Changed,
@@ -1455,7 +1608,6 @@ impl Worker {
                     && row.card.state == State::Open
                     && row.card.shown == row.card.revision
                     && let Some(q) = &w.question
-                    && matches!(q.request.2, ChoiceRequest::Approval { .. })
                     && let Some(turn) = recorded_state(self.channel)
                     && turn.execution == w.opened
                     && turn.question.as_ref() == Some(&q.request)
@@ -1864,7 +2016,7 @@ impl Worker {
                     Answer::Trust => "신뢰",
                     Answer::Deny => "거절",
                     Answer::AllowOnce => "이번 한 번 허용",
-                    Answer::Option(..) | Answer::Select(_) => "선택",
+                    Answer::Option(..) | Answer::Select(_) | Answer::Write => "선택",
                 };
                 released_answer(user, choice)
             }
