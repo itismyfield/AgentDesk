@@ -983,8 +983,7 @@ mod movement_tests {
             if matches!(mode, Handback::LoggedOut | Handback::SlowLogin) {
                 use crate::services::session_forwarding::loopback_seam;
                 use axum::{Json, Router};
-                let io = turn_io(&http);
-                let idle = IdleClear(&io, &shared);
+                let idle = IdleClear(&turn_io(&http), &shared);
                 let slow = matches!(mode, Handback::SlowLogin);
                 let attempt = async |reply: serde_json::Value, cleared: &mut bool| {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1018,12 +1017,8 @@ mod movement_tests {
                     let at = result.unwrap_err().downcast::<IdleBlock>().unwrap();
                     assert_eq!(at.reason, "login_required");
                     assert!(!cleared && core.world().sessions.iter().any(|s| s.live));
-                    assert!(
-                        channel_node_override(&pool, &provider, child.into())
-                            .await
-                            .unwrap()
-                            .is_none()
-                    );
+                    let home = channel_node_override(&pool, &provider, child.into()).await;
+                    assert!(home.unwrap().is_none());
                     let legacy = attempt(json!({}), &mut cleared).await;
                     assert!(matches!(legacy, Ok(WriteOutcome::Applied(_))), "{legacy:?}");
                 }
@@ -1898,16 +1893,12 @@ mod movement_tests {
         for thread in [foreign, ended, stale, ambiguous] {
             register_thread(parent, thread);
         }
-        sqlx::query(
-            "INSERT INTO sessions(session_key,provider,channel_id,instance_id,status) VALUES
+        let sql = "INSERT INTO sessions(session_key,provider,channel_id,instance_id,status) VALUES
             ('stale','claude',$1,'other','disconnected'),
-            ('first','claude',$2,'one','idle'), ('second','claude',$2,'two','idle')",
-        )
-        .bind(stale.to_string())
-        .bind(ambiguous.to_string())
-        .execute(pool)
-        .await
-        .unwrap();
+            ('first','claude',$2,'one','idle'), ('second','claude',$2,'two','idle')";
+        let [stale_id, ambiguous_id] = [stale, ambiguous].map(|id| id.to_string());
+        let seed = sqlx::query(sql).bind(stale_id).bind(ambiguous_id);
+        seed.execute(pool).await.unwrap();
         let unowned = detached_rows(pool, [ambiguous, ended]).await;
         let before = detached_rows(pool, [foreign, ended]).await;
         assert_eq!(before.len(), 2);
@@ -1921,9 +1912,17 @@ mod movement_tests {
         assert!(mailbox.try_start_turn(cancel, pick.owner, 89.into()).await);
         let at = blocked(parent).await;
         assert_eq!((at.channel, at.reason.as_str()), (foreign, "answering"));
-        mailbox
-            .finish_turn(shared.queue_persistence_context(&Claude))
-            .await;
+        let persistence = shared.queue_persistence_context(&Claude);
+        mailbox.finish_turn(persistence).await;
+        let update = "UPDATE sessions SET status=$1 WHERE session_key=$2";
+        let status = |value: &'static str| sqlx::query(update).bind(value).bind(&key).execute(pool);
+        status("turn_active").await.unwrap();
+        let active = movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared).await;
+        let at = active.unwrap_err().downcast::<IdleBlock>().unwrap();
+        assert_eq!((at.channel, at.reason.as_str()), (foreign, "answering"));
+        assert!(!cleared);
+        status("idle").await.unwrap();
+        assert_eq!(detached_rows(pool, [foreign, ended]).await, before);
         let result = movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
             .await
             .unwrap();

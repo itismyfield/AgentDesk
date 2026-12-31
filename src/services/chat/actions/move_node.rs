@@ -452,7 +452,8 @@ async fn idle_targets(
         let owner = read_latest_owner_in_tx(tx, &id).await?;
         let foreign = channel != channels[0] && owner.is_none() && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2)
-             AND (status='idle' AND NULLIF(instance_id,'') <> $3 OR hosted_execution->'owner'->>'owner_node' <> $3))"
+             AND (COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted') AND NULLIF(BTRIM(instance_id),'') <> $3
+               OR hosted_execution->'owner'->>'owner_node' <> $3))"
         )
         .bind(provider)
         .bind(id.raw_channel_id())
@@ -729,7 +730,8 @@ pub async fn apply(
     for id in &targets.retained {
         let live = sqlx::query_scalar::<_, String>(
             "SELECT DISTINCT BTRIM(instance_id) FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2)
-             AND status='idle' AND BTRIM(instance_id)<>'' AND hosted_execution->>'state' IS DISTINCT FROM 'retired'"
+             AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted')
+             AND BTRIM(instance_id)<>'' AND hosted_execution->>'state' IS DISTINCT FROM 'retired'"
         ).bind(provider).bind(id.raw_channel_id()).fetch_all(&mut *tx).await?;
         if let [node] = live.as_slice() {
             let pinned = acquire_owner_in_tx(&mut tx, id, node).await?;
