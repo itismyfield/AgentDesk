@@ -4000,6 +4000,77 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
 }
 
 #[cfg(unix)]
+const CLAUDE_LIMIT: &str = r#"  What do you want to do?
+
+  ❯ 1. Stop and wait for limit to reset
+    2. Usage credit requests are turned off for your organization.
+
+  enter to confirm · esc to cancel"#;
+
+#[cfg(unix)]
+const CLAUDE_PAUSED: &str = r#"  Session paused
+
+  Fable 5.2's safeguards flagged this message. Our intentionally broad safeguards allow us to
+  deliver more capabilities faster, but can sometimes flag legitimate coding and cybersecurity
+  tasks. You can learn more: https://support.claude.com/en/articles/15363606
+
+  Details: `[cyber]`
+
+  ❯ 1. Switch to Opus 4.8
+    2. Edit prompt and retry with Fable 5.2
+
+  enter to confirm · esc to cancel"#;
+
+#[cfg(unix)]
+#[test]
+fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    let paused = &[
+        "1. Switch to Opus 4.8",
+        "2. Edit prompt and retry with Fable 5.2",
+    ][..];
+    let limit = &["1. Stop and wait for limit to reset"][..];
+    for (id, screen, labels, described) in [
+        (86_032_820, CLAUDE_PAUSED, paused, "Details: `[cyber]`"),
+        (
+            86_032_822,
+            CLAUDE_LIMIT,
+            limit,
+            "2. Usage credit requests are turned off for your organization.",
+        ),
+    ] {
+        on_desk(host, (id, Some(id + 1)), async |desk| {
+            {
+                let mut world = desk.core.world();
+                world.sessions[0].screen = screen.to_owned();
+                world.on_key = Some(Box::new(|session, _| {
+                    session.screen.clear();
+                    session.report("idle");
+                }));
+            }
+            desk.ask("", "dialog open").await;
+            let card = desk.shown(1).await;
+            assert_eq!(
+                buttons(&card)
+                    .iter()
+                    .map(|b| b.0.as_str())
+                    .collect::<Vec<_>>(),
+                labels
+            );
+            assert!(card.to_string().contains(described), "{card}");
+            let last = labels.len() - 1;
+            let (a, b) = tokio::join!(desk.press(1, &card, last), desk.press(1, &card, last));
+            assert_ne!(a, b);
+            desk.closed_with(1, "앞 메뉴가 닫혔어요").await;
+            desk.tick().await;
+            assert!(!desk.press(1, &card, 0).await);
+            assert_eq!(desk.keys(), [labels.len().to_string()]);
+            assert_eq!(desk.posts(), 1);
+        });
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn screen_only_commands_have_no_permission_buttons_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
