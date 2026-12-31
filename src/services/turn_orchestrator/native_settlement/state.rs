@@ -2168,7 +2168,7 @@ impl ChannelStore {
     pub async fn recover_no_first_keys(
         &mut self,
         mailbox: &ChannelMailboxHandle,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<AttemptId>, StoreError> {
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
         if let Err(error) = self.sweep_replays(mailbox, now).await {
             tracing::warn!(
@@ -2183,20 +2183,21 @@ impl ChannelStore {
             let Some(attr) = a.live() else {
                 continue;
             };
+            let restored = attr.planned_epoch < state.epoch() && !state.control_holds_input(id, a);
             if a.phase.unresolved() && a.phase.may_have_sent() {
-                live.push(id.clone());
-            } else if a.phase.unresolved()
-                && attr.planned_epoch != 0
-                && attr.planned_epoch < state.epoch()
-                && !state.control_holds_input(id, a)
-            {
+                live.push((id.clone(), restored && a.phase.barrier().is_none()));
+            } else if a.phase.unresolved() && attr.planned_epoch != 0 && restored {
                 pending.push(id.clone());
             } else if attr.queue_refusal.is_some() {
                 outstanding.push(id.clone());
             }
         }
-        for id in live {
+        let mut to_confirm = Vec::new();
+        for (id, restored) in live {
             self.retain_native_custody(mailbox, &id).await?;
+            if restored {
+                to_confirm.push(id);
+            }
         }
         for attempt in pending {
             outstanding.push(attempt.clone());
@@ -2205,7 +2206,7 @@ impl ChannelStore {
         for id in outstanding {
             self.finish_return(mailbox, &id).await?;
         }
-        Ok(())
+        Ok(to_confirm)
     }
 
     #[cfg(unix)]
