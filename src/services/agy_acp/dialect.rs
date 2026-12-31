@@ -7,6 +7,8 @@ use uuid::Uuid;
 use super::model::{EFFORT_CONFIG, requested_effort};
 use crate::domain::message_split::discord_message_units;
 use crate::domain::provider::ProviderKind;
+use crate::domain::tool_summary::CardText;
+use crate::domain::tool_text::CardChanges;
 use crate::services::agent_protocol::choice::ChoiceRequest;
 
 const HALF_HOUR: Duration = Duration::from_secs(30 * 60);
@@ -192,7 +194,11 @@ impl Dialect {
     }
 
     pub(super) fn delivers_later(self, params: &Value) -> bool {
-        self == Self::Codex && params["_meta"]["codex"]["delivery"] == "async"
+        match self {
+            Self::Agy => false,
+            Self::Claude => true,
+            Self::Codex => params["_meta"]["codex"]["delivery"] == "async",
+        }
     }
 
     pub(super) fn questions(self, params: &Value) -> Option<Vec<Asked>> {
@@ -291,11 +297,12 @@ impl Dialect {
         };
         *written |= noted;
         title.insert_str(0, place.as_deref().unwrap_or_default());
-        let shown = options
-            .iter()
-            .map(|(label, about)| discord_message_units(label) + discord_message_units(about) + 8)
-            .sum::<usize>();
-        (discord_message_units(title) + shown <= QUESTION_UNITS).then_some(request)
+        let mut text = title.clone();
+        for (label, about) in options {
+            text.push_str(&format!("\n00. {label} — {about}"));
+        }
+        let shown = CardText::Question.render(&text, &mut CardChanges::default());
+        (discord_message_units(&shown) <= QUESTION_UNITS).then_some(request)
     }
 
     pub(super) fn declare(self, mut initialize: Value) -> Value {

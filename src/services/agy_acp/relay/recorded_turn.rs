@@ -264,6 +264,7 @@ impl TurnProgress {
 
 type Answers = serde_json::Map<String, Value>;
 const SHOW_WITHIN: Duration = Duration::from_secs(8);
+const QUESTION_SHOW_WITHIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct TurnDisplay {
@@ -569,7 +570,8 @@ impl TurnDisplay {
     }
 
     fn ask(&mut self, cause: u64, asked: &Asked, dialect: Dialect) {
-        self.card_deadline = (dialect == Dialect::Claude).then(|| Instant::now() + SHOW_WITHIN);
+        self.card_deadline =
+            (dialect == Dialect::Claude).then(|| Instant::now() + QUESTION_SHOW_WITHIN);
         self.question = Some((cause, asked.key.clone(), asked.request.clone()));
         CHOICE_REQUESTS.send_modify(|_| {});
     }

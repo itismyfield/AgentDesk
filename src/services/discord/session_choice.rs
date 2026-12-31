@@ -1041,10 +1041,14 @@ async fn pressed(
         return Ok(None);
     };
     let card = &row.card;
+    let same_revision = if written.is_some() {
+        revision <= card.revision
+    } else {
+        card.revision == revision && card.shown == revision
+    };
     let current = card.state == State::Open
         && card.opened == opened
-        && card.revision == revision
-        && card.shown == revision
+        && same_revision
         && card.guild == i.guild.map(|id| id.get())
         && card.message == i.message.id.get()
         && card.provider == provider.as_str()
@@ -1129,7 +1133,11 @@ pub(super) async fn component(
         let form = tokio::time::timeout(Duration::from_secs(2), write_form(i, data)).await;
         let body = match form {
             Ok(Ok(Some(form))) => form,
-            _ => json!({"type":4,"data":{"flags":64,"content":TAKEN}}),
+            other => {
+                let failed = other.unwrap_or_else(|late| Err(late.into()));
+                let content = receipt(failed.map(|_| false));
+                json!({"type":4,"data":{"flags":64,"content":content}})
+            }
         };
         ctx.http
             .create_interaction_response(i.id, &i.token, &body, Vec::new())

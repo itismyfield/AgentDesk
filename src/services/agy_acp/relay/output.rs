@@ -101,6 +101,7 @@ pub struct Tool {
     pub(crate) recorded_status: Option<&'static str>,
     pub(crate) may_still_run: bool,
     background: bool,
+    agent: Option<String>,
 }
 
 impl Tool {
@@ -793,6 +794,12 @@ impl TurnOutput {
                     tool.merge_stream(&call, data);
                     tool.background |=
                         data["_meta"]["claudeCode"]["toolResponse"]["status"] == "async_launched";
+                    if tool.background
+                        && let Some(text) = data["content"][0]["content"]["text"].as_str()
+                        && let Some((_, rest)) = text.split_once("agentId: ")
+                    {
+                        tool.agent = rest.split_whitespace().next().map(str::to_owned);
+                    }
                     if self.dialect == Dialect::Codex
                         && call.title == Some("spawnAgent")
                         && call.kind == Some("other")
@@ -839,6 +846,16 @@ impl TurnOutput {
                         observed_ms,
                         self.dialect.streams() && phase == Phase::AfterStop,
                     );
+                }
+                if phase == Phase::Live
+                    && self.dialect == Dialect::Claude
+                    && tool.name.as_deref() == Some("TaskStop")
+                    && tool.status.as_deref() == Some("completed")
+                    && let Some(stopped) = tool.input.get("task_id").cloned()
+                {
+                    for tool in self.tools.values_mut() {
+                        tool.background &= tool.agent.as_deref() != stopped.as_str();
+                    }
                 }
             }
             SessionUpdate::Plan(entries) => {

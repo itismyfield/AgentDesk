@@ -1199,6 +1199,32 @@ async fn several_questions_reach_the_adapter_as_one_answer() {
 }
 
 #[tokio::test]
+async fn claude_question_during_an_autonomous_turn_is_answered() {
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        stream.agent.say("working").await;
+        stream.watch(&Wire::default());
+        let sid = stream.agent.session();
+        stream.agent.peer.send(json!({"jsonrpc":"2.0","id":"form","method":"elicitation/create",
+            "params":{"sessionId":sid,"mode":"form","toolCallId":"ask","message":"Which color?",
+                "requestedSchema":{"type":"object","properties":{
+                    "question_0":{"type":"string","oneOf":[{"const":"Red","title":"Red"},{"const":"Blue","title":"Blue"}]},
+                    "question_0_custom":{"type":"string","title":"Other"}}}}})).await;
+        until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
+        let turn = recorded_state(CHANNEL).unwrap();
+        turn.permission_shown();
+        assert!(turn.pick("Red".into(), || {}).is_some());
+        let frame = stream.agent.frame().await;
+        assert_eq!(frame["id"], "form");
+        assert_eq!(
+            frame["result"],
+            json!({"action":"accept","content":{"question_0":"Red"}})
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn permission_during_an_autonomous_turn_is_answered_once() {
     within(async {
         for dialect in [Dialect::Claude, Dialect::Codex] {
