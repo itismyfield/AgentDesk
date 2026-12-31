@@ -24,8 +24,8 @@ use super::{
 use super::{HostedGateRefusal, PaneProvider, PaneReading, TerminationFence};
 use crate::config::session_hosts::boot::{ChannelEndpoint, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedRecord,
-    ProcessStamp,
+    ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedOwner,
+    HostedRecord, ProcessStamp,
 };
 pub use crate::domain::host_observation::hosted_kinds;
 use crate::domain::provider::ProviderKind;
@@ -364,8 +364,12 @@ fn stamped(
     }
 }
 
+pub static CODEX_MENU_OPEN: std::sync::OnceLock<fn(&HostedOwner, &str) -> bool> =
+    std::sync::OnceLock::new();
+
 pub struct CoreExecution {
     host: Box<dyn InteractiveSessionHost>,
+    owner: HostedOwner,
     at: HostedLocation,
     nonce: String,
     expected: ExpectedExecution,
@@ -452,6 +456,7 @@ impl CoreExecution {
         let host = core_host(kind, Path::new(&at.socket_addr)).ok()??;
         Some(Self {
             host,
+            owner: record.owner.clone(),
             at: at.clone(),
             nonce: record.execution_nonce.clone(),
             expected: expected.clone(),
@@ -501,12 +506,19 @@ impl CoreExecution {
         self.submit_checked(text, false)
     }
 
+    pub(super) fn codex_menu_open(&self) -> bool {
+        CODEX_MENU_OPEN
+            .get()
+            .is_some_and(|open| open(&self.owner, &self.nonce))
+    }
+
     pub(super) fn choice_pending(&self, claude_followup: bool) -> bool {
         matches!(self.host.observe_status(self.session()), HostStatusObservation::Reported(r)
             if r.kind == Some(super::model::BlockedKind::Permission)
                 && !(claude_followup && self.expected.binding_provider == "claude"
                     && r.reported_at.is_some() && r.unlabelled()))
             || crate::services::agent_protocol::choice::permission_open(&self.nonce)
+            || self.codex_menu_open()
     }
 
     pub(super) fn submit_checked(

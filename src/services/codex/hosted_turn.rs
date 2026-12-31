@@ -33,8 +33,10 @@ use crate::services::claude::hosted_turn::first_input::before_payload;
 use crate::services::claude::hosted_turn::{
     Confirmed, HoldRelease, Seat, launched, load, not_held, release_hold,
 };
+use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
+use crate::services::claude_tui::readiness::WaitCause;
 use crate::services::codex_tui::busy_inject::Veto;
 use crate::services::codex_tui::host_input::{InputRefusal, InputRun, LEGACY_INPUT, PlanRun};
 use crate::services::codex_tui::input::{
@@ -552,6 +554,18 @@ fn owned_hold(reason: &'static str) -> SubmissionError {
     SubmissionError::Legacy(format!("hosted turn: {reason}"))
 }
 
+fn choice_hold<T: CodexSeat>(logical: &str, target: &Arc<T>, rollout: &Path) -> SubmissionError {
+    let (target, rollout) = (target.clone(), rollout.to_path_buf());
+    crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
+        move || match target.admit_text(&rollout) {
+            Err(Veto::Modal) => Screen::Blocked,
+            Err(_) if target.present() => Screen::Unknown,
+            _ => Screen::Ready,
+        },
+    ));
+    before_payload(logical, "Modal", None)
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn launch_of_for_test(
     turn: &CodexHostedTurn<'_>,
@@ -740,7 +754,7 @@ fn followup<T: CodexSeat>(
                             (&logical, channel, &nonce),
                             cancel.as_deref(),
                             start,
-                            target.as_ref(),
+                            &target,
                             (&plan, held),
                         )
                     })?;
@@ -759,7 +773,7 @@ fn followup<T: CodexSeat>(
                 (logical, turn.channel_id, nonce),
                 turn.cancel.as_deref(),
                 start,
-                target.as_ref(),
+                &target,
                 (&plan, held),
             )
             .map_err(SubmissionError::into_legacy)
@@ -785,11 +799,11 @@ fn checked_epoch() -> Result<CheckedEpoch, SubmissionError> {
         .map_err(|_| owned_hold("clear_epoch_changed"))?;
     Ok((epoch_scope, checked))
 }
-fn followup_write(
+fn followup_write<T: CodexSeat>(
     at: (&str, u64, &str),
     cancel: Option<&CancelToken>,
     start: HostedTurnStart,
-    target: &impl CodexSeat,
+    target: &Arc<T>,
     (plan, held): (&[TuiInputAction], bool),
 ) -> Result<Option<u64>, SubmissionError> {
     if held {
@@ -797,14 +811,15 @@ fn followup_write(
         return Err(before_payload(at.0, open, None));
     }
     let (path, before) = (start.source.as_path(), start.offset);
-    target.admit(path).map_err(|veto| {
-        owned_hold(match veto {
-            Veto::Modal => "Modal",
-            _ => "pane_unavailable",
-        })
+    let source = path.to_path_buf();
+    let waits = || choice_hold(at.0, target, &source);
+    target.admit_text(path).map_err(|veto| match veto {
+        Veto::Modal => waits(),
+        _ => owned_hold("pane_unavailable"),
     })?;
     let epoch = checked_epoch()?;
-    let written = write_guarded(at, cancel, epoch, target, plan, Some(start))?;
+    let target = target.as_ref();
+    let written = write_guarded(at, cancel, epoch, target, plan, Some(start), &waits)?;
     Ok(written.then_some(before))
 }
 
@@ -815,6 +830,7 @@ fn write_guarded(
     target: &impl CodexSeat,
     plan: &[TuiInputAction],
     start: Option<HostedTurnStart>,
+    waits: &dyn Fn() -> SubmissionError,
 ) -> Result<bool, SubmissionError> {
     let (logical, _, nonce) = at;
     let mut denied = None;
@@ -859,7 +875,10 @@ fn write_guarded(
     }
     if crate::services::claude_tui::owner_input::active() && run.composer_untouched() {
         crate::services::claude_tui::owner_input::first_key_held("hosted_input_untouched");
-        return Err(owned_hold("gate_refused"));
+        return Err(match run.run {
+            InputRun::Refused(InputRefusal::Waits(WaitCause::Dialog)) => waits(),
+            _ => owned_hold("gate_refused"),
+        });
     }
     LEGACY_INPUT.result(run.run)?;
     Ok(true)

@@ -144,7 +144,8 @@ fn write<T: CodexSeat>(
     })?;
     crate::services::tui_prompt_dedupe::register_codex_hosted_placeholder(logical, channel);
     let at = (logical, channel, nonce);
-    if !write_guarded(at, cancel, epoch, &target, &plan, None)? {
+    let waits = || super::owned_hold("gate_refused");
+    if !write_guarded(at, cancel, epoch, &target, &plan, None, &waits)? {
         return Ok(None);
     }
     Ok(Some(Submitted { target, logged }))

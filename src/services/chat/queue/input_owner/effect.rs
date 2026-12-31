@@ -244,6 +244,8 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completio
     let cold = hold.reason == PreparationHold::COLD_PANE_UNOBSERVED;
     let cause = if cold {
         Cause::PaneUnavailable
+    } else if hold.detail == MODAL {
+        Cause::Modal
     } else {
         Cause::ComposerUnread
     };

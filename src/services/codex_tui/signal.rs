@@ -14,6 +14,13 @@ pub trait CodexPane: HostedPane {
     fn asks_approval(&self) -> Result<bool, HostError> {
         Ok(self.blocked_on()?.is_some())
     }
+    fn menu_open(&self) -> bool {
+        false
+    }
+    fn admit_text(&self, rollout: &Path) -> Result<(), Veto> {
+        self.admit(rollout)?;
+        (!self.menu_open()).then_some(()).ok_or(Veto::Modal)
+    }
     fn admit(&self, rollout: &Path) -> Result<(), Veto> {
         self.alive().then_some(()).ok_or(Veto::PaneUnavailable)?;
         match self.blocked_on() {

@@ -70,7 +70,7 @@ impl CodexInput {
         let detail = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(inject)) {
             Ok(Outcome::NotSent(veto)) => {
                 if veto == Veto::Modal {
-                    let probe = move || match target.admit(&self.rollout) {
+                    let probe = move || match target.admit_text(&self.rollout) {
                         Ok(()) => Screen::Ready,
                         Err(Veto::Modal) => Screen::Blocked,
                         Err(_) => Screen::Unknown,

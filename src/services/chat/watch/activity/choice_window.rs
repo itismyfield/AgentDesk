@@ -440,6 +440,16 @@ fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<WindowQuestion
     })
 }
 
+pub(in crate::services::chat) fn codex_menu_open(owner: &HostedOwner, nonce: &str) -> bool {
+    let Ok(channel) = owner.channel_id.parse::<u64>() else {
+        return false;
+    };
+    let windows = CHOICE_WINDOWS.borrow();
+    let open = windows.active.get(&channel).and_then(Option::as_ref);
+    owner.provider == "codex"
+        && open.is_some_and(|w| w.nonce == nonce && w.owner == *owner && w.reads_screen())
+}
+
 pub(super) fn clear(channel: u64, nonce: &str) {
     CHOICE_WINDOWS.send_if_modified(|windows| {
         let current = windows.active.get(&channel).and_then(Option::as_ref);

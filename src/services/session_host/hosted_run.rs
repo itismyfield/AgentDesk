@@ -84,6 +84,10 @@ impl CodexPane for CoreExecution {
         self.execution_nonce()
     }
 
+    fn menu_open(&self) -> bool {
+        self.codex_menu_open()
+    }
+
     fn blocked_on(&self) -> Result<Option<Osc7501Record>, HostError> {
         match self.host().observe_status(self.session()) {
             HostStatusObservation::Unavailable(error) => Err(error),

@@ -13,7 +13,7 @@ pub fn inject(target: &dyn CodexPane, request: &Request<'_>, ledger: &dyn Ledger
             request,
             text,
             ledger,
-            || target.admit(request.rollout),
+            || target.admit_text(request.rollout),
             || true,
             || {},
             || {

@@ -163,6 +163,9 @@ fn agy_gateway_restarting(shared: &SharedData) -> bool {
 impl HealthRegistry {
     pub fn with_ports(bots: super::shared_state::RegistryPorts) -> Self {
         super::terminal::install_observer_publication();
+        #[cfg(unix)]
+        let _ = crate::services::session_host::registry::CODEX_MENU_OPEN
+            .set(super::watch::activity::choice_window::codex_menu_open);
         Self {
             providers: Arc::default(),
             registrations: AtomicU64::new(0),
