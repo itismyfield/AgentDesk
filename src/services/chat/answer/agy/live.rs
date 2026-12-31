@@ -89,14 +89,33 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
         .collect()
 }
 
-pub(super) struct RenderedBody {
-    pub(super) body: String,
-    posted: usize,
-    stripped: bool,
-    pub(super) final_start: Option<usize>,
+impl super::TranscriptMetadata<'_> {
+    #[cfg(feature = "test-support")]
+    pub fn completed_events_for_test(
+        output: &crate::services::agy_acp::relay::output::TurnOutput,
+    ) -> Vec<crate::db::session_transcripts::SessionTranscriptEvent> {
+        let rendered = render_body(output, Default::default());
+        Self {
+            final_start: rendered.final_start,
+            ..Self::default()
+        }
+        .events(
+            output.dialect.id(),
+            crate::db::turns::TerminalOutcome::Completed,
+            Some(&rendered.body),
+        )
+        .unwrap_or_default()
+    }
 }
 
-pub(super) fn render_body(output: &TurnOutput, mut boundaries: BTreeSet<usize>) -> RenderedBody {
+struct RenderedBody {
+    body: String,
+    posted: usize,
+    stripped: bool,
+    final_start: Option<usize>,
+}
+
+fn render_body(output: &TurnOutput, mut boundaries: BTreeSet<usize>) -> RenderedBody {
     let full = &output.body;
     boundaries.retain(|offset| full.is_char_boundary(*offset));
     let split = boundaries.last().copied().unwrap_or(0);

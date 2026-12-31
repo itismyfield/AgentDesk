@@ -171,8 +171,8 @@ pub(super) fn transcript_start(source: &TranscriptSource) -> Option<chrono::Date
 
 #[derive(Default)]
 pub struct TranscriptMetadata<'a> {
-    model: Option<&'a str>,
-    final_start: Option<usize>,
+    pub(super) model: Option<&'a str>,
+    pub(super) final_start: Option<usize>,
     pub(super) answer: Option<u64>,
     pub(super) events: Vec<SessionTranscriptEvent>,
 }
@@ -229,23 +229,6 @@ impl<'a> TranscriptMetadata<'a> {
             answer: None,
             events: events.into_iter().map(|(_, event)| event).collect(),
         }
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn completed_events_for_test(
-        output: &crate::services::agy_acp::relay::output::TurnOutput,
-    ) -> Vec<SessionTranscriptEvent> {
-        let rendered = super::live::render_body(output, Default::default());
-        Self {
-            final_start: rendered.final_start,
-            ..Self::default()
-        }
-        .events(
-            output.dialect.id(),
-            crate::db::turns::TerminalOutcome::Completed,
-            Some(&rendered.body),
-        )
-        .unwrap_or_default()
     }
 
     pub fn events(
