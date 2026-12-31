@@ -219,10 +219,9 @@ mod tests {
         let mut req = request();
         req.tool_policy =
             ToolPolicy::from_legacy_allowed_tools(&["Read".into(), "Grep".into(), "Glob".into()]);
-        assert!(
-            super::super::installed(&req, 1)
-                .unwrap_err()
-                .contains("UnsupportedToolPolicy")
+        assert_eq!(
+            super::super::installed(&req, 1).unwrap_err(),
+            super::super::RESTRICTED_TOOLS
         );
     }
 }

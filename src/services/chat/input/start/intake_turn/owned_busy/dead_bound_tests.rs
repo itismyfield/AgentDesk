@@ -58,12 +58,7 @@ async fn a_dead_screen_without_a_saved_choice_never_refuses_the_waiting_input_pg
         rig.core(kind).world().sessions[0].end(None);
         assert_eq!(rig.record().state, HostedState::Bound);
         assert!(!uses_relay(&provider, channel));
-        let at = (
-            &provider,
-            id,
-            Some(key.as_str()),
-            record.owner.logical_key.as_str(),
-        );
+        let at = (&provider, id, record.owner.logical_key.as_str());
         let got = recover(
             &shared,
             at,

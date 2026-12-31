@@ -120,7 +120,11 @@ async fn a_moved_conversation_goes_on_whichever_input_opens_the_new_session() {
         rig.answers();
         assert_eq!(rig.turn(), Ok(()));
         let conversation = rig.conversation();
+        crate::services::provider_hosting::install_provider_hosting_config(
+            &crate::config::Config::default(),
+        );
         moved(&rig, "rex").await;
+        assert_eq!(mode(&provider, channel), Ok(Mode::Tui));
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
         assert_eq!(policy_host(channel), Some(HostKind::Rex), "{provider:?}");

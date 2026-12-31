@@ -6,7 +6,6 @@ use crate::services::chat::session_transition::SessionTransitionLease;
 use crate::services::claude::hosted_turn::HoldRelease;
 use crate::services::hosted_launch::retire::{self, RetireRefusal};
 use crate::services::session_host::{PaneReading, registry};
-use crate::services::turn_host::HostedRefusal;
 
 pub fn record(host: &TurnHost) -> Option<&HostedExecution> {
     let TurnHost::Hosted(plan) = host else {
@@ -35,7 +34,7 @@ pub enum LeaseRef<'a> {
 
 pub async fn recover(
     shared: &Shared,
-    (provider, channel, key, logical): (&ProviderKind, ChannelId, Option<&str>, &str),
+    (provider, channel, logical): (&ProviderKind, ChannelId, &str),
     host: &TurnHost,
     mailbox: &ChannelMailboxHandle,
     lease: LeaseRef<'_>,
@@ -94,29 +93,7 @@ pub async fn recover(
     if missing {
         on_missing();
     }
-    let mut expected = record.clone();
-    expected.state = HostedState::Retired;
-    match crate::services::turn_host::for_turn(Some(pool), provider, channel.get(), key).await {
-        TurnHost::Hosted(next)
-            if next
-                .row
-                .as_ref()
-                .is_some_and(|row| row.record == HostedRecord::Known(expected.clone())) =>
-        {
-            Ok(())
-        }
-        TurnHost::Hosted(_) if !missing => Err(DeadBound::Reobserve(
-            "hosted execution changed after retirement".into(),
-        )),
-        TurnHost::Refused(
-            reason @ (HostedRefusal::HostedRowUnreadable { .. }
-            | HostedRefusal::AdmissionStopped { .. }
-            | HostedRefusal::OWriterNotReady),
-        ) if !missing => Err(Retry(reason.to_string())),
-        _ => Err(refused(
-            "fresh Hosted execution is not admissible after retirement",
-        )),
-    }
+    Err(Retry("hosted execution retired".into()))
 }
 
 fn owner_differs(

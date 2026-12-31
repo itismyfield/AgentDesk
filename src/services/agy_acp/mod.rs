@@ -44,6 +44,7 @@ mod boot_switch {
 
 #[cfg(not(windows))]
 const ADAPTERS: &str = "acp-agents/node_modules/.bin";
+pub const RESTRICTED_TOOLS: &str = "공식 통신에서는 봇의 읽기 전용 도구 제한을 보장할 수 없어요.";
 pub const MISSING_ADAPTER: &str = "공식 통신 프로그램이 설치되어 있지 않아요.";
 pub const NODE_REQUIRED: &str = "공식 방식은 Node 22 이상이 필요해요.";
 
@@ -163,10 +164,7 @@ pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Laun
     let dialect = Dialect::named(request.provider.as_str())
         .ok_or("this provider has no recorded ACP launch")?;
     if request.tool_policy != ToolPolicy::ProviderDefault {
-        return Err(format!(
-            "UnsupportedToolPolicy: {} restricted tool policy is not proven",
-            dialect.label()
-        ));
+        return Err(RESTRICTED_TOOLS.into());
     }
     let mut env = crate::services::provider_auth_profile::overlay_env_pairs(&request.auth_overlay);
     env.extend(request.env.iter().cloned());

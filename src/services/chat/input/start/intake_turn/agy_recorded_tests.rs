@@ -1930,6 +1930,7 @@ async fn recorded_sealed_exit(
 #[tokio::test(flavor = "current_thread")]
 async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
     check_capped_setup(Some(crate::services::agy_acp::MISSING_ADAPTER)).await;
+    check_capped_setup(Some(crate::services::agy_acp::RESTRICTED_TOOLS)).await;
     check_capped_setup(Some("Claude CLI not found")).await;
     check_capped_setup(Some("agy recorded placement has another provider")).await;
     check_capped_setup(Some(
@@ -2089,6 +2090,7 @@ async fn check_capped_setup(failure: Option<&str>) {
         Some(crate::services::agy_acp::MISSING_ADAPTER) => {
             assert!(notice.contains("통신 프로그램"))
         }
+        Some(crate::services::agy_acp::RESTRICTED_TOOLS) => assert!(notice.contains("읽기 전용")),
         Some("Claude CLI not found") => assert!(notice.contains("CLI를 찾지 못해")),
         Some("agy recorded placement has another provider") => {
             assert!(notice.contains("지원하지 않아"))
@@ -2289,6 +2291,13 @@ fn official_first_input_after_boot_has_no_tui_effect_pg() {
         assert_eq!(hand().await.map_err(String::from), Ok(()));
         assert_eq!(*started.lock().unwrap(), [first.get()]);
         assert!(core.world().sessions.is_empty());
+        shared.settings.write().await.allowed_tools = vec!["Read".into()];
+        let ready =
+            crate::services::chat::agy_delivery::official_ready(shared, channel.get()).await;
+        assert_eq!(
+            ready.unwrap_err(),
+            crate::services::agy_acp::RESTRICTED_TOOLS
+        );
     });
 }
 

@@ -175,8 +175,9 @@ impl RoutineBotHttpPort for HealthRegistry {
     fn official_ready(
         &self,
         provider: &str,
+        parent: u64,
         thread: u64,
-    ) -> BoxFuture<'static, Result<(), String>> {
+    ) -> BoxFuture<'_, Result<(), String>> {
         use crate::services::chat::agy_delivery::official_ready;
         use crate::services::session_host::{surface_policy::mode, terminal_choice::Mode};
 
@@ -188,9 +189,13 @@ impl RoutineBotHttpPort for HealthRegistry {
             if mode(&provider, thread) == Ok(Mode::Tui) {
                 return Ok(());
             }
-            tokio::task::spawn_blocking(move || official_ready(&provider, thread))
-                .await
-                .map_err(|error| error.to_string())?
+            let owner = super::runtime_resolve::resolve_direct_channel_shared(
+                self,
+                ChannelId::new(parent),
+                &provider,
+            )
+            .await?;
+            official_ready(&owner, thread).await
         })
     }
 
@@ -329,8 +334,8 @@ pub(super) async fn start_routine_turn(
         None => {
             if crate::services::session_host::surface_policy::uses_relay(&provider, channel.get()) {
                 use crate::services::chat::agy_delivery::official_ready;
-                tokio::task::spawn_blocking(move || official_ready(&provider, channel.get()))
-                    .await?
+                official_ready(start.shared(), channel.get())
+                    .await
                     .map_err(anyhow::Error::msg)?;
             }
             let outcome = start

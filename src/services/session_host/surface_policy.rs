@@ -44,7 +44,7 @@ fn resolve_mode(channel: u64, provider: Option<&ProviderKind>) -> Result<Mode, S
     let moving = |id| choices.switching.get(&id)?.mode;
     let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
     let bound =
-        provider != Some(&ProviderKind::Antigravity) && choices.registration(channel).is_some();
+        provider != Some(&ProviderKind::Antigravity) && choices.switching.contains_key(&channel);
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
     let live = live.or(bound.then_some(Mode::Tui));
     if project {

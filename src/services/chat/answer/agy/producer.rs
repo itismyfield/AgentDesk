@@ -941,18 +941,28 @@ pub async fn prepare_recorded(
     ))
 }
 
-pub fn official_ready(provider: &ProviderKind, channel: u64) -> Result<(), String> {
-    let request = for_discord_turn(
-        (provider.clone(), Some(channel)),
-        String::new(),
-        None,
-        agy_acp::ToolPolicy::ProviderDefault,
-        (None, None, None, None),
-        std::env::temp_dir(),
-        std::time::Duration::ZERO,
-    )?;
-    let dialect = Dialect::named(provider.as_str()).ok_or("no official protocol")?;
-    agy_acp::installed(&request, channel)?.supported(dialect)
+pub async fn official_ready(
+    shared: &crate::services::chat::SharedData,
+    channel: u64,
+) -> Result<(), String> {
+    let provider = shared.provider.clone();
+    let tools =
+        agy_acp::ToolPolicy::from_legacy_allowed_tools(&shared.settings.read().await.allowed_tools);
+    tokio::task::spawn_blocking(move || {
+        let request = for_discord_turn(
+            (provider.clone(), Some(channel)),
+            String::new(),
+            None,
+            tools,
+            (None, None, None, None),
+            std::env::temp_dir(),
+            std::time::Duration::ZERO,
+        )?;
+        let dialect = Dialect::named(provider.as_str()).ok_or("no official protocol")?;
+        agy_acp::installed(&request, channel)?.supported(dialect)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub type PromptHandedOff<'a> = Box<dyn FnOnce() + Send + Sync + 'a>;

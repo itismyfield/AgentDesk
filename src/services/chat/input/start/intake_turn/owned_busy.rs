@@ -274,7 +274,7 @@ impl OwnerTurn {
                     return owner
                         .recover_or_discard(
                             shared,
-                            (provider, channel, key, session),
+                            (provider, channel, session),
                             (&host, transition),
                             &observation,
                         )
@@ -319,7 +319,7 @@ impl OwnerTurn {
     async fn recover_or_discard(
         self,
         shared: &Shared,
-        (provider, channel, key, session): (&ProviderKind, ChannelId, Option<&str>, &str),
+        (provider, channel, session): (&ProviderKind, ChannelId, &str),
         (host, transition): (&TurnHost, &tokio::sync::OwnedMutexGuard<()>),
         observation: &BusyObservation,
     ) -> Result<Option<Self>, ()> {
@@ -327,7 +327,7 @@ impl OwnerTurn {
         let marked = self.recovery.clone();
         let recovery = dead_bound::recover(
             shared,
-            (provider, channel, key, session),
+            (provider, channel, session),
             host,
             &self.mailbox,
             dead_bound::LeaseRef::Borrow(transition),

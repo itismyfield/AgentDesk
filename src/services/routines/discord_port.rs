@@ -179,8 +179,9 @@ pub trait RoutineBotHttpPort: Send + Sync {
     fn official_ready(
         &self,
         _provider: &str,
+        _parent: u64,
         _thread: u64,
-    ) -> BoxFuture<'static, Result<(), String>> {
+    ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
 

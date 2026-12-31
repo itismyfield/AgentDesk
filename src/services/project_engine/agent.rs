@@ -12,7 +12,7 @@ use crate::db::turns;
 use crate::domain::pipeline::{
     Candidate, Executor, Kind, Outcome, Run, Stage, State, WaitReason as W,
 };
-use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED, login_required};
+use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED, RESTRICTED_TOOLS, login_required};
 use crate::services::git::{ProjectRepo, project_repo};
 use crate::services::org_schema::{project_account, project_setup_failure};
 use crate::services::provider_usage::snapshots::project_reset;
@@ -890,8 +890,11 @@ impl Engine {
         } else {
             None
         };
-        if let Err(why) = bots.official_ready(&provider, thread).await
-            && matches!(why.as_str(), MISSING_ADAPTER | NODE_REQUIRED)
+        if let Err(why) = bots.official_ready(&provider, parent, thread).await
+            && matches!(
+                why.as_str(),
+                MISSING_ADAPTER | NODE_REQUIRED | RESTRICTED_TOOLS
+            )
         {
             if super::settle(&self.pool, config, &run, Outcome::Stopped, &why).await? {
                 let notice = RoutineNotice::Detection(format!("단계를 멈췄어요. {why}"));

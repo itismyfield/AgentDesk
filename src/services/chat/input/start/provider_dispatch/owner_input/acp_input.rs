@@ -252,6 +252,7 @@ impl OwnerTurn {
                     MISSING_ADAPTER | "고정 버전 통신 프로그램을 설치하고 초기화를 확인하세요." => {
                         Some("adapter_missing")
                     }
+                    crate::services::agy_acp::RESTRICTED_TOOLS => Some("restricted_tools"),
                     NODE_REQUIRED | "Node.js 22 이상이 필요해요." => Some("node_required"),
                     "agy recorded placement has another provider"
                     | "this provider has no recorded ACP launch"

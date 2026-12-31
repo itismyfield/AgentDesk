@@ -119,7 +119,7 @@ pub(super) async fn recover_dead(
             .map_err(|_| Retry("channel name unavailable".into()))?
             .ok_or_else(|| Refused("channel execution unavailable".into()))?;
     let mailbox = shared.mailbox(channel);
-    let at = (provider, channel, key.as_deref(), logical.as_str());
+    let at = (provider, channel, logical.as_str());
     dead_bound::recover(
         shared,
         at,
