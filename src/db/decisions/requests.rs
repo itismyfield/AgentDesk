@@ -186,8 +186,17 @@ pub enum PublicationState {
     #[default]
     Pending,
     Posting,
+    #[serde(rename = "published")]
     Disabled,
     PostFailed,
+}
+
+fn shown_state<S: serde::Serializer>(state: &Option<String>, to: S) -> Result<S::Ok, S::Error> {
+    let shown = state.as_deref().map(|state| match state {
+        "disabled" => "published",
+        other => other,
+    });
+    serde::Serialize::serialize(&shown, to)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, sqlx::FromRow)]
@@ -205,9 +214,15 @@ pub struct Publication {
     pub publication_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dm_error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "shown_state"
+    )]
     pub dm_state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "shown_state"
+    )]
     pub forum_state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forum_error: Option<String>,

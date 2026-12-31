@@ -210,7 +210,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
                     message_id: 15,
                 },
             )),
-            ["disabled", "11", "14", "15", ""],
+            ["published", "11", "14", "15", ""],
         ),
         (
             &other,
@@ -239,7 +239,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
             let (status, response) = call(&app, method, Some(owner), payload).await;
             assert_eq!(status, expected_status, "{response}");
             assert!(response.get("dm_state").is_none() && response.get("dm_error").is_none());
-            if expected[0] == "disabled" {
+            if expected[0] == "published" {
                 assert_eq!(
                     response["chat_reply"],
                     "결정 포럼 <#14>에 올렸어요. 답을 기다릴게요."

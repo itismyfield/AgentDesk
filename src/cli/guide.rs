@@ -88,6 +88,8 @@ fn operation(topic: &str) -> Option<String> {
 
 보통 결정은 포럼에만 올린다. 기억 정리·가족·메일·건강·계정처럼 공개하기 어려운 내용은 `"recipient":{"dm_only":"owner"}`를 추가해 소유자 DM으로만 보낸다. 등록된 사용자에게 보낼 때는 owner 대신 Discord 사용자 ID를 적는다. DM 발송이 거절되면 `dm_error`가 나오며 포럼에 옮기지 않는다.
 
+게시 상태(`publication`, `dm_state`, `forum_state`)는 `pending`(올리기 전), `posting`(올리는 중이거나 결과 확인 중), `published`(올라가서 답할 수 있음), `post_failed`(Discord가 거절함)다.
+
 `agentdesk decision ask --json-file ask.json`으로 보내면 CLI가 소유자 헤더를 관리한다. 같은 요청을 재시도할 때는 ref와 내용을 유지한다. 기본적으로 답은 세션으로 돌아오며 `agentdesk decision get report-format`으로도 확인할 수 있다. 선택한 결정을 처리한 뒤 같은 요청의 결과를 `agentdesk decision result report-format "처리를 완료했어요."`로 적으면 결과 한 줄을 남기고 닫는다. 여러 건은 요청과 결과를 한 쌍씩 이어 적는다. 오류가 나면 그 쌍에서 멈추고 같은 결과로 다시 실행해도 중복되지 않는다."#
         }
         "commands" | "session" => {
