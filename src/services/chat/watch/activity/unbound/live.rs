@@ -280,7 +280,7 @@ impl Snapshot {
     ) -> Result<Self, String> {
         let config = crate::config_live_reload::current().ok_or("host config unavailable")?;
         let registration = super::registration_channel(shared, &config, channel).await;
-        let policy_host = thread_host::parent_policy(channel.get());
+        let policy_host = thread_host::parent_policy_for(channel.get(), provider.as_str());
         let child_parent = scope::checked_child_parent(provider, channel, registration);
         let runtime_root = crate::config::runtime_root();
         let core_basis = {
@@ -532,7 +532,8 @@ impl Snapshot {
         &self.owners
     }
     fn policy_current(&self) -> bool {
-        self.policy_host == thread_host::parent_policy(self.channel.get())
+        self.policy_host
+            == thread_host::parent_policy_for(self.channel.get(), self.provider.as_str())
             && crate::services::tui_o::cutover::intake_route::remote_writer(
                 self.provider.as_str(),
                 self.channel.get(),
@@ -545,7 +546,10 @@ impl Snapshot {
         };
         if let HostedLookup::Found(row) = &self.canonical
             && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
-            && let Some(route) = session_host::thread_host::reattach_route(self.channel.get())
+            && let Some(route) = session_host::thread_host::reattach_route_for(
+                self.channel.get(),
+                self.provider.as_str(),
+            )
             && hosted_bound::view_at(&shared, &self.provider, self.channel, row, &route.endpoint)
                 .is_some()
         {

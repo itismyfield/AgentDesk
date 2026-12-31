@@ -277,7 +277,7 @@ After step 4, fetch ids from the running config when scripts/skills need
 them:
 
 ```bash
-yq '.agents[] | select(.id == "adk-claude-tui-e2e") | .channels.claude.id' \
+yq '.agents[] | select(.id == "adk-claude-tui-e2e") | .channel.id' \
     ~/.adk/release/config/agentdesk.yaml
 ```
 

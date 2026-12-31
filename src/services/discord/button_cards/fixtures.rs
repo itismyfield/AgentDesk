@@ -50,9 +50,7 @@ pub async fn pending_continuation(pool: &PgPool, channel: u64, message: u64) -> 
         interaction: None,
         automatic: Some((message - 1, token.clone(), notice.clone())),
     };
-    let accepted = accept(pool, trigger, "claude", None, bound(&ProviderKind::Claude))
-        .await
-        .unwrap();
+    let accepted = accept(pool, trigger, "claude", None, bound).await.unwrap();
     assert_eq!(accepted.as_deref(), Some(token.as_str()));
     let card = pending_payload(pool, &token).await;
     assert_eq!(card["notice"], notice);
@@ -326,9 +324,9 @@ mod desk {
             }
             let agent = &mut rig.config.agents[0];
             agent.provider = provider.as_str().to_owned();
-            let mut channel = agent.channels.get("claude").unwrap().clone();
+            let mut channel = agent.channel.as_ref().unwrap().clone();
             channel.id = Some(bound.clone());
-            agent.channels = crate::config::AgentChannels::new().with(provider.as_str(), channel);
+            agent.channel=Some(channel);
             let path = crate::runtime_layout::config_file_path(rig.root.path());
             std::fs::write(path, serde_yaml::to_string(&rig.config).unwrap()).unwrap();
             crate::config_live_reload::install(rig.config.clone());

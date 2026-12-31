@@ -88,13 +88,13 @@ async fn family(
     let mut children = std::collections::BTreeMap::new();
     let routed = sqlx::query_as::<_, (String, Option<bool>)>(
         "SELECT channel_id, bool_or(policy=$2) FILTER (WHERE channel_id<>policy) FROM (
-           SELECT channel_id, routing_plan #>> '{home_proof,policy_channel}' AS policy, FALSE AS external FROM intake_outbox WHERE provider=$1
+           SELECT channel_id, routing_plan #>> '{home_proof,policy_channel}' AS policy, FALSE AS external FROM intake_outbox WHERE provider=ANY($1)
            UNION ALL SELECT s.channel_id, s.hosted_execution #>> '{ownership,external_owned,parent_channel_id}',
              COALESCE(s.discord_token_hash=$4 AND e.bind_state IN ('registered','managed'), FALSE)
-             FROM sessions s LEFT JOIN external_threads e ON e.thread_id=s.channel_id WHERE s.provider=$1
+             FROM sessions s LEFT JOIN external_threads e ON e.thread_id=s.channel_id WHERE s.provider=ANY($1)
          ) routes WHERE external OR (channel_id<>policy AND policy ~ '^[1-9][0-9]*$' AND (policy=$2 OR channel_id=ANY($3))) GROUP BY channel_id",
     )
-    .bind(runtime.1.provider.as_str())
+    .bind(["claude","codex","antigravity"].as_slice())
     .bind(parent.to_string())
     .bind(threads.iter().map(|(id, ..)| id.to_string()).collect::<Vec<_>>())
     .bind(&runtime.1.token_hash)
@@ -366,12 +366,11 @@ async fn check_idle(
     moving: bool,
 ) -> Result<Option<(bool, bool)>> {
     let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
-    let persistence = shared.queue_persistence_context(&shared.provider);
     let (queued, busy, attached, answering, external): (bool, bool, bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "WITH activity AS (SELECT * FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2))
-         SELECT EXISTS(SELECT 1 FROM intake_outbox d WHERE provider=$1 AND channel_id=$2
+        "WITH activity AS (SELECT * FROM sessions WHERE provider IN ('claude','codex','antigravity') AND (channel_id=$2 OR thread_channel_id=$2))
+         SELECT EXISTS(SELECT 1 FROM intake_outbox d WHERE provider IN ('claude','codex','antigravity') AND channel_id=$2
            AND (routing_state='held' OR NOT replay_only AND status IN ({open}))
-           AND NOT ($4 AND routing_state IN ('held','admitted') AND status <> 'dispatched' AND EXISTS (SELECT 1 FROM intake_outbox r
+           AND NOT ($4 AND provider=$1 AND routing_state IN ('held','admitted') AND status <> 'dispatched' AND EXISTS (SELECT 1 FROM intake_outbox r
              WHERE r.id=d.routing_receipt_id AND r.replay_disposition='registered_not_started'))),
          EXISTS(SELECT 1 FROM activity WHERE active_dispatch_id IS NOT NULL OR status='awaiting_bg'
            OR replay_session_held(current_replay_receipt_id, active_dispatch_id)
@@ -379,7 +378,7 @@ async fn check_idle(
            OR $4 AND (hosted_execution->'owner'->>'owner_node' <> $3 OR status='idle' AND instance_id <> $3)), ({ATTACHED}),
          EXISTS(SELECT 1 FROM activity WHERE status IN ('turn_active','working','awaiting_bg') OR active_dispatch_id IS NOT NULL)
          OR EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id
-           WHERE d.provider=$1 AND d.channel_id=$2 AND d.status IN ({open}) AND r.replay_disposition='started_unclassified'),
+           WHERE d.provider IN ('claude','codex','antigravity') AND d.channel_id=$2 AND d.status IN ({open}) AND r.replay_disposition='started_unclassified'),
          $3 IS NOT NULL AND (EXISTS(SELECT 1 FROM activity WHERE hosted_execution->'ownership' IS NOT NULL AND hosted_execution->>'state' IS DISTINCT FROM 'retired')
            OR EXISTS(SELECT 1 FROM external_threads WHERE thread_id=$2 AND bind_state IN ('registered','managed')))"
         )))
@@ -397,21 +396,45 @@ async fn check_idle(
     ensure!(!queued, blocked("queued"));
     ensure!(!busy, blocked("busy"));
     let channel = crate::domain::ids::ChannelId::new(channel);
-    let mailbox = shared.mailbox(channel);
-    mailbox
-        .v2_ensure_channel(&persistence, channel)
-        .await
-        .map_err(|_| blocked("queue_load"))?;
-    let queued = match mailbox_idle(&mailbox, None, false).await {
-        Ok(()) => false,
-        Err("cancel_token") => return Ok(None),
-        Err("v2_queue") if moving => true,
-        Err(why) => return Err(blocked(why).into()),
-    };
-    let transition = shared.session_transition_locks.lock(channel);
-    let switching = old.is_some() && transition.try_lock().is_err();
-    ensure!(!switching, blocked("transition"));
-    Ok(Some((attached, queued)))
+    let mut waiting = false;
+    let mut peers = Vec::new();
+    if let Some(registry) = shared.health_registry() {
+        peers = registry.provider_runtimes().await;
+    }
+    for peer in std::iter::once(shared.as_ref()).chain(
+        peers
+            .iter()
+            .map(|r| r.as_ref())
+            .filter(|r| r.provider != shared.provider),
+    ) {
+        let mailbox = peer.mailbox(channel);
+        mailbox
+            .v2_ensure_channel(&peer.queue_persistence_context(&peer.provider), channel)
+            .await
+            .map_err(|_| blocked("queue_load"))?;
+        match mailbox_idle(&mailbox, None, false).await {
+            Ok(()) => {}
+            Err("cancel_token") => return Ok(None),
+            Err("v2_queue") if moving && peer.provider == shared.provider => waiting = true,
+            Err(why) => return Err(blocked(why).into()),
+        }
+        if crate::services::chat::agy_delivery::autonomous::has_running(
+            channel.get(),
+            peer.provider.as_str(),
+        ) {
+            return Ok(None);
+        }
+        ensure!(
+            old.is_none()
+                || peer
+                    .session_transition_locks
+                    .lock(channel)
+                    .try_lock()
+                    .is_ok(),
+            blocked("transition")
+        );
+    }
+    Ok(Some((attached, waiting)))
 }
 
 async fn idle_targets(
@@ -493,7 +516,10 @@ async fn clear(
     pick: &NodePickerPending,
 ) -> IdleResult {
     let shared = runtime.1;
-    if old == crate::services::cluster::node_registry::resolve_self_instance_id_without_config() {
+    let local = crate::config::session_hosts::local_node().unwrap_or_else(
+        crate::services::cluster::node_registry::resolve_self_instance_id_without_config,
+    );
+    if old == local {
         return targets.run(runtime, &pick.owner.to_string()).await;
     }
     let channel = pick.target_channel_id;
@@ -570,8 +596,12 @@ pub async fn apply(
     ensure!(provider == shared.provider.as_str());
     let blocked = |why| IdleBlock::new(parent, why);
     if shared.provider == ProviderKind::Antigravity {
-        let agy = cutover::with_boot_channels(|boot| Some(boot?.agy_channels().contains(&parent)));
-        ensure!(agy == Some(true), blocked("agy_registration"));
+        ensure!(
+            cutover::with_boot_channels(
+                |boot| boot.is_some_and(|b| b.relay_target(parent).is_some())
+            ),
+            blocked("agy_registration")
+        );
     }
     let mut targets = IdleTargets::default();
     targets.lock(runtime, &[parent])?;

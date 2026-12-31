@@ -15,6 +15,30 @@ pub struct StoredDelivery {
     pub done: bool,
 }
 
+async fn lock_source(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    input: &write::CanonicalInput,
+    enqueue: bool,
+) -> Result<(), sqlx::Error> {
+    if input.request_key.starts_with("discord:")
+        && !enqueue
+        && let Some(raw) = crate::db::postgres::shared_config::Setting("channel_ai", &input.channel)
+            .lock_preference(tx)
+            .await?
+    {
+        let state: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        if !crate::db::agents::allows_channel_input(&state, input.provider.as_str()) {
+            return Err(sqlx::Error::Protocol(
+                "channel AI assignment changed before start".into(),
+            ));
+        }
+    }
+    let id = OwnerIdentity::new(&input.provider, &input.channel);
+    custody::lock(tx, &id).await?;
+    Ok(())
+}
+
 pub async fn admit_source(
     pool: &PgPool,
     input: &write::CanonicalInput,
@@ -24,8 +48,7 @@ pub async fn admit_source(
 ) -> Result<Option<StoredDelivery>, sqlx::Error> {
     if front.is_some() || worker.is_some() {
         let mut tx = pool.begin().await?;
-        let id = OwnerIdentity::new(&input.provider, &input.channel);
-        custody::lock(&mut tx, &id).await?;
+        lock_source(&mut tx, input, matches!(worker, Some((_, true)))).await?;
         let row = admit_on(&mut *tx, input, worker, front, writer).await?;
         tx.commit().await?;
         Ok(row)
@@ -41,8 +64,7 @@ pub async fn admit_busy(
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     for (input, key) in inputs {
-        let id = OwnerIdentity::new(&input.provider, &input.channel);
-        custody::lock(&mut tx, &id).await?;
+        lock_source(&mut tx, &input, false).await?;
         let row = admit_on(&mut *tx, &input, None, Some((key, false)), writer).await?;
         if row.is_some_and(|row| !row.local) {
             return Err(sqlx::Error::Protocol("busy input custody changed".into()));

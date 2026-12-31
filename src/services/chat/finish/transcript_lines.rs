@@ -18,6 +18,7 @@ pub struct WatcherToolState {
     pub any_tool_used: bool,
     pub has_post_tool_text: bool,
     pub transcript_events: Vec<SessionTranscriptEvent>,
+    pub(super) live: bool,
     prose_diagnostics_recorded: [bool; ProviderProseDiagnostic::COUNT],
     codex_rollout: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
     pub(super) open_commands: std::collections::BTreeSet<String>,
@@ -67,6 +68,35 @@ impl WatcherToolState {
             self.has_post_tool_text = true;
         }
     }
+}
+
+fn finish_tool(event: &mut SessionTranscriptEvent, failed: bool) {
+    event.is_error |= failed;
+    if event.is_error {
+        event.status = Some("error".into());
+    } else if event.status.as_deref() == Some("running") {
+        event.status = Some("success".into());
+    }
+}
+
+fn finish_call(
+    event: &mut SessionTranscriptEvent,
+    failed: bool,
+    live: bool,
+) -> Option<SessionTranscriptEvent> {
+    if !live {
+        finish_tool(event, failed);
+        return None;
+    }
+    let mut result = SessionTranscriptEvent {
+        span_id: event.span_id.clone(),
+        tool_name: event.tool_name.clone(),
+        parent_span_id: event.parent_span_id.clone(),
+        status: event.status.clone(),
+        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolResult)
+    };
+    finish_tool(&mut result, failed);
+    Some(result)
 }
 
 pub fn process_watcher_lines(

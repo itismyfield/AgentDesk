@@ -202,11 +202,6 @@ pub(super) async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Opti
     let scope = format!("imsg:{id}");
     let setting = Setting("approved", &scope);
     let context = state.into();
-    let default = if event["target"].get("probe_parent").is_some() {
-        &event["target"]
-    } else {
-        &user["target"]
-    };
     let previous = setting.read(pool).await.ok()?.unwrap_or_default();
     if retracted {
         if !previous.is_empty() && !previous.starts_with('!') {
@@ -215,6 +210,22 @@ pub(super) async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Opti
         }
         return Some(());
     }
+    let mut personal;
+    let default = if event["target"].get("probe_parent").is_some() {
+        &event["target"]
+    } else {
+        personal = user["target"].clone();
+        if let Some(channel) = personal["channel_id"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            && let Some((selected, _)) = crate::db::agents::channel_selection(pool, channel)
+                .await
+                .ok()?
+        {
+            personal["provider"] = selected.as_str().into();
+        }
+        &personal
+    };
     if !request["target"].is_object()
         || previous
             .trim_start_matches('!')
@@ -331,11 +342,11 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
     let agent_id = dest["agent"].as_str()?;
     let provider = dest["provider"].as_str()?;
     let registry = state.health_registry.as_deref()?;
-    let target = match resolve_agent_turn_target(
+    let mut target = match resolve_agent_turn_target(
         pool,
         Some(registry),
         agent_id,
-        Some(provider),
+        None,
         Some(dest["channel_id"].as_str()?),
     )
     .await
@@ -365,7 +376,17 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
         }
     }
     let canonical = channel_id.to_string();
-    if target.provider.as_str() != provider || dest["channel_id"] != canonical {
+    if target.thread.is_some()
+        && let Some((selected, _)) = crate::db::agents::channel_selection(pool, channel_id)
+            .await
+            .ok()?
+    {
+        target.provider = selected;
+    }
+    if target.provider.as_str() != provider {
+        return (old == offer).then_some(StatusCode::GONE);
+    }
+    if dest["channel_id"] != canonical {
         return None;
     }
     let author_id = request["person"].as_u64()?;

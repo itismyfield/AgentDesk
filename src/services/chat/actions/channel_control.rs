@@ -1,6 +1,12 @@
 pub mod receiver;
 
 pub const NODE_DELIVERIES: &str = "x-agentdesk-node-deliveries";
+pub const CLEAR_EVENT: &str = "x-agentdesk-clear-event";
+
+fn discord_event(body: &ChannelClearBody, key: &str) -> Option<u64> {
+    body.discord_actor?;
+    key.split_once(':')?.0.parse().ok()
+}
 
 use crate::db::postgres::shared_config::{self, CHANNEL_CONTROL, Setting};
 use crate::domain::ids::{ChannelId, UserId};
@@ -152,6 +158,9 @@ pub(super) async fn send(
             .map_err(|_| "offline")?;
         if let Some(op) = operation {
             request = request.header("x-agentdesk-node-operation", op.to_string());
+        }
+        if let Some(event) = discord_event(&body, key) {
+            request = request.header(CLEAR_EVENT, event.to_string());
         }
         let response = request.json(&body).send().await.map_err(|_| "offline")?;
         let status = response.status().as_u16();

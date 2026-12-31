@@ -269,7 +269,7 @@ fn write_role_map(root: &std::path::Path, provider: &ProviderKind, channel_id: C
     crate::services::chat::agentdesk_config::write_bindings_for_test(
         root,
         serde_json::json!([{"id": "adk-cc", "name": "Catch up", "provider": provider.as_str(),
-            "channels": {provider.as_str(): {"id": channel_id.to_string(), "prompt_file": "prompt.md"}}}]),
+            "channel":{"id": channel_id.to_string(), "prompt_file": "prompt.md"}}]),
     );
 }
 
@@ -1106,7 +1106,7 @@ pub fn agy_boot(
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
         "cluster":{"enabled":true,"instance_id":local,"gateway_preferred_instance_id":"book"},
-        "agents":[{"id":"one","name":"One","channels":{"agy":channel.to_string()}}],
+        "agents":[{"id":"one","name":"One","provider":"antigravity","channel":channel.to_string()}],
         "agy_acp":{"enabled":true},
         "tui_o":{"writer":{"channels":[channel],"all_tui":false}}
     }))
@@ -1357,6 +1357,11 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             .is_empty()
     );
     assert_eq!(queued_sources(&shared, thread).await, [old, mid, followup]);
+    let selection = crate::db::agents::channel_snapshot(&pool, thread.get())
+        .await
+        .unwrap();
+    assert_eq!(selection["floor"], old.get() - 1);
+    assert_eq!(selection["parent"], parent);
     let mailbox =
         crate::services::chat::catch_up::fixtures::queued_items_for_tests(&shared, thread).await;
     assert_eq!(

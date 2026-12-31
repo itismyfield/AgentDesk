@@ -17,8 +17,8 @@ use super::terminal_choice::{
     Mode, Moving as Pending, Restored, SwitchInProgress, changing, choices, switch_mode,
 };
 use super::thread_host::{
-    PolicyHost, begin_move, install_choices, local_child_executor, note_live, order, parent_policy,
-    registration, switch_resume, switching,
+    PolicyHost, install_choices, local_child_executor, order, parent_policy_for, registration,
+    switch_resume, switching,
 };
 use super::thread_launch::{host_of, running_mode};
 use super::{HostKind, HostResumeObservation};
@@ -117,6 +117,30 @@ async fn restore(pool: &PgPool, node: String) -> Result<(), String> {
     reread(pool, Some(&node), None).await
 }
 
+async fn live_sessions(
+    pool: &PgPool,
+    node: &str,
+    only: Option<u64>,
+) -> Result<Vec<(u64, HostKind, Box<HostedExecution>)>, String> {
+    let mut rows = list_local_rows_pg(pool, node, LIVE).await?;
+    rows.extend(list_local_unplaced_pg(pool, node, "pending").await?);
+    let mut live = Vec::new();
+    for row in rows {
+        if let HostedRecord::Known(r) = row.record
+            && let Some(host) = host_of(&r)
+            && let Ok(id) = r.owner.channel_id.parse()
+            && only.is_none_or(|ch| id == ch)
+        {
+            match super::registry::execution_ended(&r).await {
+                Ok(Some(false)) => live.push((id, host, r)),
+                Ok(Some(true)) => (),
+                _ => return Err(format!("cannot confirm live execution for {id}")),
+            }
+        }
+    }
+    Ok(live)
+}
+
 async fn read_moves(
     pool: &PgPool,
     node: &str,
@@ -124,11 +148,18 @@ async fn read_moves(
     mut moves: HashMap<u64, TerminalMove>,
     saved: &mut Restored,
 ) -> Result<(), String> {
-    let live = live_sessions(pool, node).await?;
     moves.retain(|channel, _| only.is_none_or(|only| only == *channel));
     saved.settled = only.filter(|channel| !moves.contains_key(channel));
-    saved.resting = only.filter(|channel| live.iter().all(|(at, ..)| at != channel));
+    let live = saved.live.insert(choices().live.clone());
+    live.retain(|(id, _), _| only.is_some_and(|ch| ch != *id));
+    for (id, host, r) in live_sessions(pool, node, only).await? {
+        live.insert((id, r.owner.provider.clone()), (host, running_mode(&r)));
+    }
+    let asked = asked_moves(pool).await?;
     for (channel, moved) in moves {
+        let provider = asked
+            .get(&channel)
+            .map_or(moved.provider, |a| a.provider.clone());
         let original = moved.resume.as_ref().and_then(|m| m.original.as_ref());
         if original.is_some_and(|at| at.node != node) {
             continue;
@@ -136,37 +167,22 @@ async fn read_moves(
         let Some(host) = registered(&moved.host) else {
             continue;
         };
-        let stayed = |(at, now, record): &(u64, HostKind, Box<HostedExecution>)| {
-            let elsewhere = moved.mode.is_some_and(|mode| mode != running_mode(record));
-            *at == channel && (*now != host || elsewhere)
-        };
-        if original.is_some() || !live.iter().any(stayed) {
-            let (resume, mode) = (moved.resume, moved.mode);
-            saved.moving.insert(channel, Pending { host, resume, mode });
+        let stayed = live
+            .get(&(channel, provider.clone()))
+            .is_some_and(|(now, mode)| *now != host || moved.mode.is_some_and(|m| m != *mode));
+        if original.is_some() || !stayed {
+            let pending = Pending {
+                host,
+                resume: moved.resume,
+                mode: moved.mode,
+                provider,
+            };
+            saved.moving.insert(channel, pending);
         } else if only.is_none() {
             end_terminal_move(pool, channel, None).await?;
         }
     }
     Ok(())
-}
-
-async fn live_sessions(
-    pool: &PgPool,
-    node: &str,
-) -> Result<Vec<(u64, HostKind, Box<HostedExecution>)>, String> {
-    let mut rows = list_local_rows_pg(pool, node, LIVE).await?;
-    rows.extend(list_local_unplaced_pg(pool, node, "pending").await?);
-    let mut live = Vec::new();
-    for row in rows {
-        if let HostedRecord::Known(record) = row.record
-            && let Some(host) = host_of(&record)
-            && let Ok(channel) = record.owner.channel_id.parse()
-        {
-            note_live(channel, Some((host, running_mode(&record))));
-            live.push((channel, host, record));
-        }
-    }
-    Ok(live)
 }
 
 pub async fn forget_conversation(pool: &PgPool, channel: u64) -> Result<(), String> {
@@ -175,7 +191,13 @@ pub async fn forget_conversation(pool: &PgPool, channel: u64) -> Result<(), Stri
     };
     clear_move_field(pool, channel, "resume").await?;
     if switching(channel) == Some(host) {
-        begin_move(channel, host, None, switch_mode(channel));
+        if let Some(m) = changing()
+            .switching
+            .get_mut(&channel)
+            .filter(|m| m.host == host)
+        {
+            m.resume = None;
+        }
     }
     Ok(())
 }
@@ -213,7 +235,13 @@ impl Moving {
         let outcome = &self.0.outcome;
         let channel = outcome.channel;
         if ended {
-            begin_move(channel, outcome.host, self.1, outcome.mode);
+            super::thread_host::begin_for(
+                channel,
+                outcome.host,
+                self.1,
+                outcome.mode,
+                outcome.provider.as_str().into(),
+            );
             outcome.begun.store(true, Ordering::Release);
             let (Some(open), Some(wanted)) = (self.0.open, outcome.mode) else {
                 return;
@@ -239,6 +267,7 @@ impl Moving {
         let undone = match switching(channel) {
             Some(host) if registration(channel).is_some() => {
                 let moved = TerminalMove {
+                    provider: outcome.provider.as_str().into(),
                     host: host.as_str().into(),
                     resume: switch_resume(channel),
                     mode: None,
@@ -259,12 +288,13 @@ impl Switch {
     pub async fn save_first_mode(
         pool: &PgPool,
         channel: u64,
+        provider: &ProviderKind,
         wanted: Mode,
         lookup: impl Future<Output = HostedLookup>,
     ) -> Result<bool, String> {
         let _order = order(channel).await;
         SwitchInProgress::check(channel).map_err(|e| e.to_string())?;
-        if local_child_executor(channel).is_none() {
+        if local_child_executor(channel, provider.as_str()).is_none() {
             return Ok(false);
         }
         match lookup.await {
@@ -330,7 +360,7 @@ impl Switch {
         } else if switch_mode(channel).is_some() {
             return Err(SwitchInProgress.to_string());
         }
-        let now = match parent_policy(channel) {
+        let now = match parent_policy_for(channel, provider.as_str()) {
             PolicyHost::Hosted { endpoint, .. } => endpoint,
             PolicyHost::Unconfigured if wanted.is_some() => {
                 return Err("이 채널에서 대화할 컴퓨터를 `/node`로 선택해 주세요".into());
@@ -364,9 +394,9 @@ impl Switch {
         }
         let core = chosen.unwrap_or(now);
         let pool = pool.ok_or("저장소를 열 수 없어요")?;
-        let live = live_sessions(pool, &core.execution_node).await?;
+        let live = live_sessions(pool, &core.execution_node, Some(channel)).await?;
         let running = (live.into_iter())
-            .find(|(at, _, record)| *at == channel && record.owner.provider == provider.as_str())
+            .find(|(_, _, record)| record.owner.provider == provider.as_str())
             .filter(|(_, _, record)| !record.is_recorded())
             .and_then(|(_, _, record)| CoreExecution::of(&record));
         let (host, socket, engine) = (core.host, core.socket_path, core.host.label());
@@ -416,6 +446,7 @@ impl Switch {
         }
         let resume = registration(self.outcome.channel).or(resume);
         let moved = TerminalMove {
+            provider: self.outcome.provider.as_str().into(),
             host: self.outcome.host.as_str().into(),
             resume,
             mode: self.outcome.mode,
@@ -499,16 +530,18 @@ impl Outcome {
                 "{engine} 세션이 아직 열리지 않았어요. 다음 글이 전환을 이어 가요."
             ));
         }
-        Some(match parent_policy(self.channel) {
-            PolicyHost::Hosted { endpoint, .. } if endpoint.host == self.host => {
-                format!("터미널 엔진을 {engine}로 바꿨어요.")
-            }
-            PolicyHost::Hosted { endpoint, .. } => format!(
-                "⚠ {engine} 세션을 열지 못했어요. 다음 글은 {}에서 이어 가요.",
-                endpoint.host.label()
-            ),
-            _ => format!("⚠ {engine} 세션을 열지 못했어요."),
-        })
+        Some(
+            match parent_policy_for(self.channel, self.provider.as_str()) {
+                PolicyHost::Hosted { endpoint, .. } if endpoint.host == self.host => {
+                    format!("터미널 엔진을 {engine}로 바꿨어요.")
+                }
+                PolicyHost::Hosted { endpoint, .. } => format!(
+                    "⚠ {engine} 세션을 열지 못했어요. 다음 글은 {}에서 이어 가요.",
+                    endpoint.host.label()
+                ),
+                _ => format!("⚠ {engine} 세션을 열지 못했어요."),
+            },
+        )
     }
 }
 

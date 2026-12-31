@@ -3,7 +3,7 @@ mod recorded_turn;
 pub use recorded_turn::{
     PromptFailure, RecordedObserver, RecordedRequest, Screen, ScreenHost, TYPING_CHANGED,
     TurnDisplay, TurnProgress, last_model_options, prompt_on, prompt_recorded, recorded_channels,
-    recorded_state, recorded_typing, recover_prompt,
+    recorded_state, recorded_state_for, recorded_typing, recover_prompt,
 };
 
 use std::fs;
@@ -812,7 +812,7 @@ mod recorded_tests {
             let mut config = crate::config::Config::default();
             if enabled {
                 let agent = serde_json::json!({"id":"fixture","name":"Agent",
-                    "channels":{"antigravity":{"workspace":tmp.path()}}});
+                    "provider":"antigravity","channel":{"workspace":tmp.path()}});
                 config.agents.push(serde_json::from_value(agent).unwrap());
             }
             crate::config_live_reload::install(config);

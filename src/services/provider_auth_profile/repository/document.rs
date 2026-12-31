@@ -24,8 +24,6 @@ pub struct OrgDocument {
     pub agents: BTreeMap<String, OrgAgentDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<OrgChannelsConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) suffix_map: Option<Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) provider_auth_profiles: BTreeMap<String, ProviderAuthProfileDef>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

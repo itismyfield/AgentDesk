@@ -215,7 +215,7 @@ impl ThreadTurnRuntime {
             && !(self.start_name.is_some()
                 && intake_route::local_writer_pending(provider, channel, &route)
                 && matches!(
-                    session_host::thread_host::parent_policy(channel),
+                    session_host::thread_host::parent_policy_for(channel, provider),
                     session_host::thread_host::PolicyHost::Hosted { .. }
                 ))
         {
@@ -293,7 +293,7 @@ impl ThreadTurnRuntime {
             #[cfg(unix)]
             (record, TurnHost::Hosted(plan))
                 if !plan.bootstrap
-                    && plan.child_fresh(channel)
+                    && plan.child_fresh(channel, provider)
                     && plan
                         .row
                         .as_ref()

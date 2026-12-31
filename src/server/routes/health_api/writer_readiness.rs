@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::session_host::thread_host::reattach_route;
+use crate::services::session_host::thread_host::reattach_route_for;
 use crate::services::tui_o::cutover::{
     self,
     intake_route::{self, IntakeRoute},
@@ -43,7 +43,7 @@ pub(super) fn attach(
                 IntakeRoute::Unselected => Some("channel is not owned by O".into()),
             };
             let mut row = row(provider, channel, reason.as_deref());
-            if let Some(route) = reattach_route(channel) {
+            if let Some(route) = reattach_route_for(channel, provider) {
                 let endpoint = route.endpoint;
                 let local = crate::config::session_hosts::local_node();
                 row["session_host"] = json!({

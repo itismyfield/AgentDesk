@@ -55,7 +55,7 @@ export function connectionStatusRows(onboarding: Source<OnboardingConnectionStat
       if (connectedBots.length && !offlineBots.length) return { key, label, value: tr("서버 설정 기준 운영 중", "Managed in server config"), tone: "ok" };
       return unknownRow(key, label, onboarding, tr) ?? { key, label, value: tr("아직 정하지 않았어요", "Not set yet"), tone: "warn" };
     }
-    const configured = [data?.bot_providers?.provider, data?.bot_providers?.provider2].filter((x): x is string => Boolean(x)).map(providerDisplayName);
+    const configured = Object.values(data?.bot_providers ?? {}).filter((x): x is string => Boolean(x)).map(providerDisplayName);
     if (configured.length) return { key, label, value: tr(`${configured.join(", ")} 사용 중`, `Using ${configured.join(", ")}`), tone: "ok" };
     if (connectedBots.length) {
       if (offlineBots.length) return { key, label, value: tr(`${activeNames} 가동 · 끊김: ${offlineNames}`, `${activeNames} active · Disconnected: ${offlineNames}`), tone: "warn" };

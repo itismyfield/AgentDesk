@@ -433,10 +433,6 @@ def cell_default_agent(cell: str) -> str:
     return f"adk-{cell_provider(cell)}-tui-e2e"
 
 
-def cell_channel_kind(cell: str) -> str:
-    return "cdx" if cell_provider(cell) == "codex" else "cc"
-
-
 def cell_workspace_substring(cell: str) -> str:
     """Substring tagged onto runtime/jsonl paths to safely target this cell."""
     return f"adk-{cell}-e2e"
@@ -1199,7 +1195,7 @@ def _normalize_concurrent_prompt_specs(
                     "index": idx,
                     "channel_id": channel_id,
                     "content": item,
-                    "channel_kind": cell_channel_kind(cell),
+                    "provider": cell_provider(cell),
                 }
             )
             continue
@@ -1218,7 +1214,7 @@ def _normalize_concurrent_prompt_specs(
                 "index": idx,
                 "channel_id": target_channel,
                 "content": str(content),
-                "channel_kind": str(item.get("channel_kind") or cell_channel_kind(cell)),
+                "provider": cell_provider(cell),
             }
         )
     return specs
@@ -1242,7 +1238,7 @@ def send_prompts_concurrent(
                 client.send_prompt,
                 spec["channel_id"],
                 spec["content"],
-                channel_kind=spec["channel_kind"],
+                provider=spec["provider"],
             ): spec
             for spec in specs
         }
@@ -2822,7 +2818,7 @@ def run_one_cell(
             response = client.send_prompt(
                 channel_id,
                 prompt,
-                channel_kind=cell_channel_kind(cell),
+                provider=cell_provider(cell),
             )
             _ack_send(sent, response)
             _mark_real_provider_contacted(
@@ -2852,7 +2848,7 @@ def run_one_cell(
             response = client.send_prompt(
                 channel_id,
                 prompt,
-                channel_kind=cell_channel_kind(cell),
+                provider=cell_provider(cell),
             )
             _ack_send(sent, response)
             _mark_real_provider_contacted(

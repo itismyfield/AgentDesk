@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::{is_default, load_from_path};
 
-const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      gemini: {id: '43'}";
+const BINDINGS: &str = "[{id: hosts-fixture, name: Claude, channel: {id: '41', runtime: tui}}, {id: second, name: Codex, provider: codex, channel: {id: '42', runtime: tui}}, {id: retired, name: Retired, provider: gemini, channel: {id: '43'}}]";
 
 fn load(root: &std::path::Path, session_hosts: &str) -> Result<Config> {
     let path = root.join("agentdesk.yaml");
@@ -10,7 +10,7 @@ fn load(root: &std::path::Path, session_hosts: &str) -> Result<Config> {
         &path,
         format!(
             "server: {{}}\ndata:\n  dir: {data_dir}\ncluster: {{instance_id: ' mac-mini '}}\n\
-             agents:\n  - id: hosts-fixture\n    name: Hosts fixture\n    channels:\n      {BINDINGS}\n\
+             agents: {BINDINGS}\n\
              {session_hosts}\n"
         ),
     )?;

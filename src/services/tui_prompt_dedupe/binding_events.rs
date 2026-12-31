@@ -80,6 +80,45 @@ pub struct BindingEvent {
     pub committed_at: DateTime<Utc>,
 }
 
+impl BindingEvent {
+    fn terminal_clear_at(&self) -> Option<DateTime<Utc>> {
+        let clear = match self.new {
+            BindingTarget::Pending { .. } => {
+                self.evidence.hook_event.as_deref() == Some("session_start")
+            }
+            BindingTarget::Rejected { .. } => false,
+            _ => true,
+        };
+        (clear && self.cause == BindingCause::Clear).then_some(self.evidence.received_at)
+    }
+}
+
+type ClearNotice = (String, u64, DateTime<Utc>);
+static CLEARS: LazyLock<tokio::sync::broadcast::Sender<ClearNotice>> =
+    LazyLock::new(|| tokio::sync::broadcast::channel(128).0);
+
+pub fn subscribe_clears() -> tokio::sync::broadcast::Receiver<ClearNotice> {
+    CLEARS.subscribe()
+}
+
+pub fn latest_clear(channel: u64) -> io::Result<Option<DateTime<Utc>>> {
+    let path = match log_path(channel) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    let logs = lock_logs();
+    if let Some(writer) = logs.get(&path).and_then(|log| log.writer.as_ref()) {
+        return Ok(writer.last_clear);
+    }
+    let events = read_log::<BindingEvent>(&path)?;
+    Ok(events
+        .records
+        .iter()
+        .filter(|e| e.channel_id == channel)
+        .filter_map(BindingEvent::terminal_clear_at)
+        .max())
+}
+
 pub(crate) fn codex_supersedes_pending(later: &str, pending: &str) -> bool {
     !later.trim().is_empty() && !pending.trim().is_empty() && later != pending
 }
@@ -252,6 +291,7 @@ enum Plan<'a> {
 #[derive(Default)]
 struct Writer {
     last_seq: u64,
+    last_clear: Option<DateTime<Utc>>,
     panes: HashMap<String, PaneState>,
     parents_synced: bool,
     poisoned: bool,
@@ -627,6 +667,9 @@ fn commit_with(
         return Err(error);
     }
     writer.apply(&record, verified, published_at);
+    if let Some(at) = record.terminal_clear_at() {
+        let _ = CLEARS.send((record.provider.clone(), channel_id, at));
+    }
     log.notify.send_replace(record.seq);
     Ok(Committed::Appended)
 }
@@ -692,6 +735,7 @@ impl Writer {
     fn replay(read: &LogRead<Logged>) -> Self {
         let mut writer = Self {
             last_seq: read.lines,
+            last_clear: None,
             panes: HashMap::new(),
             parents_synced: read.total_len > 0,
             poisoned: false,
@@ -720,6 +764,9 @@ impl Writer {
         published_at: Option<DateTime<Utc>>,
     ) -> bool {
         self.last_seq = self.last_seq.max(record.seq);
+        if let Some(at) = record.terminal_clear_at() {
+            self.last_clear = self.last_clear.max(Some(at));
+        }
         let tainted = std::mem::take(&mut self.tainted);
         if tainted {
             self.panes.values_mut().for_each(|pane| pane.claude.taint());
@@ -961,6 +1008,10 @@ impl Writer {
             SpawnNonceMarker::Known(nonce) => Some(nonce),
             _ => None,
         };
+        let pending_at = inherited
+            .as_ref()
+            .filter(|e| e.cause == BindingCause::Clear)
+            .map(|event| event.evidence.received_at);
         let (cause, parent_hint) = match inherited {
             Some(pending) => (pending.cause, pending.parent_hint),
             None => {
@@ -998,7 +1049,8 @@ impl Writer {
             return Planned::Keep(Committed::Unchanged);
         }
         let hook_event = p.hook.map(|hook| hook.event.clone());
-        let received_at = p.hook.map_or_else(Utc::now, |hook| hook.received_at);
+        let received_at =
+            pending_at.unwrap_or_else(|| p.hook.map_or_else(Utc::now, |hook| hook.received_at));
         let published_at = p.hook.and_then(|hook| hook.published_at);
         let mut event = BindingEvent {
             seq: self.last_seq + 1,
@@ -1021,6 +1073,9 @@ impl Writer {
             && pane.follows_clear(&event, published_at)
         {
             event.cause = BindingCause::Clear;
+            if let Some(start) = &pane.rejected {
+                event.evidence.received_at = start.event.evidence.received_at;
+            }
         }
         Planned::Append(event, verified, published_at)
     }

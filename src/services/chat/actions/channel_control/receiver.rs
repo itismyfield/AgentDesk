@@ -160,14 +160,20 @@ pub async fn consume(
         let reply = match req.check(pool, &key, provider).await {
             Err(reason) => Reply::error(409, reason),
             Ok(()) => {
-                receive(
-                    registry,
-                    req.channel,
-                    &req.body,
-                    &actor,
-                    req.operation,
-                    Some(local),
-                    bot,
+                use crate::db::session_transcripts::{at_clear_request, clear_request_floor};
+                let floor =
+                    super::discord_event(&req.body, &key).unwrap_or_else(clear_request_floor);
+                at_clear_request(
+                    floor,
+                    receive(
+                        registry,
+                        req.channel,
+                        &req.body,
+                        &actor,
+                        req.operation,
+                        Some(local),
+                        bot,
+                    ),
                 )
                 .await
             }

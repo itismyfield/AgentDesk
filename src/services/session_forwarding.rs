@@ -1624,7 +1624,7 @@ mod tests {
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_cc)
+            "INSERT INTO agents (id, name, provider, discord_channel_id)
              VALUES ('cancel-agent-111', 'Cancel Agent', 'claude', '111')",
         )
         .execute(&pool)
@@ -1662,11 +1662,9 @@ mod tests {
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_cc, provider_channels)
-             VALUES ('two-ai', 'two-ai', 'claude', '9307301', $1)",
-        )
-        .bind(serde_json::json!({"claude": "9307301", "antigravity": "9307302"}))
-        .execute(&pool)
+            "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('two-ai', 'two-ai', 'claude', '9307301')",
+    )
+    .execute(&pool)
         .await
         .unwrap();
         sqlx::query(
@@ -1679,7 +1677,13 @@ mod tests {
         .await
         .unwrap();
         let mut owners = Vec::new();
-        for parent in ["9307301", "9307302"] {
+        for selected in ["claude", "antigravity"] {
+            let parent = "9307301";
+            sqlx::query("UPDATE agents SET provider=$1 WHERE id='two-ai'")
+                .bind(selected)
+                .execute(&pool)
+                .await
+                .unwrap();
             owners.push(load_cancel_executor(&pool, parent).await.unwrap());
         }
         pg_db.drop().await;

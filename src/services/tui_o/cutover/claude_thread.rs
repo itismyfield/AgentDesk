@@ -203,7 +203,6 @@ fn protected_for(snapshot: &BootChannels, context: Option<BindingContext>) -> bo
     let Some(context) = context else { return false };
     context.claude_thread_writer_parent().is_some_and(|parent| {
         snapshot.channels().contains(&parent)
-            && snapshot.kind(parent) == Some(RuntimeHandoffKind::ClaudeTui)
             && context.channel_id.is_some_and(|channel| {
                 snapshot
                     .child(channel)
@@ -216,7 +215,7 @@ fn resume_under(snapshot: &BootChannels, channel: u64) -> bool {
     match claude_fold::read_thread_resumes(channel) {
         Ok(resumes) => resumes.iter().any(|entry| {
             snapshot.channels().contains(&entry.parent)
-                && snapshot.kind(entry.parent) == Some(RuntimeHandoffKind::ClaudeTui)
+                && snapshot.kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
                 && snapshot
                     .child(channel)
                     .is_none_or(|child| child.is_ok_and(|child| child.parent == entry.parent))

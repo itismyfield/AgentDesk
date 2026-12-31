@@ -5,8 +5,29 @@ use std::sync::OnceLock;
 use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
+pub use super::terminal_choice::note_provider_live;
+
+pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
+        "codex" => Some(RuntimeHandoffKind::CodexTui),
+        _ => None,
+    }
+}
+
+pub(crate) fn writer_kind(channel: u64) -> Option<RuntimeHandoffKind> {
+    let c = choices();
+    for ((id, p), (_, mode)) in &c.live {
+        if *id == channel && *mode == Mode::Tui {
+            return provider_kind(p);
+        }
+    }
+    let moving = c.switching.get(&channel).map(|m| &m.provider);
+    provider_kind(moving.or_else(|| c.selected.get(&channel))?)
+}
+
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
-    resolve_mode(channel, *provider == ProviderKind::Antigravity)
+    resolve_mode(channel, provider.as_str())
 }
 
 pub(super) fn project_execution(channel: u64) -> bool {
@@ -17,7 +38,8 @@ pub(crate) fn project_status(channel: u64) -> Option<bool> {
     PROJECT.get().map_or(Some(false), |status| status(channel))
 }
 
-fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
+fn resolve_mode(channel: u64, provider: &str) -> Result<Mode, String> {
+    let agy = provider == "antigravity";
     let relation = relation(channel);
     let policy = match relation {
         Relation::Child { parent } if !has_core_assignment(channel, None) => parent,
@@ -34,15 +56,23 @@ fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
         return Err(error.clone());
     }
     let saved = |id| choices.modes.get(&id).cloned().unwrap_or(Ok(None));
-    let moving = |id| choices.switching.get(&id)?.mode;
+    let moving = |id| choices.moving_for(id, provider)?.mode;
     let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
-    let live = choices.live.get(&channel).map(|(_, mode)| *mode);
-    if project {
-        return Ok(moving(channel).or(live).unwrap_or(Mode::Stream));
+    let live = choices
+        .live
+        .get(&(channel, provider.into()))
+        .or_else(|| choices.live.get(&(channel, String::new())))
+        .map(|(_, mode)| *mode);
+    if let Some(mode) = moving(channel).or(live) {
+        return Ok(mode);
+    }
+    let selected = choices.selected.get(&channel);
+    if project || selected.is_some_and(|p| p != provider) {
+        return Ok(Mode::Stream);
     }
     let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
     let default = Mode::running(agy || automatic);
-    match (moving(channel).or(live).or(own), relation) {
+    match (own, relation) {
         (Some(mode), _) => Ok(mode),
         (_, Relation::Unresolved) => Err("스레드의 부모 채널을 확인하지 못했어요.".into()),
         (_, Relation::Child { parent }) => {
@@ -66,13 +96,19 @@ pub fn current_mode(
 
 pub fn relayed(channel: u64) -> bool {
     let agy = AGY.get().is_some_and(|registered| registered(channel));
-    agy || resolve_mode(channel, false) == Ok(Mode::Stream)
+    agy || resolve_mode(
+        channel,
+        match writer_kind(channel) {
+            Some(RuntimeHandoffKind::CodexTui) => "codex",
+            _ => "claude",
+        },
+    ) == Ok(Mode::Stream)
 }
 
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {
     match provider {
         ProviderKind::Antigravity => true,
-        ProviderKind::Claude | ProviderKind::Codex => relayed(channel),
+        ProviderKind::Claude | ProviderKind::Codex => mode(provider, channel) == Ok(Mode::Stream),
         _ => false,
     }
 }
@@ -107,7 +143,7 @@ type HomeLookup = fn(u64) -> Option<(String, bool)>;
 pub(crate) static RELATION: OnceLock<fn(u64) -> Relation> = OnceLock::new();
 pub(crate) static PROJECT: OnceLock<fn(u64) -> Option<bool>> = OnceLock::new();
 pub(crate) static AGY: OnceLock<fn(u64) -> bool> = OnceLock::new();
-pub(crate) static EXECUTOR: OnceLock<fn(u64) -> Option<String>> = OnceLock::new();
+pub(crate) static EXECUTOR: OnceLock<fn(u64, &str) -> Option<String>> = OnceLock::new();
 pub(crate) static HOME: OnceLock<HomeLookup> = OnceLock::new();
 
 pub(crate) fn selected_home(id: u64) -> Option<String> {

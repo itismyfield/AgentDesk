@@ -42,8 +42,8 @@ fn local_owner(
         .ok_or("channel unavailable")?;
     let node = crate::config::session_hosts::local_node().ok_or("local node unavailable")?;
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    use adk_runtime::services::session_host::thread_host::{PolicyHost, parent_policy};
-    let PolicyHost::Hosted { endpoint, .. } = parent_policy(channel) else {
+    use adk_runtime::services::session_host::thread_host::{PolicyHost, parent_policy_for};
+    let PolicyHost::Hosted { endpoint, .. } = parent_policy_for(channel, provider.as_str()) else {
         return Err("endpoint unavailable".into());
     };
     if owner.discord_token_hash != token_hash
@@ -65,7 +65,9 @@ pub(in crate::services::chat) async fn guard_child_close(
     };
     let owner = &record.owner;
     let channel = owner.channel_id.parse().map_err(|_| "unknown channel")?;
-    if adk_runtime::services::session_host::thread_host::hosted_parent(channel)?.is_some() {
+    if adk_runtime::services::session_host::thread_host::hosted_parent(channel, &owner.provider)?
+        .is_some()
+    {
         check_child_clear(&owner.discord_token_hash, pool, row).await?;
     }
     Ok(())

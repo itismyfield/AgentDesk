@@ -34,13 +34,14 @@ fn ignore_retired_dm_agent<'de, D: serde::Deserializer<'de>>(
 }
 
 impl DiscordConfig {
+    pub const PROVIDER_SLOTS: [&'static str; 3] = ["provider", "provider_2", "provider_3"];
+
     pub fn upsert_provider_bot(
         &mut self,
-        secondary: bool,
+        key: &str,
         token: &str,
         provider: &str,
     ) -> &mut BotConfig {
-        let key = if secondary { "provider_2" } else { "provider" };
         let bot = self.bots.entry(key.to_owned()).or_default();
         bot.token = Some(token.trim().to_owned());
         bot.provider = Some(provider.trim().to_owned());

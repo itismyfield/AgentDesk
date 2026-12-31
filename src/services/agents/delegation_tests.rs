@@ -47,9 +47,9 @@ async fn caller_result_wakes_requester_and_preserves_transcript_parent_pg() {
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), Some("7000002")).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
-    seed_agent(&pool, "worker-b", Some("7340902"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
+    seed_agent(&pool, "worker-b", Some("7340902"), "claude").await;
     let caller_id = "G-imessage".to_string();
     let HandoffOrigin {
         metadata,
@@ -363,10 +363,15 @@ discord: {owner_id: 7}
 agents:
   - id: secretary
     name: Secretary
-    channels:
-      claude: {id: "42", owner_id: " 8 "}
-      codex: {id: "43", owner_id: 9}
-      antigravity: {id: "44"}
+    channel: {id: "42", owner_id: " 8 "}
+  - id: other
+    name: Other
+    provider: codex
+    channel: {id: "43", owner_id: 9}
+  - id: fallback
+    name: Fallback
+    provider: antigravity
+    channel: {id: "44"}
 "#,
     )
     .unwrap();
@@ -439,7 +444,7 @@ async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
     let pool = db.connect_and_migrate().await;
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     let (parent, asked_in, thread) = (7_100_001_u64, 7_100_002_u64, 7_100_003_u64);
-    seed(&pool, "sec", Some(&parent.to_string()), None).await;
+    seed(&pool, "sec", Some(&parent.to_string()), "claude").await;
     let defaults = DelegationTerms::from_request(true, "sec", None, None, None).unwrap();
     let terms = DelegationTerms {
         thread_parent: Some(parent),
@@ -589,8 +594,8 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     let origin = delegated(&pool, &DelegationTerms::default()).await;
     keep_accept_card(
         &pool,
@@ -669,7 +674,8 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
 async fn a_delegation_answers_where_it_was_asked_and_keeps_its_first_accept_card_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "sec", Some("7100001"), None).await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "sec", Some("7100001"), "claude")
+        .await;
     let ask = |reply_to: Option<(u64, ProviderKind)>| {
         handoff_origin(&pool, "sec", "worker-a", true, Some("G-1"), None, reply_to)
     };
@@ -696,8 +702,8 @@ async fn a_delegation_stored_without_its_requester_belongs_to_the_channels_only_
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     let origin = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
     sqlx::query(
         "INSERT INTO audit_logs (entity_type, entity_id, action, actor)
@@ -708,7 +714,10 @@ async fn a_delegation_stored_without_its_requester_belongs_to_the_channels_only_
     .await
     .unwrap();
     let named = requester_agent(&pool, &origin).await;
-    seed_agent(&pool, "sharing", Some("7000001"), None).await;
+    sqlx::query("UPDATE agents SET discord_channel_id=NULL WHERE id='requester'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let shared = requester_agent(&pool, &origin).await;
     pool.close().await;
     db.drop().await;
@@ -723,8 +732,8 @@ async fn a_retained_delegation_ends_as_kept_unsent_instead_of_failed_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     let waker = FakeWaker::default();
     for (message, reply) in [(202, Some(false)), (201, None)] {
         let terms = DelegationTerms::from_request(true, "requester", reply, None, None);
@@ -777,8 +786,8 @@ async fn delegation_retries_the_same_unconfirmed_result_without_another_post_pg(
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     let origin = delegated(&pool, &DelegationTerms::default()).await;
     let turn = "discord:7340901:562";
     let card = DelegationOrigin::parse(&origin).unwrap();
@@ -846,8 +855,8 @@ async fn background_delegation_waits_for_its_own_last_tool_and_reply_pg() {
     use crate::db::agents::insert_agent_channels_for_tests as seed;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed(&pool, "requester", Some("7000001"), None).await;
-    seed(&pool, "worker-a", Some("7340901"), None).await;
+    seed(&pool, "requester", Some("7000001"), "claude").await;
+    seed(&pool, "worker-a", Some("7340901"), "claude").await;
     let waker = FakeWaker::default();
     let origin = delegated(&pool, &DelegationTerms::default()).await;
     let inputs = [origin.clone()];
@@ -914,10 +923,20 @@ async fn claude_background_followup_closed_before_parent_persist_completes_deleg
     };
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
-        .await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "worker-a", Some("7340901"), None)
-        .await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "requester",
+        Some("7000001"),
+        "claude",
+    )
+    .await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "worker-a",
+        Some("7340901"),
+        "claude",
+    )
+    .await;
     let origin = delegated(&pool, &DelegationTerms::default()).await;
     let done = |id: &str| Event {
         span_id: Some(id.to_owned()),
@@ -1011,8 +1030,13 @@ async fn claude_background_followup_closed_before_parent_persist_completes_deleg
 async fn a_deleted_requester_does_not_receive_an_old_reply_after_reconnect_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
-        .await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "requester",
+        Some("7000001"),
+        "claude",
+    )
+    .await;
     let origin = delegated(&pool, &DelegationTerms::default()).await;
     end_turn(
         &pool,
@@ -1053,8 +1077,13 @@ async fn failed_non_owner_node_does_not_lock_out_capable_node_edit_or_wake_pg() 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let other = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
-        .await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "requester",
+        Some("7000001"),
+        "claude",
+    )
+    .await;
     let origin = delegated(&pool, &DelegationTerms::default()).await;
     keep_accept_card(
         &pool,
@@ -1092,8 +1121,13 @@ async fn failed_non_owner_node_does_not_lock_out_capable_node_edit_or_wake_pg() 
 async fn mixed_delegations_never_relay_another_answer_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
-        .await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "requester",
+        Some("7000001"),
+        "claude",
+    )
+    .await;
     let mut keys = Vec::new();
     for (i, prompt) in (1..).zip([
         "## **Review item 1** a/**/*.rs b/**/*.rs 2*3*4",
@@ -1162,8 +1196,13 @@ async fn agy_thread_delegation_accepts_its_wake_origin_once_pg() {
     use crate::services::{agy_acp::steering, tui_o::store::agy_delivery::TurnKey};
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
-        .await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "requester",
+        Some("7000001"),
+        "claude",
+    )
+    .await;
     let origin = delegated(&pool, &DelegationTerms::default()).await;
     let deliver = async |destination: u64, ids: &[String]| {
         let execution = uuid::Uuid::new_v4();
@@ -1237,8 +1276,13 @@ async fn failed_requester_wakes_retry_without_another_notification_pg() {
     }
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
-        .await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "requester",
+        Some("7000001"),
+        "claude",
+    )
+    .await;
     let origin = delegated(&pool, &DelegationTerms::default()).await;
     end_turn(
         &pool,
