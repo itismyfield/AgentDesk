@@ -226,10 +226,51 @@ pub async fn repin(
 }
 
 #[derive(Deserialize)]
-pub struct ItemAction {
-    expected: Option<ItemVersion>,
-    #[serde(flatten)]
-    action: Action,
+#[serde(untagged)]
+pub enum ItemAction {
+    Lane(LaneCommand),
+    Standard {
+        expected: Option<ItemVersion>,
+        #[serde(flatten)]
+        action: Action,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaneCommand {
+    run: Uuid,
+    turn: String,
+    seq: u64,
+    lane: String,
+    #[serde(default)]
+    text: String,
+}
+
+impl LaneCommand {
+    pub(super) fn apply(&self, run: &mut Run) -> Result<(), crate::db::projects::ProjectError> {
+        let bad = || invalid("lane_conflict", "레인 실행, 턴 또는 지시 순번이 다릅니다.");
+        if !run.open() || run.revoked_at.is_some() || run.id != self.run {
+            return Err(bad());
+        }
+        let e = &mut run.evidence;
+        if !e["lane_role"].is_string() || e["cancel"] == true || e["turn_id"] != self.turn {
+            return Err(bad());
+        }
+        let last = e["lane_seq"].as_u64().unwrap_or(0);
+        let paused = e["paused"] == true;
+        if self.seq.checked_sub(1) != Some(last) || !e["lane_command"].is_null() {
+            return Err(bad());
+        }
+        match self.lane.as_str() {
+            "send" if !paused && !self.text.trim().is_empty() => (),
+            "pause" if !paused => (),
+            "resume" if paused => (),
+            _ => return Err(bad()),
+        }
+        e["lane_command"] = json!(self);
+        Ok(())
+    }
 }
 
 pub async fn act(
@@ -238,17 +279,25 @@ pub async fn act(
     Path((id, item)): At,
     body: Body<ItemAction>,
 ) -> AppResult<Json<ProjectItemActionResponse>> {
-    let ItemAction { expected, action } = strict_body(body)?;
     let workspaces = &scope.config.workspaces;
-    let cancel = control::act_at(
-        &scope.pool,
-        workspaces,
-        (&id, &item),
-        &action,
-        &actor,
-        expected,
-    )
-    .await;
+    let pool = &scope.pool;
+    let cancel = match strict_body(body)? {
+        ItemAction::Standard { expected, action } => {
+            control::act_at(pool, workspaces, (&id, &item), &action, &actor, expected).await
+        }
+        ItemAction::Lane(cmd) => {
+            let uid = uid(&scope, &id, &item).await?;
+            runs::change(pool, workspaces, uid, false, &actor, |open| {
+                let mut runs = open.case.runs.iter_mut();
+                let run = runs
+                    .find(|r| r.id == cmd.run && open.item.id == item && open.project.id == id)
+                    .ok_or_else(|| invalid("lane_conflict", "레인 일감이 다릅니다."))?;
+                cmd.apply(run)
+            })
+            .await
+            .map(|_| vec![])
+        }
+    };
     let cancel = cancel.map_err(error)?;
     let view = view(&scope, &id, &item).await?;
     Ok(Json(ProjectItemActionResponse { item: view, cancel }))

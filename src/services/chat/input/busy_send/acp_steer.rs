@@ -67,7 +67,7 @@ pub async fn offer_seat(
     submit(shared, (channel, seat), pool, message, (input, None)).await
 }
 
-pub(in crate::services::chat::input) async fn submit(
+pub(crate) async fn submit(
     shared: &Arc<SharedData>,
     (channel, seat): (u64, &recorded_steering::Active),
     pool: &sqlx::PgPool,

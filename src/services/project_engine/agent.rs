@@ -49,6 +49,16 @@ pub fn project_input(inputs: &[String]) -> Option<(uuid::Uuid, &str)> {
     Some((id.parse().ok()?, input))
 }
 
+fn lane_pending<'a>(e: &'a Value, consumed: &[String]) -> Vec<&'a str> {
+    e["lane_inputs"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, _)| !consumed.contains(id))
+        .filter_map(|(_, text)| text.as_str())
+        .collect()
+}
+
 fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
 }
@@ -56,6 +66,9 @@ fn thread_of(run: &Run) -> Option<u64> {
 fn matching_thread<'a>(open: &'a Open, run: &'a Run, by: &Candidate) -> Option<&'a Run> {
     if thread_of(run).is_some() {
         return Some(run);
+    }
+    if open.case.spec.input.get("lane").is_some() {
+        return None;
     }
     let mine = |old: &&Run| {
         let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
@@ -144,14 +157,17 @@ fn channel_limit(
 
 async fn workspace(open: &Open, run: &Run, stage: &Stage, repo: ProjectRepo) -> Result<String> {
     use crate::services::git::worktree_resolver::project_tree;
-    let branch = stage.commits().then(|| work::item_branch(&open.item));
+    let lane = open.case.spec.input.get("lane");
+    let writes = lane.map_or_else(|| stage.commits(), |l| l["role"] != "review");
+    let branch = writes.then(|| work::item_branch(&open.item));
     let name = format!("project-{}", run.item_uid);
-    let (name, base) = match stage.judges() {
-        Some(target) => {
+    let (name, base) = match (stage.judges(), lane) {
+        (Some(target), _) => {
             let base = run.review_commit(target).context("review commit")?;
             (format!("{name}-review-{}", stage.id), Some(base))
         }
-        None => (name, work::base(&open.case, run)),
+        (None, Some(lane)) => (name, lane["head"].as_str()),
+        (None, None) => (name, work::base(&open.case, run)),
     };
     let base = base.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
@@ -165,11 +181,13 @@ async fn opened(
     parent: u64,
     known: Option<u64>,
     name: &str,
+    lane: bool,
 ) -> Result<u64> {
-    if let Some(known) = known
-        && target.reopen_thread(known).await?
-    {
-        return Ok(known);
+    if let Some(known) = known {
+        if (target.set_archived)(known, false).await? {
+            return Ok(known);
+        }
+        anyhow::ensure!(!lane, "레인 스레드를 다시 열 수 없습니다.");
     }
     target.open_thread(parent, name).await
 }
@@ -513,6 +531,120 @@ impl Engine {
         Ok((!idle).then_some("세션이 아직 작업 중이에요"))
     }
 
+    async fn tend_lane(&self, config: &Config, open: &Open, run: &Run) -> Result<()> {
+        use crate::services::agents::input_result::{awaits_record, terminal_details};
+        use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+        let by = run.agent().context("lane agent")?;
+        let mut e = run.evidence.clone();
+        let cmd = e["lane_command"].take();
+        let pause = cmd["lane"] == "pause";
+        let thread = thread_of(run).context("lane thread")?;
+        let turn = run.evidence["turn_id"].as_str().context("lane turn")?;
+        let message = crate::domain::human_input::SYNTHETIC_KEY_BASE
+            + cmd["seq"].as_u64().unwrap_or_default();
+        if !cmd.is_null() {
+            e["lane_seq"] = cmd["seq"].clone();
+            e["paused"] = json!(pause);
+            if !pause {
+                e["lane_inputs"][turns::discord_turn_id(thread, message)] = cmd["text"].clone();
+            }
+        }
+        if let Some(r) = self.over(run, by).await? {
+            anyhow::ensure!(
+                r.turn_id == turn
+                    && r.channel_id == thread.to_string()
+                    && r.provider.as_deref() == Some(by.provider.as_str()),
+                "레인 턴이 다릅니다."
+            );
+            let mut pending = lane_pending(&e, &r.consumed_origin_ids);
+            let mut resume = false;
+            if !pause && (e["lane_inputs"].is_null() || r.terminal_outcome == "failed") {
+                let agent = by.agent.as_deref().context("lane agent")?;
+                let details = terminal_details(&self.pool, &r, agent)
+                    .await
+                    .map_err(AnyError::msg)?;
+                if awaits_record(&r, &details) {
+                    return Ok(());
+                }
+                if details.permission_timeout {
+                    if e["lane_permission_resumed"] == true {
+                        return end(
+                            &self.pool,
+                            config,
+                            run,
+                            Outcome::Errored,
+                            "권한 요청에 두 번째로 답이 없어 레인을 멈췄습니다.",
+                        )
+                        .await;
+                    }
+                    pending.insert(
+                        0,
+                        concat!(
+                            "답이 없어 거절됐다. 거절된 일은 하지 않고, ",
+                            "다른 방법이나 다른 도구로 돌려서도 하지 않는다. ",
+                            "남은 지시를 이어 하고, 못 한 것을 결과에 적는다"
+                        ),
+                    );
+                    resume = true;
+                } else if e["lane_inputs"].is_null() {
+                    let why = if let Some(answer) = details.answer {
+                        let stage = open.case.definition.stage(&run.stage_id).context("stage")?;
+                        let name = stage.single_data_output().context("lane output")?;
+                        let first = answer.text.lines().next().unwrap_or_default();
+                        let marker = super::safe_prefix(first, super::WHY_LIMIT);
+                        let report = json!({"status":"ok","outputs":{(name):marker},"measures":{"lane_output":answer.text}});
+                        let Some(why) = super::submit(&self.pool, config, run, &report).await?
+                        else {
+                            return Ok(());
+                        };
+                        why
+                    } else {
+                        "레인의 최종 답변이 없습니다.".into()
+                    };
+                    return end(&self.pool, config, run, Outcome::Errored, &why).await;
+                }
+            }
+            if !pending.is_empty() && !pause {
+                e["say"] = json!(pending.join("\n"));
+                if resume {
+                    e["lane_permission_resumed"] = json!(true);
+                }
+                e["turn"] = json!(e["turn"].as_u64().unwrap_or_default() + 1);
+                e["turn_id"] = Value::Null;
+            }
+            if !pause {
+                e["lane_inputs"] = Value::Null;
+            }
+            e["lane_ok"] = json!(true);
+        } else if !cmd.is_null()
+            && let Some(seat) = active(thread).filter(|s| s.lane_turn(turn))
+        {
+            if pause {
+                (self.agent_ports.end_turn)(thread)
+                    .await
+                    .map_err(AnyError::msg)?;
+                return Ok(());
+            }
+            let parent = e["parent"].as_str().context("lane parent")?.parse()?;
+            let bots = self.bots.as_deref().context("lane bot")?;
+            let target = bots.input_target(&by.provider, parent, true).await?;
+            let text = cmd["text"].as_str().context("lane text")?.to_owned();
+            let steer = target.steer.context("lane input")?;
+            if steer(thread, seat, message, text).await == SteeringOffer::Held {
+                return Ok(());
+            }
+            e["lane_ok"] = Value::Null;
+        } else {
+            return Ok(());
+        }
+        mark(&self.pool, config, run, |next, _| {
+            if next == run {
+                next.evidence = e;
+            }
+        })
+        .await
+    }
+
     pub(super) async fn tend_thread(
         &self,
         config: &Config,
@@ -525,6 +657,12 @@ impl Engine {
         if evidence["cancel"] == true {
             return self.hush(config, run, by).await;
         }
+        if evidence["lane_role"].is_string() && !evidence["turn_id"].is_null() {
+            if evidence["paused"] == true && evidence["lane_command"].is_null() {
+                return Ok(());
+            }
+            return self.tend_lane(config, open, run).await;
+        }
         if run.excused() || (run.state == State::Reserved && *slots == 0) {
             return Ok(());
         }
@@ -535,7 +673,7 @@ impl Engine {
         if retry && (!due || !open.admits(run)) {
             return Ok(());
         }
-        let mut ended = retry || !pending && due && self.over(run, by).await?;
+        let mut ended = retry || !pending && due && self.over(run, by).await?.is_some();
         if overdue(open, run) {
             if *slots == 0 {
                 return self.stalled(config, run, "실행할 자리가 없어요").await;
@@ -639,18 +777,17 @@ impl Engine {
         .await
     }
 
-    async fn over(&self, run: &Run, by: &Candidate) -> Result<bool> {
+    async fn over(&self, run: &Run, by: &Candidate) -> Result<Option<turns::OriginReceipt>> {
         let agent = by.agent.as_deref().unwrap_or_default();
         let threads: Vec<_> = thread_of(run).iter().map(u64::to_string).collect();
         let receipt = turns::find_origin_receipt(&self.pool, &origin(run), agent, &threads).await;
-        let over = receipt?.is_some();
         let now = runs::get(&self.pool, run.id).await?;
-        Ok(over && now.check_after == run.check_after && now.verdict == run.verdict)
+        Ok(receipt?.filter(|_| now.check_after == run.check_after && now.verdict == run.verdict))
     }
 
     async fn hush(&self, config: &Config, run: &Run, by: &Candidate) -> Result<()> {
         if let Some(thread) = thread_of(run)
-            && !self.over(run, by).await?
+            && self.over(run, by).await?.is_none()
         {
             let accepted = if run.evidence["turn_id"].is_null() {
                 let bot = self
@@ -712,7 +849,21 @@ impl Engine {
         }
         let target = bots.input_target(&provider, parent, true).await?;
         let def = &open.case.definition;
-        let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
+        let lane = open.case.spec.input.get("lane");
+        let stage = def
+            .stage(&run.stage_id)
+            .filter(|s| lane.is_some() || def.code_stage(s));
+        if let Some(lane) = lane {
+            anyhow::ensure!(
+                run.kind == Kind::Work
+                    && lane["provider"] == by.provider
+                    && lane["model"].as_str() == by.model.as_deref()
+                    && lane["effort"].as_str() == by.effort.as_deref()
+                    && def.stages.len() == 1
+                    && stage.and_then(Stage::single_data_output).is_some(),
+                "레인에는 지정된 제공자·모델과 데이터 산출물 하나를 내는 단일 단계가 필요합니다."
+            );
+        }
         let stage = stage.filter(|_| run.kind == Kind::Work && thread_of(run).is_none());
         let tree = if let Some(stage) = stage {
             let id = open.item.repo.clone().context("project repository")?;
@@ -769,7 +920,11 @@ impl Engine {
             })
             .and_then(thread_of);
         let name = work::title(open, &run);
-        let thread = opened(&target, parent, known, &name).await?;
+        anyhow::ensure!(
+            lane.is_none() || known == thread_of(&run),
+            "레인 계정이 변경되었습니다."
+        );
+        let thread = opened(&target, parent, known, &name, lane.is_some()).await?;
         let told = work::feedback(&open.case, &run).len();
         if thread_of(&run) != Some(thread)
             || account.is_some() && run.evidence["project_profile"].is_null()
@@ -780,6 +935,9 @@ impl Engine {
                 }
                 run.evidence["thread_id"] = json!(thread.to_string());
                 run.evidence["parent"] = json!(parent.to_string());
+                if let Some(lane) = lane {
+                    run.evidence["lane_role"] = lane["role"].clone();
+                }
                 if let Some(cwd) = cwd {
                     run.evidence["cwd"] = json!(cwd);
                 }
@@ -924,5 +1082,21 @@ impl Engine {
         })
         .await?;
         Err(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lane_replays_only_unconsumed_commands_in_sequence() {
+        let id = |n: u64| {
+            turns::discord_turn_id(5000, crate::domain::human_input::SYNTHETIC_KEY_BASE + n)
+        };
+        let inputs = json!({"lane_inputs":{(id(1)):"first",(id(2)):"second",(id(3)):"third"}});
+        assert_eq!(lane_pending(&inputs, &[id(2)]), ["first", "third"]);
+        assert!(lane_pending(&inputs, &[id(1), id(2), id(3)]).is_empty());
+        assert!(lane_pending(&json!({}), &[]).is_empty());
     }
 }

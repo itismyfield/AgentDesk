@@ -242,6 +242,7 @@ fn reviewing(run: &Run) -> bool {
 
 fn worker_handles(run: &Run) -> bool {
     run.evidence["cancel"] == true
+        || run.evidence["lane_role"].is_string()
         || run.evidence["turn_id"].is_null() && !agent::postponed(run)
         || run.evidence["project_profile"].is_string() && run.check_after.is_none()
 }
@@ -431,7 +432,7 @@ impl Engine {
         let ids = sqlx::query_scalar::<_, Uuid>(
             "SELECT id FROM stage_runs WHERE node_id = $1 AND state IN ('reserved', 'consumed', 'started')
              AND executor->>'type' = 'agent'
-             AND (evidence->>'turn_id' IS NULL OR evidence->'cancel' = 'true'
+             AND (evidence->>'turn_id' IS NULL OR evidence->'cancel' = 'true' OR evidence ? 'lane_role'
                   OR (evidence->>'project_profile' IS NOT NULL AND check_after IS NULL))
              ORDER BY reserved_at",
         )
@@ -459,8 +460,7 @@ impl Engine {
                     return Ok(());
                 }
                 if let Some(by) = run.agent() {
-                    self.tend_thread(config, &open, run, by, (&mut 1, danger))
-                        .await?;
+                    Box::pin(self.tend_thread(config, &open, run, by, (&mut 1, danger))).await?;
                 }
                 Ok::<_, Error>(())
             };
@@ -485,6 +485,37 @@ impl Engine {
         self.plan_tick(config, &mut CloseRefusals::new()).await
     }
 
+    async fn archive_lanes(&self) -> Result<()> {
+        let Some(bots) = self.bots.as_deref() else {
+            return Ok(());
+        };
+        let rows = sqlx::query_as::<_, (Uuid,String,String,String)>(
+            "SELECT id,executor->>'provider',evidence->>'parent',evidence->>'thread_id'
+             FROM stage_runs r WHERE state='settled' AND evidence ? 'lane_role'
+             AND NOT EXISTS (SELECT FROM sessions s WHERE s.channel_id=r.evidence->>'thread_id' AND s.status='turn_active')
+             AND NOT EXISTS (SELECT FROM project_events e WHERE e.run_id=r.id AND e.kind='lane_archived')
+             ORDER BY settled_at LIMIT 20"
+        ).fetch_all(&self.pool).await?;
+        for (run, provider, parent, thread) in rows {
+            let (parent, thread) = (parent.parse()?, thread.parse()?);
+            let Ok(target) = bots.input_target(&provider, parent, true).await else {
+                continue;
+            };
+            if (target.set_archived)(thread, true).await.is_ok() {
+                let archived =
+                    "INSERT INTO project_events(project_id,item_uid,run_id,kind,actor,payload)
+                    SELECT i.project_id,i.uid,r.id,'lane_archived',$2,'{}'
+                    FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid WHERE r.id=$1";
+                sqlx::query(archived)
+                    .bind(run)
+                    .bind(ACTOR)
+                    .execute(&self.pool)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn plan_tick(
         &self,
         config: &Config,
@@ -497,6 +528,9 @@ impl Engine {
         let opened = runs::live(&self.pool, &config.workspaces).await?;
         let (offline, online, nodes) = self.nodes(config).await?;
         decision::close_ended(&self.pool).await?;
+        if let Err(error) = self.archive_lanes().await {
+            tracing::warn!(%error, "lane archive pending");
+        }
         let mut room = self.room(config, &opened, online, nodes).await?;
         let mut next = None;
         for reviews in [false, true] {
