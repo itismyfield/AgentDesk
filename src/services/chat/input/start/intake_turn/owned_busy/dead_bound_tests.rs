@@ -68,7 +68,7 @@ async fn a_dead_screen_without_a_saved_choice_never_refuses_the_waiting_input_pg
             || {},
         )
         .await;
-        assert!(matches!(got, Err(DeadBound::Retry(_))));
+        assert!(matches!(got, DeadBound::Retry(_)));
         assert_eq!(rig.record().state, HostedState::Retired);
         assert_eq!(ingress::execution(&provider, channel), Execution::Acp);
         let (owner, _result) = OwnerTurn::claimed_for_test(&shared, id).await;

@@ -120,7 +120,7 @@ pub(super) async fn recover_dead(
             .ok_or_else(|| Refused("channel execution unavailable".into()))?;
     let mailbox = shared.mailbox(channel);
     let at = (provider, channel, logical.as_str());
-    dead_bound::recover(
+    let outcome = dead_bound::recover(
         shared,
         at,
         &host,
@@ -128,7 +128,8 @@ pub(super) async fn recover_dead(
         dead_bound::LeaseRef::Acquire,
         || recovery.mark(),
     )
-    .await
+    .await;
+    Err(outcome)
 }
 
 pub(super) async fn reject(
