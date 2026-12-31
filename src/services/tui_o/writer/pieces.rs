@@ -59,6 +59,8 @@ pub enum Derived {
     Blocked { reason: String },
 }
 
+pub(super) type FinishedAnswer = (i64, Option<i64>, (UnitKey, u32, String));
+
 type OwedCoordKey = (UnitKey, Option<u32>);
 
 pub(super) fn owed_coord_key(item: &Derived) -> Option<(&UnitKey, Option<u32>)> {

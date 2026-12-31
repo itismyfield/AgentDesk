@@ -341,7 +341,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     pub(super) fn answers(
         &self,
         starting: Option<i64>,
-        finished: &mut Option<super::FinishedAnswer>,
+        finished: &mut Option<super::pieces::FinishedAnswer>,
     ) {
         if let Some(start) = starting {
             self.port.answer_event(self.channel, start, None);

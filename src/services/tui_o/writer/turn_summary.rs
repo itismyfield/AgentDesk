@@ -37,7 +37,7 @@ pub struct SummaryInputs {
 
 pub(super) struct TurnSummaryRun {
     pub(super) starting: Option<i64>,
-    pub(super) finished: Option<super::FinishedAnswer>,
+    pub(super) finished: Option<super::pieces::FinishedAnswer>,
     turn_marks: Box<[Box<str>]>,
     disposed: Disposed,
     context_window: Option<u64>,
