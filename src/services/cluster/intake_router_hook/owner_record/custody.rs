@@ -3,6 +3,11 @@ use crate::db::intake_outbox::IntakeOutboxRow;
 use crate::db::replay_disposition::write;
 use crate::services::cluster::attachment_transfer::{store, uploads::BundleRef};
 
+pub(super) const PROJECT_ALLOWS_DELIVERY: &str =
+    "NOT EXISTS (SELECT FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+       JOIN projects p ON p.id=i.project_id WHERE r.id=o.project_handoff_id
+         AND (p.control IN ('stopping','stopped') OR r.state<>'settled' AND r.evidence->'cancel'='true'))";
+
 fn invalid(message: impl std::fmt::Display) -> sqlx::Error {
     sqlx::Error::Protocol(message.to_string())
 }
@@ -261,14 +266,19 @@ pub async fn promote(
     {
         return Ok(false);
     }
-    let admitted = sqlx::query("UPDATE intake_outbox SET status='pending',routing_state='admitted',owner_instance_id=$2,owner_generation=$3,target_instance_id=$2,admission_kind=CASE WHEN forwarded_by_instance_id=$2 THEN 'local' ELSE 'forwarded' END
-        WHERE id=$1 AND routing_state='held' AND EXISTS (SELECT FROM intake_session_owners
+    let admitted = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE intake_outbox SET status='pending',routing_state='admitted',owner_instance_id=$2,owner_generation=$3,target_instance_id=$2,admission_kind=CASE WHEN forwarded_by_instance_id=$2 THEN 'local' ELSE 'forwarded' END
+        WHERE id=$1 AND routing_state='held' AND EXISTS (SELECT FROM intake_session_owners o
             WHERE provider=$4 AND raw_channel_id=$5 AND owner_instance_id=$2
               AND generation=$3 AND status='active' AND routing_cleanup IS NULL
-              AND NOT EXISTS (SELECT FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
-                JOIN projects p ON p.id=i.project_id WHERE r.id=project_handoff_id
-                  AND (p.control='stopping' OR r.state<>'settled' AND r.evidence->'cancel'='true')) FOR SHARE)")
-        .bind(delivery).bind(target).bind(generation).bind(id.provider()).bind(id.raw_channel_id()).execute(&mut *tx).await?;
+              AND {PROJECT_ALLOWS_DELIVERY} FOR SHARE)")))
+    .bind(delivery)
+    .bind(target)
+    .bind(generation)
+    .bind(id.provider())
+    .bind(id.raw_channel_id())
+    .execute(&mut *tx)
+    .await?;
     if admitted.rows_affected() != 1 {
         return Ok(false);
     }

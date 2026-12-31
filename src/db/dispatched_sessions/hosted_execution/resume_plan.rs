@@ -368,7 +368,7 @@ pub(crate) async fn install_pg(
     ).bind(id).bind(plan.clear_token.map(|token| token.to_string())).fetch_optional(&mut *tx).await?;
     if clear.generation != plan.clear_generation
         || token_matches != Some(true)
-        || compare_and_set_pg(&mut *tx, observed, &next, None)
+        || compare_and_set_pg(&mut *tx, observed, &next, None, false)
             .await
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             != HostedCasOutcome::Written

@@ -115,8 +115,18 @@ async fn unplaced_pending_or_foreign_owner_still_holds_pg() {
         )
         .await;
         let found = lookup(&pool, &key).await;
-        let result = read(&owner, &found);
-        assert!(matches!(result, Scope::Hold(_)), "{label}: {result:?}");
+        let host = HostScope {
+            channel: CHANNEL,
+            provider: ProviderKind::Claude,
+            name: owner.logical_key.clone(),
+            result: read(&owner, &found),
+        };
+        let verdict = decide_unbound(
+            candidates(Some("s0u-host"), &[], vec![]),
+            host,
+            &BTreeMap::new(),
+        );
+        assert!(matches!(verdict, Verdict::Hold(_)), "{label}: {verdict:?}");
     }
     pool.close().await;
     db.drop().await;
