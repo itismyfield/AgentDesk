@@ -218,7 +218,7 @@ async fn store_on(
         expires_at,
         campaign_wait: campaign_wait.as_ref(),
         recipient: ask.recipient(),
-        scope: if direct { Scope::Dm } else { Scope::Both },
+        scope: if direct { Scope::Dm } else { Scope::Forum },
         stage_run_id: ask.stage_run_id,
     };
     match requests::store_once(tx, &new).await {

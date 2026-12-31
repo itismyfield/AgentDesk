@@ -659,7 +659,7 @@ mod forum {
             self.ask_with(json!({})).await
         }
 
-        async fn ask_with(&self, extra: Value) -> Uuid {
+        fn ask_body(extra: Value) -> Ask {
             let mut body = json!({
                 "agent_id": "asker", "target": {"channel_id": CHILD.to_string()}, "ref": "r1",
                 "title": "배포", "context": "배경",
@@ -669,9 +669,39 @@ mod forum {
             for (key, value) in extra.as_object().unwrap() {
                 body[key] = value.clone();
             }
-            let ask: Ask = serde_json::from_value(body).unwrap();
+            serde_json::from_value(body).unwrap()
+        }
+
+        async fn ask_with(&self, extra: Value) -> Uuid {
+            let ask = Self::ask_body(extra);
             let stored = super::super::store(&self.pool, &ask, (CHANNEL, CHILD), CAPABILITY).await;
             stored.unwrap().0
+        }
+
+        async fn legacy_both(&self, extra: Value) -> Uuid {
+            let ask = Self::ask_body(extra);
+            let request = requests::NewRequest {
+                agent_id: &ask.agent_id,
+                logical_channel_id: CHANNEL,
+                target_channel_id: CHILD,
+                request_ref: &ask.request_ref,
+                idempotency_key: &ask.request_ref,
+                capability_sha256: CAPABILITY,
+                title: &ask.title,
+                context: &ask.context,
+                options: &ask.stored_options().unwrap(),
+                multiple: ask.multiple,
+                recipient: ask.recipient(),
+                scope: requests::Scope::Both,
+                ..Default::default()
+            };
+            let mut tx = self.pool.begin().await.unwrap();
+            let id = requests::create_on_tx(&mut tx, &request)
+                .await
+                .unwrap()
+                .unwrap();
+            tx.commit().await.unwrap();
+            id
         }
 
         async fn age_publication(&self) {
@@ -1725,7 +1755,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     async fn decision_close_ends_every_unsent_input_and_a_lost_followup_is_never_reposted_pg() {
         use AttemptState::{Closing, Failed, MayHaveSent, NormalWait, Resolving};
         let rig = Rig::new().await;
-        let id = rig.ask().await;
+        let id = rig.legacy_both(json!({})).await;
         rig.sweep().await;
         for text in ["의견 하나", "의견 둘", "의견 셋"] {
             rig.says(OWNER, text);
@@ -2597,21 +2627,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
         async fn check_followup(&self, body: &str, quiet: bool) {
             let sent = self.drain().await;
-            assert_eq!(
-                sent.len(),
-                if body == followup::UNANSWERED_BODY {
-                    1
-                } else {
-                    2
-                },
-                "{sent:?}"
-            );
-            assert!(
-                sent.iter().all(|(status, _)| status == "200 OK"),
-                "{sent:?}"
-            );
+            assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0].0, "200 OK", "{sent:?}");
             let forum = self.mock.lock().unwrap();
+            assert!(forum.dm_cards.is_empty() && forum.dm_replies.is_empty());
             let text = forum.last_send["content"].as_str().unwrap();
             let prefix = if quiet { "" } else { "<@102> " };
             assert!(text.starts_with(&format!("{prefix}{body}")), "{text}");
@@ -2659,6 +2678,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         for expected in [StatusCode::CREATED, StatusCode::ACCEPTED] {
             let (status, reply) = rig.post_ask(json!({})).await;
             assert_eq!(status, expected, "{reply}");
+            assert!(reply.get("dm_state").is_none() && reply.get("dm_error").is_none());
+            assert!(rig.mock.lock().unwrap().dm_cards.is_empty());
             assert_eq!(
                 reply["chat_reply"],
                 "[결정 포럼](<https://discord.com/channels/500/800>)에 올렸어요. 답을 기다릴게요."
@@ -2670,12 +2691,12 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         }
 
         rig.mock.lock().unwrap().forbid_post = true;
-        rig.mock.lock().unwrap().refuse_dm = true;
         let (status, refused) = rig.post_ask(json!({"ref": "refused"})).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{refused}");
         assert_eq!(refused["publication"], "post_failed");
         assert!(refused.get("chat_reply").is_none());
         assert!(refused.get("chat_instruction").is_none());
+        assert!(rig.mock.lock().unwrap().dm_recipients.is_empty());
         rig.close().await;
     }
 

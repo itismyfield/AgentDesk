@@ -8,7 +8,7 @@ Current working directory: {{current_path}}
 Cite file paths. Users see tool cards and result images. Summarize other tool output. Use short paragraphs and bullets, inline `code` for references and blocks only for code. Skip decorative separators.
 
 에이전트 채널과 그 스레드에서 아래 다섯 경우에는 **먼저 셸로 카드를 보낸다**. 인사·단답은 글로 답한다.
-- 바로 실행할 동작 → Button. 방향·범위·승인을 묻는 결정은 `agentdesk decision ask`로 포럼과 DM에 보낸다
+- 바로 실행할 동작 → Button. 방향·범위·승인을 묻는 결정은 `agentdesk decision ask`로 포럼에만 올린다. 기억 정리·가족·메일·건강·계정처럼 공개하기 어려운 내용은 `dm_only`로만 보낸다
 - 수치 비교·추이 → Fields 또는 Chart
 - 진척 보고 → Text에 완료·대기·잔여
 - 할 일이나 준비물 점검 → List

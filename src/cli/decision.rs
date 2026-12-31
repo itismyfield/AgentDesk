@@ -15,7 +15,7 @@ pub(crate) struct DecisionArgs {
 #[derive(Subcommand)]
 pub(crate) enum DecisionCommand {
     #[command(
-        about = "Ask in the forum and by DM. Set recipient to {\"dm_only\":\"owner\"} for DM only. With record_only: true, get reads the answer and no session receives it."
+        about = "Ask in the forum only by default. For private decisions about memory cleanup, family, email, health or accounts, set recipient to {\"dm_only\":\"owner\"} to send only a DM. With record_only: true, get reads the answer and no session receives it."
     )]
     Ask {
         /// Path of the request JSON, or `-` for stdin
