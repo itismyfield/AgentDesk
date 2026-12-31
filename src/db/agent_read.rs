@@ -69,6 +69,48 @@ pub async fn list_agent_rows(pool: &sqlx::PgPool) -> Result<Vec<sqlx::postgres::
         .map_err(|error| format!("query agents: {error}"))
 }
 
+pub async fn last_talk_rows(
+    pool: &PgPool,
+    ids: &[&str],
+) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+    sqlx::query(
+        r#"WITH records AS (
+            SELECT st.id, st.created_at, NULLIF(BTRIM(st.agent_id), '') AS direct_owner,
+                   st.channel_id, st.session_key,
+                   num_nonnulls(st.session_key, st.channel_id, st.agent_id, st.provider, st.duration_ms) = 0 AS use_turn,
+                   CASE WHEN a.turn_id IS NULL THEN t.agent_id ELSE a.agent_id END AS turn_owner,
+                   COALESCE(a.thread_id, a.channel_id, t.thread_id, t.channel_id) AS turn_channel,
+                   CASE WHEN a.turn_id IS NULL THEN t.session_key ELSE a.session_key END AS turn_session
+              FROM session_transcripts st
+              LEFT JOIN turns t USING (turn_id)
+              LEFT JOIN turns_archive a USING (turn_id)
+             WHERE st.dispatch_id IS NULL AND t.dispatch_id IS NULL AND a.dispatch_id IS NULL AND st.created_at IS NOT NULL
+               AND (st.assistant_message <> '' OR st.user_message <> '')
+               AND NOT EXISTS (
+                   SELECT FROM unnest(t.consumed_origin_ids || a.consumed_origin_ids) origin
+                    WHERE origin LIKE ANY (ARRAY['decision:%','decision-result:%','routine:%','dlg:ref:%'])
+                       OR origin ~ '^dlg:[0-9]+:'
+               )
+        ), eligible AS (
+            SELECT COALESCE(r.direct_owner, NULLIF(BTRIM(r.turn_owner), ''), NULLIF(BTRIM(s.agent_id), '')) AS owner,
+                   r.id, CASE WHEN r.use_turn THEN r.turn_channel ELSE r.channel_id END AS channel_id, r.created_at
+              FROM records r
+              LEFT JOIN sessions s ON s.session_key = CASE WHEN r.use_turn THEN r.turn_session ELSE r.session_key END
+        ), latest AS (
+            SELECT DISTINCT ON (owner) owner, id, channel_id, created_at FROM eligible
+             WHERE owner = ANY($1) AND NULLIF(BTRIM(channel_id), '') IS NOT NULL
+             ORDER BY owner, created_at DESC, id DESC
+        )
+        SELECT l.owner, l.channel_id, l.created_at,
+               CASE WHEN st.assistant_message <> '' THEN 'assistant' ELSE 'user' END AS role,
+               LEFT(COALESCE(NULLIF(st.assistant_message, ''), st.user_message), 200) AS preview
+          FROM latest l JOIN session_transcripts st USING (id)"#,
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn load_agent_row(
     pool: &sqlx::PgPool,
     id: &str,

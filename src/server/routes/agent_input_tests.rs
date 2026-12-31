@@ -44,6 +44,76 @@ async fn assert_list_agents_db_error(pool: Option<sqlx::PgPool>, status: StatusC
 }
 
 #[tokio::test]
+async fn list_agents_last_talk_is_opt_in_and_filters_automated_turns_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(
+        r#"INSERT INTO agents (id, name) VALUES ('quiet','Quiet'), ('auto-only','Auto'), ('past','Past'), ('live','Live');
+           INSERT INTO turns (turn_id, agent_id, channel_id, thread_id, consumed_origin_ids, started_at, finished_at)
+           SELECT id, agent, '42', '43', ARRAY[origin], now() - age, now() - age
+             FROM (VALUES
+               ('older','past','dlg:discord:42:3#delivered',interval '100 days'),
+               ('notice','past','decision-result:1',interval '99 days'),
+               ('job','auto-only','routine:daily:once',interval '1 hour'),
+               ('request','auto-only','dlg:42:0123456789abcdef:worker',interval '2 hours'),
+               ('ref','auto-only','dlg:ref:' || repeat('b',64),interval '3 hours'),
+               ('question','live','discord:42:4',interval '1 minute')
+             ) AS inputs(id,agent,origin,age);
+           INSERT INTO session_transcripts (turn_id,user_message,assistant_message,created_at)
+           SELECT turn_id, 'routine:daily:once', CASE WHEN turn_id = 'question' THEN '' ELSE repeat('한',201) END, finished_at
+             FROM turns;"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    crate::db::turns::archive_turns(&pool, 90).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut state = state(root.path());
+    state.pg_pool = Some(pool.clone());
+    let app = Router::new().nest(
+        "/api",
+        domains::agents::router(state.clone()).with_state(state),
+    );
+    for uri in ["/api/agents", "/api/agents?last_talk=1"] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let agents = body["agents"].as_array().unwrap();
+        if uri == "/api/agents" {
+            assert!(agents.iter().all(|a| a.get("last_talk").is_none()));
+            continue;
+        }
+        let talk = |id: &str| {
+            agents
+                .iter()
+                .find(|a| a["id"] == id)
+                .unwrap()
+                .get("last_talk")
+                .unwrap()
+        };
+        assert!(talk("quiet").is_null());
+        assert!(talk("auto-only").is_null());
+        assert_eq!(talk("past")["role"], "assistant");
+        assert_eq!(talk("past")["text"], "한".repeat(200));
+        assert_eq!(talk("past")["channel_id"], "43");
+        let at = chrono::DateTime::parse_from_rfc3339(talk("past")["created_at"].as_str().unwrap())
+            .unwrap();
+        assert!(at < chrono::Utc::now() - chrono::Duration::days(99));
+        assert_eq!(talk("live")["role"], "user");
+        assert_eq!(talk("live")["text"], "routine:daily:once");
+    }
+    drop(app);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn list_agents_returns_503_without_a_pool() {
     assert_list_agents_db_error(None, StatusCode::SERVICE_UNAVAILABLE).await;
 }
@@ -255,9 +325,12 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    let (_, Json(list)) = agents_crud::list_agents(State(state.clone()))
-        .await
-        .unwrap();
+    let (_, Json(list)) = agents_crud::list_agents(
+        State(state.clone()),
+        axum::extract::Query(Default::default()),
+    )
+    .await
+    .unwrap();
     let list = json!(list);
     for (id, keywords) in [
         ("desk", Value::Null),
@@ -548,6 +621,10 @@ from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
     log.write(json.dumps([tool, args]) + "\n")
+if tool == "set_window_frame":
+    Path(__file__).with_name("frame").write_text(json.dumps({k:v for k,v in args.items() if k != "session"}))
+    print(json.dumps({"ok":True,"effect":"confirmed"}))
+    sys.exit()
 context = Path(__file__).with_name(args["session"])
 ended = context.with_suffix(".ended")
 if ended.exists():
@@ -631,7 +708,25 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 "#;
 
     async fn card_bot(registry: &HealthRegistry) -> MockDiscord {
-        let mock = MockDiscord::start().await;
+        let latest = Arc::new(std::sync::Mutex::new(None::<Value>));
+        let mock = MockDiscord::start_with_request(move |method, _, body| {
+            let mut card = latest.lock().unwrap();
+            if method.as_str() == "PATCH"
+                && let Some(start) = body.iter().position(|b| *b == b'{')
+                && let Some(Ok(doc)) = serde_json::Deserializer::from_slice(&body[start..])
+                    .into_iter::<Value>()
+                    .next()
+                && doc["components"][0]["components"][1]["custom_id"].is_string()
+            {
+                *card = Some(doc);
+            }
+            std::future::ready(if method.as_str() == "GET" {
+                card.clone().map(|doc| (200, doc))
+            } else {
+                None
+            })
+        })
+        .await;
         crate::services::chat::outbound::bot_http::clients(registry)
             .set_utility_bot_http_for_tests(UtilityBotRole::Notify, mock.http.clone())
             .await;
@@ -1055,7 +1150,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 cd "$(dirname "$0")" || exit 1
 case "$1 $2" in
 "status ") test -f busy && echo 'Sessions: 1' || echo 'Sessions: none';;
-"display add") echo add >> added; touch virtual;;
+"display add") echo add >> added; touch virtual; test ! -f fail-add;;
 "display remove")
     test ! -f fail-remove || exit 1
     rm virtual;;
@@ -1068,7 +1163,7 @@ esac
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn mac_handoff_falls_back_and_reclaims_failed_display_pg() {
+    async fn mac_handoff_shares_primary_and_retries_pg() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let _listener = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
@@ -1079,7 +1174,14 @@ esac
             None,
         )
         .await;
-        for case in ["empty", "hidden", "other", "front-lost"] {
+        for case in [
+            "empty",
+            "fail-add",
+            "hidden",
+            "other",
+            "front-lost",
+            "virtual",
+        ] {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path();
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -1106,22 +1208,79 @@ esac
             }
             assert!(!dir.join("added").exists());
             let id = reply["close_id"].as_str().unwrap();
+            let shared = json!({"url":"https://node-a.tail1234.ts.net:7443/display/00000000-0000-4000-8000-000000000002","shared":true});
+            let logs = tempfile::NamedTempFile::new_in(dir).unwrap();
+            crate::logging::test_capture::pin_callsite_interest();
+            let _capture = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .with_ansi(false)
+                    .without_time()
+                    .with_max_level(tracing::Level::WARN)
+                    .with_writer(Arc::new(logs.reopen().unwrap()))
+                    .finish(),
+            );
             if case == "other" {
                 std::fs::write(dir.join("fail-remove"), []).unwrap();
-                let (status, refused) = open_card(&app, id).await;
-                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-                assert!(refused["url"].is_null());
+                let (status, opened) = open_card(&app, id).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(opened, shared);
                 std::fs::remove_file(dir.join("fail-remove")).unwrap();
             }
             let (status, opened) = open_card(&app, id).await;
+            assert_eq!(dir.join("virtual").exists(), case == "virtual");
             if case == "front-lost" {
                 assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-                assert!(dir.join("added").exists());
-            } else {
-                assert_eq!((status, &opened["shared"]), (StatusCode::OK, &json!(true)));
+                assert!(opened["url"].is_null());
+                continue;
             }
-            assert!(!dir.join("virtual").exists());
-            assert!(!dir.join("handoff-display").exists());
+            assert_eq!(status, StatusCode::OK, "{case}");
+            assert_eq!(opened, shared);
+            assert_eq!(
+                std::fs::read_to_string(dir.join("foreground")).unwrap(),
+                "93"
+            );
+            if case == "fail-add" {
+                let warnings = std::fs::read_to_string(logs.path()).unwrap();
+                let mut lines = warnings
+                    .lines()
+                    .filter(|line| line.contains("display add failed"));
+                let reason = lines.next().unwrap();
+                assert!(!reason.contains(id) && !reason.contains("ts.net"));
+                assert!(lines.next().is_none());
+                let frame = || -> Value {
+                    serde_json::from_slice(&std::fs::read(dir.join("frame")).unwrap()).unwrap()
+                };
+                assert_eq!(
+                    frame(),
+                    json!({"pid":41,"window_id":93,"x":0,"y":0,"width":1200,"height":800})
+                );
+                let body = json!({"agent_id":"handoff-agent","id":id});
+                let closed = send(
+                    &app,
+                    "POST",
+                    "/api/handoffs/close",
+                    LOCAL,
+                    &[("authorization", BEARER)],
+                    body,
+                )
+                .await;
+                assert_eq!(closed.status(), StatusCode::OK);
+                wait_for_closed_card(&bot, "끝났").await;
+                assert_eq!(
+                    frame(),
+                    json!({"pid":41,"window_id":93,"x":4,"y":8,"width":500,"height":300})
+                );
+            }
+            if case == "other" {
+                std::fs::remove_file(dir.join(case)).unwrap();
+                std::fs::write(dir.join("display-id"), "screen_A:2").unwrap();
+                let (status, opened) = open_card(&app, id).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(
+                    opened,
+                    json!({"url":"https://node-a.tail1234.ts.net:7443/display/screen_A%3A2","shared":false})
+                );
+            }
         }
         drop(_listener);
         pool.close().await;
@@ -1234,7 +1393,7 @@ esac
                 assert!(bot.every_write().is_empty());
             }
             let display = match case {
-                "mac" => "00000000-0000-4000-8000-000000000001",
+                "mac" => "virtual",
                 _ => "DISPLAY1",
             };
             let hidden = case == "late";
@@ -1334,6 +1493,15 @@ esac
             assert!(!bot.every_write().last().unwrap().contains(hint));
             assert!(!root.path().join("virtual").exists());
             assert!(!root.path().join("handoff-display").exists());
+            if case == "mac" {
+                let restored: Value =
+                    serde_json::from_slice(&std::fs::read(root.path().join("frame")).unwrap())
+                        .unwrap();
+                assert_eq!(
+                    restored,
+                    json!({"pid":41,"window_id":93,"x":4,"y":8,"width":500,"height":300})
+                );
+            }
             let (status, _) = open_card(app.as_ref().or(restarted.as_ref()).unwrap(), id).await;
             assert_eq!(status, StatusCode::GONE);
             let messages = queue_texts(&runtime, channel).await;
@@ -1412,11 +1580,29 @@ esac
             serde_json::from_slice(&std::fs::read(dir.join("handoff-display")).unwrap()).unwrap()
         };
         let before = read();
-        assert_eq!(open_card(&app, &ids[1]).await.0, StatusCode::OK);
+        let (status, opened) = open_card(&app, &ids[1]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            opened,
+            json!({"url":"https://node-a.tail1234.ts.net:7443/display/virtual","shared":false})
+        );
         let after = read();
         assert_eq!(std::fs::read_to_string(dir.join("space")).unwrap(), "open");
         assert_ne!(before["owner"], after["owner"]);
         assert_eq!(before["frame"], after["frame"]);
+        let body = json!({"agent_id":"handoff-agent","id":ids[0]});
+        let closed = send(
+            &app,
+            "POST",
+            "/api/handoffs/close",
+            LOCAL,
+            &[("authorization", BEARER)],
+            body,
+        )
+        .await;
+        assert_eq!(closed.status(), StatusCode::OK);
+        wait_for_closed_card(&bot, "끝났").await;
+        assert!(dir.join("virtual").exists());
         assert_eq!(std::fs::read_to_string(dir.join("added")).unwrap(), "add\n");
         assert_eq!(queue_texts(&runtime, 7_896_451).await.len(), 1);
         drop(app);

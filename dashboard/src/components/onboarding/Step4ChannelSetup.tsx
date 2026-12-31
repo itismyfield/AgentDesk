@@ -25,6 +25,7 @@ interface Step4ChannelSetupProps {
   agents: AgentDef[];
   channelAssignments: ChannelAssignment[];
   channelAssignmentsReady: boolean;
+  hasExistingSetup?: boolean;
   goToStep: (step: number) => void;
   guild: Guild | undefined;
   guilds: Guild[];
@@ -41,6 +42,7 @@ export function Step4ChannelSetup({
   agents,
   channelAssignments,
   channelAssignmentsReady,
+  hasExistingSetup,
   goToStep,
   guild,
   guilds,
@@ -56,8 +58,8 @@ export function Step4ChannelSetup({
     <div className={stepBox}>
       <StepIntro headingRef={stepHeadingRef} title={tr("채널 정하기", "Channel Setup")}>
         {tr(
-          "에이전트마다 쓸 Discord 채널을 골라 주세요.",
-          "Choose a Discord channel for each agent.",
+          "선택한 AI 봇이 함께 쓸 Discord 채널 하나를 골라 주세요.",
+          "Choose one Discord channel for all selected AI bots.",
         )}
       </StepIntro>
 
@@ -74,7 +76,7 @@ export function Step4ChannelSetup({
           size="lg"
           className={`${SELECT_TOKEN_CLASS} w-full`}
           value={selectedGuild}
-          error={!selectedGuild && tr("채널을 연결할 서버를 골라 주세요.", "Choose a server for these channels.")}
+          error={!selectedGuild && tr("채널을 연결할 서버를 골라 주세요.", "Choose a server for this channel.")}
           placeholder={tr("서버 선택", "Select server")}
           onChange={(value) => setSelectedGuild(value)}
           options={[
@@ -104,7 +106,7 @@ export function Step4ChannelSetup({
                     {kind === "secretary" ? ` · ${secretaryDescription(tr)}` : null}
                   </Cap>
                 </div>
-                {guild && guild.channels.length > 0 ? (
+                {hasExistingSetup || (guild && guild.channels.length > 0) ? (
                   <Select
                     aria-label={tr(
                       `${assignment.agentName} 채널`,
@@ -114,7 +116,7 @@ export function Step4ChannelSetup({
                     className={`${SELECT_TOKEN_CLASS} w-full min-w-0`}
                     value={assignment.channelId}
                     onChange={(nextChannelId) => {
-                      const channel = guild.channels.find((candidate) => candidate.id === nextChannelId);
+                      const channel = guild?.channels.find((candidate) => candidate.id === nextChannelId);
                       setChannelAssignments((current) => {
                         const copy = [...current];
                         copy[index] = {
@@ -128,9 +130,10 @@ export function Step4ChannelSetup({
                     options={[
                       {
                         value: "",
-                        label: tr(`새 채널: #${assignment.recommendedName}`, `New: #${assignment.recommendedName}`),
+                        label: hasExistingSetup ? tr("기존 채널 선택", "Select an existing channel")
+                          : tr(`새 채널: #${assignment.recommendedName}`, `New: #${assignment.recommendedName}`),
                       },
-                      ...guild.channels.map((channel) => ({
+                      ...(guild?.channels ?? []).map((channel) => ({
                         value: channel.id,
                         label: `#${channel.name}`,
                       })),
@@ -154,9 +157,9 @@ export function Step4ChannelSetup({
             );
           })}
           <Cap className="block pt-2.5 leading-[18px] break-keep">
-            {guild
-              ? tr("‘새 채널’은 설정을 마칠 때 커맨드 봇이 만들어요.", "The command bot creates \"New\" channels when you finish setup.")
-              : tr("서버를 고른 뒤 기존 채널을 연결할 수 있어요.", "Choose a server to link existing channels.")}
+            {hasExistingSetup
+              ? tr("다시 설정할 때는 기존 채널을 골라 주세요.", "Select an existing channel when rerunning setup.")
+              : tr("‘새 채널’을 고르면 설정을 마칠 때 커맨드 봇이 하나 만들어요.", "Choose New to have the command bot create one channel when you finish.")}
           </Cap>
         </div>
       ) : null}

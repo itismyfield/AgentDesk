@@ -3,7 +3,7 @@ use dashboard_response::{AgentListItem, AgentListResponse, SessionListItem, Sess
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use serde::Deserialize;
@@ -183,21 +183,57 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         current_task_id: text("current_task"),
         current_thread_channel_id: text("current_thread_channel_id"),
         peer_keywords,
+        last_talk: None,
     }
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct AgentListQuery {
+    last_talk: Option<String>,
+}
+
+async fn attach_last_talk(
+    pool: &sqlx::PgPool,
+    agents: &mut [AgentListItem],
+) -> Result<(), sqlx::Error> {
+    let ids: Vec<_> = agents.iter().map(|agent| agent.id.as_str()).collect();
+    let mut talks = std::collections::HashMap::new();
+    for row in crate::db::agent_read::last_talk_rows(pool, &ids).await? {
+        let created_at: chrono::DateTime<chrono::Utc> = row.try_get("created_at")?;
+        talks.insert(
+            row.try_get::<String, _>("owner")?,
+            dashboard_response::LastTalk {
+                role: row.try_get("role")?,
+                text: row.try_get("preview")?,
+                channel_id: row.try_get("channel_id")?,
+                created_at: created_at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+            },
+        );
+    }
+    for agent in agents {
+        agent.last_talk = Some(talks.remove(&agent.id));
+    }
+    Ok(())
 }
 
 pub(super) async fn list_agents(
     State(state): State<AppState>,
+    Query(query): Query<AgentListQuery>,
 ) -> AppResult<(StatusCode, Json<AgentListResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     let rows = crate::db::agent_read::list_agent_rows(pool)
         .await
         .map_err(AppError::database)?;
     let config = runtime_config_optional();
-    let agents = rows
+    let mut agents: Vec<_> = rows
         .iter()
         .map(|row| agent_row(row, None, config.as_ref()))
         .collect();
+    if query.last_talk.as_deref() == Some("1") {
+        attach_last_talk(pool, &mut agents)
+            .await
+            .map_err(|e| AppError::database(format!("last talk: {e}")))?;
+    }
     Ok((StatusCode::OK, Json(AgentListResponse { agents })))
 }
 

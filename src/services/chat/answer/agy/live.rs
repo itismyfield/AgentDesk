@@ -46,8 +46,9 @@ pub(super) async fn delegation_progress(
     inputs: &[String],
     prompt: &RecordedPrompt,
 ) {
-    if prompt.completed()
-        && prompt.accepted_ms.is_some()
+    let started = prompt.accepted_ms.is_some() || !prompt.output.screen_inputs.is_empty();
+    if started
+        && (prompt.terminal.is_none() || prompt.completed())
         && prompt.screen_pending.is_none()
         && !prompt.followup
     {
