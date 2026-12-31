@@ -633,6 +633,19 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
         let answer = post(&app, &uri, &invalid.to_string()).await;
         assert_eq!(answer.0.as_u16(), code, "{invalid}: {}", answer.1);
     }
+    {
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        crate::config_live_reload::install(serde_json::from_value(json!({
+            "server": {},
+            "discord": {"bots": {"provider_2": {"provider":"codex"}}},
+            "agents": [{"id":agent, "name":agent, "channels":{"claude":{"id":parent.to_string()}}}]
+        })).unwrap());
+        let mut explicit = request.clone();
+        explicit["provider"] = json!("codex");
+        let (status, body) = post(&app, &uri, &explicit.to_string()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["retryable"], true);
+    }
     host.shared.settings.write().await.allowed_channel_ids = vec![other];
     let denied = post(&app, &uri, &request.to_string()).await;
     assert_eq!(denied.0, StatusCode::FORBIDDEN, "{}", denied.1);

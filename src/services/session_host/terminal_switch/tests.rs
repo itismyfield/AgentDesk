@@ -411,6 +411,9 @@ async fn a_restart_while_the_new_core_creates_goes_on_there_and_leaves_one_sessi
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_it_ended() {
+    use super::super::surface_policy::relayed;
+    use super::super::thread_host::{parent_policy, saved_mode_for_test};
+
     let (parent, thread) = (7_583_340, 7_583_341);
     let rig = Rig::open(
         HostKind::HerdrCore,
@@ -419,6 +422,21 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
         Some(parent),
     )
     .await;
+    saved_mode_for_test(parent, Some(Mode::Tui));
+    for provider in PROVIDERS {
+        note_provider_live(
+            thread,
+            provider.as_str(),
+            Some((HostKind::Rex, Mode::Stream)),
+        );
+        assert!(relayed(thread), "{provider:?}");
+        assert!(
+            matches!(parent_policy(thread), PolicyHost::Hosted { endpoint, .. } if endpoint.host == HostKind::Rex)
+        );
+        note_provider_live(thread, provider.as_str(), None);
+        assert!(!relayed(thread));
+    }
+    saved_mode_for_test(parent, None);
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, parent);
