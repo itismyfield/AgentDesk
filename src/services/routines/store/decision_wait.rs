@@ -14,11 +14,18 @@ pub(super) async fn decision_answer<'e>(
     run_id: &str,
 ) -> Result<Option<Value>> {
     let answer = sqlx::query_scalar(
-        "SELECT asked.result_json -> 'decision' FROM routine_runs me
+        "SELECT jsonb_build_object('option_key', o.option_key, 'label',
+                   CASE WHEN e.request_id IS NOT NULL THEN COALESCE(o.label, '모두 제외') END)
+                || (asked.result_json -> 'decision')
+         FROM routine_runs me
          JOIN routine_runs asked ON asked.routine_id = me.routine_id
           AND asked.started_at < me.started_at
           AND asked.decision_request_id IS NOT NULL
           AND asked.status IN ('succeeded', 'skipped')
+         LEFT JOIN decision_input_events e
+           ON e.request_id = asked.decision_request_id AND e.kind = 'selection'
+         LEFT JOIN decision_options o
+           ON o.request_id = e.request_id AND o.ordinal = ANY(e.option_ordinals)
          WHERE me.id = $1
            AND NOT EXISTS (
                SELECT 1 FROM routine_runs used
@@ -66,7 +73,11 @@ impl RoutineStore {
             json!(ask.context),
             json!(options),
         ];
-        let recipient = ask.recipient.as_ref().map(Recipient::value);
+        let recipient = ask
+            .recipient
+            .as_ref()
+            .and_then(Recipient::specified)
+            .map(Recipient::value);
         let direct = matches!(ask.recipient, Some(Recipient::Direct { .. }));
         if let Some(recipient) = recipient {
             payload.push(json!({ "recipient": recipient }));
@@ -134,19 +145,17 @@ impl RoutineStore {
         let Some(ending) = end_if_decided(&mut tx, id).await? else {
             return Ok(false);
         };
-        let (outcome, key, label) = match ending {
-            Ending::Chosen { key, label } if key.as_deref() == Some(REJECT) => {
-                ("rejected", key, Some(label))
-            }
-            Ending::Chosen { key, label } => ("selected", key, Some(label)),
-            Ending::PostFailed => ("post_failed", None, None),
-            Ending::Expired => ("expired", None, None),
-            Ending::Closed => ("rejected", None, None),
+        let outcome = match ending {
+            Ending::Chosen { key, .. } if key.as_deref() == Some(REJECT) => "rejected",
+            Ending::Chosen { .. } => "selected",
+            Ending::PostFailed => "post_failed",
+            Ending::Expired => "expired",
+            Ending::Closed => "rejected",
         };
         let selected = outcome == "selected";
         let reason = (!selected).then(|| format!("decision_{outcome}"));
         let mut result = json!({"decision": {
-            "source": "decision", "outcome": outcome, "option_key": key, "label": label,
+            "source": "decision", "outcome": outcome,
             "request_id": id,
         }});
         if let Some(reason) = &reason {

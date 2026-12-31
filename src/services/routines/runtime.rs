@@ -450,7 +450,8 @@ async fn close_action(
                         let (agent, route, channel) =
                             super::channel_input::agent_channel(store, &claimed).await?;
                         let mut ask = ask.clone();
-                        if let Some(recipient) = ask.recipient.as_ref() {
+                        if let Some(recipient) = ask.recipient.as_ref().and_then(|r| r.specified())
+                        {
                             let bot = bot_http
                                 .ok_or_else(|| anyhow::anyhow!("decision_bot_unavailable"))?;
                             ask.recipient = Some(

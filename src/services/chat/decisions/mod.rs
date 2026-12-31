@@ -76,10 +76,7 @@ impl Ask {
     }
 
     pub fn recipient(&self) -> Option<&str> {
-        match self.recipient.as_ref()? {
-            Recipient::User(id) => Some(id.trim()).filter(|id| !id.is_empty()),
-            Recipient::Direct { dm_only } => Some(dm_only.trim()),
-        }
+        Some(self.recipient.as_ref()?.specified()?.value())
     }
 
     pub fn fits(&self) -> bool {

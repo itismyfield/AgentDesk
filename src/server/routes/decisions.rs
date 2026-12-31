@@ -63,7 +63,7 @@ pub async fn ask(
     let target = resolve_agent_turn_target(pool, registry, &body.agent_id, hint, channel);
     let target = target.await?;
     let scope = (target.logical_channel(), target.channel_id);
-    if let Some(recipient) = body.recipient.as_ref() {
+    if let Some(recipient) = body.recipient.as_ref().and_then(|r| r.specified()) {
         let unavailable = || fail(StatusCode::SERVICE_UNAVAILABLE, "decision_bot_unavailable");
         let logical = crate::domain::ids::ChannelId::new(scope.0);
         let bot = registry

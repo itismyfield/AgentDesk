@@ -23,6 +23,10 @@ pub enum Recipient {
 }
 
 impl Recipient {
+    pub fn specified(&self) -> Option<&Self> {
+        (!matches!(self, Self::User(id) if id.trim().is_empty())).then_some(self)
+    }
+
     pub fn value(&self) -> &str {
         match self {
             Self::User(id) | Self::Direct { dm_only: id } => id.trim(),
