@@ -1625,6 +1625,7 @@ async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg(
     assert!(started.elapsed() >= StdDuration::from_secs(10));
     assert_eq!(received.load(Ordering::SeqCst), 1);
     assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, "succeeded");
     bot.assert_start(PARENT, &prompt, &id, &outcomes[0].run_id, 0);
     assert_post_failure(&store, &id, 0, "card").await;
     assert_no_outbox(&pool).await;
