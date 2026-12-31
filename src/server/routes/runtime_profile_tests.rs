@@ -81,6 +81,7 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
         }
         for (method, path) in [
             ("GET", "/health/detail"),
+            ("GET", "/docs"),
             ("GET", "/dispatched-sessions"),
             ("POST", "/dispatched-sessions/webhook"),
             ("POST", "/sessions/example/force-kill"),

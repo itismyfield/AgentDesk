@@ -96,6 +96,72 @@ fn request(method: &str, path: &str, peer: &str, body: &str) -> Request<Body> {
 }
 
 #[tokio::test]
+async fn api_docs_lead_to_project_runs_in_every_runtime_profile() {
+    use crate::config::RuntimeProfile;
+    use serde_json::Value;
+
+    async fn docs(app: &Router, path: &str) -> Value {
+        let response = app
+            .clone()
+            .oneshot(request("GET", path, "127.0.0.1:12345", ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap()
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    for profile in [RuntimeProfile::Full, RuntimeProfile::Runner] {
+        let mut config = crate::config::Config::default();
+        config.data.dir = root.path().join("data");
+        config.cluster.runtime_profile = profile;
+        let api = api_router_with_pg(
+            config,
+            crate::eventbus::new_broadcast(),
+            Default::default(),
+            None,
+            None,
+        );
+        let app = Router::new().nest("/api", api);
+
+        let index = docs(&app, "/api/docs").await;
+        let group = index["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| {
+                group["categories"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("projects"))
+            })
+            .unwrap();
+        let group = docs(
+            &app,
+            &format!("/api/docs/{}", group["name"].as_str().unwrap()),
+        )
+        .await;
+        let category = group["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|category| category["name"] == "projects")
+            .unwrap();
+        let page = docs(&app, category["canonical_path"].as_str().unwrap()).await;
+        for path in ["/api/project-runs", "/api/project-runs/{run}"] {
+            assert!(
+                page["endpoints"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|endpoint| endpoint["method"] == "GET" && endpoint["path"] == path),
+                "{profile:?}: {path}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn runtime_config_patch_merges_and_clears_overrides_without_leaking_pg() {
     use serde_json::Value;
 
