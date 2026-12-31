@@ -16,7 +16,7 @@ import * as api from "../api/client";
 import { useWorkspace } from "../contexts/WorkspaceContext";
 import { useSettings } from "../contexts/SettingsContext";
 import type { Notification } from "../components/NotificationCenter";
-import { useFocusTrap } from "../components/common/overlay";
+import { useFocusTrap } from "../components/common/overlay/useFocusTrap";
 import { AlertDialog } from "../kit/free/dialog-clean";
 import { agentName, buildRunningNowTasks, classifyAgents } from "../components/home/homeModel";
 import { AgentTurnsProvider, stopAgentTurn, stoppedCommands, useAgentTurns } from "../components/home/useHomeData";
@@ -96,6 +96,7 @@ export default function AppShell({
   const [agentInfoAgent, setAgentInfoAgent] = useState<Agent | null>(null);
   const [showCommandPalette, setShowCommandPaletteState] = useState(false);
   const [showShortcutHelp, setShowShortcutHelpState] = useState(false);
+  const [shortcutHelpReturnFocus, setShortcutHelpReturnFocus] = useState<HTMLElement | null>(null);
   const [showNotificationPanel, setShowNotificationPanelState] = useState(false);
   const [showTweaksPanel, setShowTweaksPanelState] = useState(false);
   const [showMobileMoreMenu, setShowMobileMoreMenu] = useState(false);
@@ -128,6 +129,9 @@ export default function AppShell({
 
   const setShowShortcutHelp = useCallback<Dispatch<SetStateAction<boolean>>>((action) => {
     const next = typeof action === "function" ? action(overlayOpenRef.current.shortcutHelp) : action;
+    if (next && !overlayOpenRef.current.shortcutHelp) {
+      setShortcutHelpReturnFocus(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    }
     overlayOpenRef.current.shortcutHelp = next;
     setShowShortcutHelpState(next);
     if (next) {
@@ -137,6 +141,12 @@ export default function AppShell({
       setShowNotificationPanelState(false);
     }
   }, []);
+
+  useLayoutEffect(() => {
+    if (!showShortcutHelp && shortcutHelpReturnFocus?.isConnected) {
+      shortcutHelpReturnFocus.focus();
+    }
+  }, [showShortcutHelp, shortcutHelpReturnFocus]);
 
   const setShowNotificationPanel = useCallback<Dispatch<SetStateAction<boolean>>>((action) => {
     const next = typeof action === "function" ? action(overlayOpenRef.current.notificationPanel) : action;
@@ -634,6 +644,7 @@ export default function AppShell({
           setThemePreference: applyShellThemePreference,
           showCommandPalette,
           showShortcutHelp,
+          shortcutHelpReturnFocus,
           showTweaksPanel,
           themePreference,
           tr,

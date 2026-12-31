@@ -16,6 +16,7 @@ node "$SCRIPT_DIR/check-dashboard-install-state.mjs" "$DASHBOARD_SRC" \
 echo "▸ Building dashboard..."
 cd "$DASHBOARD_SRC"
 DASHBOARD_BUILD_COMMIT="$(_dashboard_build_commit capture "$REPO")" || DASHBOARD_BUILD_COMMIT=""
+npm run lint --silent
 npm run build --silent
 _dashboard_build_commit write "$DASHBOARD_BUILD_COMMIT" "$DASHBOARD_SRC/dist" 2>/dev/null || echo "⚠ dashboard build commit not recorded"
 echo "  ✓ Built → $DASHBOARD_SRC/dist/"
