@@ -332,7 +332,7 @@ restart와 만나는 시점별 결과:
 - **"seed 없음"은 clear의 증거가 아니다**(P2-2). selector 삭제는 epoch 이동 또는 seed ticket의 clear 폐기 기록(`v2/retained.rs:416`)에만 묶는다.
 - restart는 clear가 버린 입력을 되살리지 않고 seed를 다시 적재하지 않는다.
 - epoch은 일반 herdr launch 전부에 적용된다. launch 중 clear가 보류로 끝나던 기존 결함(r2의 U3)을 restart에 한정하지 않고 고친다. 일반 메시지의 launch도 같은 창을 갖기 때문이다.
-- 남는 것: (1) create 응답이 불명인 채 clear가 끝난 경우의 종료 미확인 경고, (2) clear와 겹친 crash(epoch이 사라진다), (3) restart가 아닌 다른 작업이 transition을 쥔 동안 지나간 clear의 폐기~삭제 사이 경합. 셋 다 기존 계약이며 넓히지 않는다.
+- 남는 것: (1) create 응답이 불명인 채 clear가 끝난 경우의 종료 미확인 경고, (2) clear와 겹친 crash(epoch이 사라진다), (3) restart가 아닌 다른 작업이 transition을 점유한 동안 지나간 clear의 폐기~삭제 사이 경합. 셋 다 기존 계약이며 넓히지 않는다.
 
 ### 3.5 crash·부팅·롤백 (P2-6)
 

@@ -43,6 +43,46 @@ fn legacy_owns(
         .map(|owned| !owned)
 }
 
+#[test]
+fn health_channel_ownership_matches_writer_boot_selection() {
+    use crate::services::tui_o::cutover::{boot_ownership, boot_ownership_for};
+
+    let config = config();
+    let root = crate::config::TestRuntimeRootGuard::new();
+    store(root.path(), &init(42, None));
+    store(root.path(), &init(43, Some(42)));
+    let boot = seeded_from_store(
+        BootChannels::validate(&config).unwrap(),
+        &config,
+        Some(root.path()),
+    )
+    .unwrap();
+    let _forced = test_override::force_boot(boot.clone());
+    let check = |channel| {
+        let row = boot_ownership().into_iter().find(|row| row.0 == channel);
+        let state =
+            |(id, kind, candidate): (u64, Option<RuntimeHandoffKind>, Option<Candidate>)| {
+                (id, kind, candidate.map(|c| c.peek()))
+            };
+        let single = boot_ownership_for(channel).map(state);
+        assert_eq!(single, row.map(state));
+        single.map(|(_, _, adoption)| adoption)
+    };
+
+    assert_eq!(check(42), Some(Some(Adoption::Committed)));
+    assert_eq!(check(43), Some(Some(Adoption::Committed)));
+    boot.output_candidate(44).unwrap().release(44);
+    assert_eq!(check(44), Some(Some(Adoption::Released)));
+    assert_eq!(check(45), None);
+
+    let ticket = boot.child_retirement_ticket(43).unwrap();
+    assert!(boot.begin_child_retirement(&ticket));
+    assert_eq!(boot.commit_child_retirement(&ticket), Ok(true));
+    assert_eq!(check(43), Some(None));
+    boot.install_execution(42, Some(Err("blocked".into())));
+    assert_eq!(check(42), Some(None));
+}
+
 #[tokio::test]
 async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_legacy() {
     use crate::domain::channel::ChannelInfo;
@@ -461,9 +501,8 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
     assert_eq!(host.peek(), Adoption::Released);
     let _forced = test_override::force_boot(boot.clone());
     assert!(
-        !crate::services::tui_o::cutover::boot_ownership()
-            .iter()
-            .any(|(channel, _, candidate)| *channel == CHILD && candidate.is_some())
+        !crate::services::tui_o::cutover::boot_ownership_for(CHILD)
+            .is_some_and(|(_, _, candidate)| candidate.is_some())
     );
     assert_eq!(
         legacy_owns(CHILD, RuntimeHandoffKind::ClaudeTui),

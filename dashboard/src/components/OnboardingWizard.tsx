@@ -91,7 +91,7 @@ export default function OnboardingWizard({ isKo, onComplete, ref }: Props) {
   const engineSetup = useEngineSetup(dependenciesEnabled, engine, setEngine);
   const validatedProviderCount = providerBots.filter((bot) => bot.botInfo?.valid).length;
   const providerBotsReady =
-    providerBots.length > 0 &&
+    providerBots.length > 0 && uniqueProviders.length === providerBots.length &&
     providerBots.every((bot) => Boolean(bot.token.trim()) && Boolean(bot.botInfo?.valid));
   const commandReady = Boolean(commandToken.trim()) && Boolean(commandBotInfo?.valid);
   const notifyReady = !notifyToken.trim() || Boolean(notifyBotInfo?.valid);
@@ -107,8 +107,9 @@ export default function OnboardingWizard({ isKo, onComplete, ref }: Props) {
   const unverified = channelAssignments.some((a) => a.channelId
     ? !guild?.channels.some((c) => c.id === a.channelId)
     : guild?.channels.some((c) => discordChannelName(c.name) === discordChannelName(a.channelName)));
-  const channelAssignmentsReady = Boolean(!unverified && required && !required.includes("channel_assignments"));
-  const newChannelCount = channelAssignments.filter((assignment) => !assignment.channelId).length;
+  const needsChannel = channelAssignments.length === 1 && !channelAssignments[0].channelId;
+  const channelAssignmentsReady = Boolean(channelAssignments.length === 1 && !(hasExistingSetup && needsChannel)
+    && !unverified && required && !required.includes("channel_assignments"));
   const ownerIdValid = !ownerId.trim() || /^\d{17,20}$/.test(ownerId.trim());
   const overwriteAcknowledged = Boolean(required && !required.includes("confirm_rerun_overwrite"));
   const completionReady = hasSelectedGuild && channelAssignmentsReady && ownerIdValid && required?.length === 0 && Boolean(engineSetup?.ready) && !checkingProviders &&
@@ -255,27 +256,19 @@ export default function OnboardingWizard({ isKo, onComplete, ref }: Props) {
   }, [step, fetchChannels]);
 
   useEffect(() => {
-    if (agents.length > 0) {
-      setChannelAssignments((prev) => {
-        const previousByAgent = new Map(
-          prev.map((assignment) => [assignment.agentId, assignment]),
-        );
-        return agents.map((agent) => {
-          const existing = previousByAgent.get(agent.id);
-          const recommendedName = discordChannelName(agent.id);
-          return {
-            agentId: agent.id,
-            agentName: agent.name,
-            recommendedName,
-            channelId: existing?.channelId ?? "",
-            channelName:
-              existing?.channelName || existing?.recommendedName || recommendedName,
-          };
-        });
-      });
-    } else {
-      setChannelAssignments([]);
-    }
+    setChannelAssignments((prev) => {
+      if (agents.length !== 1) return [];
+      const [agent] = agents;
+      const existing = prev.find((assignment) => assignment.agentId === agent.id);
+      const recommendedName = discordChannelName(agent.id);
+      return [{
+        agentId: agent.id,
+        agentName: agent.name,
+        recommendedName,
+        channelId: existing?.channelId ?? "",
+        channelName: existing?.channelName || existing?.recommendedName || recommendedName,
+      }];
+    });
   }, [agents]);
 
   const {
@@ -291,7 +284,6 @@ export default function OnboardingWizard({ isKo, onComplete, ref }: Props) {
     agents,
     agentsReady,
     commandReady,
-    channelAssignments,
     channelAssignmentsReady,
     providerBots,
     providerBotsReady,
@@ -302,7 +294,7 @@ export default function OnboardingWizard({ isKo, onComplete, ref }: Props) {
     hasExistingSetup,
     hasSelectedGuild,
     isKo,
-    newChannelCount,
+    needsChannel,
     notifyReady,
     notifyToken,
     ownerId,
@@ -429,6 +421,7 @@ export default function OnboardingWizard({ isKo, onComplete, ref }: Props) {
           agents={agents}
           channelAssignments={channelAssignments}
           channelAssignmentsReady={channelAssignmentsReady}
+          hasExistingSetup={hasExistingSetup}
           guild={guild}
           guilds={guilds}
           hasSelectedGuild={hasSelectedGuild}
