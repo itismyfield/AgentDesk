@@ -580,18 +580,23 @@ async fn drain_routed(f: &Fixture) {
     f.shared.mailboxes.remove_fixture_for_test(f.channel);
 }
 
-async fn drain_one(f: &Fixture) {
+async fn attempt_one(f: &Fixture) -> (Result<IntakeExecution, Failure>, Result<(), Failure>) {
     let items = f.items().await;
     assert_eq!(items.len(), 1);
     let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
     let at = (f.provider.clone(), f.channel);
     let result = start_owner_front(&f.deps(), at, &items[0], "operator".into(), owner).await;
+    (result, settled.await.unwrap())
+}
+
+async fn drain_one(f: &Fixture) {
+    let (result, settled) = attempt_one(f).await;
     assert_eq!(result, Ok(IntakeExecution::Executed));
     assert!(
         f.items().await.is_empty(),
         "handled message would be retried"
     );
-    assert_eq!(settled.await.unwrap(), Ok(()));
+    assert_eq!(settled, Ok(()));
 }
 
 #[tokio::test]
@@ -895,7 +900,17 @@ async fn routed_owner_cannot_start_after_its_generation_moves_pg() {
             tx.send(input.request.intake_outbox_id).unwrap();
             Ok(IntakeExecution::Executed)
         });
-        drain_routed(&f).await;
+        if moved {
+            let (result, settled) = attempt_one(&f).await;
+            assert!(result.unwrap_err().proof().surely_unsent());
+            assert!(settled.unwrap_err().proof().surely_unsent());
+            let waiting = f.items().await;
+            assert_eq!(waiting.len(), 1);
+            assert_eq!(waiting[0].message_id.to_string(), row.user_msg_id);
+            assert_eq!(waiting[0].text, row.user_text);
+        } else {
+            drain_one(&f).await;
+        }
         assert_eq!(starts.try_recv().ok(), (!moved).then_some(Some(row.id)));
         assert!(starts.try_recv().is_err(), "routed input started twice");
         let origin = output::source_origin(
@@ -908,6 +923,7 @@ async fn routed_owner_cannot_start_after_its_generation_moves_pg() {
         .await
         .unwrap();
         assert_eq!(origin.is_some(), !moved);
+        f.shared.mailboxes.remove_fixture_for_test(f.channel);
     }
 }
 

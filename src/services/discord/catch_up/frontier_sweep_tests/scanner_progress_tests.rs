@@ -659,20 +659,6 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
         }
         let started = std::time::Instant::now();
         let time_left = || Duration::from_secs(5).saturating_sub(started.elapsed());
-        let drained = poll_within(
-            async || {
-                let remaining = chat::mailbox_snapshot(&fx.shared, channel)
-                    .await
-                    .queue_depth();
-                (remaining == 0)
-                    .then_some(())
-                    .ok_or_else(|| format!("{remaining} inputs still at gateway"))
-            },
-            time_left(),
-            "gateway queue drain",
-        )
-        .await;
-        assert!(drained.is_ok(), "late={late} {drained:?} {}", logs.finish());
         for expected in [first, second] {
             cleanup::advance_pending(pool, name).await.unwrap();
             let receive = async || {
@@ -690,6 +676,20 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
             assert!(outbox::mark_spawned(pool, row.id, "worker").await.unwrap());
             assert!(outbox::mark_done(pool, row.id, "worker").await.unwrap());
         }
+        let drained = poll_within(
+            async || {
+                let remaining = chat::mailbox_snapshot(&fx.shared, channel)
+                    .await
+                    .queue_depth();
+                (remaining == 0)
+                    .then_some(())
+                    .ok_or_else(|| format!("{remaining} inputs still at gateway"))
+            },
+            time_left(),
+            "gateway queue drain",
+        )
+        .await;
+        assert!(drained.is_ok(), "late={late} {drained:?} {}", logs.finish());
         run_catch_up_sweep(CatchUpDeps::new(&api, &fx.shared, &fx.provider)).await;
         cleanup::advance_pending(pool, name).await.unwrap();
         assert!(claim().await.unwrap().is_none());
