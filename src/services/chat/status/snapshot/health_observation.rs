@@ -7,7 +7,7 @@ use serde::Serialize;
 use tokio::time::Instant;
 
 use super::super::ProviderEntry;
-use super::super::mailbox::{MailboxHealthSnapshot, PersistedQueues, queue_holds_input};
+use super::super::mailbox::{HeldInputs, MailboxHealthSnapshot, queue_holds_input};
 use super::super::relay_snapshot::build_relay_health_snapshot;
 use super::super::session_enrichment::SessionEnrichment;
 use super::super::transcript_binding_stall as binding_stall;
@@ -123,35 +123,27 @@ pub(super) fn degrade_on_read_failures(
     }
 }
 
-pub(super) struct ChannelPass<'a> {
-    pub(super) entry: &'a ProviderEntry,
-    pub(super) provider_kind: &'a Option<ProviderKind>,
-}
-
-pub(super) struct Sinks<'a> {
-    pub(super) mailbox_entries: &'a mut Vec<MailboxHealthSnapshot>,
-    pub(super) persisted_queues: &'a mut PersistedQueues,
-}
-
-pub(super) async fn channel_entries<'s>(
-    pass: ChannelPass<'_>,
-    observed_mailboxes: impl Iterator<Item = (&'s ChannelId, &'s ChannelMailboxSnapshot)>,
-    sinks: Sinks<'_>,
-) {
-    let ChannelPass {
-        entry,
-        provider_kind,
-    } = pass;
-    let Sinks {
-        mailbox_entries,
-        persisted_queues,
-    } = sinks;
+pub(super) async fn channel_entries(
+    entry: &ProviderEntry,
+    snapshots: HashMap<ChannelId, ChannelMailboxSnapshot>,
+) -> (Vec<MailboxHealthSnapshot>, String, HeldInputs) {
+    let provider_kind = ProviderKind::from_str(&entry.name);
+    let mut mailbox_entries = Vec::with_capacity(snapshots.len());
     let held = persisted_holds_input(&entry.shared.provider, &entry.shared.token_hash);
-    persisted_queues.insert(entry.name.clone(), held.clone());
-    let observed: Vec<_> = observed_mailboxes.collect();
+    let observed: Vec<_> = snapshots.iter().collect();
     let channels: Vec<ChannelId> = observed.iter().map(|(channel, _)| **channel).collect();
-    let sessions =
-        SessionEnrichment::load_all(&entry.shared, provider_kind.as_ref(), &channels).await;
+    let now = Instant::now();
+    let execution_deadline = now + snapshot_deadline().saturating_duration_since(now) / 2;
+    let (sessions, mut executions) = tokio::join!(
+        SessionEnrichment::load_all(&entry.shared, provider_kind.as_ref(), &channels),
+        super::super::mailbox_execution::observe_all(
+            entry.shared.pg_pool.as_ref(),
+            provider_kind.as_ref(),
+            &entry.shared.token_hash,
+            &observed,
+            execution_deadline,
+        )
+    );
     for ((&channel, snapshot), session) in observed.into_iter().zip(sessions) {
         let (relay_health, front_wait) = build_relay_health_snapshot(
             &entry.name,
@@ -169,6 +161,7 @@ pub(super) async fn channel_entries<'s>(
         mailbox_entries.push(MailboxHealthSnapshot {
             provider: entry.name.clone(),
             channel_id: channel.get(),
+            execution: executions.remove(&channel).unwrap_or_default(),
             has_cancel_token: relay_health.mailbox_has_cancel_token,
             queue_depth: relay_health.queue_depth,
             queued_message: snapshot.queued_message,
@@ -188,6 +181,7 @@ pub(super) async fn channel_entries<'s>(
             relay_health,
         });
     }
+    (mailbox_entries, entry.name.clone(), held)
 }
 
 #[cfg(all(test, unix))]

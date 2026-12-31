@@ -58,7 +58,7 @@ const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
 const DISCONNECTED: &str = "카드 대기가 끝났어요. 창이 남아 있으면 터미널에서 답해 주세요.";
 const RESTARTED: &str = "서버가 다시 시작돼 닫았어요. 창이 남아 있으면 새 카드를 올려요.";
 const DELIVERY_UNKNOWN: &str = "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
-const MOVED: &str = "누른 답을 보내기 전에 창이 바뀌어 보내지 않았어요.";
+const MOVED: &str = "물음이 바뀌었어요. 선택한 답은 보내지 않았어요.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -224,7 +224,7 @@ fn permission_window(channel: u64, live: &ChoiceWindow) -> Option<(Uuid, i64)> {
         return None;
     };
     let windows = CHOICE_WINDOWS.borrow();
-    let window = windows.get(&channel)?.as_ref()?;
+    let window = windows.active.get(&channel)?.as_ref()?;
     let record = window.record.as_ref()?;
     let same = if let Some(source) = &record.status_id {
         source == id
@@ -380,6 +380,11 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             "요청 이유와 선택지를 확인하지 못했어요.",
             "요청한 권한을 확인하고 직접 선택해 주세요. 작업은 `!stop`으로 멈출 수 있어요.",
         ),
+        None if window.claude_dialog() => (
+            "확인 요청",
+            "화면에서 선택지를 확인할 수 없어요.",
+            "직접 골라 주세요.",
+        ),
         _ if !project && !window.first_screen => return None,
         Some(Auth) => ("로그인 요청", "계정 인증이 필요해요.", "로그인해 주세요."),
         None => (
@@ -399,7 +404,8 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     };
     let mut prompt = Prompt {
         first_screen: window.first_screen,
-        nonblocking: record.is_some_and(|r| r.state != Osc7501State::Blocked),
+        nonblocking: window.reads_screen()
+            || record.is_some_and(|r| r.state != Osc7501State::Blocked),
         title: format!("{provider} {kind_name}"),
         reported_at: record
             .filter(|_| !window.answers_with(Text))
@@ -416,7 +422,11 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         } else {
             "터미널에서".into()
         };
-        let detail = if kind == Some(Auth) || window.folder_trust() || message.trim().is_empty() {
+        let detail = if kind == Some(Auth)
+            || window.folder_trust()
+            || window.claude_dialog()
+            || message.trim().is_empty()
+        {
             String::new()
         } else {
             let status = match message
@@ -493,6 +503,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             multiple,
         } => {
             let mut labels = Vec::new();
+            let mut terminal_only = false;
             let mut text = format!("{title}\n");
             for (at, (label, about)) in options.into_iter().enumerate() {
                 let (name, detail) = if window.owner.provider == ProviderKind::Antigravity.as_str()
@@ -510,6 +521,8 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 text.push_str(&format!("\n{number}. {name}{dash}{detail}"));
                 if multiple {
                     labels.push(label);
+                } else if !window.takes_button(&label, &about) {
+                    terminal_only = true;
                 } else {
                     prompt.choices.push(Answer::Option(number, label));
                 }
@@ -528,6 +541,10 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 prompt.kept = keep_choice_request(&window.nonce, &id);
                 if multiple {
                     "계속하려면 메뉴에서 해당하는 항목을 모두 골라 주세요."
+                } else if prompt.choices.is_empty() {
+                    "터미널에서 직접 골라 주세요."
+                } else if terminal_only {
+                    "계속하려면 아래 버튼에서 하나를 골라 주세요. 버튼이 없는 항목은 결제나 계정 확인이 필요할 수 있어 터미널에서만 골라 주세요."
                 } else {
                     "계속하려면 아래 버튼에서 하나를 골라 주세요."
                 }
@@ -1158,6 +1175,12 @@ fn send<W: FnOnce()>(
     };
     let menu = window.reads_screen();
     let waiting = HostStatusObservation::Reported(record.clone());
+    let same_report = |seen: &HostStatusObservation| {
+        *seen == waiting
+            && (!menu
+                || matches!(seen, HostStatusObservation::Reported(status)
+            if status.window_stamp() == record.window_stamp()))
+    };
     let pressed = try_with_composer_mutation_lock(&window.owner.logical_key, || {
         let execution = owner().ok_or(Sent::Unread)?;
         if execution.execution_nonce != window.nonce
@@ -1172,7 +1195,7 @@ fn send<W: FnOnce()>(
         if matches!(seen, HostStatusObservation::Unavailable(_)) {
             return Err(Sent::Unread);
         }
-        if seen != waiting {
+        if !same_report(&seen) {
             return Err(Sent::Changed);
         }
         let keys = || {
@@ -1196,7 +1219,7 @@ fn send<W: FnOnce()>(
         let planned = planned.filter(|_| claim()).ok_or(Sent::Changed)?;
         let current = || {
             let windows = CHOICE_WINDOWS.borrow();
-            let same = windows.get(&card.channel).and_then(Option::as_ref) == Some(window);
+            let same = windows.active.get(&card.channel).and_then(Option::as_ref) == Some(window);
             drop(windows);
             if !matches!(choice, Answer::Option(..)) {
                 return same
@@ -1211,7 +1234,7 @@ fn send<W: FnOnce()>(
                         || keys().is_ok_and(|now| now.as_ref() == Some(&planned)));
             }
             if !same || window.question.is_some() {
-                return same && window.current_question(card.channel, &core) == Some(true);
+                return same && window.current_question(card.channel) == Some(true);
             }
             choice_request(&window.nonce, |asked| asked_in(window, asked))
                 .map(|(seq, id, ..)| (seq, id))
@@ -1244,22 +1267,25 @@ fn send<W: FnOnce()>(
     let deadline = std::time::Instant::now() + CONFIRM_WITHIN;
     let mut released = false;
     loop {
+        if !released {
+            let seen = core.host().observe_status(core.session());
+            use HostStatusObservation::{Exited, Reported};
+            let same = same_report(&seen);
+            released = !same && matches!(seen, Reported(_) | Exited);
+            if same && menu && !window.claude_dialog() {
+                released = matches!(window.recheck_menu(&core), Ok(None));
+            }
+        }
         if menu {
             if !delivered {
                 return Sent::DeliveryUnknown;
             }
-            if window.current_question(card.channel, &core) == Some(false)
-                && let Answer::Option(number, label) = choice
-            {
+            if released && let Answer::Option(number, label) = choice {
                 let label = QuestionText.short(label).0;
                 return Sent::Confirmed(format!(
                     "‘{number}. {label}’ 선택을 보냈고 앞 메뉴가 닫혔어요."
                 ));
             }
-        } else if !released {
-            let seen = core.host().observe_status(core.session());
-            use HostStatusObservation::{Exited, Reported};
-            released = seen != waiting && matches!(seen, Reported(_) | Exited);
         }
         if released && let Some(answer) = choice_answer(&window.nonce, *seq, id) {
             match choice {
@@ -1341,7 +1367,7 @@ impl Worker {
             }
         }
         let windows = CHOICE_WINDOWS.borrow();
-        let window = windows.get(&self.channel)?;
+        let window = windows.active.get(&self.channel)?;
         window.as_ref().is_none_or(ours).then(|| window.clone())
     }
 
@@ -1677,7 +1703,7 @@ impl Worker {
             if row.card.state != State::Closed {
                 let ours = row.card.boot == self.boot;
                 let recorded = row.card.recorded();
-                let seen = ours && CHOICE_WINDOWS.borrow().contains_key(&self.channel);
+                let seen = ours && CHOICE_WINDOWS.borrow().active.contains_key(&self.channel);
                 let why = match (ours, recorded || seen, row.card.state) {
                     _ if row.card.prompt.missing_start => "시작 대기가 끝났어요.",
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
@@ -1973,7 +1999,7 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
                 }
             }
         }
-        for (&channel, window) in windows.borrow_and_update().iter() {
+        for (&channel, window) in &windows.borrow_and_update().active {
             if window.as_ref().is_some_and(active) {
                 pending.entry(channel).or_insert(None);
             }

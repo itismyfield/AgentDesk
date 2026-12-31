@@ -1,12 +1,12 @@
 pub mod autonomous;
 pub mod boot_recovery;
 mod live;
-pub(crate) mod plan;
+pub(crate) use crate::services::tui_o::store::agy_delivery::plan;
 pub mod projection;
 pub mod recovery_ports;
 mod translate;
 
-pub use live::{LatePort, LiveReplay, LiveTransport};
+pub use live::{LatePort, LiveReplay, LiveTransport, hash_echo};
 
 mod producer;
 #[cfg(unix)]
@@ -47,7 +47,7 @@ pub use recovery::{
 };
 
 mod replay;
-pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
+pub use plan::{DONE_FOOTER, Piece, Plan, hash};
 pub use replay::{
     Effect, Entry, EntryPlace, Error, Evidence, Post, Projection, QueueEvidence, SteeredInputs,
     TranscriptMetadata, TranscriptSource, Transport, TurnLease,

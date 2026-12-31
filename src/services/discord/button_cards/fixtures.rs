@@ -37,22 +37,50 @@ pub async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -
 }
 
 #[cfg(unix)]
-pub async fn pending_continuation(pool: &PgPool, agent: &str, channel: u64, message: u64) -> Value {
+pub async fn pending_continuation(pool: &PgPool, channel: u64, message: u64) -> Value {
+    use crate::services::turn_summary_line::{Footer, Outcome, render};
+
     let token = continuation_token(message);
-    publish_sample(pool, &token, (channel, None, message), (agent, "claude")).await;
+    let notice = render(Outcome::ModelUnavailable, Footer::default());
     let trigger = Trigger {
-        id: &format!("a2c:{token}:0:0"),
+        id: "a2c:continue",
         channel: ChannelId::new(channel),
         message: message.into(),
         user: 200,
         interaction: None,
-        automatic: Some((message - 1, token.clone(), "모델 안내".into())),
+        automatic: Some((message - 1, token.clone(), notice.clone())),
     };
-    let accepted = accept(pool, trigger, "claude", None, |_, _| true)
+    let accepted = accept(pool, trigger, "claude", None, bound(&ProviderKind::Claude))
         .await
         .unwrap();
     assert_eq!(accepted.as_deref(), Some(token.as_str()));
-    pending_payload(pool, &token).await
+    let card = pending_payload(pool, &token).await;
+    assert_eq!(card["notice"], notice);
+    assert_eq!(card["text"], "이어서 진행해 주세요.");
+    card
+}
+
+#[cfg(unix)]
+pub async fn continuation_edit(pool: &PgPool, channel: u64, message: u64) -> Value {
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+
+    let discord = MockDiscord::start().await;
+    let token = continuation_token(message);
+    assert!(
+        resume(pool, &discord.http, &token, &RuntimeHttpCache::default())
+            .await
+            .unwrap()
+    );
+    let [request]: [String; 1] = discord.every_write().try_into().unwrap();
+    let mut parts = request.splitn(3, ' ');
+    assert_eq!(parts.next(), Some("PATCH"));
+    assert!(
+        parts
+            .next()
+            .unwrap()
+            .ends_with(&format!("/channels/{channel}/messages/{message}"))
+    );
+    serde_json::from_str(parts.next().unwrap()).unwrap()
 }
 
 #[cfg(unix)]
@@ -769,7 +797,8 @@ mod desk {
             if self.rig.shared.provider == ProviderKind::Claude {
                 self.hook("Stop", "", None, json!({})).await;
             }
-            CHOICE_WINDOWS.send_modify(|windows| drop(windows.remove(&self.rig.channel.get())));
+            CHOICE_WINDOWS
+                .send_modify(|windows| drop(windows.active.remove(&self.rig.channel.get())));
             meanwhile(&mut self.core.world().sessions[0]);
             self.serving = tokio::spawn(session_choice::follow(
                 Arc::downgrade(&self.rig.shared),

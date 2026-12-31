@@ -15,9 +15,10 @@ use crate::services::tui_input::input_key::{SYNTHETIC_KEY_BASE, is_discord_key};
 use uuid::Uuid;
 
 mod cards;
+pub mod plan;
 
 pub type Hash = [u8; 32];
-const DIR: &str = "agy-delivery";
+pub(super) const DIR: &str = "agy-delivery";
 pub const READABLE_VERSIONS: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 pub const SPEECH_PIECE: usize = 1 << 31;
 
