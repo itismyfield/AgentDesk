@@ -272,7 +272,7 @@ pub(super) fn message<'a>(
                         }
                         let node = take(text(action)?)?;
                         let start = parts.len();
-                        if !menus(node, &mut parts, &mut take, &mut mount)? {
+                        if !menus(node, &mut parts, &mut take, &mut mount, strict)? {
                             parts.insert(start, display(&line));
                             continue;
                         }
@@ -301,14 +301,14 @@ pub(super) fn message<'a>(
                 let mut row = Vec::with_capacity(children.len());
                 for child in children {
                     let node = take(text(child)?)?;
-                    if menus(node, &mut parts, &mut take, &mut mount)? {
+                    if menus(node, &mut parts, &mut take, &mut mount, strict)? {
                         row.push(mount(node, &mut take)?);
                     }
                 }
                 if row.is_empty() {
                     continue;
                 }
-                if row.len() > 1 && row.iter().any(|item| item["type"] == 3) {
+                if strict && row.len() > 1 && row.iter().any(|item| item["type"] == 3) {
                     return Err(SurfaceError("a picker must occupy its own row"));
                 }
                 json!({"type":1,"components":row})
@@ -346,7 +346,7 @@ pub(super) fn message<'a>(
                 json!({"type":12,"items":[{"media":{"url":url}}]})
             }
             Some("Button" | "ChoicePicker" | "Select" | "Modal" | "Overflow") => {
-                if !menus(node, &mut parts, &mut take, &mut mount)? {
+                if !menus(node, &mut parts, &mut take, &mut mount, strict)? {
                     continue;
                 }
                 json!({"type":1,"components":[mount(node,&mut take)?]})
@@ -441,15 +441,21 @@ fn menus<'a>(
     parts: &mut Vec<Value>,
     take: Take<'_, 'a>,
     mount: &mut dyn FnMut(&'a Value, Take<'_, 'a>) -> Result<Value, SurfaceError>,
+    strict: bool,
 ) -> Result<bool, SurfaceError> {
     if node["component"] != "Modal" || node.get("selections").is_none() {
         return Ok(true);
     }
-    for selection in components(&node["selections"])? {
+    let fields = components(&node["fields"])?;
+    let selections = components(&node["selections"])?;
+    if strict && fields.len() + selections.len() > 5 {
+        return Err(SurfaceError("expected 1–5 modal fields"));
+    }
+    for selection in selections {
         let menu = mount(take(text(&selection["menu"])?)?, take)?;
         parts.push(json!({"type":1,"components":[menu]}));
     }
-    Ok(!components(&node["fields"])?.is_empty())
+    Ok(!fields.is_empty())
 }
 
 pub(super) fn check_flags(node: &Value) -> Result<(), SurfaceError> {
@@ -475,10 +481,10 @@ fn control<'a>(
             let title = limited(&node["title"], cap(45))?;
             let label = limited(&node["label"], cap(80))?;
             let inputs = components(&node["fields"])?;
-            if !(1..=5).contains(&inputs.len()) {
+            if inputs.is_empty() || (strict && inputs.len() > 5) {
                 return Err(SurfaceError("expected 1–5 modal fields"));
             }
-            let (rows, numbers) = modal_rows(surface, inputs, cap(45))?;
+            let (rows, numbers) = modal_rows(surface, inputs, strict)?;
             let mut selections = Map::new();
             let mut ready = true;
             for selection in node["selections"].as_array().into_iter().flatten() {
@@ -652,14 +658,15 @@ fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Contr
 fn modal_rows(
     surface: &Surface,
     inputs: &[Value],
-    limit: usize,
+    strict: bool,
 ) -> Result<(Vec<Value>, Vec<String>), SurfaceError> {
+    let cap = |limit| if strict { limit } else { usize::MAX };
     let mut ids = HashSet::new();
     let mut numbers = Vec::new();
     let mut rows = Vec::new();
     for field in inputs {
-        let id = limited(&field["id"], 100)?;
-        let label = limited(surface.resolve(&field["label"])?, limit)?;
+        let id = limited(&field["id"], cap(100))?;
+        let label = limited(surface.resolve(&field["label"])?, cap(45))?;
         if !ids.insert(id) {
             return Err(SurfaceError("duplicate modal field"));
         }

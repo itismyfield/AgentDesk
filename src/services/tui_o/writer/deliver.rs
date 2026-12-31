@@ -358,6 +358,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 text: text.clone(),
                 through_ms: *through_ms,
                 origin: None,
+                after_turn_id: None,
             };
             self.port.answer_event(self.channel, *start, Some(posted));
             *finished = None;

@@ -266,7 +266,7 @@ fn oversize_surface_posts_fallback() {
         envelope["createSurface"]["components"] = components;
         envelope["createSurface"]["dataModel"] = json!({"v":[]});
         assert!(Surface::new(&envelope).is_err());
-        let card = Surface::publication(&envelope).unwrap();
+        let card = Surface::posted(&envelope).unwrap();
         let chunks = card.fallback().unwrap();
         assert!(card.render(fixture_id).is_err());
         assert!(chunks.concat().contains(last));
@@ -275,7 +275,96 @@ fn oversize_surface_posts_fallback() {
                 |s| s.starts_with("-# 📇 카드 텍스트 보기") && s.encode_utf16().count() <= 2000
             )
         );
+        if last == "label25" {
+            let mut interactive = card.clone();
+            let (action, _) = interactive.activate(0, Some(&["25".to_string()])).unwrap();
+            assert_eq!(
+                action.unwrap()["action"]["context"]["values"],
+                json!(["25"])
+            );
+            let before = interactive.snapshot();
+            assert!(
+                interactive
+                    .activate(0, Some(&["missing".to_string()]))
+                    .is_err()
+            );
+            assert_eq!(interactive.snapshot(), before);
+        }
     }
+    let fields: Vec<_> = (0..6)
+        .map(|n| json!({"id":format!("field{n}"),"label":format!("label{n}"),"type":if n == 0 { "number" } else { "text" }}))
+        .collect();
+    envelope["createSurface"] = json!({"surfaceId":"form","catalogId":super::OPENUI,
+        "components":[{"id":"root","component":"Modal","title":"설문","label":"작성","fields":fields}]});
+    let card = Surface::posted(&envelope).unwrap();
+    assert!(card.card("test", 0, Phase::Live).is_err());
+    assert!(card.fallback().unwrap().concat().contains("작성"));
+    let controls = card.unbounded("test", 0).unwrap().controls;
+    let Control::Modal { data, numbers, .. } = &controls["a2m:test:0:0"] else {
+        panic!("app control must keep the form");
+    };
+    assert_eq!(data["components"].as_array().unwrap().len(), 6);
+    assert_eq!(numbers.as_slice(), &["field0".to_string()]);
+    for invalid in [
+        ("id", json!("field0")),
+        ("id", json!("")),
+        ("required", json!("yes")),
+        ("type", json!("unsupported")),
+    ] {
+        let mut invalid_form = envelope.clone();
+        invalid_form["createSurface"]["components"][0]["fields"][5][invalid.0] = invalid.1;
+        assert!(Surface::posted(&invalid_form).is_err());
+    }
+    let mut invalid_number = envelope.clone();
+    invalid_number["createSurface"]["components"][0]["fields"][0]["multiline"] = json!(true);
+    assert!(Surface::posted(&invalid_number).is_err());
+
+    envelope["createSurface"]["components"][0]["fields"] = json!(
+        (0..6)
+            .map(|n| select(&format!("choice{n}"), 2))
+            .collect::<Vec<_>>()
+    );
+    let mut choices = Surface::posted(&envelope).unwrap();
+    assert!(choices.card("test", 0, Phase::Live).is_err());
+    assert_eq!(choices.unbounded("test", 0).unwrap().controls.len(), 6);
+    assert!(
+        choices
+            .activate(5, Some(&["1".to_string()]))
+            .unwrap()
+            .0
+            .is_some()
+    );
+
+    envelope["createSurface"]["components"] = json!([{
+        "id":"root","component":"Chart","kind":"line","title":"series",
+        "labels":["a","b"],"series":[{"name":"score","values":[1,2]}]
+    }]);
+    let chart = Surface::posted(&envelope).unwrap();
+    assert_eq!(chart.unbounded("test", 0).unwrap().charts.len(), 1);
+    envelope["createSurface"]["components"][0]["labels"] = json!(["a"]);
+    assert!(Surface::posted(&envelope).is_err());
+
+    envelope["createSurface"]["components"] = json!([
+        {"id":"root","component":"Card","children":["long","button"]},
+        {"id":"long","component":"Text","text":"x".repeat(4001)},
+        {"id":"button","component":"Button","child":"label","action":{"event":{"name":"go","context":{"empty":null}}}},
+        {"id":"label","component":"Text","text":"Go"}
+    ]);
+    assert!(Surface::posted(&envelope).is_err());
+    envelope["createSurface"]["components"][2]["action"]["event"]["context"] = json!({"answer":1});
+    let mut interactive = Surface::posted(&envelope).unwrap();
+    assert!(interactive.card("test", 0, Phase::Live).is_err());
+    let (action, _) = interactive.activate(0, None).unwrap();
+    assert_eq!(action.unwrap()["action"]["context"], json!({"answer":1}));
+
+    let mut bounded = create_surface_envelope();
+    bounded["createSurface"]["components"][0]["text"] = json!("");
+    let available = super::CARD_BYTES - bounded.to_string().len();
+    bounded["createSurface"]["components"][0]["text"] = json!("a".repeat(available));
+    assert_eq!(bounded.to_string().len(), super::CARD_BYTES);
+    assert!(Surface::posted(&bounded).is_ok());
+    bounded["createSurface"]["components"][0]["text"] = json!("a".repeat(available + 1));
+    assert!(Surface::posted(&bounded).is_err());
 }
 
 #[test]
