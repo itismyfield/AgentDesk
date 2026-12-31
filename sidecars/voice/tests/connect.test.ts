@@ -29,7 +29,7 @@ const missingRecord = () => ({
   final_answer_text: null, final_answer_boundary: null, answer_absence_reason: 'record_missing',
 })
 
-type Task = { state: string; to?: string; name?: string; result?: string }
+type Task = { state: string; to?: string; name?: string; result?: string; unconfirmed?: boolean }
 
 async function room(t: TestContext, prepare?: (file: string) => void) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
@@ -1326,7 +1326,7 @@ test('the answer model knows which investigation was handed off and which is run
   f.state.answer = 'chat'
   await f.say('요일은 언제야?')
   const task = () => f.state.contexts.at(-1)?.tasks
-  assert.deepEqual(task(), [{ to, name, state: 'sent' }])
+  assert.deepEqual(task(), [{ to, name, state: 'sent', unconfirmed: true }])
   f.settle(f.commands()[0])
   await f.poll()
   f.state.answer = 'status'
@@ -1928,6 +1928,38 @@ test('voice_followup_about_a_heard_result_reaches_the_answer_model', async t => 
     assert.equal(f.state.contexts.at(-1)?.tasks[0]?.result, '보고서는 두 개야.')
     assert.equal(f.played.at(-1), plain)
   }
+})
+
+test('voice_chat_uses_the_ready_receipt_before_the_next_poll', async t => {
+  const f = await room(t), result = '회의록은 두 개야.'
+  await f.nameFirst('오비서한테 회의록 찾아달라고 해 줘', '회의록 검색')
+  f.settle(f.state.handoffs[0])
+  await f.poll()
+  Object.assign(f.state, { answer: 'chat', receiptDown: true })
+  f.state.compose = tasks => tasks[0]?.result ?? (tasks[0]?.unconfirmed ? '지금은 확인 못 했어.' : '아직 하는 중이야.')
+  await f.say('회의록 검색 결과 나왔어?')
+  await f.drain()
+  assert.equal(f.played.at(-1), '지금은 확인 못 했어.')
+  const gate = Promise.withResolvers<void>()
+  Object.assign(f.state, { receiptDown: false, classificationWait: gate.promise })
+  f.settle(f.state.handoffs[0], result)
+  await f.say('회의록 검색 결과 나왔어?')
+  gate.resolve()
+  await setImmediate()
+  await f.drain()
+  assert.equal(f.played.at(-1), result)
+})
+
+test('voice_chat_keeps_known_progress_of_jobs_it_did_not_look_up', async t => {
+  const f = await room(t)
+  for (const [index, name] of ['회의록 검색', '일정 검색'].entries()) {
+    await f.nameFirst(`오비서한테 ${name.split(' ')[0]} 찾아달라고 해 줘`, name)
+    f.settle(f.state.handoffs[index])
+  }
+  await f.poll()
+  f.state.answer = 'chat'
+  await f.say('오늘은 무슨 요일이야?')
+  assert.deepEqual(f.state.contexts.at(-1)?.tasks.map(task => [task.state, task.unconfirmed]), [['running', undefined], ['running', undefined]])
 })
 
 test('voice_first_job_still_answers_after_twenty_more_requests', async t => {
