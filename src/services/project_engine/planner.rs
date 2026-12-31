@@ -460,8 +460,7 @@ impl Engine {
                     return Ok(());
                 }
                 if let Some(by) = run.agent() {
-                    self.tend_thread(config, &open, run, by, (&mut 1, danger))
-                        .await?;
+                    Box::pin(self.tend_thread(config, &open, run, by, (&mut 1, danger))).await?;
                 }
                 Ok::<_, Error>(())
             };
