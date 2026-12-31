@@ -328,7 +328,10 @@ async fn transcript_page(
     });
     query.push(r#" p.has_more, p.created_at AS cursor_at, st.duration_ms,
                   COALESCE(to_char(st.created_at, 'YYYY-MM-DD HH24:MI:SS'), '') AS created_at
-             FROM page p JOIN transcript_records st ON st.id = p.id
+             FROM page p
+             CROSS JOIN LATERAL (
+                 SELECT * FROM transcript_records WHERE id = p.id OFFSET 0
+             ) st
              LEFT JOIN parents ON parents.id = p.id
              LEFT JOIN children ON children.id = p.id
              LEFT JOIN turns t ON t.turn_id = st.turn_id AND (t.agent_id IS NULL OR t.agent_id = $1)"#);

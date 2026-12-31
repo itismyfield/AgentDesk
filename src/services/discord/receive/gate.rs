@@ -406,6 +406,114 @@ fn should_skip_registered_slash_message(
     known_slash_commands.is_some_and(|set| set.contains(command_name))
 }
 
+pub(super) async fn resolve_automatic_input(
+    receiver: &Data,
+    selected: &Data,
+    ctx: &serenity::Context,
+    observation: &session_runtime::IntakeChannelObservation,
+    roles: &LiveBotRoles,
+    message: &serenity::Message,
+    position: Option<&IntakePosition<'_>>,
+) -> Result<Option<crate::services::chat::models::auto::ConversationRoute>, Error> {
+    use crate::services::chat::models::auto::{ConversationInput, resolve_conversation};
+    use crate::services::tui_o::ownership::GatewayOwnership;
+    let GatewayOwnership::Owned { epoch } = receiver.shared.receiver_gate.current() else {
+        return Ok(None);
+    };
+    if !ids::prompt_origin(message).verified_human() {
+        return Ok(None);
+    }
+    let (without_alert, _) = crate::domain::outbound::alert_origin::strip_operational_alert_origin(
+        message.content.trim(),
+    );
+    let (text, monitor) = crate::services::chat::turn_admission::strip_monitor_auto_turn_origin(
+        without_alert.as_ref(),
+    );
+    let text = text.trim();
+    let command = strip_leading_bot_mention(text);
+    if monitor
+        || crate::services::chat::actions::is_text_command(&command)
+        || (text.is_empty() && message.attachments.is_empty())
+    {
+        return Ok(None);
+    }
+    let channel = ids::channel_id(message.channel_id);
+    let parent = observation.effective_channel_id();
+    let Some(pool) = selected.shared.pg_pool.as_ref() else {
+        return Ok(None);
+    };
+    let user = ids::user_id(message.author.id);
+    let bot_id = crate::services::chat::outbound::bot_http::context(&selected.shared.http)
+        .map(|ctx| ctx.cache.current_user().id)
+        .or_else(|| (receiver.provider == selected.provider).then(|| ctx.cache.current_user().id));
+    let required = {
+        let settings = selected.shared.settings.read().await;
+        let bot_ids = roles.with_allowed(&settings.allowed_bot_ids);
+        if !crate::services::chat::settings::user_is_authorized(&settings, user.get())
+            || turn_message_rejection(
+                message,
+                bot_id.map(|id| id.get()),
+                selected.shared.known_slash_commands.get(),
+                bot_ids,
+            )
+            .is_some()
+            || observation
+                .validate(&selected.provider, &settings, Some(false))
+                .is_err()
+            || should_skip_for_missing_required_mention(&settings, parent, text, bot_id)
+        {
+            return Ok(None);
+        }
+        settings
+            .require_mention_channel_ids
+            .iter()
+            .any(|id| *id == 0 || *id == parent.get())
+    };
+    if !crate::db::agents::auto_channel_mode(pool, channel.get(), parent.get()).await? {
+        return Ok(None);
+    }
+    let Some(binding) = crate::services::chat::settings::direct_role_binding(parent, None) else {
+        return Ok(None);
+    };
+    if !matches!(
+        session_runtime::resolve_intake_channel_binding_status(
+            &turn_io(&ctx.http),
+            &receiver.provider,
+            observation
+        )
+        .await,
+        RuntimeChannelBindingStatus::Owned
+    ) {
+        return Ok(None);
+    }
+    if let Some(position) = position {
+        position.wait().await;
+    }
+    if crate::db::turns::discord_input_recorded(pool, channel.get(), message.id.get()).await? {
+        return Ok(None);
+    }
+    let Some(registry) = selected.shared.health_registry() else {
+        return Ok(None);
+    };
+    let result = resolve_conversation(
+        pool,
+        &registry,
+        ConversationInput {
+            channel,
+            parent,
+            usual: &selected.provider,
+            agent: &binding.role_id,
+            text: if is_forwarded(message) { "" } else { text },
+            actor: user,
+            message_id: message.id.get(),
+            same_provider_only: required,
+            receiver_epoch: (receiver.shared.receiver_gate.as_ref(), epoch),
+        },
+    )
+    .await?;
+    Ok(Some(result))
+}
+
 #[cfg(test)]
 #[path = "gate/tests"]
 mod tests {

@@ -212,9 +212,7 @@ fn a_late_reserved_channel_is_not_o_owned_for_a_hosted_turn() {
         })
         .unwrap();
     let _boot = test_override::force_boot(snapshot);
-    let reserved = cutover::boot_ownership()
-        .into_iter()
-        .find(|(c, ..)| *c == LATE);
+    let reserved = cutover::boot_ownership_for(LATE);
     let candidate = reserved
         .and_then(|(.., candidate)| candidate)
         .expect("a candidate");

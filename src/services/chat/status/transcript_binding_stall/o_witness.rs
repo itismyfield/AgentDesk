@@ -21,9 +21,9 @@ pub enum OWitness {
 static STILL_SINCE: Mutex<Option<HashMap<u64, (u64, Instant)>>> = Mutex::new(None);
 
 fn o_owns(channel: u64) -> bool {
-    crate::services::tui_o::cutover::boot_ownership()
-        .into_iter()
-        .any(|(id, _, candidate)| id == channel && candidate.is_some_and(|c| c.peek().owned()))
+    crate::services::tui_o::cutover::boot_ownership_for(channel)
+        .and_then(|(_, _, candidate)| candidate)
+        .is_some_and(|candidate| candidate.peek().owned())
 }
 
 pub fn classify_relay_stall(relay_health: &RelayHealthSnapshot) -> RelayStallState {

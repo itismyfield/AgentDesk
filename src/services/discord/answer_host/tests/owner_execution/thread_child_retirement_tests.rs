@@ -189,8 +189,7 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     );
 
     let candidate = || {
-        let owned = cutover::boot_ownership();
-        let found = owned.into_iter().find(|(id, _, _)| *id == child);
+        let found = cutover::boot_ownership_for(child);
         found.is_some_and(|(_, _, candidate)| candidate.is_some())
     };
     assert!(!candidate());
@@ -330,10 +329,7 @@ async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_an
     let reason = refused.expect_err("an unposted item refuses the retirement");
     assert!(reason.contains("still owes output"), "{reason}");
     assert_eq!((ready.hosted_by(child), mark()), (Some(writer), None));
-    let candidate = cutover::boot_ownership()
-        .into_iter()
-        .find(|(id, _, _)| *id == child)
-        .and_then(|(_, _, candidate)| candidate);
+    let candidate = cutover::boot_ownership_for(child).and_then(|(_, _, candidate)| candidate);
     assert!(
         candidate.is_some(),
         "the refused store stays a writer candidate"

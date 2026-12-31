@@ -43,8 +43,7 @@ fn thread_children_old_reader_keeps_unbound_init_without_writes() {
     );
     assert_eq!(boot.kind(42), Some(RuntimeHandoffKind::ClaudeTui));
     let forced = test_override::force_boot(boot);
-    let ownership = crate::services::tui_o::cutover::boot_ownership();
-    let unbound = ownership.iter().find(|entry| entry.0 == 43).unwrap();
+    let unbound = crate::services::tui_o::cutover::boot_ownership_for(43).unwrap();
     assert_eq!(unbound.1, None);
     assert!(unbound.2.is_none());
     assert_eq!(std::fs::read(channel.join("init")).unwrap(), original);

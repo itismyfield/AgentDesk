@@ -491,10 +491,7 @@ async fn provider_scenario(
     let handles = host::start_managed(
         ShadowProvider::parse(name).unwrap(),
         true,
-        cutover::boot_ownership()
-            .into_iter()
-            .filter(|(id, _, _)| *id == channel)
-            .collect(),
+        cutover::boot_ownership_for(channel).into_iter().collect(),
         || host::HostParts {
             io: Arc::new(Paused {
                 io: parts.io,

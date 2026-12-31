@@ -342,9 +342,8 @@ fn o_home_routes_channel_before_agent_then_gateway() {
             assert_eq!(snapshot.site(channel) == &Site::Home, local == home);
             assert_eq!(snapshot.output_candidate(channel).is_some(), local == home);
             assert_eq!(
-                crate::services::tui_o::cutover::boot_ownership()
-                    .iter()
-                    .any(|(id, _, candidate)| *id == channel && candidate.is_some()),
+                crate::services::tui_o::cutover::boot_ownership_for(channel)
+                    .is_some_and(|(_, _, candidate)| candidate.is_some()),
                 local == home
             );
             assert_eq!(

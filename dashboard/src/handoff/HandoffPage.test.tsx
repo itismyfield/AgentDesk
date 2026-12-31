@@ -295,7 +295,7 @@ it("moves only to the verified TailRemote screen and warns when other windows sh
   await tick(0);
   expect(replace).not.toHaveBeenCalled();
   await act(async () => { container.querySelector("button")!.click(); });
-  const url = "https://node-a.tail1234.ts.net:7443/display/D1";
+  const url = "https://node-a.tail1234.ts.net:7443/display/screen_A%3A2";
   await reply(Response.json({ url, shared: true }));
   expect(container.textContent).toMatch(/다른 창|Other windows/);
   await tick(1500);

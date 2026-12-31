@@ -164,7 +164,7 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     assert_eq!(item["expanded"], false);
     assert_eq!(item["components"][0]["content"], request);
     let visible = parts[0]["content"].as_str().unwrap();
-    assert!(visible.starts_with("### 위임 · 할 일") && visible.contains("**올림**"));
+    assert!(visible.starts_with("### 위임 · 할 일") && visible.contains("**전달 중**"));
     assert!(!visible.contains("다음 항목"));
     let buttons = parts[2]["components"].as_array().unwrap();
     assert_eq!(buttons.len(), 2);

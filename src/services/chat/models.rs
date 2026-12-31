@@ -22,6 +22,11 @@ use entry::is_safe_model_selector;
 pub const DISCORD_SELECT_OPTION_VALUE_LIMIT: usize = 100;
 
 pub const DEFAULT_PICKER_VALUE: &str = "__agentdesk_default__";
+pub const AUTO_PICKER_VALUE: &str = "__agentdesk_auto__";
+
+pub fn is_auto_picker_value(raw: &str) -> bool {
+    raw == AUTO_PICKER_VALUE
+}
 
 pub fn is_default_picker_value(raw: &str) -> bool {
     raw == DEFAULT_PICKER_VALUE
@@ -186,6 +191,7 @@ pub fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
 fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntry> {
     known_models(provider).into_iter().filter(|entry| {
         is_valid_discord_select_option_value(&entry.value)
+            && !is_auto_picker_value(&entry.value)
             && !entry.value.trim().is_empty()
             && !entry.value.contains(char::is_control)
             && ![&entry.value, &entry.label].iter().any(|name| {
@@ -243,6 +249,9 @@ pub fn validate_model_input(provider: &ProviderKind, raw: &str) -> Result<String
     if trimmed.is_empty() {
         return Err("모델 이름을 입력해 주세요.".to_string());
     }
+    if is_auto_picker_value(trimmed) {
+        return Err("오토는 모델 이름이 아니에요. /model에서 오토를 골라 주세요.".into());
+    }
     if !is_valid_discord_select_option_value(trimmed) {
         return Err(format!(
             "모델 이름은 {DISCORD_SELECT_OPTION_VALUE_LIMIT}자 이하여야 해요."
@@ -275,6 +284,8 @@ mod tests {
         assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(65)).is_err());
         assert!(validate_model_input(&ProviderKind::Claude, "claude/unsafe").is_err());
         assert!(validate_model_input(&ProviderKind::Claude, "클로드").is_err());
+        assert!(validate_model_input(&ProviderKind::Claude, AUTO_PICKER_VALUE).is_err());
+        assert!(!is_default_picker_value(AUTO_PICKER_VALUE));
     }
 
     #[test]
@@ -339,6 +350,27 @@ pub mod settings {
         })
     }
 
+    pub async fn save_auto_model_mode(
+        pool: Option<&sqlx::PgPool>,
+        channel: ChannelId,
+    ) -> std::io::Result<String> {
+        let unavailable =
+            || std::io::Error::other("오토를 사용할 수 없어요. /model을 다시 실행해 주세요.");
+        if !super::auto::available() || crate::services::chat::e2e_control::is_e2e_channel(channel)
+        {
+            return Err(unavailable());
+        }
+        let pool = pool.ok_or_else(unavailable)?;
+        let parent = crate::services::chat::session_runtime::known_thread_parent(channel)
+            .unwrap_or(channel.get());
+        crate::db::agents::set_auto_channel_mode(pool, channel.get(), parent, true)
+            .await
+            .map_err(|_| {
+                std::io::Error::other("오토를 저장하지 못했어요. /model을 다시 실행해 주세요.")
+            })?;
+        Ok("오토를 저장했어요. 지금 대화는 그대로 이어지고 다음 새 대화부터 AI, 모델과 추론 강도를 골라요.".into())
+    }
+
     pub async fn save_model(
         shared: &std::sync::Arc<crate::services::chat::SharedData>,
         token: &str,
@@ -359,6 +391,12 @@ pub mod settings {
         let Some(model) = next else {
             return Ok((Unchanged, format!("현재 모델을 유지해요. {NO_CHANGE}")));
         };
+        if model.as_deref().is_some_and(super::is_auto_picker_value) {
+            return Ok((
+                Refused,
+                "오토는 모델 이름이 아니에요. /model에서 오토를 골라 주세요.".into(),
+            ));
+        }
         let update =
             crate::services::chat::actions::provider_settings::update_channel_model_override;
         let change = match update(shared, token, channel, provider, model.clone()).await {
@@ -375,6 +413,9 @@ pub mod settings {
             .model_session_reset_pending
             .contains(&channel);
         let mut notice = Change::Model(saved).saved();
+        if change.auto_disabled {
+            notice.insert_str(0, "오토를 껐어요. ");
+        }
         let next = if crate::services::chat::mailbox_probe::channel_runs_turn(shared, channel).await
         {
             notice.push_str(" 지금 답은 쓰던 모델로 마쳐요.");

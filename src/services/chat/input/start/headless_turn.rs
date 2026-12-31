@@ -540,6 +540,7 @@ pub async fn start_reserved_headless_turn_admitted(
         owner: owner.take(),
         recorded: recorded_candidate,
         headless: true,
+        discord_human: false,
         compact: reservation.agy_compact,
         opening: reservation.opening,
     };

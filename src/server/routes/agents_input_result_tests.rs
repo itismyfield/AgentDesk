@@ -1473,7 +1473,7 @@ async fn remote_delegation(stop: bool) {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(ch, text)| *ch == 7_340_829 && text.contains("**줄 섬**"))
+            .filter(|(ch, text)| *ch == 7_340_829 && text.contains("**대기 중**"))
             .count(),
         1
     );
@@ -2725,7 +2725,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         assert_eq!(edits.len(), 4);
         assert_eq!(edits[3].2["phase"], "cancelled");
         assert_eq!(edits[3].2["card"]["id"], "121");
-        assert_eq!(request_stage_label(&edits[3].2), "읽음");
+        assert_eq!(request_stage_label(&edits[3].2), "진행 중");
     }
     {
         let replies = surface.replies.lock().unwrap();

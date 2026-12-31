@@ -297,7 +297,20 @@ pub struct ChoiceWindow {
 }
 
 impl ChoiceWindow {
+    pub fn agy_trust_notice(&self) -> bool {
+        self.owner.provider == ProviderKind::Antigravity.as_str()
+            && self.question.is_none()
+            && self.record.as_ref().is_some_and(|r| {
+                r.state == Osc7501State::Blocked
+                    && r.kind == Some(BlockedKind::Permission)
+                    && r.says("Trust this folder?")
+            })
+    }
+
     pub fn folder_trust(&self) -> bool {
+        if self.agy_trust_notice() {
+            return true;
+        }
         self.record.as_ref().is_some_and(|r| {
             r.kind == Some(BlockedKind::Permission)
                 && (r.status_id.as_deref() == Some("startup/trust")
@@ -552,8 +565,9 @@ fn show(
             && last.question == question
             && (question.is_some()
                 || (last.record.as_ref() == record
-                    && last.record.as_ref().and_then(|r| r.window_stamp())
-                        == record.and_then(|r| r.window_stamp())))
+                    && (last.agy_trust_notice()
+                        || last.record.as_ref().and_then(|r| r.window_stamp())
+                            == record.and_then(|r| r.window_stamp()))))
         {
             let changed = last.record.as_ref() != record;
             last.record = record.cloned();

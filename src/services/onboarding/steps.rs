@@ -57,7 +57,7 @@ impl OnboardingDraft {
         if self.command_token.trim().is_empty() {
             fields.push("command_token");
         }
-        if agents.is_empty()
+        if agents.len() != 1
             || agents.iter().any(|a| {
                 crate::utils::input_validation::validate_agent_id(&a.id).is_err()
                     || a.prompt.trim().is_empty()
@@ -65,7 +65,6 @@ impl OnboardingDraft {
                         .as_ref()
                         .is_some_and(|v| v.len() > secretary::QUESTIONS.len())
             })
-            || validate_unique_roles(agents.iter().map(|a| a.id.as_str())).is_err()
         {
             fields.push("agents");
         }
@@ -78,14 +77,10 @@ impl OnboardingDraft {
         if self.selected_guild.parse::<std::num::NonZeroU64>().is_err() {
             fields.push("selected_guild");
         }
-        if channels.is_empty()
-            || (channels.len() != agents.len()
-                && !(agents.len() == 1 && self.selected_template.as_deref() == Some("solo")))
-            || agents
-                .iter()
-                .any(|a| !channels.iter().any(|c| c.agent_id == a.id))
+        if channels.len() != 1
+            || agents.len() != 1
             || channels.iter().any(|c| {
-                !agents.iter().any(|a| c.agent_id == a.id)
+                c.agent_id != agents[0].id
                     || if c.channel_id.is_empty() {
                         c.channel_name.trim().is_empty()
                     } else {
@@ -542,10 +537,10 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
                 "provider_bots" | "command_token" => DISCORD,
                 "database" => STORAGE,
                 "selected_guild" => "Use a numeric Discord server ID",
-                "agents" => "Provide unique agent IDs and non-empty prompts",
+                "agents" => "Provide one agent with a valid ID and a non-empty prompt",
                 "description" => "Describe each custom agent",
                 "channel_assignments" => {
-                    "Match every agent to a text channel ID or new channel name"
+                    "Choose one shared text channel ID or a new channel name for the first setup"
                 }
                 _ => "Review the change and explicitly approve confirm_rerun_overwrite",
             };
@@ -591,10 +586,15 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
     if !restoring {
         body.database = Some(config.database.clone());
     }
-    let mut plan = plan_completion(&config, &body).map_err(|_| {
+    let mut plan = if restoring {
+        prepare_plan(&config, &body)
+    } else {
+        plan_completion(&config, &body)
+    }
+    .map_err(|_| {
         invalid(
             "channel_assignments",
-            "Check channel IDs, agent names, duplicates and solo template",
+            "Choose one agent, one channel and a different AI service for each bot",
         )
     })?;
     let pool = bootstrap(&config).await?;
@@ -615,7 +615,7 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
                 "Restore the saved guild, owner, prompts and channel bindings",
             ));
         }
-        for target in representatives(&targets) {
+        for target in &targets {
             check_binding(&config, &plan.ctx.provider, &db, target)?;
         }
         targets[0].channel_id.clone()
@@ -816,24 +816,39 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn solo_cli_and_web_preserve_one_primary_and_both_authorized_channels_pg() {
+    async fn cli_and_web_share_one_channel_for_three_bots_and_reuse_it_pg() {
         use std::fs;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
-        let draft:OnboardingDraft=serde_json::from_value(json!({
-            "version":1,"provider_bots":[{"provider":"codex","token":"bot"},{"provider":"antigravity","token":"second"},{"provider":"claude","token":"third"}],"command_token":"utility",
+        let mut draft: OnboardingDraft = serde_json::from_value(json!({
+            "version":1,"provider_bots":[
+                {"provider":"codex","token":"bot"},
+                {"provider":"antigravity","token":"second"},
+                {"provider":"claude","token":"third"}
+            ],"command_token":"utility",
             "agents":[{"id":"assistant","prompt":"Help"}],"selected_guild":"123","selected_template":"solo",
             "channel_assignments":[{"agent_id":"assistant","channel_id":"101","channel_name":"help"},{"agent_id":"assistant","channel_id":"102","channel_name":"more"}]
         })).unwrap();
+        assert!(draft.required().contains(&"channel_assignments"));
+        draft.channel_assignments.truncate(1);
         assert!(draft.required().is_empty());
         let mut cli = draft.body();
-        let web: CompleteBody=serde_json::from_value(json!({
-            "token":"bot","command_token":"utility","guild_id":"123","provider":"codex","template":"solo",
+        let mut web: CompleteBody = serde_json::from_value(json!({
+            "token":"bot","command_token":"utility","guild_id":"123","provider":"codex","template":"delivery",
             "provider_token_2":"second","provider_provider_2":"antigravity",
             "provider_token_3":"third","provider_provider_3":"claude",
-            "channels":[{"role_id":"assistant","channel_id":"102","channel_name":"more","system_prompt":"Help"},{"role_id":"assistant","channel_id":"101","channel_name":"help","system_prompt":"Help"}]
+            "channels":[
+                {"role_id":"other","channel_id":"","channel_name":"more","system_prompt":"Help"},
+                {"role_id":"assistant","channel_id":"101","channel_name":"help","system_prompt":"Help"}
+            ]
         })).unwrap();
+        assert!(matches!(
+            plan_completion(&saved_config().unwrap(), &web),
+            Err((StatusCode::BAD_REQUEST, _))
+        ));
+        web.channels.remove(0);
+        web.template = Some("solo".into());
         let database = crate::config::DatabaseConfig {
             enabled: true,
             ..Default::default()
@@ -864,26 +879,27 @@ mod tests {
                 .await
                 .unwrap_or_else(|(_, reply)| panic!("{:?}", reply.error));
             assert_eq!(reply.agents_created, Some(usize::from(first.is_none())));
+            assert_eq!(reply.channels_created, Some(0));
             let config = saved_config().unwrap();
-            assert_eq!(
-                config.discord.bots["provider"].auth.allowed_channel_ids,
-                None
-            );
+            assert_eq!(config.agents[0].channels.iter().count(), 1);
+            for slot in DiscordConfig::PROVIDER_SLOTS {
+                assert_eq!(config.discord.bots[slot].auth.allowed_channel_ids, None);
+            }
             let state = load_onboarding_completion_state(root.path())
                 .unwrap()
                 .unwrap();
-            assert_eq!(state.channels.len(), 2);
-            assert!(resume(&config, &state).is_some());
-            for id in [101, 102] {
-                let role = crate::services::channel_roles::direct_role_binding(
-                    crate::domain::ids::ChannelId::new(id),
-                    None,
-                )
-                .unwrap();
-                assert_eq!(role.role_id, "assistant");
-                assert_eq!(role.provider, Some(ProviderKind::Codex));
-                assert!(Path::new(&role.prompt_file).is_file());
-            }
+            assert_eq!(state.channels.len(), 1);
+            let restored = resume(&config, &state).unwrap();
+            assert_eq!(restored.provider_token_2.as_deref(), Some("second"));
+            assert_eq!(restored.provider_token_3.as_deref(), Some("third"));
+            let role = crate::services::channel_roles::direct_role_binding(
+                crate::domain::ids::ChannelId::new(101),
+                None,
+            )
+            .unwrap();
+            assert_eq!(role.role_id, "assistant");
+            assert_eq!(role.provider, Some(ProviderKind::Codex));
+            assert!(Path::new(&role.prompt_file).is_file());
             let status = status_pg(&pool).await.unwrap();
             assert_eq!(status.bot_providers.provider3.as_deref(), Some("claude"));
             let agents = status.agents;

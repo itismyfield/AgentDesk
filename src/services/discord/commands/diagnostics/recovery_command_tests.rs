@@ -15,6 +15,46 @@ fn detail<'a>(report: &'a str, field: &str) -> &'a str {
 }
 
 #[tokio::test]
+async fn status_keeps_the_open_conversation_when_auto_is_enabled_pg() -> anyhow::Result<()> {
+    use crate::db::agents::{insert_agent_channels_for_tests, set_auto_channel_mode};
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = crate::services::chat::host_teardown_fixture_test_host::shared_on(&pool).await;
+    let channel = ChannelId::new(648_502);
+    insert_agent_channels_for_tests(&pool, "status-auto", Some(&channel.to_string()), None).await;
+    let mut session = DiscordSession::new(channel);
+    session.session_id = Some("open-conversation".into());
+    shared.core.lock().await.sessions.insert(channel, session);
+    shared
+        .overrides
+        .model_overrides
+        .insert(channel, "opus".into());
+    shared
+        .settings
+        .write()
+        .await
+        .channel_effort_levels
+        .insert(channel.to_string(), "high".into());
+
+    set_auto_channel_mode(&pool, channel.get(), channel.get(), true).await?;
+    let (summary, details) = build_status_report(&shared, &ProviderKind::Claude, channel).await;
+    assert_eq!(detail(&details, SESSION_ID), "`open-conversation`");
+    for line in [
+        summary.environment.lines().next().unwrap(),
+        detail(&details, "AI"),
+    ] {
+        assert!(line.to_ascii_lowercase().contains("opus"), "{line}");
+        assert!(
+            line.contains("high") && line.contains("다음 새 대화부터 오토"),
+            "{line}"
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn status_shows_complete_session_cwd_and_missing_transcript() {
     let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(648_501);

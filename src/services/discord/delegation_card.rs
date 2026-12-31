@@ -89,7 +89,10 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
     };
     let (label, color, default_action) = card_status(state);
     let stage = request_stage_label(state);
-    let label = if stage == label {
+    let label = if stage == label
+        || (stage.starts_with("대기") && label.ends_with("대기"))
+        || !state["done"].is_null()
+    {
         label.to_owned()
     } else {
         format!("{stage} · {label}")
@@ -518,7 +521,8 @@ async fn routine_card_terminal(
         Some((status, false, paused_at, done, error, scheduled))
             if matches!(status.as_str(), "failed" | "interrupted" | "skipped") =>
         {
-            let failure = failure_reason(error.as_deref());
+            let failure =
+                failure_reason(error.as_deref(), "예약 실행을 시작하거나 마치지 못했어요.");
             let reason = if let Some(paused_at) = paused_at {
                 let seconds = crate::config::snapshot()
                     .map_or(0, |config| config.routines.failure_pause_auto_resume_secs);
@@ -741,5 +745,40 @@ impl DelegationControl for Loopback {
             return Ok(Value::Null);
         }
         Ok(result.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(mut state: Value, stage: RequestStage) -> String {
+        let origin = DelegationOrigin::parse("dlg:7340920:0123456789abcdef:worker").unwrap();
+        state["title"] = json!("위임 · 점검");
+        state["card"] = json!({"id":"121","guild":999});
+        state["start"] = json!(10);
+        state["progress_step"] = json!(stage as i64);
+        let payload = card(Some(&origin), 103, &state);
+        let text = payload["components"][0]["components"][0]["content"].as_str();
+        let line = text.unwrap().lines().nth(2).unwrap();
+        line.split("**").nth(1).unwrap().to_owned()
+    }
+
+    #[test]
+    fn cancelled_card_tells_whether_the_work_had_started() {
+        let state = json!({"phase":"cancelled","done":75});
+        assert_eq!(
+            status(state.clone(), RequestStage::Queued),
+            "시작 전에 취소"
+        );
+        assert_eq!(status(state, RequestStage::Read), "중단");
+    }
+
+    #[test]
+    fn transfer_card_tells_whether_the_work_has_started() {
+        let state = json!({"hold":true});
+        let queued = status(state.clone(), RequestStage::Queued);
+        assert_eq!(queued, "이관 대기");
+        assert_eq!(status(state, RequestStage::Read), "진행 중 · 이관 대기");
     }
 }

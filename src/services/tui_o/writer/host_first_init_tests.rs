@@ -93,12 +93,7 @@ async fn new_thread_replies_once_after_parent_node_override_returns_pg() {
         let channel = parent + 1;
         let thread = crate::domain::channel::ChannelInfo::thread_for_test(channel, parent);
         assert!(cutover::record_thread_child(&thread));
-        let owned = || {
-            cutover::boot_ownership()
-                .into_iter()
-                .filter(|(id, _, _)| *id == channel)
-                .collect()
-        };
+        let owned = || cutover::boot_ownership_for(channel).into_iter().collect();
         let harness = Harness::before_adoption(channel);
         harness.gate.acquired();
         p5::set_test_root(Some(harness._runtime.path()));
