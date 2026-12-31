@@ -2295,6 +2295,7 @@ async fn imessage_retry_can_move_after_full_queue_rejection_pg() {
     db.drop().await;
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sessions_show_the_model_switched_on_a_live_codex_conversation_pg() {
     use crate::server::routes::{api_transport_tests::pg_route_state, domains};
