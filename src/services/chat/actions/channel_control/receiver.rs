@@ -71,7 +71,7 @@ pub async fn receive(
                 return Reply::error(409, "owner");
             }
         }
-        let stop = run_slash_stop(&shared, &kind, channel).await;
+        let stop = run_slash_stop(&shared, &kind, channel, user.get()).await;
         return Reply(200, stop.finish_wire(&shared, &kind, channel).await, None);
     }
     if let Some(ids) = &body.idle_family {

@@ -121,6 +121,23 @@ where
     read_response(send(method, path, |request| request.json(body)).await?).await
 }
 
+pub async fn restart_delegation(worker: &str, ticket: &str) -> Result<Value, String> {
+    let worker = crate::services::session_forwarding::encode_path_segment(worker);
+    let path = format!("/api/agents/{worker}/handoff");
+    request_body(
+        Method::POST,
+        &path,
+        &serde_json::json!({"restart_ticket":ticket}),
+    )
+    .await
+}
+
+pub fn delegation_pool() -> Result<sqlx::PgPool, String> {
+    load_context()?
+        .pg_pool
+        .ok_or_else(|| "delegation store unavailable".into())
+}
+
 pub async fn stop_automation(id: &str) -> Result<Value, String> {
     let body = serde_json::json!({"action": "stop", "scope": "item", "id": id});
     request_body(Method::POST, "/api/automations/control", &body).await

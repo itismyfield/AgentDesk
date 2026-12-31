@@ -50,6 +50,7 @@ impl RoutineStore {
         failed_before: Option<DateTime<Utc>>,
         next_due_at: Option<Option<DateTime<Utc>>>,
     ) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let resumed: Option<(bool, bool)> = sqlx::query_as(
             r#"
             WITH target AS MATERIALIZED (
@@ -82,9 +83,13 @@ impl RoutineStore {
         .bind(failed_before)
         .bind(next_due_at.is_some())
         .bind(next_due_at.flatten())
-        .fetch_optional(&*self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| map_definition_write_error(format!("resume routine {routine_id}"), e))?;
+        if matches!(resumed, Some((true, true))) && next_due_at.is_some() {
+            Self::respect_rest(&mut tx, routine_id, &self.default_timezone).await?;
+        }
+        tx.commit().await?;
         match resumed {
             Some((false, _)) => Err(ResumeRoutineRequiresNextDueAt.into()),
             Some((true, resumed)) => Ok(resumed),

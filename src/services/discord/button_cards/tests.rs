@@ -736,7 +736,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         post.id
     };
     let stop = async || {
-        command_text(&begin_user_stop(&shared, &ProviderKind::Claude, channel, "!stop").await)
+        command_text(&begin_user_stop(&shared, &ProviderKind::Claude, channel, "!stop", 7).await)
     };
     launch(Some(1)).await;
     login(Some(2));

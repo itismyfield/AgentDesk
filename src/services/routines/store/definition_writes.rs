@@ -311,6 +311,9 @@ impl RoutineStore {
         if updated.rows_affected() == 0 {
             return Ok(None);
         }
+        if next_due_at.is_some() {
+            Self::respect_rest(&mut tx, routine_id, &self.default_timezone).await?;
+        }
         finish_write(tx, routine_id, patch.name, patch.description, patch.is_test)
             .await
             .map(Some)
