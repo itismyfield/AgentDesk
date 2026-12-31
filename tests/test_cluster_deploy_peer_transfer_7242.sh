@@ -129,6 +129,11 @@ if [ "${TRANSFER_FAIL:-0}" = 1 ]; then
 fi
 cp "$source" "$destination"
 case "$destination" in
+    */dashboard.zip)
+        case "${CORRUPT:-}" in
+            dashboard-hash) printf extra >>"$destination" ;;
+            dashboard-missing) rm "$destination" ;;
+        esac ;;
     */manifest.json)
         case "${CORRUPT:-}" in
             format|source|profile|signature-meta|witness-mismatch)
@@ -247,6 +252,11 @@ PY
 cp "$ROOT/scripts/release_source.py" "$WORK/repo/scripts/"
 mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/dashboard"
 cp "${DEPLOY_SH%/*}/lib/"*.sh "$WORK/repo/scripts/lib/"
+DASHBOARD_SOURCE="$WORK/repo/dashboard/dist"
+mkdir -p "$DASHBOARD_SOURCE/assets"
+echo received >"$DASHBOARD_SOURCE/index.html"
+echo bundle >"$DASHBOARD_SOURCE/assets/main.js"
+echo "$EXPECTED_SHA" >"$DASHBOARD_SOURCE/.build-commit"
 cp "$WORK/deploy_source.sh" "$WORK/repo/scripts/lib/"
 bash "$ROOT/tests/fixtures/copy_deploy_smoke.sh" "$WORK/repo/scripts"
 cp "$WORK/entry.sh" "$WORK/repo/scripts/entry.sh"
@@ -322,6 +332,13 @@ sign_binary_with_fallback() { echo sign >>"$TRACE"; }
 xattr() { :; }
 git() { echo "${PEER_RUNTIME_HEAD:-$EXPECTED_SHA}"; }
 . "$WORK/build-block"
+if [ "$PEER_BINARY_ACCEPTED" = 1 ]; then
+    . "$SCRIPT_DIR/lib/deploy_assets.sh"
+    _preflight_resource_contention() { return 1; }
+    npm() { exit 1; }
+    _stage_release_dashboard
+    _swap_release_dashboard
+fi
 . "$WORK/stage-block"
 REL_BINARY="$PEER_ROOT/bin/agentdesk"
 . "$WORK/leader-promote-block"
@@ -401,7 +418,7 @@ run_case() (
         launch-fail) export LAUNCH_FAIL=1 ;;
         peer-platform) export PEER_RUNTIME_MACOS=14.0 ;;
         head-target) export PEER_RUNTIME_HEAD=old-head ;;
-        hash|size|execute|runtime|format|source|profile|signature-meta|witness-mismatch) export CORRUPT="$scenario" ;;
+        dashboard-hash|dashboard-missing|hash|size|execute|runtime|format|source|profile|signature-meta|witness-mismatch) export CORRUPT="$scenario" ;;
         optimized-hash) export CORRUPT=hash PYTHONOPTIMIZE=1 ;;
         arch) export PEER_ARCH=x86_64 ;;
         toolchain) export PEER_RUSTC=1.91.0 ;;
@@ -512,6 +529,14 @@ PROBE
         echo "PASS $scenario"
         exit 0
     fi
+    if [[ "$scenario" == dashboard-* ]]; then
+        local problem='SHA256 mismatch'
+        if [ "$scenario" = dashboard-missing ]; then problem='No such file.*dashboard.zip'; fi
+        [ "$deploy_rc" != 0 ] && grep -q "dashboard verification failed: .*$problem" "$WORK/$scenario.log" &&
+            ! grep -Ex 'build|activate' "$TRACE" || fail "$scenario accepted damaged dashboard"
+        echo "PASS $scenario"
+        exit 0
+    fi
     if [ "$scenario" = launch-fail ]; then
         [ "$deploy_rc" != 0 ] || fail "$scenario reported success"
         grep -qx transfer "$TRACE" || fail "$scenario did not transfer before launch"
@@ -532,6 +557,7 @@ PROBE
     grep -qx peer-health "$TRACE" || fail "$scenario skipped peer health"
     if [[ "$scenario" == success || "$scenario" == default-success || "$scenario" == codesign-verbosity \
         || "$scenario" == stages || "$scenario" == witness-mismatch || "$scenario" == leader-* ]]; then
+        diff -r "$DASHBOARD_SOURCE" "$PEER_ROOT/dashboard/dist" || fail "$scenario dashboard differs"
         grep -qx transfer "$TRACE" || fail "$scenario did not transfer"
         ! grep -qx build "$TRACE" || fail "$scenario rebuilt on peer"
         cmp -s "$WORK/good-binary" "$PEER_ROOT/bin/agentdesk" || fail "$scenario activated different bytes"
@@ -679,35 +705,28 @@ run_entry_case() (
             expected_rc=0
             reason='Building release binary'
             ;;
-        low-headroom-install|low-headroom-dashboard)
+        low-headroom-install|low-headroom-dashboard|low-headroom-fallback)
             export FAKE_FREE=24
             reason='mem-free'
             printf 'fixture-builder\n' >"$builder_file"
             export AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_TARGET_SHA="$EXPECTED_SHA"
-            local compatibility signature
-            compatibility="$(REPO="$WORK/repo" _peer_binary_platform)"
-            signature="$(_peer_binary_signature "$source")"
-            export AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR
-            AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR="$(mktemp -d "$WORK/leader/bin/.peer-transfer.XXXXXX")"
-            cp "$source" "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR/agentdesk"
-            python3 - "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" "$EXPECTED_SHA" "$compatibility" "$signature" <<'PYMANIFEST'
-import hashlib
-import json
-from pathlib import Path
-import sys
-
-directory, sha, platform, signature = sys.argv[1:]
-root = Path(directory)
-binary = (root / "agentdesk").read_bytes()
-(root / "manifest.json").write_text(json.dumps(dict(
-    format=1, source_sha=sha, platform=platform, signature=signature,
-    profile="release", size=len(binary), sha256=hashlib.sha256(binary).hexdigest())))
-PYMANIFEST
-            if [ "$scenario" = low-headroom-install ]; then
-                expected_rc=0
-                reason='verified; using signed release binary'
-            else
+            if [ "$scenario" = low-headroom-fallback ]; then
+                export CORRUPT=hash AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=1 AGENTDESK_DEPLOY_BUILD_ANYWHERE=1
+            fi
+            REPO="$repo" SCRIPT_DIR="$repo/scripts" ADK_REL="$release" \
+                DEPLOY_PEER_BINARY_SOURCE="$source" DEPLOY_BUILT_SOURCE_SHA="$EXPECTED_SHA" \
+                DEPLOY_BUILD_PROFILE=release DEPLOY_SSH_CONNECT_TIMEOUT=1 \
+                DEPLOY_BINARY_PLATFORM="$(REPO="$repo" _peer_binary_platform)" \
+                _prepare_peer_binary peer "cd $repo" "$release" "$EXPECTED_SHA"
+            eval "export $PEER_BINARY_ENV"
+            expected_rc=0
+            reason='verified; using signed release binary'
+            if [ "$scenario" = low-headroom-dashboard ]; then
+                export FAKE_IDLE=29
                 rm -f "$release/dashboard/dist/.build-commit"
+            elif [ "$scenario" = low-headroom-fallback ]; then
+                expected_rc=1
+                reason='mem-free'
             fi
             ;;
         low-headroom-source) export FAKE_IDLE=29 ;;
@@ -758,7 +777,8 @@ PYMANIFEST
             fi
             ;;
         low-headroom-dashboard)
-            grep -q 'verified; using signed release binary' "$stdout" || fail "$scenario checked resources before binary selection"
+            grep -qx restart "$TRACE" || fail "$scenario did not reach activation"
+            diff -r "$DASHBOARD_SOURCE" "$release/dashboard/dist.new" || fail "$scenario dashboard differs"
             ! grep -qx dependencies "$TRACE" || fail "$scenario reached dependency installation"
             ;;
         low-headroom-install)
@@ -787,12 +807,12 @@ if [ "$#" -gt 0 ]; then
     run_scenario "$1"
 else
     count=0
-    for scenario in success codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target \
+    for scenario in success dashboard-hash dashboard-missing codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target \
         cluster-default cluster-disabled cluster-no-file cluster-empty-file \
         builder-unconfigured builder-mismatch builder-override \
         external-with-peers external-explicit-cluster detached-root-mismatch detached-root-match detached-root-override \
         reject-peers-only reject-check-role \
-        low-headroom-install low-headroom-source low-headroom-dashboard no-fallback no-fallback-unavailable no-fallback-old-checkout \
+        low-headroom-install low-headroom-source low-headroom-dashboard low-headroom-fallback no-fallback no-fallback-unavailable no-fallback-old-checkout \
         default-success fallback-value-not-one peer-leg-no-artifact; do
         run_scenario "$scenario"
         count=$((count + 1))
