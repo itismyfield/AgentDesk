@@ -59,7 +59,7 @@
 | `GET` | `/api/channels/{id}/queued-inputs` | `queued_inputs_api::list_queued_inputs` | `src/server/routes/queued_inputs_api.rs:60` | `src/server/routes/domains/runtime.rs:87` |
 | `POST` | `/api/channels/{id}/queued-inputs/cancel` | `queued_inputs_api::cancel_queued_inputs` | `src/server/routes/queued_inputs_api.rs:78` | `src/server/routes/domains/runtime.rs:91` |
 | `POST` | `/api/channels/{id}/settings` | `channel_clear_api::channel_settings` | `src/server/routes/channel_clear_api.rs:95` | `src/server/routes/domains/runtime.rs:106` |
-| `GET` | `/api/channels/{id}/watcher-state` | `queue_api::get_watcher_state` | `src/server/routes/queue_api.rs:168` | `src/server/routes/domains/runtime.rs:110` |
+| `GET` | `/api/channels/{id}/watcher-state` | `queue_api::get_watcher_state` | `src/server/routes/queue_api.rs:211` | `src/server/routes/domains/runtime.rs:110` |
 | `GET` | `/api/claude-accounts` | `claude_accounts_api::get_claude_accounts` | `src/server/routes/claude_accounts_api.rs:22` | `src/server/routes/domains/integrations.rs:14` |
 | `POST` | `/api/claude-accounts/switch` | `claude_accounts_api::switch_claude_account` | `src/server/routes/claude_accounts_api.rs:236` | `src/server/routes/domains/integrations.rs:18` |
 | `GET` | `/api/cluster/join-instructions` | `onboarding::join_instructions` | `src/server/routes/onboarding.rs:113` | `src/server/routes/domains/onboarding.rs:12` |
@@ -187,7 +187,7 @@
 | `POST` | `/api/routines/{id}/hook/{token}` | `routines::routine_hook` | `src/server/routes/routines/hook.rs:22` | `src/server/routes/domains/ops.rs:54` |
 | `POST` | `/api/routines/{id}/pause` | `routines::pause_routine` | `src/server/routes/routines/handlers.rs:172` | `src/server/routes/domains/ops.rs:42` |
 | `POST` | `/api/routines/{id}/resume` | `routines::resume_routine` | `src/server/routes/routines/handlers.rs:185` | `src/server/routes/domains/ops.rs:43` |
-| `POST` | `/api/routines/{id}/run-now` | `routines::run_routine_now` | `src/server/routes/routines/handlers.rs:331` | `src/server/routes/domains/ops.rs:45` |
+| `POST` | `/api/routines/{id}/run-now` | `routines::run_routine_now` | `src/server/routes/routines/handlers.rs:348` | `src/server/routes/domains/ops.rs:45` |
 | `GET` | `/api/routines/{id}/runs` | `routines::list_routine_runs` | `src/server/routes/routines/handlers.rs:95` | `src/server/routes/domains/ops.rs:41` |
 | `GET` | `/api/sessions` | `agents_crud::list_sessions` | `src/server/routes/agents_crud.rs:451` | `src/server/routes/domains/runtime.rs:151` |
 | `GET` | `/api/sessions/adopt-external` | `super::super::session_termination::list` | `src/server/routes/session_termination.rs:164` | `src/server/routes/domains/runtime.rs:295` |
