@@ -1143,9 +1143,13 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
                 ));
                 registry.register("claude".into(), shared).await;
                 let _rest = crate::services::chat::outbound::test_rest::install(mock.http.clone());
-                crate::services::chat::delegation_card::refresh_routine_cards(&registry, &pool)
+                assert!(
+                    !crate::services::chat::delegation_card::refresh_routine_cards(
+                        &registry, &pool
+                    )
                     .await
-                    .unwrap();
+                    .unwrap()
+                );
                 assert!(
                     !mock
                         .every_write()
@@ -1551,6 +1555,89 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
         assert_post_failure(&store, &id, attempt - 1, "card").await;
     }
     assert_no_outbox(&pool).await;
+    let logger = crate::services::chat::status::routine_ports::build_routine_discord_logger(
+        Arc::new(pool.clone()),
+        None,
+    );
+    for (interrupt, refused) in [(true, false), (false, false), (false, true)] {
+        let mock = input_discord(refused.then_some((1, 403))).await;
+        let bot = InputBotHttp::new(mock.http.clone());
+        bot.interrupt_after_accept
+            .store(interrupt, Ordering::SeqCst);
+        bot.reject_start.store(!interrupt, Ordering::SeqCst);
+        let id = attach_input(
+            &store,
+            &script_ref,
+            Some(RoutineExecutionMode::Channel),
+            None,
+        )
+        .await;
+        let claimed = store.claim_run_now(&id).await.unwrap().unwrap();
+        let run = claimed.run_id.clone();
+        let execute = crate::services::routines::execute_due_runs(
+            &store,
+            &loader,
+            Some(&bot),
+            Some(&logger),
+            None,
+            true,
+            vec![claimed],
+        );
+        if interrupt {
+            tokio::select! {
+                _ = bot.accepted.notified() => {}
+                _ = execute => panic!("expected interrupted delivery"),
+            }
+            sqlx::query("UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE id=$1")
+                .bind(&run).execute(&pool).await.unwrap();
+            store.recover_stale_running_runs().await.unwrap();
+            assert!(
+                store
+                    .get_routine(&id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .next_due_at
+                    .is_some()
+            );
+        } else {
+            assert_eq!(execute.await.1[0].status, "failed");
+        }
+        let notices: Vec<String> = sqlx::query_scalar(
+            "SELECT content FROM message_outbox WHERE reason_code='routine_run_attention'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        if refused {
+            assert_eq!(notices.len(), 1);
+            assert!(notices[0].contains("예약 작업이 멈췄어요"));
+            assert!(!notices[0].contains("SECRET_PROMPT_BODY"));
+            continue;
+        }
+        assert!(notices.is_empty());
+        let registry = crate::services::chat::outbound::registry::new_registry();
+        let shared =
+            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        registry.register("claude".into(), shared).await;
+        let _rest = crate::services::chat::outbound::test_rest::install(mock.http.clone());
+        assert!(
+            !crate::services::chat::delegation_card::refresh_routine_cards(&registry, &pool)
+                .await
+                .unwrap()
+        );
+        let edit = mock
+            .requests_for(PARENT)
+            .into_iter()
+            .find(|line| line.starts_with("PATCH"))
+            .unwrap();
+        assert!(edit.contains("실패") && !edit.contains("SECRET_PROMPT_BODY"));
+        if interrupt {
+            assert!(edit.contains("중간에 끊김"));
+        } else {
+            assert!(edit.contains("예약 작업이 멈췄어요. 확인한 뒤 다시 시작해 주세요."));
+        }
+    }
     pool.close().await;
     db.drop().await;
 }
