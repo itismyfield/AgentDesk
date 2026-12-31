@@ -1562,17 +1562,22 @@ async fn verifier_without_a_test_situation_asks_then_checks_the_same_work_pg() {
     let mut world = World::open().await;
     world.channels(json!({"codex":"4343"})).await;
     world.shaped("code", thread(), |body| {
-        body["pipeline"]["roles"]["verifier"] = json!([{"agent":"lab-agent","provider":"codex"}]);
+        body["pipeline"]["roles"] = json!({
+            "verifier":[thread()],
+            "verify":[{"agent":"lab-agent","provider":"codex"}]
+        });
         body["pipeline"]["stages"] = json!([
-            {"id":"make","name":"구현","run":{"agent":"writer","brief":"초안"},"outputs":{"doc":"data"}},
-            {"id":"verify","name":"확인","judges":"make","run":{"agent":"verifier","brief":"확인"},"criteria":"acceptance"}
+            {"id":"make","name":"완료 기록","run":{"agent":"verifier","brief":"초안"},"outputs":{"doc":"data"}},
+            {"id":"verify","name":"확인","judges":"make","run":{"agent":"verify","brief":"확인"},"criteria":"acceptance"}
         ]);
     }).await;
     let server = world.serve(SOON);
     world.add("code", "fix", "초안").await;
     let make = world.turn().await;
+    assert!(!make.prompt.contains("verification.setup"));
     assert!(world.write(&make).await.get("verification").is_none());
     let verify = world.turn().await;
+    assert!(verify.prompt.contains("verification.setup"));
     let mut task = world.work(&verify).await;
     let mut blocked = task["verification"]["blocked"].take();
     assert_eq!(blocked["status"], "needs_decision");

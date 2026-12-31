@@ -274,6 +274,7 @@ fn form(case: &Case, stage: &Stage, run: &Run, criteria: &[Criterion]) -> Value 
 
 fn verifies(stage: &Stage, run: &Run) -> bool {
     run.kind == Kind::Work
+        && stage.judges().is_some()
         && stage
             .role()
             .is_some_and(|role| stage.id == "verify" || matches!(role, "verifier" | "verify"))
