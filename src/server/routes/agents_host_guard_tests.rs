@@ -227,24 +227,63 @@ async fn seed_session(
     .unwrap();
 }
 
-async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Value {
+async fn turn_status(channel: u64, seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Value {
     let (pg_db, pool) = postgres().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "turn-agent", Some("7884891"), None)
-        .await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "turn-agent",
+        Some(&channel.to_string()),
+        None,
+    )
+    .await;
     for (key, status, thread, age) in seed {
         seed_session(&pool, key, status, *thread, *age).await;
     }
-    let (status, _) =
-        crate::services::agents::turn::load_agent_turn_status_pg(&pool, "turn-agent", |_| None)
-            .await
-            .unwrap_or_else(|_| panic!("turn status"));
+    let state = pg_route_state(pool.clone(), None);
+    let (status, Json(body)) = super::agent_turn(State(state), Path("turn-agent".into()))
+        .await
+        .unwrap();
     pool.close().await;
     pg_db.drop().await;
-    serde_json::json!(status)
+    assert_eq!(status, StatusCode::OK);
+    body
 }
 
 const MAIN: &str = "remote-i8489:AgentDesk-claude-adk-cc";
 const THREAD: &str = "remote-i8489:AgentDesk-claude-adk-cc-t1489000000000000001";
+
+#[tokio::test(flavor = "current_thread")]
+async fn turn_status_follows_bound_presence_when_session_has_no_channel_pg() {
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+    use adk_chat::services::chat::watch::supervisor::{
+        Supervisor,
+        tests::{BUSY, Fake, IDLE, tick_settled},
+    };
+
+    const CHANNEL: u64 = 9_307_611;
+    let _confirmed = TestConfirmation::new(CHANNEL);
+    let source = Fake::new(&[CHANNEL], BUSY);
+    let mut supervisor = Supervisor::new(source.clone());
+    supervisor.presence(CHANNEL);
+    let mut replies = Vec::new();
+    for (row, reading) in [("idle", BUSY), ("turn_active", IDLE)] {
+        source.set(CHANNEL, reading);
+        tick_settled(&supervisor, CHANNEL).await;
+        let body = turn_status(CHANNEL, &[(MAIN, row, None, 5)]).await;
+        replies.push(serde_json::json!([
+            body["turn_presence"]["activity"],
+            body["status"],
+            body["started_at"],
+        ]));
+    }
+    assert_eq!(
+        replies,
+        [
+            serde_json::json!(["busy", "turn_active", null]),
+            serde_json::json!(["idle", "idle", null]),
+        ]
+    );
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
@@ -295,12 +334,17 @@ async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn concurrent_channel_and_thread_turns_both_listed_pg() {
-    let status = turn_status(&[
-        (MAIN, "turn_active", None, 5),
-        (THREAD, "turn_active", Some(THREAD_ID), 10),
-        ("remote-i8489:AgentDesk-claude-adk-old", "idle", None, 20),
-    ])
+    let status = turn_status(
+        7_884_891,
+        &[
+            (MAIN, "turn_active", None, 5),
+            (THREAD, "turn_active", Some(THREAD_ID), 10),
+            ("remote-i8489:AgentDesk-claude-adk-old", "idle", None, 20),
+        ],
+    )
     .await;
+    assert_eq!(status["status"], "turn_active");
+    assert_eq!(status.get("started_at"), Some(&serde_json::Value::Null));
     let listed: Vec<(&str, &str)> = status["active_sessions"]
         .as_array()
         .unwrap_or_else(|| panic!("active_sessions missing: {status}"))
