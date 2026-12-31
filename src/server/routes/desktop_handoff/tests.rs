@@ -129,7 +129,6 @@ pub(in crate::server::routes) mod fixture {
         windows: bool,
         pub name: Option<&'static str>,
         pub status_code: Option<StatusCode>,
-        pub mirrored: bool,
         monitor: Option<PathBuf>,
     }
 
@@ -181,11 +180,11 @@ pub(in crate::server::routes) mod fixture {
         fn macos(&self) -> bool {
             !self.windows
         }
-        fn mirrored(&self) -> bool {
-            self.mirrored
+        fn placement(&self, window: u64, pid: i64) -> Option<Value> {
+            Some(json!({"window_id":window,"pid":pid}))
         }
-        async fn display_thumbnail(&self, id: &str) -> Option<Vec<u8>> {
-            (!self.no_picture).then(|| format!("thumbnail:{id}").into_bytes())
+        fn pin(&self, _: u64) -> bool {
+            self.windows
         }
         fn layout(&self, id: Option<&str>, target: u64) -> Result<Value, HandoffError> {
             let path = self.monitor.as_ref().unwrap();
