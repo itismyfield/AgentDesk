@@ -950,7 +950,8 @@ mod movement_tests {
                     parent.into(),
                     "/clear",
                 );
-                assert!(report.await.unwrap().confirmed());
+                let report = report.await.unwrap();
+                assert!(report.confirmed(), "{report:?}");
                 drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
             }
             let result = movement::apply(
