@@ -3345,20 +3345,30 @@ done"#,
         }
         let refused = json!({"outcome":{"outcome":"cancelled"}});
         assert_eq!(wire::permission_outcome(wire::plan_exit(&ask)), refused);
-        let mut ask = ask;
-        ask["options"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"kind":"reject_once","optionId":"decline"}));
-        let answer = || TurnDisplay::form((&header, epoch), 2, &ask, true, true, Dialect::Codex);
-        assert!(matches!(answer(), Some(None)));
-        recorded_state(808_121).unwrap().permission_shown();
-        tokio::time::advance(Duration::from_secs(91)).await;
-        let (reply, _) = answer().flatten().unwrap();
-        assert_eq!(
-            reply,
-            json!({"outcome":{"outcome":"selected","optionId":"decline"}})
-        );
+        for (kind, ids, expected) in [
+            ("execute", &["cancel", "decline"][..], Some("decline")),
+            ("execute", &["decline"], Some("decline")),
+            ("edit", &["cancel"], None),
+            ("execute", &["decline", "decline"], None),
+        ] {
+            let mut request = ask.clone();
+            request["toolCall"]["kind"] = json!(kind);
+            request["options"].as_array_mut().unwrap().extend(
+                ids.iter()
+                    .map(|id| json!({"kind":"reject_once","optionId":id})),
+            );
+            let answer =
+                || TurnDisplay::form((&header, epoch), 2, &request, true, true, Dialect::Codex);
+            assert!(matches!(answer(), Some(None)));
+            recorded_state(808_121).unwrap().permission_shown();
+            tokio::time::advance(Duration::from_secs(91)).await;
+            let reply = answer().map(|selected| selected.unwrap().0);
+            assert_eq!(
+                reply,
+                expected.map(|id| json!({"outcome":{"outcome":"selected","optionId":id}})),
+                "{ids:?}"
+            );
+        }
     }
 
     #[tokio::test]
