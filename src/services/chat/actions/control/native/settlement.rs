@@ -420,23 +420,25 @@ fn resting_host(host: &HostedExecution, channel: u64) -> bool {
         claude::hosted_turn::not_held, hosted_launch::unplaced::launch_in_flight,
         tui_prompt_dedupe::binding_events::records_strict,
     };
+    let live = crate::services::session_host::registry::recorded_liveness(host);
     if host.state == HostedState::Retired {
-        return true;
+        return live == HostLiveness::DeadOrAbsent;
     }
-    let Some(run) = CoreExecution::of(host) else {
-        return false;
-    };
     let mode = crate::services::session_host::terminal_choice::switch_mode(channel);
     if host.state == HostedState::Bound {
-        return HostedRun::rests(&run)
-            || (mode.is_some() || host.is_recorded())
-                && run.liveness() == HostLiveness::DeadOrAbsent;
+        return match live {
+            HostLiveness::DeadOrAbsent => mode.is_some() || host.is_recorded(),
+            HostLiveness::Live => {
+                host.direct || CoreExecution::of(host).is_some_and(|run| HostedRun::rests(&run))
+            }
+            HostLiveness::ProbeError => false,
+        };
     }
     let nonce = host.execution_nonce.as_str();
     if !pending_window(host) || launch_in_flight(nonce) || not_held(nonce).is_err() {
         return false;
     }
-    match run.liveness() {
+    match live {
         HostLiveness::DeadOrAbsent => {
             return mode.is_some() || thread_host::switching(channel).is_none();
         }
@@ -447,7 +449,7 @@ fn resting_host(host: &HostedExecution, channel: u64) -> bool {
     let Ok(Ok(events)) = records_strict(channel) else {
         return false;
     };
-    HostedRun::rests(&run)
+    CoreExecution::of(host).is_some_and(|run| HostedRun::rests(&run))
         && events.iter().all(|event| {
             event.execution_nonce.as_deref() != Some(nonce)
                 || host.owner.provider == ProviderKind::Claude.as_str()
@@ -931,3 +933,6 @@ async fn acknowledge_native_selector(
     ack(store, ClearAck::Selector(status)).await?;
     Ok(true)
 }
+
+#[cfg(all(test, unix))]
+mod tests;

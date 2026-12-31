@@ -3,6 +3,11 @@ use crate::db::intake_outbox::IntakeOutboxRow;
 use crate::db::replay_disposition::write;
 use crate::services::cluster::attachment_transfer::{store, uploads::BundleRef};
 
+pub(super) const PROJECT_ALLOWS_DELIVERY: &str =
+    "NOT EXISTS (SELECT FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+       JOIN projects p ON p.id=i.project_id WHERE r.id=o.project_handoff_id
+         AND (p.control IN ('stopping','stopped') OR r.state<>'settled' AND r.evidence->'cancel'='true'))";
+
 fn invalid(message: impl std::fmt::Display) -> sqlx::Error {
     sqlx::Error::Protocol(message.to_string())
 }
@@ -206,8 +211,10 @@ pub async fn promote(
         }
     }
     let prior_generation = owner.as_ref().map(|owner| owner.generation);
-    if readiness != SwitchReadiness::Wait && owner.is_some() {
-        retire_open_on_tx(&mut tx, &id, target, plan.as_ref()).await?;
+    if let Some(prior) = prior_generation
+        && readiness != SwitchReadiness::Wait
+    {
+        retire_open_on_tx(&mut tx, &id, prior, target, plan.as_ref()).await?;
     }
     let generation = match owner {
         Some(old)
@@ -259,14 +266,19 @@ pub async fn promote(
     {
         return Ok(false);
     }
-    let admitted = sqlx::query("UPDATE intake_outbox SET status='pending',routing_state='admitted',owner_instance_id=$2,owner_generation=$3,target_instance_id=$2,admission_kind=CASE WHEN forwarded_by_instance_id=$2 THEN 'local' ELSE 'forwarded' END
-        WHERE id=$1 AND routing_state='held' AND EXISTS (SELECT FROM intake_session_owners
+    let admitted = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE intake_outbox SET status='pending',routing_state='admitted',owner_instance_id=$2,owner_generation=$3,target_instance_id=$2,admission_kind=CASE WHEN forwarded_by_instance_id=$2 THEN 'local' ELSE 'forwarded' END
+        WHERE id=$1 AND routing_state='held' AND EXISTS (SELECT FROM intake_session_owners o
             WHERE provider=$4 AND raw_channel_id=$5 AND owner_instance_id=$2
               AND generation=$3 AND status='active' AND routing_cleanup IS NULL
-              AND NOT EXISTS (SELECT FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
-                JOIN projects p ON p.id=i.project_id WHERE r.id=project_handoff_id
-                  AND (p.control='stopping' OR r.state<>'settled' AND r.evidence->'cancel'='true')) FOR SHARE)")
-        .bind(delivery).bind(target).bind(generation).bind(id.provider()).bind(id.raw_channel_id()).execute(&mut *tx).await?;
+              AND {PROJECT_ALLOWS_DELIVERY} FOR SHARE)")))
+    .bind(delivery)
+    .bind(target)
+    .bind(generation)
+    .bind(id.provider())
+    .bind(id.raw_channel_id())
+    .execute(&mut *tx)
+    .await?;
     if admitted.rows_affected() != 1 {
         return Ok(false);
     }
@@ -309,6 +321,7 @@ async fn announce_on_tx(
 async fn retire_open_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
+    generation: i64,
     target: &str,
     plan: Option<&super::plan::Plan>,
 ) -> Result<(), sqlx::Error> {
@@ -317,16 +330,35 @@ async fn retire_open_on_tx(
         #[sqlx(flatten)]
         row: IntakeOutboxRow,
         routing_receipt_id: Option<i64>,
+        current_delivery: bool,
         never_started: bool,
         unreceipted: bool,
     }
-    let old_rows: Vec<Retiring> = sqlx::query_as("SELECT *, accepted_at IS NULL AND spawned_at IS NULL AS never_started, replay_disposition IS NULL AS unreceipted FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND NOT replay_only AND status IN ('pending','claimed','accepted','spawned') ORDER BY id FOR UPDATE")
-        .bind(id.provider()).bind(id.raw_channel_id()).fetch_all(&mut **tx).await?;
+    let old_rows: Vec<Retiring> = sqlx::query_as(
+        "SELECT d.*, accepted_at IS NULL AND spawned_at IS NULL AS never_started,
+            replay_disposition IS NULL AS unreceipted,
+            (routing_state='admitted' AND owner_generation=$3 AND owner_instance_id=target_instance_id
+             AND routing_receipt_id IS NOT NULL) IS TRUE AS current_delivery
+         FROM intake_outbox d WHERE provider=$1 AND channel_id=$2 AND NOT replay_only
+           AND (status IN ('pending','claimed','accepted','spawned') OR
+                (status='done' AND routing_state='admitted' AND owner_generation=$3
+                 AND EXISTS (SELECT FROM intake_outbox r WHERE r.id=d.routing_receipt_id
+                             AND r.replay_disposition='registered_not_started'
+                             AND r.replay_preserved->'queued'=jsonb_build_object(
+                               'delivery',d.id,'owner',d.owner_instance_id,'generation',d.owner_generation,'front',NULL))))
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(id.provider())
+    .bind(id.raw_channel_id())
+    .bind(generation)
+    .fetch_all(&mut **tx)
+    .await?;
     for retiring in old_rows {
         let old = retiring.row;
-        let unstarted = old.status == IntakeOutboxStatus::Pending
-            && old.claim_owner.is_none()
-            && retiring.never_started;
+        let unstarted = retiring.current_delivery
+            || (old.status == IntakeOutboxStatus::Pending
+                && old.claim_owner.is_none()
+                && retiring.never_started);
         if unstarted {
             let receipt = match retiring.routing_receipt_id {
                 Some(receipt) => Some(receipt),
@@ -374,23 +406,35 @@ async fn retire_open_on_tx(
                 None => None,
             };
             if let Some(receipt) = receipt {
-                let changed=sqlx::query("UPDATE intake_outbox SET status='unknown',routing_state='held',routing_receipt_id=$2,routing_home_revision=COALESCE((SELECT revision FROM channel_home_preferences WHERE provider=$3 AND raw_channel_id=$4),0),routing_not_before=NOW(),owner_instance_id=NULL,owner_generation=NULL,claimed_at=NULL,target_instance_id=$5,routing_plan=$6 WHERE id=$1 AND EXISTS(SELECT 1 FROM intake_outbox r WHERE r.id=$2 AND r.replay_disposition='registered_not_started')")
+                let changed=sqlx::query("UPDATE intake_outbox SET status='unknown',routing_state='held',routing_receipt_id=$2,
+                    routing_home_revision=COALESCE((SELECT revision FROM channel_home_preferences WHERE provider=$3 AND raw_channel_id=$4),0),
+                    routing_not_before=NOW(),owner_instance_id=NULL,owner_generation=NULL,claim_owner=NULL,claimed_at=NULL,
+                    accepted_at=NULL,spawned_at=NULL,completed_at=NULL,target_instance_id=$5,routing_plan=$6
+                    WHERE id=$1 AND EXISTS(SELECT 1 FROM intake_outbox r WHERE r.id=$2 AND r.replay_disposition='registered_not_started'
+                        AND r.provider=$3 AND r.channel_id=$4)")
                     .bind(old.id).bind(receipt).bind(id.provider()).bind(id.raw_channel_id()).bind(target).bind(plan.map(sqlx::types::Json)).execute(&mut **tx).await?.rows_affected();
                 if changed == 1 {
                     continue;
                 }
             }
         }
-        if let Some(receipt) = retiring.routing_receipt_id {
-            write::withhold_owner_loss_on_tx(tx, receipt).await?;
+        let withheld = if let Some(receipt) = retiring.routing_receipt_id {
+            let withheld = write::withhold_owner_loss_on_tx(tx, receipt).await?;
             sqlx::query(
-                "UPDATE intake_outbox SET status='unknown',routing_state='superseded' WHERE id=$1",
+                "UPDATE intake_outbox SET status=CASE WHEN status='done' THEN status ELSE 'unknown' END,
+                 routing_state='superseded' WHERE id=$1",
             )
             .bind(old.id)
             .execute(&mut **tx)
             .await?;
+            withheld
         } else {
-            write::withhold_legacy_owner_loss_on_tx(tx, old.id).await?;
+            write::withhold_legacy_owner_loss_on_tx(tx, old.id).await?
+        };
+        if withheld {
+            crate::services::message_outbox::forward_exhausted::owner_loss_on_tx(tx, &old)
+                .await
+                .map_err(invalid)?;
         }
     }
     Ok(())
