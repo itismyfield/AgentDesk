@@ -50,12 +50,28 @@ impl Range {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Moving {
-    pub(super) provider: String,
-    pub(super) host: HostKind,
-    pub(super) resume: Option<EffortResume>,
-    pub(super) mode: Option<Mode>,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Moving<H = HostKind> {
+    #[serde(default)]
+    pub provider: String,
+    pub host: H,
+    pub resume: Option<EffortResume>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_screen: bool,
+}
+
+impl Moving<String> {
+    pub(super) fn on(self, host: HostKind) -> Moving {
+        Moving {
+            host,
+            provider: self.provider,
+            resume: self.resume,
+            mode: self.mode,
+            was_screen: self.was_screen,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -74,6 +90,16 @@ pub(super) struct Choices {
 }
 
 impl Choices {
+    pub(super) fn live_for(&self, id: u64, provider: &str) -> Option<&(HostKind, Mode)> {
+        if !provider.is_empty() {
+            return self.live.get(&(id, provider.into()));
+        }
+        self.live
+            .iter()
+            .filter_map(|((channel, _), live)| (*channel == id).then_some(live))
+            .max_by_key(|(_, mode)| *mode == Mode::Tui)
+    }
+
     pub(super) fn moving_for(&self, id: u64, p: &str) -> Option<&Moving> {
         self.switching
             .get(&id)

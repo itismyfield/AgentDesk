@@ -141,8 +141,22 @@ fn bearer_matches(headers: &HeaderMap, expected: &str) -> bool {
         .is_some_and(|token| crate::utils::auth::constant_time_token_eq(expected, token))
 }
 
-pub(super) fn from_server(config: &crate::config::Config, headers: &HeaderMap) -> bool {
+fn from_server(config: &crate::config::Config, headers: &HeaderMap) -> bool {
     server_token(config).is_some_and(|expected| bearer_matches(headers, expected))
+}
+
+pub(super) async fn from_peer_server(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> bool {
+    if server_token(&state.config).is_some() {
+        return from_server(&state.config, headers);
+    }
+    match peer {
+        Some(peer) => tailnet_peer::from_registered_node(state.into(), peer, headers).await,
+        None => false,
+    }
 }
 
 fn dashboard_auth_strength(

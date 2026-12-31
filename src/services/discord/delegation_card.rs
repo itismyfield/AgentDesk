@@ -33,16 +33,60 @@ fn fit(text: &str, limit: usize, url: &str) -> String {
     format!("{}{link}", &text[..end])
 }
 
-fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
+fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value {
     let start = state["start"].as_i64().unwrap_or_default();
     let done = state["done"].as_i64();
-    let elapsed = done.map_or_else(
-        || format!("<t:{start}:R> 시작"),
-        |end| {
-            let seconds = (end - start).max(0);
-            format!("{}분 {}초", seconds / 60, seconds % 60)
-        },
-    );
+    let duration = done.map(|end| {
+        let seconds = end.saturating_sub(start).max(0);
+        format!("{}분 {}초", seconds / 60, seconds % 60)
+    });
+    let Some(origin) = origin else {
+        let phase = state["phase"].as_str().unwrap_or_default();
+        let (label, color) = match phase {
+            "success" => ("끝남", "완료"),
+            "cancelled" => ("중단", "중단"),
+            "failed" => ("실패", "실패"),
+            _ => ("실행 중", "진행 중"),
+        };
+        let mut text = format!(
+            "### {}\n**{label}** · <t:{start}:t>",
+            state["title"].as_str().unwrap_or_default()
+        );
+        if let Some(elapsed) = duration {
+            text.push_str(&format!(" · {elapsed}"));
+        }
+        if let Some(description) = state["description"].as_str().filter(|s| !s.is_empty()) {
+            text.push_str(&format!("\n{description}"));
+        }
+        if let Some(reason) = state["failure_reason"].as_str() {
+            text.push_str(&format!("\n{reason}"));
+        }
+        let mut parts = Vec::new();
+        if let Some(detection) = state["detection"].as_str().filter(|s| !s.is_empty()) {
+            if units(detection) <= 160 && !detection.contains('\n') {
+                text.push_str(&format!("\n감지 내용: {detection}"));
+            } else {
+                let body = if units(detection) > 2400 {
+                    format!("{}…", &detection[..unit_end(detection, 2399)])
+                } else {
+                    detection.to_owned()
+                };
+                parts.push(json!({"type":24,"items":[folded_item("감지 내용", json!({"type":10,"content":body}))]}));
+            }
+        }
+        let text = crate::domain::outbound::alert_origin::mailbox_content(
+            &text,
+            state["nonce"].as_str().unwrap_or_default(),
+        );
+        return json!(super::status_panel_orphan_store::subagent_message(
+            &text, color, parts
+        ));
+    };
+    let elapsed = match (duration, state["next_check_at_ms"].as_i64()) {
+        (None, Some(at)) if state["overdue"] == true => format!("<t:{}:R> 만료", at / 1000),
+        (None, _) => format!("<t:{start}:R> 시작"),
+        (Some(elapsed), _) => elapsed,
+    };
     let (label, color, default_action) = card_status(state);
     let stage = request_stage_label(state);
     let label = if stage == label {
@@ -190,7 +234,7 @@ pub async fn post_accept_card(
     if request_stage(&state).is_none() {
         state["progress_step"] = json!(RequestStage::Posted as i64);
     }
-    let mut payload = card(origin, worker, &state);
+    let mut payload = card(Some(origin), worker, &state);
     let nonce = hex::encode(Sha256::digest(format!("delegation-accept:{}", origin.id())));
     payload["nonce"] = json!(&nonce[..24]);
     payload["enforce_nonce"] = json!(true);
@@ -224,7 +268,7 @@ pub async fn edit(
         &http,
         ChannelId::new(raw),
         MessageId::new(id),
-        card(origin, worker, state),
+        card(Some(origin), worker, state),
     )
     .await
     {
@@ -234,6 +278,349 @@ pub async fn edit(
         }
         Err(error) => Err(error.to_string()),
     }
+}
+
+pub async fn post_routine_card(
+    http: &serenity::Http,
+    channel: u64,
+    notice: adk_engine::services::routines::discord_port::RoutineCardNotice,
+) -> anyhow::Result<u64> {
+    use crate::db::postgres::PooledAdvisoryLock;
+    use adk_runtime::services::discord_http::admitted;
+    use sha2::{Digest, Sha256};
+
+    anyhow::ensure!(
+        channel != 0 && notice.parent != 0,
+        "invalid routine card destination"
+    );
+    let verified = admitted(ids::sdk_channel(ChannelId::new(channel)).to_channel(http)).await?;
+    let serenity::Channel::Guild(verified) = verified else {
+        anyhow::bail!("routine card requires a guild channel");
+    };
+    let parent = (notice.parent != channel).then_some(notice.parent);
+    anyhow::ensure!(
+        verified.id.get() == channel
+            && match parent {
+                Some(id) =>
+                    verified.parent_id.map(|p| p.get()) == Some(id)
+                        && matches!(
+                            verified.kind,
+                            serenity::ChannelType::PublicThread
+                                | serenity::ChannelType::PrivateThread
+                                | serenity::ChannelType::NewsThread
+                        ),
+                None => verified.kind == serenity::ChannelType::Text,
+            },
+        "routine card destination changed"
+    );
+    let bot = admitted(http.get_current_user()).await?.id.get();
+    let nonce = hex::encode(Sha256::digest(format!("routine-card:{}", notice.origin_id)));
+    let state = json!({
+        "run_id":notice.run_id,"origin_id":notice.origin_id,"agent_id":notice.agent_id,
+        "provider":notice.provider,"channel":channel,"parent":parent,"guild":verified.guild_id.get(),"bot":bot,
+        "title":notice.name,"description":notice.description,"detection":notice.detection,"start":notice.started,
+        "nonce":&nonce[..24],"post":"prepared"
+    });
+    let lock = PooledAdvisoryLock::acquire(&notice.pool, "routine_card", &notice.origin_id).await?;
+    let existing: Option<(i64, Value)> = sqlx::query_as(
+        "SELECT id,detail FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1 ORDER BY id LIMIT 1"
+    ).bind(&notice.origin_id).fetch_optional(&notice.pool).await?;
+    let (id, saved) = match existing {
+        Some((id, saved)) => {
+            anyhow::ensure!(
+                ["agent_id", "provider", "channel", "parent", "guild", "bot"]
+                    .iter()
+                    .all(|key| saved[*key] == state[*key]),
+                "routine card identity changed"
+            );
+            if saved["run_id"] != state["run_id"]
+                && matches!(saved["post"].as_str(), Some("posted" | "done"))
+                && saved["phase"] != "success"
+            {
+                let mut updated = state.clone();
+                updated["post"] = json!("posted");
+                updated["message_id"] = saved["message_id"].clone();
+                updated["start"] = saved["start"].clone();
+                updated["phase"] = Value::Null;
+                updated["failure_reason"] = Value::Null;
+                save_routine_card(&notice.pool, id, updated.clone()).await?;
+                if let Some(message) = updated["message_id"].as_u64() {
+                    let _ = http::dispatch_channel_edit(
+                        http,
+                        ChannelId::new(channel),
+                        MessageId::new(message),
+                        card(None, channel, &updated),
+                    )
+                    .await;
+                }
+                (id, updated)
+            } else {
+                (id, saved)
+            }
+        }
+        None => {
+            let id = sqlx::query_scalar(
+                "INSERT INTO audit_logs(entity_type,entity_id,action,actor,detail)
+                VALUES('routine_card',$1,'display','routine',$2) RETURNING id",
+            )
+            .bind(&notice.origin_id)
+            .bind(&state)
+            .fetch_one(&notice.pool)
+            .await?;
+            (id, state)
+        }
+    };
+    let result = routine_card_post(&notice.pool, http, id, &saved).await;
+    lock.unlock().await?;
+    result?.ok_or_else(|| anyhow::anyhow!("routine card receipt unavailable"))
+}
+
+async fn save_routine_card(pool: &sqlx::PgPool, id: i64, patch: Value) -> sqlx::Result<()> {
+    sqlx::query(
+        "WITH changed AS (UPDATE audit_logs SET detail=detail||$2::jsonb
+        WHERE id=$1 AND entity_type='routine_card' RETURNING id)
+        SELECT pg_notify('adk_delegation_result','') FROM changed",
+    )
+    .bind(id)
+    .bind(patch)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn routine_card_post(
+    pool: &sqlx::PgPool,
+    http: &serenity::Http,
+    id: i64,
+    state: &Value,
+) -> anyhow::Result<Option<u64>> {
+    use crate::services::chat::cards::{CardPostReconcile, content_hash, gateway::reconcile_post};
+    let channel = state["channel"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("routine channel unavailable"))?;
+    let bot = state["bot"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("routine bot unavailable"))?;
+    let nonce = state["nonce"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("routine nonce unavailable"))?;
+    let mut payload = card(None, channel, state);
+    let message = match state["post"].as_str() {
+        Some("prepared") => {
+            save_routine_card(
+                pool,
+                id,
+                json!({"post":"posting","post_started_at":chrono::Utc::now()}),
+            )
+            .await?;
+            payload["nonce"] = json!(nonce);
+            payload["enforce_nonce"] = json!(true);
+            let message =
+                http::dispatch_channel_card(http, ChannelId::new(channel), &payload).await?;
+            anyhow::ensure!(
+                message.channel_id.get() == channel && message.author.id.get() == bot,
+                "routine card receipt did not match its destination"
+            );
+            message.id.get()
+        }
+        Some("posting") => {
+            let started: chrono::DateTime<chrono::Utc> =
+                serde_json::from_value(state["post_started_at"].clone())?;
+            let text = payload["components"][0]["components"][0]["content"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("routine card content unavailable"))?;
+            let time = format!("\n**실행 중** · <t:{}:", state["start"]);
+            let legacy = crate::domain::outbound::alert_origin::legacy_mailbox_content(text)
+                .replacen(&format!("{time}t>"), &format!("{time}f>"), 1);
+            match reconcile_post(
+                http,
+                channel,
+                nonce,
+                Some(bot),
+                &[&content_hash(text), &content_hash(&legacy)],
+                started,
+            )
+            .await
+            {
+                CardPostReconcile::Found(id) => id,
+                CardPostReconcile::Transient(_) => {
+                    return Err(anyhow::anyhow!("routine card reconciliation deferred"));
+                }
+                CardPostReconcile::Ambiguous(_) | CardPostReconcile::Permanent(_) => {
+                    save_routine_card(pool, id, json!({"post":"unknown"})).await?;
+                    return Ok(None);
+                }
+            }
+        }
+        Some("posted" | "done") => return Ok(state["message_id"].as_u64()),
+        _ => return Ok(None),
+    };
+    save_routine_card(pool, id, json!({"post":"posted","message_id":message})).await?;
+    Ok(Some(message))
+}
+
+async fn routine_card_terminal(
+    pool: &sqlx::PgPool,
+    state: &Value,
+) -> anyhow::Result<Option<Value>> {
+    use crate::services::routines::discord_log::{failure_reason, resume_guidance};
+    type RoutineRunRow = (String, bool, Option<i64>, i64, Option<String>, bool);
+
+    let Some(channel) = state["channel"].as_u64() else {
+        return Ok(None);
+    };
+    let agent = state["agent_id"].as_str().unwrap_or_default();
+    let origin = state["origin_id"].as_str().unwrap_or_default();
+    let provider = state["provider"].as_str().unwrap_or_default();
+    if agent.is_empty() || origin.is_empty() || provider.is_empty() {
+        return Ok(None);
+    }
+    let cancelled =
+        |done: i64| json!({"phase":"cancelled","done":done,"failure_reason":"실행이 중단됐어요."});
+    if let Some(receipt) =
+        crate::db::turns::find_agent_input_receipt(pool, origin, agent, &[channel.to_string()])
+            .await?
+        && receipt.channel_id == channel.to_string()
+        && receipt.provider.as_deref() == Some(provider)
+        && receipt.terminal_confirmed_at.timestamp() >= state["start"].as_i64().unwrap_or(i64::MAX)
+    {
+        let done = receipt.terminal_confirmed_at.timestamp();
+        return Ok(Some(match receipt.terminal_outcome.as_str() {
+            "completed" => json!({"phase":"success","done":done}),
+            "cancelled" => cancelled(done),
+            "retained" => {
+                json!({"phase":"failed","done":done,"failure_reason":"실행을 마치지 못하고 보관됐어요."})
+            }
+            _ => {
+                json!({"phase":"failed","done":done,"failure_reason":"AI 실행을 마치지 못했어요."})
+            }
+        }));
+    }
+    let run: Option<RoutineRunRow> = sqlx::query_as(
+        "SELECT CASE WHEN rr.status='skipped' AND rr.result_json->>'reason'='stopped'
+            THEN 'cancelled' ELSE rr.status END, CASE WHEN rr.status='interrupted' THEN
+            COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false)
+            AND r.status='enabled' AND r.next_due_at IS NOT NULL
+          ELSE rr.next_retry_at IS NOT NULL END,
+          CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN FLOOR(EXTRACT(EPOCH FROM r.updated_at))::bigint END,
+          FLOOR(EXTRACT(EPOCH FROM COALESCE(rr.finished_at, rr.updated_at)))::bigint, rr.error,
+          r.schedule IS NOT NULL
+         FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
+         WHERE rr.id=$1 OR (rr.routine_id=(SELECT routine_id FROM routine_runs WHERE id=$1)
+            AND rr.run_spec->>'input_origin'=$2) ORDER BY rr.started_at DESC LIMIT 1",
+    )
+    .bind(state["run_id"].as_str())
+    .bind(origin)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match run {
+        Some((status, false, _, done, ..)) if status == "cancelled" => Some(cancelled(done)),
+        Some((status, false, paused_at, done, error, scheduled))
+            if matches!(status.as_str(), "failed" | "interrupted" | "skipped") =>
+        {
+            let failure =
+                failure_reason(error.as_deref(), "예약 실행을 시작하거나 마치지 못했어요.");
+            let reason = if let Some(paused_at) = paused_at {
+                let seconds = crate::config::snapshot()
+                    .map_or(0, |config| config.routines.failure_pause_auto_resume_secs);
+                let guide = resume_guidance(scheduled);
+                let auto = if seconds > 0 && scheduled {
+                    let at = paused_at.saturating_add_unsigned(seconds);
+                    format!(" <t:{at}:F> 이후에는 자동으로 켜져요.")
+                } else {
+                    String::new()
+                };
+                format!("{failure}\n예약 작업이 멈췄어요. {guide}{auto}")
+            } else if status == "interrupted" {
+                "중간에 끊김".to_owned()
+            } else {
+                failure.to_owned()
+            };
+            Some(json!({"phase":"failed","done":done,"failure_reason":reason}))
+        }
+        None => Some(
+            json!({"phase":"failed","done":chrono::Utc::now().timestamp(),"failure_reason":"예약 실행 기록을 확인하지 못했어요."}),
+        ),
+        _ => None,
+    })
+}
+
+pub async fn refresh_routine_cards(
+    registry: &HealthRegistry,
+    pool: &sqlx::PgPool,
+) -> anyhow::Result<bool> {
+    use crate::db::postgres::PooledAdvisoryLock;
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT a.id,a.entity_id FROM audit_logs a
+         LEFT JOIN LATERAL (SELECT status,owner_instance_id FROM intake_session_owners
+           WHERE provider=a.detail->>'provider' AND raw_channel_id=a.detail->>'channel'
+           ORDER BY generation DESC LIMIT 1) o ON true
+         WHERE a.entity_type='routine_card' AND a.detail->>'post' IN ('prepared','posting','posted')
+           AND (o.status IS DISTINCT FROM 'active' OR o.owner_instance_id=$1)
+           AND NOT EXISTS (SELECT FROM global_stop) ORDER BY a.id",
+    )
+    .bind(crate::services::cluster::node_registry::resolve_self_instance_id_without_config())
+    .fetch_all(pool)
+    .await?;
+    let mut pending = false;
+    for (id, origin) in rows {
+        let checked = async {
+            let lock = PooledAdvisoryLock::acquire(pool, "routine_card", &origin).await?;
+            let state: Value = sqlx::query_scalar(
+                "SELECT detail FROM audit_logs WHERE id=$1 AND entity_type='routine_card'",
+            )
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+            let result = async {
+                let post = state["post"].as_str().unwrap_or_default();
+                if !matches!(post, "prepared"|"posting"|"posted") { return Ok(()); }
+                let terminal = routine_card_terminal(pool, &state).await?;
+                if post == "posted" && terminal.is_none() { return Ok(()); }
+                let field = |key: &str| state[key].as_u64().ok_or_else(|| anyhow::anyhow!("routine card address unavailable"));
+                let channel = field("channel")?;
+                let http = send_gate::original_with_parent(registry, (channel, field("guild")?, field("bot")?), false,
+                    state["parent"].as_u64()).await.map_err(|(status,_)| anyhow::anyhow!("{status}"))?;
+                if post == "prepared" {
+                    use crate::services::routines::provider_choice::AgentProviderChannels;
+                    let provider = crate::domain::provider::ProviderKind::from_str(state["provider"].as_str().unwrap_or_default())
+                        .ok_or_else(|| anyhow::anyhow!("routine provider unavailable"))?;
+                    let parent = state["parent"].as_u64().unwrap_or(channel);
+                    let channels = AgentProviderChannels::load(pool, state["agent_id"].as_str().unwrap_or_default()).await
+                        .map_err(|_| anyhow::anyhow!("routine agent binding unavailable"))?;
+                    let bound = channels.registered_parent(parent, Some(&provider))
+                        .is_some_and(|(kind, _)| kind == provider);
+                    let selected = send_gate::provider_http(registry, &provider, ChannelId::new(parent)).await
+                        .map_err(|_| anyhow::anyhow!("routine provider unavailable"))?;
+                    let current = adk_runtime::services::discord_http::admitted(selected.get_current_user()).await?;
+                    if !bound || current.id.get() != field("bot")? {
+                        save_routine_card(pool,id,json!({"post":"unknown"})).await?;
+                        return Ok(());
+                    }
+                }
+                let Some(message) = routine_card_post(pool, &http, id, &state).await? else { return Ok(()); };
+                let Some(terminal) = terminal else { return Ok(()); };
+                let mut updated = state.clone();
+                for (key,value) in terminal.as_object().ok_or_else(|| anyhow::anyhow!("invalid routine terminal"))? {
+                    updated[key] = value.clone();
+                }
+                match http::dispatch_channel_edit(&http,ChannelId::new(channel),MessageId::new(message),card(None,channel,&updated)).await {
+                    Ok(_) => {}
+                    Err(error) if http::is_unknown_message(&error) || http::is_archived_thread(&error) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                save_routine_card(pool,id,json!({"post":"done","phase":updated["phase"],"failure_reason":updated["failure_reason"]})).await?;
+                Ok::<_,anyhow::Error>(())
+            }.await;
+            lock.unlock().await?;
+            result
+        };
+        pending |= !matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(15), checked).await,
+            Ok(Ok(()))
+        );
+    }
+    Ok(pending)
 }
 
 pub(super) async fn component(
@@ -323,9 +710,8 @@ impl DelegationControl for Loopback {
         user: u64,
         click: Click,
     ) -> Result<Value, String> {
-        use crate::services::agents::delegation::user_stop;
-        let pool = super::local_api::delegation_pool()?;
         if click == Click::Restart {
+            let pool = super::local_api::delegation_pool()?;
             let ticket = uuid::Uuid::new_v4().to_string();
             crate::db::chat_cards::prepare_delegation(&pool, &origin.reference(), &ticket, user)
                 .await?;
@@ -355,14 +741,6 @@ impl DelegationControl for Loopback {
         if own.next().is_some() || uncertain || (!confirmed && answer["ok"] != true) {
             return Ok(Value::Null);
         }
-        let mut result = result.clone();
-        if confirmed
-            && let Some(until) = user_stop::stop(&pool, &origin.id(), user)
-                .await
-                .map_err(|e| e.to_string())?
-        {
-            result["user_stopped_until"] = json!(until.timestamp());
-        }
-        Ok(result)
+        Ok(result.clone())
     }
 }

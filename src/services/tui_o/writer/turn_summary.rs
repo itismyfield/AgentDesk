@@ -8,8 +8,10 @@ use super::input_notices::NoticeOrigin;
 use super::pieces::{Derived, Disposed, PieceWork};
 use super::progress::{TurnInfo, stop_notice};
 use crate::domain::provider_error::{FailureCause, FailureEvidence, claude_failure};
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
+use crate::services::tui_o::shadow::identity::UnitContent;
 use crate::services::tui_o::shadow::{
     CODEX_BODYLESS_ABORT_VERSION, CODEX_ERROR_FOOTER_VERSION, ShadowProvider, SourceId,
     TURN_SUMMARY_SUFFIX, UnitKey, UnitKind,
@@ -35,6 +37,8 @@ pub struct SummaryInputs {
 }
 
 pub(super) struct TurnSummaryRun {
+    pub(super) starting: Option<i64>,
+    pub(super) finished: Option<super::pieces::FinishedAnswer>,
     turn_marks: Box<[Box<str>]>,
     disposed: Disposed,
     context_window: Option<u64>,
@@ -51,6 +55,8 @@ pub(super) struct TurnSummaryRun {
 
 #[derive(Default)]
 struct Turn {
+    through_ms: Option<i64>,
+    answer: Option<(UnitKey, u32, String)>,
     claude_children: crate::services::claude_tui::activity::Children,
     stopped_with_children: bool,
     thoughts: Thoughts,
@@ -94,6 +100,26 @@ impl TurnSummaryRun {
         Some(self.open.as_ref()?.info.clone())
     }
 
+    pub(super) fn clear_answer(&mut self) {
+        if let Some(turn) = &mut self.open {
+            turn.answer = None;
+        }
+    }
+
+    pub(super) fn body(&mut self, key: &UnitKey, content: &UnitContent, count: usize) {
+        if key.kind == UnitKind::Body
+            && let Some(turn) = &mut self.open
+            && turn.eligible
+        {
+            turn.answer = match content {
+                UnitContent::Payload(text) if count > 0 => {
+                    Some((key.clone(), (count - 1) as u32, text.clone()))
+                }
+                _ => None,
+            };
+        }
+    }
+
     pub(super) fn current_thoughts(&mut self) -> Option<&mut Thoughts> {
         self.open
             .as_mut()
@@ -116,6 +142,8 @@ impl TurnSummaryRun {
         context_window: Option<u64>,
     ) -> Self {
         Self {
+            starting: None,
+            finished: None,
             turn_marks: turn_marks.into_iter().map(String::into_boxed_str).collect(),
             disposed,
             context_window,
@@ -182,6 +210,8 @@ impl TurnSummaryRun {
             .filter(|(candidate, _)| id.as_ref() == Some(candidate))
             .map(|(_, model)| (model.model, model.effort))
             .unwrap_or_default();
+        self.starting = timestamp(value).map(|t| t.timestamp_millis());
+        self.finished = None;
         self.open = Some(Turn {
             info: TurnInfo {
                 cancelled_notice: None,
@@ -228,15 +258,15 @@ impl TurnSummaryRun {
         }
         let execution_nonce = execution();
         let mut work = Vec::new();
-        if let Some(turn) = &self.open
+        if let Some(turn) = &mut self.open
             && let Some(first) = &turn.first
         {
-            if turn
-                .execution_nonce
-                .as_ref()
-                .zip(execution_nonce.as_ref())
-                .is_none_or(|(before, now)| before == now)
-            {
+            if turn.execution_nonce.is_none() || execution_nonce.is_none() {
+                return work;
+            }
+            if turn.execution_nonce == execution_nonce {
+                turn.through_ms = timestamp(value).map(|t| t.timestamp_millis());
+                turn.answer = None;
                 return work;
             }
             let mut unit_key = first.clone();
@@ -323,6 +353,10 @@ impl TurnSummaryRun {
                 && let Some(turn) = &mut self.open
                 && turn.info.source == self.current_source
             {
+                if value["type"] == "attachment" && ClaudeRecord::new(value).queued_prompt() {
+                    turn.through_ms = timestamp(value).map(|t| t.timestamp_millis());
+                    turn.answer = None;
+                }
                 turn.claude_children.observe_in_turn(value);
             }
             return;
@@ -357,11 +391,16 @@ impl TurnSummaryRun {
         }
         match payload["type"].as_str() {
             Some("error") => turn.failure = Some(FailureEvidence::Diagnostic(FailureCause::Other)),
-            Some("token_count") if turn.info.source == self.current_source => {
+            Some("token_count" | "user_message") if turn.info.source == self.current_source => {
                 if payload["turn_id"]
                     .as_str()
                     .is_some_and(|id| turn.id.as_deref() != Some(id))
                 {
+                    return;
+                }
+                if payload["type"] == "user_message" {
+                    turn.through_ms = timestamp(value).map(|t| t.timestamp_millis());
+                    turn.answer = None;
                     return;
                 }
                 let info = &payload["info"];
@@ -522,6 +561,11 @@ impl TurnSummaryRun {
         key.kind = UnitKind::Tool;
         key.native_key.push_str(TURN_SUMMARY_SUFFIX);
         let completed = outcome == Outcome::Completed;
+        if completed && let Some(start) = turn.info.started {
+            self.finished = turn
+                .answer
+                .map(|a| (start.timestamp_millis(), turn.through_ms, a));
+        }
         let quota = if self.provider == ShadowProvider::Codex
             && completed
             && turn.info.source.as_ref() == source
@@ -624,7 +668,7 @@ impl TurnInfo {
     }
 }
 
-fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
+pub(super) fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
     value.get("timestamp")?.as_str()?.parse().ok()
 }
 

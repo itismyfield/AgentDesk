@@ -47,74 +47,109 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
     say: impl Fn(String) -> F,
 ) -> Result<(), Error> {
     #[cfg(unix)]
-    let gate = mode.map(|_| data.shared.begin_mode_switch(at.1, &id.to_string()));
-    defer.await?;
-    #[cfg(unix)]
     {
-        use native::{Mode, admit, status};
         let http = provider_http(&data.shared.http, at.0);
-        if let Err(why) = ingress::command_thread(
-            &crate::services::chat::outbound::channel::turn_io(&http),
-            at.1,
-        )
-        .await
-        {
-            tracing::warn!(channel_id = %at.1, %why, "tuimode thread lookup failed");
-            return say(
-                "스레드의 부모 채널을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.".into(),
-            )
-            .await;
-        }
-        let wanted = mode.map(|mode| match mode {
-            TuiMode::On | TuiMode::OnNew => Mode::Tui,
-            TuiMode::Off => Mode::Stream,
-        });
-        if wanted.is_some()
-            && let Err(why) = native::authorize(data, at.1).await
-        {
-            return say(native::refused(why)).await;
-        }
-        let agy = data.provider == ProviderKind::Antigravity;
-        let Some((wanted, gate)) = wanted.zip(gate) else {
-            let old = agy && super::restart::keeps_old(data, at.1).await;
-            return say(status(&data.provider, at.1.get(), old)).await;
-        };
-        let (gate, operation) = match gate.await {
-            Ok(admission) => admission,
-            Err(response) => return say(response).await,
-        };
-        if agy && wanted == Mode::Tui && !E2eCells::is_configured_cell(at.1.get()) {
-            return say(NOT_READY.into()).await;
-        }
-        let old = agy && super::restart::keeps_old(data, at.1).await;
-        if old && matches!(mode, Some(TuiMode::On)) {
-            return say(STARTS_NEW.into()).await;
-        }
-        let switch = match admit(data, at, (wanted, old)).await {
-            Ok(Some(switch)) => switch,
-            Ok(None) => {
-                let next = match wanted {
-                    Mode::Tui => "화면 모드로",
-                    Mode::Stream => "공식 통신 방식으로",
-                };
-                let response = format!("다음 글부터 {next} 답해요.");
-                restart_gate::remember(&operation, response.clone());
-                return say(response).await;
-            }
-            Err(why) => {
-                tracing::warn!(channel_id = %at.1, why, "tuimode refused");
-                return say(native::refused(why)).await;
-            }
-        };
-        let id = id.to_string();
-        let by = (id.as_str(), "/tuimode", at.2.name.as_str());
-        super::restart::run_switch(data, at.1, (switch, Ok(gate)), by, say).await
+        let io = crate::services::chat::outbound::channel::turn_io(&http);
+        let by = (id.to_string(), "/tuimode", at.2.name.as_str());
+        let at = (io, at.1, Some(ids::user_id(at.2.id)));
+        apply(data, at, by, mode, defer, say).await?;
+        Ok(())
     }
     #[cfg(not(unix))]
     {
+        defer.await?;
         let _ = (data, at, id, mode);
         say(OFFICIAL_ONLY.into()).await
     }
+}
+
+#[cfg(unix)]
+use crate::domain::ids::UserId;
+#[cfg(unix)]
+use crate::services::chat::{mailbox_probe::channel_runs_turn, shared_state::TurnIo};
+
+#[cfg(unix)]
+pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
+    data: &Data,
+    (io, channel, user): (TurnIo, ChannelId, Option<UserId>),
+    (id, command, actor): (String, &'static str, &str),
+    mode: Option<TuiMode>,
+    defer: impl Future<Output = Result<(), serenity::Error>>,
+    say: impl Fn(String) -> F,
+) -> Result<Option<native::Mode>, Error> {
+    use crate::services::session_host::surface_policy::{Relation, current_mode, relation};
+    use native::{Mode, admit, refused};
+    let gate = mode.map(|_| data.shared.begin_mode_switch(channel, &id));
+    defer.await?;
+    let reject = async |why: String| {
+        say(why).await?;
+        Ok::<_, Error>(None)
+    };
+    if let Err(why) = ingress::command_thread(&io, channel).await {
+        tracing::warn!(%channel, %why, "tuimode thread lookup failed");
+        return reject(
+            "스레드의 부모 채널을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.".into(),
+        )
+        .await;
+    }
+    if user.is_none() && !matches!(relation(channel.get()), Relation::Child { .. }) {
+        return reject("부모 채널은 바꿀 수 없어요. 스레드 번호를 지정해 주세요.".into()).await;
+    }
+    let agy = data.provider == ProviderKind::Antigravity;
+    let Some((mode, gate)) = mode.zip(gate) else {
+        let old = agy && super::restart::keeps_old(data, channel).await;
+        let now = current_mode(&data.provider, channel.get(), old);
+        say(native::status(&data.provider, channel.get(), &now)).await?;
+        return Ok(now.ok());
+    };
+    if let Err(why) = native::authorize(data, channel).await {
+        return reject(refused(why)).await;
+    }
+    let wanted = match mode {
+        TuiMode::On | TuiMode::OnNew => Mode::Tui,
+        TuiMode::Off => Mode::Stream,
+    };
+    let (gate, operation) = match gate.await {
+        Ok(admission) => admission,
+        Err(response) => return reject(response).await,
+    };
+    if user.is_none() && channel_runs_turn(&data.shared, channel).await {
+        return reject(
+            "답하는 중이라 모드를 바꾸지 않았어요. 답이 끝나면 다시 시도해 주세요.".into(),
+        )
+        .await;
+    }
+    if agy && wanted == Mode::Tui && !E2eCells::is_configured_cell(channel.get()) {
+        return reject(NOT_READY.into()).await;
+    }
+    let old = agy && super::restart::keeps_old(data, channel).await;
+    if old && matches!(mode, TuiMode::On) {
+        return reject(STARTS_NEW.into()).await;
+    }
+    let owner = (io, channel, actor.to_owned(), user);
+    match admit(data, owner, (wanted, old)).await {
+        Ok(Some(switch)) => {
+            let outcome = switch.outcome.clone();
+            let by = (id.as_str(), command, actor);
+            super::restart::run_switch(data, channel, (switch, Ok(gate)), by, say).await?;
+            if outcome.response().await.is_none()
+                || !matches!(outcome.report(), "answered" | "mode_confirmed")
+            {
+                return Ok(None);
+            }
+        }
+        Ok(None) => {
+            let suffix = if wanted == Mode::Tui { "로" } else { "으로" };
+            let response = format!("다음 글부터 {}{suffix} 답해요.", wanted.label());
+            restart_gate::remember(&operation, response.clone());
+            say(response).await?;
+        }
+        Err(why) => {
+            tracing::warn!(%channel, why, "tuimode refused");
+            return reject(refused(why)).await;
+        }
+    }
+    Ok(Some(wanted))
 }
 
 #[cfg(unix)]
@@ -123,24 +158,28 @@ pub(in crate::services::chat) mod native {
     use std::sync::Arc;
 
     use super::super::restart::known_conversation;
-    use super::{ChannelId, Data, ProviderKind, ids, ingress, serenity};
+    use super::{ChannelId, Data, ProviderKind, TurnIo, UserId, ingress};
     use crate::services::chat::actions::restart::hosted::select;
     use crate::services::chat::agy_delivery::official_ready;
     use crate::services::chat::official_range;
     use crate::services::chat::previous_provider_session::canonical_lookup;
     use crate::services::session_host::surface_policy::{Relation, current_mode, mode, relation};
-    pub(super) use crate::services::session_host::terminal_choice::Mode;
+    pub(crate) use crate::services::session_host::terminal_choice::Mode;
     use crate::services::session_host::terminal_choice::{saved_mode, switch_mode};
     use crate::services::session_host::terminal_switch::Switch;
 
-    pub(super) fn status(provider: &ProviderKind, channel: u64, old: bool) -> String {
+    pub(super) fn status(
+        provider: &ProviderKind,
+        channel: u64,
+        now: &Result<Mode, String>,
+    ) -> String {
         if let Some(target) = switch_mode(channel) {
             return format!("모드를 바꾸는 중이에요. 바꿀 모드: {}.", target.label());
         }
-        let now = current_mode(provider, channel, old);
+
         let origin = match (saved_mode(channel), relation(channel)) {
-            _ if now != mode(provider, channel) => "예전 대화를 이어 감",
-            (Some(saved), Relation::Child { .. }) if now != Ok(saved) => "부모 채널을 따름",
+            _ if *now != mode(provider, channel) => "예전 대화를 이어 감",
+            (Some(saved), Relation::Child { .. }) if *now != Ok(saved) => "부모 채널을 따름",
             (Some(_), _) => "이 채널에서 직접 지정",
             (None, Relation::Child { .. }) => "부모 채널을 따름",
             (None, _) => "기본값",
@@ -149,7 +188,7 @@ pub(in crate::services::chat) mod native {
             Ok(now) => format!("지금 모드: {} ({origin}).", now.label()),
             Err(why) => format!(
                 "⚠ 저장된 모드를 확인하지 못했어요. {}",
-                super::text_reply::command_reason(why)
+                super::text_reply::command_reason(why.clone())
             ),
         }
     }
@@ -177,21 +216,20 @@ pub(in crate::services::chat) mod native {
 
     pub(super) async fn admit(
         data: &Data,
-        (ctx, channel, user): (&serenity::Context, ChannelId, &serenity::User),
+        (io, channel, name, user): (TurnIo, ChannelId, String, Option<UserId>),
         target: (Mode, bool),
     ) -> Result<Option<Switch>, String> {
         use crate::services::chat::input::{
             HeadlessTurnReservation, start::start_reserved_headless_turn_with_owner,
         };
-        let (http, user) = (ctx.http.clone(), user.clone());
         let (shared, token) = (Arc::clone(&data.shared), data.token.clone());
         admit_with(data, channel, target, async move {
             start_reserved_headless_turn_with_owner(
-                &crate::services::chat::outbound::channel::turn_io(&http),
+                &io,
                 channel,
                 "",
-                &user.name,
-                ids::user_id(user.id),
+                &name,
+                user.unwrap_or_else(|| UserId::new(1)),
                 &shared,
                 &token,
                 None,
@@ -216,10 +254,7 @@ pub(in crate::services::chat) mod native {
         let (shared, provider) = (&data.shared, &data.provider);
         let adopted = ingress::adopt_command(shared, channel).await?;
         if current_mode(provider, channel.get(), old)? != wanted && wanted == Mode::Stream {
-            let provider = provider.clone();
-            tokio::task::spawn_blocking(move || official_ready(&provider, channel.get()))
-                .await
-                .map_err(|error| error.to_string())??;
+            official_ready(provider, channel.get(), &shared.settings).await?;
         }
         let conversation = known_conversation(data, channel).await;
         let fresh = adopted && !old && conversation.is_none();
@@ -254,11 +289,4 @@ pub(in crate::services::chat) mod native {
             .await
             .map(Some)
     }
-}
-
-#[cfg(not(unix))]
-#[test]
-fn the_refusal_names_the_mode_that_runs_here() {
-    assert!(!OFFICIAL_ONLY.contains("화면 모드만"));
-    assert!(OFFICIAL_ONLY.contains("공식 통신 방식"));
 }

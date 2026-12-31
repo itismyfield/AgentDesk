@@ -142,6 +142,128 @@ async fn attached_thread_keeps_its_conversation_after_restart_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_headless_input_reaches_the_live_thread_after_restart_pg() {
+    use super::unverified_thread_resume::tests::selector_api;
+    use crate::services::chat::{
+        self,
+        queue::input_owner::{
+            admission::{Admission, admit_with_context},
+            ingress,
+            start::{self, HeadlessProvenance},
+        },
+        terminal::relay_e2e::discord_mock,
+    };
+    use crate::services::session_host::hosted_turn_launch::tests::{NODE, bind_resume};
+    use crate::services::session_host::terminal_switch::restore_choices;
+    use crate::services::tui_o::ownership;
+
+    if !chat::admin_host_guard::tests::api_child(concat!(
+        module_path!(),
+        "::first_headless_input_reaches_the_live_thread_after_restart_pg"
+    )) {
+        return;
+    }
+    let (provider, kind) = (ProviderKind::Claude, HostKind::HerdrCore);
+    let (parent, thread) = (ChannelId::new(1141400), ChannelId::new(1141478));
+    let (rig, _, _writer) = bind_resume::outside(provider.clone(), kind, thread.get()).await;
+    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_INSTANCE_ID",
+        NODE.as_ref(),
+    );
+    rig.turn().unwrap();
+    let before = rig.record();
+    assert_eq!(before.state, HostedState::Bound);
+    let (port, api) = selector_api(&rig.pool).await;
+    chat::local_api::init(port, None);
+    restore_choices(&rig.pool).await.unwrap();
+    let shared = restarted(&rig);
+    let root = crate::config::runtime_root().unwrap();
+    chat::finish::native_prepare::fixtures::activate(&shared, &root);
+    ownership::gate(provider.as_str()).acquired();
+    chat::agy_delivery::record_custody_scan(&root, [thread.get()]);
+    chat::bot_runtime::mark_reconcile_complete(&shared);
+
+    let mock = discord_mock::DiscordMockState::new();
+    mock.allow_guild_channel(parent.get(), "parent");
+    mock.add_thread(thread.get(), parent.get());
+    let (proxy, gateway, discord) = discord_mock::start(mock).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    shared
+        .http
+        .gateway
+        .set(chat::outbound::bot_http::connection(ctx))
+        .unwrap();
+    shared.http.cached_bot_token.set("fixture".into()).unwrap();
+    {
+        let mut settings = shared.settings.write().await;
+        settings.provider = provider.clone();
+        settings.allowed_channel_ids = vec![parent.get()];
+    }
+
+    assert_eq!(ingress::adopt(&shared, &provider, thread).await, Ok(true));
+    let mailbox = shared.mailbox(thread);
+    let prompt = "first input after reconnect";
+    let turn = crate::db::turns::discord_turn_id(thread.get(), 100_000_001_141_478);
+    let hint = chat::session_runtime::synthetic_thread_channel_name("parent", thread);
+    let mut context = HeadlessProvenance {
+        owner: (7, "fixture"),
+        source: None,
+        metadata: Some(serde_json::json!({"parent_channel_id": parent.to_string()})),
+        channel_hint: Some(&hint),
+        dm: Some(false),
+    }
+    .json(&turn);
+    let (input, ticket) = start::original(&mailbox, (&turn, thread.get(), prompt), &mut context)
+        .await
+        .unwrap();
+    let admitted = admit_with_context(&mailbox, &input, ticket, context).await;
+    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+    let front = mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            assert!(owner.grant_front(&front)?);
+            Ok(front)
+        })
+        .await
+        .unwrap();
+    assert!(
+        chat::adk_session::turn_session_key(&shared, thread, &provider)
+            .await
+            .is_none()
+    );
+    let handoff = super::start_idle_for_test(shared, thread, front);
+    let first = tokio::task::block_in_place(|| {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .on_thread_start(rig.thread_installer())
+            .build()
+            .unwrap();
+        let limit = std::time::Duration::from_secs(10);
+        let first =
+            runtime.block_on(async { tokio::time::timeout(limit, Box::pin(handoff)).await });
+        runtime.shutdown_background();
+        first
+    });
+    discord.abort();
+    api.abort();
+    assert_eq!(
+        first
+            .expect("first handoff timed out")
+            .map_err(String::from),
+        Ok(())
+    );
+    assert_eq!(rig.record().execution_nonce, before.execution_nonce);
+    let world = rig.core(kind).world();
+    assert_eq!(world.sessions.len(), 1);
+    let live = &world.sessions[0];
+    assert_eq!(live.conversation, bind_resume::ID);
+    assert_eq!(live.typed.len(), 2);
+    assert_eq!(live.typed[1].matches(prompt).count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resend_after_host_change_thread_socket_pg() {
     resend_after_exit(
         ProviderKind::Claude,

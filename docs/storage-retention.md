@@ -13,8 +13,7 @@ Prerequisite context:
 - [#1091 / 909-2] Dynamic maintenance scheduler (`register_maintenance_job` /
   `spawn_maintenance_scheduler`) — **dead as of #5463**: it has zero registered
   jobs and zero callers. Every
-  job below actually runs on the `src/server/maintenance` registry: node-local file
-  sweeps on every node, everything else on the leader.
+  job below actually runs on the `src/server/maintenance` registry with its registered worker scope.
 - [#1092 / 909-3] Storage maintenance jobs wired: `target_sweep`,
   `worktree_orphan_sweep`, `hang_dump_cleanup`.
 - [#1093 / 909-4] DB retention job wired: `db_retention`.
@@ -64,7 +63,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `agent_quality_event`                  | 90 days                                     | `DELETE`, adding the deleted `turn_*` events to `turn_analytics_monthly_aggregate` in the same statement | observability retention sweep | Hourly   |
 | PG `observability_events`                 | 30 days by default (`ADK_OBSERVABILITY_EVENT_RETENTION_DAYS`, 0 disables) | `DELETE` on `created_at` in batches of 5,000, skipping locked rows and pausing between batches on pool pressure or after 30 seconds | observability retention sweep | Hourly |
 | PG `machine_resource_samples`             | 7 days by default (`ADK_MACHINE_RESOURCE_RETENTION_DAYS`, 1–3650 days) | `DELETE` on `observed_at_ms` in batches of 1,000 | Hub machine sample retention | On startup or promotion, then hourly |
-| Voice SQLite `voice_log`, `voice_requests` and `voice_answers` | 30 days from creation | Exclude expired conversation rows and delete local entries | [Voice process](../sidecars/voice/README.md) | On startup and hourly while running |
+| Voice SQLite `voice_log`, `voice_requests`, `voice_answers` and `voice_pauses` | 30 days from creation | Exclude expired conversation rows and delete local entries | [Voice process](../sidecars/voice/README.md) | On startup and hourly while running |
 | Discord voice channel transcript | 30 days from each post's creation | Delete the bot's own messages. Keep channel, message ID and timestamp in `voice_posts` until deletion succeeds or Discord returns 404 | Voice process | On startup, hourly and on explicit prune |
 | Voice SQLite `voice_usage` | Keep across calls, restarts and month boundaries | Retain billing figures without conversation text or audio | Voice process | Per request |
 | Voice SQLite `identifies` | Rolling 24 hours | Ignore older reservations and delete them on cleanup | Voice process | On startup and hourly while running |
@@ -82,11 +81,12 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `turn_lifecycle_events`                | 30 days                                     | `DELETE` (on `created_at`)                                   | `storage.db_retention`            | Weekly   |
 | PG `skill_usage`                          | 90 days                                     | `DELETE` (on `used_at`)                                      | `storage.db_retention`            | Weekly   |
 | PG `turns`                                | 90 days                                     | Copy to `turns_archive` table, then `DELETE` (on `finished_at`) | `storage.db_retention`            | Weekly   |
-| PG `intake_outbox` (terminal statuses)    | `done` 7 days; `unknown`/`failed_pre_accept`/`failed_post_accept` 30 days; held custody (`routing_state='held'`) and replay-only receipt rows never count | Count candidates only (`intake_outbox:candidates=N`, per-status `status_candidates`; a COUNT ended by its 30 s `statement_timeout` or an operator cancel reports `candidates_cancelled`); no `DELETE` yet | `storage.db_retention` | Weekly |
 | PG `prompt_manifest_layers`               | 30 days                                     | `UPDATE full_content = NULL, is_truncated = TRUE` (preserves hashes) | `storage.prompt_manifest_retention`| Daily    |
 | PG `prompt_manifests` | Older than 90 days (on `created_at`) | Delete up to 1,000 oldest unlocked manifests per sweep only if every layer's `full_content` was already NULL. Layers are removed by cascade. Manifests first trimmed this sweep stay until a later sweep. | `storage.prompt_manifest_retention` | Daily |
 | PG `kanban_cards`                         | **Forever**                                 | None — intentional permanent history                         | —                                 | —        |
 | `dcserver.stdout.log`                         | 100 MB × 10 files by default            | Internal dcserver tracing writer rotates before append. Launchd stdout/stderr receive startup and error output only, with no periodic heartbeat. | Built into `logging.rs` startup    | Continuous |
+
+The weekly DB retention job does not count or delete intake-outbox candidates.
 
 Voice cleanup runs independently on the configured voice host. During downtime,
 run `npm start -- prune` from `sidecars/voice` with the same OS account and bot
@@ -96,8 +96,8 @@ and quoted context follow the destination channel and session retention rules.
 
 Server job implementations live under `src/services/maintenance/jobs/`; the production
 wrappers are registered by `src/server/maintenance`. `storage.target_sweep`,
-`storage.tmp_pipeline_sweep` and `storage.hang_dump_cleanup` run on every node and keep
-one run record per host; every other job runs on the leader. Prompt-manifest
+`storage.tmp_pipeline_sweep`, `storage.hang_dump_cleanup` and `storage.project_files` run on every node and keep
+one run record per host; `storage.worktree_orphan_sweep` and `storage.db_retention` run on the leader. Prompt-manifest
 retention lives in `src/db/prompt_manifests/retention.rs` (status API in
 `src/server/routes/prompt_manifest_retention.rs`).
 
@@ -307,15 +307,12 @@ Possible causes:
 2. **`storage.target_sweep` not running.** Look for "target_sweep completed" entries in the dcserver log within the last 30 days —
    the tracing line includes `cargo_sweep_available` and `invoked_sweep`, which
    localize the failure immediately.
-3. **`cargo-sweep` binary missing on the host.** The job logs a warning and
-   returns `Ok(())` when the binary isn't on PATH — `which cargo-sweep` to
-   verify; reinstall via `cargo install cargo-sweep` if needed.
+3. **`cargo-sweep` binary missing on the host.** For an existing target directory, the job returns without sweeping when the binary is not on PATH; the completion report has `cargo_sweep_available=false`. Use `which cargo-sweep` to verify.
 
 ### 6.2 Worktrees pile up under `~/.adk/release/worktrees/`
 
 - Check that the hourly job is running: look for `worktree_orphan_sweep` in the dcserver log.
-- If Postgres is down, the job self-skips to avoid false-positive deletes —
-  you'll see a `pg_unavailable = true` log entry. Restore PG first.
+- If the resumable-session keep-set query fails, the job logs `resumable-session keep-set query failed; cannot prove no live owner — skipping all deletions this run (fail-closed)`. Restore PG first. An unavailable host inventory also prevents deletion.
 - The orphan detector compares directory paths against live host panes and the
   `sessions.cwd` of each channel's latest resumable session. Clear or end that
   session to unblock the sweep.
@@ -326,9 +323,7 @@ Expected on a fresh DB. If persisting beyond a week:
 
 - Verify `migrations/postgres/0016_retention_tables.sql` ran (creates the
   archive/aggregate tables referenced by the job).
-- Confirm Postgres pool is wired — `mod.rs` logs
-  `"storage.db_retention skipped (postgres pool unavailable)"` when the pool is
-  `None`.
+- Confirm the Postgres pool is available. Without it, the maintenance scheduler is skipped with the reason `postgres pool unavailable`; there is no separate DB-retention skip log.
 - To inspect candidate rows, run the job's `WHERE` predicates as read-only
   `SELECT COUNT(*)` queries; the job has no dry-run mode.
 

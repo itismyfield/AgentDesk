@@ -134,8 +134,6 @@ pub enum Hold {
     OwnerChange,
 }
 
-pub const TRANSIENT_HELD: &str = "NotSent(\"intake_transient_held\")";
-
 const MODAL_NOTICE: &str = "글을 보관했어요. 작업 창에서 질문에 답하면 글을 자동으로 전달해요.";
 const QUEUE_NOTICE: &str = "글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요.";
 
@@ -649,7 +647,10 @@ async fn admit_raw(
         if let Some(generation) = queued.filter(|_| shown && super::early_pending::eligible(raw)) {
             super::early_pending::note(shared, channel, raw.message_id, generation, next).await;
         }
-        if idle_head || queued.is_none() || !super::drive::notify_follower(channel.get(), &mailbox)
+        if arrival != Arrival::Transfer
+            && (idle_head
+                || queued.is_none()
+                || !super::drive::notify_follower(channel.get(), &mailbox))
         {
             shared.owner_wake(channel);
         }
@@ -742,6 +743,20 @@ pub(in crate::services::chat) async fn enqueue_ordered(
     })
 }
 
+fn bot_removed(provider: &ProviderKind) -> bool {
+    crate::config_live_reload::current().is_some_and(|config| {
+        let names = crate::services::chat::agentdesk_config::agent_bot_names(&config);
+        !config.discord.bots.iter().any(|(name, bot)| {
+            let configured = bot
+                .provider
+                .as_deref()
+                .and_then(ProviderKind::from_str)
+                .unwrap_or(ProviderKind::Claude);
+            names.contains(name) && configured == *provider
+        })
+    })
+}
+
 impl SharedData {
     pub(in crate::services::chat) async fn accepts_input(&self, input: &Intervention) -> bool {
         self.accepts_author(input.author_id.get(), input.author_is_bot)
@@ -777,13 +792,8 @@ impl SharedData {
     pub(in crate::services::chat) async fn transfer_waiting(
         &self,
         channel: ChannelId,
-    ) -> Result<(), Error> {
-        if self.advance_switch(channel, false).await?
-            && let Some(pool) = &self.pg_pool
-        {
-            crate::db::agents::wake_switch_receiver(pool, channel.get()).await?;
-        }
-        Ok(())
+    ) -> Result<bool, Error> {
+        self.advance_switch(channel, false).await
     }
 
     pub(in crate::services::chat) async fn resume_switches(&self, notified: Option<u64>) {
@@ -791,10 +801,7 @@ impl SharedData {
         let channels = match notified {
             Some(id) => vec![ChannelId::new(id)],
             None => match crate::db::agents::switching_channels(pool).await {
-                Ok(ids) => ids
-                    .iter()
-                    .filter_map(|id| id.parse::<ChannelId>().ok())
-                    .collect(),
+                Ok(ids) => ids.iter().filter_map(|id| id.parse().ok()).collect(),
                 Err(error) => {
                     tracing::warn!(%error, "channel selection unavailable");
                     return;
@@ -809,175 +816,211 @@ impl SharedData {
     }
 
     async fn advance_switch(&self, channel: ChannelId, notice: bool) -> Result<bool, Error> {
-        use crate::db::agents::{
-            channel_selection, channel_snapshot, finish_switch_with_background, retire_transferred,
-            selection_from,
-        };
-        use crate::services::channel_roles::config_projection::remember_thread_parent;
-        let Some(pool) = &self.pg_pool else {
-            return Ok(false);
-        };
-        let state = channel_snapshot(pool, channel.get()).await?;
-        let Some((next, prior)) = selection_from(&state)? else {
-            return Ok(false);
-        };
-        if let Some(parent) = state["parent"].as_u64().filter(|id| *id != 0) {
-            remember_thread_parent(channel, ChannelId::new(parent));
-        }
-        let receiver = self.switch_receiver(channel);
-        let owned = || {
-            receiver.as_ref().is_some_and(|p| {
-                matches!(
-                    crate::services::tui_o::ownership::gate(p.as_str()).current(),
-                    GatewayOwnership::Owned { .. }
-                )
-            })
-        };
-        let refresh = || async {
-            crate::services::chat::connect::owner_execution::read_mode(pool, &next, channel.get())
-                .await
-                .map_err(|e| e.reason)?;
-            Ok::<_, Error>(
-                channel_selection(pool, channel.get()).await? == Some((next.clone(), None)),
-            )
-        };
-        if notice && prior.is_none() {
-            if next == self.provider
-                && !owned()
-                && self.mailbox_peek(channel).is_some()
-                && refresh().await?
-            {
-                let target = self.channel_runtime(channel, &next).await?;
-                crate::services::chat::queue_dispatch::kickoff::wake_owner(
-                    &target.shared,
-                    &next,
-                    channel,
-                )
-                .await;
-            }
-            return Ok(false);
-        }
-        let previous = prior.clone().unwrap_or_else(|| self.provider.clone());
-        if previous == next {
-            return Ok(false);
-        }
-        let remote = prior.is_some() && !owned();
-        if notice && (remote || receiver.as_ref() != Some(&self.provider)) {
-            return Ok(false);
-        }
-        if prior.is_none() || remote {
-            let waiting = self
-                .observed_mailbox(channel)
-                .await
-                .map_err(|_| "previous queue unavailable")?
-                .is_some_and(|s| s.holds_input());
-            if !waiting {
-                return Ok(remote);
-            }
-        }
-        use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-        let source = self.channel_runtime(channel, &previous).await?.shared;
-        let target = self.channel_runtime(channel, &next).await?.shared;
-        let lock = source.session_transition_locks.lock(channel);
-        let _serial = lock.lock().await;
-        if channel_selection(pool, channel.get()).await? != Some((next.clone(), prior.clone())) {
-            return Ok(false);
-        }
-        let managed =
-            execution(&previous, channel.get()) != super::origin::Execution::NonTuiProvider;
-        if managed && !adopt(&source, &previous, channel).await? {
-            return Ok(false);
-        }
-        let mailbox = source.mailbox(channel);
-        loop {
-            let (claimed, cancelled) = mailbox
-                .v2_request(move |slot| {
-                    if !managed {
-                        return Ok((None, false));
-                    }
-                    let q = slot.as_mut().ok_or("queue not adopted")?;
-                    let pending = q.effort_blocks(None);
-                    Ok((q.claim_transfer()?, pending && !q.effort_blocks(None)))
-                })
-                .await?;
-            if cancelled {
-                let notice = "AI를 바꿔서 추론 강도 변경 때 멈춘 답변을 자동으로 이어 쓰지 않아요.";
-                let _ = source.say(channel, notice, false).await;
-            }
-            let Some((front, number)) = claimed else {
-                break;
+        let mut wake = None;
+        let result: Result<bool, Error> = async {
+            use crate::db::agents::{
+                channel_selection, channel_snapshot, finish_switch_with_background,
+                retire_transferred, selection_from,
             };
-            let raw = pending_queue_item_to_intervention(
-                front.1.clone(),
-                std::time::SystemTime::now(),
-                std::time::Instant::now(),
-            );
-            let allowed = target.accepts_input(&raw).await;
-            let id = raw.message_id.get();
-            let accepted = allowed
-                && matches!(
-                    admit_raw(&target, &next, channel, &raw, Arrival::Transfer, &mut None).await,
-                    Some((Intake::Accepted, _))
-                );
-            let moved = accepted
-                && retire_transferred(pool, channel.get(), previous.as_str(), id)
-                    .await
-                    .is_ok();
-            mailbox
-                .v2_request(move |slot| {
-                    let owner = slot.as_mut().ok_or("queue unavailable")?;
-                    let result = if !allowed {
-                        owner.cancel_claimed_locally((&front, number), 0)
-                    } else if moved {
-                        owner.hand_off_claimed((&front, number), 0)
-                    } else {
-                        if owner.owns_claim(&front, number) {
-                            owner.hold_front(&front)?;
-                        }
-                        return Ok(());
-                    };
-                    result.map_err(|e| format!("{e:?}"))
-                })
-                .await?;
-            if !allowed {
-                crate::services::chat::settle_v2_drops(
-                    Some(pool),
-                    &mailbox,
-                    previous.as_str(),
-                    channel,
-                )
-                .await;
-                let notice = format!("새 AI의 권한이 없어 대기 글 {id}을 취소했습니다.");
-                let _ = source.say(channel, &notice, false).await;
-            } else if !moved {
+            use crate::services::channel_roles::config_projection::remember_thread_parent;
+            let Some(pool) = &self.pg_pool else {
+                return Ok(false);
+            };
+            use crate::db::agents::{channel_owners_on, channel_switchable};
+            if channel_switchable(&[], None) == Some(false) {
                 return Ok(false);
             }
-        }
-        let snapshot = mailbox
-            .try_snapshot()
-            .await
-            .map_err(|_| "previous queue unavailable")?;
-        if !snapshot.holds_input()
-            && (snapshot.cancel_token.is_none() || snapshot.active_turn_kind.is_background())
-            && !crate::db::agents::answering(pool, channel.get(), previous.as_str()).await?
-        {
-            if prior.is_some() && owned() && !remote {
-                finish_switch_with_background(
-                    pool,
-                    channel.get(),
-                    &previous,
-                    &next,
-                    snapshot.cancel_token.is_some(),
+            let state = channel_snapshot(pool, channel.get()).await?;
+            let Some((next, prior)) = selection_from(&state)? else {
+                return Ok(false);
+            };
+            if let Some(parent) = state["parent"].as_u64().filter(|id| *id != 0) {
+                remember_thread_parent(channel, ChannelId::new(parent));
+            }
+            let parent = state["parent"].as_u64().unwrap_or(channel.get());
+            if channel_switchable(&channel_owners_on(pool, parent).await?, None) == Some(false) {
+                return Ok(false);
+            }
+            let receiver = self.switch_receiver(channel);
+            let owned = || {
+                receiver.as_ref().is_some_and(|p| {
+                    matches!(
+                        crate::services::tui_o::ownership::gate(p.as_str()).current(),
+                        GatewayOwnership::Owned { .. }
+                    )
+                })
+            };
+            let refresh = || async {
+                use crate::services::chat::connect::owner_execution::read_mode;
+                read_mode(pool, &next, channel.get())
+                    .await
+                    .map_err(|e| e.reason)?;
+                Ok::<_, Error>(
+                    channel_selection(pool, channel.get()).await? == Some((next.clone(), None)),
                 )
-                .await?;
+            };
+            if notice && prior.is_none() {
+                if next == self.provider
+                    && !owned()
+                    && self.mailbox_peek(channel).is_some()
+                    && refresh().await?
+                {
+                    let target = self.channel_runtime(channel, &next).await?;
+                    crate::services::chat::queue_dispatch::kickoff::wake_owner(
+                        &target.shared,
+                        &next,
+                        channel,
+                    )
+                    .await;
+                }
+                return Ok(false);
             }
-            match refresh().await {
-                Ok(false) => return Ok(prior.is_some() && !notice),
-                Err(error) => tracing::warn!(%error, %channel, "channel switch refresh failed"),
-                Ok(true) => {}
+            let previous = prior.clone().unwrap_or_else(|| self.provider.clone());
+            if previous == next {
+                return Ok(false);
             }
+            let remote = prior.is_some() && !owned();
+            if notice && (remote || receiver.as_ref() != Some(&self.provider)) {
+                return Ok(false);
+            }
+            if prior.is_none() || remote {
+                let waiting = self
+                    .observed_mailbox(channel)
+                    .await
+                    .map_err(|_| "previous queue unavailable")?
+                    .is_some_and(|s| s.holds_input());
+                if !waiting {
+                    return Ok(remote);
+                }
+            }
+            use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+            let target = self.channel_runtime(channel, &next).await?.shared;
+            let source = match self.channel_runtime(channel, &previous).await {
+                Ok(runtime) => runtime.shared,
+                Err(_) if prior.is_some() && !remote && owned() && bot_removed(&previous) => {
+                    crate::db::agents::finish_switch(pool, channel.get(), &previous, &next).await?;
+                    if refresh().await? {
+                        wake = Some(target);
+                    }
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            };
+            let lock = source.session_transition_locks.lock(channel);
+            let _serial = lock.lock().await;
+            if channel_selection(pool, channel.get()).await? != Some((next.clone(), prior.clone()))
+            {
+                return Ok(false);
+            }
+            let managed =
+                execution(&previous, channel.get()) != super::origin::Execution::NonTuiProvider;
+            if managed && !adopt(&source, &previous, channel).await? {
+                return Ok(false);
+            }
+            let mailbox = source.mailbox(channel);
+            loop {
+                let (claimed, cancelled) = mailbox
+                    .v2_request(move |slot| {
+                        if !managed {
+                            return Ok((None, false));
+                        }
+                        let q = slot.as_mut().ok_or("queue not adopted")?;
+                        let pending = q.effort_blocks(None);
+                        Ok((q.claim_transfer()?, pending && !q.effort_blocks(None)))
+                    })
+                    .await?;
+                if cancelled {
+                    let notice =
+                        "AI를 바꿔서 추론 강도 변경 때 멈춘 답변을 자동으로 이어 쓰지 않아요.";
+                    let _ = source.say(channel, notice, false).await;
+                }
+                let Some((front, number)) = claimed else {
+                    break;
+                };
+                let raw = pending_queue_item_to_intervention(
+                    front.1.clone(),
+                    std::time::SystemTime::now(),
+                    std::time::Instant::now(),
+                );
+                let allowed = target.accepts_input(&raw).await;
+                let id = raw.message_id.get();
+                let accepted = allowed
+                    && matches!(
+                        admit_raw(&target, &next, channel, &raw, Arrival::Transfer, &mut None)
+                            .await,
+                        Some((Intake::Accepted, _))
+                    );
+                let moved = accepted
+                    && retire_transferred(pool, channel.get(), previous.as_str(), id)
+                        .await
+                        .is_ok();
+                if moved && prior.is_none() {
+                    wake.get_or_insert_with(|| target.clone());
+                }
+                mailbox
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("queue unavailable")?;
+                        let result = if !allowed {
+                            owner.cancel_claimed_locally((&front, number), 0)
+                        } else if moved {
+                            owner.hand_off_claimed((&front, number), 0)
+                        } else {
+                            if owner.owns_claim(&front, number) {
+                                owner.hold_front(&front)?;
+                            }
+                            return Ok(());
+                        };
+                        result.map_err(|e| format!("{e:?}"))
+                    })
+                    .await?;
+                if !allowed {
+                    crate::services::chat::settle_v2_drops(
+                        Some(pool),
+                        &mailbox,
+                        previous.as_str(),
+                        channel,
+                    )
+                    .await;
+                    let notice = format!("새 AI의 권한이 없어 대기 글 {id}을 취소했습니다.");
+                    let _ = source.say(channel, &notice, false).await;
+                } else if !moved {
+                    return Ok(false);
+                }
+            }
+            let snapshot = mailbox
+                .try_snapshot()
+                .await
+                .map_err(|_| "previous queue unavailable")?;
+            if !snapshot.holds_input()
+                && (snapshot.cancel_token.is_none() || snapshot.active_turn_kind.is_background())
+                && !crate::db::agents::answering(pool, channel.get(), previous.as_str()).await?
+            {
+                if prior.is_some() && owned() && !remote {
+                    finish_switch_with_background(
+                        pool,
+                        channel.get(),
+                        &previous,
+                        &next,
+                        snapshot.cancel_token.is_some(),
+                    )
+                    .await?;
+                }
+                match refresh().await {
+                    Ok(false) => return Ok(prior.is_some() && !notice),
+                    Err(error) => tracing::warn!(%error, %channel, "channel switch refresh failed"),
+                    Ok(true) => {}
+                }
+                wake = Some(target);
+            }
+            Ok(false)
+        }
+        .await;
+        if let Some(target) = &wake {
             target.owner_wake(channel);
         }
-        Ok(false)
+        if result? && let Some(pool) = &self.pg_pool {
+            crate::db::agents::wake_switch_receiver(pool, channel.get()).await?;
+        }
+        Ok(wake.is_some())
     }
 }

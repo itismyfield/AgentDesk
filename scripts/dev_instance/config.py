@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 from .files import InstanceError, _open_dir, hc_socket, safe_absolute
-from .profile import PROVIDERS, channel_agent
+from .profile import PROFILE_NAMES, PROVIDERS, channel_agent
 
 CODEX_SLOTS = '.adk/dev/codex-login'
 CLAUDE_SLOTS = '.adk/dev/claude-login'
@@ -307,17 +307,18 @@ def build_org(root: Path, profile: dict, claude_login=None) -> dict:
             f"test-{provider}": {"provider": provider, "home": _org_home(root, provider, claude_login), "env": {}}
             for provider in PROVIDERS
         },
+        # Both channels follow the active AI's named account, including after !model.
         "provider_auth_primary_profiles": {provider: f"test-{provider}" for provider in PROVIDERS},
         "agents": {
             provider: {"display_name": f"Test {provider.title()}", "provider": provider,
                        "prompt_file": str(root / "config/agents" / f"{provider}.md"),
                        "workspace": str(root / "home/workspaces" / provider),
-                       "peer_agents": peers, "auth_profile": f"test-{provider}"}
+                       "peer_agents": peers}
             for provider in PROVIDERS
         },
         "channels": {"by_id": {
             channel: {"agent": channel_agent(profile, provider), "provider": provider, "peer_agents": peers,
-                      "workspace": str(root / "home/workspaces" / provider), "auth_profile": f"test-{provider}"}
+                      "workspace": str(root / "home/workspaces" / provider)}
             for provider, channel in zip(PROVIDERS, active_channels(profile))
         }},
     }
@@ -353,7 +354,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "id": agent_id,
             "name": f"Test {provider.title()}",
             "provider": provider,
-            "auth_profile": f"test-{provider}",
             **({"kind": "secretary"} if agent.get("kind") == "secretary" else {}),
             "peer_directory": peers,
             "peer_keywords": [],
@@ -363,8 +363,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         owner["channels"][provider] = {
             "id": channel,
             "provider": provider,
-            "auth_profile": f"test-{provider}",
-            "runtime": "tui",
             "peer_agents": peers,
             "workspace": str(root / "home/workspaces" / provider),
             **CHANNEL_MODELS[provider],
@@ -418,12 +416,13 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         # Remote human input needs an explicit owner as well as the allow list (`DiscordBotSettings::allows_human_input`).
         "discord": {
             "bots": bots, "decisions": {"quiet_categories": [profile["category_id"]]},
+            "channel_ai_switch": profile.get("name") in PROFILE_NAMES,
             **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {}),
         },
         "agents": list(agents.values()),
         "workspaces": workspaces,
         "providers": {
-            provider: {"runtime": "tui", "transcript_homes": []}
+            provider: {"transcript_homes": []}
             for provider in PROVIDERS
         },
         "data": {"dir": str(root / "data")},
@@ -481,5 +480,5 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         "session_hosts": {"herdr_core": {"endpoints": {hc["endpoint_key"]: {
             "execution_node": instance_id, "socket_path": str(hc_socket(root)),
         }}, "channels": dict.fromkeys(channels, hc["endpoint_key"])}},
-        "config_hot_reload": False,
+        "config_hot_reload": features.get("config_hot_reload", False),
     }

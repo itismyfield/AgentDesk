@@ -694,7 +694,8 @@ async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
         .unwrap();
     let (settled, answer) = tokio::sync::oneshot::channel();
     let local = OwnerTurn::local_for_test(mailbox.clone(), claim, settled);
-    let _site = test_override::force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]);
+    let _site =
+        test_override::force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]).with_screen();
     let (posts, _rest) = rest_with_revocation(Some(mailbox.clone())).await;
     let writer = || async {
         fail_unstartable_front(

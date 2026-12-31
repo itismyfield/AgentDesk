@@ -350,6 +350,16 @@ fn route_parsed_with(
         )),
         Some(channel) => match super::managed_kind(channel) {
             Some(kind) => judge(provider, channel, kind),
+            None if provider == "antigravity"
+                && agy_parent(channel).is_some()
+                && (routed_home(provider, channel).is_some()
+                    || super::with_boot_channels(|boot| {
+                        boot?.execution_for(channel, provider)
+                    })
+                    .is_some()) =>
+            {
+                relay_route(provider, channel)
+            }
             None if provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui)
                 && prelaunch_reserved(channel) =>
             {
@@ -453,14 +463,19 @@ fn judge_with(
         Ok(super::Mode::Tui) => IntakeRoute::Hold(format!(
             "O channel {channel} is {kind:?}, not provider {provider}"
         )),
-        Ok(super::Mode::Stream) if relay_admits(provider, channel) => IntakeRoute::Gateway,
+        Ok(super::Mode::Stream) => relay_route(provider, channel),
         _ => writer_unready(channel),
     }
 }
 
-fn relay_admits(provider: &str, channel: u64) -> bool {
-    super::with_boot_channels(|boot| relay_gate(boot?, provider, channel))
+fn relay_route(provider: &str, channel: u64) -> IntakeRoute {
+    if super::with_boot_channels(|boot| relay_gate(boot?, provider, channel))
         .is_some_and(|gate| gate.current().epoch().is_some())
+    {
+        IntakeRoute::Gateway
+    } else {
+        writer_unready(channel)
+    }
 }
 
 pub fn relay_gate(

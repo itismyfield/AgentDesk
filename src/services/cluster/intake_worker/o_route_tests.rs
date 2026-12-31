@@ -157,7 +157,7 @@ async fn canary_topology() {
         )
     };
     let settled = ("done".to_string(), true, true);
-    let _selected = test_override::force_channels(&[(O, ClaudeTui)]);
+    let _selected = test_override::force_channels(&[(O, ClaudeTui)]).with_screen();
 
     let canary = seed(&pool, O, 1).await;
     let legacy = seed(&pool, LEGACY, 2).await;

@@ -11,6 +11,7 @@ use super::error::{ProjectError, Result};
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::phases::PhaseClock;
+use super::repeats;
 use super::waiting;
 use super::{
     Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
@@ -159,6 +160,12 @@ pub(super) async fn load(
             text.clone_into(brief);
         }
         let mine = needs.iter().filter(|(uid, ..)| *uid == item.uid);
+        let merged = item.pr_from_stage && item.pr_state.as_deref() == Some("merged");
+        let merged = runs.iter().filter(|run| {
+            let made = landed(run, item.repo.as_deref()).map(|(url, _)| url);
+            merged && made.is_some() && made == item.pr_url
+        });
+        let merged = merged.map(|run| run.id).collect();
         Ok(Open {
             case: Case {
                 definition,
@@ -174,6 +181,7 @@ pub(super) async fn load(
                 cap_usd: item.cap_usd,
                 paid_cap_usd: project.paid_cap_usd,
                 runs: runs.clone(),
+                merged,
                 now,
             },
             project: project.clone(),
@@ -262,7 +270,11 @@ impl Open {
             .remove(0);
         fresh.before.clone_from(&self.item);
         fresh.pin();
-        let pinned = json!({"revision": self.project.pipeline_revision, "reason": reason});
+        let mut pinned = json!({"revision": self.project.pipeline_revision, "reason": reason});
+        let old = self.item.pinned_spec.as_ref().map(|spec| &spec.acceptance);
+        if let Some(old) = old.filter(|old| **old != fresh.case.spec.acceptance) {
+            pinned["acceptance"] = json!(old);
+        }
         fresh.notes.push(("item_repinned", pinned));
         Ok(fresh)
     }
@@ -286,7 +298,11 @@ impl Open {
         };
         let open = fresh.as_mut().unwrap_or(self);
         let free = !startable || files_available(conn, open).await?;
-        let plan = open.replan_with_files(seat, free, false);
+        let repeat = match startable {
+            true => repeats::unmet(conn, &open.item, &open.case).await?,
+            false => None,
+        };
+        let plan = open.replan_with((free, repeat), seat, false);
         if let Some(fresh) = fresh {
             if plan.reserved.is_empty() {
                 self.item.status_reason = fresh.item.status_reason;
@@ -298,10 +314,15 @@ impl Open {
     }
 
     pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
-        self.replan_with_files(seat, true, true)
+        self.replan_with((true, None), seat, true)
     }
 
-    fn replan_with_files(&mut self, seat: Seat<'_>, files_available: bool, partial: bool) -> Plan {
+    fn replan_with(
+        &mut self,
+        (files_available, repeat): (bool, Option<W>),
+        seat: Seat<'_>,
+        partial: bool,
+    ) -> Plan {
         if let Some(condition) = &self.item.hold_condition {
             let until = match condition {
                 Condition::After {
@@ -326,11 +347,15 @@ impl Open {
         if self.workspace.is_none() {
             return self.wait_on_item(W::WorkspaceMissing, None, false);
         }
+        if let Some(W::RepeatReason) = repeat {
+            return self.wait_on_item(W::RepeatReason, None, partial);
+        }
         let plan = self.case.plan(&Desk {
             only: seat.only,
             seat: seat.seat && !self.blocked,
             tools_allowed: !partial && !self.blocked,
             files_available,
+            repeat,
             released: self.item.released_at.is_some(),
             load: seat.load,
             pick: seat.pick,
@@ -366,6 +391,18 @@ impl Open {
         let old = self.before.status_reason.as_ref();
         let old = old.and_then(|v| v["waiting"].as_array());
         let mut reason = Map::new();
+        if plan.status == ItemStatus::Failed
+            && self.case.spec.input.get("lane").is_some()
+            && let Some(run) = self
+                .case
+                .runs
+                .iter()
+                .rev()
+                .find(|r| r.ended(Outcome::Stopped) && r.revoked_at.is_none())
+            && let Some(error) = run.evidence["error"].as_str()
+        {
+            reason.insert("error".to_owned(), json!(error));
+        }
         if !plan.waiting.is_empty() {
             let mut waits = Vec::new();
             for w in &plan.waiting {
@@ -396,6 +433,19 @@ impl Open {
         self.item.status_reason = (!reason.is_empty()).then_some(Value::Object(reason));
     }
 
+    fn explain_stop(&mut self) {
+        let runs = self.case.runs.iter();
+        let stops = runs.filter(|run| run.ended(Outcome::Stopped) && run.revoked_at.is_none());
+        let last = stops.max_by_key(|run| run.settled_at);
+        let last = last.filter(|_| self.item.status == ItemStatus::Failed);
+        let why = last.and_then(Run::stop_reason);
+        let old = self.item.status_reason.as_ref().and_then(Value::as_object);
+        let mut reason = old.cloned().unwrap_or_default();
+        reason.remove("stopped");
+        reason.extend(why.map(|why| ("stopped".to_owned(), json!(why))));
+        self.item.status_reason = (!reason.is_empty()).then_some(Value::Object(reason));
+    }
+
     fn place(&mut self) {
         if matches!(
             self.item.status,
@@ -409,6 +459,7 @@ impl Open {
     pub(super) async fn save(&mut self, conn: &mut PgConnection, actor: &str) -> Result<()> {
         self.item.cap_usd = self.case.cap_usd;
         self.place();
+        self.explain_stop();
         if self.project.paid_cap_usd != self.case.paid_cap_usd {
             self.project.paid_cap_usd = self.case.paid_cap_usd;
             write(conn, &self.project).await?;
@@ -438,9 +489,16 @@ impl Open {
             if run.state == State::Settled && known.get(&run.id).is_some_and(|old| old.open()) {
                 record_thread_host(conn, run).await?;
             }
-            let hash = self.workspace.as_ref().and_then(|by| tag(by, run));
-            if let Some(hash) = hash.filter(|_| !known.contains_key(&run.id)) {
+            if !known.contains_key(&run.id)
+                && let Some(by) = &self.workspace
+                && let Some(hash) = tag(by, run)
+            {
                 run.evidence[TOOL_HASH] = json!(hash);
+                if self.case.spec.input["landing_metrics"].is_null()
+                    && run.executor.landing_rules(by).is_some()
+                {
+                    run.evidence["landing_metrics"] = json!("unknown");
+                }
             }
         }
         let runs = self.case.runs.iter();
@@ -481,6 +539,7 @@ impl Open {
             });
             record(conn, at, "run_changed", actor, changed).await?;
             if was.is_none_or(|(state, _)| state != State::Settled)
+                && run.ended(Outcome::Passed)
                 && let Some((url, number)) = landed(run, self.item.repo.as_deref())
             {
                 items::land(conn, self.item.uid, (&url, number)).await?;
@@ -516,7 +575,7 @@ impl Open {
 fn landed(run: &Run, repo: Option<&str>) -> Option<(String, i64)> {
     let mut drafts = run.outputs.iter().flatten();
     let url = drafts.find_map(|draft| draft.outputs.get("pr")?.value.as_ref()?["url"].as_str())?;
-    pull_request(url, repo?).filter(|_| run.ended(Outcome::Passed))
+    pull_request(url, repo?)
 }
 
 fn row(run: &&Run) -> Value {
@@ -813,6 +872,7 @@ pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<U
 
 #[derive(sqlx::FromRow)]
 pub struct ThreadSession {
+    pub lane_review: Option<bool>,
     pub cwd: Option<String>,
     pub project_profile: Option<String>,
     pub node_id: String,
@@ -837,7 +897,7 @@ pub async fn thread_session<'e>(
 ) -> anyhow::Result<Option<ThreadSession>> {
     let mut rows = sqlx::query_as::<_, ThreadSession>(
         "SELECT node_id, evidence->>'cwd' AS cwd, executor->>'model' AS model, executor->>'effort' AS effort,
-            evidence->>'project_profile' AS project_profile,
+            evidence->>'project_profile' AS project_profile, evidence->>'lane_role' = 'review' AS lane_review,
             evidence->>'parent' = $2 AND executor->>'provider' = $3 AND executor->>'agent' = $4 AS scoped
          FROM stage_runs WHERE state <> 'settled' AND evidence->>'thread_id' = $1
            AND (evidence ? 'cwd' OR evidence ? 'parent') LIMIT 2",
@@ -926,11 +986,16 @@ async fn item_of(pool: &PgPool, run: Uuid) -> Result<Uuid> {
     uid.ok_or_else(|| missing("run", run))
 }
 
+pub enum Submission<'a> {
+    Token(Option<&'a str>),
+    Engine(&'a Run),
+}
+
 pub async fn submit(
     pool: &PgPool,
     workspaces: &Workspaces,
     id: Uuid,
-    token: Option<&str>,
+    source: Submission<'_>,
     report: &Value,
     actor: &str,
     clean_review: fn(&str, &str) -> bool,
@@ -940,8 +1005,15 @@ pub async fn submit(
     let mut open = open(&mut tx, uid, false, workspaces).await?;
     let run = open.case.runs.iter().find(|run| run.id == id);
     let run = run.ok_or_else(|| missing("run", id))?;
-    let held = run.evidence[TOKEN].as_str();
-    if held.is_none() || held != token {
+    let lane = open.case.spec.input.get("lane").is_some();
+    let token = match source {
+        Submission::Engine(previous) if !lane || previous == run => {
+            previous.evidence[TOKEN].as_str()
+        }
+        Submission::Token(token) if !lane => token,
+        _ => return Err(conflict("lane_turn", "레인은 해당 턴이 끝나야 종결합니다.")),
+    };
+    if token.is_none() || run.evidence[TOKEN].as_str() != token {
         let rule = "이 실행을 맡은 쪽만 결과를 낼 수 있습니다.";
         return Err(conflict("token_mismatch", rule));
     }
@@ -963,9 +1035,16 @@ pub async fn submit(
     }
     let def = &open.case.definition;
     let target = def.stage(&run.stage_id).and_then(Stage::judges);
-    if let (true, Some(path), Some(stage)) = (run.open(), run.evidence["cwd"].as_str(), target) {
+    let commit = match target {
+        Some(stage) => Some(run.review_commit(stage).unwrap_or_default()),
+        None if run.evidence["lane_role"] == "review" => {
+            open.case.spec.input["lane"]["head"].as_str()
+        }
+        None => None,
+    };
+    if let (true, Some(path), Some(commit)) = (run.open(), run.evidence["cwd"].as_str(), commit) {
         let path = path.to_owned();
-        let commit = run.review_commit(stage).unwrap_or_default().to_owned();
+        let commit = commit.to_owned();
         let check = move || clean_review(&path, &commit);
         if !tokio::task::spawn_blocking(check).await.unwrap_or(false) {
             return Err(conflict("target_changed", "리뷰 대상이 바뀌었습니다."));

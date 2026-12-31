@@ -55,6 +55,8 @@ waits! {
     NotAsked, "not_asked", Existing, "평가 대상으로 지정한 에이전트를 기다려요";
     NoCandidate, "no_candidate", Action, "맡을 에이전트가 없어요. 이 단계의 후보와 역할 설정을 확인해 주세요";
     FileConflict, "file_conflict", Event, "같은 파일을 고치는 일감이 끝나기를 기다려요";
+    RepeatReason, "repeat_reason", Action, "배포한 고침이 같은 완료 기준을 못 채웠어요. 앞 고침이 왜 못 막았는지 일감 input의 repeat_reason에 적어 주세요";
+    RepeatDesign, "repeat_design", Action, "같은 완료 기준을 두 번 고쳐 배포했어요. 설계 단계를 다시 하고 다른 AI의 검토를 받아야 구현해요";
     Judging, "judging", Event, "다른 판정이 끝나기를 기다려요";
     RetryAfter, "retry_after", Clock, "오류가 나서 잠시 뒤 다시 해요";
     Needs, "needs", Existing, "앞선 일감을 기다려요";
@@ -99,6 +101,7 @@ pub struct Desk<'a> {
     pub seat: bool,
     pub(crate) tools_allowed: bool,
     pub files_available: bool,
+    pub repeat: Option<W>,
     pub released: bool,
     pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, W>,
     pub pick: Option<&'a PickOrder<'a>>,
@@ -160,6 +163,7 @@ impl Plan {
 
 impl Case {
     pub fn plan(&mut self, desk: &Desk) -> Plan {
+        self.adopt_merge();
         let mut board = self.apply();
         let stopped = |run: &Run| run.ended(Outcome::Stopped) && run.revoked_at.is_none();
         let failed = self.runs.iter().any(stopped);
@@ -585,8 +589,16 @@ impl Case {
     ) -> Result<Run, W> {
         let skip_if = stage.judge().and_then(|judge| judge.skip_if.as_ref());
         let mut assignment = None;
+        let asks = step.ask.is_some() || step.people;
+        if let Some(W::RepeatDesign) = desk.repeat
+            && step.kind == Kind::Work
+            && !asks
+            && stage.implements()
+        {
+            return Err(W::RepeatDesign);
+        }
         let executor = match (step.kind, &stage.run, skip_if) {
-            _ if step.ask.is_some() || step.people => Executor::Decision,
+            _ if asks => Executor::Decision,
             (Kind::Work, _, _)
                 if stage.maker().is_some()
                     && !desk.files_available
@@ -738,7 +750,15 @@ impl Case {
                 })
                 .flatten()
                 .map(|(_, by)| by.provider.clone());
-            let difficulty = if stage.level.as_deref().or(self.level.as_deref()) == Some("top") {
+            let only = stage
+                .level
+                .as_ref()
+                .filter(|levels| levels.len() == 1)
+                .and_then(BTreeSet::first);
+            let difficulty = if matches!(
+                only.or(self.level.as_ref()).map(String::as_str),
+                Some("top" | "극상")
+            ) {
                 "극상"
             } else {
                 "상"

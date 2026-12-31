@@ -90,7 +90,7 @@ fn select(
     let config=serde_json::from_value(json!({"server":{},"cluster":{"enabled":true,"instance_id":local,"gateway_preferred_instance_id":preferred},
         "agents":[{"id":"custody-agent","name":"fixture","channels":{(provider.as_str()):{"id":channel.to_string(),"runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[channel]}}})).unwrap();
-    cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
+    cutover::test_override::force_boot(BootChannels::validate(&config).unwrap()).with_screen()
 }
 #[cfg(unix)]
 fn native_boot(shared: &SharedData) {
@@ -615,7 +615,8 @@ fn late_owner_host_confirms_turns_by_the_boot_selection_not_the_live_config() {
         );
         let _boot = cutover::test_override::force_boot(
             BootChannels::validate(&config(channel, boot_on)).unwrap(),
-        );
+        )
+        .with_screen();
         let live = config(channel, !boot_on);
         let io = parts(&shared, &ProviderKind::Claude, live.tui_o.as_ref()).io;
         io.adopted(channel, ShadowProvider::Claude);

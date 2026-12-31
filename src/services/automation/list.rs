@@ -440,17 +440,6 @@ impl Automations {
         }
     }
 
-    pub async fn channel_user(&self, channel: u64) -> Option<String> {
-        let user = async {
-            self.turn_user(self.channel_turn(channel).await?.as_ref())
-                .await
-        };
-        user.await.unwrap_or_else(|error| {
-            tracing::warn!(channel, %error, "automation requester could not be derived");
-            None
-        })
-    }
-
     pub async fn viewer(&self, user: String) -> Viewer {
         let owners = match &self.registry {
             Some(registry) => registry.bot_owners().await,

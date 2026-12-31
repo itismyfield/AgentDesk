@@ -548,6 +548,11 @@ from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
     log.write(json.dumps([tool, args]) + "\n")
+context = Path(__file__).with_name(args["session"])
+ended = context.with_suffix(".ended")
+if ended.exists():
+    print(json.dumps({"structuredContent":{"code":"session_ended","effect":"refused"}}))
+    sys.exit()
 marker = Path(__file__).with_name(tool + ".fail")
 if marker.exists():
     marker.unlink()
@@ -565,7 +570,6 @@ if marker.exists():
     marker.unlink()
     print(json.dumps({"code": marker_code, "effect": "refused"}))
     sys.exit(1)
-context = Path(__file__).with_name(args["session"])
 if tool == "bring_to_front":
     lost = all(Path(__file__).with_name(name).exists() for name in ("front-lost", "virtual"))
     activated = args["pid"] == 41 and args["window_id"] == 93 and not lost
@@ -574,7 +578,8 @@ if tool == "bring_to_front":
     print(json.dumps({"activated": activated}))
     sys.exit()
 if tool == "list_windows":
-    print(json.dumps({"windows":[{"pid":41,"window_id":93,"title":"Workspace","bounds":{"x":1300,"y":10,"width":500,"height":300}}]}))
+    windows = [{"pid":41,"window_id":93,"title":"Workspace","bounds":{"x":1300,"y":10,"width":500,"height":300}}]
+    print(json.dumps({"windows":[] if context.with_name("closed").exists() else windows}))
     sys.exit()
 space = context.with_name("space")
 if tool == "get_window_state" and args.get("screenshot_out_file"):
@@ -621,6 +626,7 @@ if tool in ("click", "drag") and not context.exists():
     sys.exit(1)
 if tool == "end_session":
     context.unlink(missing_ok=True)
+    ended.touch()
 print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "drag") else "confirmed"}))
 "#;
 
@@ -698,10 +704,17 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             capture
                 .router(state.clone(), driver)
                 .merge(crate::server::routes::protected_api_domain(
-                    Router::new().route(
-                        "/routines/{id}/runs",
-                        axum::routing::get(crate::server::routes::routines::list_routine_runs),
-                    ),
+                    Router::new()
+                        .route(
+                            "/routines/{id}/runs",
+                            axum::routing::get(crate::server::routes::routines::list_routine_runs),
+                        )
+                        .route(
+                            "/channels/{id}/clear",
+                            axum::routing::post(
+                                crate::server::routes::channel_clear_api::clear_channel,
+                            ),
+                        ),
                     state.clone(),
                 ))
                 .with_state(state),
@@ -929,6 +942,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
         let bot = card_bot(&registry).await;
+        let _listener = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
         let app = handoff_app(
             root,
             Some(pool.clone()),
@@ -1247,14 +1261,22 @@ esac
                 buttons[0]["url"],
                 format!("http://node-a.tail1234.ts.net:8791/handoff/{id}")
             );
-            let preview = format!("/api/handoff/{id}/screen");
-            let preview = send(&app, "GET", &preview, TAILNET, &[], Value::Null).await;
+            let screen = format!("/api/handoff/{id}/screen");
+            let preview = send(&app, "GET", &screen, TAILNET, &[], Value::Null).await;
             assert_eq!(preview.status(), StatusCode::GONE);
             assert!(!root.path().join("foreground").exists());
             assert!(!root.path().join("added").exists());
-            for _ in 0..2 {
-                let (status, opened) = open_card(&app, id).await;
-                assert_eq!(status, StatusCode::OK, "{case}");
+            for peer in [TAILNET, OTHER_DEVICE, TAILNET] {
+                let response = send(&app, "POST", &screen, peer, &[], Value::Null).await;
+                if peer == OTHER_DEVICE {
+                    assert_eq!(response.status(), StatusCode::GONE, "{case}");
+                    let refused = json_body(response).await;
+                    assert_eq!(refused["error"], "handoff_other_device", "{case}");
+                    assert!(refused["url"].is_null(), "{case}");
+                    continue;
+                }
+                assert_eq!(response.status(), StatusCode::OK, "{case}");
+                let opened = json_body(response).await;
                 let url = format!("https://node-a.tail1234.ts.net:7443/display/{display}");
                 assert_eq!(opened, json!({"url":url,"shared":case != "mac"}));
             }
@@ -1270,7 +1292,9 @@ esac
             let app = match case {
                 "restart" => {
                     drop(app);
-                    Some(serve(root.path(), &creator))
+                    let restarted = serve(root.path(), &creator);
+                    assert_eq!(open_card(&restarted, id).await.0, StatusCode::OK);
+                    Some(restarted)
                 }
                 "late" => {
                     drop(app);
@@ -1319,6 +1343,33 @@ esac
             pool.close().await;
             db.drop().await;
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn screen_open_distinguishes_driver_refusal_from_missing_window_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (app, pool, db, _, (runtime, bot)) = pg_app(dir, Fake::windows()).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        let _busy = crate::services::chat::status::hold_busy_channel(&runtime, 7_896_451).await;
+        let card = json_body(create_link(&app).await).await;
+        let id = card["close_id"].as_str().unwrap();
+        for (marker, code, reason) in [
+            ("list_windows.refuse", "session_ended", "거절"),
+            ("bring_to_front.refuse", "permission_denied", "거절"),
+            ("list_windows.fail", "", "연결"),
+            ("closed", "", "창을 찾지 못했어요"),
+        ] {
+            std::fs::write(dir.join(marker), code).unwrap();
+            let (status, body) = open_card(&app, id).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["error"], "screen_failed");
+            assert!(body["message"].as_str().unwrap().contains(reason), "{body}");
+            assert!(body["url"].is_null());
+        }
+        drop(app);
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1981,6 +2032,129 @@ esac
         (response.status(), json_body(response).await)
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_a_registered_server_forwards_a_handoff_or_clear_without_a_token_pg() {
+        use crate::server::routes::agents_input_result::tests::{registered_node, trust_peer};
+        use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+        const HUB_IP: &str = "100.64.0.11";
+        let roots = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            Some("7896451"),
+            None,
+        )
+        .await;
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let _runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
+        let bot = card_bot(&registry).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        let _wakeup = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _allowed = allow_loopback_for_test(address);
+        let hub_address = format!("{HUB_IP}:8791").parse().unwrap();
+        let mut owner = registered_node(&pool, "owner", address, false).await;
+        let mut hub = registered_node(&pool, "hub", hub_address, false).await;
+        trust_peer(&mut hub, &owner);
+        trust_peer(&mut owner, &hub);
+        let serve = |root: &std::path::Path, mut config: crate::config::Config| {
+            let mut state = state(root);
+            config.data.dir = root.join("data");
+            config.discord.owner_id = Some(200);
+            state.cluster_instance_id = config.cluster.instance_id.clone();
+            state.config = Arc::new(config);
+            state.pg_pool = Some(pool.clone());
+            state.health_registry = Some(registry.clone());
+            with_driver(root, state, SERVING, Fake::windows())
+        };
+        let owner = serve(roots[0].path(), owner);
+        let hub = serve(roots[1].path(), hub);
+        let created = send(
+            &owner,
+            "POST",
+            "/api/handoffs",
+            LOCAL,
+            &[],
+            card_request(true),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = json_body(created).await;
+        let id = created["close_id"].as_str().unwrap();
+        let screen = format!("/api/handoff/{id}/screen");
+        let foreground = roots[0].path().join("foreground");
+
+        let clear = "/api/channels/7896452/clear";
+        let idle = json!({"reason": "node move", "provider": "codex", "idle_family": [7_896_452]});
+        for (peer, by, sources) in [
+            (LOCAL, "hub", vec!["100.64.0.13"]),
+            (LOCAL, "stranger", vec![HUB_IP]),
+            (LOCAL, "hub", vec!["100.64.0.13, 100.64.0.11"]),
+            (LOCAL, "hub", vec![HUB_IP, HUB_IP]),
+            (OTHER_DEVICE, "hub", vec![HUB_IP]),
+            (OTHER_DEVICE, "hub", vec![]),
+        ] {
+            let mut headers = vec![
+                ("x-agentdesk-forwarded-by", by),
+                ("x-agentdesk-session-owner", "owner"),
+            ];
+            headers.extend(sources.iter().map(|source| ("x-forwarded-for", *source)));
+            let refused = send(&owner, "POST", clear, peer, &headers, idle.clone()).await;
+            assert_eq!(
+                json_body(refused).await["error"],
+                "unverified forwarded clear",
+                "{peer} {by} {sources:?}"
+            );
+            if sources.is_empty() {
+                continue;
+            }
+            let refused = send(&owner, "POST", &screen, peer, &headers, Value::Null).await;
+            assert_eq!(
+                refused.status(),
+                StatusCode::FORBIDDEN,
+                "{peer} {by} {sources:?}"
+            );
+        }
+        assert!(!foreground.exists());
+        let headers = [
+            ("x-agentdesk-forwarded-by", "hub"),
+            ("x-agentdesk-session-owner", "owner"),
+            ("x-forwarded-for", HUB_IP),
+        ];
+        let passed = send(&owner, "POST", clear, LOCAL, &headers, idle).await;
+        assert_eq!(passed.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            json_body(passed).await["error"],
+            "health registry unavailable in this runtime"
+        );
+
+        let proxied = owner
+            .layer(axum::middleware::map_request(
+                |mut request: Request<Body>| async move {
+                    let source = header::HeaderValue::from_static(HUB_IP);
+                    request.headers_mut().insert("x-forwarded-for", source);
+                    request
+                },
+            ))
+            .layer(axum::Extension(ConnectInfo(
+                LOCAL.parse::<std::net::SocketAddr>().unwrap(),
+            )));
+        let server = tokio::spawn(async move { axum::serve(listener, proxied).await.unwrap() });
+        let (status, opened) = open_card(&hub, id).await;
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        assert_eq!(std::fs::read_to_string(&foreground).unwrap(), "93");
+        let other = send(&hub, "POST", &screen, OTHER_DEVICE, &[], Value::Null).await;
+        assert_eq!(json_body(other).await["error"], "handoff_other_device");
+        assert_eq!(open_card(&hub, id).await.0, StatusCode::OK);
+        server.abort();
+        drop(hub);
+        pool.close().await;
+        db.drop().await;
+    }
+
     async fn create_link(app: &Router) -> axum::response::Response {
         create_card(app, false).await
     }
@@ -2327,6 +2501,8 @@ esac
 
     #[tokio::main(flavor = "current_thread")]
     async fn check_window_link_and_expiry() {
+        let _runtime =
+            crate::config::session_hosts::screen_test_support::Screen::new([(7_896_451, "claude")]);
         let root = tempfile::tempdir().unwrap();
         let (app, pool, db, capture, guards) = pg_app(root.path(), Fake::default()).await;
         let link = issue(&app).await;

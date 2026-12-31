@@ -215,7 +215,7 @@ async fn input_result_follows_the_live_owner_without_a_server_token_pg() {
 }
 
 #[cfg(unix)]
-async fn registered_node(
+pub(in crate::server::routes) async fn registered_node(
     pool: &sqlx::PgPool,
     id: &str,
     address: SocketAddr,
@@ -235,7 +235,10 @@ async fn registered_node(
 }
 
 #[cfg(unix)]
-fn trust_peer(receiver: &mut crate::config::Config, peer: &crate::config::Config) {
+pub(in crate::server::routes) fn trust_peer(
+    receiver: &mut crate::config::Config,
+    peer: &crate::config::Config,
+) {
     receiver.cluster.nodes.insert(
         peer.cluster.instance_id.clone().unwrap(),
         crate::config::ClusterNodeConfig {
@@ -278,6 +281,10 @@ async fn only_a_verified_forwarder_can_read_input_result_and_cannot_write_pg() {
         (
             Some(REMOTE),
             vec![by, owner, ("x-forwarded-for", "unknown")],
+        ),
+        (
+            Some("127.0.0.1:50000"),
+            vec![by, owner, ("x-forwarded-for", "100.64.0.11")],
         ),
         (
             Some(REMOTE),
@@ -613,6 +620,16 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     insert(&pool, "owed-agent", Some(&channel.to_string()), None).await;
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let uri = "/agents/owed-agent/input-result?origin_id=G-owed";
+    let (_, _other) = hold_inputs(
+        crate::domain::provider::ProviderKind::Codex,
+        channel,
+        &[(54, "G-other")],
+    )
+    .await;
+    let (status, other) =
+        local_get(&app, "/agents/owed-agent/input-result?origin_id=G-other").await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(other["consumption"], "accepted");
 
     let persistence =
         QueuePersistenceContext::new(&crate::domain::provider::ProviderKind::Claude, "", None);
@@ -1199,7 +1216,10 @@ async fn remote_delegation(stop: bool) {
                 "/api/automations/control",
                 axum::routing::post(control_automations),
             )
-            .with_state(caller);
+            .layer(axum::Extension(
+                crate::api_caller_observability::DashboardAction,
+            ))
+            .with_state(caller.clone());
         let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = http.local_addr().unwrap().port();
         let control = tokio::spawn(async move { axum::serve(http, api).await.unwrap() });
@@ -1395,6 +1415,51 @@ async fn remote_delegation(stop: bool) {
                 .count(),
             1
         );
+        for (request, dashboard) in [("next assignment", true), ("machine stop", false)] {
+            let response = if dashboard {
+                resumed.clone()
+            } else {
+                delegate("7340822", None, request).await
+            };
+            let origin = response["origin_id"].as_str().unwrap();
+            let (mut parts, _) = axum::http::Request::new(()).into_parts();
+            if dashboard {
+                parts
+                    .extensions
+                    .insert(crate::api_caller_observability::DashboardAction);
+            }
+            let (status, axum::Json(answer)) = control_automations(
+                axum::extract::State(caller.clone()),
+                parts,
+                Ok(axum::Json(
+                    serde_json::from_value(json!({
+                        "action":"stop","scope":"item","id":format!("delegation:{origin}")
+                    }))
+                    .unwrap(),
+                )),
+            )
+            .await
+            .unwrap();
+            assert!(status.is_success(), "{answer}");
+            assert!(
+                answer["results"].as_array().unwrap().iter().any(|row| {
+                    row["id"] == format!("delegation:{origin}")
+                        && row["result"] == "cancelled_before_start"
+                }),
+                "{answer}"
+            );
+            assert!(
+                queue_texts(&shared, channel)
+                    .await
+                    .iter()
+                    .all(|line| !line.contains(request))
+            );
+            let rows = crate::services::agents::delegation::delegation_rows(&pool, Some(origin))
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].user_stopped_until.is_some(), dashboard);
+        }
         control.abort();
     }
     server.abort();
@@ -2424,6 +2489,9 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let (cc, cdx) = (bound.to_string(), retried.to_string());
     seed(&pool, "threaded", Some(&cc), Some(&cdx)).await;
     let mut terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
+    terms.requester_channel = 7_340_920;
+    terms.requester_provider = "claude".into();
+    terms.next_check_at_ms = Some(chrono::Utc::now().timestamp_millis() - 1);
     let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
     let handoff = handoff.await.unwrap();
     let specialist = handoff.delegation.unwrap().origin.id();
@@ -2431,6 +2499,14 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         .await
         .unwrap();
     let (_, codex) = hold_inputs(Codex, retried, &[(66, specialist.as_str())]).await;
+    wake_overdue_delegations(&pool, None).await.unwrap();
+    let posts: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target='channel:7340920'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].contains("(1/3) · 진행 없음"));
     send_held(&codex, "codex", Vec::new()).await;
     let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
     let handoff = handoff.await.unwrap();
@@ -2510,6 +2586,9 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         let (asked, worker, card) = &edits[0];
         assert_eq!((*asked, *worker), (7_340_920, thread));
         assert_eq!(card["card"]["id"], "121");
+        assert_eq!(card["overdue"], true);
+        assert_eq!(card["overdue_count"], 0);
+        assert!(card["overdue_reason"].is_null());
         assert_eq!(card["hold"], true);
         assert_eq!(
             Some(request_stage_label(card)),

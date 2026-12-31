@@ -562,7 +562,7 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
         reconciler.confirm_joined(&shared, target.channel_id.get(), target.message_id.get()).await;
         let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[
             (target.channel_id.get(), crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui),
-        ]);
+        ]).with_screen();
         reconciler.note_confirmed_injection(&shared, &shared.provider, target, TurnViewIdentity::IntakeShared).await;
         let current = TurnViewOwner::for_message(target.channel_id, target.message_id, shared.restart.current_generation);
         assert!(reconciler.note_state(
@@ -1587,7 +1587,7 @@ mod screen_injection {
         let view = &shared.turn_view_reconciler;
         let target = target();
         let (channel, message) = (target.channel_id, target.message_id);
-        let _owned = force_channels(&[(channel.get(), ClaudeTui)]);
+        let _owned = force_channels(&[(channel.get(), ClaudeTui)]).with_screen();
         let visible = || snapshot_reactions(view, target);
         let only = |emoji| vec![expected(emoji, target.kind.identity_label())];
         let injected = || {
@@ -1676,6 +1676,10 @@ mod screen_injection {
     async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
         let shared = crate::services::chat::make_shared_data_for_tests();
         let target = target_with(100_000_000_078_330, 100_000_000_078_331);
+        let _screen = crate::config::session_hosts::screen_test_support::Screen::new([(
+            target.channel_id.get(),
+            "claude",
+        )]);
         assert!(!supervisor::observes(
             &shared.provider,
             target.channel_id.get()
@@ -2121,13 +2125,14 @@ async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
         vec![expected('📬', target.kind.identity_label())]
     );
     assert!(
-        note_intake_turn_started_current(
+        note_intake_turn_started_current_with_attempt(
             &shared,
             target.channel_id,
             target.message_id,
             "reg_7832_started",
         )
         .await
+        .delivered()
     );
     assert_eq!(
         snapshot_reactions(&shared.turn_view_reconciler, target),

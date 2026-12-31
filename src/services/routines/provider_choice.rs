@@ -49,7 +49,7 @@ impl AgentProviderChannels {
         preferred: Option<&ProviderKind>,
     ) -> Option<(ProviderKind, String)> {
         let matches = |channel: &str| channel_snowflake(channel) == Some(parent);
-        if let Some(channel) = self.bindings.sole_channel().filter(|id| matches(id)) {
+        if let Some(channel) = self.bindings.switchable_channel().filter(|id| matches(id)) {
             return self
                 .bindings
                 .provider_for_request(preferred, matches)

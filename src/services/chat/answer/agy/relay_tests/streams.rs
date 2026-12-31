@@ -313,7 +313,7 @@ impl Stream {
             .iter()
             .filter(|entry| {
                 matches!(&entry.record, Record::Accepted { action, .. }
-                    if action.key.starts_with("reply:"))
+                    if action.key.trim_start_matches("expired:").starts_with("reply:"))
             })
             .count()
     }
@@ -323,7 +323,12 @@ impl Stream {
         let replies: Vec<_> = journal
             .iter()
             .filter_map(|entry| match &entry.record {
-                Record::Accepted { action, .. } if action.key.starts_with("reply:") => {
+                Record::Accepted { action, .. }
+                    if action
+                        .key
+                        .trim_start_matches("expired:")
+                        .starts_with("reply:") =>
+                {
                     let frame: Value = serde_json::from_slice(&action.raw).unwrap();
                     Some((entry.span.start, frame))
                 }
@@ -923,7 +928,12 @@ async fn adapter_options_follow_advertised_capabilities() {
                     agent.end(id).await;
                 })
                 .await;
-            assert_eq!(matches!(done, Err(PromptFailure::Refused(_))), refused);
+            if refused {
+                assert!(
+                    matches!(done, Err(PromptFailure::SettingRefused(_))),
+                    "{done:?}"
+                );
+            }
             assert_eq!(done.is_ok(), !refused, "{done:?}");
             assert_eq!(seen.ready, !refused);
             let sent = stream.relay.accepted("session/prompt");
@@ -2874,3 +2884,5 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
     })
     .await;
 }
+
+mod refusal_tests;

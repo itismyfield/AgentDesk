@@ -12,8 +12,9 @@ impl RoutineStore {
     ) -> Result<ClaimedRoutineRun> {
         let run = Self::insert_running_run(tx, candidate, false).await?;
         sqlx::query(
-            "UPDATE routine_runs SET run_spec = jsonb_set(run_spec, '{scheduled_start}', 'true')
-             WHERE id = $1",
+            "UPDATE routine_runs rr SET run_spec = rr.run_spec || jsonb_build_object(
+                 'scheduled_start', TRUE, 'scheduled_for', EXTRACT(EPOCH FROM r.next_due_at))
+             FROM routines r WHERE rr.id = $1 AND r.id = rr.routine_id",
         )
         .bind(&run.run_id)
         .execute(&mut **tx)
@@ -89,6 +90,21 @@ impl RoutineStore {
                 .await
                 .map_err(|e| anyhow!("read routine run {run_id} spec: {e}"))?;
         Ok(spec.unwrap_or_default())
+    }
+
+    pub(in crate::services::routines) async fn run_card_details(
+        &self,
+        claimed: &ClaimedRoutineRun,
+    ) -> sqlx::Result<(Option<String>, chrono::DateTime<chrono::Utc>)> {
+        sqlx::query_as(concat!(
+            "SELECT d.value::jsonb->>'description', rr.started_at FROM routines r",
+            display_join!(),
+            "JOIN routine_runs rr ON rr.routine_id=r.id WHERE rr.id=$1 AND r.id=$2"
+        ))
+        .bind(&claimed.run_id)
+        .bind(&claimed.routine_id)
+        .fetch_one(&*self.pool)
+        .await
     }
 
     pub async fn run_delivery_spec(

@@ -1,4 +1,4 @@
-use crate::config::session_hosts::boot::{core_on, has_core_assignment};
+use crate::config::session_hosts::boot::{core_on, has_core_assignment, hosting_request};
 use crate::domain::{ids::ChannelId, provider::ProviderKind};
 use std::sync::OnceLock;
 
@@ -27,7 +27,7 @@ pub(crate) fn writer_kind(channel: u64) -> Option<RuntimeHandoffKind> {
 }
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
-    resolve_mode(channel, provider.as_str())
+    resolve_mode(channel, Some(provider))
 }
 
 pub(super) fn project_execution(channel: u64) -> bool {
@@ -38,8 +38,7 @@ pub(crate) fn project_status(channel: u64) -> Option<bool> {
     PROJECT.get().map_or(Some(false), |status| status(channel))
 }
 
-fn resolve_mode(channel: u64, provider: &str) -> Result<Mode, String> {
-    let agy = provider == "antigravity";
+fn resolve_mode(channel: u64, provider: Option<&ProviderKind>) -> Result<Mode, String> {
     let relation = relation(channel);
     let policy = match relation {
         Relation::Child { parent } if !has_core_assignment(channel, None) => parent,
@@ -50,6 +49,14 @@ fn resolve_mode(channel: u64, provider: &str) -> Result<Mode, String> {
         Some(home) => core_on(policy, home).is_none(),
         None => !has_core_assignment(policy, None),
     };
+    let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
+    let local = match provider {
+        Some(ProviderKind::Antigravity) => false,
+        Some(ProviderKind::Unsupported(_)) => true,
+        _ => hosting_request(provider.map(ProviderKind::as_str), Some(policy))
+            .is_some_and(|r| r.screen || !r.enabled),
+    };
+    let provider = provider.map_or("", ProviderKind::as_str);
     let project = project_execution(channel);
     let choices = choices();
     if let Some(error) = &choices.unread {
@@ -58,21 +65,31 @@ fn resolve_mode(channel: u64, provider: &str) -> Result<Mode, String> {
     let saved = |id| choices.modes.get(&id).cloned().unwrap_or(Ok(None));
     let moving = |id| choices.moving_for(id, provider)?.mode;
     let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
+    let pending = choices.moving_for(channel, provider);
+    let original = pending
+        .and_then(|m| m.resume.as_ref())
+        .and_then(|r| r.original.as_ref());
+    let bound = provider != "antigravity" && original.is_some();
     let live = choices
-        .live
-        .get(&(channel, provider.into()))
+        .live_for(channel, provider)
         .or_else(|| choices.live.get(&(channel, String::new())))
-        .map(|(_, mode)| *mode);
+        .map(|(_, mode)| *mode)
+        .or(bound.then_some(Mode::Tui));
     if let Some(mode) = moving(channel).or(live) {
         return Ok(mode);
     }
-    let selected = choices.selected.get(&channel);
-    if project || selected.is_some_and(|p| p != provider) {
+    if project
+        || !provider.is_empty()
+            && choices
+                .selected
+                .get(&channel)
+                .is_some_and(|p| p != provider)
+    {
         return Ok(Mode::Stream);
     }
-    let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
-    let default = Mode::running(agy || automatic);
-    match (own, relation) {
+    let default = Mode::running(automatic || !local);
+    let kept = pending.filter(|m| m.was_screen).map(|_| Mode::Tui);
+    match (own.or(kept), relation) {
         (Some(mode), _) => Ok(mode),
         (_, Relation::Unresolved) => Err("스레드의 부모 채널을 확인하지 못했어요.".into()),
         (_, Relation::Child { parent }) => {
@@ -99,8 +116,9 @@ pub fn relayed(channel: u64) -> bool {
     agy || resolve_mode(
         channel,
         match writer_kind(channel) {
-            Some(RuntimeHandoffKind::CodexTui) => "codex",
-            _ => "claude",
+            Some(RuntimeHandoffKind::CodexTui) => Some(&ProviderKind::Codex),
+            Some(RuntimeHandoffKind::ClaudeTui) => Some(&ProviderKind::Claude),
+            _ => None,
         },
     ) == Ok(Mode::Stream)
 }
@@ -139,12 +157,14 @@ pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
 }
 
 type HomeLookup = fn(u64) -> Option<(String, bool)>;
+type KnownChannels = fn() -> Option<std::collections::BTreeMap<u64, &'static str>>;
 
 pub(crate) static RELATION: OnceLock<fn(u64) -> Relation> = OnceLock::new();
 pub(crate) static PROJECT: OnceLock<fn(u64) -> Option<bool>> = OnceLock::new();
 pub(crate) static AGY: OnceLock<fn(u64) -> bool> = OnceLock::new();
 pub(crate) static EXECUTOR: OnceLock<fn(u64, &str) -> Option<String>> = OnceLock::new();
 pub(crate) static HOME: OnceLock<HomeLookup> = OnceLock::new();
+pub(crate) static KNOWN_CHANNELS: OnceLock<KnownChannels> = OnceLock::new();
 
 pub(crate) fn selected_home(id: u64) -> Option<String> {
     choices().homes.get(&id)?.1.clone()

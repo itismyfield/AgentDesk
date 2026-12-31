@@ -970,7 +970,8 @@ async fn move_thread_back(f: &Fixture, parent: u64, local: &str) {
         },
     );
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
-    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let _boot =
+        cutover::test_override::force_boot(BootChannels::validate(&config).unwrap()).with_screen();
     crate::config_live_reload::install(config);
     let child = f.channel.get();
     assert!(cutover::record_thread_child(
@@ -1198,7 +1199,7 @@ async fn queued_before_self_delivery_routes_at_the_front_then_starts_once_pg() {
     }))
     .unwrap();
     let boot = BootChannels::reboot_from_store_for_test(&config, f.root.path()).unwrap();
-    let _boot = force_boot(boot);
+    let _boot = force_boot(boot).with_screen();
     let (owner, _settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
     let at = (f.provider.clone(), f.channel);
     let _ = start_owner_front(&f.deps(), at, &raw, "operator".into(), owner).await;

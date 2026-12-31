@@ -144,7 +144,7 @@ pub(super) async fn end_session(
             HostedEnd::Ended | HostedEnd::Unconfirmed => return,
         }
     }
-    let row_end_confirmed = relayed
+    let row_end_confirmed = direct
         || endpoint.is_some()
         || ExecutionMode::for_channel(provider, channel) == ExecutionMode::NonTerminal;
     report.selector_only = !row_end_confirmed;
@@ -371,9 +371,7 @@ pub(super) async fn end_hosted(
             return unconfirmed(report);
         }
         if record.state != HostedState::Retired {
-            if agy_delivery::autonomous::has_running(channel, provider.as_str()) {
-                return unconfirmed(report);
-            }
+            agy_delivery::autonomous::stop_for(channel, provider.as_str()).await;
             if let Err(error) =
                 agy_delivery::retire_recorded(pool, &row, record, Scope::Ended).await
             {

@@ -158,13 +158,14 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.git("commit", "-qm", "role fixture")
         selected = profile()
         selected["features"].update(claude_agent={"kind": "secretary", "model": "sonnet", "role_file": source},
-                                    peer_agents=True)
+                                    codex_agent={"ask_permission": True}, peer_agents=True)
         declaration = self.home / "profile.json"
         declaration.write_text(json.dumps(selected))
         result = self.cli("prepare", self.worktree, "--profile", declaration, "--instance", self.instance_id)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         root = self.base / self.instance_id
         manifest = read_json(root / "manifest.json")
+        self.assertEqual(manifest["profile"]["features"]["codex_agent"], {"ask_permission": True})
         config = read_json(root / "config/agentdesk.yaml")
         default = build_config(root, profile(), manifest["api"]["port"], manifest["postgres"]["port"], self.instance_id)
         expected = copy.deepcopy(default)
@@ -208,6 +209,9 @@ class InstanceDeclarationTests(unittest.TestCase):
                 validate_profile({**selected, "features": {**selected["features"], "claude_agent": extra}})
         with self.assertRaises(InstanceError):
             validate_profile({**selected, "features": {**selected["features"], "peer_agents": 1}})
+        for extra in ({"ask_permission": "true"}, {"channel": "other"}):
+            with self.subTest(extra=extra), self.assertRaises(InstanceError):
+                validate_profile({**selected, "features": {**selected["features"], "codex_agent": extra}})
         link = "tests/fixtures/dev_instance_roles/linked.md"
         (self.worktree / link).parent.mkdir(parents=True)
         (self.worktree / link).symlink_to(self.worktree / "fixture")
@@ -222,9 +226,10 @@ class InstanceDeclarationTests(unittest.TestCase):
     def test_decisions_are_quiet_with_or_without_human_user(self):
         from scripts.dev_instance.config import build_config
 
-        for selected in (dict(profile(), human_user="900006"), profile()):
+        for selected in (dict(profile(), human_user="900006"), profile(), dict(profile(), name="tui-live-2")):
             validate_profile(selected)
             config = build_config(self.base / self.instance_id, selected, 18080, 25432, self.instance_id)
+            self.assertIs(config["discord"]["channel_ai_switch"], True)
             self.assertEqual(config["discord"].get("decisions", {}).get("quiet_categories"), [selected["category_id"]])
 
     def test_validate_accepts_yaml_config_after_clear(self):
@@ -547,6 +552,10 @@ for name in ('claude-agent-acp', 'codex-acp'):
         self.assertEqual(config["tui_o"]["turn"]["channels"], [900004, 900005])
         self.assertFalse(config["tui_o"]["writer"]["all_tui"])
         self.assertFalse(config["tui_o"]["turn"]["all_owned"])
+        for provider in ("claude", "codex"):
+            self.assertNotIn("runtime", config["providers"][provider])
+            agent = next(a for a in config["agents"] if provider in a["channels"])
+            self.assertNotIn("runtime", agent["channels"][provider])
         for key in ("herdr_turn_enabled", "herdr_codex_turn_enabled"):
             with self.subTest(key=key):
                 self.assertNotIn(key, config.get("runtime", {}))
@@ -865,6 +874,35 @@ for name in ('claude-agent-acp', 'codex-acp'):
             with self.assertRaisesRegex(InstanceError, "inherited database"):
                 child_environment(manifest, {key: ""})
 
+    def test_live_config_reload_accepts_only_display_default_changes(self):
+        display = {"tool_cards": {"default_level": "off", "default_thinking": False}}
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                self.instance_id = str(uuid.uuid4())
+                selected = profile()
+                if enabled:
+                    selected["features"]["config_hot_reload"] = True
+                manifest = self.prepare(selected)
+                path = self.base / self.instance_id / "config/agentdesk.yaml"
+                original = read_json(path)
+                self.assertIs(original["config_hot_reload"], enabled)
+
+                def check(tui_o, accepted, **other):
+                    path.write_text(json.dumps({**original, **other, "tui_o": {**original["tui_o"], **tui_o}}))
+                    if accepted:
+                        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+                    else:
+                        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+                            validate(self.base, self.instance_id, {})
+
+                check(display, enabled)
+                check({"tool_cards": {"default_level": "off"}}, enabled)
+                check({}, True)
+                check({"tool_cards": {"enabled": False}}, False)
+                check({"tool_cards": {**display["tool_cards"], "enabled": False}}, False)
+                check(display, False, config_hot_reload=not enabled)
+                check(display, False, server={**original["server"], "port": 1})
+
     def test_manifest_config_and_receipt_tampering_cannot_change_targets(self):
         self.prepare()
         root = self.base / self.instance_id
@@ -944,11 +982,11 @@ for name in ('claude-agent-acp', 'codex-acp'):
                 "provider": provider, "home": home, "env": {},
             })
             self.assertEqual(org["provider_auth_primary_profiles"][provider], named)
-            self.assertEqual(org["agents"][provider]["auth_profile"], named)
-            self.assertEqual(org["channels"]["by_id"][channel]["auth_profile"], named)
+            self.assertNotIn("auth_profile", org["agents"][provider])
+            self.assertNotIn("auth_profile", org["channels"]["by_id"][channel])
             agent = next(item for item in config["agents"] if item["provider"] == provider)
-            self.assertEqual(agent["auth_profile"], named)
-            self.assertEqual(agent["channels"][provider]["auth_profile"], named)
+            self.assertNotIn("auth_profile", agent)
+            self.assertNotIn("auth_profile", agent["channels"][provider])
             self.assertEqual(list(Path(home).iterdir()), [], "independent auth remains unprepared")
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
 

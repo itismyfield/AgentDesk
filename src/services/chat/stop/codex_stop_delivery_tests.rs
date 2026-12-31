@@ -545,7 +545,8 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
             let _hosts = crate::config::session_hosts::force_for_test(
                 Some(NODE),
                 &[(case.channel.get(), NODE)],
-            );
+            )
+            .with_screen();
             let stop = runtime.block_on(crate::services::chat::stop::judged_stop::begin_user_stop(
                 &case.shared,
                 &case.provider,
@@ -658,7 +659,8 @@ fn stop_restarted_turns(surfaces: &[&str]) {
             } else {
                 &configured[..]
             };
-            let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), configured);
+            let _hosts =
+                crate::config::session_hosts::force_for_test(Some(NODE), configured).with_screen();
             let _relation = match surface {
                 "held" => Some(Relation::Unresolved),
                 "unreadable" => Some(Relation::NotChild),

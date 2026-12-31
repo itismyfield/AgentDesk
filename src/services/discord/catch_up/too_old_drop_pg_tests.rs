@@ -75,7 +75,8 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
         .into_iter()
         .enumerate()
     {
-        let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let channel = ChannelId::new(4_453_004 + index as u64);
         {
             let mut settings = shared.settings.write().await;

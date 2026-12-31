@@ -326,6 +326,7 @@ impl Readiness {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn hosted_under(&self, channel: u64, gate: &Arc<OwnershipGate>) -> bool {
         let live = locked(&self.live);
         live.get(&channel)

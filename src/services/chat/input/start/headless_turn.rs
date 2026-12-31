@@ -189,7 +189,7 @@ pub async fn start_reserved_headless_turn_admitted(
             .await
             .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
         && bound
-            .sole_channel()
+            .switchable_channel()
             .is_some_and(|id| crate::config::channel_snowflake(id) == Some(target_channel.get()))
     {
         provider = shared.provider.clone();
@@ -238,13 +238,6 @@ pub async fn start_reserved_headless_turn_admitted(
         return Ok(outcome);
     }
     let local_channel = early_thread_parent.as_ref().map_or(channel_id, |p| p.0);
-    let recorded_candidate = replay_request.recorded_candidate()?;
-    let recorded_ready = recorded_candidate.is_some();
-    if reservation.agy_compact && !recorded_ready {
-        return Err(HeadlessTurnStartError::InvalidTarget(
-            "agy recorded writer unavailable".into(),
-        ));
-    }
     let cold_parent_name = early_thread_parent
         .as_ref()
         .and_then(|(_, name)| name.as_deref())
@@ -271,19 +264,21 @@ pub async fn start_reserved_headless_turn_admitted(
         Some(_) => &channel_name_hint,
         None => &resolved_channel_name_for_session,
     };
-    let refusal = async || {
-        replay_request.host_refusal(
-            replay_request
-                .refusal(planned_name.as_deref(), cold_parent_name, initial_mode)
-                .await,
-            recorded_ready,
-            local_channel,
-        )
-    };
+    let refusal = replay_request
+        .refusal(planned_name.as_deref(), cold_parent_name, initial_mode)
+        .await;
+    let recorded_candidate = replay_request.recorded_candidate()?;
+    let recorded_ready = recorded_candidate.is_some();
+    if reservation.agy_compact && !recorded_ready {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            "agy recorded writer unavailable".into(),
+        ));
+    }
+    let refusal = replay_request.host_refusal(refusal, recorded_ready, local_channel);
     let http_input = reservation.http_input;
     let mut queue_only = false;
-    if !prepared_hosted && let Some(refusal) = refusal().await {
-        if http_input && refusal == crate::services::turn_host::HostedRefusal::OWriterNotReady {
+    if !prepared_hosted && let Some(refusal) = &refusal {
+        if http_input && *refusal == crate::services::turn_host::HostedRefusal::OWriterNotReady {
             queue_only = true;
         } else {
             #[cfg(unix)]
@@ -324,7 +319,7 @@ pub async fn start_reserved_headless_turn_admitted(
     {
         return outcome;
     }
-    if prepared_hosted && let Some(refusal) = refusal().await {
+    if prepared_hosted && let Some(refusal) = refusal {
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
     if queue_only {

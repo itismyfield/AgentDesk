@@ -1,18 +1,18 @@
 stateDiagram-v2
     state ChannelAI {
-        %% src/db/agents.rs:392
+        %% src/db/agents.rs:826
         [*] --> Idle: 첫 선택 또는 첫 수신 때 부모의 현재 AI 또는 기본 AI를 저장
-        %% src/services/discord/connect/gateway_runtime/command_guard.rs:539, src/db/agents.rs:497
+        %% src/services/discord/connect/gateway_runtime/command_guard.rs:539, src/db/agents.rs:965
         Idle --> Idle: 대상 준비와 선택 저장 후 유휴 이관 완료
-        %% src/db/postgres/agent_sync.rs:32, src/db/agents.rs:373, src/services/tui_o/channel_policy.rs:201
-        Idle --> Draining: 설정의 기본 AI가 달라지면 기존 기록을 보존하고 채팅 전환과 같은 선택 저장
+        %% src/db/agents.rs:387, src/db/agents.rs:403, src/services/tui_o/channel_policy.rs:201
+        Idle --> Draining: 기본 AI를 변경하거나 직접 다시 지정하면 기록을 보존하고 선택 저장
         %% src/services/chat/input/start/provider_dispatch/owner_input.rs:1005
         Idle --> Running: 선택한 AI가 새 입력을 시작
         %% src/services/chat/input/busy_send.rs:178, src/services/chat/queue/input_owner/drive.rs:867, src/services/chat/input/start/provider_dispatch/owner_input/acp_input.rs:77
         Running --> Running: 현재 턴 합류 확인 또는 대기
-        %% src/db/agents.rs:578, src/services/chat/queue/input_owner/drive.rs:867, src/services/chat/input/start/provider_dispatch/owner_input/acp_input.rs:77
+        %% src/db/agents.rs:1066, src/services/chat/queue/input_owner/drive.rs:867, src/services/chat/input/start/provider_dispatch/owner_input/acp_input.rs:77
         Running --> Running: 다른 AI의 새 결과가 있으면 대기 순서를 유지하고 합류 보류
-        %% src/services/chat/prompt/channel_recent_context.rs:428, src/db/agents.rs:511
+        %% src/services/chat/prompt/channel_recent_context.rs:428, src/db/agents.rs:999
         Idle --> Running: 다음 글의 입력에 아직 못 본 결과 인용
         %% src/services/session_host/thread_host.rs:168, src/services/tui_o/cutover/intake_route.rs:45
         Running --> Running: 부모 위치가 바뀌어도 선택한 AI의 실행 위치로 조회와 중지 전달
@@ -20,15 +20,15 @@ stateDiagram-v2
         Running --> Idle: 선택을 유지하고 답 완료
         %% src/services/chat/input/start/provider_dispatch/start_failure.rs:159
         Running --> Idle: 입력을 준비할 수 없는 사유를 알리고 실패 확정
-        %% src/db/agents.rs:360, src/services/discord/connect/gateway_runtime/command_guard.rs:587
+        %% src/db/agents.rs:762, src/services/discord/connect/gateway_runtime/command_guard.rs:587
         Running --> Draining: 선택을 저장하고 이전 AI가 답을 마칠 때까지 대기
-        %% src/db/agents.rs:373, src/services/chat/answer/agy/boot_recovery.rs:208
+        %% src/db/agents.rs:403, src/services/chat/answer/agy/boot_recovery.rs:208
         Running --> Recovering: 답 도중 기본 AI를 바꿔 재시작하면 이전 AI의 답부터 복구
-        %% src/services/chat/queue/input_owner/ingress.rs:849, src/services/turn_orchestrator/queued_head/v2.rs:715
+        %% src/services/chat/queue/input_owner/ingress.rs:923, src/services/turn_orchestrator/queued_head/v2.rs:715
         Draining --> Draining: 이전 AI의 로그인 대기와 미전송 재시작 요청을 정리하고 대기 글을 순서대로 이관
-        %% src/services/chat/queue/input_owner/ingress.rs:975, src/db/agents.rs:497
-        Draining --> Idle: 채널별 완료 신호로 수신 노드가 이관을 마치고 각 노드의 새 AI 대기열 깨우기
-        %% src/db/agents.rs:571, src/services/chat/input/start/intake_turn.rs:596
+        %% src/services/chat/queue/input_owner/ingress.rs:892, src/services/chat/queue/input_owner/ingress.rs:993, src/db/agents.rs:965
+        Draining --> Idle: 이전 답이 끝났거나 이전 봇을 설정에서 뺐으면 수신 노드가 이관을 마치고 새 AI 대기열 깨우기
+        %% src/db/agents.rs:1053, src/services/chat/input/start/intake_turn.rs:596
         Idle --> ThreadFolder: 담당이 바뀐 일반 스레드의 첫 입력 또는 재시작
         %% src/services/chat/input/start/intake_turn.rs:640, src/services/maintenance/jobs/worktree_orphan_sweep.rs:234
         ThreadFolder --> Running: 같은 컴퓨터에서 앞 AI의 일이 끝나고 폴더가 남으면 미커밋 파일과 함께 이어받음
@@ -38,17 +38,17 @@ stateDiagram-v2
         Draining --> Recovering: 전환 중 수신 연결 교체
         %% src/services/chat/recovery/session_reader.rs:162
         Running --> Recovering: 수신 연결 소실 또는 시작 여부 불명 또는 일시적 준비 실패
-        %% src/services/chat/recovery/boot/queued.rs:182, src/services/chat/queue/input_owner/ingress.rs:849
+        %% src/services/chat/recovery/boot/queued.rs:182, src/services/chat/queue/input_owner/ingress.rs:836
         Recovering --> Draining: 저장된 부모와 이전 AI 및 미결 대기 글 확인
         %% src/services/agy_acp/relay/recorded_turn.rs:360, src/services/chat/answer/agy/autonomous.rs:73
         Recovering --> Running: 진행 중인 턴 확인
-        %% src/db/agents.rs:468, src/services/chat/queue/input_owner/ingress.rs:979
+        %% src/db/agents.rs:1060, src/services/chat/queue/input_owner/ingress.rs:988
         Recovering --> Draining: 이전 AI가 답하는 동안 새 AI의 입력 보류
-        %% src/services/chat/queue/input_owner/ingress.rs:979
+        %% src/services/chat/queue/input_owner/ingress.rs:988
         Recovering --> Idle: 완료 영수증 확인 후 대기 재개
         %% src/services/chat/answer/agy/autonomous.rs:147
         Resting --> Reporting: 백그라운드 작업의 독립 응답
-        %% src/services/chat/answer/agy/projection.rs:500, src/db/agents.rs:511
+        %% src/services/chat/answer/agy/projection.rs:500, src/db/agents.rs:999
         Reporting --> Resting: 원래 봇 게시 확인과 다른 AI의 읽기 표시
         %% src/services/chat/actions/control.rs:195, src/services/chat/answer/agy/projection.rs:603
         Reporting --> ResetPending: 초기화가 예약된 대화의 게시 완료

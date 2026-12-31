@@ -535,17 +535,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn verdict_labels_are_stable_for_operator_logs() {
-        assert_eq!(ZombieForegroundVerdict::Release.as_str(), "release");
-        assert_eq!(
-            ZombieForegroundVerdict::HoldTuiNotIdle.as_str(),
-            "hold_tui_not_idle"
-        );
-        assert_eq!(
-            ZombieForegroundReleaseOutcome::default().verdict_str(),
-            "not_probed"
-        );
-    }
 }

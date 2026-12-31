@@ -79,6 +79,10 @@ fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
         .block_on(async {
             let shared = super::super::make_shared_data_for_tests();
             let channel = ChannelId::new(5_340_113);
+            let _screen = crate::config::session_hosts::screen_test_support::Screen::new([(
+                channel.get(),
+                "claude",
+            )]);
             let token = test_turn::start(&shared, channel, 51, "turn-a").await;
             let captured = capture_turn(&shared, &ProviderKind::Claude, channel)
                 .await
@@ -161,6 +165,10 @@ fn m2_natural_a_then_b_late_settlement_preserves_b() {
         .block_on(async {
             let shared = super::super::make_shared_data_for_tests();
             let channel = ChannelId::new(5_340_116);
+            let _screen = crate::config::session_hosts::screen_test_support::Screen::new([(
+                channel.get(),
+                "claude",
+            )]);
             let token_a = test_turn::start(&shared, channel, 51, "turn-a").await;
             let captured = capture_turn(&shared, &ProviderKind::Claude, channel)
                 .await
@@ -308,6 +316,8 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
                     }
                     + if real { 10 } else { 0 },
             );
+            let _screen =
+                crate::config::session_hosts::screen_test_support::Screen::both(channel.get());
             let first = start_rowless(&shared, channel, message, None).await;
             if provider == ProviderKind::Antigravity {
                 reserve_agy(
@@ -417,6 +427,10 @@ async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
     let shared = super::super::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let (a, b) = (ChannelId::new(9_054_100), ChannelId::new(9_054_200));
+    let _screen = crate::config::session_hosts::screen_test_support::Screen::new([
+        (a.get(), "claude"),
+        (b.get(), "claude"),
+    ]);
     let a_token = start_rowless(&shared, a, 51, None).await;
     let b_token = start_rowless(&shared, b, 52, None).await;
     let captured_a = capture_turn(&shared, &provider, a).await.unwrap();
@@ -474,6 +488,8 @@ async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
 async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
     let shared = super::super::make_shared_data_for_tests();
     let channel = ChannelId::new(10_184_002);
+    let _screen =
+        crate::config::session_hosts::screen_test_support::Screen::new([(channel.get(), "claude")]);
     let provider = ProviderKind::Claude;
     let mailbox = shared.mailbox(channel);
     let original = start_rowless(&shared, channel, 51, Some("expired")).await;
@@ -504,6 +520,8 @@ async fn settling_a_turn_of_a_purged_channel_leaves_no_mailbox_behind() {
     use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
     let shared = super::super::make_shared_data_for_tests();
     let channel = ChannelId::new(10_184_003);
+    let _screen =
+        crate::config::session_hosts::screen_test_support::Screen::new([(channel.get(), "claude")]);
     let provider = ProviderKind::Claude;
     let token = start_rowless(&shared, channel, 51, Some("purged")).await;
     let turn = capture_turn(&shared, &provider, channel).await.unwrap();
@@ -993,6 +1011,7 @@ mod external_adoption {
         let id = THREAD.to_string();
         let moved = TerminalMove {
             provider: String::new(),
+            was_screen: false,
             host: "rex".into(),
             resume: None,
             mode: None,

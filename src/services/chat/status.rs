@@ -57,8 +57,8 @@ pub use super::watch::supervisor::tests::seed_presence_for_tests;
 pub use super::watch::supervisor::{status as turn_presence_status, turn_busy};
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
-pub use headless_turn::HttpStart;
 pub use headless_turn::start_headless_agent_turn;
+pub use headless_turn::{HttpStart, RotationHold};
 pub use mailbox::{MailboxExecution, purge_idle_channel_mailbox_registry_entry};
 pub use presence_unknown::attach_turn_presence_unknown;
 #[cfg(any(test, feature = "test-support"))]

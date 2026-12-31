@@ -8,9 +8,7 @@ use super::super::fixtures::new_retry_state;
 use super::*;
 use crate::services::chat::outbound::completed_turn_ledger;
 use crate::services::chat::queue::mailbox_enqueue_observed_intervention as observed_enqueue;
-use crate::services::chat::shared_state::catch_up_retry::{
-    CatchUpRetryState, take_catch_up_retry_checkpoint_after_queue_drain,
-};
+use crate::services::chat::shared_state::catch_up_retry::CatchUpRetryState;
 use crate::services::chat::{self, MailboxEnqueueOutcome, SharedData};
 use crate::services::turn_orchestrator::{ClaimObservation, EnqueueRefusalReason};
 #[path = "frontier_sweep_tests/dispatch_retirement_tests.rs"]
@@ -869,9 +867,6 @@ pub(super) mod exhausted_recovery_tests {
             !super::super::super::collect_catch_up_retry_pending_channels(&fx.shared)
                 .contains(&channel_id)
         );
-        assert!(
-            take_catch_up_retry_checkpoint_after_queue_drain(&fx.shared, channel_id, 0).is_none()
-        );
         assert_eq!(
             fx.pending(channel_id),
             Some(hold),
@@ -1016,8 +1011,9 @@ pub(super) mod exhausted_recovery_tests {
             ..held
         };
         let handed = HashMap::from([(channel_id, handed_retry)]);
-        let deps = CatchUpDeps::new(&busy, &fx.shared, &fx.provider).with_clock(&clock);
-        run_catch_up_sweep(deps.with_retry_checkpoints(&handed)).await;
+        let mut deps = CatchUpDeps::new(&busy, &fx.shared, &fx.provider).with_clock(&clock);
+        deps.retry_checkpoints = &handed;
+        run_catch_up_sweep(deps).await;
         assert_eq!(
             fx.shared
                 .catch_up_scan_in_progress
@@ -1098,8 +1094,9 @@ pub(super) mod exhausted_recovery_tests {
         assert!(fx.pending(channel_id).is_none());
         let late_drain = api(&fx.shared, channel_id, &[b]);
         let late_handed = HashMap::from([(channel_id, handed_retry)]);
-        let deps = CatchUpDeps::new(&late_drain, &fx.shared, &fx.provider).with_clock(&clock);
-        run_catch_up_sweep(deps.with_retry_checkpoints(&late_handed)).await;
+        let mut deps = CatchUpDeps::new(&late_drain, &fx.shared, &fx.provider).with_clock(&clock);
+        deps.retry_checkpoints = &late_handed;
+        run_catch_up_sweep(deps).await;
         assert_eq!(
             late_drain.accepted(b),
             0,

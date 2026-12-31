@@ -2,7 +2,8 @@ use super::*;
 
 pub mod fallback_route;
 
-pub(super) async fn route(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRouterDecision {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn route(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRouterDecision {
     if let Err(reason) = fallback_route::check_attached(pool, ctx.channel_id).await {
         return IntakeRouterDecision::Blocked { reason };
     }

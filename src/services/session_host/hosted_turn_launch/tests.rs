@@ -38,7 +38,7 @@ use crate::services::hosted_launch::{
 use crate::services::runtime_store::channel_prefs::terminals;
 use crate::services::session_host::hosted::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::registry::session_core_rig_tests::{
-    CoreSession, FakeCore, World, boot_config,
+    CoreSession, FakeCore, World, boot_with_runtime,
 };
 use crate::services::session_host::surface_policy::{
     ForcedRelation, Relation, force_relation_for_test,
@@ -52,7 +52,7 @@ use crate::services::session_host::{
 use crate::services::session_transition::{
     SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
 };
-use crate::services::tui_o::cutover::test_override::force_channels;
+use crate::services::tui_o::cutover::test_override::{force_channels, shared_channels};
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::store::spool::{Cursor, source_key};
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -78,6 +78,10 @@ enum TranscriptStart {
     Init,
 }
 
+fn admit_under(root: &Path) -> ForcedAdmission {
+    force_for_test(Admission::new(true, Some(root.join("admission-off"))))
+}
+
 pub struct Rig {
     pub channel: u64,
     parent: Option<(u64, ForcedRelation)>,
@@ -95,7 +99,9 @@ pub struct Rig {
     locks: SessionTransitionLocks,
     hooks: broadcast::Sender<HookEvent>,
     _endpoint: HookEndpointGuard,
+    _hosting: crate::services::provider_hosting::ForcedHosting,
     _forced: (ForcedSessionHosts, ForcedAdmission, Vec<TestEnvVarGuard>),
+    boot: Arc<crate::config::Config>,
     _db: TestPostgresDb,
     root: TestRuntimeRootGuard,
 }
@@ -111,7 +117,7 @@ impl Rig {
         channel: u64,
         parent: Option<u64>,
     ) -> Self {
-        let rig = Self::vacant(host, provider, channel, parent).await;
+        let rig = Self::vacant(host, provider, channel, parent, Some("tui")).await;
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                    discord_token_hash, channel_id)
@@ -132,6 +138,7 @@ impl Rig {
         provider: ProviderKind,
         channel: u64,
         parent: Option<u64>,
+        runtime: Option<&str>,
     ) -> Self {
         let configured = parent.unwrap_or(channel).to_string();
         let root = TestRuntimeRootGuard::with_env_lock();
@@ -161,13 +168,11 @@ impl Rig {
             core.world().pid = Some(std::process::id());
         }
         let [hc, rex] = &cores;
-        let boot = boot_config((NODE, &configured, &provider), host, &[hc, rex]);
+        let boot = boot_with_runtime((NODE, &configured, &provider), host, &[hc, rex], runtime);
+        let hosting = crate::services::provider_hosting::ForcedHosting::install(&boot);
         let forced = (
             force_config_for_test(&boot),
-            force_for_test(Admission::new(
-                true,
-                Some(root.path().join("admission-off")),
-            )),
+            admit_under(root.path()),
             environment,
         );
         let db = TestPostgresDb::create().await;
@@ -201,8 +206,23 @@ impl Rig {
             hooks: broadcast::channel(16).0,
             _endpoint: hook_server::publish_hook_endpoint("http://127.0.0.1:9".into()),
             _forced: forced,
+            boot: Arc::new(boot),
+            _hosting: hosting,
             _db: db,
             root,
+        }
+    }
+
+    pub fn thread_installer(&self) -> impl Fn() + Send + Sync + 'static + use<> {
+        let (boot, root) = (self.boot.clone(), self.root.path().to_owned());
+        let (channel, parent) = (self.channel, self.parent.as_ref().map(|(id, _)| *id));
+        let channels = shared_channels();
+        move || {
+            std::mem::forget((force_config_for_test(&boot), admit_under(&root), channels()));
+            std::mem::forget(
+                parent.map(|parent| force_relation_for_test(channel, Relation::Child { parent })),
+            );
+            events::set_test_root(Some(&root));
         }
     }
 
@@ -1834,9 +1854,7 @@ pub mod bind_resume {
     use crate::services::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
     use crate::services::session_host::hosted::external_probe;
     use crate::services::session_host::terminal_switch::{Switch, restore_choices};
-    use crate::services::tui_o::cutover::test_override::{
-        ChannelsGuard, force_candidates, shared_channels,
-    };
+    use crate::services::tui_o::cutover::test_override::{ChannelsGuard, force_candidates};
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::shadow::ShadowProvider;
     use crate::services::tui_o::writer::activation::ActivationFacts;
@@ -1993,7 +2011,9 @@ pub mod bind_resume {
         kind: HostKind,
         channel: u64,
     ) -> (Rig, PathBuf, Writer) {
-        let rig = Rig::vacant(kind, provider.clone(), channel, Some(1141400)).await;
+        let rig = Rig::vacant(kind, provider.clone(), channel, Some(1141400), None).await;
+        let mode = || crate::services::session_host::surface_policy::mode(&provider, channel);
+        assert_eq!(mode(), Ok(Mode::Stream));
         let path = match provider {
             ProviderKind::Claude => {
                 let path = claude_transcript_path(&rig.home, ID, Some(&rig.home)).unwrap();
@@ -2043,6 +2063,7 @@ pub mod bind_resume {
             .unwrap();
         tx.commit().await.unwrap();
         restore_choices(&rig.pool).await.unwrap();
+        assert_eq!(mode(), Ok(Mode::Tui));
         let writer = Writer::start(&rig).await;
         rig.answers();
         (rig, path, writer)

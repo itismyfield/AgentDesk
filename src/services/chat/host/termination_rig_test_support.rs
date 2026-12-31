@@ -71,6 +71,7 @@ pub struct P11TerminationRig {
     pub core: FakeCore,
     record: HostedExecution,
     channel: u64,
+    _screen: crate::config::session_hosts::screen_test_support::Screen,
 }
 impl P11TerminationRig {
     pub fn boot(channel: u64) -> Self {
@@ -89,6 +90,7 @@ impl P11TerminationRig {
             core,
             record,
             channel,
+            _screen: crate::config::session_hosts::screen_test_support::Screen::both(channel),
         }
     }
 

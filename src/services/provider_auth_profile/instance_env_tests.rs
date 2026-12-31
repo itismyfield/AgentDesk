@@ -163,7 +163,9 @@ fn test_instance_provider_snapshot_survives_marker_removal_and_refuses_home_drif
             use crate::config::TestEnvVarGuard as Guard;
             let overlay = overlay(ProviderKind::Claude);
             assert_eq!(
-                crate::services::platform::binary_resolver::prepared_runtime_path(),
+                crate::config::test_instance::environment::runtime_path()
+                    .unwrap()
+                    .map(std::ffi::OsStr::new),
                 Some(std::ffi::OsStr::new(&std::env::var("PATH").unwrap()))
             );
             let _home = Guard::set_value_after_shared_test_env_lock(
@@ -172,7 +174,12 @@ fn test_instance_provider_snapshot_survives_marker_removal_and_refuses_home_drif
             );
             let _marker = Guard::remove_after_shared_test_env_lock("AGENTDESK_TEST_MANIFEST");
             assert!(crate::config::test_instance::requested());
-            assert!(crate::services::platform::binary_resolver::prepared_runtime_path().is_none());
+            assert!(
+                crate::config::test_instance::environment::runtime_path()
+                    .ok()
+                    .flatten()
+                    .is_none()
+            );
             assert!(crate::services::platform::merged_runtime_path().is_none());
             assert!(
                 crate::services::platform::binary_resolver::runtime_command("/bin/false").is_err()
@@ -205,9 +212,13 @@ fn test_instance_restart_discovery_reads_only_declared_provider_homes() {
         || {
             use crate::services::claude_tui::transcript_tail::claude_transcript_path;
             use crate::services::codex_tui::rollout_tail::{
-                find_rollout_by_session_id, find_rollout_by_session_id_under,
+                default_codex_sessions_dir, find_rollout_by_session_id_under,
             };
             let instance = crate::config::test_instance::current().unwrap().unwrap();
+            let discover = |id: &str| {
+                default_codex_sessions_dir()
+                    .and_then(|root| find_rollout_by_session_id_under(&root, id))
+            };
             let session = "c48f4954-32b9-4d48-b2eb-bcf7eb2a35a1";
             let named = instance
                 .root
@@ -219,7 +230,7 @@ fn test_instance_restart_discovery_reads_only_declared_provider_homes() {
                     .unwrap();
             }
             assert_eq!(
-                find_rollout_by_session_id(session),
+                discover(session),
                 Some(named.join(format!("rollout-{session}.jsonl")))
             );
             assert!(find_rollout_by_session_id_under(&foreign, session).is_none());
@@ -228,13 +239,13 @@ fn test_instance_restart_discovery_reads_only_declared_provider_homes() {
             std::fs::rename(&owned, &saved).unwrap();
             std::os::unix::fs::symlink(foreign.join(format!("rollout-{session}.jsonl")), &owned)
                 .unwrap();
-            assert!(find_rollout_by_session_id(session).is_none());
+            assert!(discover(session).is_none());
             std::fs::remove_file(&owned).unwrap();
             std::fs::rename(&saved, &owned).unwrap();
             let nested = "00112233-4455-4677-8899-aabbccddeeff";
             std::fs::write(foreign.join(format!("rollout-{nested}.jsonl")), b"{}\n").unwrap();
             std::os::unix::fs::symlink(&foreign, named.join("foreign-date")).unwrap();
-            assert!(find_rollout_by_session_id(nested).is_none());
+            assert!(discover(nested).is_none());
             std::fs::remove_file(named.join("foreign-date")).unwrap();
 
             let claude = overlay(ProviderKind::Claude).home.unwrap();
@@ -272,7 +283,7 @@ fn test_instance_restart_discovery_reads_only_declared_provider_homes() {
                 "CODEX_HOME",
                 &foreign,
             );
-            assert!(find_rollout_by_session_id(session).is_none());
+            assert!(discover(session).is_none());
         },
     );
 }

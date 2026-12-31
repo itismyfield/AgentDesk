@@ -6,7 +6,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::definition::{
-    Candidate, Criterion, DEFAULT_CLASS, Definition, OutputKind, Stage, ToolCall,
+    Candidate, Criterion, DEFAULT_CLASS, Definition, LandingRules, OutputKind, Stage, ToolCall,
+    WorkspaceConfig,
 };
 use crate::domain::decision_options::AskOption;
 
@@ -232,6 +233,13 @@ impl Failure {
 }
 
 impl Executor {
+    pub fn landing_rules<'a>(&self, by: &'a WorkspaceConfig) -> Option<&'a LandingRules> {
+        let tool = self.tool()?;
+        by.landing_rules
+            .as_ref()
+            .filter(|rules| rules.tools.contains(tool))
+    }
+
     pub fn tool(&self) -> Option<&String> {
         match self {
             Self::Tool(call) => Some(&call.tool),
@@ -267,12 +275,29 @@ impl Run {
         self.picked = Some(draft);
     }
 
+    pub(super) fn sent_back_by_person(&self) -> bool {
+        let mut failures = self.failures.iter().flatten();
+        let asked = self.revoked_at.is_some() || failures.any(|by| by.from.is_none());
+        self.ended(Outcome::Rejected) && !self.accepted() && asked
+    }
+
     pub fn taken_as_best(&self) -> bool {
         self.accepted() && self.accepted_by == Some(self.id)
     }
 
     pub fn ended(&self, outcome: Outcome) -> bool {
         self.outcome == Some(outcome)
+    }
+
+    pub fn stop_reason(&self) -> Option<String> {
+        let verdict = self.verdict.as_ref();
+        let Some((verdict, key)) = verdict.and_then(|by| Some((by, by.choice.as_ref()?))) else {
+            return self.evidence["error"].as_str().map(str::to_owned);
+        };
+        let mut options = self.input.ask.iter().flat_map(|ask| &ask.options);
+        let option = options.find(|by| by.key.as_ref().unwrap_or(&by.label) == key)?;
+        let said = [Some(&*option.label), verdict.comment.as_deref()];
+        Some(said.into_iter().flatten().collect::<Vec<_>>().join(": "))
     }
 
     pub fn begun(&self) -> bool {

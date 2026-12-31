@@ -252,6 +252,7 @@ async fn restarted_unresolved_clear(
             use crate::services::session_host::{HostKind, thread_host};
             let mut note = TerminalMove {
                 provider: String::new(),
+                was_screen: false,
                 host: HostKind::HerdrCore.as_str().into(),
                 resume: Some(EffortResume {
                     original: None,
@@ -430,7 +431,6 @@ async fn restarted_unresolved_clear(
                     &ProviderKind::Claude,
                     key.channel_id,
                     "7",
-                    Vec::new(),
                 )
                 .await
                 .unwrap()

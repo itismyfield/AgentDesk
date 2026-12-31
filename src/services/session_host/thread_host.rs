@@ -61,6 +61,7 @@ pub fn begin_for(
         resume,
         mode,
         provider,
+        was_screen: false,
     };
     changing().switching.insert(channel, moving);
 }
@@ -75,22 +76,22 @@ pub fn switching_to(channel: u64, mode: Mode) -> Option<HostKind> {
     target.mode.is_none_or(|m| m == mode).then_some(target.host)
 }
 
-fn chosen_host(channel: u64, parent: Option<u64>, provider: Option<&str>) -> Option<HostKind> {
+fn chosen_host(
+    channel: u64,
+    parent: Option<u64>,
+    provider: Option<&str>,
+) -> Option<(HostKind, bool)> {
     let choices = choices();
     let provider = provider.unwrap_or_default();
     let moving = |id| choices.moving_for(id, provider).map(|m| m.host);
     let saved = |id| choices.saved.get(&id).copied();
-    let live = parent.and_then(|_| {
-        choices
-            .live
-            .get(&(channel, provider.into()))
-            .map(|entry| entry.0)
-    });
+    let live = parent.and_then(|_| choices.live_for(channel, provider).map(|entry| entry.0));
     let inherited = || moving(parent?).or(saved(parent?));
     moving(channel)
         .or(live)
         .or(saved(channel))
-        .or_else(inherited)
+        .map(|host| (host, false))
+        .or_else(|| Some((inherited()?, true)))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -236,9 +237,16 @@ fn policy_for(
     let mut endpoint = match (chosen, configured) {
         (None, None) => return PolicyHost::Unconfigured,
         (None, Some(endpoint)) => endpoint,
-        (Some(host), Some(endpoint)) if endpoint.host == host => endpoint,
-        (Some(host), _) => match local_cores().into_iter().find(|core| core.host == host) {
+        (Some((host, _)), Some(endpoint)) if endpoint.host == host => endpoint,
+        (Some((host, inherited)), base) => match local_cores()
+            .into_iter()
+            .find(|core| core.host == host)
+        {
             Some(core) => core,
+            None if inherited && super::surface_policy::project_execution(channel) => match base {
+                Some(endpoint) => endpoint,
+                None => return PolicyHost::Unconfigured,
+            },
             None => return PolicyHost::Unknown("선택한 세션은 다른 컴퓨터에서 실행돼요"),
         },
     };

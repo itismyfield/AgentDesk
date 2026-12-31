@@ -1,5 +1,5 @@
 use super::receipt::Disposition;
-use super::write::{self, CanonicalInput, WriteError};
+use super::write::{CanonicalInput, WriteError};
 use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -30,7 +30,7 @@ fn input(key: &str, channel: &str, sources: &[&str]) -> CanonicalInput {
 }
 
 async fn register(pool: &PgPool, request: &CanonicalInput) -> i64 {
-    let receipt = write::register_or_reuse(pool, request, "node-a")
+    let receipt = super::register_tests::register(pool, request, "node-a")
         .await
         .expect("register receipt");
     assert_eq!(receipt.disposition, Disposition::RegisteredNotStarted);
@@ -176,7 +176,7 @@ async fn a_source_of_a_started_request_is_not_registered_again_pg() {
     start(&pool, &input("started-elsewhere", "chan", &["m9"])).await;
     let overlapping = input("overlapping", "chan", &["m3", "m9"]);
     assert!(matches!(
-        write::register_or_reuse(&pool, &overlapping, "node-a").await,
+        super::register_tests::register(&pool, &overlapping, "node-a").await,
         Err(WriteError::Fenced(message)) if message.contains("already started")
     ));
     finish(fixture, pool).await;

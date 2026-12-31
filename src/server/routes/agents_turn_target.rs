@@ -381,6 +381,12 @@ async fn prepare_resolved(
 
 #[async_trait::async_trait]
 impl RequesterWaker for HealthRegistry {
+    async fn refresh_routine_cards(&self, pool: &sqlx::PgPool) -> Result<bool, String> {
+        crate::services::chat::delegation_card::refresh_routine_cards(self, pool)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     async fn edit(
         &self,
         origin: &crate::services::agents::delegation::DelegationOrigin,
@@ -449,7 +455,7 @@ pub async fn resolve_agent_turn_target(
     };
 
     let thread = channel_override.filter(|raw| !channel_override_is_allowed(raw, &bindings));
-    if bindings.sole_channel().is_some()
+    if bindings.switchable_channel().is_some()
         && let Some(channel) = thread
             .and_then(|raw| raw.parse::<u64>().ok())
             .filter(|id| *id != 0)

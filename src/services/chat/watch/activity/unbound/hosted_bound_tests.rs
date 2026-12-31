@@ -206,7 +206,8 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     seed_row(&rig, &name, Case::Admitted).await;
     let parent = id + 1_000;
     let hosts =
-        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")])
+            .with_screen();
     let relation = force_relation_for_test(id, Relation::Child { parent });
     let path = rig.root.path().join("thread.jsonl");
     std::fs::write(&path, b"{}\n").unwrap();
@@ -537,7 +538,8 @@ async fn restarted_nameless_channel_without_a_session_row_reads_no_session_pg() 
         let _hosts = crate::config::session_hosts::force_for_test(
             Some("test-node"),
             &[(parent, "test-node")],
-        );
+        )
+        .with_screen();
         let _relation = thread.then(|| force_relation_for_test(id, Relation::Child { parent }));
         unname(&rig, parent);
         let _rest = thread_rest(id, parent).await;
@@ -636,7 +638,8 @@ async fn routine_thread(id: u64, run: Option<&str>) -> RoutineThread {
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     let parent = id + 1_000;
     let hosts =
-        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")])
+            .with_screen();
     let relation = force_relation_for_test(id, Relation::Child { parent });
     unname(&rig, parent);
     let routine = ProviderKind::Claude.build_tmux_session_name(&format!("routine-probe-{id}"));
@@ -786,10 +789,13 @@ fn presence_runtime(id: u64) -> tokio::runtime::Runtime {
         .enable_all()
         .max_blocking_threads(1)
         .on_thread_start(move || {
-            std::mem::forget(crate::config::session_hosts::force_for_test(
-                Some("test-node"),
-                &[(id, "test-node")],
-            ));
+            std::mem::forget(
+                crate::config::session_hosts::force_for_test(
+                    Some("test-node"),
+                    &[(id, "test-node")],
+                )
+                .with_screen(),
+            );
             let root = crate::config::runtime_root();
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(root.as_deref());
         })
@@ -960,7 +966,7 @@ async fn open_osc_thread(
         core.kind(),
         &[core],
     );
-    let hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let hosts = crate::config::session_hosts::force_config_for_test(&config).with_screen();
     let relation = force_relation_for_test(id, Relation::Child { parent });
     admit_hosted_execution(&name, "restarted");
     publish_restarted_source(id, &name, &path);

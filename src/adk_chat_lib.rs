@@ -513,8 +513,6 @@ pub mod services {
         pub use bot_runtime::Data;
         pub use bot_runtime::advance_last_message_checkpoint;
         #[cfg(any(test, feature = "test-support"))]
-        pub use bot_runtime::check_deferred_restart;
-        #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::increment_counter;
         pub use bot_runtime::{Error, increment_global_active};
         use mailbox_probe::mailbox_has_blocking_active_turn_or_unreachable;
@@ -572,15 +570,11 @@ pub mod services {
         pub(in crate::services) use shared_state::SessionOverrideState;
         pub use state::SharedData;
         use std::collections::HashMap;
-        #[cfg(any(test, feature = "test-support"))]
-        use std::fs;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
         #[cfg(any(test, feature = "test-support"))]
         pub use synthetic_id::INTERNAL_MESSAGE_ID_START;
-        #[cfg(any(test, feature = "test-support"))]
-        pub use synthetic_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;
     }
 }
 

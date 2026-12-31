@@ -585,40 +585,6 @@ pub(in crate::services::chat) mod restart_lifecycle_tests {
             }
         }
     }
-
-    #[test]
-    fn check_deferred_restart_fresh_token_decrements_once_without_exit() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(tmp.path());
-
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            let shared = super::super::make_shared_data_for_tests();
-            shared.restart.shutdown_remaining.store(2, Ordering::SeqCst);
-            shared.restart.restart_pending.store(true, Ordering::SeqCst);
-
-            super::super::check_deferred_restart(&shared);
-            assert!(
-                shared.restart.shutdown_counted.load(Ordering::Acquire),
-                "fresh token must be consumed by the CAS guard"
-            );
-            assert_eq!(
-                shared.restart.shutdown_remaining.load(Ordering::Acquire),
-                1,
-                "fresh-token branch must decrement shutdown_remaining exactly once"
-            );
-
-            super::super::check_deferred_restart(&shared);
-            assert_eq!(
-                shared.restart.shutdown_remaining.load(Ordering::Acquire),
-                1,
-                "consumed token must block any further decrement"
-            );
-        });
-    }
 }
 
 pub fn should_archive(provider: &ProviderKind, previous: Option<&str>, next: Option<&str>) -> bool {

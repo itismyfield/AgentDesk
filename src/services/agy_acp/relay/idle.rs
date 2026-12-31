@@ -82,7 +82,7 @@ impl Activity {
         }
     }
 
-    fn has_open_prompt(&self) -> bool {
+    pub(super) fn has_open_prompt(&self) -> bool {
         self.outgoing
             .values()
             .any(|kind| matches!(kind, Outgoing::Prompt(_)))

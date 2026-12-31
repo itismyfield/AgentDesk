@@ -22,6 +22,194 @@ const MISSED: [&str; 4] = [
 ];
 
 #[tokio::test]
+async fn lane_uses_the_completed_turn_and_finishes_archiving_a_deleted_thread_pg() {
+    for provider in ["claude", "codex"] {
+        check_lane(provider, "REVIEW_DONE\n조건을 확인했습니다.").await;
+    }
+    for (provider, case) in [
+        ("claude", "timeout"),
+        ("codex", "timeout"),
+        ("codex", "NO_REPLY"),
+        ("codex", "deny"),
+    ] {
+        check_lane(provider, case).await;
+    }
+}
+
+async fn check_lane(provider: &str, output: &str) {
+    use crate::db::projects::events;
+    use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::agy_acp::{dialect::Dialect, relay::output::TurnOutput};
+    use crate::services::chat::agy_delivery::TranscriptMetadata;
+
+    let mut world = World::open().await;
+    world.channels(json!({"codex":"4343"})).await;
+    let _repo = world.repository();
+    let head = world::git(world.tools.path().join("repo"), "rev-parse HEAD");
+    world
+        .shaped(
+            "code",
+            json!({"agent":"lab-agent","provider":provider}),
+            |body| {
+                body["pipeline"]["stages"]
+                    .as_array_mut()
+                    .unwrap()
+                    .truncate(1);
+            },
+        )
+        .await;
+    let server = world.serve(SOON);
+    let item = json!({"id":"audit","title":"검토","priority":"1","body":"변경된 조건을 확인하세요.",
+        "input":{"lane":{"key":"audit","role":"review","provider":provider,"head":head}},
+        "acceptance":[{"id":"done","text":"검토 결과를 받는다."}]});
+    world.site.done("POST", "/projects/code/items", item).await;
+    let first = world.turn().await;
+    assert!(first.prompt.contains("변경된 조건을 확인하세요."));
+    assert!(!first.prompt.contains("agentdesk project"));
+    let id = first.origin.strip_prefix("project-run:").unwrap();
+    let path = format!("/project-runs/{id}");
+    let run = world.until(&path, "run", |r| r["state"] == "started").await;
+    let early = json!({"token":run["evidence"]["token"],"report":{"status":"ok"}});
+    world
+        .site
+        .send("POST", &format!("{path}/result"), early)
+        .await
+        .refused(409, "lane_turn");
+    let more = json!({"run":id,"turn":first.origin,"seq":1,"lane":"send","text":"누락된 항목도 확인하세요."});
+    world
+        .site
+        .done("POST", "/projects/code/items/audit/actions", more)
+        .await;
+    let db = world.site.pool.clone();
+    let pool = &db;
+    let finish = async |turn: &world::Turn, outcome: TerminalOutcome| {
+        let receipt = TurnReceipt {
+            turn_id: &turn.origin,
+            channel_id: &turn.channel.to_string(),
+            agent_id: Some("lab-agent"),
+            provider: &turn.provider,
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &[turn.origin.clone()],
+            outcome,
+            confirmed_at: Utc::now(),
+        };
+        record_turn_receipt(pool, &receipt).await.unwrap();
+    };
+    finish(&first, TerminalOutcome::Completed).await;
+    let turn = world.turn().await;
+    assert_eq!(turn.channel, first.channel);
+    assert!(turn.prompt.contains("누락된 항목도 확인하세요."));
+    assert!(!turn.prompt.contains("agentdesk project"));
+    let timeout = output == "timeout";
+    let denied = output == "deny";
+    let save =
+        async |turn: &world::Turn,
+               body: &str,
+               events: &[crate::db::session_transcripts::SessionTranscriptEvent]| {
+            persist_turn_db(
+                Some(pool),
+                PersistSessionTranscript {
+                    turn_id: &turn.origin,
+                    session_key: None,
+                    channel_id: Some(&turn.channel.to_string()),
+                    provider: Some(&turn.provider),
+                    agent_id: Some("lab-agent"),
+                    user_message: &turn.prompt,
+                    assistant_message: body,
+                    events,
+                    duration_ms: None,
+                    turn_started_at_millis: None,
+                },
+            )
+            .await
+            .unwrap();
+        };
+    let expired = [crate::db::session_transcripts::SessionTranscriptEvent::permission_timeout()];
+    let turn = if timeout {
+        world
+            .until(&path, "run", |r| r["evidence"]["turn_id"] == turn.origin)
+            .await;
+        let late =
+            json!({"run":id,"turn":turn.origin,"seq":2,"lane":"send","text":"끊긴 뒤에 할 일"});
+        world
+            .site
+            .done("POST", "/projects/code/items/audit/actions", late)
+            .await;
+        save(&turn, "", &expired).await;
+        finish(&turn, TerminalOutcome::Failed).await;
+        let next = world.turn().await;
+        assert_eq!(next.channel, turn.channel);
+        assert_ne!(next.origin, turn.origin);
+        assert!(next.prompt.contains("답이 없어 거절됐다. 거절된 일은 하지 않고, 다른 방법이나 다른 도구로 돌려서도 하지 않는다. 남은 지시를 이어 하고, 못 한 것을 결과에 적는다"));
+        assert_eq!(next.prompt.matches("끊긴 뒤에 할 일").count(), 1);
+        next
+    } else {
+        turn
+    };
+    world.deleted.store(turn.channel, Ordering::SeqCst);
+    let mut stream = TurnOutput::default();
+    stream.dialect = Dialect::named(&turn.provider).unwrap();
+    let chunk = |id: &str, text: &str| {
+        json!({
+            "sessionUpdate":"agent_message_chunk", "messageId":id,
+            "content":{"type":"text","text":text}
+        })
+    };
+    stream.observe_update_for_test(&chunk("progress", "확인 중입니다."));
+    let (marker, rest) = output.split_at(3);
+    stream.observe_update_for_test(&chunk("final", marker));
+    stream.observe_update_for_test(&chunk("final", rest));
+    stream.observe_update_for_test(&json!({
+        "sessionUpdate":"tool_call", "toolCallId":"last", "kind":"read",
+        "title":"Read", "status":"completed"
+    }));
+    let events = TranscriptMetadata::completed_events_for_test(&stream);
+    let outcome = if timeout {
+        save(&turn, "", &expired).await;
+        TerminalOutcome::Failed
+    } else if denied {
+        TerminalOutcome::Cancelled
+    } else {
+        save(&turn, &stream.body, &events).await;
+        TerminalOutcome::Completed
+    };
+    let archived = async || {
+        events::list(pool, "code", Some("lane_archived"), 0)
+            .await
+            .unwrap()
+    };
+    assert!(archived().await.is_empty());
+    finish(&turn, outcome).await;
+    let done = world.until(&path, "run", |r| r["state"] == "settled").await;
+    if output == "NO_REPLY" || timeout || denied {
+        let item = world.status("code", "audit", "failed").await;
+        assert_eq!(item["status_reason"]["error"], done["evidence"]["error"]);
+        assert_eq!(
+            done["evidence"]["error"],
+            if timeout {
+                "권한 요청에 두 번째로 답이 없어 레인을 멈췄습니다."
+            } else {
+                "레인의 최종 답변이 없습니다."
+            }
+        );
+    } else {
+        assert_eq!(done["verdict"]["report"]["measures"]["lane_output"], output);
+        assert_eq!(done["verdict"]["report"]["outputs"]["doc"], "REVIEW_DONE");
+    }
+    let once = async || match archived().await.len() {
+        1 => Ok(()),
+        n => Err(n.to_string()),
+    };
+    poll_within(once, WAIT_CAP, "deleted lane thread")
+        .await
+        .unwrap();
+    assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
     let mut world = World::open().await;
     let server = world.serve(FALLBACK);
@@ -273,6 +461,13 @@ async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg
         world.add("code", id, "초안").await;
     }
     let (first, then) = (refused("first").await, refused("then").await);
+    let card = world.site.get("/projects/code/items/first").await;
+    assert_eq!(card["item"]["phases"][0]["kind"], "retry_after", "{card}");
+    let pending = card["item"]["pending"]["text"].as_str().unwrap_or_default();
+    assert!(
+        pending.contains("시작하지 못했어요") && pending.contains("Missing Permissions"),
+        "{card}"
+    );
 
     let path = "/projects/code/items/then";
     let revision = world.site.get(path).await["item"]["revision"].take();
@@ -1098,7 +1293,7 @@ async fn assigned_project_thread_waits_before_consuming_and_respects_existing_ow
 #[tokio::test]
 async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg() {
     use crate::services::cluster::node_registry::register_boot_for_tests;
-    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+    use crate::services::codex::{CodexLaunchOptions, tui_option_args};
     let agy = json!({"agent":"lab-agent","provider":"antigravity","model":"gemini-pro"});
     for (node, writer) in [
         ("wsl", codex()),
@@ -1176,10 +1371,11 @@ async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg()
         };
         match turn.provider.as_str() {
             "codex" => {
-                let args = build_codex_tui_args(
+                let args = tui_option_args(
                     &CodexLaunchOptions::new("")
                         .with_model(model.as_deref())
                         .with_reasoning_effort(effort.as_deref()),
+                    false,
                 );
                 assert!(has(&args, "-m", "gpt-6.3-astra"));
                 assert!(has(&args, "-c", r#"model_reasoning_effort="high""#));
@@ -2786,6 +2982,116 @@ async fn a_node_without_the_tool_file_leaves_the_run_unclaimed_pg() {
     let server = world.serve(SOON);
     assert_eq!(world.steps("code", "first").await, PASSED);
     world.called("write-first", 1).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn joined_runner_finishes_an_item_with_only_the_published_settings_pg() {
+    use crate::config::{ClusterRole, TestEnvVarGuard};
+    use crate::domain::provider::ProviderKind;
+    use crate::services::cluster::node_registry::register_boot_for_tests;
+    use crate::services::settings::join;
+    use adk_runtime::services::{org_catalog, provider_auth_profile, runtime_store};
+
+    let world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!(["here"])).await;
+    let home = world.tools.path().canonicalize().unwrap();
+    let _home = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
+    let org = runtime_store::org_schema_path().unwrap();
+    assert!(org.starts_with(world.tools.path()));
+    std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+    let mut hub = (*world.site.config).clone();
+    hub.cluster.enabled = true;
+    hub.cluster.role = ClusterRole::Hub;
+    let local = |id| provider_auth_profile::extra_account_home(&ProviderKind::Codex, id).unwrap();
+    let schema = json!({
+        "version":1, "agents":{},
+        "provider_auth_profiles":{
+            "main":{"provider":"codex","home":local("main")},
+            "spare":{"provider":"codex","home":local("spare")},
+            "build":{"provider":"codex","home":local("build"),"env":{"OPENAI_API_KEY":"private-fixture"}},
+            "review":{"provider":"claude","cswap_account":"reviewer"}
+        },
+        "provider_auth_primary_profiles":{"codex":"main"},
+        "provider_auth_fallbacks":{
+            "codex":{"fallback_profile":"spare","priority":["build","default"]},
+            "claude":{"project_profiles":["review"]}
+        }
+    });
+    std::fs::write(org, schema.to_string()).unwrap();
+    let pool = &world.site.pool;
+    join::publish(pool, &hub).await.unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let _runner = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", empty.path());
+    let mut runner = Config::default();
+    runner.cluster.enabled = true;
+    runner.cluster.role = ClusterRole::Runner;
+    runner.cluster.instance_id = Some(world.node.into());
+    let joined = join::read(pool, world.node).await.unwrap();
+    let supplement = |runner: &mut Config| {
+        joined
+            .fill(runner, &empty.path().join("agentdesk.yaml"))
+            .unwrap();
+        let raw = std::fs::read_to_string(empty.path().join("org.yaml")).unwrap();
+        assert!(!raw.contains("private-fixture"));
+        org_catalog::AuthCatalogSnapshot::from(org_catalog::parse_org_schema(&raw).unwrap())
+    };
+    let auth = supplement(&mut runner);
+    assert_eq!(
+        auth.fallback_policies["claude"].project_profiles,
+        ["review"]
+    );
+    let primary = auth.primary_profiles.get("codex").map(String::as_str);
+    let launch = provider_auth_profile::resolve(ProviderKind::Codex, primary, None, &auth.profiles)
+        .expect("합류 직후에도 Codex 기본 계정으로 세션을 띄울 수 있어야 한다");
+    assert!(launch.is_default());
+    assert!(primary.is_none());
+    assert!(!auth.profiles.contains_key("main"));
+    assert!(!auth.profiles.contains_key("build"));
+    assert!(!auth.fallback_policies.contains_key("codex"));
+
+    let main = local("main");
+    let build = local("build");
+    assert!(main.starts_with(empty.path()) && build.starts_with(empty.path()));
+    std::fs::create_dir_all(&main).unwrap();
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("auth.json"), "{}").unwrap();
+    let auth = supplement(&mut runner);
+    assert!(!auth.profiles.contains_key("main"));
+    assert!(!auth.primary_profiles.contains_key("codex"));
+    assert_eq!(auth.profiles["build"].home.as_deref(), build.to_str());
+    assert!(auth.profiles["build"].env.is_empty());
+    assert!(!auth.fallback_policies.contains_key("codex"));
+
+    std::fs::write(main.join("auth.json"), "{}").unwrap();
+    let auth = supplement(&mut runner);
+    assert_eq!(auth.primary_profiles["codex"], "main");
+    assert!(!auth.fallback_policies.contains_key("codex"));
+    let spare = local("spare");
+    assert!(spare.starts_with(empty.path()));
+    std::fs::create_dir_all(&spare).unwrap();
+    std::fs::write(spare.join("auth.json"), "{}").unwrap();
+    let auth = supplement(&mut runner);
+    assert_eq!(
+        auth.fallback_policies["codex"].fallback_profile.as_deref(),
+        Some("spare")
+    );
+    assert_eq!(
+        auth.fallback_policies["codex"].priority,
+        ["build", "default"]
+    );
+    let primary = auth.primary_profiles.get("codex").map(String::as_str);
+    let launch =
+        provider_auth_profile::resolve(ProviderKind::Codex, primary, None, &auth.profiles).unwrap();
+    assert_eq!(launch.home.as_ref(), Some(&main));
+    register_boot_for_tests(pool, &runner, ClusterRole::Runner)
+        .await
+        .unwrap();
+    install(runner);
+    let server = world.serve(SOON);
+    world.project("code", headless()).await;
+    world.add("code", "joined", "초안").await;
+    assert_eq!(world.steps("code", "joined").await, PASSED);
+    world.called("write-joined", 1).await;
     world.close(server).await;
 }
 

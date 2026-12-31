@@ -10,10 +10,6 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
     observe_tail(path, false)
 }
 
-pub(super) fn observe_running(path: &Path) -> TuiTurnState {
-    observe_tail(path, true)
-}
-
 pub(crate) fn claude_idle_without_marker(path: &Path) -> bool {
     crate::services::claude::hosted_unanswered_stop::or_idle(path, |path| {
         window(path, decides_running)
@@ -70,13 +66,7 @@ fn window(
             && complete
                 .iter()
                 .map(ClaudeRecord::new)
-                .find(|row| {
-                    !row.sidechain
-                        && (matches!(row.kind, Kind::User | Kind::CompactBoundary)
-                            || row
-                                .turn_state()
-                                .is_some_and(|state| state != TuiTurnState::Unknown))
-                })
+                .find(|row| row.activity())
                 .is_some_and(IdleCompaction::fragment)
         {
             return None;
@@ -191,6 +181,25 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
         close_confirmed |= confirmed;
     }
     window.window_covers_file.then_some(false)
+}
+
+pub(super) fn last_activity(records: impl Iterator<Item = Value>) -> Option<Value> {
+    use CompactionStep::*;
+    let mut compaction = IdleCompaction::default();
+    let (mut last, mut before) = (None, None);
+    for raw in records {
+        let row = ClaudeRecord::new(&raw);
+        match compaction.step(row) {
+            Open if raw["compactMetadata"]["trigger"] == "auto" => before = Some(last.take()),
+            Inside if row.kind == Kind::User || row.idle_metadata() => {}
+            Closed => last = before.take().unwrap_or(last),
+            _ => before = None,
+        }
+        if row.activity() && (!row.compact_summary || last.is_some()) {
+            last = Some(raw);
+        }
+    }
+    last
 }
 
 #[derive(Default)]
@@ -441,6 +450,13 @@ impl<'a> ClaudeRecord<'a> {
         self.kind.turn_state(self.interrupted())
     }
 
+    fn activity(self) -> bool {
+        self.kind == Kind::CompactBoundary && !self.sidechain
+            || self
+                .turn_state()
+                .is_some_and(|state| state != TuiTurnState::Unknown)
+    }
+
     pub(crate) fn turn_end(self) -> bool {
         self.kind == Kind::Result || self.kind.reply_close() || self.interrupted()
     }
@@ -554,6 +570,10 @@ impl<'a> ClaudeRecord<'a> {
         match self.kind {
             FileHistory | LastPrompt | QueueOperation | Mode | PermissionMode | Metadata
             | Informational => true,
+            Other => matches!(
+                self.raw["type"].as_str(),
+                Some("derived-from" | "data-flow-records")
+            ),
             Attachment => {
                 let attachment = &self.raw["attachment"];
                 match attachment["type"].as_str() {
@@ -569,6 +589,7 @@ impl<'a> ClaudeRecord<'a> {
                         | "queued_command"
                         | "file"
                         | "compact_file_reference"
+                        | "deferred_tools_delta"
                         | "invoked_skills",
                     ) => true,
                     _ => false,

@@ -32,6 +32,7 @@ node tests/talk.ts 2500
 | 글 생성 응답 유실·편집 실패·삭제 제한 | 새 글 중복 없이 복구, 마지막 편집 한 번 재시도, 만료 글 삭제와 입장 분리 | `voice_chat_recovers_one_lost_creation_and_the_last_edit`, `voice_chat_retries_the_final_patch_at_shutdown`, `voice_expired_post_delete_limit_does_not_delay_the_next_call` |
 | 끝인사, 질문 뒤 진행 안내 | 진행 뒤에도 마지막 질문을 기억하고 끝인사를 한 번 들려줌 | `voice_question_survives_progress_in_the_shared_record`, `voice_limits_end_the_call` |
 | 시간벌기 문구 | 말끝에서 4초가 지나도 답 글이 없을 때만 하나, 멈춤 요청에는 없음, 묶음을 다 돌 때까지 되풀이하지 않음 | `voice_waiting_phrase_plays_once_only_after_four_silent_seconds_and_goes_round_its_whole_group`, `voice_ready_answer_is_not_held_back_by_a_waiting_phrase` |
+| 말끝 확인 중에 미리 만든 답 | 말끝이 애매해도 확정되면 바로 들려줌, 말이 이어지면 앞 답은 소리·글로 나가지 않고 이어진 말에 한 번 답함 | `voice_answer_is_heard_within_three_seconds_even_when_the_ending_is_unsure`, `voice_speculative_classification_cannot_dispatch_after_continuation_or_lost_authority` |
 | 끼어들기 | 맞장구 뒤 다시 끊겨도 송신한 문장을 순서대로 채팅과 다음 분류·답에 반영 | `voice_interrupted_reply_reaches_chat_and_the_next_question_in_spoken_order` |
 | 여러 문장이 든 합성 묶음 | 조각을 합쳐 송신 비율로 추정한 문장까지 기록하고 전체 길이를 모르면 첫 문장만 기록 | `an interrupted clip keeps every sentence already sent`, `streamed text is acknowledged only after all audio and the final marker are sent` |
 | 첫 질문과 작업 접수 | 첫 비대상·맞장구에도 답함, 접수는 수신을 확인한 뒤 한 번 | `voice_first_owner_question_gets_answered`, `voice_handoff_is_claimed_only_after_the_receipt` |

@@ -338,6 +338,33 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self
     }
 
+    pub(super) fn answers(
+        &self,
+        starting: Option<i64>,
+        finished: &mut Option<super::pieces::FinishedAnswer>,
+    ) {
+        if let Some(start) = starting {
+            self.port.answer_event(self.channel, start, None);
+        }
+        if let Some((start, through_ms, (key, index, text))) = finished.as_ref()
+            && let Some((_, record)) = self.store.ledger().latest_piece(key, *index)
+            && let Some(id) = match record.outcome {
+                Some(PieceOutcome::Posted(id)) => Some(id),
+                _ => self.receipts.message(record),
+            }
+        {
+            let posted = super::PostedAnswer {
+                id,
+                text: text.clone(),
+                through_ms: *through_ms,
+                origin: None,
+                after_turn_id: None,
+            };
+            self.port.answer_event(self.channel, *start, Some(posted));
+            *finished = None;
+        }
+    }
+
     pub(super) fn stopping(&self) -> bool {
         self.repost_stops.iter().any(|stop| *stop.borrow())
     }

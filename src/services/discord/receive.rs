@@ -541,6 +541,9 @@ pub async fn handle_event(
             if !authorized {
                 return Ok(());
             }
+            if !is_allowed_bot {
+                crate::services::chat::button_cards::auto::received(data.shared.pg_pool.as_ref(), channel_id, original).await;
+            }
             use crate::services::cluster::intake_turn::IntakePromptOrigin;
             let prompt_origin = if is_allowed_bot_sender {
                 IntakePromptOrigin::Unknown
@@ -593,7 +596,7 @@ pub async fn handle_event(
             let mut attachment_local_permit = None;
             let mut admitted_attachment_submission = None;
             if !attachments.is_empty() {
-                let reply_context = build_reply_context(&ctx.http, data.shared.pg_pool.as_ref(), channel_id, new_message).await;
+                let reply_context = build_reply_context(&ctx.http, channel_id, new_message).await;
                 let submission = new_submission(
                     crate::services::chat::input::IntakeOrigin::RawAttachment,
                     text,
@@ -717,7 +720,7 @@ pub async fn handle_event(
 
             let reply_context = match admitted_attachment_submission {
                 Some(admitted) => admitted.request.reply_context,
-                None => build_reply_context(&ctx.http, data.shared.pg_pool.as_ref(), channel_id, new_message).await,
+                None => build_reply_context(&ctx.http, channel_id, new_message).await,
             };
             let author = &new_message.author;
             let nick = new_message.member.as_ref().and_then(|member| member.nick.as_deref());

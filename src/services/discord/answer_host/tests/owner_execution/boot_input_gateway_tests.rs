@@ -93,7 +93,10 @@ async fn resumed_unpublished_home(
     let boot = cutover::boot_snapshot()
         .unwrap()
         .adopted(crate::services::tui_o::channel_policy::Adoption::Committed);
-    (publish, (cutover::test_override::force_boot(boot), home))
+    (
+        publish,
+        (cutover::test_override::force_boot(boot).with_screen(), home),
+    )
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1028,7 +1031,7 @@ async fn assert_startup_custody(f: &mut Fixture, initial_read_timeout: bool) {
     let snapshot = cutover::boot_snapshot().unwrap();
     snapshot.install_execution(f.channel, None);
     let boot = snapshot.adopted(crate::services::tui_o::channel_policy::Adoption::Committed);
-    let _boot = cutover::test_override::force_boot(boot);
+    let _boot = cutover::test_override::force_boot(boot).with_screen();
     let snapshot = cutover::boot_snapshot().unwrap();
     if initial_read_timeout {
         snapshot.install_execution_observation(
@@ -1125,7 +1128,8 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 stop_fixture_writer(f).await;
                 let snapshot = cutover::boot_snapshot().unwrap();
                 let _boot =
-                    cutover::test_override::force_boot(snapshot.adopted(Adoption::Committed));
+                    cutover::test_override::force_boot(snapshot.adopted(Adoption::Committed))
+                        .with_screen();
                 let root = crate::config::runtime_root().unwrap();
                 let store = root.join(STORE_DIR_NAME);
                 if after_activation {
@@ -1807,7 +1811,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                                 .try_iter()
                                 .filter(|event| {
                                     matches!(event, RootRecoveryDriveEvent::Handoff(id, Err(error))
-                                if *id == f.message && error == input::TRANSIENT_HELD)
+                                if *id == f.message && error == "NotSent(\"intake_transient_held\")")
                                 })
                                 .count();
                             (held >= 2)

@@ -51,13 +51,18 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::for_turn(turn_lease(7, 100))
+    }
+
+    fn for_turn(lease: TurnLease) -> Self {
+        let key = lease.key;
         let root = tempfile::tempdir().unwrap();
         let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
             .unwrap()
             .unwrap();
         let now = chrono::Utc::now();
         let era = store
-            .begin_fixture_era(&[7], now, |channel| {
+            .begin_fixture_era(&[key.destination.get()], now, |channel| {
                 Ok(Initialized {
                     initial_binding_seq: None,
                     channel,
@@ -69,8 +74,6 @@ impl Fixture {
                 })
             })
             .unwrap();
-        let lease = turn_lease(7, 100);
-        let key = lease.key;
         let gate = OwnershipGate::default();
         gate.acquired();
         Self {
@@ -88,7 +91,10 @@ impl Fixture {
     }
 
     fn open_store(&self) -> ChannelStore {
-        self.store.open_channel(&self.era, 7).unwrap().unwrap()
+        self.store
+            .open_channel(&self.era, self.key.destination.get())
+            .unwrap()
+            .unwrap()
     }
 
     fn replay<'a>(&'a self, store: &'a mut ChannelStore, plan: &'a Plan) -> Replay<'a> {
@@ -126,6 +132,7 @@ impl Fixture {
 #[derive(Default)]
 pub(crate) struct Wire {
     store: Option<(sqlx::PgPool, &'static str)>,
+    answers: Mutex<Vec<(i64, Option<i64>, Option<String>)>>,
     titles: Arc<Mutex<Vec<Option<&'static str>>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Arc<Mutex<Vec<(String, u64)>>>,
@@ -201,6 +208,20 @@ impl Transport for Wire {
         self.store
             .as_ref()
             .map(|(pool, provider)| (pool, *provider))
+    }
+
+    fn recorded_answer(
+        &self,
+        _: u64,
+        start: i64,
+        posted: Option<crate::services::tui_o::writer::PostedAnswer>,
+    ) {
+        if let Some(posted) = posted {
+            self.answers
+                .lock()
+                .unwrap()
+                .push((start, posted.through_ms, posted.after_turn_id));
+        }
     }
 
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
@@ -420,7 +441,7 @@ impl Projection for Effects {
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
         *self.delivered_events.borrow_mut() = source
-            .and_then(|_| metadata.events(outcome, body))
+            .and_then(|_| metadata.events("antigravity", outcome, body))
             .unwrap_or_default();
         *self.transcript.borrow_mut() = body.map(str::to_owned);
         std::future::ready(Ok(()))
@@ -465,7 +486,111 @@ impl Projection for Effects {
     }
 }
 
-async fn finish(replay: &mut Replay<'_>, wire: &Wire, effects: &Effects) {
+#[tokio::test]
+async fn empty_recorded_reply_runs_owner_settlement_once_pg() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::services::chat::{
+        increment_global_active, input::start::provider_dispatch::OwnerTurn,
+        mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
+        queue::cancel_backstop_test_support::owner_wakes,
+    };
+    use crate::services::provider::CancelToken;
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(940_487_400_013_091);
+    let message = channel.get() + 1;
+    shared
+        .mailbox(channel)
+        .v2_ensure_channel(&shared.queue_persistence_context(&shared.provider), channel)
+        .await
+        .unwrap();
+    let token = Arc::new(CancelToken::new());
+    assert!(
+        mailbox_try_start_turn(
+            &shared,
+            channel,
+            token.clone(),
+            UserId::new(7),
+            MessageId::new(message)
+        )
+        .await
+    );
+    increment_global_active(&shared, "empty recorded reply");
+    let gate = Arc::new(OwnershipGate::default());
+    gate.acquired();
+    let settlements = || {
+        OwnerTurn::drive_results(channel.get())
+            .iter()
+            .filter(|s| *s == "loop-settled")
+            .count()
+    };
+    let before = settlements();
+    let wakes = owner_wakes(channel);
+    finish_switch_reply(
+        shared.clone(),
+        gate,
+        message,
+        channel.get(),
+        token.turn_nonce().unwrap(),
+    )
+    .await;
+    crate::test_support::wait::poll_within(
+        async || {
+            (settlements() > before)
+                .then_some(())
+                .ok_or_else(|| "no owner settlement".into())
+        },
+        std::time::Duration::from_secs(3),
+        "empty agy_done",
+    )
+    .await
+    .unwrap();
+    assert_eq!(settlements(), before + 1);
+    assert_eq!(owner_wakes(channel), wakes + 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+pub(crate) async fn finish_switch_reply(
+    shared: Arc<crate::services::chat::SharedData>,
+    gate: Arc<OwnershipGate>,
+    message: u64,
+    channel: u64,
+    nonce: &str,
+) {
+    let mut lease = turn_lease(channel, message);
+    lease.key.nonce = nonce.parse().unwrap();
+    let fixture = Fixture::for_turn(lease);
+    let plan = fixture.plan("completed reply");
+    let wire = Wire::default();
+    let effects = super::projection::AgyProjection(shared);
+    let mut store = fixture.open_store();
+    let epoch = gate.current().epoch().unwrap();
+    let mut replay = Replay::open(&mut store, &gate, epoch, lease, &plan).unwrap();
+    while replay.journal.state().ended != Some(Stage::Queue) {
+        assert_eq!(
+            replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+            Progress::More
+        );
+    }
+    drop(replay);
+    drop(store);
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, &gate, epoch, &plan).unwrap();
+    let reader = gate.clone();
+    let ((), observed) = tokio::join!(biased;
+        finish(&mut replay, &wire, &effects),
+        async { tokio::task::spawn_blocking(move || reader.current().epoch()).await.unwrap() }
+    );
+    assert_eq!(observed, Some(epoch));
+    let posts = wire.posts();
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(wire.posts(), posts);
+}
+
+async fn finish(replay: &mut Replay<'_>, wire: &Wire, effects: &impl Projection) {
     for _ in 0..30 {
         match replay.advance(wire, &Delivery, effects).await.unwrap() {
             Progress::More => {}
@@ -697,6 +822,53 @@ async fn agy_repeated_image_reads_post_once_across_delivery_restart() {
     assert!(posted[0].contains("Read ×2") && posted[0].contains('✓'));
     assert!(posted[1].starts_with("-# 🖼️ ") && posted[1].ends_with("/read.png"));
     assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
+}
+
+#[test]
+fn answer_display_restores_both_pieces_and_keeps_the_original_journal_readable() {
+    use crate::services::tui_o::store::agy_delivery::survey;
+    let fixture = Fixture::new();
+    let (root, lease) = (fixture.root.path(), fixture.lease);
+    let middle = "A line of regular text.\n".repeat(95);
+    let raw = format!("| 항목 | 값 |\n|---|---|\n| 가 | 1 |\n\n{middle}\n- [x] 끝");
+    let shown = format!("-# 항목 · 값\n**가**\n1\n\n{middle}\n✅ 끝");
+    let seal = || Seal {
+        steered: Vec::new(),
+        key: lease.key,
+        last_seq: 51,
+        terminal: Terminal::Done {
+            conversation: lease.key.nonce,
+            body: raw.clone(),
+            sha256: hash(&raw),
+            split_version: 1,
+            posted: 0,
+        },
+    };
+    let original = Plan::record(seal(), None, Some(DONE_FOOTER.into()), None).unwrap();
+    let plan = Plan::record_with_display(seal(), None, Some(DONE_FOOTER.into()), None, Some(shown))
+        .unwrap();
+    assert_eq!(plan.body.len(), 2);
+    for (new, old) in plan.body.iter().zip(&original.body) {
+        assert_eq!(new.nonce, old.nonce);
+        assert_eq!(new.source, old.source);
+        assert_ne!(new.payload, old.payload);
+    }
+    Journal::live_for(
+        root,
+        lease,
+        (Uuid::new_v4(), &[], None),
+        None,
+        Some("antigravity"),
+    )
+    .unwrap()
+    .seal(plan.stamp())
+    .unwrap();
+    let bytes = std::fs::read(fixture.recorded_dir().join("100.json")).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(value["recorded"].get("display").is_none());
+    let state: State = serde_json::from_slice(&bytes).unwrap();
+    assert!(Plan::restore(&state).unwrap() == original);
+    assert!(Plan::restore(&survey(root, 7).unwrap()[0]).unwrap() == plan);
 }
 
 #[test]
@@ -2960,13 +3132,17 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
                 .await
                 .unwrap()
                 .unwrap();
-        let listed =
-            adk_runtime::services::transcript_view::list_transcripts_pg(&pool, agent, 10, None)
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|view| view.turn_id == turn_id)
-                .unwrap();
+        let listed = adk_runtime::services::transcript_view::list_transcripts_page_pg(
+            &pool,
+            agent,
+            adk_runtime::services::transcript_view::TranscriptListOptions::full(10, None),
+        )
+        .await
+        .unwrap()
+        .transcripts
+        .into_iter()
+        .find(|view| view.turn_id == turn_id)
+        .unwrap();
         assert_eq!(detail.events, listed.events);
         let uses: Vec<_> = detail
             .events
@@ -3201,9 +3377,14 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
         .await
         .unwrap()
         .unwrap();
-    let list = adk_runtime::services::transcript_view::list_transcripts_pg(&pool, agent, 1, None)
-        .await
-        .unwrap();
+    let list = adk_runtime::services::transcript_view::list_transcripts_page_pg(
+        &pool,
+        agent,
+        adk_runtime::services::transcript_view::TranscriptListOptions::full(1, None),
+    )
+    .await
+    .unwrap()
+    .transcripts;
     assert_eq!(list[0].events, detail.events);
     assert_eq!(serde_json::to_value(&events).unwrap(), detail.events);
     assert!(
@@ -3302,6 +3483,102 @@ fn recorded_fixture_log(
         );
         append(Record::Seal, None);
     });
+}
+
+#[tokio::test]
+async fn recorded_start_in_the_same_second_keeps_buttons() {
+    use crate::services::agy_acp::relay::{Header, output::recorded_prompt};
+    use crate::services::tui_o::store::agy_delivery::survey;
+    let second = 1_767_225_600_000i64;
+    let snowflake = |ms: i64| ((second + ms - 1_420_070_400_000) as u64) << 22;
+    let started = chrono::DateTime::from_timestamp_millis(second + 700).unwrap();
+    let transcript = TranscriptSource {
+        resumed: Vec::new(),
+        typing_bot: Some("fixture".into()),
+        session_key: "fixture".into(),
+        logical_channel: 7,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        started_at: started
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
+        prompt_context: None,
+        channel_context: true,
+        default_usage_profile: false,
+        usage_profile_id: None,
+    };
+    for (recover, accepted) in [(false, Some(750)), (true, Some(750)), (true, None)] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+        let lease = turn_lease(7, snowflake(200));
+        recorded_fixture_log(
+            root,
+            &header,
+            lease.key,
+            None,
+            &[],
+            (None, serde_json::json!({"stopReason":"end_turn"})),
+        );
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let mut live = LiveReplay::reserve_recorded(
+            root,
+            &gate,
+            epoch,
+            lease,
+            (header.execution_nonce, &[], Some(&transcript)),
+            None,
+        )
+        .unwrap();
+        let mut prompt = recorded_prompt(&root.join("relay"), &header, lease.key)
+            .unwrap()
+            .unwrap();
+        prompt.accepted_ms = accepted.map(|ms| second + ms);
+        live.capture(root, &prompt.output, prompt.terminal.as_ref())
+            .unwrap();
+        let mut steering = SteeredInputs::default();
+        if recover {
+            steering.joined.insert(snowflake(850));
+        }
+        let plan = live.seal(&prompt, None, steering, None).unwrap();
+        drop(live);
+        let plan = if recover {
+            let state = &survey(root, 7).unwrap()[0];
+            assert!(
+                serde_json::to_value(state).unwrap()["recorded"]
+                    .get("accepted_ms")
+                    .is_none()
+            );
+            Plan::restore(state).unwrap()
+        } else {
+            plan
+        };
+        let wire = Wire::default();
+        assert!(
+            finish_recorded(
+                root,
+                &gate,
+                epoch,
+                &plan,
+                &wire,
+                &Delivery,
+                &Effects::default()
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            wire.answers.lock().unwrap().as_slice(),
+            &[(
+                second + accepted.unwrap_or(200),
+                recover.then_some(second + 850),
+                Some(crate::db::turns::discord_turn_id(7, lease.key.id.get()))
+            )]
+        );
+    }
 }
 
 async fn settle_recorded_fixture(

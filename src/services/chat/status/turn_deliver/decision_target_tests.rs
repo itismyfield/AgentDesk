@@ -271,7 +271,7 @@ fn decision_reaches_a_live_thread_after_the_server_restarted_pg() {
     let mut binding = channels.get("claude").unwrap().clone();
     binding.workspace = Some(root.path().display().to_string());
     channels.insert("claude", binding);
-    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config).with_screen();
     crate::config_live_reload::install(config);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -312,7 +312,7 @@ async fn cold_thread_starts_once(child: u64, retired: bool) {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::tui_o::channel_policy::BootChannels;
     use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
-    let _boot = test_override::force_channels(&[(parent.get(), ClaudeTui)]);
+    let _boot = test_override::force_channels(&[(parent.get(), ClaudeTui)]).with_screen();
     let root = crate::config::runtime_root().unwrap();
     let (store, era) = crate::services::hosted_launch::o_store_for_test(&root, &[parent.get()]);
     store
@@ -344,7 +344,7 @@ async fn cold_thread_starts_once(child: u64, retired: bool) {
         let boot = || BootChannels::reboot_from_store_for_test(&config, &root).unwrap();
         let child_store = store.open_channel(&era, child.get()).unwrap().unwrap();
         test_override::bind_and_retire_child(&boot(), child_store);
-        test_override::force_boot(boot())
+        test_override::force_boot(boot()).with_screen()
     });
     let _intake = test_probe::answer_with(move |id| id == child.get() || id == parent.get());
     let _writer = crate::services::hosted_launch::force_writer_accepts(Some(true));

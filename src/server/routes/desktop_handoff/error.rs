@@ -15,6 +15,7 @@ pub(super) enum HandoffError {
     Reason(&'static str),
     Remote(&'static str),
     Closed,
+    OtherDevice,
     Unavailable,
     NodeNotServing,
     Restarting,
@@ -50,6 +51,12 @@ impl HandoffError {
             Self::Remote(message) => return remote_error(message),
             Self::BadRequest => (StatusCode::BAD_REQUEST, "invalid_handoff_request"),
             Self::Closed => (StatusCode::GONE, "handoff_closed"),
+            Self::OtherDevice => {
+                let body = json!({"error":"handoff_other_device",
+                    "message":"이 화면은 처음 연 기기에서만 열려요. 그 기기에서 이어 하거나 에이전트에게 새 카드를 요청해 주세요.",
+                    "message_en":"This screen only opens on the device that opened it first. Continue there or ask the agent for a new card."});
+                return (StatusCode::GONE, Json(body));
+            }
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "handoff_unavailable"),
             Self::NodeNotServing => (StatusCode::SERVICE_UNAVAILABLE, "handoff_node_not_serving"),
             Self::Restarting => (StatusCode::SERVICE_UNAVAILABLE, "handoff_restart_pending"),

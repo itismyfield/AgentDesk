@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export GH_HOST=github.com GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0
+export GIT_TERMINAL_PROMPT=0
 exec python3 -IB - "$AGENTDESK_ROOT_DIR/scripts" "$@" <<'PY'
+from contextlib import contextmanager, nullcontext
 import fcntl
 from functools import cache
 import json
@@ -10,18 +11,21 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 import uuid
 
 sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
 import release_source as source
 import verify_release_artifacts as verify
 
-repo = "itismyfield/AgentDesk"
+repo = Path.home() / "adk/agentdesk"
+archive_name = "agentdesk-linux-x86_64.tar.gz"
 unit = "agentdesk-dcserver.service"
 root = Path(os.environ["AGENTDESK_ROOT_DIR"])
 binary = root / "bin/agentdesk"
@@ -37,8 +41,8 @@ node = os.getenv("AGENTDESK_WSL_NODE_ID", "")
 notify_socket = os.environ.pop("NOTIFY_SOCKET", "")
 
 
-def run(*cmd, body=None, timeout=45, env=None):
-    return subprocess.run(cmd, input=body, text=True, check=True, stdout=subprocess.PIPE,
+def run(*cmd, cwd=None, timeout=45, env=None):
+    return subprocess.run(cmd, cwd=cwd, text=True, check=True, stdout=subprocess.PIPE,
                           timeout=timeout, env=env, stderr=subprocess.PIPE).stdout.strip()
 
 
@@ -77,82 +81,116 @@ def cluster(*, wait=False, registering=False):
         time.sleep(10)
 
 
-def github(path, **payload):
-    cmd = ["gh", "api", "-H", "X-GitHub-Api-Version: 2026-03-10", f"repos/{repo}/{path}"]
-    if payload:
-        return json.loads(run(*cmd, "-X", "POST", "--input", "-", body=json.dumps(payload)))
-    return json.loads(run(*cmd))
-
-
-def cleanup():
-    record = json.loads(state.read_text()) if state.exists() else {}
-    if not (branch := record.pop("branch", None)):
-        return
-    sha = record["sha"]
-    if not source.SOURCE.fullmatch(sha) or not re.fullmatch(r"wsl-follow-[0-9a-f]{32}-" + sha, branch):
-        raise ValueError("unrecognized temporary branch")
-    ref = "refs/heads/" + branch
-    refs = github("git/matching-refs/heads/" + branch)
-    if any(r["ref"] == ref and r["object"]["sha"] == sha for r in refs):
-        with tempfile.TemporaryDirectory() as bare:
-            run("git", "init", "--quiet", "--bare", bare)
-            run("git", "-C", bare, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
-                "push", "--force-with-lease=" + ref + ":" + sha, f"https://github.com/{repo}.git", ":" + ref)
-    source.write(state, record)
-
-
-def eligible(row, sha):
-    return (row["repository"]["full_name"] == row["head_repository"]["full_name"] == repo
-            and row["path"] == ".github/workflows/release.yml" and row["name"] == "Release"
-            and row["event"] in ("workflow_dispatch", "push") and row["head_sha"] == sha
-            and row["status"] == "completed" and row["conclusion"] == "success"
-            and type(row["id"]) is int and row["id"] > 0)
+def git(*args):
+    return run("git", "--no-replace-objects", "-C", repo, *args)
 
 
 @cache
-def release(sha):
-    workflow = "actions/workflows/release.yml"
-    artifact = "agentdesk-" + verify.LINUX
-    for row in github(f"{workflow}/runs?head_sha={sha}&status=success")["workflow_runs"]:
-        if eligible(row, sha):
-            items = github(f"actions/runs/{row['id']}/artifacts?name={artifact}")["artifacts"]
-            if any(item["name"] == artifact and not item["expired"] for item in items):
-                return row["id"]
-    if not server_running():
-        start_installed()
-    branch = f"wsl-follow-{uuid.uuid4().hex}-{sha}"
-    source.write(state, dict(sha=sha, branch=branch))
+def on_main(sha):
+    git("fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
     try:
-        try:
-            github("git/refs", ref="refs/heads/" + branch, sha=sha)
-        except subprocess.CalledProcessError as error:
-            if "HTTP 403" in error.stderr or "HTTP 422" in error.stderr:
-                source.write(state, dict(sha=sha))
-                if "HTTP 403" in error.stderr:
-                    raise PermissionError("cannot create branch with existing gh login (check contents write)") from error
-            raise
-        rid = github(workflow + "/dispatches", ref=branch, inputs=dict(publish=False, linux_only=True))["workflow_run_id"]
-        if type(rid) is not int or rid < 1:
-            raise ValueError("invalid release run ID")
-        run("gh", "run", "watch", str(rid), "--repo", repo, "--interval", "20", "--exit-status", timeout=10800)
-        row = github(f"actions/runs/{rid}")
-        if not (eligible(row, sha) and row["id"] == rid and row["head_branch"] == branch
-                and row["event"] == "workflow_dispatch"):
-            raise ValueError("release run mismatch")
-        return rid
+        git("merge-base", "--is-ancestor", sha, "refs/remotes/origin/main")
+    except subprocess.CalledProcessError as error:
+        raise ValueError("target is not on main") from error
+
+
+def slot_timeout(*_):
+    raise RuntimeError("pool slot unavailable after 600s")
+
+
+@contextmanager
+def slot():
+    capacity = Path("/etc/adk/cargo_slots")
+    slots = (int(capacity.read_text()) if capacity.exists() else 7) - 2
+    take = runpy.run_path(str(Path.home() / "adk/bin/pool_slot.py"))["take"]
+    handler = signal.signal(signal.SIGALRM, slot_timeout)
+    signal.alarm(600)
+    try:
+        fd, number = take("/tmp/wsl-local-", slots, mem_min=24, wait=True)
     finally:
-        cleanup()
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, handler)
+    with os.fdopen(fd, "r+"):
+        yield dict(CARGO_TARGET_DIR=str(Path.home() / f"adk/wt/wsl-local-{number}/target"),
+                   CARGO_BUILD_JOBS=str(max(1, (os.cpu_count() or 4) // slots)), CARGO_INCREMENTAL="0")
 
 
-def stage(directory, sha, rid):
-    run("gh", "run", "download", str(rid), "--repo", repo, "--name", "agentdesk-" + verify.LINUX,
-        "--dir", directory, timeout=600)
-    report = json.loads((directory / f"candidate-{verify.LINUX}.json").read_text())
-    archive = directory / "agentdesk-linux-x86_64.tar.gz"
-    checked = verify._verify_archive(archive, sha, report["version"], profile="release-fast")
-    os.environ.update(GITHUB_RUN_ID=str(rid), PREVIOUS_SHA256=report["previous"]["sha256"],
-                      ROLLBACK_COMMIT=report["rollback_commit"])
-    verify.verify_results(directory, [checked], sha, report["version"])
+def build(work, sha, pool):
+    home = Path.home()
+    tree, old = work / "candidate", work / "previous"
+    previous_sha = verify.PREVIOUS_COMMIT
+    if sha == previous_sha or git("merge-base", previous_sha, sha) != previous_sha:
+        raise ValueError("invalid comparison ancestor")
+    hc = shutil.copyfile(home / ".local/bin/hc", work / "hc")
+    if verify.sha256(hc) != "10efdba04b80f46be9c13a68fc28f9293084456f778f60c49f1ed0e4e6eedbee":
+        raise ValueError("expected pinned herdr-core 0.1.23")
+    hc.chmod(0o700)
+    path = [node_bin(), str(home / ".cargo/bin"), str(home / ".local/bin"), os.defpath]
+    env = dict(pool, HOME=str(home), PATH=os.pathsep.join(filter(None, path)), LANG="C.UTF-8", TMPDIR=str(work),
+               GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
+    python = work / "venv/bin/python"
+    rid = "wsl-" + uuid.uuid4().hex
+
+    def low(*cmd, cwd=work, timeout=600):
+        with tempfile.TemporaryFile(mode="w+", dir=work, errors="replace") as output:
+            result = subprocess.run(("nice", "-n", "15", "ionice", "-c", "3", "timeout", "-k", "30", str(timeout), *cmd),
+                                    cwd=cwd, env=env, stdout=output, stderr=subprocess.DEVNULL)
+            output.seek(0)
+            if result.returncode:
+                labels = re.findall(r"^\[([123]/3)\]|^\S+ \S+ (\w+) running$", output.read(), re.MULTILINE)
+                phase = "".join(labels[-1]) if labels else Path(cmd[0]).name
+                stage = {"1/3": "cargo", "2/3": "dashboard", "3/3": "package"}.get(phase, phase)
+                raise RuntimeError(f"{cwd.name} {stage} exit={result.returncode}")
+            return output.read().strip()
+
+    low(sys.executable, "-m", "venv", python.parents[1])
+    low(python, "-m", "pip", "--isolated", "install", "--only-binary=:all:", "PyYAML==6.0.3", "aiohttp==3.12.15")
+    for checkout, commit in ((tree, sha), (old, previous_sha)):
+        low("git", "clone", "--quiet", "--shared", "--no-checkout", repo, checkout)
+        low("git", "checkout", "--quiet", "--detach", commit, cwd=checkout)
+        if checkout == old:
+            shutil.copytree(tree / "dashboard/dist", old / "dashboard/dist")
+        low("bash", "scripts/build-release.sh", "--target", verify.LINUX, "--profile", "release-fast",
+            *(["--prebuilt-dashboard"] if checkout == old else []), cwd=checkout, timeout=3600)
+    version = tomllib.loads((tree / "Cargo.toml").read_text())["package"]["version"]
+    rollback = low(python, "-B", "-c", "from verify_release_candidate import rollback_commit; "
+                   "import sys; print(rollback_commit(sys.argv[1]))", sha, cwd=tree / "scripts")
+    digest = verify.sha256(old / "dist" / archive_name)
+    low("unshare", "--map-current-user", "--keep-caps", "--net", "bash", "-ec",
+        'ip link set lo up; exec setpriv --no-new-privs --ambient-caps=-all --inh-caps=-all --bounding-set=-all "$@"',
+        "_", "env", "-i", "PATH=/usr/bin:/bin", f"GITHUB_RUN_ID={rid}", f"ADK_TEST_HC_BIN={hc}",
+        python, "-B", "scripts/verify_release_candidate.py", "dist", "--commit", sha,
+        "--version", version, "--target", verify.LINUX, "--previous", old / "dist", cwd=tree)
+    return tree / "dist", version, rid, digest, rollback
+
+
+class BuildFailure(Exception):
+    pass
+
+
+def verified_archive(sha):
+    record = json.loads(state.read_text()) if state.exists() else {}
+    failures = record.get("build_failures", {})
+    if sha in failures:
+        raise BuildFailure(failures[sha])
+    # A slot timeout precedes the build. Recheck cached artifacts on installation retries.
+    with (nullcontext() if sha in releases else slot()) as pool:
+        try:
+            if pool is not None:
+                releases[sha] = build(Path(tempfile.mkdtemp(dir=workspace)), sha, pool)
+            packed, version, rid, digest, rollback = releases[sha]
+            archive = packed / archive_name
+            os.environ.update(GITHUB_RUN_ID=rid, PREVIOUS_SHA256=digest, ROLLBACK_COMMIT=rollback)
+            checked = verify._verify_archive(archive, sha, version, profile="release-fast")
+            verify.verify_results(packed, [checked], sha, version)
+            return archive
+        except Exception as error:
+            failures[sha] = f"build failed: {error}"
+            source.write(state, dict(sha=sha, build_failures=failures, reason=failures[sha], attempts=1))
+            raise BuildFailure(failures[sha]) from error
+
+
+def stage(directory, sha, archive):
     unpacked = directory / "unpacked"
     unpacked.mkdir()
     bundle = unpacked / archive.name.removesuffix(".tar.gz")
@@ -175,7 +213,7 @@ def stage(directory, sha, rid):
 @cache
 def node_bin():
     home = Path.home()
-    managers = (".local/bin", "bin", ".volta/bin", ".asdf/shims", ".local/share/mise/shims", ".local/share/rtx/shims")
+    managers = ("adk/tools/node22/bin", ".local/bin", "bin", ".volta/bin", ".asdf/shims", ".local/share/mise/shims", ".local/share/rtx/shims")
     candidates = [*map(Path, os.get_exec_path()), *(home / folder for folder in managers),
                   *sorted(home.glob(".nvm/versions/node/*/bin")),
                   *sorted(home.glob(".cache/*node*/node-v*-linux-x64/bin"))]
@@ -253,20 +291,20 @@ def start_installed(restart=False):
 
 
 @cache
-def compare(base, target):
-    diff = dict(status="identical", files=[]) if base == target else github(f"compare/{base}...{target}")
-    changed_files = diff.get("files")
-    compatible = isinstance(changed_files, list) and len(changed_files) < 300 and not any(
-        path.startswith("migrations/postgres/")
-        for item in changed_files for path in (item["filename"], item.get("previous_filename") or ""))
-    return dict(status=diff["status"], usable=compatible and diff["status"] in ("ahead", "identical"))
+def compatible(base, target):
+    if base == target:
+        return True
+    on_main(target)
+    ahead = git("merge-base", base, target) == base
+    paths = git("diff", "--name-only", "-z", "--no-renames", base, target).split("\0")
+    return ahead and len(paths) <= 300 and not any(path.startswith("migrations/postgres/") for path in paths)
 
 
 def wait_idle(sha=None):
     while True:
         for _ in range(2):
             target, local = cluster(wait=sha is not None)
-            if sha and not compare(sha, target)["usable"]:
+            if sha and not compatible(sha, target):
                 return None
             running = server_running()
             status = local.get("status")
@@ -355,7 +393,7 @@ def activate(directory, bundle, sha, digest, running, old_boot, prepared):
         for _ in range(30):
             target, local = cluster(registering=True)
             build = local.get("running_build") or {}
-            if target and not compare(sha, target)["usable"]:
+            if target and not compatible(sha, target):
                 raise ValueError("incompatible target during restart")
             if (local.get("status") == "online" and build.get("source_sha") == sha
                     and build.get("target") == verify.LINUX and build.get("boot_id") and build["boot_id"] != old_boot):
@@ -377,17 +415,16 @@ def activate(directory, bundle, sha, digest, running, old_boot, prepared):
 
 
 def follow(sha, current):
-    if notify_socket and node_bin() and not server_running():
+    if current and not server_running():
         start_installed()
-    if github(f"compare/{sha}...main")["status"] not in ("identical", "ahead"):
-        raise ValueError("target is not on main")
-    if current and current != sha and compare(current, sha)["status"] != "ahead":
+    on_main(sha)
+    if current and current != sha and git("merge-base", current, sha) != current:
         raise ValueError("refusing downgrade")
-    rid = release(sha)
-    if not compare(sha, cluster(wait=True)[0])["usable"]:
+    archive = verified_archive(sha)
+    if not compatible(sha, cluster(wait=True)[0]):
         return
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
-        bundle, digest = stage(Path(tmp), sha, rid)
+        bundle, digest = stage(Path(tmp), sha, archive)
         prepared = acp(bundle) if node_bin() else None
         if before := wait_idle(sha):
             check_schema(bundle / binary.name)
@@ -400,7 +437,6 @@ def main(lock, refresh):
         if server_running():
             wait_idle()
         restore()
-    cleanup()
     current = (source.verified(source.sidecar(binary), binary) or {}).get("source_sha")
     sha, local = cluster()
     running = (local.get("running_build") or {}).get("source_sha")
@@ -410,10 +446,16 @@ def main(lock, refresh):
     while sha != current or refresh:
         try:
             installed = follow(sha, current)
+        except BuildFailure:
+            target = cluster()[0]
+            if target == sha:
+                raise
+            sha = target
+            continue
         except Exception as error:
             record = json.loads(state.read_text()) if state.exists() else {}
             source.write(state, dict(record, sha=sha, reason=str(error), attempts=2 if failed_sha == sha else 1))
-            if failed_sha == sha or previous.exists() or record.get("branch") or isinstance(error, (PermissionError, SchemaAhead)):
+            if failed_sha == sha or previous.exists() or isinstance(error, (PermissionError, SchemaAhead)):
                 raise
             failed_sha = sha
         else:
@@ -422,12 +464,18 @@ def main(lock, refresh):
                 os.utime(lock.fileno())
             refresh, failed_sha = False, None
         sha = cluster(wait=True)[0]
-    state.unlink(missing_ok=True)
+    if state.exists():
+        record = json.loads(state.read_text())
+        if not record.get("build_failures"):
+            state.unlink()
+        elif "reason" in record:
+            source.write(state, dict(build_failures=record["build_failures"]))
 
 
 refresh_assets = sys.argv[2:] == ["--refresh-assets"]
 state.parent.mkdir(exist_ok=True)
-with state.with_suffix(".lock").open("a") as lock:
+with state.with_suffix(".lock").open("a") as lock, tempfile.TemporaryDirectory() as workspace:
+    releases = {}
     # Only a completed installation satisfies refresh requests queued behind it.
     generation = os.fstat(lock.fileno()).st_mtime_ns
     try:

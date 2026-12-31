@@ -17,7 +17,9 @@ pub use hook_event::{
     CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request, keep_choice_request,
     note_choice_hook, restore_choice_request, settle_choice_request,
 };
-pub use hook_event::{decide, permission, permission_channels, permission_open};
+pub use hook_event::{
+    decide, permission, permission_channels, permission_open, permission_stopped,
+};
 pub mod adoption_retry;
 pub mod observation_ingress;
 #[cfg(all(test, unix))]
@@ -545,7 +547,7 @@ async fn receive_hook(
         let published = relay_published?;
         let channel = ctx.channel_id.filter(|id| *id != 0)?;
         (activity_accepted
-            && provider == "claude"
+            && matches!(provider.as_str(), "claude" | "codex")
             && event.kind == HookEventKind::PermissionRequest
             && headers
                 .get("x-agentdesk-permission")
@@ -601,14 +603,14 @@ async fn receive_hook(
         let current = || {
             !crate::services::session_host::execution_detached(nonce)
                 && !crate::services::session_host::execution_closing(nonce)
-                && observation_ingress::current_context("claude", &ctx)
+                && observation_ingress::current_context(&provider, &ctx)
         };
         let session = query.session_id.as_deref().unwrap_or_default();
         if current()
             && let Some(live) =
                 hook_event::Permission::receive(&headers, published, &ctx, session, &payload)
         {
-            return match hook_event::ask(nonce, channel, payload, live, current).await {
+            return match hook_event::ask(&ctx, channel, payload, live, current).await {
                 Some(body) => (StatusCode::ACCEPTED, Json(body)),
                 None => (StatusCode::TOO_EARLY, Json(json!({}))),
             };

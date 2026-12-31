@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::capture::CaptureBackend;
-use super::error::HandoffError::{self, Remote, Unavailable};
+use super::error::HandoffError::{self, Remote, Unavailable, WindowClosed};
 use super::error::{Reply, remote_error};
 use crate::services::platform::binary_resolver::runtime_command;
 
@@ -55,6 +55,10 @@ pub(super) struct Target {
     pub pid: i32,
     pub window_id: u64,
     pub space: Option<Space>,
+}
+
+pub(super) fn new_session() -> String {
+    format!("handoff-{}", uuid::Uuid::new_v4().simple())
 }
 
 pub(super) fn failed(ko: &str, en: &str) -> Reply {
@@ -115,9 +119,7 @@ impl Desktop {
     }
 
     pub async fn check(&self, args: &Value, space: Option<&mut Space>) -> Result<(), Reply> {
-        if self.window(args, false).await.is_none() {
-            return Err(window_missing());
-        }
+        self.window(args, false).await.map_err(screen_error)?;
         match space {
             Some(space) => self.space(space, false).await.map(drop),
             None => Ok(()),
@@ -246,13 +248,15 @@ impl Desktop {
     }
 
     async fn front(&self, args: &Value) -> Result<(), Reply> {
-        let front = call(&self.driver_bin, "bring_to_front", args.clone()).await;
-        if front.is_ok_and(|v| v["activated"] == true && v["landed_on_target"] != false) {
+        let front = call(&self.driver_bin, "bring_to_front", args.clone())
+            .await
+            .map_err(screen_error)?;
+        if front["activated"] == true && front["landed_on_target"] != false {
             return Ok(());
         }
         let mut ko = "선택한 창을 맨 앞으로 가져오지 못했어요.".to_owned();
         let mut en = "Could not bring the window to the front.".to_owned();
-        if let Some(top) = self.window(args, true).await
+        if let Ok(top) = self.window(args, true).await
             && let Some(id) = top["window_id"].as_u64()
             && top["window_id"] != args["window_id"]
         {
@@ -272,7 +276,7 @@ impl Desktop {
         let mut target = self
             .target(hash)
             .ok_or_else(|| HandoffError::Closed.reply())?;
-        let session = format!("handoff-{hash}");
+        let session = new_session();
         let args = json!({"session":session,"pid":target.pid,"window_id":target.window_id});
         let mut plate = None;
         let result = self
@@ -304,9 +308,7 @@ impl Desktop {
         };
         let (url, displays) = self.remote().await.map_err(no_remote)?;
         self.release_previous(hash, args).await?;
-        if self.window(args, false).await.is_none() {
-            return Err(window_missing());
-        }
+        self.check(args, None).await?;
         self.front(args).await?;
         let mut ready = Instant::now() + 8 * SECOND;
         if let Some(space) = space {
@@ -348,7 +350,10 @@ impl Desktop {
         let shared = own.is_none();
         let id = match own {
             Some(id) => Some(id),
-            None => self.shared_display(args, displays).await,
+            None => self
+                .shared_display(args, displays)
+                .await
+                .map_err(screen_error)?,
         };
         let id = id.filter(|id| {
             !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -362,19 +367,22 @@ impl Desktop {
         Ok(json!({"url":format!("{url}/display/{id}"), "shared":shared}))
     }
 
-    async fn shared_display(&self, args: &Value, displays: &[Value]) -> Option<String> {
+    async fn shared_display(
+        &self,
+        args: &Value,
+        displays: &[Value],
+    ) -> Result<Option<String>, HandoffError> {
         let primary = displays.iter().find(|d| d["primary"] == true);
         let target = if !self.backend.macos()
             && displays.len() == 2
             && let Some(main) = primary
-            && let Some(row) = self.window(args, false).await
-            && outside(&row["bounds"], main) == Some(true)
+            && outside(&self.window(args, false).await?["bounds"], main) == Some(true)
         {
             displays.iter().find(|d| d["primary"] == false).or(primary)
         } else {
             primary
         };
-        target?["id"].as_str().map(str::to_owned)
+        Ok(target.and_then(|d| d["id"].as_str()).map(str::to_owned))
     }
 
     async fn release_previous(&self, hash: &str, args: &Value) -> Result<(), Reply> {
@@ -437,19 +445,27 @@ impl Desktop {
         let _ = call(&self.driver_bin, "set_window_frame", frame.clone()).await;
     }
 
-    async fn window(&self, args: &Value, front: bool) -> Option<Value> {
+    async fn window(&self, args: &Value, front: bool) -> Result<Value, HandoffError> {
         let filter = json!({"session":args["session"],"pid":args["pid"]});
-        let list = call(&self.driver_bin, "list_windows", filter).await.ok()?;
-        let rows = list.get("windows").unwrap_or(&list).as_array()?;
+        let list = call(&self.driver_bin, "list_windows", filter).await?;
+        let rows = list
+            .get("windows")
+            .unwrap_or(&list)
+            .as_array()
+            .ok_or(Unavailable)?;
         let mut app = rows.iter().filter(|w| w["pid"] == args["pid"]);
         if !front {
-            return app.find(|w| w["window_id"] == args["window_id"]).cloned();
+            return app
+                .find(|w| w["window_id"] == args["window_id"])
+                .cloned()
+                .ok_or(WindowClosed);
         }
         app.filter(|w| w["is_on_screen"] == true && w["kind"].is_null())
             .filter(|w| matches!(w["layer"].as_i64(), None | Some(0 | 8)))
             .filter_map(|w| Some((w["z_index"].as_i64()?, w)))
             .max_by_key(|(z, _)| *z)
             .map(|(_, w)| w.clone())
+            .ok_or(WindowClosed)
     }
 
     pub async fn verify_view(&self, mut args: Value, text: &str) -> axum::response::Result<()> {
@@ -797,11 +813,21 @@ fn find_plate(picture: &[u8]) -> Option<Plate> {
     })
 }
 
-fn window_missing() -> Reply {
-    failed(
-        "작업하던 창을 찾지 못했어요. 창이 닫혔거나 화면 조작 프로그램이 꺼져 있어요.",
-        "The window is gone, or the screen control app is not running.",
-    )
+fn screen_error(error: HandoffError) -> Reply {
+    match error {
+        WindowClosed => failed(
+            "작업하던 창을 찾지 못했어요. 창이 열려 있는지 확인해 주세요.",
+            "Could not find the window. Check that it is still open.",
+        ),
+        Unavailable => failed(
+            "화면 조작 프로그램에 연결하지 못했어요. 실행 중인지 확인해 주세요.",
+            "Could not reach the screen control app. Check that it is running.",
+        ),
+        _ => failed(
+            "화면 조작 프로그램이 요청을 거절했어요.",
+            "The screen control app refused the request.",
+        ),
+    }
 }
 
 fn overlaps(a: &Value, b: &Value) -> bool {
@@ -861,6 +887,15 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, H
         let code = replies
             .iter()
             .find_map(|value| value["code"].as_str().or(value["error"]["code"].as_str()));
+        if let Some(code) =
+            code.filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        {
+            tracing::warn!(tool, code, "handoff driver error");
+        }
+        let refused = result["effect"] == "refused"
+            || replies
+                .iter()
+                .any(|v| v["ok"] == false || v["isError"] == true || !v["error"].is_null());
         match code {
             Some(
                 "window_id_not_found" | "window_target_not_found" | "window_owner_pid_mismatch",
@@ -881,12 +916,14 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, H
             ) => Err(HandoffError::InputRefused),
             Some("no_focused_text_input") => Err(HandoffError::NoFocusedTextInput),
             _ if result["effect"] == "no_effect" => Err(HandoffError::NoEffect),
+            _ if matches!(tool, "list_windows" | "bring_to_front")
+                && (refused || code.is_some()) =>
+            {
+                Err(HandoffError::InputRefused)
+            }
             _ if !finished.status.success()
-                || result["effect"] == "refused"
-                || (tool == "get_window_state" && code.is_some())
-                || replies
-                    .iter()
-                    .any(|v| v["ok"] == false || v["isError"] == true || !v["error"].is_null()) =>
+                || refused
+                || (tool == "get_window_state" && code.is_some()) =>
             {
                 Err(HandoffError::Unavailable)
             }

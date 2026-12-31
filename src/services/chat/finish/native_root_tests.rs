@@ -539,7 +539,9 @@ async fn told_started_turn_recovers_transient_delete_pg() {
     use crate::services::chat::{
         host_teardown_gate::test_support::ResumeOwnerWakeProbe,
         input::start::test_support::owner_input::recover as owner_recover,
-        marks::{TurnViewDelivery, TurnViewReconciler, note_intake_turn_started_current},
+        marks::{
+            TurnViewDelivery, TurnViewReconciler, note_intake_turn_started_current_with_attempt,
+        },
     };
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -554,7 +556,11 @@ async fn told_started_turn_recovers_transient_delete_pg() {
     let shared = r3_boot(&root, &singleton, &pool, 1);
     let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel.get()).await;
     let message = MessageId::new(turn.user_msg_id);
-    assert!(note_intake_turn_started_current(&shared, channel, message, "fixture").await);
+    assert!(
+        note_intake_turn_started_current_with_attempt(&shared, channel, message, "fixture")
+            .await
+            .delivered()
+    );
     r3_keyed(&shared, channel.get(), &id, &key).await;
     std::fs::write(&fixture.ticket.source.as_ref().unwrap().transcript, []).unwrap();
     stop_shared(shared).await;
@@ -783,7 +789,7 @@ fn run_receipt_kickoff(refused: bool) {
     let setup = move || {
         binding_events::set_test_root(dir.as_deref());
         (
-            test_override::force_boot(boot.clone()),
+            test_override::force_boot(boot.clone()).with_screen(),
             hosted_admission::force_for_test(hosted_admission::Admission::new(
                 true,
                 Some(stop.clone()),
@@ -994,7 +1000,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let (proxy, gateway, server) = discord_mock::start(mock).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     chat::ready_gateway_for_test(&shared, ctx);
-    let (writer, entered, target, registration) = receipt_pane(&shared, &pool, rig, dir).await;
+    let (writer, mut entered, target, registration) = receipt_pane(&shared, &pool, rig, dir).await;
     let mut transcript = File::create(root.join("kickoff.jsonl")).unwrap();
     let (dev, ino) =
         crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
@@ -1056,7 +1062,6 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let completion = probe::KickoffCompletion::install(channel);
     chat::spawn_turn_completion_idle_queue_listener(shared.clone(), ProviderKind::Claude);
     completion.listener_ready(Duration::from_secs(10)).await;
-    let baseline = probe::owner_wakes(channel);
     let mut capture = SupplyCapture::new(&old, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
     absorption_rows(&mut transcript, &pasted_frame());
@@ -1069,13 +1074,14 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let (turn, actor) = b2b_active(&fixture, &shared).await;
     r3_keyed(&shared, CHANNEL, &next, &next_key).await;
     assert!(
-        chat::marks::note_intake_turn_started_current(
+        chat::marks::note_intake_turn_started_current_with_attempt(
             &shared,
             channel,
             turn.user_msg_id.into(),
             "native_input_turn_started",
         )
         .await
+        .delivered()
     );
     native_poll(&mut capture, &shared).await;
     retired(&owner, &older, ResultKind::Executed).await;
@@ -1103,7 +1109,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
         admission::admit(&mailbox, &original, admitted.clone()).await,
         admission::Admission::Accepted(admitted.clone())
     );
-    assert_eq!(probe::owner_wakes(channel), baseline);
+    assert_eq!(entered.try_recv(), Err(oneshot::error::TryRecvError::Empty));
     assert!(rig.core.world().sessions[0].typed.is_empty());
     let mut events = chat::turn_completion_events::subscribe_turn_completion_events(&shared);
     let ending = if refused {
@@ -1190,7 +1196,6 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     native_poll(&mut actual, &shared).await;
     retired(&owner, &c_id, ResultKind::Executed).await;
     completion.processed(1, WAIT_CAP).await;
-    assert!(probe::owner_wakes(channel) > baseline);
     assert_eq!(completion.started_requests(), 0);
     poll_within(
         async || {
@@ -1254,6 +1259,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
             .settled()
     );
     assert_eq!(rig.core.world().sessions[0].typed, sent);
+    assert_eq!(rig.keys().iter().filter(|k| *k == "enter").count(), 1);
     let posts = posts.lock().unwrap().clone();
     assert!(posts.iter().all(|(_, post)| !post.contains(STOP_NOTE)));
     let stored: Vec<String> = sqlx::query_scalar("SELECT user_message FROM session_transcripts")
@@ -1282,6 +1288,8 @@ async fn complete_independent_cancel(
     use crate::services::turn_orchestrator::native_settlement::{
         Command, Control, EffectCapture, EffectReason, NativeControlKind, NativeControlResult,
     };
+    let _screen =
+        crate::config::session_hosts::screen_test_support::Screen::new([(channel, "claude")]);
     let (f, id, owner) = effect_fixture(
         shared,
         &root.join("runtime/cancel.json"),
@@ -2504,7 +2512,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 );
                 let relation = force_relation_for_test(channel, Relation::Child { parent });
                 (
-                    crate::config::session_hosts::force_config_for_test(&config),
+                    crate::config::session_hosts::force_config_for_test(&config).with_screen(),
                     Some(relation),
                 )
             } else {
@@ -2756,7 +2764,8 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                         let reader = runtime.spawn_blocking(move || {
                             let _root = TestBindingRoot::enter(Some(&root));
                             let _hosts =
-                                crate::config::session_hosts::force_config_for_test(&config);
+                                crate::config::session_hosts::force_config_for_test(&config)
+                                    .with_screen();
                             actor
                                 .hosted_interrupt_state()
                                 .unwrap()

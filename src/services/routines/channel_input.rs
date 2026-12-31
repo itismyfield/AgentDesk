@@ -5,17 +5,13 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
 use super::discord_port::{
-    RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineNotice,
+    RoutineBotHttpPort, RoutineCardNotice, RoutineInputClaim, RoutineInputTarget, RoutineNotice,
     RoutineTurnStartOutcome, RoutineTurnStartRequest,
 };
 use super::execution_mode::RoutineExecutionMode;
 use super::provider_choice::{ProviderRoute, channel_snowflake, routine_thread_route};
 use super::store::{ClaimedRoutineRun, RoutineStore};
 use super::text::{compact, compact_multiline};
-use crate::domain::message_split::{
-    PLAIN_MESSAGE_SPLIT_LIMIT, discord_message_units, split_message_with_limit,
-};
-use crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin;
 
 pub(super) enum InputOutcome {
     Accepted(Value),
@@ -73,32 +69,30 @@ pub(super) async fn deliver(
         }
         claimed_input = true;
         result = json!({"agent_id":agent_id, "provider":provider, "delivery":"turn_start"});
+        let (name, script) = (&claimed.display_name, &claimed.script_ref);
+        let name = super::execution_mode::shown_name(name, script, post_prompt);
         let channel = if thread {
-            let thread = target.open_thread(parent, &claimed.display_name).await?;
+            let thread = target.open_thread(parent, name).await?;
             result["input_thread_id"] = json!(thread.to_string());
             thread
         } else {
             requested.unwrap_or(parent)
         };
-        let (origin_id, one_shot) = store
+        let origin_id = store
             .input_origin(claimed, provider, parent, channel)
             .await?;
         let prompt = match source_message_url {
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),
             _ => prompt,
         };
-        result["prompt_post"] = post_prompt_notice(
+        result["prompt_post"] = post_routine_card(
+            store,
             bot_http,
             &target,
-            channel,
-            if !post_prompt && claimed.script_ref == super::execution_mode::PROMPT && one_shot {
-                "알림"
-            } else {
-                &claimed.display_name
-            },
-            &prompt,
-            post_prompt,
-            detection,
+            claimed,
+            (agent_id, provider, parent, channel),
+            &origin_id,
+            (name, detection.filter(|_| post_prompt)),
         )
         .await;
         let outcome = bot_http
@@ -163,90 +157,39 @@ pub(super) async fn agent_channel<'a>(
     Ok((agent_id, route, parent))
 }
 
-fn notice_chunks(
-    name: &str,
-    prompt: &str,
-    post_prompt: bool,
-    detection: Option<&str>,
-) -> Vec<RoutineNotice> {
-    let name = compact_multiline(name, 80);
-    if !post_prompt {
-        let start = format!("-# ⏰ 예약 작업 {name} 실행 시작");
-        return vec![RoutineNotice::Text(
-            prepend_inline_operational_alert_origin(&start),
-        )];
-    }
-    if let Some(output) = detection {
-        let mut lines = output.lines().filter(|line| !line.trim().is_empty());
-        let mut text = format!("**{name}**");
-        for line in lines.by_ref().take(8) {
-            text.push('\n');
-            text.push_str(&compact(line, 200));
-        }
-        let remaining = lines.count();
-        if remaining > 0 {
-            text.push_str(&format!("\n외 {remaining}건"));
-        }
-        return vec![RoutineNotice::Detection(text)];
-    }
-    let header = format!("-# ⏰ 예약 작업 {name} 프롬프트");
-    let digits = prompt.len().max(1).ilog10() as usize + 1;
-    let marked_header = prepend_inline_operational_alert_origin(&header);
-    let limit =
-        PLAIN_MESSAGE_SPLIT_LIMIT - discord_message_units(&marked_header) - (2 * digits + 5);
-    let chunks = split_message_with_limit(prompt, limit);
-    let total = chunks.len();
-    chunks
-        .into_iter()
-        .enumerate()
-        .map(|(i, chunk)| {
-            RoutineNotice::Text(if total == 1 {
-                format!("{marked_header}\n{chunk}")
-            } else {
-                format!("{marked_header} ({}/{total})\n{chunk}", i + 1)
-            })
-        })
-        .collect()
-}
-
-async fn post_prompt_notice(
+async fn post_routine_card(
+    store: &RoutineStore,
     bot_http: &dyn RoutineBotHttpPort,
     target: &RoutineInputTarget,
-    channel: u64,
-    name: &str,
-    prompt: &str,
-    post_prompt: bool,
-    detection: Option<&str>,
+    claimed: &ClaimedRoutineRun,
+    (agent_id, provider, parent, channel): (&str, &str, u64, u64),
+    origin_id: &str,
+    (name, detection): (&str, Option<&str>),
 ) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let chunks = notice_chunks(name, prompt, post_prompt, detection);
-    let total = chunks.len();
-    let mut ids = Vec::new();
-    let mut failure = None;
-    for (index, chunk) in chunks.into_iter().enumerate() {
-        let timeout = "10s prompt posting deadline exceeded";
-        let error = if Instant::now() >= deadline {
-            timeout.into()
-        } else {
-            match timeout_at(deadline, bot_http.post_notice(target, channel, chunk)).await {
-                Ok(Ok(id)) => {
-                    ids.push(id.to_string());
-                    continue;
-                }
-                Ok(Err(error)) => error.to_string(),
-                Err(_) => timeout.into(),
-            }
-        };
-        failure = Some(format!("chunk {}/{total}: {error}", index + 1));
-        break;
+    let result = async {
+        let (description, started) = store.run_card_details(claimed).await?;
+        let redact = |text: &str| crate::utils::redact::redact_known_secrets(text);
+        let card = RoutineNotice::Card(RoutineCardNotice {
+            pool: store.pool().clone(),
+            run_id: claimed.run_id.clone(),
+            origin_id: origin_id.to_owned(),
+            agent_id: agent_id.to_owned(),
+            provider: provider.to_owned(),
+            parent,
+            name: compact_multiline(&redact(name), 80),
+            description: description
+                .as_deref()
+                .map(|text| compact_multiline(&redact(text), 180))
+                .filter(|text| !text.is_empty()),
+            detection: detection.map(|text| compact(&redact(text), 1200)),
+            started: started.timestamp(),
+        });
+        bot_http.post_notice(target, channel, card).await
+    };
+    match timeout_at(Instant::now() + Duration::from_secs(10), result).await {
+        Ok(Ok(id)) => json!({"mode":"card","status":"ok","chunk_count":1,
+            "posted_chunks":1,"message_ids":[id.to_string()]}),
+        Ok(Err(_)) | Err(_) => json!({"mode":"card","status":"failed","chunk_count":1,
+            "posted_chunks":0,"message_ids":[],"error":"routine_card_post_failed"}),
     }
-    let mut report = json!({
-        "mode": if post_prompt {"full"} else {"summary_line"},
-        "status": if failure.is_some() {"failed"} else {"ok"},
-        "chunk_count":total, "posted_chunks":ids.len(), "message_ids":ids,
-    });
-    if let Some(error) = failure {
-        report["error"] = json!(error);
-    }
-    report
 }

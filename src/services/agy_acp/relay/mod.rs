@@ -198,16 +198,17 @@ impl State {
                 update["sessionUpdate"] == "tool_call_update"
                     && super::wire::tool_open(false, update["status"].as_str()) == Some(false)
             });
+        let kind = update.and_then(|u| u["sessionUpdate"].as_str());
+        let tool = tool_ended || kind == Some("tool_call");
         let observed_ms = (matches!(record, Record::Accepted { .. })
-            || tool_ended
-            || update.is_some_and(|update| {
-                update["sessionUpdate"] == "tool_call"
-                    || self.idle.dialect() == super::dialect::Dialect::Codex
-                        && update["sessionUpdate"] == "subagent_update"
-            }))
+            || tool
+            || kind == Some("subagent_update")
+                && self.idle.dialect() == super::dialect::Dialect::Codex
+            || matches!(kind, Some("agent_message_chunk" | "agent_thought_chunk"))
+                && !self.idle.has_open_prompt())
         .then(|| chrono::Utc::now().timestamp_millis());
         if agy
-            && observed_ms.is_some()
+            && tool
             && let Record::Inbound { tool_images, .. } = &mut record
             && let Some(frame) = &frame
         {
@@ -310,7 +311,7 @@ impl State {
     fn accept(&mut self, epoch: u64, action: Action) -> io::Result<Span> {
         if self.input_failed
             || action.key.is_empty()
-            || self.accepted.contains(&action.key)
+            || self.accepted.contains(action.dedup_key())
             || !self.causes.contains(&action.cause)
             || !action
                 .raw
@@ -319,7 +320,7 @@ impl State {
         {
             return Err(invalid("relay action held"));
         }
-        let key = action.key.clone();
+        let key = action.dedup_key().to_owned();
         let span = self.append(Record::Accepted { epoch, action })?;
         self.accepted.insert(key);
         Ok(span)
@@ -895,7 +896,7 @@ async fn pump(
                         unsent,
                     })?;
                     if retry {
-                        s.accepted.remove(&action.key);
+                        s.accepted.remove(action.dedup_key());
                     } else {
                         s.input_failed |= !complete;
                     }

@@ -234,6 +234,10 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
     let pool = db.connect_and_migrate().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let [owner, other] = [9_804_001, 9_804_002].map(ChannelId::new);
+    let _screen = crate::config::session_hosts::screen_test_support::Screen::new([
+        (owner.get(), "claude"),
+        (other.get(), "claude"),
+    ]);
     let logical = format!("fixture-expiry-{}", uuid::Uuid::new_v4());
     let key = adk_session::build_namespaced_session_key(
         &shared.token_hash,
@@ -855,6 +859,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                 use crate::services::session_host::{HostKind, thread_host};
                 let note = TerminalMove {
                     provider: String::new(),
+                    was_screen: false,
                     host: "rex".into(),
                     resume: Some(crate::domain::host_observation::EffortResume {
                         original: None,

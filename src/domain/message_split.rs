@@ -277,15 +277,19 @@ mod tests {
             encode_origin_marker, mailbox_content, strip_operational_alert_origin,
         };
         let text = format!(
-            "{}{}{}\n```한글  \n",
+            "{}- {} - 목록{}\n```한글  \n",
             " ".repeat(1500),
-            "한".repeat(1499),
+            "한".repeat(1498),
             "🧪".repeat(2499)
         );
         let mut joined = String::new();
         for (i, part) in mailbox_parts(&text).into_iter().enumerate() {
             let nonce = format!("{i:025}");
             let wire = mailbox_content(part, &nonce);
+            assert!(!wire.starts_with(' '));
+            if part.starts_with("- ") {
+                assert!(wire.starts_with("- "));
+            }
             assert!(discord_message_units(&wire) <= DISCORD_MSG_LIMIT);
             let (body, marked) = strip_operational_alert_origin(&wire);
             assert!(marked);

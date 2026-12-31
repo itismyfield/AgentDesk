@@ -117,7 +117,7 @@ type Speech = {
 
 export function listen<T>(owner: string, hooks: {
   playing(): string
-  speech(userId: string): void | Settle
+  speech(userId: string, startMs: number): void | Settle
   record(turn: Turn): void
   classify(text: string, turn: Turn, signal: AbortSignal): Promise<T>
   accept(turn: Turn, intent: T, settle: Settle, signal: AbortSignal): void | Promise<void>
@@ -125,6 +125,7 @@ export function listen<T>(owner: string, hooks: {
 }, prepared: ReturnType<typeof prepareModels>) {
   const active = new Map<string, Speech>(), leads = new Map<string, Buffer>()
   const lastFrame = new Map<string, number>(), detecting = new Map<string, Promise<unknown>>()
+  const arrivals = new Map<string, { at: number; bytes: number }[]>()
   let generation = 0, serial = 0
   let models: Models | undefined
   let ready: Promise<unknown>, confirmed = Promise.resolve()
@@ -135,6 +136,7 @@ export function listen<T>(owner: string, hooks: {
     active.clear()
     leads.clear()
     lastFrame.clear()
+    arrivals.clear()
     detecting.clear()
     models = undefined
   }
@@ -182,19 +184,19 @@ export function listen<T>(owner: string, hooks: {
       else controller.abort()
       if (isOwner) await previous
       if (!current()) return
-      if (failed) { settle(); return hooks.failed() }
-      if (!audible || !result.intent) return settle()
+      if (failed) { settle(result ? 'aside' : 'cough'); return hooks.failed() }
+      if (!audible || !result.intent) return settle(result ? 'echo' : 'cough')
       const intent = await result.intent
       if (!current()) return
       if (intent !== null) return await hooks.accept(result.turn, intent, settle, controller.signal)
-      settle()
+      settle('aside')
       hooks.failed()
     } catch {
       await until(pauseMs)
       if (!current()) return
       if (active.get(userId) === s) active.delete(userId)
       s.utterance = 0
-      settle()
+      settle('cough')
       hooks.failed()
     } finally { controller.abort(); release?.() }
   }
@@ -221,7 +223,9 @@ export function listen<T>(owner: string, hooks: {
     if (event.type !== 'frame' && event.type !== 'speechEnd') return
     const local = models, playing = hooks.playing(), { userId } = event
     const at = event.type === 'frame' ? Date.now() : lastFrame.get(userId) ?? Date.now()
-    if (event.type === 'frame') lastFrame.set(userId, at)
+    const received = arrivals.get(userId) ?? []
+    arrivals.set(userId, received)
+    if (event.type === 'frame') { lastFrame.set(userId, at); received.push({ at, bytes: event.pcm16.length }) }
     else lastFrame.delete(userId)
     const detected = Promise.withResolvers<void>()
     const through = Promise.all([detecting.get(userId), detected.promise])
@@ -230,7 +234,14 @@ export function listen<T>(owner: string, hooks: {
     try {
       const frames = await local.detect(event.type === 'frame' ? event.pcm16 : Buffer.alloc(0), userId)
       if (models !== local || event.generation !== generation) return
-      for (const [score, pcm] of frames) append(local, userId, pcm, score >= 0.5, playing, at)
+      for (const [score, pcm] of frames) {
+        append(local, userId, pcm, score >= 0.5, playing, at, received[0]?.at ?? at)
+        for (let left = pcm.length; left > 0 && received.length;) {
+          const used = Math.min(left, received[0].bytes)
+          left -= used
+          if (!(received[0].bytes -= used)) received.shift()
+        }
+      }
       if (event.type === 'speechEnd') leads.delete(userId)
     } catch (error) {
       if (models !== local) return
@@ -239,7 +250,7 @@ export function listen<T>(owner: string, hooks: {
     } finally { detected.resolve() }
   }
 
-  function append(local: Models, userId: string, pcm16: Buffer, voiced: boolean, playing: string, at: number) {
+  function append(local: Models, userId: string, pcm16: Buffer, voiced: boolean, playing: string, at: number, startMs: number) {
     const lead = leads.get(userId) ?? Buffer.alloc(0)
     if (voiced) leads.delete(userId)
     else leads.set(userId, Buffer.concat([lead, pcm16]).subarray(-leadBytes))
@@ -248,7 +259,7 @@ export function listen<T>(owner: string, hooks: {
     s ??= { chunks: [lead], bytes: lead.length, voiced: 0, playing: [], utterance: 0 }
     active.set(userId, s)
     if (playing && playing !== s.playing.at(-1)) s.playing.push(playing)
-    if (voiced) s.settle ??= hooks.speech(userId) || undefined
+    if (voiced) s.settle ??= hooks.speech(userId, startMs) || undefined
     if (!voiced && (s.chunks.length - s.voiced) * 32 >= pauseMs) return
     s.bytes += pcm16.length
     if (s.bytes <= maxSpeechBytes) s.chunks.push(pcm16)

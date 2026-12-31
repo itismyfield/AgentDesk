@@ -119,6 +119,17 @@ name = "adk-failure-policy"
 version = "0.1.0"
 
 [[package]]
+name = "adk-mobile"
+version = "0.1.4"
+dependencies = [
+ "base64 0.22.1",
+ "ring",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "adk-runtime"
 version = "0.1.4"
 dependencies = [
@@ -227,6 +238,7 @@ dependencies = [
  "adk-chat",
  "adk-engine",
  "adk-failure-policy",
+ "adk-mobile",
  "adk-runtime",
  "adk-test-support",
  "anyhow",
@@ -257,6 +269,7 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "reqwest",
+ "ring",
  "rquickjs",
  "same-file",
  "serde",

@@ -27,6 +27,8 @@ rules = [
   { prefix = "services::turn_ports", root = "src/adk_engine_lib.rs", layer = "discord", reason = "부모 services::chat 규칙과 같은 층이다. 자기 규칙이 없는 엔진 discord 하위 모듈을 같은 경계로 분류한다.", evidence = ["src/adk_engine_lib.rs:155"] },
   { prefix = "services::local_api", root = "src/adk_engine_lib.rs", layer = "discord", reason = "부모 services::chat 규칙과 같은 층이다. 자기 규칙이 없는 엔진 discord 하위 모듈을 같은 경계로 분류한다.", evidence = ["src/adk_engine_lib.rs:160"] },
   { prefix = "services::recovery_known_ids", root = "src/adk_engine_lib.rs", layer = "discord", reason = "부모 services::chat 규칙과 같은 층이다. 자기 규칙이 없는 엔진 discord 하위 모듈을 같은 경계로 분류한다.", evidence = ["src/adk_engine_lib.rs:162"] },
+  { prefix = "services::mobile", root = "src/adk_mobile_lib.rs", layer = "discord", reason = "폰 앱이 대화 입출력에 붙는 경계다. 기기 요청의 서명과 신원을 확인한다.", evidence = ["src/services/mobile/device.rs:1"] },
+  { prefix = "", root = "src/adk_mobile_lib.rs", layer = "assembly", reason = "폰 앱 모듈을 부모 없이 빌드하는 Cargo 라이브러리 root이며 모듈 선언만 둔다.", evidence = ["src/adk_mobile_lib.rs:1"] },
   { prefix = "services::chat", root = "src/adk_chat_lib.rs", layer = "discord", reason = "부모 services::chat 규칙과 같은 층이다. Discord 크레이트의 하위 모듈을 같은 경계로 분류한다.", evidence = ["src/adk_chat_lib.rs:184"] },
   { prefix = "", root = "src/adk_base_lib.rs", layer = "vocabulary", reason = "공유 값 계약을 부모 없이 빌드하는 Cargo 라이브러리 root이며 모듈 선언만 둔다.", evidence = ["src/adk_base_lib.rs:7", "src/adk_base_lib.rs:9"] },
   { prefix = "domain", root = "src/adk_base_lib.rs", layer = "vocabulary", reason = "부모가 같은 경로로 재노출하는 seed 값 계약 모듈만 등록한다.", evidence = ["src/adk_base_lib.rs:9", "src/domain/mod.rs:5"] },

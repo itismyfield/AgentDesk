@@ -18,7 +18,10 @@ fn unposted(ledger: &LedgerState, item: &Derived) -> Option<UnitKey> {
 
 fn replied_at(item: &Derived) -> Option<SettledCoord> {
     match piece(item)?.reply.as_ref()? {
-        ReplyRef::At(at) | ReplyRef::Progress(Some(at)) | ReplyRef::Thinking(Some(at), _) => {
+        ReplyRef::At(at)
+        | ReplyRef::Answer(Some(at), _)
+        | ReplyRef::Progress(Some(at))
+        | ReplyRef::Thinking(Some(at), _) => {
             Some(SettledCoord::new(at.source.clone(), at.range.clone()))
         }
         _ => None,

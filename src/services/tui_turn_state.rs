@@ -53,36 +53,13 @@ pub fn observe_provider_jsonl_turn_state(provider: &ProviderKind, path: &Path) -
     }
 }
 
-fn latest_record_in(provider: &ProviderKind, lines: &[String]) -> Option<i64> {
-    lines
-        .iter()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|json| provider_record_is_conversation(provider, json))
-        .find_map(|json| {
-            ["/timestamp", "/payload/timestamp"]
-                .iter()
-                .filter_map(|pointer| json.pointer(pointer)?.as_str())
-                .find_map(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
-                .and_then(|time| time.timestamp_nanos_opt())
-        })
-}
-
-fn provider_record_is_conversation(provider: &ProviderKind, json: &Value) -> bool {
-    match provider {
-        ProviderKind::Claude => matches!(
-            ClaudeRecord::new(json).turn_state(),
-            Some(TuiTurnState::Idle | TuiTurnState::Streaming | TuiTurnState::UserSubmitted)
-        ),
-        ProviderKind::Codex => match json.get("type").and_then(Value::as_str) {
-            Some("event_msg") => json
-                .pointer("/payload/type")
-                .and_then(Value::as_str)
-                .is_some_and(codex_event_is_conversation),
-            Some("response_item") => codex_response_item_turn_state(json).is_some(),
-            Some("item.started" | "item.completed" | "turn.completed") => true,
-            _ => false,
-        },
+fn codex_record_is_conversation(json: &Value) -> bool {
+    match json["type"].as_str() {
+        Some("event_msg") => json["payload"]["type"]
+            .as_str()
+            .is_some_and(codex_event_is_conversation),
+        Some("response_item") => codex_response_item_turn_state(json).is_some(),
+        Some("item.started" | "item.completed" | "turn.completed") => true,
         _ => false,
     }
 }
@@ -195,11 +172,6 @@ fn codex_event_is_conversation(payload_type: &str) -> bool {
 
 pub fn observe_claude_jsonl_turn_state(path: &Path) -> TuiTurnState {
     crate::services::claude::hosted_unanswered_stop::or_idle(path, claude_meta::observe)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn observe_claude_jsonl_running_turn_state(path: &Path) -> TuiTurnState {
-    crate::services::claude::hosted_unanswered_stop::or_idle(path, claude_meta::observe_running)
 }
 
 pub fn observe_codex_jsonl_turn_state(path: &Path) -> TuiTurnState {
@@ -930,18 +902,17 @@ mod tests {
                 "attachment":{"type":"file","content":"x".repeat(bytes)}})
         };
         let (large, small) = (attachment(224 * 1024), attachment(11 * 1024));
-        std::fs::write(&path, format!("{reply}\n{large}\n{small}\n")).unwrap();
         let expected = chrono::DateTime::parse_from_rfc3339(at)
             .unwrap()
             .timestamp_nanos_opt();
-        let latest = || latest_provider_record_unix_nanos(&ProviderKind::Claude, &path);
-        assert_eq!(latest(), expected);
-        std::fs::write(&path, format!("{large}\n{small}\n")).unwrap();
-        assert_eq!(
-            latest(),
-            None,
-            "an attachment never stands in for a conversation"
-        );
+        let done = serde_json::json!({"type":"event_msg","payload":{"type":"task_complete","timestamp":at}});
+        for (provider, record) in [(ProviderKind::Claude, reply), (ProviderKind::Codex, done)] {
+            let latest = || latest_provider_record_unix_nanos(&provider, &path);
+            std::fs::write(&path, format!("{record}\n{large}\n{small}\n")).unwrap();
+            assert_eq!(latest(), expected, "{provider:?}");
+            std::fs::write(&path, format!("{large}\n{small}\n")).unwrap();
+            assert_eq!(latest(), None, "attachment alone for {provider:?}");
+        }
     }
 
     #[test]

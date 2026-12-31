@@ -14,8 +14,8 @@
 
 ## P0 Coverage Inventory
 
-| TEST_PLAN bucket | Existing coverage (code-backed) | Missing / not yet explicit |
+| Recovery boundary | Existing coverage (code-backed) | Missing / not yet explicit |
 | --- | --- | --- |
-| `Restart During Active Turn` | `src/services/turn_orchestrator/recovery_kickoff_tests.rs`: `kickoff_then_try_start_preserves_the_recovery_claim` | `restart_generation_gating_skips_old_state`, `restart_pending_drains_all_turns_first`, `restart_report_saved_on_graceful_shutdown`, `restart_deferred_until_active_turn_completes` |
-| `Handoff State` | 없음. durable handoff 기록은 폐기됐다(#2613) | `handoff_dedup_prevents_double_execution`, `handoff_ttl_10min_auto_cleanup` |
-| `Turn Lifecycle` | `src/services/turn_orchestrator.rs`: `cancel_active_turn_with_reason_writes_label_and_flips_atomically`; `src/services/turn_orchestrator/recovery_kickoff_tests.rs`: `kickoff_then_try_start_preserves_the_recovery_claim`; `src/services/recovery_known_ids.rs`: `active_turn_outranks_a_stale_queue_entry_for_the_same_id` | `turn_creates_placeholder_in_discord`, `turn_edits_placeholder_with_final_response`, `turn_increments_global_active_counter`, `turn_decrements_counter_on_completion` |
+| `Restart During Active Turn` | `src/services/turn_orchestrator/recovery_kickoff_tests.rs`: `kickoff_then_try_start_preserves_the_recovery_claim` | 이전 세대 상태 차단, 활성 턴을 끝낸 뒤 재시작, 정상 종료의 보고 저장 |
+| `Handoff State` | 없음. durable handoff 기록은 폐기됐다(#2613) | 폐기된 handoff 기록에 대한 중복 실행·만료 검사(현재 경로 없음) |
+| `Turn Lifecycle` | `src/services/turn_orchestrator.rs`: `cancel_active_turn_with_reason_writes_label_and_flips_atomically`; `src/services/turn_orchestrator/recovery_kickoff_tests.rs`: `kickoff_then_try_start_preserves_the_recovery_claim`; `src/services/recovery_known_ids.rs`: `active_turn_outranks_a_stale_queue_entry_for_the_same_id` | 자리표시 생성·최종 응답 표시와 활성 턴 수 변화 |

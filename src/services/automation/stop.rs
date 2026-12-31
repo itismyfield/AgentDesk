@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use super::list::{
@@ -37,9 +38,11 @@ pub enum Scope {
     Requester(String),
 }
 
+pub type Stopped = (&'static str, Option<DateTime<Utc>>);
+
 #[async_trait::async_trait]
 pub trait InputStop: Sync {
-    async fn stop(&self, node: &str, input: &LiveInput) -> Result<&'static str, String>;
+    async fn stop(&self, node: &str, input: &LiveInput) -> Result<Stopped, String>;
 }
 
 #[derive(Debug, Serialize)]
@@ -48,6 +51,8 @@ pub struct Outcome {
     pub result: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_stopped_until: Option<DateTime<Utc>>,
 }
 
 #[derive(Default)]
@@ -66,6 +71,7 @@ impl Outcomes {
                 id: id.to_string(),
                 result,
                 reason,
+                user_stopped_until: None,
             }),
         }
     }
@@ -113,12 +119,13 @@ impl Automations {
             for item in listing.items.iter().filter(|item| !kept.contains(&item.id)) {
                 if let Some((node, input)) = &item.input {
                     match control.stop(node, input).await {
-                        Ok(result) => {
+                        Ok((result, until)) => {
                             outcomes.set(&item.id, result, None);
                             for parent in parent_ids(input) {
                                 let parent = parent.starts_with("delegation:").then_some(parent);
                                 if let Some(own) = parent.and_then(|id| outcomes.find(&id)) {
                                     (own.result, own.reason) = (result, None);
+                                    own.user_stopped_until = until.or(own.user_stopped_until);
                                 }
                             }
                         }

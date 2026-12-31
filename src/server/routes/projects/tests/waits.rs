@@ -878,6 +878,12 @@ async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
     for id in ["chosen", "expired", "closed"] {
         let path = format!("/projects/code/items/{id}");
         let item = world.site.get(&path).await["item"].take();
+        let why = match id {
+            "chosen" => "중단",
+            "expired" => "결정 기한이 지났어요.",
+            _ => "고르지 않고 닫았어요.",
+        };
+        assert_eq!(item["status_reason"]["stopped"], why, "{id}");
         if id == "chosen" {
             assert!(item["waiting"].is_null());
             assert_eq!(item["phases"][0]["kind"], "user_stopped");
@@ -1548,6 +1554,62 @@ async fn a_turn_that_ends_without_a_report_is_asked_once_pg() {
         }
     }
     assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn verifier_without_a_test_situation_asks_then_checks_the_same_work_pg() {
+    let mut world = World::open().await;
+    world.channels(json!({"codex":"4343"})).await;
+    world.shaped("code", thread(), |body| {
+        body["pipeline"]["roles"] = json!({
+            "verifier":[thread()],
+            "verify":[codex_thread()]
+        });
+        body["pipeline"]["stages"] = json!([
+            {"id":"make","name":"완료 기록","run":{"agent":"verifier","brief":"초안"},"outputs":{"doc":"data"}},
+            {"id":"verify","name":"확인","judges":"make","run":{"agent":"verify","brief":"확인"},"criteria":"acceptance"}
+        ]);
+        world::commits(body);
+    }).await;
+    let server = world.serve(SOON);
+    let repo = world.repository();
+    world.add("code", "fix", "초안").await;
+    let make = world.turn().await;
+    assert!(!make.prompt.contains("verification.setup"));
+    assert!(world.work(&make).await.get("verification").is_none());
+    report_commit(&world, &make).await;
+    let verify = world.turn().await;
+    assert!(verify.prompt.contains("verification.setup"));
+    let mut task = world.work(&verify).await;
+    let mut blocked = task["verification"]["blocked"].take();
+    assert_eq!(blocked["status"], "needs_decision");
+    let reason = "연결할 시험 기기가 없습니다. 준비한 뒤 다시 확인할까요?";
+    blocked["question"] = json!(reason);
+    world.report(&verify, blocked).await;
+    let question = world.question("code", "fix").await;
+    assert_eq!(question["input"]["ask"]["question"], reason);
+    world.decide(&question, Some("retry")).await;
+    let again = world.turn().await;
+    let next = world.work(&again).await;
+    assert_eq!(next["stage"]["id"], "verify");
+    let commit = &task["inputs"]["make"]["commit"];
+    assert!(!commit.is_null());
+    assert_eq!(&next["inputs"]["make"]["commit"], commit);
+    let evidence = json!({"id":"done","pass":true,"reason":"시험 기기로 초안을 열어 확인"});
+    world
+        .report(&again, json!({"status":"ok","criteria":[evidence]}))
+        .await;
+    assert_eq!(
+        world.steps("code", "fix").await,
+        [
+            "make passed",
+            "verify needs_decision",
+            "verify granted",
+            "verify passed"
+        ]
+    );
+    drop(repo);
     world.close(server).await;
 }
 
@@ -3751,6 +3813,9 @@ async fn idle_guard_pending_deadline_survives_stop_and_resume_pg() {
     assert!(request.context.contains("정규 공개") && !request.context.contains("since"));
     world.decide(&run, Some("stop")).await;
     idle_tick(&world).await;
+    let stopped = world.site.get(path).await["item"].take();
+    assert_eq!(stopped["status"], "failed");
+    assert_eq!(stopped["status_reason"]["stopped"], "중단");
     world
         .site
         .done(
@@ -3759,6 +3824,8 @@ async fn idle_guard_pending_deadline_survives_stop_and_resume_pg() {
             json!({"action":"reopen","reason":"다시 확인"}),
         )
         .await;
+    let reopened = world.site.get(path).await["item"].take();
+    assert!(reopened["status_reason"]["stopped"].is_null());
     idle_tick(&world).await;
     idle_tick(&world).await;
     let reopened = world.turn().await;

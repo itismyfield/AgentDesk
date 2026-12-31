@@ -6,6 +6,7 @@ import re
 from .files import InstanceError
 
 PROFILE_NAME = "tui-live"
+PROFILE_NAMES = (PROFILE_NAME, "tui-live-2")
 PROVIDERS = ("claude", "codex")
 
 ENV_FLAGS = {
@@ -14,7 +15,7 @@ ENV_FLAGS = {
 }
 CHANNEL_FLAG = "ADK_BUSY_INJECT_DISCORD_CHANNELS"
 FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}
-RUN_FEATURE_KEYS = {"routines", "claude_agent", "peer_agents", "project_goals", "move_phase"}
+RUN_FEATURE_KEYS = {"routines", "claude_agent", "codex_agent", "peer_agents", "project_goals", "move_phase", "config_hot_reload"}
 
 
 class Unevaluable(InstanceError):
@@ -60,7 +61,7 @@ def validate_profile(profile):
     required = {"schema_version", "name", "bots", "channels", "category_id"}
     human = isinstance(profile, dict) and "human_user" in profile
     exact_keys(profile, required | ({"features", "human_user"} if human else {"features"}))
-    if type(profile["schema_version"]) is not int or profile["schema_version"] != 1 or profile["name"] != PROFILE_NAME:
+    if type(profile["schema_version"]) is not int or profile["schema_version"] != 1 or profile["name"] not in PROFILE_NAMES:
         raise InstanceError("unsupported profile")
     exact_keys(profile["bots"], {*PROVIDERS, "driver"})
     bot_ids = [snowflake(value) for value in profile["bots"].values()]
@@ -89,6 +90,10 @@ def validate_profile(profile):
     if "role_file" in agent and (not isinstance(agent["role_file"], str) or not re.fullmatch(
             r"tests/fixtures/dev_instance_roles/[a-z][a-z0-9_-]{0,63}\.md", agent["role_file"])):
         raise InstanceError("role file must be a named dev-instance test fixture")
+    codex = features.get("codex_agent", {})
+    if (not isinstance(codex, dict) or codex.keys() - {"ask_permission"}
+            or type(codex.get("ask_permission", False)) is not bool):
+        raise InstanceError("invalid Codex test agent declaration")
     flags = features["env"]
     if not isinstance(flags, dict) or set(flags) - (ENV_FLAGS.keys() | {CHANNEL_FLAG}):
         raise InstanceError("feature environment key is not allowed")
@@ -105,7 +110,7 @@ def validate_profile(profile):
     if any(snowflake(value) not in channels for value in selected):
         raise InstanceError("feature channel outside test allowlist")
     applied[CHANNEL_FLAG] = ",".join(selected)
-    for key in ("tui_writer", "tui_turn", "routines", "peer_agents", "project_goals"):
+    for key in ("tui_writer", "tui_turn", "routines", "peer_agents", "project_goals", "config_hot_reload"):
         if key in features and type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
     if features.get("project_goals") and features.get("peer_agents"):

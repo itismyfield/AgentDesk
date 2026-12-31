@@ -50,7 +50,7 @@ impl<F: Fn(&str, &dyn Fn(&str) -> String) -> Value + Send + Sync> GitHubAdapter 
     }
 }
 
-fn child(number: i64) -> Value {
+pub(super) fn child(number: i64) -> Value {
     json!({
         "number": number, "title": format!("일 {number}"), "body": "## DoD\n- [ ] 된다",
         "state": "OPEN", "repository": {"nameWithOwner": "Owner/Repo"},
@@ -149,7 +149,7 @@ impl Site {
             .await;
     }
 
-    async fn synced(&self, children: &[Value]) {
+    pub(super) async fn synced(&self, children: &[Value]) {
         let read = |_: &str, field: &dyn Fn(&str) -> String| page(children, &field("after"));
         self.hub(read).await;
     }
@@ -1173,6 +1173,15 @@ async fn board_lists_parallel_review_and_ci_once_after_implementation_pg() {
         project["project"]["stage_counts"],
         json!([{"board_stage":"review","count":1}])
     );
+    site.sql(
+        r#"UPDATE stage_runs SET state='consumed', started_at=NULL,
+        evidence=evidence || jsonb_build_object('error','거절','error_at',now()) WHERE stage_id='review'"#,
+    )
+    .await;
+    let item = site.item("fix").await;
+    let mut phases = item["phases"].as_array().unwrap().iter();
+    assert!(phases.any(|phase| phase["kind"] == "checking"), "{item}");
+    assert!(item["pending"].is_null(), "{item}");
     site.close().await;
 }
 
@@ -1890,4 +1899,138 @@ async fn review_screenshot_in_one_issue_keeps_sibling_sync_pg() {
         "ok"
     );
     site.close().await;
+}
+
+#[cfg(unix)]
+fn pull(number: i64) -> Value {
+    let url = format!("https://github.com/Owner/Repo/pull/{number}");
+    json!({"status": "ok", "outputs": {"pr": {"number": number, "url": url}}})
+}
+
+#[cfg(unix)]
+async fn landing() -> world::World {
+    let world = world::World::with(|source| {
+        source["workspaces"]["lab"]["tools"]["merge"] = json!({"argv": ["worker.py"]});
+    })
+    .await;
+    let score = json!([{"measure": "score", "op": ">=", "value": 1}]);
+    world.shaped("code", world::headless(), |body| {
+        body["pipeline"]["release_after"] = json!("merge");
+        body["pipeline"]["stages"] = json!([
+            {"id": "make", "name": "구현", "run": {"tool": "write"}, "outputs": {"doc": "data"}},
+            {"id": "review", "name": "리뷰", "judges": "make", "pass": score,
+             "run": {"tool": "check", "with": {"word": "초안"}}},
+            {"id": "land", "name": "착지", "needs": ["make"], "run": {"tool": "land"}, "outputs": {"pr": "data"}},
+            {"id": "ci", "name": "CI", "judges": "land", "needs": ["make"], "pass": score,
+             "run": {"tool": "check", "with": {"word": "CI"}}, "on_fail": "make"},
+            {"id": "merge", "name": "합치기", "needs": ["make", "land"], "run": {"tool": "merge"},
+             "outputs": {"main": "data"}},
+            {"id": "verify", "name": "실물 확인", "judges": "merge", "needs": ["make"], "pass": score,
+             "run": {"tool": "check", "with": {"word": "실물"}}, "on_fail": "make"},
+        ]);
+    }).await;
+    let merged = json!({"status": "ok", "outputs": {"main": 1}});
+    world.answers("merge-fix", &merged);
+    world.answers("land-fix", &pull(12));
+    world.flag("land-fix.hold");
+    world
+}
+
+#[cfg(unix)]
+async fn stop_during(world: &world::World, tool: &str, calls: usize) {
+    world.add("code", "fix", "초안").await;
+    world.called("land-fix", 1).await;
+    world.flag(&format!("{tool}.hold"));
+    world.lift("land-fix.hold");
+    world.called(tool, calls).await;
+    let stop = json!({"mode": "immediate", "reason": "점검"});
+    world.site.done("POST", "/projects/code/stop", stop).await;
+    let stopped = |project: &Value| project["control"] == "stopped";
+    world.until("/projects/code", "project", stopped).await;
+    world.lift(&format!("{tool}.hold"));
+    world.answers("land-fix", &pull(13));
+}
+
+#[cfg(unix)]
+async fn sync_merged(site: &Site) {
+    let merged = |query: &str, _: &dyn Fn(&str) -> String| match query.contains("subIssues") {
+        true => page(&[], ""),
+        false => {
+            json!({"u0": {"url": "https://github.com/Owner/Repo/pull/12", "state": "MERGED"}})
+        }
+    };
+    site.hub(merged).await;
+    let item = site.item("fix").await;
+    assert_eq!(item["pull_request"]["state"], "merged");
+}
+
+#[cfg(unix)]
+const REBUILT: [&str; 6] = [
+    "make passed",
+    "review passed",
+    "land passed",
+    "ci passed",
+    "merge passed",
+    "verify passed",
+];
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_item_merged_elsewhere_resumes_at_merge_and_is_rebuilt_only_after_verification_fails_pg()
+{
+    let world = landing().await;
+    let server = world.serve(world::SOON);
+    stop_during(&world, "write-fix", 2).await;
+    sync_merged(&world.site).await;
+    world.flag("merge-fix.hold");
+    let resume = json!({"reason": "계속"});
+    let path = "/projects/code/resume";
+    world.site.done("POST", path, resume).await;
+    world.called("merge-fix", 1).await;
+    assert_eq!(world.calls("write-fix").len(), 2);
+    world.lift("merge-fix.hold");
+    let steps = world.steps("code", "fix").await;
+    let begun = [
+        "make rejected",
+        "review passed",
+        "land passed",
+        "ci failed",
+        "make cancelled",
+        "merge passed",
+        "verify failed",
+    ];
+    assert_eq!(steps, [&begun[..], &REBUILT].concat());
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_redo_asked_for_around_an_outside_merge_is_kept_whenever_the_merge_is_seen_pg() {
+    for seen_first in [false, true] {
+        let world = landing().await;
+        let server = world.serve(world::SOON);
+        stop_during(&world, "check-fix", 2).await;
+        if seen_first {
+            sync_merged(&world.site).await;
+        }
+        let why = "합친 뒤 CI와 실물까지 다시";
+        let redo = json!({"action": "redo", "stage": "make", "reason": why});
+        let path = "/projects/code/items/fix/actions";
+        world.site.done("POST", path, redo).await;
+        if !seen_first {
+            sync_merged(&world.site).await;
+        }
+        let resume = json!({"reason": "계속"});
+        let path = "/projects/code/resume";
+        world.site.done("POST", path, resume).await;
+        let steps = world.steps("code", "fix").await;
+        let begun = [
+            "make rejected",
+            "review passed",
+            "land passed",
+            "ci cancelled",
+        ];
+        assert_eq!(steps, [&begun[..], &REBUILT].concat(), "{seen_first}");
+        world.close(server).await;
+    }
 }

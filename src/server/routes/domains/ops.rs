@@ -4,7 +4,7 @@ use axum::{
 };
 
 use super::super::{
-    ApiRouter, AppState, docs, e2e_continuous, e2e_control, health_api, prompt_manifest_retention,
+    ApiRouter, AppState, e2e_continuous, e2e_control, health_api, prompt_manifest_retention,
     protected_api_domain, public_api_domain, routines, skills_api,
 };
 
@@ -42,13 +42,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/routines/{id}/pause", post(routines::pause_routine))
             .route("/routines/{id}/resume", post(routines::resume_routine))
             .route("/routines/{id}/detach", post(routines::detach_routine))
-            .route("/routines/{id}/run-now", post(routines::run_routine_now))
-            .route("/docs", get(docs::api_docs))
-            .route("/docs/{segment}", get(docs::api_docs_group_or_category))
-            .route(
-                "/docs/{group}/{category}",
-                get(docs::api_docs_group_category),
-            ),
+            .route("/routines/{id}/run-now", post(routines::run_routine_now)),
         state.clone(),
     );
     let router = router.merge(public_api_domain(Router::new().route(

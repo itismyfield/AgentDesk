@@ -298,17 +298,7 @@ impl ClaudeTuiLaunchConfig {
     }
 }
 
-pub fn prepare_claude_tui_launch(
-    config: &ClaudeTuiLaunchConfig,
-) -> Result<ClaudeTuiSessionFiles, String> {
-    prepare_claude_tui_launch_with_continuation_owner(
-        config,
-        ClaudeTuiLaunchSettings::default(),
-        false,
-    )
-}
-
-pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
+pub fn prepare_claude_tui_launch_with_continuation_owner(
     config: &ClaudeTuiLaunchConfig,
     launch: ClaudeTuiLaunchSettings<'_>,
     owner_first_submit: bool,
@@ -351,6 +341,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
     Ok(files)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn build_claude_tui_args(
     config: &ClaudeTuiLaunchConfig,
     hook_settings_path: &Path,

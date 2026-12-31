@@ -232,12 +232,15 @@ fn runtime_with(
     let socket = rig.socket().to_owned();
 
     let install = move || {
-        std::mem::forget(crate::config::session_hosts::force_at_for_test(
-            Some(NODE),
-            &[(CHANNEL, NODE)],
-            &socket,
-            Some(KEY),
-        ));
+        std::mem::forget(
+            crate::config::session_hosts::force_at_for_test(
+                Some(NODE),
+                &[(CHANNEL, NODE)],
+                &socket,
+                Some(KEY),
+            )
+            .with_screen(),
+        );
         std::mem::forget(crate::services::hosted_admission::force_for_test(
             crate::services::hosted_admission::Admission::new(
                 true,
@@ -296,8 +299,10 @@ impl SettingsFixture {
             )
         });
         let env = settings_env();
-        let hosts = (!fast)
-            .then(|| crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]));
+        let hosts = (!fast).then(|| {
+            crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)])
+                .with_screen()
+        });
         let hosting = crate::services::chat::status::test_support::HostingConfig::tui(&["claude"]);
         Self {
             _hosting: hosting,
@@ -902,14 +907,6 @@ fn codex_effort_saved_during_compaction_keeps_execution_pg() {
     let _home =
         crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("CODEX_HOME", &home);
     std::fs::write(home.join("config.toml"), "model = \"fixture-model\"\n").unwrap();
-    std::fs::write(
-        home.join("models_cache.json"),
-        json!({
-            "models":[{"slug":"fixture-model","supported_reasoning_levels":[{"effort":"high"}]}]
-        })
-        .to_string(),
-    )
-    .unwrap();
     let rig = SessionFixture::start();
     let core = FakeCore::start(HostKind::HerdrCore);
     let (provider, channel) = (ProviderKind::Codex, ChannelId::new(CHANNEL));
@@ -917,7 +914,9 @@ fn codex_effort_saved_during_compaction_keeps_execution_pg() {
     runtime_with(&rig, threads).block_on(async {
         forget(CHANNEL);
         let _confirmed = TestConfirmation::new(CHANNEL);
-        let fx = Fixture::for_provider(&rig, HostedState::Bound, provider.clone()).await;
+        let mut fx = Fixture::for_provider(&rig, HostedState::Bound, provider.clone()).await;
+        Arc::get_mut(&mut fx.shared).unwrap().provider = provider.clone();
+        fx.shared.settings.write().await.provider = provider.clone();
         let mut record = fx.execution.clone();
         let pool = fx.shared.pg_pool.as_ref().unwrap();
         let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
@@ -926,6 +925,47 @@ fn codex_effort_saved_during_compaction_keeps_execution_pg() {
             session.cwd = json!("/work");
             session.report("idle");
         }
+        use crate::services::chat::{
+            actions::channel_settings::{SettingOutcome::*, Target},
+            models::settings::set_model,
+            settings::load_bot_settings,
+        };
+        let save = async |model: &str| {
+            set_model(
+                Target {
+                    shared: &fx.shared,
+                    token: "test-token",
+                    channel,
+                },
+                model.into(),
+            )
+            .await
+            .0
+        };
+        let cache = home.join("models_cache.json");
+        assert!(matches!(save("first-model").await, Deferred));
+        std::fs::write(&cache, r#"{"models":[]}"#).unwrap();
+        assert!(matches!(save("fixture-model").await, Deferred));
+        std::fs::write(
+            home.join("models_cache.json"),
+            json!({
+                "models":[{"slug":"fixture-model","supported_reasoning_levels":[{"effort":"high"}]}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(matches!(save("missing-model").await, Refused));
+        assert_eq!(
+            load_bot_settings("test-token").channel_model_overrides[&channel.to_string()],
+            "fixture-model"
+        );
+        let launch = turn_launch_settings(&fx.shared, channel, None).await;
+        assert_eq!(
+            launch.model_for_turn(&provider).as_deref(),
+            Some("fixture-model")
+        );
+        assert!(matches!(save("o3").await, Refused));
+        assert!(matches!(save("default").await, Deferred));
         let before = [codex("task_started", "a"), codex("task_complete", "a")];
         let (probe, path) = codex_probe(fx.source_root.path(), &before);
         probe.settle();

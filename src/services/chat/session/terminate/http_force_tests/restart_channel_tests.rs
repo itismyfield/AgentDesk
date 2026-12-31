@@ -292,6 +292,12 @@ fn terminal_child(
     relate();
     let configured = parent.unwrap_or(CHANNEL).to_string();
     let at = (hosted::NODE, &*configured, &ProviderKind::Claude);
+    let config = crate::services::session_host::registry::session_core_rig_tests::boot_config(
+        at,
+        HostKind::HerdrCore,
+        &[&hc, &rex],
+    );
+    crate::services::provider_hosting::install_provider_hosting_config(&config);
     let (rig_threads, core_threads) = (rig.thread_installer(), hc.thread_installer(at, &[&rex]));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -338,6 +344,7 @@ async fn bound_hc_node(
 async fn clear_drops_the_moved_conversation(node: &Node) {
     let mut moved = TerminalMove {
         provider: String::new(),
+        was_screen: false,
         host: "rex".into(),
         resume: Some(EffortResume {
             original: None,
@@ -1777,7 +1784,7 @@ fn restart_seed_reaches_the_hosted_launch_through_the_headless_start_pg() {
         seeded.set_binding_checkpoint(3).unwrap();
         let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
             CHANNEL, ClaudeTui,
-        )]);
+        )]).with_screen();
         let _writer = force_writer_accepts(Some(true));
         let _gateway = gateway(&node).await;
         let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
@@ -2581,13 +2588,14 @@ async fn steer_inputs(
         "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":hosted::EXECUTION});
     if seed_markers {
         assert!(
-            crate::services::chat::marks::note_intake_turn_started_current(
+            crate::services::chat::marks::note_intake_turn_started_current_with_attempt(
                 &node.shared,
                 channel(),
                 MessageId::new(CHANNEL + 3),
                 "restart_fixture",
             )
             .await
+            .delivered()
         );
         assert_eq!(applied_marker(CHANNEL + 3).as_deref(), Some("pending"));
     }

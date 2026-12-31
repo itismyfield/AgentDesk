@@ -404,13 +404,20 @@ async fn select_as_owner(pool: &sqlx::PgPool, id: Uuid, ordinal: usize) {
     user_sessions::open_pairing(pool, 1, None, None, &browser.hash, "review")
         .await
         .unwrap();
-    let pairing = user_sessions::claim_dm(pool, 1, &button.hash)
-        .await
-        .unwrap()
-        .unwrap();
-    user_sessions::press(pool, &button.hash, 1, true)
-        .await
-        .unwrap();
+    let pairing =
+        user_sessions::claim_dm(pool, user_sessions::PairingFor::Browser, 1, &button.hash)
+            .await
+            .unwrap()
+            .unwrap();
+    user_sessions::press(
+        pool,
+        user_sessions::PairingFor::Browser,
+        &button.hash,
+        1,
+        true,
+    )
+    .await
+    .unwrap();
     user_sessions::redeem(
         pool,
         (pairing.pairing_id, &browser.hash),

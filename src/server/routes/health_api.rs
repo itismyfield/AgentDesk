@@ -665,8 +665,16 @@ pub async fn card_handler(
             return super::respond::fail(StatusCode::BAD_REQUEST, "invalid_bot").into_response();
         }
     };
+    let until = serde_json::from_value::<Option<chrono::DateTime<chrono::Utc>>>(
+        body["answerable_until"].clone(),
+    );
+    let Ok(until) = until else {
+        return super::respond::fail(StatusCode::BAD_REQUEST, "invalid_answerable_until")
+            .into_response();
+    };
+    let card = &body["card"];
     card_response(
-        crate::services::chat::button_cards::post(registry, pool, id, &body["card"], bot).await,
+        crate::services::chat::button_cards::post(registry, pool, id, card, bot, until).await,
     )
 }
 

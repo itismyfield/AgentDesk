@@ -326,9 +326,7 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
         let recovered_owner = if let Some(owners) = owners {
             let owner = owners.channel(channel.get()).await?;
             owners.recover_source_grants(channel.get(), &owner).await?;
-            Box::pin(active_supply::recover_head(shared, channel, &owner, now)).await?;
-            let result = owner.lock().await.recover_no_first_keys(&mailbox).await;
-            result.map_err(|error| format!("{error:?}"))?;
+            Box::pin(active_supply::recover_inputs(shared, channel, &owner, now)).await?;
             Some(owner)
         } else {
             None

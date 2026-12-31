@@ -74,19 +74,34 @@ pub fn confirm_selected(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub struct TestConfirmation(u64);
+pub struct TestConfirmation {
+    channel: u64,
+    _screen: Option<crate::config::session_hosts::screen_test_support::Screen>,
+}
 
 #[cfg(any(test, feature = "test-support"))]
 impl TestConfirmation {
     pub fn new(channel: u64) -> Self {
+        use crate::config::session_hosts::screen_test_support::Screen;
+
         assert!(!confirmed(channel));
         confirm(channel);
-        Self(channel)
+        let parent = crate::services::session_host::surface_policy::policy_channel(channel);
+        let channels = std::iter::once(channel).chain((parent != channel).then_some(parent));
+        Self {
+            channel,
+            _screen: Some(Screen::new(
+                channels.flat_map(|id| [(id, "claude"), (id, "codex")]),
+            )),
+        }
     }
 
     pub fn confirmed(channel: u64) -> Self {
         assert!(transcript_turns(channel));
-        Self(channel)
+        Self {
+            channel,
+            _screen: None,
+        }
     }
 }
 
@@ -98,7 +113,7 @@ impl Drop for TestConfirmation {
             .unwrap()
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
+            .remove(&self.channel);
     }
 }
 

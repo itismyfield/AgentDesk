@@ -60,6 +60,8 @@ const RETRY: Duration = Duration::from_secs(3);
 const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
 
 const DISCONNECTED: &str = "카드 대기가 끝났어요. 창이 남아 있으면 터미널에서 답해 주세요.";
+const CODEX_UNANSWERED: &str =
+    "Codex가 답을 받지 못하고 끝나 실행하지 않았어요. 필요하면 다시 요청해 주세요.";
 const RESTARTED: &str = "서버가 다시 시작돼 닫았어요. 창이 남아 있으면 새 카드를 올려요.";
 const DELIVERY_UNKNOWN: &str = "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
 const MOVED: &str = "물음이 바뀌었어요. 선택한 답은 보내지 않았어요.";
@@ -141,8 +143,8 @@ impl Prompt {
     }
 
     fn show_permission(&mut self, intro: String, detail: String) {
-        let result = released_answer(u64::MAX, "이번 한 번 허용");
-        let reserved = format!("### {}\n{intro}\n```\n\n```\n{result}", self.title);
+        let result = released_answer(&format!("<@{}>", u64::MAX), "이번 한 번 허용");
+        let reserved = format!("### {}\n{intro}```\n\n```\n{result}", self.title);
         let room = super::a2ui::TEXT_LIMIT.saturating_sub(discord_message_units(&reserved));
         let display = if discord_message_units(&detail) > room {
             let preview = preview(&detail, room.saturating_sub(64).min(900));
@@ -151,7 +153,7 @@ impl Prompt {
         } else {
             detail
         };
-        self.text = format!("{intro}\n```\n{display}\n```");
+        self.text = format!("{intro}```\n{display}\n```");
     }
 }
 
@@ -206,8 +208,8 @@ fn collapsed(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn released_answer(user: u64, choice: &str) -> String {
-    format!("<@{user}>의 ‘{choice}’ 답을 보냈지만 결과를 확인하지 못했어요. 창이 닫혔어요.")
+fn released_answer(who: &str, choice: &str) -> String {
+    format!("{who}의 ‘{choice}’ 답을 보냈지만 결과를 확인하지 못했어요. 창이 닫혔어요.")
 }
 
 fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
@@ -315,7 +317,7 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
         String::new()
     };
     prompt.text = format!(
-        "{TRUST} 폴더 설정과 훅이 명령을 실행할 수 있어요.\n컴퓨터 {node}\n```\n{path}\n```\n{scope}{}\n터미널 목록에서 직접 확인할 수도 있어요.",
+        "{TRUST} 폴더 설정과 훅이 명령을 실행할 수 있어요.\n컴퓨터 {node}\n```\n{path}\n```\n{scope}{}터미널 목록에서 직접 확인할 수도 있어요.",
         changes.summary()
     );
     if !changes.unchanged_except_home() || discord_message_units(&prompt.text) > 3800 {
@@ -450,7 +452,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             format!("\n```\n{}\n```", preview(&shown, 2400))
         };
         prompt.text = format!(
-            "{kind_name} 단계에서 멈췄어요. {why}{detail}\n{}\n{terminal} {action}",
+            "{kind_name} 단계에서 멈췄어요. {why}{detail}\n{}{terminal} {action}",
             changes.summary()
         );
         prompt.waiting = project.then(|| prompt.text.clone());
@@ -567,7 +569,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 prompt.choices.clear();
             }
             prompt.text = format!(
-                "{}\n{}\n{instruction}",
+                "{}\n{}{instruction}",
                 preview(&shown, 2400),
                 changes.summary()
             );
@@ -1471,7 +1473,7 @@ struct Worker {
     provider: ProviderKind,
     channel: u64,
     nonce: Option<String>,
-    posting: Option<String>,
+    posting: Option<Card>,
     done: Option<(Uuid, Option<(u64, String)>)>,
     covered_permission: Option<(Uuid, i64)>,
     boot: Uuid,
@@ -1496,10 +1498,12 @@ impl Worker {
             }),
         };
         let channel = self.channel.into();
-        if self.provider == ProviderKind::Claude
-            && let Some((nonce, request)) =
-                hook_server::permission(self.channel, self.preferred.as_deref())
-            && let Some(run) = admitted_execution(&self.shared, &self.provider, channel, None).await
+        if let Some((nonce, request)) = hook_server::permission(
+            self.provider.as_str(),
+            self.channel,
+            self.preferred.as_deref(),
+        ) && let Some(run) =
+            admitted_execution(&self.shared, &self.provider, channel, None).await
             && run.execution_nonce == nonce
             && run.location.is_some()
             && run.external().is_none()
@@ -1529,12 +1533,25 @@ impl Worker {
         let window = seen.clone().flatten();
         let nonce = self.nonce.as_ref().or(window.as_ref().map(|w| &w.nonce));
         let Some(nonce) = nonce else {
-            return Ok(hook_server::permission_channels()
+            return Ok(hook_server::permission_channels(self.provider.as_str())
                 .contains(&self.channel)
                 .then_some(RETRY));
         };
-        if let Some(raw) = &self.posting {
-            shared_config::insert_choice(&self.pool, nonce, raw).await?;
+        if let Some(card) = &self.posting {
+            if card.recorded() {
+                let question = serde_json::to_string(&(nonce, &card.prompt.request))?;
+                sqlx::query("INSERT INTO project_events(project_id,item_uid,run_id,kind,actor,payload)
+                SELECT i.project_id,i.uid,r.id,'lane_question','session_choice',
+                    jsonb_build_object('question',$2::text,'turn',r.evidence->>'turn_id')
+                FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+                WHERE r.state <> 'settled' AND r.evidence ? 'lane_role' AND r.evidence->>'thread_id'=$1
+                AND NOT EXISTS (SELECT FROM project_events e WHERE e.run_id=r.id
+                    AND e.kind='lane_question' AND e.payload->>'question'=$2)")
+                .bind(self.channel.to_string()).bind(question).execute(&self.pool).await?;
+            }
+            shared_config::insert_choice(&self.pool, nonce, &serde_json::to_string(card)?).await?;
+            super::button_cards::auto::advance(&self.pool, self.channel, chrono::Utc::now())
+                .await?;
             self.posting = None;
         }
         let mut row = Row::load(&self.pool, nonce).await?;
@@ -1817,8 +1834,8 @@ impl Worker {
             return Err("Discord card destination changed".into());
         }
         card.message = message.id.get();
-        self.posting = Some(serde_json::to_string(&card)?);
-        self.nonce = Some(card.nonce);
+        self.nonce = Some(card.nonce.clone());
+        self.posting = Some(card);
         Ok(())
     }
 
@@ -1860,6 +1877,11 @@ impl Worker {
                     _ if row.card.prompt.missing_start => "시작 대기가 끝났어요.",
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
                     (.., State::Sending) => DELIVERY_UNKNOWN,
+                    _ if self.provider == ProviderKind::Codex
+                        && row.card.hook().is_some_and(hook_server::permission_stopped) =>
+                    {
+                        CODEX_UNANSWERED
+                    }
                     _ if row.card.hook().is_some() => {
                         self.shared
                             .permission_hook_end(self.channel.into(), &row.card.nonce)
@@ -1998,7 +2020,14 @@ impl Worker {
         }
         *row = claimed;
         let sent = sent.confirm().await;
-        let who = format!("<@{user}>");
+        let lane = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM stage_runs WHERE evidence ? 'lane_role' AND evidence->>'thread_id'=$1)"
+        ).bind(self.channel.to_string()).fetch_one(&self.pool).await?;
+        let who = if lane {
+            "사용자".to_owned()
+        } else {
+            format!("<@{user}>")
+        };
         let released = matches!(sent, Sent::Delivered { released: true });
         let result = match sent {
             Sent::Busy => return Ok(CONFIRM_EVERY),
@@ -2018,7 +2047,7 @@ impl Worker {
                     Answer::AllowOnce => "이번 한 번 허용",
                     Answer::Option(..) | Answer::Select(_) | Answer::Write => "선택",
                 };
-                released_answer(user, choice)
+                released_answer(&who, choice)
             }
             Sent::Delivered { released: false } => {
                 format!("{who}의 답을 보냈지만 결과를 확인하지 못했어요. 터미널을 확인해 주세요.")
@@ -2133,10 +2162,8 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
         let Some(pool) = &data.pg_pool else { return };
         requests.borrow_and_update();
         let active = |w: &ChoiceWindow| w.belongs(&data, &provider);
-        if provider == ProviderKind::Claude {
-            for channel in hook_server::permission_channels() {
-                pending.entry(channel).or_insert(None);
-            }
+        for channel in hook_server::permission_channels(provider.as_str()) {
+            pending.entry(channel).or_insert(None);
         }
         {
             for channel in recorded_channels() {

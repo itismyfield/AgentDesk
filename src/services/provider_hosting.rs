@@ -1,9 +1,9 @@
 use crate::config::runtime_settings::{channel_bindings, hosting_requests};
-use crate::config::session_hosts::boot::HOSTING;
+use crate::config::session_hosts::boot::{HOSTING, hosting_request};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::LazyLock;
 
-use crate::config::{Config, RuntimeMode, channel_effective_tui_request, effective_tui_request};
+use crate::config::{Config, RuntimeMode, effective_tui_request, tui_binding_ids};
 use crate::domain::provider::ProviderKind;
 
 enum_labels!(
@@ -137,17 +137,11 @@ pub fn resolve_provider_session_selection_with_channel(
 ) -> ProviderSessionSelection {
     let channel_id = channel_id.map(crate::services::session_host::surface_policy::policy_channel);
     let provider_id = provider.as_str().to_ascii_lowercase();
-    let requested_tui_hosting = {
-        let hosting = HOSTING.read().unwrap_or_else(|error| error.into_inner());
-        hosting
-            .requests
-            .get(&provider_id)
-            .and_then(|requests| requests.get(&channel_id).or_else(|| requests.get(&None)))
-            .copied()
-            .unwrap_or_else(|| {
-                crate::config::runtime_settings::default_provider_tui_hosting(&provider_id)
-            })
-    };
+    let requested_tui_hosting = hosting_request(Some(&provider_id), channel_id)
+        .map(|request| request.enabled)
+        .unwrap_or_else(|| {
+            crate::config::runtime_settings::default_provider_tui_hosting(&provider_id)
+        });
     let (driver, fallback_reason) = if !requested_tui_hosting {
         (ProviderSessionDriver::LegacyPrompt, None)
     } else if !provider_tui_hosting_driver_available(provider) {
@@ -171,48 +165,32 @@ pub fn resolve_provider_session_selection_with_channel(
     }
 }
 
+const HOSTED_PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
+
 pub fn any_requested_tui_hosting_driver_available(config: &Config) -> bool {
-    let provider_level_request = crate::services::provider::registry::supported_provider_ids()
+    HOSTED_PROVIDERS
         .iter()
-        .any(|provider_id| {
-            effective_tui_request(config, provider_id, None, None)
-                && ProviderKind::from_str(provider_id)
-                    .as_ref()
-                    .is_some_and(provider_tui_hosting_driver_available)
-        });
-
-    if provider_level_request {
-        return true;
-    }
-
-    config.agents.iter().any(|agent| {
-        agent.channels.iter().any(|(channel_kind, channel)| {
-            let provider_id = channel
-                .provider()
-                .unwrap_or_else(|| channel_kind.to_string())
-                .trim()
-                .to_ascii_lowercase();
-            if !channel_effective_tui_request(config, channel, &provider_id) {
-                return false;
-            }
-            ProviderKind::from_str(&provider_id)
-                .as_ref()
-                .is_some_and(provider_tui_hosting_driver_available)
-        })
-    })
+        .any(|provider| effective_tui_request(config, provider.as_str(), None, None).enabled)
+        || tui_binding_ids(config, false).next().is_some()
 }
 
 pub fn provider_tui_hosting_driver_available(provider: &ProviderKind) -> bool {
-    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+    HOSTED_PROVIDERS.contains(provider)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AgentChannelConfig, AgentChannels, AgentDef, ProviderConfig};
+    use crate::config::{
+        AgentChannelConfig, AgentChannels, AgentDef, ProviderConfig, channel_effective_tui_request,
+    };
 
     #[test]
-    fn defaults_request_tui_for_claude_and_codex() {
+    fn hosted_channels_and_new_threads_default_to_official_until_runtime_selects_screen() {
+        use crate::services::session_host::surface_policy::{
+            Relation, force_relation_for_test, mode, relayed, uses_relay,
+        };
+        use crate::services::session_host::terminal_choice::Mode;
         let config = Config::default();
 
         assert!(config.provider_tui_hosting_enabled("claude"));
@@ -220,6 +198,54 @@ mod tests {
         assert!(!config.provider_tui_hosting_enabled("antigravity"));
         assert!(!config.provider_tui_hosting_enabled("gemini"));
         assert!(!config.provider_tui_hosting_enabled("opencode"));
+        let _hosting = ForcedHosting::install(&config);
+        let (parent, thread) = (13_069_001, 13_069_002);
+        let other = 13_069_003;
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("local"),
+            &[(parent, "local"), (other, "local")],
+        );
+        let _child = force_relation_for_test(thread, Relation::Child { parent });
+        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+            let name = provider.as_str();
+            let mut cfg: Config = serde_json::from_value(serde_json::json!({
+                "server": {}, "providers": {(name): {"tui_hosting": true}},
+                "agents": [{"id": "one", "name": "One", "channels": {(name): {"id": parent.to_string()}}}]
+            })).unwrap();
+            for (runtime, expected) in [
+                (None, Mode::Stream),
+                (Some("tui"), Mode::Tui),
+                (None, Mode::Stream),
+            ] {
+                cfg.providers.get_mut(name).unwrap().runtime = runtime.map(str::to_owned);
+                install_provider_hosting_config(&cfg);
+                for channel in [parent, thread, other] {
+                    assert_eq!(mode(&provider, channel), Ok(expected));
+                    assert_eq!(uses_relay(&provider, channel), expected == Mode::Stream);
+                }
+                assert_eq!(relayed(thread), expected == Mode::Stream);
+                assert_eq!(mode(&ProviderKind::Antigravity, parent), Ok(Mode::Stream));
+            }
+            cfg.providers.get_mut(name).unwrap().tui_hosting = Some(false);
+            install_provider_hosting_config(&cfg);
+            assert!(!uses_relay(&provider, parent));
+            assert!(!relayed(thread));
+            assert_eq!(
+                resolve_provider_session_selection_with_channel(&provider, true, Some(parent))
+                    .driver,
+                ProviderSessionDriver::LegacyPrompt
+            );
+            cfg.providers.get_mut(name).unwrap().tui_hosting = Some(true);
+            cfg.agents[0].channels = serde_json::from_value(serde_json::json!({
+                (name): {"id": parent.to_string(), "runtime": "tui"}
+            }))
+            .unwrap();
+            install_provider_hosting_config(&cfg);
+            assert_eq!(mode(&provider, parent), Ok(Mode::Tui));
+            assert_eq!(mode(&provider, thread), Ok(Mode::Tui));
+            assert!(!relayed(thread));
+            assert_eq!(mode(&provider, other), Ok(Mode::Stream));
+        }
     }
 
     #[test]

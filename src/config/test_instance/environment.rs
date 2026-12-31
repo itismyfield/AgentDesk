@@ -22,6 +22,7 @@ pub(super) const CREDENTIALS: &[&str] = &[
 pub struct Environment {
     api: String,
     claude_permission_channel: Option<u64>,
+    codex_permission_channel: Option<u64>,
     claude_login: Option<ClaudeLogin>,
     codex_login: Option<CodexLogin>,
     pub(super) required: BTreeMap<String, String>,
@@ -104,6 +105,9 @@ impl Environment {
         if org["provider_auth_profiles"]
             .as_object()
             .is_none_or(|map| map.len() != PROVIDERS.len())
+            || org["provider_auth_primary_profiles"]
+                .as_object()
+                .is_none_or(|map| map.len() != PROVIDERS.len())
         {
             return Err(rejected("environment.org_profiles"));
         }
@@ -115,9 +119,24 @@ impl Environment {
                 || def["home"] != home.to_string_lossy().as_ref()
                 || def["env"].as_object().is_none_or(|map| !map.is_empty())
                 || org["provider_auth_primary_profiles"][provider] != profile
-                || org["agents"][provider]["auth_profile"] != profile
+                || org["agents"][provider]["provider"] != provider
             {
                 return Err(rejected("environment.org_profile"));
+            }
+        }
+        for binding in [&org["agents"], &org["channels"]["by_id"]]
+            .into_iter()
+            .filter_map(Value::as_object)
+            .flat_map(|map| map.values())
+        {
+            if let Some(pin) = binding.get("auth_profile") {
+                let provider = binding["provider"]
+                    .as_str()
+                    .filter(|id| PROVIDERS.contains(id))
+                    .ok_or_else(|| rejected("environment.org_provider"))?;
+                if pin != &org["provider_auth_primary_profiles"][provider] {
+                    return Err(rejected("environment.org_pin"));
+                }
             }
         }
         let flags: BTreeMap<String, String> =
@@ -134,13 +153,15 @@ impl Environment {
             return Err(rejected("environment.flags"));
         }
         let profile = &manifest["profile"];
-        let claude_permission_channel = (profile["features"]["claude_agent"]["ask_permission"]
-            == true)
-            .then(|| profile["channels"][0].as_str()?.parse().ok())
-            .flatten();
+        let permission_channel = |agent: &str, index: usize| {
+            (profile["features"][agent]["ask_permission"] == true)
+                .then(|| profile["channels"][index].as_str()?.parse().ok())
+                .flatten()
+        };
         Ok(Self {
             api,
-            claude_permission_channel,
+            claude_permission_channel: permission_channel("claude_agent", 0),
+            codex_permission_channel: permission_channel("codex_agent", 1),
             claude_login,
             codex_login,
             required,
@@ -558,6 +579,12 @@ pub(crate) fn claude_permission_check(channel: Option<u64>) -> Result<bool, Stri
         && scope()?.is_some_and(|env| {
             env.claude_login.is_some() && env.claude_permission_channel == channel
         }))
+}
+
+pub(crate) fn codex_permission_channel() -> Result<Option<u64>, String> {
+    Ok(scope()?
+        .filter(|env| env.codex_login.is_some())
+        .and_then(|env| env.codex_permission_channel))
 }
 
 pub(crate) fn claude_launch_args() -> Vec<String> {

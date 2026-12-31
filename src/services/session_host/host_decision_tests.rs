@@ -35,7 +35,7 @@ async fn a_relayed_channel_moved_to_a_node_without_a_terminal_host_still_routes_
     use crate::domain::host_observation::HostKind;
     use thread_host::{Mode, begin_move, end_switch, observe_home};
     let (relayed, unselected) = (8_118_520, 8_118_521);
-    let _hosts = force_hosts(Some("mac"), &[(relayed, "mac"), (unselected, "mac")]);
+    let _hosts = force_hosts(Some("mac"), &[(relayed, "mac"), (unselected, "mac")]).with_screen();
     begin_move(relayed, HostKind::HerdrCore, None, Some(Mode::Stream));
     end_switch(relayed, true);
     for channel in [relayed, unselected] {

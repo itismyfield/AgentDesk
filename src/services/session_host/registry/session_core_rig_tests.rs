@@ -571,9 +571,18 @@ impl Subscription {
 }
 
 pub fn boot_config(
+    target: (&str, &str, &ProviderKind),
+    host: HostKind,
+    cores: &[&FakeCore],
+) -> Config {
+    boot_with_runtime(target, host, cores, Some("tui"))
+}
+
+pub fn boot_with_runtime(
     (node, channel, provider): (&str, &str, &ProviderKind),
     host: HostKind,
     cores: &[&FakeCore],
+    runtime: Option<&str>,
 ) -> Config {
     let mut hosts = json!({});
     for core in cores {
@@ -582,7 +591,7 @@ pub fn boot_config(
         hosts[core.kind.as_str()] =
             json!({"endpoints": {"core": endpoint}, "channels": Value::from_iter(here)});
     }
-    let binding = json!({"id": channel, "runtime": "tui"});
+    let binding = json!({"id": channel, "runtime": runtime});
     serde_json::from_value(json!({
         "server": {}, "cluster": {"instance_id": node},
         "agents": [{"id": "hosts", "name": "Hosts", "channels": {provider.as_str(): binding}}],

@@ -272,6 +272,14 @@ fn form(case: &Case, stage: &Stage, run: &Run, criteria: &[Criterion]) -> Value 
     }
 }
 
+fn verifies(stage: &Stage, run: &Run) -> bool {
+    run.kind == Kind::Work
+        && stage.judges().is_some()
+        && stage
+            .role()
+            .is_some_and(|role| stage.id == "verify" || matches!(role, "verifier" | "verify"))
+}
+
 pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
     let case = &open.case;
     let mut brief = entry(open, run, api);
@@ -314,6 +322,19 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
     brief["submit_waiting"] = json!(
         "사람의 답변, 승인, 기기 연결이나 사람이 처리할 시각을 기다릴 때는 needs_decision으로 묻고 pending으로 미루지 마세요."
     );
+    if stage.is_some_and(|stage| verifies(stage, run)) {
+        brief["verification"] = json!({
+            "setup": "각 완료 기준에 필요한 상황을 허용된 시험 환경과 시험 자료로 직접 만드세요. 입력 결과물을 실제로 실행하고 만든 조건, 조작, 예상과 관찰 결과를 기준별 reason에 적으세요. 실제로 관찰한 불일치만 실패로 내세요.",
+            "blocked": {
+                "status": "needs_decision",
+                "question": "어떤 상황을 만들려고 무엇을 했고, 무엇이 없어 확인할 수 없나요? 준비하거나 다른 확인 방법을 지정해 주세요.",
+                "options": [
+                    {"key":"retry","label":"준비 후 다시 확인","detail":"필요한 조건을 갖춘 뒤 같은 결과물을 다시 확인해요."},
+                    {"key":"alternative","label":"다른 방법으로 확인","detail":"답변에 적은 방법으로 같은 결과물을 확인해요."}
+                ]
+            }
+        });
+    }
     brief["submit_risk_tier"] = json!(
         "분류된 작업이면 결과 JSON 최상위에 risk_tier를 risk-low나 risk-mid로 적고, 미분류면 뺍니다."
     );
@@ -336,13 +357,28 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
 }
 
 pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
+    let say = run.evidence["say"].as_str();
+    if let Some(role) = open.case.spec.input["lane"]["role"].as_str() {
+        let task = say.unwrap_or(&open.case.spec.body);
+        return format!(
+            "{role} 레인입니다. 사용자를 추가하거나 멘션하지 마세요.\n\n{task}\n\n결과는 파일 경로 대신 첫 줄 표지를 포함한 전문을 최종 답변으로 보내세요."
+        );
+    }
     let (id, token) = (run.id, run.evidence["token"].as_str().unwrap_or_default());
     let round = open.case.round(run);
-    let head = run.evidence["say"]
-        .as_str()
-        .unwrap_or("프로젝트 엔진이 맡긴 일입니다.");
+    let head = say.unwrap_or("프로젝트 엔진이 맡긴 일입니다.");
+    let setup = if open
+        .case
+        .definition
+        .stage(&run.stage_id)
+        .is_some_and(|stage| verifies(stage, run))
+    {
+        "\nverification.setup에 따라 확인할 상황을 직접 만드세요. 만들 수 없으면 실패나 구현 반송으로 처리하지 말고 verification.blocked의 question에 실제 이유를 넣어 제출하세요.\n"
+    } else {
+        ""
+    };
     format!(
-        "{head}\n\n{} ({round}회차)\n\n\
+        "{head}\n\n{} ({round}회차)\n{setup}\n\
          1. `agentdesk project run show {id}`로 할 일, 완료 기준, 입력, 떨어진 이유, 제출 형식을 읽으세요.\n\
          2. 파일 산출물은 `agentdesk project artifact put --agent {agent} <파일>`로 올리고 받은 해시를 적으세요.\n\
          3. 끝나면 결과 JSON을 `agentdesk project run submit {id} --agent {agent} --token {token} <JSON 파일>`로 내세요.\n\n\

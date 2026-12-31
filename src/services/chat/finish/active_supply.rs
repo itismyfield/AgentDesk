@@ -173,7 +173,33 @@ pub async fn canonical_host(
     .await
 }
 
-pub async fn recover_head(
+pub async fn recover_inputs(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+    now: u64,
+) -> Result<(), String> {
+    recover_head(shared, channel, owner, now).await?;
+    let restored = owner
+        .lock()
+        .await
+        .recover_no_first_keys(&shared.mailbox(channel))
+        .await
+        .map_err(store_error)?;
+    let ports = shared.native_effects();
+    for id in restored {
+        let ticket = owner.lock().await.native_ticket(&id);
+        if let Some(ticket) = ticket.filter(|ticket| ticket.source.is_none())
+            && let Some(port) = logged_port(shared.clone(), channel.get())
+        {
+            port.bind_pending(&id, &ticket).await;
+        }
+        ports.settle_if_answered(owner, &id).await;
+    }
+    Ok(())
+}
+
+async fn recover_head(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     owner: &ChannelOwner,
@@ -249,10 +275,6 @@ pub async fn recover_head(
             }
         })
         .await?;
-    drop(store);
-    if delivered {
-        shared.native_effects().settle_if_answered(owner, &id).await;
-    }
     Ok(())
 }
 

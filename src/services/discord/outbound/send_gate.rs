@@ -143,12 +143,13 @@ pub async fn mailbox_seen_receipt(
     start: chrono::DateTime<chrono::Utc>,
 ) -> Result<String, (&'static str, String)> {
     use super::super::cards::{CardPostReconcile, content_hash, gateway::reconcile_post};
+    let legacy = crate::domain::outbound::alert_origin::legacy_mailbox_content(content);
     match reconcile_post(
         http,
         channel,
         nonce,
         Some(bot),
-        &content_hash(content),
+        &[&content_hash(content), &content_hash(&legacy)],
         start,
     )
     .await
@@ -658,14 +659,16 @@ agents:
   - id: project-agentdesk
     name: AgentDesk
     provider: claude
-    channel:
+    channels:
+      claude:
         id: "123"
         prompt_file: "/tmp/project-agentdesk.md"
         workspace: "/tmp"
   - id: routine-agent
     name: Routine
     provider: codex
-    channel: "routine-parent"
+    channels:
+      codex: {name: "routine-parent"}
 "#,
         )
         .unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod

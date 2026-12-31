@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::definition::{Definition, Stage, Tool, digest, elements, same_level};
+use super::definition::{Definition, Stage, Tool, digest, elements};
 use super::run::{Draft, Executor, Input, Outcome, Ref, Run, Spec, State};
 
 #[derive(Clone, Debug)]
@@ -19,6 +19,7 @@ pub struct Case {
     pub cap_usd: Option<f64>,
     pub paid_cap_usd: Option<f64>,
     pub runs: Vec<Run>,
+    pub merged: Vec<Uuid>,
     pub now: DateTime<Utc>,
 }
 
@@ -31,6 +32,12 @@ pub(super) struct Slot {
     pub failing: Option<usize>,
     pub exempt: bool,
     pub appeal: Option<BTreeSet<Uuid>>,
+}
+
+#[derive(Default)]
+pub(super) struct Merged<'a> {
+    pub stages: BTreeSet<&'a str>,
+    pub runs: BTreeSet<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -57,15 +64,20 @@ impl Board {
 impl Case {
     pub(super) fn outside_level(&self, stage: &Stage) -> bool {
         let excluded = |by: &Stage| {
+            let Some(levels) = &by.level else {
+                return false;
+            };
             let holds = |run: &&Run| {
                 let asking = run.open() && run.executor == Executor::Decision;
                 asking || run.worked() || run.started_at.is_some()
             };
             let mut held = self.runs.iter().filter(holds).map(|run| &run.stage_id);
-            by.level.is_some()
-                && !held.clone().any(|id| id == &by.id)
-                && (!same_level(&by.level, self.level.as_deref())
-                    || held.any(|id| by.successors.contains(id)))
+            let matches = self
+                .level
+                .as_ref()
+                .is_some_and(|level| levels.contains(level));
+            !held.clone().any(|id| id == &by.id)
+                && (!matches || held.any(|id| by.successors.contains(id)))
         };
         let judged = stage.judges().and_then(|id| self.definition.stage(id));
         excluded(stage) || judged.is_some_and(excluded)
@@ -79,6 +91,10 @@ impl Case {
     }
 
     pub fn board(&self) -> Board {
+        self.board_after(&self.merged_outside())
+    }
+
+    pub(super) fn board_after(&self, merged: &Merged<'_>) -> Board {
         let mut board = Board::default();
         for index in &self.definition.order {
             let stage = &self.definition.stages[*index];
@@ -87,7 +103,17 @@ impl Case {
             }
             let instances = self.instances(&board, stage).map(|instances| {
                 let slots = instances.into_iter().map(|(key, element)| {
-                    let slot = self.examine(&board, stage, &key, element);
+                    let slot = if merged.stages.contains(&*stage.id) {
+                        let mut runs = merged.runs.iter().rev().copied();
+                        Slot {
+                            element: element.cloned(),
+                            made: runs.find(|run| self.runs[*run].at(&stage.id, &key)),
+                            exempt: true,
+                            ..Slot::default()
+                        }
+                    } else {
+                        self.examine(&board, stage, &key, element)
+                    };
                     (key, slot)
                 });
                 slots.collect()
@@ -220,9 +246,10 @@ impl Case {
         let Some(slot) = board.slot(&stage.id, key) else {
             return false;
         };
-        let Some(made) = slot.made.map(|made| &self.runs[made]) else {
+        let Some(made) = slot.made.filter(|_| !slot.exempt) else {
             return slot.exempt;
         };
+        let made = &self.runs[made];
         let definition = &self.definition;
         let judges = definition.judges_of(stage).filter(|_| !made.accepted());
         let early = definition

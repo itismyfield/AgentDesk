@@ -18,7 +18,7 @@ use crate::services::chat::session_termination::{
 use crate::services::runtime_ports::{
     FinishCancelledMailboxResult, QueueCancelPort, ResumePorts, ResumeRuntimePort,
 };
-use crate::services::session_host::idle_cleanup::{HostedIdleGuard, HostedIdlePort};
+use crate::services::session_host::idle_cleanup::{HostedIdleGuard, HostedIdlePort, IdleRefusal};
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 pub(super) async fn provider_runtimes_named(
@@ -128,7 +128,7 @@ impl HostedIdlePort for HealthRegistry {
         pool: PgPool,
         key: String,
         guard: HostedIdleGuard,
-    ) -> BoxFuture<'_, Result<(), &'static str>> {
+    ) -> BoxFuture<'_, Result<(), IdleRefusal>> {
         Box::pin(async move {
             #[cfg(unix)]
             {
@@ -137,7 +137,7 @@ impl HostedIdlePort for HealthRegistry {
                     .retry_deferred(|record| end_reader(record).is_some_and(|read| !read().ended))
                     .await
                 {
-                    return Err("idle_retry_deferred");
+                    return Err(("idle_retry_deferred", None));
                 }
                 match terminate_idle_session(pool, key, guard, |provider, channel| {
                     UnownedIdle::resolve(self, provider, channel)
@@ -145,15 +145,15 @@ impl HostedIdlePort for HealthRegistry {
                 .await
                 {
                     TerminationResult::Retired => Ok(()),
-                    TerminationResult::Disabled => Err("idle_terminate_disabled"),
-                    TerminationResult::Refused(_) => Err("idle_terminate_refused"),
-                    other => Err(other.outcome().0),
+                    TerminationResult::Disabled => Err(("idle_terminate_disabled", None)),
+                    TerminationResult::Refused(why) => Err(("idle_terminate_refused", Some(why))),
+                    other => Err((other.outcome().0, None)),
                 }
             }
             #[cfg(not(unix))]
             {
                 drop((pool, key, guard));
-                Err("host_idle_cleanup_unsupported")
+                Err(("host_idle_cleanup_unsupported", None))
             }
         })
     }

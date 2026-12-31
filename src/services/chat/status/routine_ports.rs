@@ -6,6 +6,7 @@ pub use super::super::shared_state::RoutineOwner;
 use super::{HealthRegistry, SharedData};
 use super::{HttpStart, ThreadTurnRuntime};
 use crate::db::postgres::PooledAdvisoryLock;
+use crate::domain::decision_options::Recipient;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::adk_session::registered_channel_fallback_name;
@@ -172,11 +173,34 @@ pub fn build_routine_discord_logger(
 }
 
 impl RoutineBotHttpPort for HealthRegistry {
+    fn decision_recipient<'a>(
+        &'a self,
+        provider: &'a str,
+        channel: u64,
+        recipient: &'a Recipient,
+    ) -> BoxFuture<'a, Result<Recipient>> {
+        Box::pin(async move {
+            let provider = ProviderKind::from_str(provider)
+                .ok_or_else(|| anyhow!("decision_bot_unavailable"))?;
+            if channel == 0 {
+                bail!("decision_bot_unavailable");
+            }
+            let bot = self
+                .shared_for_provider_on_channel(&provider, ChannelId::new(channel))
+                .await
+                .ok_or_else(|| anyhow!("decision_bot_unavailable"))?;
+            crate::services::chat::decisions::publication::resolve_recipient(&bot, recipient)
+                .await
+                .map_err(anyhow::Error::msg)
+        })
+    }
+
     fn official_ready(
         &self,
         provider: &str,
+        parent: u64,
         thread: u64,
-    ) -> BoxFuture<'static, Result<(), String>> {
+    ) -> BoxFuture<'_, Result<(), String>> {
         use crate::services::chat::agy_delivery::official_ready;
         use crate::services::session_host::{surface_policy::mode, terminal_choice::Mode};
 
@@ -188,9 +212,13 @@ impl RoutineBotHttpPort for HealthRegistry {
             if mode(&provider, thread) == Ok(Mode::Tui) {
                 return Ok(());
             }
-            tokio::task::spawn_blocking(move || official_ready(&provider, thread))
-                .await
-                .map_err(|error| error.to_string())?
+            let owner = super::runtime_resolve::resolve_direct_channel_shared(
+                self,
+                ChannelId::new(parent),
+                &provider,
+            )
+            .await?;
+            official_ready(&provider, thread, &owner.settings).await
         })
     }
 
@@ -214,7 +242,7 @@ impl RoutineBotHttpPort for HealthRegistry {
             let owner = super::runtime_resolve::resolve_direct_channel_shared(self, parent, &kind)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            let (owner_bot, _) = ready_owner(&owner, parent)?;
+            let (owner_bot, pool) = ready_owner(&owner, parent)?;
             if crate::config::remote_agents::blocks_local(parent_channel_id, None) {
                 bail!(crate::config::remote_agents::LOCAL_BLOCKED);
             }
@@ -240,7 +268,18 @@ impl RoutineBotHttpPort for HealthRegistry {
             }
             validate_bot_channel_routing(&settings, &kind, parent, name.as_deref(), false)
                 .map_err(|error| anyhow!("routine bot cannot route this channel: {error:?}"))?;
-            Ok((owner_bot.target)())
+            let mut target = (owner_bot.target)();
+            let (owner, pool) = (owner.clone(), pool.clone());
+            target.steer = Some(Box::new(move |channel, seat, message, text| {
+                let (shared, pool) = (owner.clone(), pool.clone());
+                Box::pin(async move {
+                    use crate::services::agy_acp::steering::LANE_INPUT;
+                    use crate::services::chat::input::receive::busy_inject::acp_steer::submit;
+                    let input = (text, Some(LANE_INPUT.into()));
+                    submit(&shared, (channel, &seat), &pool, message, input).await
+                })
+            }));
+            Ok(target)
         })
     }
 
@@ -329,8 +368,8 @@ pub(super) async fn start_routine_turn(
         None => {
             if crate::services::session_host::surface_policy::uses_relay(&provider, channel.get()) {
                 use crate::services::chat::agy_delivery::official_ready;
-                tokio::task::spawn_blocking(move || official_ready(&provider, channel.get()))
-                    .await?
+                official_ready(&provider, channel.get(), &start.shared().settings)
+                    .await
                     .map_err(anyhow::Error::msg)?;
             }
             let outcome = start

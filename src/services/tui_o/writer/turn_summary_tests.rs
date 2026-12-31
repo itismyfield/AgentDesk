@@ -49,6 +49,97 @@ fn summaries(work: &[Derived]) -> Vec<&PieceWork> {
         .collect()
 }
 
+#[tokio::test]
+async fn final_answer_projects_both_pieces_from_one_display() {
+    use super::reply_anchor::ReplyRef;
+    let middle = "A line of regular text.\n".repeat(95);
+    let raw = format!("| 항목 | 값 |\n|---|---|\n| 가 | 1 |\n\n{middle}\n- [x] 끝");
+    let shown = format!("-# 항목 · 값\n**가**\n1\n\n{middle}\n✅ 끝");
+    let row = record(
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer",
+        "id":"answer","content":[{"type":"output_text","text":raw}]}}),
+    );
+    let derived = UnitDeriver::new(7, ShadowProvider::Codex).derive(&row);
+    let parts = pieces(&derived);
+    assert_eq!(parts.len(), 2);
+    let mut posted = Vec::new();
+    for part in parts {
+        let Some(ReplyRef::Answer(_, answer)) = &part.reply else {
+            panic!("expected final answer")
+        };
+        assert_eq!(answer.raw, raw);
+        posted.push(
+            answer
+                .project(part.index, async {
+                    assert_eq!(part.index, 0);
+                    Some(shown.clone())
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(posted, crate::domain::message_split::split_message(&shown));
+}
+
+#[test]
+fn only_joined_prompts_extend_the_answer_window() {
+    use crate::services::tui_o::shadow::{UnitKey, UnitKind, identity::UnitContent};
+    for (provider, queued) in [
+        (ShadowProvider::Claude, false),
+        (ShadowProvider::Claude, true),
+        (ShadowProvider::Codex, false),
+    ] {
+        let mut derive = enabled(provider, inputs(None));
+        let summary = derive.summary.as_mut().unwrap();
+        let key = UnitKey {
+            provider,
+            channel_id: 7,
+            native_key: "body".into(),
+            kind: UnitKind::Body,
+        };
+        let open = json!({"timestamp":"2026-01-01T00:00:00.200Z"});
+        let prompt = json!({"timestamp":"2026-01-01T00:00:00.750Z","type":"event_msg","payload":{"type":"user_message","turn_id":"turn"}});
+        let end = json!({"timestamp":"2026-01-01T00:00:02Z","type":"result","payload":{"type":"task_complete","turn_id":"turn"}});
+        match provider {
+            ShadowProvider::Claude => {
+                let command = json!({"type":"user","isMeta":false,"timestamp":"2025-12-31T21:00:00Z",
+                    "message":{"content":"<command-name>/compact</command-name>"}});
+                summary.prompt(&command, 0, || Some("process".into()));
+                summary.prompt(&open, 1, || Some("process".into()));
+            }
+            ShadowProvider::Codex => summary.start(&open, Some("turn".into()), 0),
+        }
+        summary.first(&key);
+        summary.body(&key, &UnitContent::Payload("before".into()), 1);
+        match provider {
+            ShadowProvider::Claude if !queued => {
+                summary.prompt(&prompt, 2, || Some("process".into()));
+            }
+            ShadowProvider::Claude => {
+                for (kind, at) in [("human", "00.750"), ("agent", "01.000")] {
+                    let queued = json!({"type":"attachment","uuid":kind,"attachment":{"type":"queued_command",
+                        "commandMode":"prompt","prompt":"추가", "origin":{"kind":kind}}});
+                    derive.derive(&timed(queued, Some(&format!("2026-01-01T00:00:{at}Z"))));
+                }
+            }
+            ShadowProvider::Codex => {
+                summary.observe(&prompt);
+                let mut foreign = prompt.clone();
+                foreign["payload"]["turn_id"] = json!("other");
+                foreign["timestamp"] = json!("2026-01-01T00:00:01.000Z");
+                summary.observe(&foreign);
+            }
+        }
+        let summary = derive.summary.as_mut().unwrap();
+        summary.body(&key, &UnitContent::Payload("after".into()), 1);
+        summary.close(&end, Some("turn"), (None, 16), (|| None, || None));
+        let (start, joined, (_, _, text)) = summary.finished.take().unwrap();
+        assert_eq!(start, 1_767_225_600_200);
+        assert_eq!(joined, Some(start + 550));
+        assert_eq!(text, "after");
+    }
+}
+
 #[test]
 fn claude_footer_keeps_main_context_after_subagent_usage() {
     let mut derive = enabled(ShadowProvider::Claude, inputs(Some(1000)));

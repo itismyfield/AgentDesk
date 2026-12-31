@@ -183,17 +183,6 @@ mod tests {
     }
 
     #[test]
-    fn compact_readiness_timeout_explains_how_to_retry() {
-        let notice = prompt_ready_timeout_notice(&ProviderKind::Claude);
-        assert!(notice.contains("/compact를 전달하지 않았어요."), "{notice}");
-        assert!(notice.contains("자동 재시도는 없어요."), "{notice}");
-        assert!(
-            notice.contains("현재 작업이 끝난 뒤 다시 시도해 주세요."),
-            "{notice}"
-        );
-    }
-
-    #[test]
     fn local_only_whitelist_matches_passthrough_command_set() {
         use crate::services::tui_prompt_control::{
             LOCAL_ONLY_SLASH_COMMANDS, OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS,

@@ -47,7 +47,8 @@ pub struct Candidate {
 pub struct Stage {
     pub id: String,
     pub name: String,
-    pub level: Option<String>,
+    #[serde(default, deserialize_with = "stage_levels")]
+    pub level: Option<BTreeSet<String>>,
     #[serde(default)]
     pub needs: BTreeSet<String>,
     pub run: Work,
@@ -335,8 +336,21 @@ pub(super) fn elements(value: &Value) -> Option<Vec<(String, &Value)>> {
     keyed.collect()
 }
 
-pub(super) fn same_level(required: &Option<String>, level: Option<&str>) -> bool {
-    required.as_deref() == level
+fn stage_levels<'de, D: Deserializer<'de>>(input: D) -> Result<Option<BTreeSet<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Levels {
+        One(String),
+        Many(BTreeSet<String>),
+    }
+    match Option::<Levels>::deserialize(input)? {
+        None => Ok(None),
+        Some(Levels::One(level)) => Ok(Some(BTreeSet::from([level]))),
+        Some(Levels::Many(levels)) if levels.is_empty() => {
+            Err(D::Error::custom("empty stage level list"))
+        }
+        Some(Levels::Many(levels)) => Ok(Some(levels)),
+    }
 }
 
 impl Candidate {
@@ -453,9 +467,19 @@ impl Stage {
         }
     }
 
+    pub fn single_data_output(&self) -> Option<&str> {
+        let outputs = &self.maker()?.outputs;
+        let (name, kind) = outputs.first_key_value()?;
+        (self.drafts() == 1 && outputs.len() == 1 && *kind == OutputKind::Data).then_some(name)
+    }
+
     pub fn commits(&self) -> bool {
         let mut kinds = self.maker().into_iter().flat_map(|by| by.outputs.values());
         kinds.any(|kind| *kind == OutputKind::Commit)
+    }
+
+    pub fn implements(&self) -> bool {
+        matches!(self.run, Work::Agent { .. }) && self.commits()
     }
 
     pub(super) fn takes_best(&self) -> bool {
@@ -621,7 +645,7 @@ impl Definition {
         let threads = role.iter().filter(|by| by.lane.is_none());
         let at = |level| {
             let threads = threads.clone();
-            threads.filter(move |by| same_level(&by.level, level))
+            threads.filter(move |by| by.level.as_deref() == level)
         };
         let pool: Vec<_> = at(level).collect();
         if pool.is_empty() {
@@ -948,9 +972,14 @@ impl Check<'_> {
             return;
         };
         let candidates = definition.roles.values().flatten();
-        let only = stage.level.as_deref();
-        let levels = candidates.map(|by| only.or(by.level.as_deref()));
-        for level in levels.chain([only]).collect::<BTreeSet<_>>() {
+        let levels: BTreeSet<_> = match &stage.level {
+            Some(only) => only.iter().map(|s| Some(s.as_str())).collect(),
+            None => candidates
+                .map(|by| by.level.as_deref())
+                .chain([None])
+                .collect(),
+        };
+        for level in levels {
             let pool = |role| definition.pool(role, level).into_iter();
             let subjects = |role| pool(role).map(Candidate::subject);
             let mut judges: BTreeSet<_> = subjects(role).collect();

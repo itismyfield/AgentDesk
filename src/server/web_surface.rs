@@ -63,7 +63,10 @@ fn api_domain<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
 pub(super) fn session_cache_policy(app: Router, root: &'static str) -> Router {
     app.layer(axum::middleware::map_response(
         move |uri: axum::http::Uri, mut response: axum::response::Response| async move {
-            if api_domain(uri.path(), root) == Some("user-session") {
+            if matches!(
+                api_domain(uri.path(), root),
+                Some("user-session" | "mobile")
+            ) {
                 response.headers_mut().insert(
                     header::CACHE_CONTROL,
                     header::HeaderValue::from_static("no-store"),

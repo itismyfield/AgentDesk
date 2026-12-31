@@ -616,14 +616,22 @@ mod fake_discord {
     async fn fake_discord_mailbox_parts_survive_restart_pg() {
         await_within(
             async {
-                tokio::join!(mailbox_restarts("term"), mailbox_restarts("kill"));
+                tokio::join!(
+                    mailbox_scenario(Some("term")),
+                    mailbox_scenario(Some("kill"))
+                );
             },
             WAIT_CAP,
         )
         .await;
     }
 
-    async fn mailbox_restarts(stop: &str) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_pickle_receipt_and_expiry_pg() {
+        await_within(mailbox_scenario(None), WAIT_CAP).await;
+    }
+
+    async fn mailbox_scenario(restart: Option<&str>) {
         use crate::discord_mock::{BOT_ID, CHANNEL_ID, GUILD_ID, HeldResponse};
         use adk_runtime::utils::secret_file::write_secret_file;
         use axum::{Json, Router, http::Method, routing::post};
@@ -643,24 +651,88 @@ mod fake_discord {
             }),
         );
         let driver = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (slot, service) = restart.map_or(("pickle", "pickle"), |_| ("mailbox", "dot"));
         let mut t = Scenario::configured("mailbox-restart", "claude", None, |cfg| {
-            cfg["discord"]["bots"]["mailbox"] = json!({});
+            cfg["discord"]["bots"][slot] = json!({});
             cfg["remote_agents"] = json!({
-                "bindings":[{"channel_id":channel,"ingress_bot_user_id":BOT_ID,"reply_bot":"mailbox","service":"dot"}],
-                "publication":{"channel_id":channel,"guild_id":GUILD_ID,"reply_bot_user_id":bot},
+                "bindings":[{"channel_id":channel,"ingress_bot_user_id":BOT_ID,"reply_bot":slot,"service":service}],
+                "publication":restart.map(|_| json!({"channel_id":channel,"guild_id":GUILD_ID,"reply_bot_user_id":bot})),
                 "mailbox":{"home_node":"single-node","register":register,"replies":replies}
             });
         }).await;
         let dir = t.root.path().join("credential");
         let token = uuid::Uuid::new_v4().to_string();
-        write_secret_file(&dir.join("mailbox_bot_token"), "fake-mailbox").unwrap();
-        write_secret_file(&dir.join("mailbox_publish_token"), &token).unwrap();
+        let key = dir.join(format!("{slot}_bot_token"));
+        write_secret_file(&key, "fake-mailbox").unwrap();
+        if restart.is_some() {
+            write_secret_file(&dir.join("mailbox_publish_token"), &token).unwrap();
+        }
         let client = Client::builder()
             .no_proxy()
             .pool_max_idle_per_host(0)
             .build()
             .unwrap();
         t.restart().await;
+        let Some(stop) = restart else {
+            std::fs::remove_file(key).unwrap();
+            let receipt = "10분마다). 받는 곳: queue-bot";
+            let history = &t.mock.history;
+            let find = |text: &str| {
+                history
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|m| {
+                        m["channel_id"] == channel.to_string()
+                            && m["author"]["bot"] == true
+                            && crate::discord_mock::message_text(m).contains(text)
+                    })
+                    .map(|m| m["id"].clone())
+            };
+            t.send_to(channel, "first question");
+            let first = requests.recv().await.unwrap();
+            assert_eq!(first["text"], "first question");
+            t.until("pickup receipt", || find(receipt).is_some()).await;
+            let id = find(receipt).unwrap();
+            let reply = async |kind: &str, text: &str| {
+                let response = client.post(format!("http://{replies}/replies"))
+                    .json(&json!({"request_id":first["request_id"],"service":service,"kind":kind,"text":text}))
+                    .send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            };
+            reply("pickle_progress", "collected").await;
+            t.until("same receipt edited", || {
+                find("가져갔어요").as_ref() == Some(&id)
+            })
+            .await;
+            assert_eq!(t.mock.visible_texts(channel).len(), 1);
+            reply("pickle_final", "first answer").await;
+            t.until("pickup answer", || find("first answer").is_some())
+                .await;
+            t.send_to(channel, "second question");
+            let second = requests.recv().await.unwrap();
+            assert_eq!(second["text"], "second question");
+            t.until("uncollected receipt", || find(receipt).is_some())
+                .await;
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            sqlx::query(
+                "UPDATE remote_agent_requests SET accepted_at=accepted_at-interval '41 minutes',
+                deadline_at=deadline_at-interval '41 minutes' WHERE request_id=$1::text::uuid
+                RETURNING pg_notify('adk_cluster_intake',json_build_array($2::text,'')::text)",
+            )
+            .bind(second["request_id"].as_str().unwrap())
+            .bind(adk_runtime::services::remote_agent_mailbox::WAKE_TARGET)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            t.until("pickup expired", || {
+                find("확인하러 오지 않아 전하지 못했어요").is_some()
+            })
+            .await;
+            t.drain().await;
+            driver.abort();
+            return;
+        };
         let mut cases = Vec::new();
         for kind in ["P", "R"] {
             for (cut, method, visible) in [
@@ -2519,7 +2591,18 @@ mod fake_discord {
                     .find(|m| m["id"] == id)
                     .unwrap()
                     .clone();
-                let menu = &card["components"][0]["components"][0];
+                let rows = card["components"].as_array().unwrap();
+                assert_eq!(rows.len(), 4);
+                for provider in ["claude", "codex", "antigravity"] {
+                    let id = format!("agentdesk:model-picker:{}:{provider}", crate::discord_mock::CHANNEL_ID);
+                    let row = rows.iter().find(|row| row["components"][0]["custom_id"] == id).unwrap();
+                    let menus = row["components"].as_array().unwrap();
+                    assert_eq!(menus.len(), 1);
+                    let options = menus[0]["options"].as_array().unwrap();
+                    assert!(!options.is_empty());
+                    assert!(options.iter().all(|o| o["value"].as_str().is_some_and(|v| !v.is_empty() && !v.contains('|'))));
+                }
+                let menu = &rows[0]["components"][0];
                 assert!(
                     menu["options"]
                         .as_array()
@@ -2536,10 +2619,11 @@ mod fake_discord {
                         }),
                     )
                     .await;
-                let save = selected["components"][1]["components"]
+                let save = selected["components"]
                     .as_array()
                     .unwrap()
                     .iter()
+                    .flat_map(|row| row["components"].as_array().unwrap())
                     .find(|button| button["label"] == "저장")
                     .unwrap();
                 assert_eq!(save["disabled"], false);

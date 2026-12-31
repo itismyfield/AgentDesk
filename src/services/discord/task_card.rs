@@ -141,7 +141,7 @@ impl TaskCardTransport for DiscordTaskCardTransport {
             channel_id,
             nonce,
             None,
-            expected_content_hash,
+            &[expected_content_hash],
             post_started_at,
         )
         .await
@@ -153,7 +153,7 @@ pub(crate) async fn reconcile_post(
     channel_id: u64,
     nonce: &str,
     mailbox_bot: Option<u64>,
-    expected_content_hash: &str,
+    expected_content_hashes: &[&str],
     post_started_at: chrono::DateTime<chrono::Utc>,
 ) -> CardPostReconcile {
     const PAGE_SIZE: usize = 100;
@@ -198,12 +198,11 @@ pub(crate) async fn reconcile_post(
             if message.author_id != bot_user_id || mailbox_bot.is_some_and(|id| id != bot_user_id) {
                 continue;
             }
+            let matches = expected_content_hashes.contains(&message.content_hash.as_str());
             if message.nonce.as_deref() == Some(nonce)
-                || (mailbox_bot == Some(bot_user_id)
-                    && message.nonce.is_none()
-                    && message.content_hash == expected_content_hash)
+                || (mailbox_bot == Some(bot_user_id) && message.nonce.is_none() && matches)
             {
-                return if message.content_hash == expected_content_hash && !message.has_reference {
+                return if matches && !message.has_reference {
                     CardPostReconcile::Found(message.message_id)
                 } else {
                     CardPostReconcile::Ambiguous(

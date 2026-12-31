@@ -204,10 +204,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     let message_id = ids::message_id(msg.id);
     let source_generation = SourceMessageQueuedGeneration::new(message_id, queued_generation);
     let reply_context = match api.discord_http() {
-        Some(http) => {
-            input::receive::build_reply_context(http, shared.pg_pool.as_ref(), channel_id, msg)
-                .await
-        }
+        Some(http) => input::receive::build_reply_context(http, channel_id, msg).await,
         None => None,
     };
     let mut intervention = Intervention {

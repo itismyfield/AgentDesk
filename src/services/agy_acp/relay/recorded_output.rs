@@ -32,6 +32,7 @@ struct Reply {
     question: Question,
     retry: bool,
     denied: bool,
+    timed_out: bool,
 }
 
 fn finish_reply(
@@ -39,21 +40,28 @@ fn finish_reply(
     pending: &mut PermissionFrames,
     start: u64,
     unsent: bool,
-) -> bool {
+) -> (bool, bool) {
     let Some(reply) = replies.remove(&start) else {
-        return false;
+        return (false, false);
     };
     if unsent && reply.retry {
         pending.insert(reply.cause, reply.question);
     }
-    !unsent && reply.denied
+    (!unsent && reply.denied, !unsent && reply.timed_out)
 }
 
-fn reply_notice(method: &str, params: &Value, raw: &[u8], session: &str) -> Option<String> {
-    let reply: Value = serde_json::from_slice(raw).ok()?;
+fn reply_notice(
+    method: &str,
+    params: &Value,
+    action: &journal::Action,
+    session: &str,
+) -> Option<String> {
+    let reply: Value = serde_json::from_slice(&action.raw).ok()?;
     let result = &reply["result"];
     match method {
-        "session/request_permission" if result["outcome"]["outcome"] == "cancelled" => {
+        "session/request_permission"
+            if action.expired() || result["outcome"]["outcome"] == "cancelled" =>
+        {
             Some(REFUSAL.into())
         }
         "elicitation/create" if result["action"] == "cancel" && params["sessionId"] == session => {
@@ -159,6 +167,7 @@ pub struct RecordedPrompt {
     pub unconfirmed: bool,
     explicit_stop: Option<bool>,
     permission_denied: bool,
+    pub(in crate::services::agy_acp::relay) permission_timeout: bool,
     pub context_lost: bool,
     pub recovery_pairs: usize,
     key: TurnKey,
@@ -166,6 +175,15 @@ pub struct RecordedPrompt {
 }
 
 impl RecordedPrompt {
+    pub fn permission_timeout(&self) -> bool {
+        self.permission_timeout
+            && !self.explicit_stop.unwrap_or(self.permission_denied)
+            && matches!(
+                self.terminal,
+                Some((_, RecordedTerminal::Stop(StopReason::Cancelled)))
+            )
+    }
+
     pub fn user_stopped(&self) -> bool {
         self.explicit_stop == Some(true)
             && matches!(
@@ -223,6 +241,7 @@ impl RecordedPrompt {
             unconfirmed: false,
             explicit_stop: None,
             permission_denied: false,
+            permission_timeout: false,
             context_lost: false,
             recovery_pairs: 0,
             key,
@@ -767,12 +786,14 @@ impl Fold {
                 unsent,
             } => {
                 if *complete || *unsent {
-                    prompt.permission_denied |= finish_reply(
+                    let (denied, timed_out) = finish_reply(
                         &mut self.replies,
                         &mut self.pending,
                         *accepted_start,
                         *unsent,
                     );
+                    prompt.permission_denied |= denied;
+                    prompt.permission_timeout |= timed_out;
                 }
                 if let Some(member) = self
                     .members
@@ -790,7 +811,7 @@ impl Fold {
                     && let Some((id, method, params)) = self.pending.remove(&action.cause)
                 {
                     if action.rpc_id.as_ref() != Some(&id)
-                        || action.key != format!("reply:{}", action.cause)
+                        || action.dedup_key() != format!("reply:{}", action.cause)
                     {
                         return Err(invalid("agy recovered reply changed its cause"));
                     }
@@ -801,13 +822,11 @@ impl Fold {
                             wire::approval(&params)
                         && let Ok(reply) = serde_json::from_slice::<Value>(&action.raw)
                     {
-                        reply["result"] == wire::permission_outcome(Some(&id))
+                        !action.expired() && reply["result"] == wire::permission_outcome(Some(&id))
                     } else {
                         false
                     };
-                    if let Some(notice) =
-                        reply_notice(&method, &params, &action.raw, &prompt.session)
-                    {
+                    if let Some(notice) = reply_notice(&method, &params, action, &prompt.session) {
                         self.session.turn.body.push_str(&notice);
                     }
                     self.replies.insert(
@@ -817,6 +836,7 @@ impl Fold {
                             retry: action.is_choice() && wire::plan_exit(&params).is_none(),
                             question: (id, method, params),
                             denied,
+                            timed_out: action.expired(),
                         },
                     );
                 }
@@ -1108,7 +1128,8 @@ impl Segments {
         self.ended = true;
     }
 
-    fn start(&mut self, at: u64) {
+    fn start(&mut self, entry: &Entry) {
+        let at = entry.span.start;
         self.session.begin_autonomous();
         let conversation = Uuid::parse_str(self.session()).unwrap_or_default();
         let key = TurnKey::autonomous(self.destination, self.execution, at);
@@ -1117,6 +1138,7 @@ impl Segments {
             (conversation, self.session().to_owned()),
             (at, 0),
         );
+        segment.accepted_ms = entry.observed_ms;
         segment.output.dialect = self.session.turn.dialect;
         self.current = Some(segment);
     }
@@ -1157,7 +1179,8 @@ impl Segments {
             }
             Record::Accepted { action, .. } if action.direction == Direction::Response => {
                 if let Some((id, method, params)) = self.unanswered.remove(&action.cause) {
-                    if action.is_choice() && wire::plan_exit(&params).is_none() {
+                    if action.is_choice() && !action.expired() && wire::plan_exit(&params).is_none()
+                    {
                         self.replies.insert(
                             entry.span.start,
                             Reply {
@@ -1165,15 +1188,16 @@ impl Segments {
                                 question: (id, method, params),
                                 retry: true,
                                 denied: false,
+                                timed_out: false,
                             },
                         );
                     } else if let Some(notice) =
-                        reply_notice(&method, &params, &action.raw, self.session())
+                        reply_notice(&method, &params, action, self.session())
                         && self.requests.is_empty()
                         && self.foreground.is_some()
                     {
                         if self.current.is_none() {
-                            self.start(entry.span.start);
+                            self.start(entry);
                             over = true;
                         }
                         self.session.turn.body.push_str(&notice);
@@ -1217,7 +1241,7 @@ impl Segments {
                             || params["sessionId"] == self.session()) =>
                 {
                     if self.opens(&params) {
-                        self.start(entry.span.start);
+                        self.start(entry);
                     }
                     let (dialect, update) = (self.session.turn.dialect, &params["update"]);
                     over = match dialect.turn_task(update) {

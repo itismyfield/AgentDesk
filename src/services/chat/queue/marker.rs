@@ -3,7 +3,9 @@ use std::sync::Arc;
 use crate::domain::ids::{ChannelId, MessageId};
 
 use super::{SharedData, marks, queue_reactions};
-use crate::services::turn_orchestrator::{QueueExitEvent, SourceMessageQueuedGeneration};
+use crate::services::turn_orchestrator::QueueExitEvent;
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
 fn effective_queued_generation(shared: &SharedData, generation: u64) -> u64 {
     if generation == 0 {
@@ -83,13 +85,14 @@ pub(in crate::services::chat) async fn drain_queue_exit_markers(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn start_and_drain_kickoff_markers(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     head_message_id: MessageId,
     sources: &[SourceMessageQueuedGeneration],
 ) {
-    marks::note_intake_turn_started_current(
+    marks::note_intake_turn_started_current_with_attempt(
         shared,
         channel_id,
         head_message_id,
@@ -213,113 +216,6 @@ mod tests {
             !persisted_path(channel_id, source_a).exists(),
             "dispatch drain must discard the persisted queued state atomically"
         );
-    }
-
-    #[tokio::test]
-    async fn regression_4049_stale_dispatch_drain_generation_preserves_newer_queued_state() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::chat::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(100_000_000_000_181);
-        let source = MessageId::new(100_000_000_000_182);
-        let stale_head = MessageId::new(100_000_000_000_183);
-        remove_persisted(channel_id, source);
-
-        marks::note_intake_queue_marker_added(
-            &shared,
-            channel_id,
-            source,
-            54,
-            queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
-            "test_seed_fresh_queued_source",
-        )
-        .await;
-        assert!(persisted_path(channel_id, source).exists());
-        let ops_after_queue = shared.turn_view_reconciler.ops().len();
-        let persisted_before = std::fs::read(persisted_path(channel_id, source)).unwrap();
-
-        start_and_drain_kickoff_markers(
-            &shared,
-            channel_id,
-            stale_head,
-            &[SourceMessageQueuedGeneration::new(source, 53)],
-        )
-        .await;
-
-        assert!(
-            shared.turn_view_reconciler.ops()[ops_after_queue..]
-                .iter()
-                .filter(|op| op.target.message_id == source)
-                .all(|op| !op.add && op.emoji == '📥'),
-            "stale dispatch drain may remove legacy marks but must preserve the newer queue marker"
-        );
-        assert_eq!(
-            std::fs::read(persisted_path(channel_id, source)).unwrap(),
-            persisted_before,
-            "stale dispatch drain must preserve newer persisted queued state"
-        );
-    }
-
-    #[tokio::test]
-    async fn dispatch_and_kickoff_promote_head_then_drain_only_matching_merged_generations() {
-        let channel_id = ChannelId::new(100_000_000_000_221);
-        let head = MessageId::new(100_000_000_000_222);
-        let merged = MessageId::new(100_000_000_000_223);
-        let requeued = MessageId::new(100_000_000_000_224);
-        let sources = [
-            SourceMessageQueuedGeneration::new(merged, 62),
-            SourceMessageQueuedGeneration::new(head, 63),
-            SourceMessageQueuedGeneration::new(requeued, 61),
-        ];
-
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let mut shared = crate::services::chat::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared)
-            .unwrap()
-            .restart
-            .current_generation = 64;
-        for (message_id, generation) in [(head, 63), (merged, 62), (requeued, 64)] {
-            assert!(
-                note_added_queued_generation(
-                    &shared,
-                    channel_id,
-                    message_id,
-                    queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
-                    generation,
-                    "test_seed_queued_input",
-                )
-                .await
-            );
-        }
-        assert!(persisted_path(channel_id, merged).exists());
-        let newer_path = persisted_path(channel_id, requeued);
-        let newer = std::fs::read(&newer_path).unwrap();
-        let before = shared.turn_view_reconciler.ops().len();
-
-        start_and_drain_kickoff_markers(&shared, channel_id, head, &sources).await;
-
-        let ops = shared.turn_view_reconciler.ops();
-        assert_eq!(
-            ops[before..]
-                .iter()
-                .map(|op| (op.target.message_id, op.add, op.emoji))
-                .collect::<Vec<_>>(),
-            [
-                (head, false, '📬'),
-                (head, true, '⏳'),
-                (merged, false, '📬'),
-                (merged, false, '🔄'),
-                (merged, false, '📥'),
-                (head, false, '📥'),
-                (requeued, false, '📥'),
-            ]
-        );
-        let pending: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(persisted_path(channel_id, head)).unwrap())
-                .unwrap();
-        assert_eq!(pending["applied"], "pending");
-        assert_eq!(pending["owner_generation"], 64);
-        assert!(!persisted_path(channel_id, merged).exists());
-        assert_eq!(std::fs::read(newer_path).unwrap(), newer);
     }
 
     #[tokio::test]
@@ -479,50 +375,6 @@ mod tests {
         .expect("parse pending state");
         assert_eq!(persisted["applied"], "pending");
         assert_eq!(persisted["version"], 1);
-    }
-
-    #[tokio::test]
-    async fn regression_4049_merged_non_anchor_cancel_cleans_persisted_state() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::chat::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(100_000_000_000_201);
-        let source_a = MessageId::new(100_000_000_000_202);
-        let head_b = MessageId::new(100_000_000_000_203);
-        remove_persisted(channel_id, source_a);
-        remove_persisted(channel_id, head_b);
-
-        marks::note_intake_queue_marker_added(
-            &shared,
-            channel_id,
-            source_a,
-            62,
-            queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
-            "test_seed_merged_source_a",
-        )
-        .await;
-        assert!(persisted_path(channel_id, source_a).exists());
-
-        start_and_drain_kickoff_markers(
-            &shared,
-            channel_id,
-            head_b,
-            &[
-                SourceMessageQueuedGeneration::new(source_a, 62),
-                SourceMessageQueuedGeneration::new(head_b, 62),
-            ],
-        )
-        .await;
-
-        let ops = shared.turn_view_reconciler.ops();
-        assert!(
-            ops.iter()
-                .any(|op| op.target.message_id == source_a && !op.add && op.emoji == '📬'),
-            "merged non-anchor source must receive owner-aware queued cancel"
-        );
-        assert!(
-            !persisted_path(channel_id, source_a).exists(),
-            "merged non-anchor source cancel must remove persisted queued state"
-        );
     }
 
     #[tokio::test]

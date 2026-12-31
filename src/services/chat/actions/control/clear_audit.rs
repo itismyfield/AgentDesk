@@ -40,7 +40,6 @@ pub(super) struct ClearAudit<'a> {
     reason: Option<String>,
     session_key: Option<String>,
     target_upgraded: bool,
-    pub(super) offline: Vec<crate::domain::provider::ProviderKind>,
     #[cfg(unix)]
     hosted_session_id: Option<i64>,
 }
@@ -61,7 +60,6 @@ impl<'a> ClearAudit<'a> {
             reason: None,
             session_key: None,
             target_upgraded: false,
-            offline: Vec::new(),
             #[cfg(unix)]
             hosted_session_id: None,
         }
@@ -217,20 +215,6 @@ impl<'a> ClearAudit<'a> {
     }
 }
 
-pub(super) async fn check_offline(
-    pool: &PgPool,
-    channel: ChannelId,
-    offline: &[crate::domain::provider::ProviderKind],
-) -> anyhow::Result<()> {
-    for p in offline {
-        let open = crate::db::agents::has_open_session(pool, channel.get(), p.as_str())
-            .await
-            .map_err(|_| ClearOwnerRefused("세션 소유 노드를 확인하지 못했어요.".into()))?;
-        anyhow::ensure!(!open, "대화가 있는 AI의 연결을 확인해 주세요.");
-    }
-    Ok(())
-}
-
 mod command {
     use super::super::clear_report::{ClearReport, RemoteClear};
     use super::super::{clear_channel_session_state, clear_with_audit as clear};
@@ -251,47 +235,31 @@ mod command {
         ) -> anyhow::Result<ClearReport> {
             let (shared, provider) = (&data.shared, &data.provider);
             let actor = user.id.get();
+            let report = Box::pin(self.clone().run(io, shared, provider, channel, actor)).await?;
             let Some(pool) = &shared.pg_pool else {
-                return Box::pin(self.run(io, shared, provider, channel, actor, Vec::new())).await;
+                return Ok(report);
             };
-            let mut targets = Vec::new();
-            let mut offline = Vec::new();
+            if !report.confirmed() {
+                return Ok(report);
+            }
             for p in super::super::super::session::PROVIDERS {
                 if p == *provider {
                     continue;
                 }
-                let target = shared.channel_runtime(channel, &p).await.ok();
-                let Some((target, port)) =
-                    target.and_then(|t| t.shared.turn_io().map(|io| (t, io)))
-                else {
-                    offline.push(p);
+                let Ok(target) = shared.channel_runtime(channel, &p).await else {
                     continue;
                 };
-                anyhow::ensure!(
-                    target.shared.accepts_command(user).await,
-                    "다른 AI 대화를 초기화할 권한이 없습니다."
-                );
-                targets.push((target, port));
-            }
-            let clear = self
-                .clone()
-                .run(io, shared, provider, channel, actor, offline);
-            let report = Box::pin(clear).await?;
-            if !report.selector_cleared() {
-                return Ok(report);
-            }
-            for (target, io) in targets {
-                let cmd = self.clone();
-                let clear = cmd.run(
-                    &io,
-                    &target.shared,
-                    &target.provider,
-                    channel,
-                    actor,
-                    Vec::new(),
-                );
+                let Some(port) = target.shared.turn_io() else {
+                    continue;
+                };
+                if !target.shared.accepts_command(user).await
+                    || !crate::db::agents::has_open_session(pool, channel.get(), p.as_str()).await?
+                {
+                    continue;
+                }
+                let clear = self.clone().run(&port, &target.shared, &p, channel, actor);
                 let result = Box::pin(clear).await?;
-                if !result.selector_cleared() {
+                if !result.confirmed() {
                     return Ok(result);
                 }
             }
@@ -312,7 +280,6 @@ mod command {
             provider: &ProviderKind,
             channel: ChannelId,
             actor: impl std::fmt::Display,
-            offline: Vec<ProviderKind>,
         ) -> anyhow::Result<ClearReport> {
             use crate::services::chat::actions::{
                 channel_control::{self, ChannelClearBody},
@@ -339,7 +306,6 @@ mod command {
                 .await
                 .map_err(|error| ClearOwnerRefused(error.to_string()))?
             {
-                super::check_offline(pool, channel, &offline).await?;
                 if let Some(event) = event {
                     let body = ChannelClearBody {
                         provider: Some(provider.as_str().into()),
@@ -384,7 +350,6 @@ mod command {
             }
             let mut audit = ClearAudit::new(pool, channel, actor, command);
             audit.reason = reason;
-            audit.offline = offline;
             let result = clear(
                 io,
                 shared,

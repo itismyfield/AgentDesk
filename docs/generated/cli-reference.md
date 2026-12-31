@@ -66,7 +66,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk unbind`](#agentdesk-unbind) | Detach this conversation or a thread after its reply |  |
 | [`agentdesk bindings`](#agentdesk-bindings) |  |  |
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
-| [`agentdesk decision ask`](#agentdesk-decision-ask) | Ask in the forum and by DM. Set recipient to {"dm_only":"owner"} for DM only. With record_only: true, get reads the answer and no session receives it. |  |
+| [`agentdesk decision ask`](#agentdesk-decision-ask) | Ask in the forum only by default. For private decisions about memory cleanup, family, email, health or accounts, set recipient to {"dm_only":"owner"} to send only a DM. With record_only: true, get reads the answer and no session receives it. |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
 | [`agentdesk decision reply`](#agentdesk-decision-reply) | Reply on each available decision card |  |
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
@@ -581,7 +581,7 @@ Usage: `agentdesk decision <COMMAND>`
 
 Subcommands:
 
-- `ask` — Ask in the forum and by DM. Set recipient to {"dm_only":"owner"} for DM only. With record_only: true, get reads the answer and no session receives it.
+- `ask` — Ask in the forum only by default. For private decisions about memory cleanup, family, email, health or accounts, set recipient to {"dm_only":"owner"} to send only a DM. With record_only: true, get reads the answer and no session receives it.
 - `get` — Read one Decision request
 - `reply` — Reply on each available decision card
 - `close` — Close the request with its conclusion
@@ -589,7 +589,7 @@ Subcommands:
 
 ### `agentdesk decision ask`
 
-Ask in the forum and by DM. Set recipient to {"dm_only":"owner"} for DM only. With record_only: true, get reads the answer and no session receives it.
+Ask in the forum only by default. For private decisions about memory cleanup, family, email, health or accounts, set recipient to {"dm_only":"owner"} to send only a DM. With record_only: true, get reads the answer and no session receives it.
 
 Usage: `agentdesk decision ask [OPTIONS]`
 

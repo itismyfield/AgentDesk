@@ -2,7 +2,7 @@ mod confirmed_dead_pane;
 mod discovery;
 use confirmed_dead_pane::ConfirmedDeadPane;
 pub use discovery::find_rollout_by_session_id_under;
-pub use discovery::{default_codex_home, default_codex_sessions_dir, find_rollout_by_session_id};
+pub use discovery::{default_codex_home, default_codex_sessions_dir};
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;

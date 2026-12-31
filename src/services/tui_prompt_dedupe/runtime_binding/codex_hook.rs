@@ -5,6 +5,7 @@ use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_author
 #[path = "codex_hook/hosted_resume_tests.rs"]
 mod hosted_resume_tests;
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn register_launched_tmux_runtime_binding(tmux_session_name: &str, binding: TuiRuntimeBinding) {
     with_tmux_source_authority(tmux_session_name, |authority| {
         register_launched_tmux_runtime_binding_under_source_authority(authority, binding)

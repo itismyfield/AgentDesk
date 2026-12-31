@@ -22,6 +22,8 @@ pub struct DiscordConfig {
     )]
     pub owner_id: Option<u64>,
     #[serde(skip_serializing_if = "super::is_default")]
+    pub channel_ai_switch: bool,
+    #[serde(skip_serializing_if = "super::is_default")]
     pub decisions: decisions::DecisionsConfig,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub secretary_channels: Vec<String>,

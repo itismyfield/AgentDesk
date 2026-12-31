@@ -150,24 +150,21 @@ async fn process_locked(
         tx.commit().await?;
     }
     let sync = async |place: &str, refresh: bool| -> Result<(), Error> {
-        if request.scope != "both" && request.scope != place {
-            return Ok(());
-        }
         let read = async || {
             requests::load_place(pool, id, place)
                 .await?
                 .ok_or_else(|| Error::from("decision request unavailable"))
         };
         let mut card = read().await?;
-        if !refresh && card.publication.publication == Pending && card.closed_at.is_none() {
+        if !refresh
+            && card.scope == place
+            && card.publication.publication == Pending
+            && card.closed_at.is_none()
+        {
             let (logical, provider) = binding(pool, &card).await?;
             let bound = registry.bound(logical, &provider).await?;
             if !std::ptr::eq(bound.as_ref(), shared) {
                 return Ok(());
-            }
-            if card.scope == "both" && card.recipient.is_none() {
-                sqlx::query("UPDATE decision_requests SET recipient_user_id=$2 WHERE request_id=$1 AND recipient_user_id IS NULL")
-                    .bind(id).bind(audience.forum_recipient().to_string()).execute(pool).await?;
             }
             publication::publish(pool, bots, ctx, &card, audience).await?;
             card = read().await?;
@@ -199,7 +196,16 @@ async fn process_locked(
         }
         projected
     };
-    let (forum, dm) = tokio::join!(sync("forum", false), sync("dm", false));
+    let sync_places = async |refresh| match request.scope.as_str() {
+        "forum" => sync("forum", refresh).await,
+        "dm" => sync("dm", refresh).await,
+        "both" => {
+            let (forum, dm) = tokio::join!(sync("forum", refresh), sync("dm", refresh));
+            forum.and(dm)
+        }
+        _ => Ok(()),
+    };
+    let projected = sync_places(false).await;
     let initial = &request;
     let request = load().await?;
     if (request.publication.publication == Disabled || request.post_deleted)
@@ -228,12 +234,11 @@ async fn process_locked(
                 || latest.delivery != initial.delivery
                 || latest.conclusion != initial.conclusion
             {
-                let (a, b) = tokio::join!(sync("forum", true), sync("dm", true));
-                a.and(b)?;
+                sync_places(true).await?;
             }
         }
     }
-    forum.and(dm)
+    projected
 }
 
 async fn deliver(

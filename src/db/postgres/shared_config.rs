@@ -102,12 +102,17 @@ impl Setting<'_> {
         changed(pool, query.bind(self.0).bind(self.1).bind(value)).await
     }
 
-    pub async fn exchange(self, pool: &PgPool, expected: &str, value: &str) -> sqlx::Result<bool> {
+    pub async fn exchange(
+        self,
+        db: impl PgExecutor<'_>,
+        expected: &str,
+        value: &str,
+    ) -> sqlx::Result<bool> {
         let query = sqlx::query(
             "UPDATE kv_meta SET value=$4 WHERE setting_name=$1 AND scope_key=$2 AND value=$3",
         );
         let update = query.bind(self.0).bind(self.1).bind(expected).bind(value);
-        changed(pool, update).await
+        changed(db, update).await
     }
 
     pub async fn put_or_merge(
@@ -209,13 +214,6 @@ pub async fn change_choice(
     }
 }
 
-pub async fn rotation_exists(pool: &PgPool, scope: &str) -> sqlx::Result<bool> {
-    let query = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM kv_meta WHERE setting_name='session-rotation' AND scope_key=$1)",
-    );
-    query.bind(scope).fetch_one(pool).await
-}
-
 pub fn routine_observations() -> Statement<'static> {
     sqlx::query(
         r#"
@@ -298,11 +296,23 @@ pub async fn remote_handoff(pool: &PgPool, hash: &str) -> sqlx::Result<Option<Va
     let find = sqlx::query_scalar(
         "SELECT value::jsonb FROM kv_meta
          WHERE CASE WHEN setting_name='handoff_device' AND starts_with(scope_key, $1)
-                    THEN jsonb_array_length(value::jsonb)=4
+                    THEN jsonb_array_length(value::jsonb)>=4
                          AND COALESCE((value::jsonb->>2)::timestamptz,'-infinity')<=now()
                     ELSE FALSE END",
     );
     find.bind(format!("{hash}:")).fetch_optional(pool).await
+}
+
+pub async fn bind_remote_handoff(pool: &PgPool, hash: &str, device: &str) -> sqlx::Result<bool> {
+    let bind = sqlx::query(
+        "UPDATE kv_meta SET value=jsonb_set(value::jsonb, '{4}', to_jsonb($2::text))::text
+         WHERE CASE WHEN setting_name='handoff_device' AND starts_with(scope_key, $1)
+                    THEN jsonb_array_length(value::jsonb)>=4
+                         AND COALESCE((value::jsonb->>2)::timestamptz,'-infinity')<=now()
+                         AND COALESCE(value::jsonb->>4,$2)=$2
+                    ELSE FALSE END",
+    );
+    changed(pool, bind.bind(format!("{hash}:")).bind(device)).await
 }
 
 pub async fn claim_handoff_device(pool: &PgPool, key: &str) -> sqlx::Result<Option<String>> {

@@ -89,7 +89,7 @@ pub(super) async fn deliver(
     admission::deliver_with_hash(
         pool,
         (&input, &hash),
-        || super::card::claim(pool, approval),
+        approval.and_then(|approved| approved.card),
         || async {
             let admitted = Admitted::new(selection, source, origin.to_owned(), author, binding);
             let result = ADMITTED_DELIVERY

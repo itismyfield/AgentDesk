@@ -128,9 +128,7 @@ pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid
     sqlx::query_scalar(concat!(
         "SELECT DISTINCT r.request_id, r.created_at FROM decision_requests r
          LEFT JOIN decision_publications p USING (request_id)
-         WHERE (r.closed_at IS NULL AND (p.request_id IS NULL OR (r.scope='both'
-                  AND NOT EXISTS (SELECT FROM decision_publications other
-                    WHERE other.request_id = r.request_id AND other.place <> p.place))))
+         WHERE (r.closed_at IS NULL AND r.scope <> 'both' AND p.request_id IS NULL)
             OR (p.provider_bot_id = $1 AND p.provider_application_id = $2 AND (
                 p.state = 'posting'
                 OR (p.state = 'disabled' AND p.deleted_at IS NULL AND p.moderated_at IS NULL AND r.forum_deleted_at IS NULL)

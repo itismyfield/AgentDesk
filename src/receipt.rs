@@ -725,16 +725,10 @@ fn parse_ratelimit_window_start_data(data: &str) -> Option<DateTime<Utc>> {
 }
 
 pub async fn ratelimit_window_start_pg(pool: &sqlx::PgPool) -> Option<DateTime<Utc>> {
-    window_for(pool, "claude").await
-}
-pub async fn window_for(pool: &sqlx::PgPool, p: &str) -> Option<DateTime<Utc>> {
-    let row = sqlx::query(
-        "SELECT data FROM rate_limit_cache WHERE provider = $1 AND profile_id = 'default' LIMIT 1",
-    )
-    .bind(p)
-    .fetch_optional(pool)
-    .await
-    .ok()??;
+    let row = sqlx::query("SELECT data FROM rate_limit_cache WHERE provider = 'claude' AND profile_id = 'default' LIMIT 1")
+        .fetch_optional(pool)
+        .await
+        .ok()??;
     let data: String = row.get("data");
     parse_ratelimit_window_start_data(&data)
 }
@@ -1469,12 +1463,6 @@ fn build_heatmap(records: &[UsageRecord], end: DateTime<Utc>) -> Vec<TokenHeatma
             }
         })
         .collect()
-}
-
-pub fn collect_for(start: DateTime<Utc>, end: DateTime<Utc>, label: &str, p: &str) -> ReceiptData {
-    let mut rows = scan_usage_records(&dirs::home_dir().unwrap_or_default(), start, end);
-    rows.retain(|r| r.provider.eq_ignore_ascii_case(p));
-    build_receipt_data(&rows, start, end, label)
 }
 
 pub fn collect(start: DateTime<Utc>, end: DateTime<Utc>, period_label: &str) -> ReceiptData {

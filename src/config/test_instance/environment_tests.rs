@@ -106,7 +106,17 @@ fn instance_reentry_accepts_yaml_org_with_same_scope() {
     }
     let (_temp, root) = tests::fixture();
     let path = root.join("config/org.yaml");
-    let org = read_json(&path).unwrap();
+    let mut org = read_json(&path).unwrap();
+    for provider in ["claude", "codex"] {
+        org["agents"][provider]
+            .as_object_mut()
+            .unwrap()
+            .remove("auth_profile");
+    }
+    org["channels"]["by_id"] = serde_json::json!({
+        "21": {"agent":"claude","provider":"claude"},
+        "22": {"agent":"codex","provider":"codex"}
+    });
     let mut child = tests::command(&root);
     std::fs::write(&path, serde_yaml::to_string(&org).unwrap()).unwrap();
     let result = child
@@ -117,6 +127,17 @@ fn instance_reentry_accepts_yaml_org_with_same_scope() {
     tests::assert_single_test_passed(
         &result,
         "krx_config_unix_tests::environment_tests::instance_reentry_accepts_yaml_org_with_same_scope",
+    );
+    let mut changed = org.clone();
+    changed["channels"]["by_id"]["21"]["auth_profile"] = "test-codex".into();
+    std::fs::write(&path, serde_yaml::to_string(&changed).unwrap()).unwrap();
+    assert!(
+        load_instance_declaration(
+            &root.join("manifest.json"),
+            &root,
+            &root.join("config/agentdesk.yaml")
+        )
+        .is_err()
     );
     let mut changed = org;
     changed["provider_auth_profiles"]["test-codex"]["home"] =
@@ -1148,7 +1169,7 @@ fn keychain_tui_pre_exec_separates_login_home_and_data() {
             resume: false,
         };
         let files =
-            crate::services::claude_tui::session::prepare_claude_tui_launch(&config).unwrap();
+            crate::services::claude_tui::session::prepare_claude_tui_launch_with_continuation_owner(&config, Default::default(), false).unwrap();
         let out = Command::new("/bin/bash")
             .arg(&files.launch_script_path)
             .output()
@@ -1399,6 +1420,103 @@ fn bind_codex_slot(root: &Path, host: &Path) {
         doc["codex_login"] = serde_json::json!({"mode":"test_slot","account_slot":1,
             "login_home":login_home,"codex_home":codex_home,"cli":cli});
         std::fs::write(path, doc.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn codex_approval_is_scoped_to_the_test_channel_and_its_threads() {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::claude_tui::hook_server::publish_hook_endpoint;
+    use crate::services::codex::{
+        CodexHostedLaunchable, CodexLaunchOptions, prepare_codex_hosted_launch_for_test,
+    };
+    use crate::services::provider_auth_profile::ProviderAuthOverlay;
+    use crate::services::session_host::session_temp_path;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+
+    const NAME: &str = "krx_config_unix_tests::environment_tests::codex_approval_is_scoped_to_the_test_channel_and_its_threads";
+    const MODE: &str = "ADK_TEST_CODEX_APPROVAL_CHILD";
+    if let Ok(mode) = std::env::var(MODE) {
+        initialize().unwrap();
+        let _endpoint = publish_hook_endpoint("http://127.0.0.1:18791".into());
+        let _thread = force_relation_for_test(33, Relation::Child { parent: 22 });
+        let _other_thread = force_relation_for_test(44, Relation::Child { parent: 11 });
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let overlay = ProviderAuthOverlay {
+            profile_id: "test-codex".into(),
+            home: Some(home.clone()),
+            env: [("CODEX_HOME".into(), home.display().to_string())].into(),
+            ..ProviderAuthOverlay::default_for(ProviderKind::Codex)
+        };
+        let launchable = CodexHostedLaunchable::for_tests("/must-not-execute");
+        let options = CodexLaunchOptions::new("").with_cwd(home.to_str());
+        let launch = |channel| {
+            let prepared = PreparedIncarnation::prepare_at(
+                "codex",
+                "approval",
+                Some(channel),
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+            prepare_codex_hosted_launch_for_test(&prepared, &launchable, &options, &overlay, &home)
+                .unwrap();
+            let script = std::fs::read_to_string(session_temp_path("approval", "sh")).unwrap();
+            script
+                .lines()
+                .find(|line| line.starts_with("exec "))
+                .unwrap()
+                .to_owned()
+        };
+        let baseline = launch(11);
+        let bypass = "'--dangerously-bypass-approvals-and-sandbox'";
+        assert!(baseline.contains(bypass));
+        assert!(!baseline.contains("--ask-for-approval"));
+        assert_eq!(launch(44), baseline);
+        let expected = if mode == "enabled" {
+            baseline.replace(
+                bypass,
+                "'--sandbox' 'read-only' '--ask-for-approval' 'on-request' \
+                 '-c' 'features.code_mode.default_exec_yield_time_ms=86400000'",
+            )
+        } else {
+            baseline
+        };
+        for channel in [22, 33] {
+            assert_eq!(launch(channel), expected, "{mode} channel {channel}");
+        }
+        return;
+    }
+    for mode in ["operating", "default", "disabled", "enabled"] {
+        let (_temp, root, host) = claude_login_fixture(false);
+        bind_codex_slot(&root, &host);
+        for file in ["manifest.json", "receipt.json"] {
+            let path = root.join(file);
+            let mut doc = read_json(&path).unwrap();
+            let profile = if file == "manifest.json" {
+                &mut doc["profile"]
+            } else {
+                &mut doc
+            };
+            profile["channels"] = serde_json::json!(["11", "22"]);
+            if mode != "default" {
+                profile["features"]["codex_agent"] =
+                    serde_json::json!({"ask_permission": mode != "disabled"});
+            }
+            std::fs::write(path, doc.to_string()).unwrap();
+        }
+        let mut child = tests::command(&root);
+        if mode == "operating" {
+            child.env_remove(MARKER);
+        }
+        let out = child
+            .args(["--exact", NAME, "--nocapture"])
+            .env(MODE, mode)
+            .output()
+            .unwrap();
+        tests::assert_single_test_passed(&out, NAME);
     }
 }
 

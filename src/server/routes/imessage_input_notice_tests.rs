@@ -106,6 +106,7 @@ impl Fixture {
         config.server.auth_token = token.map(str::to_owned);
         let claude = config.providers.entry("claude".into()).or_default();
         claude.tui_hosting = Some(!legacy);
+        claude.runtime = (!legacy).then(|| "tui".into());
         crate::services::provider_hosting::install_provider_hosting_config(&config);
         let execution =
             crate::services::chat::owner_execution_for_test(&ProviderKind::Claude, channel);

@@ -189,6 +189,8 @@ async fn returning_claude_and_codex_receive_the_other_ais_recorded_requests_pg()
         prompt::ChannelRecentContextManifestInput as History,
         terminal::relay_e2e::discord_mock as mock,
     };
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let id = mock::CHANNEL_ID;
@@ -349,6 +351,7 @@ async fn unread_after_switch(config_change: bool) -> anyhow::Result<()> {
         terminal::relay_e2e::discord_mock as mock,
     };
     let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -411,8 +414,9 @@ async fn unread_after_switch(config_change: bool) -> anyhow::Result<()> {
         crate::db::postgres::sync_agents_from_config_pg(&pool, &[agent])
             .await
             .unwrap();
+    } else {
+        channel_ai(&pool, id, id, &Claude, Some(&Antigravity)).await?;
     }
-    channel_ai(&pool, id, id, &Claude, Some(&Antigravity)).await?;
     let selected = crate::db::agents::channel_selection(&pool, id).await?;
     assert_eq!(selected, Some((Antigravity, Some(Claude))));
     finish_switch(&pool, id, &Claude, &Antigravity).await?;

@@ -59,7 +59,7 @@ agentdesk.routines.register({
 });
 ```
 
-Attach the routine with `agent_id`, its locally installed `script_ref`, a schedule (or an explicit next due time), and `wake_on_check: true`. Use `execution_mode: "channel"` for the agent's channel or `"thread"` for a fresh thread. This declaration has no JS tick. Only scheduled execution can run it; the attach API does not accept a shell command and the watch cannot be invoked by run-now or a webhook.
+Attach the routine with `agent_id`, its locally installed `script_ref`, a schedule (or an explicit next due time), and `wake_on_check: true`. Use `execution_mode: "channel"` for the agent's channel or `"thread"` for a fresh thread. This declaration has no JS tick. The check runs through scheduled execution. For an enabled watch resting after a user stop, an authorized run-now request can release the rest and queue the next scheduled check immediately; it does not execute the check directly. The attach API does not accept a shell command, and a webhook cannot run the watch.
 
 Exit 0 sends the registered prompt and bounded stdout as one input. Exit nonzero means no detection; launch failures, timeout and a signal exit are execution errors. Keep credentials out of stdout: detection output is included in the channel input, not in routine diagnostics. No hash-based repeat suppression or extra decision step is applied.
 
@@ -123,7 +123,7 @@ Pass `requester_channel_id` when an agent turn registers a routine. It must be a
 
 For a specific reminder, use `GET /api/routines?agent_id=ID&caller_channel_id=123` during the active Discord turn. Use the full routine ID with `POST /api/routines/{id}/detach?agent_id=ID&caller_channel_id=123` to cancel it and clear the next due time. Use `POST /api/routines/{id}/pause?agent_id=ID&caller_channel_id=123` to keep that time for resumption. Both operations check the recorded agent, channel or thread, and requester user. A bot turn without an identified user can cancel only its agent’s own userless registrations in the same thread. Keep the scope parameters if a request fails.
 
-For one-shot prompts up to 80 characters after trimming, the default start notice is one line without the prompt. Set `post_prompt` to `true` to display the prompt. The agent still receives the full input.
+On creation, `post_prompt` defaults to `false` for one-shot prompts of 80 characters or fewer after trimming and to `true` otherwise. Set it to `true` to use the routine name on the Discord card. With `false`, a one-shot prompt uses the title `알림`. The agent receives the full input either way.
 
 `GET /api/automations` lists watches, schedules, routines, delegations, running turns and queued inputs of every node. `complete: false` means a node in `sources` did not answer. Add `caller_channel_id` and `requester=me` to see only what the person behind the current turn started.
 
@@ -155,7 +155,7 @@ The caller channel narrows a request, but it does not authenticate a person. Any
 
 ## Wait for a decision
 
-Return `pause` with `decision` to ask the operator in the Decision forum and stop until they answer:
+Return `pause` with `decision` to ask the operator and stop until they answer. Omitting `recipient` posts only in the Decision forum:
 
 ```js
 tick(ctx) {
@@ -175,7 +175,7 @@ tick(ctx) {
 }
 ```
 
-`title`, `context`, `options` and `expiresAt` are required, and `expiresAt` must be in the future. Options follow the `POST /api/decisions` rules: two to five, distinct names, optional `key`, `detail` and `recommendation_percent`, and the same 1,400-unit limit on the whole question. The option key `reject` means rejection. The routine needs an agent, whose primary channel selects the forum. An invalid question fails the run and stores no request.
+`title`, `context`, `options` and `expiresAt` are required, and `expiresAt` must be in the future. Options follow the `POST /api/decisions` rules: two to five, distinct names, optional `key`, `detail` and `recommendation_percent`, and the same 1,400-unit limit on the whole question. The option key `reject` means rejection. The routine needs an agent, whose selected channel determines the decision audience. To send a private decision only to the configured owner, include `recipient: { dm_only: "owner" }` inside `decision`. A registered recipient ID is also accepted in `dm_only`; a plain recipient ID keeps the forum-only delivery. An invalid question, unregistered recipient, or unavailable owner fails the run and stores no request. A failed private DM is never redirected to the forum.
 
 The request and the pause commit together. While waiting, the routine has `pause_reason: "decision"` and raises no long-pause alert. The wait ends as follows:
 

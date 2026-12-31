@@ -647,7 +647,7 @@ pub async fn prepare_recorded(
     root: &Path,
     pool: &PgPool,
     (channel, logical_channel): (u64, u64),
-    (session_key, token_hash): (&str, &str),
+    (session_key, token_hash, lane): (&str, &str, Option<bool>),
     (request, resume, resident): (&ProviderTurnRequest, Option<bool>, Option<&HostedExecution>),
     context: ProviderExecutionContext,
     admission: PendingAdmission<'_>,
@@ -902,6 +902,13 @@ pub async fn prepare_recorded(
         return Err("agy recorded placement changed before approval".into());
     }
     let reattach = resident_launch.is_some();
+    if (screen || !dialect.streams()) && lane.is_some()
+        || resident_launch
+            .as_ref()
+            .is_some_and(|l| l.header().lane_review != lane)
+    {
+        return Err("recorded lane policy mismatch".into());
+    }
     let launch = match resident_launch {
         Some(launch) => launch,
         None => {
@@ -916,11 +923,11 @@ pub async fn prepare_recorded(
                 })
                 .map_err(ProduceFailure::Refused)?;
                 let entry = std::env::current_exe().map_err(problem)?;
-                let config_id = place
+                let id = place
                     .endpoint()
                     .map_or("direct", |at| at.config_key.as_str())
                     .to_owned();
-                RelayLaunch::prepare(&root, place, &provider_launch, config_id, &entry)
+                RelayLaunch::prepare_for_turn(&root, place, &provider_launch, id, &entry, lane)
                     .map_err(|error| ProduceFailure::from(problem(error)))
             })
             .await
@@ -941,18 +948,29 @@ pub async fn prepare_recorded(
     ))
 }
 
-pub fn official_ready(provider: &ProviderKind, channel: u64) -> Result<(), String> {
-    let request = for_discord_turn(
-        (provider.clone(), Some(channel)),
-        String::new(),
-        None,
-        agy_acp::ToolPolicy::ProviderDefault,
-        (None, None, None, None),
-        std::env::temp_dir(),
-        std::time::Duration::ZERO,
-    )?;
-    let dialect = Dialect::named(provider.as_str()).ok_or("no official protocol")?;
-    agy_acp::installed(&request, channel)?.supported(dialect)
+pub async fn official_ready(
+    provider: &ProviderKind,
+    channel: u64,
+    settings: &tokio::sync::RwLock<crate::services::chat::DiscordBotSettings>,
+) -> Result<(), String> {
+    let provider = provider.clone();
+    let tools =
+        agy_acp::ToolPolicy::from_legacy_allowed_tools(&settings.read().await.allowed_tools);
+    tokio::task::spawn_blocking(move || {
+        let request = for_discord_turn(
+            (provider.clone(), Some(channel)),
+            String::new(),
+            None,
+            tools,
+            (None, None, None, None),
+            std::env::temp_dir(),
+            std::time::Duration::ZERO,
+        )?;
+        let dialect = Dialect::named(provider.as_str()).ok_or("no official protocol")?;
+        agy_acp::installed(&request, channel)?.supported(dialect)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub type PromptHandedOff<'a> = Box<dyn FnOnce() + Send + Sync + 'a>;
@@ -1038,23 +1056,33 @@ pub async fn produce_recorded<'a>(
         reserve,
     )
     .map_err(problem)?;
-    let channel = turn.lease.key.destination.get();
-    let lease = turn.lease;
+    let mode = (streams, project);
     let cancel = turn.cancel.clone();
     let failure = match launch_and_prompt(turn, (port, delivery, projection), &mut live).await {
         Ok(plan) => return Ok((plan, live)),
         Err(failure) => failure,
     };
+    failed_recorded(failure, live, projection, cancel, mode).await
+}
+
+pub(super) async fn failed_recorded<'a>(
+    failure: ProduceFailure,
+    mut live: LiveReplay<'a>,
+    projection: &(impl Projection + Sync),
+    cancel: Option<Arc<crate::services::provider::CancelToken>>,
+    (streams, project): (bool, bool),
+) -> Result<(Plan, LiveReplay<'a>), ProduceFailure> {
     let login =
         matches!(&failure, ProduceFailure::Unsent(reason) if agy_acp::login_required(reason));
-    let waiting = if login && !project {
-        projection.wait_for_login(lease).await?
+    let setting = matches!(failure, ProduceFailure::SettingRefused(_));
+    let waiting = if (login || setting) && !project {
+        projection.wait_for_login(live.lease).await?
     } else {
         None
     };
     let retry = match &failure {
         ProduceFailure::TimerWoken => true,
-        ProduceFailure::Refused(_) => false,
+        ProduceFailure::Refused(_) | ProduceFailure::SettingRefused(_) => false,
         ProduceFailure::Unsent(_) if project => true,
         ProduceFailure::Unsent(_) if login => false,
         ProduceFailure::Unsent(_) if streams => true,
@@ -1072,16 +1100,17 @@ pub async fn produce_recorded<'a>(
         ),
         ProduceFailure::Held(_) | ProduceFailure::Disconnected(_) => return Err(failure),
     };
-    if waiting == Some(true)
+    if login && waiting == Some(true)
         || cancel.as_deref().is_some_and(|token| token.user_stopped())
         || retry && !crate::services::provider::cancel_requested(cancel.as_deref())
     {
         live.discard_unsent().map_err(problem)?;
         return Err(failure);
     }
+    let channel = live.lease.key.destination.get();
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
     let plan = match &failure {
-        ProduceFailure::Refused(notice) => live.seal_refused(notice),
+        ProduceFailure::Refused(notice) | ProduceFailure::SettingRefused(notice) => live.seal_refused(notice),
         _ if login && waiting.is_none() => live.seal_unsent(FailureCause::Authentication),
         _ if login => live.seal_refused("계정 인증에 실패했어요. 계정에 다시 로그인한 뒤 새 글을 쓰거나 /node로 컴퓨터를 바꾸면 대기 중인 글부터 보내요."),
         _ => live.seal_unsent(FailureCause::Other),
@@ -1717,7 +1746,14 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
             .await;
             let plan = self
                 .live
-                .seal(prompt, Some((self.started, ended)), steering, quota)
+                .seal_answer(
+                    prompt,
+                    Some((self.started, ended)),
+                    steering,
+                    quota,
+                    self.port,
+                )
+                .await
                 .map_err(problem)?;
             std::mem::take(&mut self.translations)
                 .park(prompt.ownership(), plan.done_body().is_some());

@@ -118,7 +118,7 @@ mod tests {
             (805601, RuntimeHandoffKind::ClaudeTui),
             (805602, RuntimeHandoffKind::CodexTui),
         ];
-        let _boot = test_override::force_channels(&channels);
+        let _boot = test_override::force_channels(&channels).with_screen();
         let mut body = json!({});
         #[cfg(not(windows))]
         let _probe = intake_route::test_probe::answer_with(|channel| channel == 805601);

@@ -7,12 +7,14 @@ use crate::services::turn_summary_line::{INTERRUPTED_TITLE, NEW_CHAT_TITLE, UNCO
 
 pub(super) const UNRESOLVED: &str = "409 Conflict";
 
-pub(super) fn notice_title(row: &PendingMessageOutboxRow) -> Option<&'static str> {
+pub(super) fn notice(row: &PendingMessageOutboxRow) -> Option<(String, &str)> {
+    let body = row.content.as_str();
+    let routine = |name: &str| format!("{name} · <t:{}:t>", row.claimed_at.timestamp());
     let session = row.session_key.as_deref().unwrap_or_default();
     let origin = session
         .strip_prefix("tui_o:")
         .and_then(|s| s.split(':').next());
-    Some(match (row.source.as_str(), row.reason_code.as_deref()?) {
+    let title = match (row.source.as_str(), row.reason_code.as_deref()?) {
         ("queue_overflow_notice", "queue_overflow.evict") => "대기열 가득 참",
         ("retained_input_notice", "refused.readiness_unproven")
         | ("lifecycle_notifier", "intake.forward_exhausted") => "전달 실패",
@@ -34,13 +36,21 @@ pub(super) fn notice_title(row: &PendingMessageOutboxRow) -> Option<&'static str
             }
         }
         ("system", "project_done") => "프로젝트 완료",
-        ("routine-runtime", "routine_paused" | "routine_paused_stale") => "예약 작업 멈춤",
+        ("routine-runtime", "routine_paused" | "routine_paused_stale") => {
+            return Some((routine("예약 작업 멈춤"), body));
+        }
         ("routine-runtime", "routine_run_attention" | "routine_consecutive_failures") => {
-            "예약 작업 확인"
+            let header = body.strip_prefix("### ").and_then(|s| s.split_once('\n'));
+            let name = header
+                .map(|(name, _)| name.trim())
+                .filter(|s| !s.is_empty());
+            let body = header.map_or(body, |(_, text)| text);
+            return Some((routine(name.unwrap_or("예약 작업 확인")), body));
         }
         ("lifecycle_notifier", "effort.restart_interrupted") => "설정 적용 중",
         _ => return None,
-    })
+    };
+    Some((title.to_owned(), body))
 }
 
 pub(super) async fn deliver(
@@ -80,7 +90,8 @@ pub(super) async fn deliver(
     let content =
         crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&event.content);
     use crate::services::chat::outbound::send_gate::post_routing_notice;
-    let title = notice_title(row);
+    let (title, _) = notice(row).unzip();
+    let title = title.as_deref();
     let message_id =
         match post_routing_notice(registry, channel, &content, &event.bot, &nonce, title).await {
             Ok(message_id) => message_id,
@@ -333,7 +344,8 @@ pub(super) async fn deliver_owned(
         }
     }
     let parts = crate::domain::message_split::mailbox_parts(&row.content);
-    let title = notice_title(row).filter(|_| parts.len() == 1);
+    let (title, _) = notice(row).unzip();
+    let title = title.as_deref().filter(|_| parts.len() == 1);
     for (index, part) in parts.into_iter().enumerate().skip(owner.confirmed.len()) {
         let http =
             send_gate::resolve_original_bot_http(registry, target, owner.publication.is_some())

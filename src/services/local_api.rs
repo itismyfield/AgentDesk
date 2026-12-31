@@ -121,6 +121,10 @@ where
     read_response(send(method, path, |request| request.json(body)).await?).await
 }
 
+pub async fn answer_choice(body: &Value) -> Result<Value, String> {
+    request_body(Method::POST, "/api/decision", body).await
+}
+
 pub async fn restart_delegation(worker: &str, ticket: &str) -> Result<Value, String> {
     let worker = crate::services::session_forwarding::encode_path_segment(worker);
     let path = format!("/api/agents/{worker}/handoff");

@@ -6,19 +6,24 @@ use futures::future::BoxFuture;
 use super::store::RoutineStore;
 use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::decision_options::Recipient;
+use crate::services::agy_acp::recorded_steering::{Active, SteeringOffer};
 
 pub type RoutineBotHttpResult = Result<RoutineInputTarget, (&'static str, String)>;
 type OpenThread = dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
 type ReadParent =
     dyn Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (u16, String)>> + Send + Sync;
 type ChannelCheck = dyn Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync;
+type Steer =
+    dyn Fn(u64, Arc<Active>, u64, String) -> BoxFuture<'static, SteeringOffer> + Send + Sync;
 type PostNotice = dyn Fn(u64, RoutineNotice) -> BoxFuture<'static, Result<u64>> + Send + Sync;
 
 pub struct RoutineInputTarget {
+    pub steer: Option<Box<Steer>>,
     owner: Arc<dyn Send + Sync>,
     open: Box<OpenThread>,
     parent: Box<ReadParent>,
-    reopen: Box<ChannelCheck>,
+    pub set_archived: Box<dyn Fn(u64, bool) -> BoxFuture<'static, Result<bool>> + Send + Sync>,
     category: Box<ChannelCheck>,
     notice: Box<PostNotice>,
 }
@@ -34,15 +39,16 @@ impl RoutineInputTarget {
         + Send
         + Sync
         + 'static,
-        reopen: impl Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
+        set_archived: impl Fn(u64, bool) -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
         category: impl Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
         notice: impl Fn(u64, RoutineNotice) -> BoxFuture<'static, Result<u64>> + Send + Sync + 'static,
     ) -> Self {
         Self {
+            steer: None,
             owner,
             open: Box::new(open),
             parent: Box::new(parent),
-            reopen: Box::new(reopen),
+            set_archived: Box::new(set_archived),
             category: Box::new(category),
             notice: Box::new(notice),
         }
@@ -50,10 +56,6 @@ impl RoutineInputTarget {
 
     pub fn owns(&self, owner: Arc<dyn Send + Sync>) -> bool {
         Arc::ptr_eq(&self.owner, &owner)
-    }
-
-    pub async fn reopen_thread(&self, thread: u64) -> Result<bool> {
-        (self.reopen)(thread).await
     }
 
     pub async fn has_category(&self, channel: u64) -> Result<bool> {
@@ -153,9 +155,23 @@ impl RoutineTurnStartStatus {
     }
 }
 
+pub struct RoutineCardNotice {
+    pub pool: sqlx::PgPool,
+    pub run_id: String,
+    pub origin_id: String,
+    pub agent_id: String,
+    pub provider: String,
+    pub parent: u64,
+    pub name: String,
+    pub description: Option<String>,
+    pub detection: Option<String>,
+    pub started: i64,
+}
+
 pub enum RoutineNotice {
     Text(String),
     Detection(String),
+    Card(RoutineCardNotice),
 }
 
 pub(crate) async fn forward_receipt(pool: &sqlx::PgPool, owner: &str, path: &str) -> Result<bool> {
@@ -176,11 +192,21 @@ pub(crate) async fn forward_receipt(pool: &sqlx::PgPool, owner: &str, path: &str
 }
 
 pub trait RoutineBotHttpPort: Send + Sync {
+    fn decision_recipient<'a>(
+        &'a self,
+        _provider: &'a str,
+        _channel: u64,
+        _recipient: &'a Recipient,
+    ) -> BoxFuture<'a, Result<Recipient>> {
+        Box::pin(async { anyhow::bail!("decision_bot_unavailable") })
+    }
+
     fn official_ready(
         &self,
         _provider: &str,
+        _parent: u64,
         _thread: u64,
-    ) -> BoxFuture<'static, Result<(), String>> {
+    ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
 

@@ -380,7 +380,7 @@ async fn cold_claude_boot(channel: u64, binding: ColdBinding) {
         .unwrap()
         .seeded_for_test(&config, initial)
         .unwrap();
-    let selected = test_override::force_boot(boot);
+    let selected = test_override::force_boot(boot).with_screen();
     let harness = Harness::before_adoption(channel);
     let root = harness._runtime.path();
     let pending = matches!(binding, ColdBinding::Pending);

@@ -20,9 +20,14 @@ mod recorded {
     use super::super::{Evidence, LatePort, LiveTransport, Piece, Post, Transport};
     use crate::services::chat::shared_state::PortFuture;
     use crate::services::tui_o::alarm::AlarmRouter;
+    use crate::services::tui_o::writer::PostedAnswer;
     use std::num::NonZeroU64;
     use std::sync::Arc;
 
+    type DisplayAnswer = dyn for<'a> Fn(u64, Option<(i64, i64)>, &'a str) -> PortFuture<'a, Option<String>>
+        + Send
+        + Sync;
+    type Answer = dyn Fn(u64, i64, Option<PostedAnswer>) + Send + Sync;
     type Publish = dyn for<'a> Fn(u64, &'a Piece) -> PortFuture<'a, Post> + Send + Sync;
     type Edit =
         dyn for<'a> Fn(u64, NonZeroU64, &'a Piece, &'a Piece) -> PortFuture<'a, Post> + Send + Sync;
@@ -36,6 +41,8 @@ mod recorded {
     #[derive(Clone)]
     pub struct RecordedPort {
         store: Option<(sqlx::PgPool, String)>,
+        display: Arc<DisplayAnswer>,
+        answer: Arc<Answer>,
         bot: Option<NonZeroU64>,
         alarms: Arc<dyn Fn() -> Option<AlarmRouter> + Send + Sync>,
         publish: Arc<Publish>,
@@ -53,10 +60,17 @@ mod recorded {
             let edit = port.clone();
             let history = port.clone();
             let activity = port.clone();
+            let answer = port.clone();
+            let display = port.clone();
             Self {
                 store: port
                     .channel_store()
                     .map(|(pool, p)| (pool.clone(), p.into())),
+                display: Arc::new(move |ch, at, text| {
+                    let port = display.clone();
+                    Box::pin(async move { port.answer_display(ch, at, text).await })
+                }),
+                answer: Arc::new(move |ch, at, post| answer.recorded_answer(ch, at, post)),
                 bot: port.bot(),
                 alarms: Arc::new(move || alarms.alarm_router()),
                 publish: Arc::new(move |channel, piece| {
@@ -87,6 +101,20 @@ mod recorded {
         fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
             self.store.as_ref().map(|(pool, p)| (pool, p.as_str()))
         }
+
+        async fn answer_display(
+            &self,
+            channel: u64,
+            turn: Option<(i64, i64)>,
+            text: &str,
+        ) -> Option<String> {
+            (self.display)(channel, turn, text).await
+        }
+
+        fn recorded_answer(&self, channel: u64, start: i64, posted: Option<PostedAnswer>) {
+            (self.answer)(channel, start, posted);
+        }
+
         fn bot(&self) -> Option<NonZeroU64> {
             self.bot
         }

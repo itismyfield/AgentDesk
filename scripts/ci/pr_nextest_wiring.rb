@@ -188,8 +188,8 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "red_tests" => "9f0935d75330d31c29daf73e92ab448039cf7d4ce4717967596f1a076b3cec5f",
-    "rust_build" => "279f60548e2a66316e85119859272682e97a9648762261004c5cd4e369dabd6b",
+    "red_tests" => "1ab1c86e0971dee48f8f9ca7f13096d8318b4ffb36561fd380c8701ef13b80d4",
+    "rust_build" => "7aeab8c2897874578f49b37ff6bcf4d6e18571f07efefd429fb38c820379c176",
     "rust_tests" => "e1a031b3eb88acf2981166049ac4b8bb96fbe34bc9cd498555e7de259e6af611",
     "test_inventory" => "f9e4375cb1e5adda209d56a30cbfd7e982bc9b06eb99c6d2c0a2872cbccf220d",
     "test_evidence" => "1468037786d017d3f0fa2812fb9cb306774a25de37b4f8bec1b8a053807a28c0",
@@ -210,7 +210,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "ca520733a36390e5d06f8d3a0866486466c598f8d3e5ad7cd78d943449e4b50c",
+        "job_timeout_minutes" => 80, "job_sha256" => "88f33c1902cdc392ed72dfe8eba137c7813cec5caaeef20d8c73e500d19d9b28",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -249,7 +249,7 @@ module PrNextestWiring
       "base_compare" => {
         "label" => "nextest base comparison job", "name" => "Rust tests base comparison",
         "needs" => %w[changes rust_build], "if" => BUILT_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 60, "job_sha256" => "f7b03579cef9a328ddf22be73500e4e98a1e0ee97c4e8f9a22682684185ed51f", "require_debug_env" => false,
+        "job_timeout_minutes" => 45, "job_sha256" => "5424e791cdf987746813addca4e6e140e128f3f277fe344f2b7441d4b4800285", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify compiled Rust test inventory" => {
             "commands" => [

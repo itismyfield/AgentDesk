@@ -13,6 +13,11 @@ mkdir -p -- "$target" "$bin_target"
 cp -a --reflink=auto -- "$target/." "$bin_target/"
 sampling=0
 if monitor start && monitor begin parallel; then sampling=1; fi
+if [[ ${RUSTC_WRAPPER:-} == sccache ]] && ! sccache --start-server; then
+  echo "::warning title=sccache unavailable::server startup failed; building without cache"
+  export RUSTC_WRAPPER="" SCCACHE_GHA_ENABLED=""
+  printf "RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\n" >> "$GITHUB_ENV"
+fi
 CARGO_TARGET_DIR="$target" cargo test -p agentdesk --test e2e --no-run &
 test_pid=$!
 CARGO_TARGET_DIR="$bin_target" cargo build -p agentdesk --bin agentdesk &

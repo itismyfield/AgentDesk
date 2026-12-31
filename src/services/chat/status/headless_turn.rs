@@ -40,6 +40,13 @@ pub async fn start_headless_agent_turn(
     .await
 }
 
+pub enum RotationHold {
+    Input,
+    Active,
+    NotReady,
+    Unknown,
+}
+
 pub struct HttpStart {
     shared: Arc<SharedData>,
     runtime: (TurnIo, String),
@@ -129,13 +136,36 @@ impl HttpStart {
         self.reservation.turn_id(self.channel)
     }
 
-    pub async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
+    pub async fn hold(&self) -> Option<RotationHold> {
+        use crate::domain::human_input::ExternalHold;
+        use crate::services::chat::session_idle_cleanup::agy_delivery_idle;
+        use crate::services::chat::watch::activity::external_turn_hold;
+        use crate::services::session_host::surface_policy::uses_relay;
+
         let channel = self.channel;
-        let snapshot = self.shared.mailbox(channel).try_snapshot().await;
-        if snapshot.map_or(true, |s| s.holds_input()) {
-            return Some(crate::domain::human_input::ExternalHold::Busy);
+        let shared = &self.shared;
+        let Ok(snapshot) = shared.mailbox(channel).try_snapshot().await else {
+            return Some(RotationHold::NotReady);
+        };
+        if !shared.live_input_ready(channel) {
+            return Some(RotationHold::NotReady);
         }
-        self.reservation.hold(&self.shared, channel).await
+        if snapshot.cancel_token.is_some() {
+            return Some(RotationHold::Active);
+        }
+        if snapshot.holds_input() {
+            return Some(RotationHold::Input);
+        }
+        if uses_relay(&shared.provider, channel.get()) && !agy_delivery_idle(shared, channel, false)
+        {
+            return Some(RotationHold::Active);
+        }
+        external_turn_hold(shared, &shared.provider, channel)
+            .await
+            .map(|hold| match hold {
+                ExternalHold::Busy => RotationHold::Active,
+                ExternalHold::Unknown => RotationHold::Unknown,
+            })
     }
 
     pub async fn previous(

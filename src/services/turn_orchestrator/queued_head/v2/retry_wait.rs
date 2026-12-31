@@ -84,7 +84,7 @@ impl Owner {
         started: u64,
     ) -> Result<(), String> {
         let notice_at = started.saturating_add(hold_notice::HOLD_NOTICE_MS[1]);
-        self.enter_retry_wait(front, cause, now, Some(notice_at))?;
+        self.enter_retry_wait(front, cause, now, Some(notice_at), None)?;
         self.hold_front(front)
     }
 
@@ -118,7 +118,7 @@ impl Owner {
                 let cause = RetryCause::FirstScreen {
                     nonce: nonce.to_owned(),
                 };
-                self.enter_retry_wait(&front, cause, now, None)?;
+                self.enter_retry_wait(&front, cause, now, None, None)?;
                 Ok(false)
             }
             _ => Ok(false),
@@ -152,7 +152,7 @@ impl Owner {
             },
         );
         if decision == Disposition::RetryWithCap {
-            self.enter_retry_wait(front, RetryCause::IdleUnobserved, now, None)?;
+            self.enter_retry_wait(front, RetryCause::IdleUnobserved, now, None, None)?;
             return Ok(true);
         }
         if staged {
@@ -166,14 +166,38 @@ impl Owner {
 
     pub fn enter_retry_wait_claimed(
         &mut self,
+        claim: (&Front, u64),
+        cause: RetryCause,
+        now: u64,
+    ) -> Result<Option<u64>, String> {
+        self.retry_claimed(claim, cause, now, None)
+    }
+
+    pub fn retry_setup_claimed(
+        &mut self,
+        claim: (&Front, u64),
+        now: u64,
+        reason: Option<&'static str>,
+    ) -> Result<bool, String> {
+        let announced = self
+            .snapshot
+            .retry_wait()
+            .is_some_and(|wait| holds(wait, claim.0) && wait.cause == RetryCause::AcpSetup);
+        let entered = self.retry_claimed(claim, RetryCause::AcpSetup, now, reason)?;
+        Ok(!announced && entered.is_some())
+    }
+
+    fn retry_claimed(
+        &mut self,
         (front, number): (&Front, u64),
         cause: RetryCause,
         now: u64,
+        reason: Option<&'static str>,
     ) -> Result<Option<u64>, String> {
         if !self.owns_claim(front, number) {
             return Ok(None);
         }
-        self.enter_retry_wait(front, cause, now, None)
+        self.enter_retry_wait(front, cause, now, None, reason)
     }
 
     fn enter_retry_wait(
@@ -182,6 +206,7 @@ impl Owner {
         cause: RetryCause,
         now: u64,
         project_notice_at_ms: Option<u64>,
+        reason: Option<&'static str>,
     ) -> Result<Option<u64>, String> {
         let member = refused::refused_member(&front.1);
         let matches_front = |ticket: &Option<String>, stored: &RefusedMember| {
@@ -223,7 +248,7 @@ impl Owner {
                 },
             ) == Disposition::Halt
         {
-            self.retain_host_front(front, now, "host_retry_cap")?;
+            self.retain_host_front(front, now, reason.unwrap_or("host_retry_cap"))?;
             return Ok(None);
         }
 

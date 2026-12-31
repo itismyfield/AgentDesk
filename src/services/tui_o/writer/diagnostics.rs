@@ -21,7 +21,10 @@ fn coordinate(piece: &PieceWork) -> Option<(&str, u64, u64)> {
         return Some((&record.source.session_id, record.start, record.end));
     }
     match piece.reply.as_ref()? {
-        ReplyRef::At(at) | ReplyRef::Progress(Some(at)) | ReplyRef::Thinking(Some(at), _) => {
+        ReplyRef::At(at)
+        | ReplyRef::Answer(Some(at), _)
+        | ReplyRef::Progress(Some(at))
+        | ReplyRef::Thinking(Some(at), _) => {
             Some((&at.source.session_id, at.range.start, at.range.end))
         }
         _ => None,

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::api_caller_observability::DashboardAction;
 use crate::domain::ids::MessageId;
 use axum::{
     Json,
@@ -17,7 +18,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::automation::list::{
     Automations, Filter, Kind, LiveInput, LiveInputKind, Viewer, forbidden,
 };
-use crate::services::automation::stop::{InputStop, Scope};
+use crate::services::automation::stop::{InputStop, Scope, Stopped};
 use crate::services::chat::status::waiting_inputs::WaitingInputsError;
 use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, forward_json_response, resolve_forward_target,
@@ -296,6 +297,7 @@ pub async fn control_automations(
     }
     let service = Automations::new(&state)?;
     let caller = caller(&service, body.caller_channel_id.as_deref()).await?;
+    let asked = body.id.clone();
     let (name, scope) = match (body.scope, body.id, body.requester_user_id) {
         _ if body.action == Action::Resume || body.reason.is_some() => {
             return Err(invalid("resume and reason take scope all".into()));
@@ -317,7 +319,9 @@ pub async fn control_automations(
             ));
         }
     };
-    let control = NodeInputs(&state);
+    let dashboard =
+        body.caller_channel_id.is_none() && parts.extensions.get::<DashboardAction>().is_some();
+    let control = NodeInputs(&state, dashboard, asked);
     let results = service.stop(scope, &caller.viewer, caller.turn.as_ref(), &control);
     let results = Box::pin(results).await.map_err(failed)?;
     let results = results.ok_or_else(|| AppError::not_found("automation not found"))?;
@@ -340,7 +344,7 @@ pub async fn control_automations(
     Ok((status, Json(body)))
 }
 
-struct NodeInputs<'a>(&'a AppState);
+struct NodeInputs<'a>(&'a AppState, bool, Option<String>);
 
 impl NodeInputs<'_> {
     async fn post(&self, node: &str, input: &LiveInput, body: Value) -> Reply {
@@ -388,7 +392,7 @@ impl NodeInputs<'_> {
 
 #[async_trait::async_trait]
 impl InputStop for NodeInputs<'_> {
-    async fn stop(&self, node: &str, input: &LiveInput) -> Result<&'static str, String> {
+    async fn stop(&self, node: &str, input: &LiveInput) -> Result<Stopped, String> {
         let message = input.message_id.to_string();
         let (body, done) = match input.kind {
             LiveInputKind::Turn => (json!({"expected_message_id": message}), "stopped"),
@@ -400,7 +404,20 @@ impl InputStop for NodeInputs<'_> {
         let (status, Json(answer)) = Box::pin(self.post(node, input, body)).await;
         let refused = answer["turn_status"] == "refused" || answer["outcome"] == "not_waiting";
         if status.is_success() && !refused {
-            return Ok(done);
+            use crate::services::agents::delegation;
+            let asked = self
+                .2
+                .as_deref()
+                .and_then(|id| id.strip_prefix("delegation:"));
+            let first = delegation::delegations_of(&input.origins).next();
+            if self.1
+                && let Some(pool) = self.0.pg_pool_ref()
+                && let Some(origin) = asked.or(first.map(String::as_str))
+            {
+                let until = delegation::user_stop::stop(pool, origin, "dashboard").await;
+                return Ok((done, until.map_err(|error| error.to_string())?));
+            }
+            return Ok((done, None));
         }
         let reason = ["reason", "error", "intent", "outcome"];
         let reason = reason.iter().find_map(|key| answer[*key].as_str());

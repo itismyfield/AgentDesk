@@ -29,7 +29,6 @@ pub struct CampaignWait {
 pub enum Scope {
     #[default]
     Forum,
-    Both,
     Dm,
 }
 
@@ -187,8 +186,17 @@ pub enum PublicationState {
     #[default]
     Pending,
     Posting,
+    #[serde(rename = "published")]
     Disabled,
     PostFailed,
+}
+
+fn shown_state<S: serde::Serializer>(state: &Option<String>, to: S) -> Result<S::Ok, S::Error> {
+    let shown = state.as_deref().map(|state| match state {
+        "disabled" => "published",
+        other => other,
+    });
+    serde::Serialize::serialize(&shown, to)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, sqlx::FromRow)]
@@ -206,9 +214,15 @@ pub struct Publication {
     pub publication_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dm_error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "shown_state"
+    )]
     pub dm_state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "shown_state"
+    )]
     pub forum_state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forum_error: Option<String>,
@@ -251,7 +265,7 @@ pub async fn claim(
                 CASE WHEN $8 THEN 'post_failed' ELSE 'posting' END,
                 CASE WHEN $8 THEN 'decision_dm_forbidden' END
          FROM decision_requests WHERE request_id = $1 AND closed_at IS NULL
-              AND scope IN ('both', $6) AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE
+              AND scope = $6 AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE
          ON CONFLICT (request_id, place) DO NOTHING",
     )
     .bind(request_id)
@@ -329,10 +343,16 @@ pub async fn settle_place(
 }
 
 async fn discard_uploads(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE decision_requests r SET uploads='{}' WHERE request_id=$1
-       AND cardinality(uploads)>0 AND (SELECT count(*) FROM decision_publications p
-       WHERE p.request_id=r.request_id AND state <> 'posting') = CASE scope WHEN 'both' THEN 2 ELSE 1 END")
-        .bind(id).execute(&mut **tx).await?;
+    sqlx::query(
+        "UPDATE decision_requests r SET uploads='{}' WHERE request_id=$1
+       AND cardinality(uploads)>0
+       AND EXISTS (SELECT FROM decision_publications p WHERE p.request_id=r.request_id)
+       AND NOT EXISTS (SELECT FROM decision_publications p
+                       WHERE p.request_id=r.request_id AND p.state='posting')",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
     finish_removed(tx, id).await
 }
 
@@ -348,8 +368,8 @@ pub(super) async fn finish_removed(
              conclusion = COALESCE(conclusion, CASE WHEN NOT selected THEN 'Discord 결정 글 삭제' END)
          FROM choice WHERE request_id = $1 AND forum_deleted_at IS NULL
            AND EXISTS (SELECT FROM decision_publications WHERE request_id=$1 AND deleted_at IS NOT NULL)
-           AND (SELECT count(*) FROM decision_publications p WHERE p.request_id = $1
-                AND (p.deleted_at IS NOT NULL OR p.state='post_failed'))=CASE scope WHEN 'both' THEN 2 ELSE 1 END",
+           AND NOT EXISTS (SELECT FROM decision_publications p WHERE p.request_id = $1
+                           AND p.deleted_at IS NULL AND p.state <> 'post_failed')",
     )
     .bind(id)
     .execute(&mut **tx)
@@ -360,7 +380,8 @@ pub async fn dm_absent(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query("WITH first AS (UPDATE decision_publications SET scan_cursor=dm_channel_id, scanned_at=NOW()
         WHERE request_id=$1 AND place='dm' AND state='posting' AND scan_cursor IS NULL)
         DELETE FROM decision_publications WHERE request_id=$1 AND place='dm' AND state='posting'
-          AND scan_cursor IS NOT NULL AND scanned_at < NOW() - INTERVAL '60 seconds'")
+          AND scan_cursor IS NOT NULL AND scanned_at < NOW() - INTERVAL '60 seconds'
+          AND EXISTS (SELECT FROM decision_requests r WHERE r.request_id=$1 AND r.scope<>'both')")
         .bind(id).execute(pool).await.map(drop)
 }
 
@@ -369,7 +390,7 @@ pub async fn withdraw_unposted(pool: &PgPool, request_id: Uuid) -> Result<bool, 
         "WITH absent_once AS (UPDATE decision_publications SET scan_cursor = forum_id
              WHERE request_id = $1 AND place='forum' AND state = 'posting' AND scan_cursor IS NULL)
          DELETE FROM decision_publications p USING decision_requests r WHERE p.request_id = $1
-           AND p.place='forum' AND p.state = 'posting' AND p.scan_cursor IS NOT NULL AND r.request_id = $1 AND r.closed_at IS NULL",
+           AND p.place='forum' AND p.state = 'posting' AND p.scan_cursor IS NOT NULL AND r.request_id = $1 AND r.closed_at IS NULL AND r.scope <> 'both'",
     )
     .bind(request_id)
     .execute(pool)

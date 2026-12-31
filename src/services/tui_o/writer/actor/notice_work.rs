@@ -203,6 +203,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 }
                 if let Some(
                     ReplyRef::At(at)
+                    | ReplyRef::Answer(Some(at), _)
                     | ReplyRef::Progress(Some(at))
                     | ReplyRef::Thinking(Some(at), _),
                 ) = &mut piece.reply

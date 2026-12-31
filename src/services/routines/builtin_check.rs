@@ -9,14 +9,14 @@ use sha2::{Digest, Sha256};
 use super::{
     RoutineAction,
     execution_mode::PROMPT,
-    trigger::{CHECK_OUTPUT_LIMIT, CHECK_TIMEOUT, capture},
+    trigger::{CHECK_OUTPUT_LIMIT, CHECK_TIMEOUT, WakeFailure, capture},
 };
 
 const WEB: &str = "builtin/watch-web";
 const WEB_LIMIT_MIB: usize = 2;
-const WEB_PRIVATE: &str = "비공개 주소는 감시할 수 없어요.";
-const WEB_OPEN_ERROR: &str = "웹 페이지를 열 수 없어요.";
-const WEB_TIMEOUT: &str = "검사 시간이 초과됐어요.";
+pub(super) const WEB_PRIVATE: &str = "비공개 주소는 감시할 수 없어요.";
+pub(super) const WEB_OPEN_ERROR: &str = "웹 페이지를 열 수 없어요.";
+pub(super) const WEB_TIMEOUT: &str = "검사 시간이 초과됐어요.";
 const BUILD: &str = "builtin/watch-build";
 const MAIL: &str = "builtin/watch-mail";
 
@@ -200,9 +200,16 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
+fn unresponsive(reason: &str) -> WakeFailure {
+    WakeFailure(reason.into(), true)
+}
+
 fn web_error(error: reqwest::Error) -> anyhow::Error {
-    let timeout = error.is_timeout();
-    anyhow!(if timeout { WEB_TIMEOUT } else { WEB_OPEN_ERROR })
+    match error {
+        e if e.is_timeout() => unresponsive(WEB_TIMEOUT).into(),
+        e if e.is_connect() => unresponsive(WEB_OPEN_ERROR).into(),
+        _ => anyhow!(WEB_OPEN_ERROR),
+    }
 }
 
 async fn fetch_web(mut url: Url) -> Result<Response> {
@@ -212,11 +219,11 @@ async fn fetch_web(mut url: Url) -> Result<Response> {
         let addresses: Vec<_> = tokio::net::lookup_host(target)
             .await
             .map_err(|e| match e.kind() {
-                std::io::ErrorKind::TimedOut => anyhow!(WEB_TIMEOUT),
-                _ => anyhow!(WEB_OPEN_ERROR),
+                std::io::ErrorKind::TimedOut => unresponsive(WEB_TIMEOUT),
+                _ => unresponsive(WEB_OPEN_ERROR),
             })?
             .collect();
-        ensure!(!addresses.is_empty(), WEB_OPEN_ERROR);
+        ensure!(!addresses.is_empty(), unresponsive(WEB_OPEN_ERROR));
         ensure!(addresses.iter().all(|a| public(a.ip())), WEB_PRIVATE);
         let client = Client::builder()
             .no_proxy()
@@ -269,7 +276,7 @@ async fn read_web(
         Ok((status.as_u16(), content))
     })
     .await
-    .map_err(|_| anyhow!(WEB_TIMEOUT))?
+    .map_err(|_| unresponsive(WEB_TIMEOUT))?
 }
 
 pub(super) async fn evaluate(script: &str, name: &str, state: Value) -> Result<RoutineAction> {
@@ -286,6 +293,10 @@ async fn evaluate_with_fetch(
     if script == PROMPT {
         return RoutineAction::validate(json!({"action": "agent", "prompt": prompt_text(input)?}));
     }
+    let capture_error = |reason: &'static str| match reason {
+        "timeout" => anyhow!(unresponsive(WEB_TIMEOUT)),
+        _ => anyhow!(reason),
+    };
     let mut checkpoint = None;
     let matched = match script {
         WEB => {
@@ -314,7 +325,7 @@ async fn evaluate_with_fetch(
             cmd.args(["--json", "status,conclusion"]);
             let result = tokio::task::spawn_blocking(move || capture(cmd, None))
                 .await?
-                .map_err(anyhow::Error::msg)?;
+                .map_err(capture_error)?;
             ensure!(
                 result.status.success() && result.stdout.bytes.len() <= CHECK_OUTPUT_LIMIT,
                 "gh run view failed"
@@ -336,7 +347,7 @@ async fn evaluate_with_fetch(
             let result =
                 tokio::task::spawn_blocking(move || capture(cmd, state.get("check_input")))
                     .await?
-                    .map_err(anyhow::Error::msg)?;
+                    .map_err(capture_error)?;
             match result.status.code() {
                 Some(0) => Some("Mail matched the sender, subject and time filters".into()),
                 Some(1) => None,
@@ -411,6 +422,22 @@ mod tests {
             checkpoint["baseline"],
             format!("{:x}", Sha256::digest("새 소식"))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_web_watch_is_an_expected_failure() {
+        let stalled =
+            reqwest::Body::wrap_stream(futures::stream::pending::<std::io::Result<Vec<u8>>>());
+        let state = json!({"check_input":{"url":"https://example.org/","expect":{"contains":"x"}}});
+        let error = evaluate_with_fetch(WEB, "감시", state, page(200, stalled))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<crate::services::routines::trigger::WakeFailure>()
+                .is_some_and(|e| e.1)
+        );
+        assert_eq!(error.to_string(), WEB_TIMEOUT);
     }
 
     #[tokio::test(start_paused = true)]

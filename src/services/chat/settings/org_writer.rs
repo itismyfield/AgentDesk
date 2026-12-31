@@ -37,6 +37,7 @@ mod tests {
             assert!(
                 remove_provider_auth_profile_at(&path, "work", "codex")
                     .unwrap_err()
+                    .to_string()
                     .contains("still bound")
             );
             assert!(
@@ -89,7 +90,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("org dir");
         let path = dir.path().join("org.yaml");
         let err = set_agent_auth_profile_at(&path, "missing", Some("work")).unwrap_err();
-        assert!(err.contains("not found"));
+        assert!(err.to_string().contains("not found"));
         assert!(
             !path.exists()
                 || !fs::read_to_string(&path)
@@ -116,7 +117,7 @@ mod tests {
         append_provider_auth_profile_at(&path, "work", profile.clone()).unwrap();
         set_agent_auth_profile_at(&path, "coder", Some("work")).unwrap();
         let err = remove_provider_auth_profile_at(&path, "work", "codex").unwrap_err();
-        assert!(err.contains("still bound"));
+        assert!(err.to_string().contains("still bound"));
 
         set_agent_auth_profile_at(&path, "coder", None).unwrap();
         remove_provider_auth_profile_at(&path, "work", "codex").unwrap();
@@ -146,7 +147,7 @@ mod tests {
         )
         .unwrap();
         let err = set_agent_auth_profile_at(&path, "coder", Some("claude-work")).unwrap_err();
-        assert!(err.contains("does not match"));
+        assert!(err.to_string().contains("does not match"));
     }
 
     #[test]
@@ -167,7 +168,7 @@ mod tests {
         .unwrap();
         set_provider_primary_profile_at(&path, "codex", "work").unwrap();
         let err = remove_provider_auth_profile_at(&path, "work", "codex").unwrap_err();
-        assert!(err.contains("provider primary"));
+        assert!(err.to_string().contains("provider primary"));
         set_provider_primary_profile_at(&path, "codex", "default").unwrap();
         remove_provider_auth_profile_at(&path, "work", "codex").unwrap();
     }

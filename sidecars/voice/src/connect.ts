@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { answer, fallbackName, taskName } from './answer.ts'
+import { answer, draftAnswer, fallbackName, taskName, type Context, type Draft } from './answer.ts'
 import type { VoiceBudget } from './budget.ts'
 import { classify, consequential, turnRequest, VoiceScope, type Classified } from './classify.ts'
 import type { VoiceCall, VoiceEvent } from './events.ts'
@@ -56,7 +56,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   }, (kind, refs, purpose, answerRefs) => {
     log.first(kind, answerRefs, purpose)
     work.sounded(kind, refs)
-  }, { paused: log.paused, cancelled: refs => log.missed(refs, limiting ? 'rate-limit' : 'cancelled'), used })
+  }, { paused: log.paused, cancelled: refs => log.missed(refs, limiting ? 'rate-limit' : 'cancelled'), settled: log.pause, used })
   const speaker = { userId: ownerId, generation, text: '안내', confidence: 1 }
   function valid() {
     return joined && !left && scope.accepts(speaker) && ports.authorized(binding) === true
@@ -220,10 +220,19 @@ export function connectVoice(input: Binding, ports: Ports) {
       failed()
     }
   }
+  const conversation = (lines: ReturnType<typeof log.read>, asked: string[] = []) => lines.filter(x => !asked.includes(x.ref)).map(said)
+  let draft: Draft | undefined
+  function prepareAnswer(turn: Turn, { current, receipts }: ReturnType<typeof observeWork>) {
+    const read = current(), { tasks } = work.tasks(read ? read() : lastActive, receipts, turn.text)
+    const context: Context = { conversation: conversation(log.read()), tasks, tasks_unconfirmed: !read || undefined }
+    draft = draftAnswer(scope, turn, config, io, context)
+  }
   async function converse(u: Turn, instruction: Instruction, open?: Answering, fill?: FillerGroup, asked = [...open?.asked ?? [], reference(u)]) {
     const uncertain = actions.find(x => x === instruction.uncertain) ?? open?.uncertain
     const play = player.stream(generation, ownerId, { kind: 'reply', refs: asked }, fill && { group: fill, endMs: u.endMs })
     const mine = work.begin({ asked, uncertain, play })
+    const ready = draft
+    draft = undefined
     let queued = false
     const speak = (clip: SpokenClip) => { if (valid()) { queued = true; play(clip) } }
     try {
@@ -241,12 +250,12 @@ export function connectVoice(input: Binding, ports: Ports) {
         return await say(status, 'reply', play)
       const lines = log.read()
       const text = lines.filter(l => asked.includes(l.ref)).map(l => l.text).join('\n')
-      const context = { conversation: lines.filter(x => !asked.includes(x.ref)).map(said), tasks,
+      const context = { conversation: conversation(lines, asked), tasks,
         uncertain_intent: uncertain, tasks_unconfirmed: instruction.unconfirmed }
       const result = await answer(scope, { ...u, text }, config, io, speak, ports.split, play.signal, context, () => {
         play.texted()
         if (valid()) for (const ref of asked) db.prepare('UPDATE voice_answers SET text_ms=?-end_ms WHERE ref=?').run(Date.now(), ref)
-      })
+      }, ready)
       if (!left && result.audio !== 'ready') log.missed(asked, result.audio)
       if (!left) timed.run(result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, result.rejected, result.audio, asked.at(-1)!)
       if (!valid() || play.signal.aborted || result.audio === 'ready') return
@@ -360,11 +369,11 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!result) return settle()
     const halted = halt.test(u.text)
     if (result === 'clarify') {
-      settle(halted ? 'stop' : 'backchannel')
+      settle(halted ? 'stop' : 'aside')
       return say('잘 못 들었어. 한 번만 다시 말해 줘.')
     }
     const { intent, uncertain } = result
-    if (intent === 'not_for_me') return settle()
+    if (intent === 'not_for_me') return settle(result.silence === 'backchannel' ? 'backchannel' : 'aside')
     const stopping = intent === 'stop' || intent === 'stop_speaking' || (!!uncertain && halted)
     const taken = work.take(), open = stopping ? undefined : taken
     settle(stopping ? 'stop' : 'continued')
@@ -406,13 +415,15 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
     const seen = observed ?? { foreground: observeWork(turn.text), grave: consequential(scope, turn, io, signal) }
     const result = await classify(scope, turn, io, scene, signal, action => namedRequest(turn.text, agents, action))
+    const answerable = result?.route === 'conversation' && !result.uncertain
+    if (answerable && !observed && !signal.aborted && !scene.speaking && !work.busy() && !seen.foreground.receipts.size) prepareAnswer(turn, seen.foreground)
     return { key, result, seen, ms: Date.now() - turn.endMs }
   }
   const receiveAudio = listen(ownerId, {
     playing: player.playing, failed,
-    speech(userId) {
+    speech(userId, startMs) {
       if (userId !== ownerId) return
-      const id = player.observe({ type: 'speechStart', userId, generation })
+      const id = player.observe({ type: 'speechStart', userId, generation }, startMs)
       if (id !== undefined) return (decision = 'backchannel') => {
         work.speechDecision(decision)
         player.speechDecision(generation, id, decision)
@@ -427,7 +438,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (guess.key !== context().key) guess = await decide(turn, signal, guess.seen)
       if (!valid() || signal.aborted) return settle('stop')
       const ms = guess.ms ?? Date.now() - turn.endMs
-      if (guess.key !== context().key) { log.classify(turn, ms, 4); settle(); return failed() }
+      if (guess.key !== context().key) { log.classify(turn, ms, 4); settle('aside'); return failed() }
       const result = guess.result
       if (!result || result === 'clarify' || result.intent === 'not_for_me')
         log.classify(turn, ms, !result || result !== 'clarify' && result.silence === 'backchannel' ? 1 : result === 'clarify' ? 2 : 3)

@@ -16,7 +16,7 @@ pub enum ReceiptOverlay {
     Disabled,
     Known {
         channel: u64,
-        receipted: BTreeMap<Stored, String>,
+        receipted: BTreeMap<Stored, (String, Option<i64>)>,
     },
     Unknown(String),
 }
@@ -29,13 +29,11 @@ impl ReceiptOverlay {
         }
     }
 
-    fn settles(&self, record: &PieceRecord) -> bool {
+    fn receipt(&self, record: &PieceRecord) -> Option<&(String, Option<i64>)> {
         let Self::Known { channel, receipted } = self else {
-            return false;
+            return None;
         };
-        let Some(key) = piece_of(record) else {
-            return false;
-        };
+        let key = piece_of(record)?;
         let unit = key.unit();
         let stored = (
             provider_name(unit.provider).to_owned(),
@@ -43,10 +41,13 @@ impl ReceiptOverlay {
             kind_name(unit.kind).to_owned(),
             i64::from(key.piece_index()),
         );
-        unit.channel_id == *channel
-            && receipted
-                .get(&stored)
-                .is_some_and(|sha| *sha == payload_sha256(&record.payload))
+        receipted.get(&stored).filter(|(sha, _)| {
+            unit.channel_id == *channel && *sha == payload_sha256(&record.payload)
+        })
+    }
+
+    pub(crate) fn message(&self, record: &PieceRecord) -> Option<u64> {
+        self.receipt(record)?.1?.try_into().ok()
     }
 
     pub(crate) fn disposition(
@@ -59,7 +60,7 @@ impl ReceiptOverlay {
             PieceDisposition::Blocked { .. } | PieceDisposition::Authorized { .. }
                 if ledger
                     .latest_piece(unit, index)
-                    .is_some_and(|(_, record)| self.settles(record)) =>
+                    .is_some_and(|(_, record)| self.receipt(record).is_some()) =>
             {
                 PieceDisposition::Settled
             }
@@ -84,13 +85,14 @@ async fn receipted(
     pool: &PgPool,
     channel: u64,
     sender: u64,
-) -> Result<BTreeMap<Stored, String>, LedgerError> {
-    let sql = "SELECT d.provider, d.native_key, d.kind, d.piece_index, d.payload_sha256 \
-               FROM o_piece_delivery d WHERE d.channel_id = $1 AND d.identity_version = $2 \
-               AND d.split_version = $3 AND d.sender_id = $4 AND EXISTS (SELECT 1 \
-               FROM o_piece_receipts r WHERE r.channel_id = d.channel_id \
-               AND r.provider = d.provider AND r.native_key = d.native_key AND r.kind = d.kind \
-               AND r.piece_index = d.piece_index AND r.author_id = d.sender_id)";
+) -> Result<BTreeMap<Stored, (String, Option<i64>)>, LedgerError> {
+    let sql = "SELECT d.provider, d.native_key, d.kind, d.piece_index, d.payload_sha256,
+               CASE WHEN count(*)=1 THEN min(r.message_id) END AS message_id
+               FROM o_piece_delivery d JOIN o_piece_receipts r
+               USING (channel_id,provider,native_key,kind,piece_index)
+               WHERE d.channel_id = $1 AND d.identity_version = $2
+               AND d.split_version = $3 AND d.sender_id = $4 AND r.author_id = d.sender_id
+               GROUP BY d.provider,d.native_key,d.kind,d.piece_index,d.payload_sha256";
     let rows = sqlx::query(sql)
         .bind(channel.to_string())
         .bind(IDENTITY_VERSION)
@@ -106,7 +108,10 @@ async fn receipted(
             row.try_get("kind")?,
             row.try_get("piece_index")?,
         );
-        receipted.insert(stored, row.try_get("payload_sha256")?);
+        receipted.insert(
+            stored,
+            (row.try_get("payload_sha256")?, row.try_get("message_id")?),
+        );
     }
     Ok(receipted)
 }

@@ -42,6 +42,7 @@ mod imessage_input_notice;
 #[cfg(all(test, unix))]
 mod imessage_input_notice_tests;
 pub mod memory_api;
+mod mobile;
 mod my_tasks;
 pub mod onboarding;
 mod personal_site;
@@ -226,6 +227,13 @@ pub(super) fn protected_api_domain(router: ApiRouter, state: AppState) -> ApiRou
             auth::auth_middleware,
         ))
         .layer(axum::middleware::map_response(error_envelope_middleware))
+}
+
+pub(super) fn local_api_domain(router: ApiRouter, state: AppState) -> ApiRouter {
+    router.route_layer(axum::middleware::from_extractor_with_state::<
+        auth::HumanInputCaller,
+        _,
+    >(state))
 }
 
 async fn is_local_operator(parts: &mut Parts, state: &AppState) -> bool {

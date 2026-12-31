@@ -83,5 +83,6 @@ it("a prompt the operator edited is sent, including a deliberate clear", async (
   const controller = editor();
   await act(async () => controller.current.openEditAgent(agent));
   await act(() => controller.current.handleSaveAgent({ ...controller.current.form, prompt_content: "" }));
-  expect(api.updateAgent.mock.calls[0][1]).toMatchObject({ prompt_content: "", cli_provider: "claude" });
+  expect(api.updateAgent.mock.calls[0][1]).toMatchObject({ prompt_content: "" });
+  expect(api.updateAgent.mock.calls[0][1]).not.toHaveProperty("cli_provider");
 });

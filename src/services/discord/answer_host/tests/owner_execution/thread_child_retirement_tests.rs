@@ -389,7 +389,8 @@ async fn thread_without_a_session_row_is_not_rewatched_until_its_first_input_pg(
             root.path(),
         )
         .unwrap(),
-    );
+    )
+    .with_screen();
     refresh(&shared).await;
     assert!(!ready.is_hosted(child));
 
@@ -699,7 +700,8 @@ async fn routine_gc_reply(thread_suffix: bool, moved: bool) {
     assert_eq!(watched(), (false, false));
     let restart = cutover::test_override::force_boot(
         BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap(),
-    );
+    )
+    .with_screen();
     assert!(!ready.is_hosted(child));
     refresh(&shared).await;
     assert!(matches!(
@@ -984,6 +986,7 @@ async fn codex_rebind_delivers_the_first_input_once_after_a_failed_seal_pg() {
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"custody-agent","name":"fixture","channels":{"codex":{"id":parent.to_string(),"runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[parent]}}})).unwrap();
+    crate::services::provider_hosting::install_provider_hosting_config(&config);
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     let (_registry, shared) = runtime(&pool, ProviderKind::Codex, parent, "gateway").await;
     shared.settings.write().await.provider = ProviderKind::Codex;
@@ -1391,6 +1394,7 @@ async fn restart_attached_threads() {
         "tui_o":{"writer":{"channels":[parent]}}}))
     .unwrap();
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    crate::services::provider_hosting::install_provider_hosting_config(&config);
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     restore_choices(&pool).await.unwrap();
     let read_old = || execution::read(&pool, "claude", old, "mac-a");

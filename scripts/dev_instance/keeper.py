@@ -203,6 +203,7 @@ def restart(root):
 def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
     from .files import _open_parent, publish_runtime
     from .manifest import child_environment, resource_spec, validate
+    from .profile import same_json
     from .resources import ResourceOwner, existing_resources
     root = Path(manifest["root"])
     spec = resource_spec(spec, child_environment(manifest, {}))
@@ -327,6 +328,10 @@ def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
                         run = _gateway_run(root)
                         if run["nonce"] != nonce or run.get("live_ready") is not True or run["pid"] == restart_pid:
                             raise InstanceError("Gateway restart unavailable")
+                        sockets = {path: tuple(identity) for path, identity in owner.witness()["sockets"].items()}
+                        if not same_json(validate(root.parent, root.name, {}, check_ports=False,
+                                                  live_sockets=sockets), manifest):
+                            raise InstanceError("Gateway restart declaration changed")
                         send(lifeline, {"action": "restart", "nonce": nonce,
                                         "deadline": time.monotonic()+spec["stop_grace"]})
                         restart_pid = run["pid"]

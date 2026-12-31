@@ -1,5 +1,3 @@
-#[cfg(any(test, feature = "test-support"))]
-use super::fs;
 use super::{
     Arc, AtomicUsize, ChannelId, Duration, MessageId, Ordering, ProviderKind, SharedData,
     runtime_store,
@@ -36,50 +34,6 @@ pub fn persist_last_message_checkpoints(shared: &SharedData, provider: &Provider
         .map(|entry| (entry.key().get(), *entry.value()))
         .collect();
     runtime_store::save_all_last_message_ids(provider.as_str(), &ids);
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn check_deferred_restart(shared: &SharedData) {
-    if !shared
-        .restart
-        .restart_pending
-        .load(std::sync::atomic::Ordering::Relaxed)
-    {
-        return;
-    }
-    if shared
-        .restart
-        .shutdown_counted
-        .compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Relaxed,
-        )
-        .is_err()
-    {
-        return;
-    }
-    if shared
-        .restart
-        .shutdown_remaining
-        .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
-        != 1
-    {
-        return;
-    }
-    let version = crate::config::runtime_root()
-        .map(|root| root.join("restart_pending"))
-        .and_then(|marker| {
-            let version = fs::read_to_string(&marker).unwrap_or_default();
-            let _ = fs::remove_file(&marker);
-            Some(version)
-        })
-        .unwrap_or_default();
-    let version = version.trim();
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    tracing::info!(target: "agentdesk::services::discord", "  [{ts}] 🔄 Deferred restart quick-exit requested for v{version}");
-    std::process::exit(0);
 }
 
 pub fn saturating_decrement_counter(counter: &AtomicUsize) -> bool {

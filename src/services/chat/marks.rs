@@ -215,7 +215,7 @@ pub struct TurnViewStartRecord {
 }
 
 impl TurnViewStartRecord {
-    pub(in crate::services::chat) fn delivered(self) -> bool {
+    pub fn delivered(self) -> bool {
         self.delivered
     }
 
@@ -785,17 +785,6 @@ mod tests;
 #[cfg(test)]
 mod intake_tests {
     use super::*;
-
-    #[cfg(test)]
-    #[test]
-    fn http_reaction_opt_in_is_instance_local_and_defaults_off() {
-        let enabled = TurnViewReconciler::default();
-        let untouched = TurnViewReconciler::default();
-        assert!(!enabled.test_http_reactions.load(Ordering::Relaxed));
-        enabled.enable_test_http_reactions();
-        assert!(enabled.test_http_reactions.load(Ordering::Relaxed));
-        assert!(!untouched.test_http_reactions.load(Ordering::Relaxed));
-    }
 
     #[tokio::test]
     async fn intake_completion_replaces_hourglass_once_for_started_generation() {

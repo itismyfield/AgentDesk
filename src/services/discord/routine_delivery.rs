@@ -90,11 +90,11 @@ fn input_target(http: Arc<Http>, owner: Arc<dyn Send + Sync>) -> RoutineInputTar
                     .map_err(|error| (error.status.unwrap_or_default(), error.to_string()))
             })
         },
-        move |thread| {
+        move |thread, archived| {
             let http = reopen.clone();
-            Box::pin(
-                async move { thread_api::reopen_thread(&http, ChannelId::new(thread), true).await },
-            )
+            Box::pin(async move {
+                thread_api::set_archived(&http, ChannelId::new(thread), archived, true).await
+            })
         },
         move |channel| {
             let http = category.clone();
@@ -127,6 +127,9 @@ async fn post_routine_notice(http: &Http, channel: u64, content: RoutineNotice) 
     }
     let channel = ChannelId::new(channel);
     let message = match content {
+        RoutineNotice::Card(card) => {
+            return super::delegation_card::post_routine_card(http, channel.get(), card).await;
+        }
         RoutineNotice::Text(text) => dispatch_untrusted_channel_text(http, channel, text).await,
         RoutineNotice::Detection(text) => {
             let card = DiscordMessage::container(

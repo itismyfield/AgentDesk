@@ -347,6 +347,32 @@ fn resumed_project_thread_relay_started_without_a_terminal_pg() {
 }
 
 #[test]
+fn project_thread_starts_when_its_parent_chose_an_engine_from_another_computer_pg() {
+    if let Some(served) = crate::services::agy_acp::relay::launch::run_from_env(|_, _| {}) {
+        served.unwrap();
+        return;
+    }
+    run_thread(
+        concat!(
+            module_path!(),
+            "::project_thread_starts_when_its_parent_chose_an_engine_from_another_computer_pg"
+        ),
+        Some(StartFault::ParentEngine),
+    );
+}
+
+#[test]
+fn project_thread_keeps_a_locally_available_parent_engine_pg() {
+    run_thread(
+        concat!(
+            module_path!(),
+            "::project_thread_keeps_a_locally_available_parent_engine_pg"
+        ),
+        Some(StartFault::LocalParentEngine),
+    );
+}
+
+#[test]
 fn missing_adapter_stops_project_and_notifies_thread_once_pg() {
     run_thread(
         concat!(
@@ -376,6 +402,8 @@ enum StartFault {
     Activation,
     Adapter,
     Login,
+    ParentEngine,
+    LocalParentEngine,
 }
 
 fn run_thread(name: &'static str, fault: Option<StartFault>) {
@@ -451,9 +479,43 @@ exec "$CLAUDE_CODE_EXECUTABLE""#,
 }
 
 async fn resume_thread(fault: Option<StartFault>) {
-    let (mut world, config) = remote_stage("claude", PARENT).await;
+    let (mut world, mut config) = remote_stage("claude", PARENT).await;
     chat::local_api::init(world.port, Some(world.site.pool.clone()));
+    if matches!(fault, Some(StartFault::ParentEngine)) {
+        config.session_hosts =
+            serde_json::from_value(json!({"herdr_core": {"endpoints": {"local": {
+                "socket_path": world.tools.path().join("hc.sock"), "execution_node": world.node
+            }}}}))
+            .unwrap();
+    }
+    if matches!(fault, Some(StartFault::LocalParentEngine)) {
+        config.session_hosts = serde_json::from_value(json!({
+            "herdr_core": {"endpoints": {"local": {
+                "socket_path": world.tools.path().join("hc.sock"), "execution_node": world.node
+            }}},
+            "rex": {"endpoints": {"local_rex": {
+                "socket_path": world.tools.path().join("rex.sock"), "execution_node": world.node
+            }}}
+        }))
+        .unwrap();
+    }
     crate::config::session_hosts::install(&config).unwrap();
+    if matches!(
+        fault,
+        Some(StartFault::ParentEngine | StartFault::LocalParentEngine)
+    ) {
+        use crate::domain::host_observation::HostKind;
+        use crate::services::session_host::terminal_switch::restore_choices;
+        let pool = &world.site.pool;
+        chat::runtime_store::channel_prefs::end_terminal_move(
+            pool,
+            PARENT,
+            Some(HostKind::Rex.as_str()),
+        )
+        .await
+        .unwrap();
+        restore_choices(pool).await.unwrap();
+    }
     let first = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     world.busy.store(true, Ordering::SeqCst);
     wake_worker(&world).await;
@@ -502,6 +564,7 @@ async fn resume_thread(fault: Option<StartFault>) {
     data.api_port = world.port;
     data.settings.get_mut().allowed_channel_ids = vec![PARENT];
     data.http.cached_bot_token.set("test-token".into()).unwrap();
+    chat::finish::native_prepare::fixtures::activate(&shared, &root);
     chat::host_defer_gate::tests::map_channel(&shared, ChannelId::new(PARENT), "일감").await;
     chat::agy_delivery::boot_recovery::scan_journal_custody(&ProviderKind::Claude).unwrap();
     registry
@@ -562,7 +625,8 @@ async fn resume_thread(fault: Option<StartFault>) {
     let engine = tick_engine(&world, Some(registry.clone()));
     let worker = Box::pin(run_worker_until(&world, engine, async {
         if !matches!(fault, Some(StartFault::Adapter)) {
-            expect_relay_start(&world, &item, child, &root).await;
+            let local = matches!(fault, Some(StartFault::LocalParentEngine));
+            expect_relay_start(&world, &item, child, &root, local).await;
         }
     }));
     let writer = poll_within(
@@ -575,6 +639,11 @@ async fn resume_thread(fault: Option<StartFault>) {
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[1]["evidence"]["thread_id"], thread);
     let writer = writer.unwrap();
+    if matches!(fault, Some(StartFault::LocalParentEngine)) {
+        writer.stop_and_join().await.unwrap();
+        world.site.close().await;
+        return;
+    }
     if matches!(fault, Some(StartFault::Adapter)) {
         let why = crate::services::agy_acp::MISSING_ADAPTER;
         assert_eq!(runs[1]["outcome"], "stopped");
@@ -645,7 +714,13 @@ async fn resume_thread(fault: Option<StartFault>) {
     world.site.close().await;
 }
 
-async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path) {
+async fn expect_relay_start(
+    world: &World,
+    item: &Value,
+    child: u64,
+    root: &Path,
+    parent_engine_is_local: bool,
+) {
     let delivered = &world.runs(item).await[1];
     poll_within(
         async || {
@@ -663,18 +738,22 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
         store.read_init(child).unwrap().unwrap().policy_parent,
         Some(PARENT)
     );
-    let (parent, direct) = tokio::task::spawn_blocking(move || {
-        use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};
+    use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};
+    let (parent, seat) = tokio::task::spawn_blocking(move || {
+        let view = cutover::with_boot_channels(|boot| boot?.execution(child)).unwrap();
+        assert!(view.permit.unwrap().project_run.is_some());
         let parent = cutover::writer_policy_channel(child);
-        let direct = matches!(
-            recorded_seat(child, parent, "claude"),
-            Some(RecordedSeat::Direct)
-        );
-        (parent, direct)
+        (parent, recorded_seat(child, parent, "claude"))
     })
     .await
     .unwrap();
-    assert_eq!((parent, direct), (PARENT, true));
+    if parent_engine_is_local {
+        use crate::domain::host_observation::HostKind;
+        let engine = seat.as_ref().and_then(|seat| Some(seat.core()?.host));
+        assert_eq!((parent, engine), (PARENT, Some(HostKind::Rex)));
+        return;
+    }
+    let direct = matches!(seat, Some(RecordedSeat::Direct));
     let received = poll_within(
         async || {
             let line =
@@ -698,6 +777,7 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
             )
         }
     };
+    assert_eq!((parent, direct), (PARENT, true));
     assert_eq!(run["id"], delivered["id"]);
     assert_eq!(received["method"], "initialize");
 }

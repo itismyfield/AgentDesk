@@ -21,6 +21,10 @@ pub async fn ready_delivery_writer(
     assert_eq!(Some(permit.generation), row.owner_generation);
     let boot = cutover::boot_snapshot().unwrap();
     boot.observe_for(&row.provider, channel, Ok(Some(permit)));
+    let provider = crate::domain::provider::ProviderKind::from_str(&row.provider).unwrap();
+    if crate::services::session_host::surface_policy::uses_relay(&provider, channel) {
+        return Box::new(());
+    }
     let gate = boot
         .execution_for(channel, &row.provider)
         .unwrap()

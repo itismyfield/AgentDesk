@@ -8,6 +8,7 @@ use super::super::session_runtime::{
 };
 use super::super::settings::direct_role_binding;
 use super::super::*;
+use super::HeadlessTurnReservation;
 use super::answer_style::{
     build_headless_trigger_context, build_memory_injection_plan, dispatch_profile_label,
 };
@@ -17,7 +18,6 @@ use super::turn_start::{
     emit_planned_session_strategy, log_session_strategy_diagnostic,
     try_intake_runtime_transition_after_redirect,
 };
-use super::{HeadlessTurnReservation, reserve_headless_turn};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::chat::finish::execution_context::ExecutionContext;
 use crate::services::chat::session_runtime::load_session_runtime_state;
@@ -113,7 +113,7 @@ async fn try_start_intake_turn(
 pub(in crate::services::chat) use self::headless_turn::owner_start;
 #[cfg(unix)]
 pub use self::headless_turn::owner_start_session_key;
-pub use self::headless_turn::{start_headless_turn, start_reserved_headless_turn_with_owner};
+pub use self::headless_turn::start_reserved_headless_turn_with_owner;
 use self::intake_turn::IntakeDeps;
 pub use self::intake_turn::{IntakeRequest, worker_entry::execute_intake_turn_core};
 #[cfg(all(any(test, feature = "test-support"), unix))]

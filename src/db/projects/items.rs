@@ -50,6 +50,15 @@ pub struct Item {
     #[serde(skip_serializing)]
     #[cfg_attr(feature = "dashboard-ts", ts(skip))]
     pub hold_reason: Option<String>,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    pub pr_url: Option<String>,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    pub pr_state: Option<String>,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    pub pr_from_stage: bool,
     pub revision: i64,
 }
 
@@ -73,6 +82,9 @@ impl Item {
             return Ok(false);
         };
         let new = &self.spec;
+        if old.input["landing_metrics"] != new.input["landing_metrics"] {
+            return Ok(true);
+        }
         if old.body == new.body {
             return Ok(old.acceptance != new.acceptance);
         }
@@ -413,6 +425,21 @@ pub(super) async fn valid(
     input: &ItemInput,
 ) -> Result<()> {
     named(&input.id)?;
+    if let Some(lane) = input.input.get("lane")
+        && (lane["key"].as_str() != Some(input.id.as_str())
+            || !matches!(lane["role"].as_str(), Some("impl" | "repair" | "review"))
+            || !matches!(lane["provider"].as_str(), Some("claude" | "codex"))
+            || !lane["head"].as_str().is_some_and(|head| {
+                head.len() == 40 && head.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            || input.body.trim().is_empty()
+            || input.repo.as_ref().or(project.repo.as_ref()).is_none())
+    {
+        return Err(invalid(
+            "lane_invalid",
+            "레인 키, 역할, 제공자, 지시서와 저장소를 확인하세요.",
+        ));
+    }
     if target_files(&Value::Object(input.input.clone()))?.is_some()
         && input.repo.as_ref().or(project.repo.as_ref()).is_none()
     {

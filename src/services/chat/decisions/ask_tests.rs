@@ -692,7 +692,7 @@ mod forum {
                 options: &ask.stored_options().unwrap(),
                 multiple: ask.multiple,
                 recipient: ask.recipient(),
-                scope: requests::Scope::Both,
+                scope: requests::Scope::Forum,
                 ..Default::default()
             };
             let mut tx = self.pool.begin().await.unwrap();
@@ -701,6 +701,23 @@ mod forum {
                 .unwrap()
                 .unwrap();
             tx.commit().await.unwrap();
+            let publish = || {
+                worker::publish_now(
+                    &self.pool,
+                    self.registry.clone(),
+                    bot_http::clients(&self.registry).clone(),
+                    id,
+                )
+            };
+            publish().await.unwrap();
+            sqlx::query("UPDATE decision_requests SET scope='dm', recipient_user_id=COALESCE(recipient_user_id,$2) WHERE request_id=$1")
+                .bind(id).bind(OWNER.to_string()).execute(&self.pool).await.unwrap();
+            publish().await.unwrap();
+            sqlx::query("UPDATE decision_requests SET scope='both' WHERE request_id=$1")
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .unwrap();
             id
         }
 
@@ -3161,6 +3178,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 for provider in [Claude, Codex, Antigravity] {
                     let registry = ChannelMailboxRegistry::default();
                     let channel = ChannelId::new(CHANNEL);
+                    let _screen =
+                        crate::config::session_hosts::screen_test_support::Screen::both(CHANNEL);
                     let queue = registry.handle(channel);
                     let persistence = QueuePersistenceContext::new(&provider, "work", None);
                     queue

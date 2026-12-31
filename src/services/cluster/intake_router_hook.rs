@@ -87,15 +87,15 @@ async fn check_required_target(
         Ok(None) => String::new(),
         Err(error) => return Some(required_block(error.to_string())),
     };
+    let profile = match ctx.auth_profile(&agent) {
+        Ok(profile) => profile,
+        Err(blocked) => return Some(blocked),
+    };
     reasons.extend(
         super::readiness::evaluate(
             node,
             ctx.provider,
-            Some(&super::readiness::expected_auth_profile(
-                ctx.provider,
-                ctx.channel_id,
-                &agent,
-            )),
+            Some(&profile),
             chrono::Utc::now().timestamp_millis(),
         )
         .reasons,
@@ -108,12 +108,8 @@ async fn check_required_target(
     })
 }
 
-pub async fn try_route_intake(
-    pool: &PgPool,
-    ctx: &IntakeRouterContext<'_>,
-) -> IntakeRouterDecision {
-    o_input::route(pool, ctx).await
-}
+#[cfg(any(test, feature = "test-support"))]
+pub use o_input::route as try_route_intake;
 
 use admission_policy::AgentLabels;
 #[derive(Default)]
@@ -133,6 +129,18 @@ struct Placement<'a> {
     command: bool,
 }
 impl Placement<'_> {
+    fn auth_profile(&self, agent: &str) -> Result<String, IntakeRouterDecision> {
+        if self.command {
+            return Ok(super::readiness::expected_auth_profile(
+                self.provider,
+                self.channel_id,
+                agent,
+            ));
+        }
+        super::readiness::placement_auth_profile(self.provider, self.channel_id, agent)
+            .map_err(|error| apply_observe_mode(self.mode, required_block(error.to_string())))
+    }
+
     async fn nodes(&self, pool: &PgPool) -> Result<Vec<serde_json::Value>, String> {
         self.nodes
             .get_or_try_init(|| {
@@ -441,11 +449,7 @@ async fn remote(
                 let mut reasons = super::readiness::placement_readiness(
                     node,
                     ctx.provider,
-                    Some(&super::readiness::expected_auth_profile(
-                        ctx.provider,
-                        ctx.channel_id,
-                        agent_id,
-                    )),
+                    Some(&ctx.auth_profile(agent_id)?),
                     basis == IntakeRoutingBasis::AgentDefault,
                 )
                 .reasons;

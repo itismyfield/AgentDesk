@@ -8,7 +8,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::host_observation::HostKind;
 use crate::domain::provider::ProviderKind;
-use crate::services::turn_host::{expected_owner, is_live_thread_endpoint};
+use crate::services::turn_host::{RowRead, expected_owner, is_live_thread_endpoint};
 #[cfg(unix)]
 use crate::{
     db::dispatched_sessions::hosted_execution::HostedOwner,
@@ -45,7 +45,7 @@ pub struct ThreadLaunchFacts<'a> {
     policy: PolicyHost,
     channel: u64,
     session_key: Option<&'a str>,
-    row: Option<&'a Result<Option<HostedObservation>, String>>,
+    row: Option<&'a RowRead>,
 }
 
 impl<'a> ThreadLaunchFacts<'a> {
@@ -61,11 +61,16 @@ impl<'a> ThreadLaunchFacts<'a> {
         }
     }
 
+    pub(crate) fn with_unresolved_key(mut self, row: &'a RowRead) -> Self {
+        self.row = Some(row);
+        self
+    }
+
     pub(crate) fn with_observation(
         mut self,
         provider: &ProviderKind,
         session_key: Option<&'a str>,
-        row: &'a Result<Option<HostedObservation>, String>,
+        row: &'a RowRead,
     ) -> Self {
         self.session_key = session_key;
         self.row = Some(row);

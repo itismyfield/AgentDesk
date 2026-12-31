@@ -377,7 +377,8 @@ async fn scenario(wake: Wake) {
         BootChannels::validate(&config)
             .unwrap()
             .adopted(Adoption::Committed),
-    );
+    )
+    .with_screen();
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -464,6 +465,7 @@ async fn scenario(wake: Wake) {
     let (store, era, source) = missing_store_with(root.path(), channel, None, |path| {
         std::fs::hard_link(path, &saved).unwrap();
     });
+    crate::services::provider_hosting::install_provider_hosting_config(&config);
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     let followed_first = wake == Wake::ClaudeFollowedBeforeMissing;
     let fresh = dormant

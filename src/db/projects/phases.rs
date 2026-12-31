@@ -16,14 +16,17 @@ pub(super) use person_wait_pattern;
 
 macro_rules! open_choice {
     () => {
-        "SELECT k.value::jsonb AS card
+        $crate::db::projects::phases::open_choice!("s.channel_id = r.evidence->>'thread_id'")
+    };
+    ($scope:literal) => {
+        concat!("SELECT k.value::jsonb AS card
          FROM sessions s JOIN kv_meta k ON k.setting_name = 'session_choice' AND k.scope_key = s.hosted_execution->>'execution_nonce'
-         WHERE s.channel_id = r.evidence->>'thread_id' AND s.closed_at IS NULL
+         WHERE ", $scope, " AND s.closed_at IS NULL
            AND s.hosted_execution->>'state' IN ('pending','bound')
            AND CASE WHEN k.setting_name = 'session_choice' THEN
                k.value::jsonb->>'state' = 'open' AND k.value::jsonb->>'channel' = s.channel_id
                AND k.value::jsonb->>'message' ~ '^[1-9][0-9]*$' END
-         LIMIT 1"
+         LIMIT 1")
     };
 }
 pub(super) use open_choice;
@@ -118,6 +121,7 @@ macro_rules! listed {
                              WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
                              WHEN 'needs' THEN (c.labels->>c.reason) || COALESCE(' · ' || needs.names, '')
                              WHEN 'repo_unmapped' THEN COALESCE(run.repo_error, c.labels->>c.reason)
+                             WHEN 'retry_after' THEN COALESCE(run.start_refused, c.labels->>c.reason)
                              WHEN 'no_node' THEN COALESCE(run.offline_wait, concat_ws(' · ', run.tool_missing, c.labels->>c.reason))
                              WHEN 'unknown' THEN COALESCE(run.offline_wait, '실행이 살아 있는지 확인하지 못했어요')
                              ELSE COALESCE(c.labels->>c.reason, '이어서 할 차례를 기다려요') END) END AS pending
@@ -135,6 +139,8 @@ macro_rules! listed {
                          END AS offline_wait,
                          ' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
                              AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"') || '부터 멈췄어요 · ' || d.why AS delay,
+                         CASE WHEN y.why = 'retry_after' THEN
+                             stage.name || ' 단계를 시작하지 못했어요 · ' || (r.evidence->>'error') END AS start_refused,
                          max(COALESCE(r.started_at, r.reserved_at))
                              FILTER (WHERE y.why IS DISTINCT FROM 'seat') OVER () AS since,
                          jsonb_agg(jsonb_build_object(
@@ -182,6 +188,7 @@ macro_rules! listed {
                          WHEN r.state IN ('reserved','consumed') AND r.executor->>'type' = 'agent'
                               AND r.evidence->>'error' IS NOT NULL AND r.evidence->>'error_at' IS NULL
                              THEN 'repo_unmapped'
+                         WHEN r.started_at IS NULL AND r.evidence->>'error_at' IS NOT NULL THEN 'retry_after'
                          WHEN r.state = 'reserved' AND r.evidence->'idle' = 'true' THEN 'no_node'
                          WHEN stage.is_review
                               AND (r.state = 'reserved' OR r.state = 'consumed' AND r.started_at IS NULL)

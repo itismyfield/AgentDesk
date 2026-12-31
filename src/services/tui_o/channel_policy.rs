@@ -174,7 +174,8 @@ impl BootChannels {
             return;
         };
         for id in self.output_channels() {
-            if store.read_init(id).ok().flatten().is_some()
+            if self.kind(id).is_some()
+                && store.read_init(id).ok().flatten().is_some()
                 && self.stored_output_settled(id) != Some(true)
                 && let Ok(events) = BindingLog.binding_history(id)
                 && let Some(last) = events.into_iter().rfind(|e| {

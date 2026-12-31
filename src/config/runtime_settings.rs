@@ -87,8 +87,8 @@ pub enum RuntimeMode {
 }
 
 impl RuntimeMode {
-    fn tui_request(self) -> Option<bool> {
-        (self == Self::Tui).then_some(true)
+    fn tui_request(value: &str) -> Option<bool> {
+        (Self::parse(value) == Some(Self::Tui)).then_some(true)
     }
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -104,11 +104,7 @@ impl RuntimeMode {
 
 fn provider_runtime_mode_explicit(config: &Config, provider_id: &str) -> Option<bool> {
     provider_setting(config, provider_id, |provider| {
-        provider
-            .runtime
-            .as_deref()
-            .and_then(RuntimeMode::parse)
-            .and_then(RuntimeMode::tui_request)
+        RuntimeMode::tui_request(provider.runtime.as_deref()?)
     })
 }
 
@@ -124,11 +120,7 @@ fn provider_setting<T>(
 }
 
 pub(crate) fn channel_runtime_mode_explicit(channel: &AgentChannelConfig) -> Option<bool> {
-    channel
-        .runtime_mode_raw()
-        .as_deref()
-        .and_then(|raw| RuntimeMode::parse(raw.trim()))
-        .and_then(RuntimeMode::tui_request)
+    RuntimeMode::tui_request(&channel.runtime_mode_raw()?)
 }
 
 pub fn channel_effective_tui_request(
@@ -142,6 +134,13 @@ pub fn channel_effective_tui_request(
         channel_runtime_mode_explicit(channel),
         channel.tui_hosting(),
     )
+    .enabled
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HostingRequest {
+    pub enabled: bool,
+    pub screen: bool,
 }
 
 pub(crate) fn effective_tui_request(
@@ -149,11 +148,14 @@ pub(crate) fn effective_tui_request(
     provider_id: &str,
     channel_runtime: Option<bool>,
     channel_hosting: Option<bool>,
-) -> bool {
-    channel_runtime
-        .or_else(|| provider_runtime_mode_explicit(config, provider_id))
-        .or(channel_hosting)
-        .unwrap_or_else(|| config.provider_tui_hosting_enabled(provider_id))
+) -> HostingRequest {
+    let runtime = channel_runtime.or_else(|| provider_runtime_mode_explicit(config, provider_id));
+    HostingRequest {
+        enabled: runtime
+            .or(channel_hosting)
+            .unwrap_or_else(|| config.provider_tui_hosting_enabled(provider_id)),
+        screen: runtime == Some(true),
+    }
 }
 
 pub(crate) fn channel_bindings(
@@ -169,8 +171,10 @@ pub(crate) fn channel_bindings(
     })
 }
 
-pub(crate) fn hosting_requests(config: &Config) -> BTreeMap<String, BTreeMap<Option<u64>, bool>> {
-    let mut requests = BTreeMap::<String, BTreeMap<Option<u64>, bool>>::new();
+pub(crate) type HostingRequests = BTreeMap<String, BTreeMap<Option<u64>, HostingRequest>>;
+
+pub(crate) fn hosting_requests(config: &Config) -> HostingRequests {
+    let mut requests = HostingRequests::new();
     for key in config.providers.keys() {
         let provider = key.trim().to_ascii_lowercase();
         let default = effective_tui_request(config, &provider, None, None);
@@ -183,11 +187,11 @@ pub(crate) fn hosting_requests(config: &Config) -> BTreeMap<String, BTreeMap<Opt
         *hosting = binding.tui_hosting().or(*hosting);
     }
     for ((provider, channel), (runtime, hosting)) in bindings {
-        let enabled = effective_tui_request(config, &provider, runtime, hosting);
+        let request = effective_tui_request(config, &provider, runtime, hosting);
         requests
             .entry(provider)
             .or_default()
-            .insert(Some(channel), enabled);
+            .insert(Some(channel), request);
     }
     requests
 }
@@ -201,10 +205,8 @@ pub(crate) fn tui_binding_ids(
         .filter(move |(provider, channel)| {
             let provider = channel.provider().unwrap_or_else(|| (*provider).to_owned());
             acp && cfg!(unix) && provider.trim().eq_ignore_ascii_case("antigravity")
-                || matches!(
-                    provider.trim().to_ascii_lowercase().as_str(),
-                    "claude" | "codex"
-                ) && channel_effective_tui_request(config, channel, &provider)
+                || default_provider_tui_hosting(&provider)
+                    && channel_effective_tui_request(config, channel, &provider)
         })
         .map(|(_, channel)| {
             let id = channel.channel_id()?.parse::<std::num::NonZeroU64>().ok()?;

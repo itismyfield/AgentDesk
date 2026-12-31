@@ -27,7 +27,8 @@ fn health_unknown_reasons_follow_publication_and_recovery() {
         return;
     }
     const CHANNEL: u64 = 71_870_101;
-    let _channels = test_override::force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]);
+    let _channels =
+        test_override::force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]).with_screen();
     let _confirmed = TestConfirmation::new(CHANNEL);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

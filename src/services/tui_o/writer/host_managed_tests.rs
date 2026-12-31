@@ -38,7 +38,7 @@ async fn aborted_writer_reservation_is_terminal_for_intake() {
         return;
     }
     let channel = 73_369_551;
-    let _selected = cutover::test_override::force_channels(&[(channel, ClaudeTui)]);
+    let _selected = cutover::test_override::force_channels(&[(channel, ClaudeTui)]).with_screen();
     ownership::gate("claude").acquired();
     host::after_actor_abort_for_test(
         channel,

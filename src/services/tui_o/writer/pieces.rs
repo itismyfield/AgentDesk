@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::input_notices::{NoticeOrigin, needs_origin};
-use super::reply_anchor::{Coord, ReplyRef};
+use super::reply_anchor::{Coord, FinalAnswer, ReplyRef};
 pub use super::tool_cards::ToolCardInputs;
 use super::tool_cards::{ToolCardRun, ToolMeta};
 use super::tool_images::{self, ImageBody, image_label};
@@ -59,6 +59,8 @@ pub enum Derived {
     Blocked { reason: String },
 }
 
+pub(super) type FinishedAnswer = (i64, Option<i64>, (UnitKey, u32, String));
+
 type OwedCoordKey = (UnitKey, Option<u32>);
 
 pub(super) fn owed_coord_key(item: &Derived) -> Option<(&UnitKey, Option<u32>)> {
@@ -74,6 +76,7 @@ pub(super) fn owed_coord_key(item: &Derived) -> Option<(&UnitKey, Option<u32>)> 
 #[derive(Clone, Copy)]
 enum UnitProjection {
     Record(u32),
+    Final(u32, Option<i64>),
     PhysicalEnd(u32),
 }
 
@@ -555,14 +558,27 @@ impl UnitDeriver {
                             Some(without_uploads(bodies, uploads.map(|(_, reads)| reads)))
                         })
                         .flatten();
-                    out.extend(self.unit(
-                        unit_key,
-                        content,
-                        meta,
-                        failed,
-                        UnitProjection::Record(identity_version),
-                        bodies,
-                    ));
+                    let projection = if kind == UnitKind::Body
+                        && match self.provider {
+                            ShadowProvider::Codex => {
+                                value["payload"]["phase"] == "final_answer"
+                                    || value["payload"]["item"]["phase"] == "final_answer"
+                            }
+                            ShadowProvider::Claude => value["message"]["stop_reason"] == "end_turn",
+                        } {
+                        UnitProjection::Final(
+                            identity_version,
+                            super::turn_summary::timestamp(&value).map(|t| t.timestamp_millis()),
+                        )
+                    } else {
+                        UnitProjection::Record(identity_version)
+                    };
+                    out.extend(self.unit(unit_key, content, meta, failed, projection, bodies));
+                    if (kind == UnitKind::Tool || value["payload"]["phase"] == "commentary")
+                        && let Some(summary) = &mut self.summary
+                    {
+                        summary.clear_answer();
+                    }
                 }
                 RecordFact::Blocked(reason) => out.push(Derived::Blocked { reason }),
                 RecordFact::UnplacedResumeChrome => {
@@ -801,9 +817,11 @@ impl UnitDeriver {
         images: Option<Vec<ImageBody>>,
     ) -> Vec<Derived> {
         let identity_version = match projection {
-            UnitProjection::Record(version) | UnitProjection::PhysicalEnd(version) => version,
+            UnitProjection::Record(version)
+            | UnitProjection::Final(version, _)
+            | UnitProjection::PhysicalEnd(version) => version,
         };
-        let normal = matches!(projection, UnitProjection::Record(_))
+        let normal = !matches!(projection, UnitProjection::PhysicalEnd(_))
             && !matches!(content, UnitContent::PayloadIfStarted(_));
         if self.cards.is_some()
             && unit_key.kind == UnitKind::Tool
@@ -894,6 +912,28 @@ impl UnitDeriver {
             return out;
         }
         let (pieces, labelled) = split_payload(&content, identity_version);
+        let answer = match (&content, projection) {
+            (UnitContent::Payload(text), UnitProjection::Final(version, end_ms))
+                if text.contains(['|', '[']) && text.encode_utf16().count() <= 4000 =>
+            {
+                let start_ms = self
+                    .summary
+                    .as_ref()
+                    .and_then(|run| run.info()?.started)
+                    .map(|at| at.timestamp_millis());
+                Some(Arc::new(FinalAnswer {
+                    turn: start_ms.zip(end_ms),
+                    raw: text.clone(),
+                    count: pieces.len(),
+                    display: Default::default(),
+                    version,
+                }))
+            }
+            _ => None,
+        };
+        if normal && let Some(run) = &mut self.summary {
+            run.body(&unit_key, &content, pieces.len());
+        }
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
                 tool_card_members: Vec::new(),
@@ -907,7 +947,7 @@ impl UnitDeriver {
                         Some(ReplyRef::Thinking(None, labelled && index == 0))
                     }
                     UnitContent::Progress(_) => Some(ReplyRef::Progress(None)),
-                    _ => None,
+                    _ => answer.clone().map(|a| ReplyRef::Answer(None, a)),
                 },
             })
         };
@@ -924,7 +964,9 @@ fn bind_replies(items: &mut [Derived], source: &SourceId, range: std::ops::Range
                 range: range.clone(),
             };
             match &mut piece.reply {
-                Some(ReplyRef::Thinking(at, _) | ReplyRef::Progress(at)) => *at = Some(coord),
+                Some(
+                    ReplyRef::Thinking(at, _) | ReplyRef::Progress(at) | ReplyRef::Answer(at, _),
+                ) => *at = Some(coord),
                 reply => *reply = Some(ReplyRef::At(coord)),
             }
         }

@@ -85,6 +85,36 @@ test('voice_waits_for_the_owner_after_model_startup', async t => {
   }
 })
 
+test('voice_call_report_lists_the_pause_of_an_interrupted_sentence', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  {
+    using db = openVoiceDb(dir.path)
+    for (const text of phraseList)
+      db.prepare('INSERT OR REPLACE INTO voice_clips(text,settings,pcm) VALUES(?,?,?)').run(text, clipSettings, Buffer.alloc(500 * ttsFrameBytes, 7))
+  }
+  const f = lab(dir.path)
+  let sent = 0
+  const joinVoice = f.gateway.join
+  f.gateway.join = (...args) => ({ ...joinVoice(...args), send() { sent++; return true } })
+  const voice = await startAssistant(settings, f.gateway, f.http, f.models, f.speech)
+  await f.join()
+  await setImmediate()
+  f.speak()
+  const run = async (ms: number, until = () => false) => {
+    for (let at = 0; at < ms && !until(); at += 20) { t.mock.timers.tick(20); await setImmediate() }
+  }
+  await run(20_000, () => sent === 10)
+  assert.equal(sent, 10)
+  f.speak()
+  for (let i = 0; i < 5; i++) await setImmediate()
+  await run(3000)
+  f.depart()
+  const report = await voice!.finished
+  assert.deepEqual(report.pauses.slice(0, 1).map(({ start_ms, ...row }) => ({ ...row })),
+    [{ stop_ms: 0, reason: 'speech', paused_ms: 200, resumed_ms: null }])
+})
+
 test('voice_limits_end_the_call', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const start = Date.now()

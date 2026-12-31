@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use crate::domain::human_input::native_source::TranscriptRange;
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
-use crate::services::tui_o::shadow::SourceId;
+use crate::services::tui_o::shadow::{SourceId, identity::UnitContent, unit_plan::split_payload};
 use crate::services::tui_o::store::anchor_bindings::AnchorBinding;
 
 const STALE: Duration = Duration::from_secs(10);
@@ -18,9 +18,41 @@ pub struct Coord {
     pub range: Range<u64>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct FinalAnswer {
+    pub(super) turn: Option<(i64, i64)>,
+    pub(super) raw: String,
+    pub(super) version: u32,
+    pub(super) count: usize,
+    pub(super) display: std::sync::OnceLock<Option<Vec<String>>>,
+}
+
+impl FinalAnswer {
+    pub(super) async fn project(
+        &self,
+        index: u32,
+        display: impl std::future::Future<Output = Option<String>>,
+    ) -> Option<String> {
+        if self.display.get().is_none() {
+            let text = display.await;
+            self.display.get_or_init(|| {
+                let text = text?;
+                if text.trim().is_empty() {
+                    return (self.count == 1).then(|| vec![String::new()]);
+                }
+                let pieces = split_payload(&UnitContent::Payload(text), self.version).0;
+                (pieces.len() == self.count)
+                    .then(|| pieces.into_iter().map(|(body, _)| body).collect())
+            });
+        }
+        self.display.get()?.as_ref()?.get(index as usize).cloned()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplyRef {
     At(Coord),
+    Answer(Option<Coord>, Arc<FinalAnswer>),
     Progress(Option<Coord>),
     Thinking(Option<Coord>, bool),
     Fixed(u64),

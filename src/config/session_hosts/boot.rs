@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::runtime_settings::{HostingRequest, HostingRequests};
 use crate::domain::host_observation::HostKind;
 
 macro_rules! define_session_hosts_config {
@@ -142,19 +143,34 @@ impl BootSessionHosts {
 
 #[derive(Default)]
 pub(crate) struct Hosting {
-    pub(crate) requests: BTreeMap<String, BTreeMap<Option<u64>, bool>>,
+    pub(crate) requests: HostingRequests,
     pub(super) hosts: Option<Arc<BootSessionHosts>>,
 }
 
 pub(crate) static HOSTING: LazyLock<RwLock<Hosting>> = LazyLock::new(Default::default);
 
+pub(crate) fn hosting_request(
+    provider: Option<&str>,
+    channel: Option<u64>,
+) -> Option<HostingRequest> {
+    let hosting = HOSTING.read().unwrap_or_else(PoisonError::into_inner);
+    let requests = &hosting.requests;
+    match provider {
+        Some(id) => requests
+            .get(id)
+            .and_then(|map| map.get(&channel).or_else(|| map.get(&None))),
+        None => requests.values().find_map(|map| map.get(&channel)),
+    }
+    .copied()
+}
+
 pub(crate) fn screen_bindings() -> BTreeMap<u64, Vec<String>> {
     let hosting = HOSTING.read().unwrap_or_else(PoisonError::into_inner);
     let mut channels = BTreeMap::new();
     for (provider, requests) in &hosting.requests {
-        for (&id, &enabled) in requests {
+        for (&id, request) in requests {
             if let Some(id) = id
-                && enabled
+                && request.enabled
             {
                 channels
                     .entry(id)

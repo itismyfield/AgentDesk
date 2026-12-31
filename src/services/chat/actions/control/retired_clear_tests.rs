@@ -4,7 +4,7 @@ use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
 
 #[tokio::test]
 async fn early_hourglass_retired_clear_discard_removes_hourglass() {
-    use crate::services::chat::marks::note_intake_turn_started_current;
+    use crate::services::chat::marks::note_intake_turn_started_current_with_attempt;
     use crate::services::chat::{
         host_teardown_gate::test_support::ResumeOwnerWakeProbe, queue::input_owner::ingress,
         runtime_store::allocate_and_publish_process_generation_for_tests,
@@ -68,7 +68,11 @@ async fn early_hourglass_retired_clear_discard_removes_hourglass() {
                 );
                 if started {
                     assert!(
-                        note_intake_turn_started_current(&shared, channel, message, "test").await
+                        note_intake_turn_started_current_with_attempt(
+                            &shared, channel, message, "test"
+                        )
+                        .await
+                        .delivered()
                     );
                 }
                 if hosted {
@@ -431,7 +435,6 @@ mod retired_selector {
                     &data.provider,
                     seeded.channel,
                     actor,
-                    Vec::new(),
                 )
                 .await
                 .unwrap()

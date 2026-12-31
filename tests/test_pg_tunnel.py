@@ -974,23 +974,25 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
                 self.assertEqual(events.count("cleanup-enter"), 1, events)
                 self.assertEqual(events.count("cleanup-marker=0"), 1, events)
 
-    def test_probe_uses_individual_libpq_environment_without_dsn_argv(self):
-        block = self._pg_block()
-        self.assertIn("local -a psql_env=(env -u DATABASE_URL)", block)
-        self.assertIn('psql_env+=(-u "$name")', block)
-        self.assertIn('psql_env+=("$name=$value")', block)
-        self.assertIn('psql_env+=("PGCONNECT_TIMEOUT=5")', block)
-        self.assertIn("YAML.safe_load(File.read(config_path), aliases: true)", block)
-        self.assertIn("RUBY\n        return $?\n    fi", block)
-        self.assertNotIn("YAML.safe_load_file", block)
-        self.assertNotIn('PGDATABASE="$(<', block)
-
-    def _run_production_probe(self, database_url: str) -> tuple[int, str]:
+    def _run_production_probe(
+        self, database_url: str, *, from_config=False, config_extra="",
+    ) -> tuple[int, str, list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake_bin = root / "fake-bin"
             fake_bin.mkdir()
             event_log = root / "events.log"
+            argv_log = root / "argv.log"
+            config = root / "probe.yaml"
+            config.write_text(
+                "connection: &connection\n"
+                "  enabled: true\n"
+                "  host: db.invalid\n"
+                "  user: reader\n"
+                "  dbname: argv_probe\n"
+                "  password: probe-password-marker\n"
+                "database: *connection\n" + config_extra, encoding="utf-8",
+            )
             for tool in ("ruby", "psql"):
                 executable = fake_bin / tool
                 check_args = """#!/bin/sh
@@ -998,14 +1000,16 @@ for arg do
     case "$arg" in *postgresql://*|*probe-password-marker*) exit 63 ;; esac
 done
 """
-                action = ('exec "$PROBE_RUBY" "$@"\n' if tool == "ruby" else
-                          'test -z "${DATABASE_URL+x}${PGPASSWORD+x}" || exit 64\n'
-                          'if [ "$EXPECT_PGPASS" = yes ]; then\n'
-                          '  test "$PGHOST:$PGPORT:$PGUSER" = db.invalid:25432:reader || exit 65\n'
-                          '  grep -Fxq "db.invalid:25432:argv_probe:reader:probe-password-marker" "$PGPASSFILE" || exit 66\n'
-                          'fi\n'
-                          'printf \'timeout=%s\\n\' "${PGCONNECT_TIMEOUT:-missing}" >> "$EVENT_LOG"\n')
-                executable.write_text(check_args + action, encoding="utf-8")
+                action = 'exec "$PROBE_RUBY" "$@"\n' if tool == "ruby" else r"""
+printf '%s\n' "$@" >> "$ARGV_LOG"
+test -z "${DATABASE_URL+x}${PGPASSWORD+x}${PGSERVICE+x}" || exit 64
+if [ "$EXPECT_PGPASS" = yes ]; then
+    test "$PGHOST:$PGHOSTADDR:$PGPORT:$PGUSER:$PGDATABASE" = db.invalid:127.0.0.1:25432:reader:argv_probe || exit 65
+    grep -Fxq "db.invalid:25432:argv_probe:reader:probe-password-marker" "$PGPASSFILE" || exit 66
+fi
+printf 'timeout=%s\n' "${PGCONNECT_TIMEOUT:-missing}" >> "$EVENT_LOG"
+"""
+                executable.write_text((check_args if tool == "ruby" else "#!/bin/sh\n") + action, encoding="utf-8")
                 executable.chmod(0o755)
             deploy = PG_MODULE.read_text(encoding="utf-8")
             start = deploy.index("_pg_write_probe_conninfo() {")
@@ -1015,22 +1019,39 @@ done
                 "set -euo pipefail\n"
                 f"ADK_REL={shlex.quote(str(root))}\n"
                 f"EVENT_LOG={shlex.quote(str(event_log))}\n"
+                f"ARGV_LOG={shlex.quote(str(argv_log))}\n"
+                f"_release_config_path() {{ printf '%s\\n' {shlex.quote(str(config))}; }}\n"
                 'PROBE_RUBY=$(command -v ruby); export PROBE_RUBY\n'
                 f"PATH={shlex.quote(str(fake_bin))}:/usr/bin:/bin:/usr/sbin:/sbin\n"
                 "PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=\"\"\n"
                 "PG_TUNNEL_PREFLIGHT_PASSWORD_FILE=\"\"\n"
-                "export DATABASE_URL EVENT_LOG PATH\n"
+                "export EVENT_LOG ARGV_LOG PATH\n"
                 + self._cleanup_helpers()
                 + helper
                 + "\n_pg_sql_probe 25432\n"
             )
+            env = {
+                "PATH": os.defpath, "HOME": tmp, "TMPDIR": tmp,
+                "PGPASSWORD": "inherited-password-marker",
+                "PGSERVICE": "inherited-service-marker",
+                "PGCONNECT_TIMEOUT": "99",
+                "EXPECT_PGPASS": "yes" if from_config or "probe-password-marker" in database_url else "no",
+            }
+            if not from_config:
+                env["DATABASE_URL"] = database_url
             p = subprocess.run(
-                ["bash"], input=script, capture_output=True, text=True, timeout=10,
-                env={**os.environ, "DATABASE_URL": database_url,
-                     "EXPECT_PGPASS": "yes" if "probe-password-marker" in database_url else "no"},
+                ["bash"], input=script, capture_output=True, text=True, timeout=10, env=env,
             )
             events = event_log.read_text(encoding="utf-8") if event_log.exists() else ""
-            return p.returncode, events
+            argv = argv_log.read_text(encoding="utf-8").splitlines() if argv_log.exists() else []
+            if p.returncode == 0:
+                self.assertEqual(argv.count("SELECT 1"), 1, argv)
+                for forbidden in (
+                    database_url, "postgresql://", "db.invalid", "db.internal", "127.0.0.1",
+                    "25432", "probe-password-marker", "inherited-password-marker",
+                ):
+                    self.assertNotIn(forbidden, "\n".join(argv))
+            return p.returncode, events, argv
 
     def test_sql_probe_logs_only_final_safe_reason_and_owned_process_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1088,11 +1109,17 @@ _pg_sql_probe 25432
                     self.assertEqual(result.stderr, diagnostic if status else "")
 
     def test_probe_defaults_connect_timeout_when_dsn_omits_it(self):
-        status, events = self._run_production_probe(
-            "postgresql://reader:probe-password-marker@db.invalid/argv_probe"
+        url = "postgresql://reader:probe-password-marker@db.invalid/argv_probe"
+        for from_config in (False, True):
+            with self.subTest(from_config=from_config):
+                status, events, _ = self._run_production_probe(url, from_config=from_config)
+                self.assertEqual(status, 0, events)
+                self.assertEqual(events, "timeout=5\n")
+        status, events, argv = self._run_production_probe(
+            url, from_config=True, config_extra="unsupported: !ruby/object:Object {}\n",
         )
-        self.assertEqual(status, 0, events)
-        self.assertEqual(events, "timeout=5\n")
+        self.assertNotEqual(status, 0)
+        self.assertEqual((events, argv), ("", []))
 
     def _run_psql_resolver(self, path_dir: Path, fallback: Path):
         deploy = DEPLOY.read_text(encoding="utf-8")
@@ -1151,9 +1178,8 @@ _pg_sql_probe 25432
             self.assertEqual(p.stdout, "")
 
     def test_probe_preserves_explicit_connect_timeout(self):
-        status, events = self._run_production_probe(
-            "postgresql://agentdesk@db.internal/agentdesk?connect_timeout=17"
-        )
+        url = "postgresql://agentdesk@db.internal/agentdesk?connect_timeout=17"
+        status, events, _ = self._run_production_probe(url)
         self.assertEqual(status, 0, events)
         self.assertEqual(events, "timeout=17\n")
 

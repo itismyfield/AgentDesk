@@ -13,6 +13,13 @@ impl Card {
 }
 
 impl State {
+    pub fn answer_receipt(&self) -> Option<&super::Receipt> {
+        self.receipts.last().or_else(|| {
+            let cards = &self.live.as_ref()?.cards;
+            cards.iter().rev().find(|c| c.speech())?.receipt.as_ref()
+        })
+    }
+
     pub fn display(&self, index: Option<usize>) -> bool {
         index
             .and_then(|i| self.live.as_ref()?.cards.get(i))

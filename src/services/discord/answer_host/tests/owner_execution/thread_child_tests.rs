@@ -40,7 +40,9 @@ pub(super) fn stored_threads(root: &std::path::Path, parent: u64, children: &[u6
 }
 
 pub(super) fn install(parent: u64) {
-    crate::services::tui_o::channel_policy::install(&config(parent)).unwrap();
+    let config = config(parent);
+    crate::services::provider_hosting::install_provider_hosting_config(&config);
+    crate::services::tui_o::channel_policy::install(&config).unwrap();
 }
 
 pub(super) fn config(parent: u64) -> crate::config::Config {

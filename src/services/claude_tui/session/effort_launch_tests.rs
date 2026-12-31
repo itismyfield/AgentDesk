@@ -46,7 +46,9 @@ fn claude_tui_resume_exports_account_dialog_opt_out() {
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
         config.claude_bin = ClaudeBinary::from_fixture_path(provider.to_str().unwrap());
 
-        let files = prepare_claude_tui_launch(config).unwrap();
+        let files =
+            prepare_claude_tui_launch_with_continuation_owner(config, Default::default(), false)
+                .unwrap();
         let output = Command::new("/bin/bash")
             .arg(&files.launch_script_path)
             .env_remove("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG")

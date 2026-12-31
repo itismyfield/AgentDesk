@@ -38,15 +38,34 @@ pub fn codex_supports_fast(model: Option<&str>, home: Option<&Path>) -> Option<b
     Some(tiers.iter().any(|tier| tier["id"] == "priority"))
 }
 
-fn read_codex_cache(
-    model: Option<&str>,
-    codex_home: Option<&Path>,
-) -> Result<Option<Model>, String> {
+fn codex_home(codex_home: Option<&Path>) -> Result<std::path::PathBuf, String> {
     let home = codex_home
         .map(Path::to_path_buf)
         .or_else(crate::services::codex_tui::rollout_tail::default_codex_home)
         .ok_or_else(|| "Codex 실행 폴더를 확인하지 못했어요.".to_string())?;
     crate::config::test_instance::environment::validate_provider_home("codex", &home)?;
+    Ok(home)
+}
+
+fn load_cache(home: &Path) -> Result<Cache, String> {
+    let raw = super::bounded_cache_file::read_regular_file_bounded(
+        &home.join("models_cache.json"),
+        MAX_CACHE_BYTES,
+    )
+    .ok_or_else(|| "Codex 모델별 추론 강도 정보를 읽지 못했어요.".to_string())?;
+    serde_json::from_slice(&raw)
+        .map_err(|_| "Codex 추론 강도 정보의 형식을 확인하지 못했어요.".to_string())
+}
+
+pub(in crate::services::chat) fn codex_excludes(model: &str, home: Option<&Path>) -> bool {
+    let Ok(cache) = codex_home(home).and_then(|home| load_cache(&home)) else {
+        return false;
+    };
+    !cache.models.is_empty() && !cache.models.iter().any(|entry| entry.slug == model)
+}
+
+fn read_codex_cache(model: Option<&str>, home: Option<&Path>) -> Result<Option<Model>, String> {
+    let home = codex_home(home)?;
     let config;
     let model = if let Some(model) = exact_model(model) {
         model
@@ -63,12 +82,7 @@ fn read_codex_cache(
         };
         model
     };
-    let raw = super::bounded_cache_file::read_regular_file_bounded(
-        &home.join("models_cache.json"),
-        MAX_CACHE_BYTES,
-    )
-    .ok_or_else(|| "Codex 모델별 추론 강도 정보를 읽지 못했어요.".to_string())?;
-    cached_model(&raw, model).map(Some)
+    cached_model(load_cache(&home)?, model).map(Some)
 }
 
 pub(in crate::services::chat) fn agy_supported_efforts(
@@ -106,9 +120,7 @@ fn exact_model(model: Option<&str>) -> Option<&str> {
         .filter(|model| !model.is_empty() && !model.eq_ignore_ascii_case("default"))
 }
 
-fn cached_model(raw: &[u8], model: &str) -> Result<Model, String> {
-    let cache: Cache = serde_json::from_slice(raw)
-        .map_err(|_| "Codex 추론 강도 정보의 형식을 확인하지 못했어요.".to_string())?;
+fn cached_model(cache: Cache, model: &str) -> Result<Model, String> {
     let mut matches = cache.models.into_iter().filter(|entry| entry.slug == model);
     let matched = matches
         .next()
@@ -139,7 +151,8 @@ mod tests {
     use super::*;
 
     fn from_cache(raw: &[u8], model: &str) -> Result<Vec<String>, String> {
-        cached_model(raw, model).and_then(levels)
+        let cache = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+        cached_model(cache, model).and_then(levels)
     }
 
     fn metadata(models: &[(&str, &[&str])]) -> Vec<u8> {

@@ -179,6 +179,7 @@ async fn switched_input_waits_past_the_cap_for_the_previous_ai_pg() {
     use ProviderKind::{Claude, Codex};
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -242,7 +243,8 @@ async fn a_start_held_behind_a_waiting_writer_is_kept_unsent_at_the_cap() {
     let channel = CANARY_CHANNEL;
     let channels = serde_json::to_string(&[(channel, CodexTui)]).unwrap();
     let _selection = root.set_value(test_override::CHANNELS_ENV, &channels);
-    let _host = crate::config::session_hosts::force_for_test(Some("local"), &[(channel, "local")]);
+    let _host = crate::config::session_hosts::force_for_test(Some("local"), &[(channel, "local")])
+        .with_screen();
     let gate = ownership::gate("codex");
     gate.acquired();
     assert!(matches!(

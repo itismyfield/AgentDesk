@@ -29,7 +29,8 @@ async fn observe(supervisor: &LiveSupervisor, id: u64, expected: &str) {
 
 async fn route_thread(rig: &Rig, parent: u64) -> cutover::test_override::ChannelsGuard {
     let id = rig.channel.get();
-    let channels = cutover::test_override::force_channels(&[(parent, ClaudeTui), (id, ClaudeTui)]);
+    let channels = cutover::test_override::force_channels(&[(parent, ClaudeTui), (id, ClaudeTui)])
+        .with_screen();
     let remote = execution::read_observation(rig.pool(), "claude", id, "hub")
         .await
         .unwrap_err();
@@ -195,7 +196,8 @@ async fn retired_thread_on_hub(id: u64, active_owner: bool) {
     let hub = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     {
         let _channels =
-            cutover::test_override::force_channels(&[(parent, ClaudeTui), (id, ClaudeTui)]);
+            cutover::test_override::force_channels(&[(parent, ClaudeTui), (id, ClaudeTui)])
+                .with_screen();
         let follower = LiveSupervisor::new(hub.clone(), provider.clone(), id);
         observe(&follower, id, "idle").await;
     }

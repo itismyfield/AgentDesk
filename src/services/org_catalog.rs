@@ -8,6 +8,7 @@ pub use auth_projection::{
 
 pub(super) use document::{
     AgentDef, ChannelBinding, OrgSchema, fallback_candidates, load_runtime_document_at,
+    validate_org_edit, validate_pin,
 };
 
 pub use document::{RegistrationDocument, parse_org_schema};

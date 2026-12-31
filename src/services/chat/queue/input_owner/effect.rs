@@ -91,7 +91,7 @@ async fn release(
     let mut store = owner.lock().await;
     let mut ended = store.finish_unissued(mailbox, &key, stopped).await;
     if died && ended.is_ok() {
-        ended = store.recover_no_first_keys(mailbox).await;
+        ended = store.recover_no_first_keys(mailbox).await.map(drop);
     }
     ended.map_err(|error| format!("{error:?}"))
 }

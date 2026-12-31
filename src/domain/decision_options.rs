@@ -15,6 +15,53 @@ pub struct AskOption {
     pub recommended: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Recipient {
+    User(String),
+    Direct { dm_only: String },
+}
+
+impl Recipient {
+    pub fn specified(&self) -> Option<&Self> {
+        (!matches!(self, Self::User(id) if id.trim().is_empty())).then_some(self)
+    }
+
+    pub fn value(&self) -> &str {
+        match self {
+            Self::User(id) | Self::Direct { dm_only: id } => id.trim(),
+        }
+    }
+
+    pub fn resolve(&self, owner: Option<u64>, allowed: &[u64]) -> Result<Self, &'static str> {
+        let direct = matches!(self, Self::Direct { .. });
+        let id = self.value();
+        let owner_alias = direct && id == "owner";
+        let owner = owner.filter(|id| *id != 0).ok_or(if owner_alias {
+            "decision_bot_unavailable"
+        } else {
+            "recipient_not_allowed"
+        })?;
+        let id = if owner_alias {
+            owner.to_string()
+        } else {
+            registered_recipient(owner, allowed, id).ok_or("recipient_not_allowed")?;
+            id.to_owned()
+        };
+        Ok(if direct {
+            Self::Direct { dm_only: id }
+        } else {
+            Self::User(id)
+        })
+    }
+}
+
+pub fn registered_recipient(owner: u64, allowed: &[u64], id: &str) -> Option<u64> {
+    id.parse()
+        .ok()
+        .filter(|id| *id != 0 && (*id == owner || allowed.contains(id)))
+}
+
 pub type OptionRow = AskOption;
 
 fn reads_as_ordinal(name: &str) -> bool {

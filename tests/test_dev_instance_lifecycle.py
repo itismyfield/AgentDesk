@@ -1102,6 +1102,30 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
                     receipt = publish(path, name, record, **kwargs)
                     if record['live_ready']:
                         if len(children) == 1:
+                            if case == "restart":
+                                config_path = root / "config/agentdesk.yaml"
+                                original = config_path.read_text()
+                                changed = json.loads(original)
+                                changed["tui_o"]["tool_cards"] = {"default_level": "off"}
+                                try:
+                                    config_path.write_text(json.dumps(changed))
+                                    self.assertEqual(keeper.request(root, owner.nonce, "restart")["state"], "HOLD")
+                                    self.assertIsNone(children[0].poll())
+                                finally:
+                                    config_path.write_text(original)
+                                manifest_path, receipt_path = root / "manifest.json", root / "receipt.json"
+                                manifest_text, receipt_text = manifest_path.read_text(), receipt_path.read_text()
+                                changed_manifest, changed_receipt = json.loads(manifest_text), json.loads(receipt_text)
+                                changed_manifest["profile"]["features"]["peer_agents"] = False
+                                changed_receipt["features"]["peer_agents"] = False
+                                try:
+                                    manifest_path.write_text(json.dumps(changed_manifest))
+                                    receipt_path.write_text(json.dumps(changed_receipt))
+                                    self.assertEqual(keeper.request(root, owner.nonce, "restart")["state"], "HOLD")
+                                    self.assertIsNone(children[0].poll())
+                                finally:
+                                    manifest_path.write_text(manifest_text)
+                                    receipt_path.write_text(receipt_text)
                             with socket.socket(socket.AF_UNIX) as client:
                                 client.connect(str(root / keeper.SOCKET_FILE))
                                 keeper.send(client, dict(root=str(root), nonce=owner.nonce, action='restart'))

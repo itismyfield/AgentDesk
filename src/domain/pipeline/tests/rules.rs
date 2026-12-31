@@ -78,6 +78,7 @@ fn a_provider_never_reviews_its_own_commit() {
         seat: true,
         tools_allowed: true,
         files_available: true,
+        repeat: None,
         released: false,
         load: &|_, _, _| Ok(0),
         pick: Some(&pick),
@@ -645,4 +646,12 @@ fn a_cancelled_dead_hold_leaves_an_appealed_stage_to_its_appeal() {
     flow.case.halt(false);
     flow.plan();
     assert_eq!(flow.run(flow.only("compose")).kind, Kind::Limit);
+}
+
+#[test]
+fn a_failed_verification_after_an_ordinary_merge_still_rebuilds() {
+    let mut flow = until(Flow::new("code", 0), "verify");
+    flow.case.merged = vec![flow.at("land", "")[0].id];
+    flow.miss("verify", "default", &[]);
+    flow.only("implement");
 }

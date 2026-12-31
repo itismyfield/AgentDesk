@@ -416,6 +416,13 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             LiveReplay::open_recorded(&self.root, gate, epoch, lease, execution, None)?
         } else {
             let source = (execution, &[][..], None);
+            self.port.recorded_answer(
+                key.destination.get(),
+                segment
+                    .accepted_ms
+                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+                None,
+            );
             LiveReplay::start((gate, epoch), (lease, execution), (None, None), || {
                 crate::services::tui_o::store::agy_delivery::Journal::live_for(
                     &self.root,

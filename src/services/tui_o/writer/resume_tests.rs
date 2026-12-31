@@ -34,7 +34,7 @@ impl Scene {
     async fn hosted_on(ready: Arc<Readiness>) -> Self {
         let (harness, path, source) = switched_over(&row("m0", "before the switch"));
         p5_log(harness._runtime.path(), CHANNEL, &startup(source));
-        let selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+        let selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]).with_screen();
         let io = TestIo::over(&harness);
         let store = fault::watch(&Self::dir_of(&harness));
         harness.gate.acquired();
@@ -294,7 +294,7 @@ async fn a_writer_stopped_while_recovery_waits_leaves_its_successor_taking_input
     let (harness, path, source) = switched_over(&row("m0", "before the switch"));
     p5_log(harness._runtime.path(), CHANNEL, &startup(source));
     p5::set_test_root(Some(harness._runtime.path()));
-    let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+    let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]).with_screen();
     let (io, ready) = (TestIo::over(&harness), host::process_readiness());
     harness.gate.acquired();
     let start = || {

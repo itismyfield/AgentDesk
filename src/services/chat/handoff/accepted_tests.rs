@@ -86,7 +86,8 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
     let hosts = crate::config::session_hosts::force_for_test(
         Some("test-node"),
         &[(desk.get(), "test-node"), (worker.get(), "test-node")],
-    );
+    )
+    .with_screen();
     host.shared.settings.write().await.allowed_channel_ids = vec![desk.get(), worker.get()];
     host.shared
         .bot_connected
@@ -347,7 +348,8 @@ async fn check_self_dispatch(task: &str) {
     let hosts = crate::config::session_hosts::force_for_test(
         Some("test-node"),
         &[(parent.get(), "test-node")],
-    );
+    )
+    .with_screen();
     let kind = crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     let tui = admit_child_thread(parent, thread, kind);
     let bound = parent.to_string();

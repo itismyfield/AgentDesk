@@ -7,13 +7,14 @@ use crate::domain::message_split::split_with_source_ranges;
 use crate::services::agy_acp::protocol::RecordedToolSpan;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
-pub use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
+pub use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal, hash};
 use crate::services::tui_o::store::{StoreError, damage};
 use crate::services::turn_summary_line::{self, FAILED_MARK, INTERRUPTED_MARK};
 use crate::utils::format::is_no_reply_only;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
+    pub accepted_ms: Option<i64>,
     pub key: TurnKey,
     pub last_seq: u64,
     pub fingerprint: Hash,
@@ -68,17 +69,20 @@ impl Plan {
 
     pub fn restore(state: &State) -> Result<Self, StoreError> {
         let (seal, recorded) = state.recorded_source()?;
-        let plan = Plan::record(
+        let plan = Plan::record_with_display(
             seal,
             recorded.output_origin.as_ref(),
             recorded.footer.clone(),
             recorded.usage,
+            recorded.display.clone(),
         )
         .and_then(|plan| {
             plan.with_metadata(
                 recorded.model.clone(),
                 recorded.tool_spans.clone(),
                 recorded.thoughts.clone(),
+                recorded.final_start,
+                recorded.permission_timeout,
             )
         })
         .map_err(damage)?;
@@ -147,6 +151,9 @@ impl Plan {
 
     pub fn stamp(&self) -> PlanStamp<'_> {
         PlanStamp {
+            accepted: self
+                .accepted_ms
+                .and_then(chrono::DateTime::from_timestamp_millis),
             key: self.key,
             fingerprint: self.fingerprint,
             legacy_fingerprint: self.legacy_fingerprint,
@@ -173,6 +180,16 @@ impl Plan {
         output_origin: Option<&Origin>,
         recorded_footer: Option<String>,
         usage: Option<crate::db::turns::TurnTokenUsage>,
+    ) -> Result<Self, &'static str> {
+        Self::record_with_display(seal, output_origin, recorded_footer, usage, None)
+    }
+
+    pub fn record_with_display(
+        seal: Seal,
+        output_origin: Option<&Origin>,
+        recorded_footer: Option<String>,
+        usage: Option<crate::db::turns::TurnTokenUsage>,
+        mut display: Option<String>,
     ) -> Result<Self, &'static str> {
         let unsent = seal.last_seq == 0
             && matches!(&seal.terminal, Terminal::Failed)
@@ -247,7 +264,7 @@ impl Plan {
 
         let terminal: Hash = fingerprint.finalize().into();
         identity.update(terminal);
-        let body: Vec<_> = body
+        let mut body: Vec<_> = body
             .into_iter()
             .enumerate()
             .map(|(index, (payload, range))| {
@@ -319,6 +336,18 @@ impl Plan {
             fingerprint.update(piece.payload_hash);
         }
         let legacy_fingerprint: Hash = fingerprint.finalize().into();
+        if let Some(text) = &display {
+            let shown = split_with_source_ranges(text);
+            if !body.is_empty() && body.len() == shown.len() {
+                for (piece, (payload, _)) in body.iter_mut().zip(shown) {
+                    piece.payload_hash = hash(&payload);
+                    piece.output_origin = output_origin.map(|origin| origin.seal(&payload));
+                    piece.payload = payload;
+                }
+            } else {
+                display = None;
+            }
+        }
         identity.update(if recorded_footer.is_some() {
             b"journal-v4"
         } else {
@@ -338,11 +367,13 @@ impl Plan {
             }
         }
         Ok(Self {
+            accepted_ms: None,
             key: seal.key,
             last_seq: seal.last_seq,
             fingerprint: identity.finalize().into(),
             legacy_fingerprint,
             recorded: Recorded {
+                display,
                 steered: seal.steered,
                 terminal: seal.terminal,
                 output_origin: output_origin.cloned(),
@@ -351,6 +382,8 @@ impl Plan {
                 model: None,
                 tool_spans: Vec::new(),
                 thoughts: Vec::new(),
+                final_start: None,
+                permission_timeout: false,
             },
             body,
             footer,
@@ -362,6 +395,8 @@ impl Plan {
         model: Option<String>,
         tool_spans: Vec<RecordedToolSpan>,
         thoughts: Vec<usize>,
+        final_start: Option<usize>,
+        permission_timeout: bool,
     ) -> Result<Self, &'static str> {
         if let Some(model) = &model {
             let mut identity = Sha256::new();
@@ -386,6 +421,27 @@ impl Plan {
             }
             self.fingerprint = identity.finalize().into();
         }
+        if let Some(start) = final_start {
+            if !self
+                .done_body()
+                .is_some_and(|body| body.is_char_boundary(start))
+            {
+                return Err("invalid final answer offset");
+            }
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-final-start-v1");
+            identity.update((start as u64).to_be_bytes());
+            self.fingerprint = identity.finalize().into();
+        }
+        if permission_timeout {
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-permission-timeout-v1");
+            self.fingerprint = identity.finalize().into();
+        }
+        self.recorded.permission_timeout = permission_timeout;
+        self.recorded.final_start = final_start;
         self.recorded.thoughts = thoughts;
         self.recorded.model = model;
         self.recorded.tool_spans = tool_spans;
@@ -412,8 +468,4 @@ impl Piece {
             reply_to: None,
         }
     }
-}
-
-pub fn hash(text: &str) -> Hash {
-    Sha256::digest(text.as_bytes()).into()
 }

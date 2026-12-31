@@ -4,9 +4,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::input_result::{
-    AnswerAbsenceReason, DelegatedChannel, InputResult, awaits_record, details_from_events, lookup,
-    origin_channels, resolve_channel, start_metadata_with_delegation, start_metadata_with_origin,
-    transcript_events,
+    AnswerAbsenceReason, DelegatedChannel, InputResult, OriginChannel, awaits_record,
+    details_from_events, lookup, origin_channels, overdue_reason, resolve_channel,
+    start_metadata_with_delegation, start_metadata_with_origin, transcript_events,
 };
 use super::origin_metadata::{
     ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
@@ -322,14 +322,19 @@ impl RecordedDelegation {
         }
     }
 
+    async fn channels(&self, pool: &PgPool) -> Result<Vec<OriginChannel>, String> {
+        let bindings =
+            crate::db::agents::load_agent_channel_bindings_pg(pool, &self.origin.worker_agent)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or("delegation worker is not registered")?;
+        Ok(origin_channels(&bindings, self.channel))
+    }
+
     async fn state(&self, pool: &PgPool) -> Result<Option<InputResult>, String> {
-        let worker = &self.origin.worker_agent;
-        let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, worker)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or("delegation worker is not registered")?;
-        let channels = origin_channels(&bindings, self.channel);
-        lookup(pool, worker, &self.origin.id(), &channels).await
+        let origin = &self.origin;
+        let channels = self.channels(pool).await?;
+        lookup(pool, &origin.worker_agent, &origin.id(), &channels).await
     }
 }
 
@@ -672,6 +677,9 @@ pub async fn record_target(
         return Ok(());
     };
     let mut detail = json!(terms);
+    if terms.next_check_at_ms.is_some() {
+        detail["overdue_count"] = json!(0);
+    }
     if let Some(raw) = metadata_receipt_origins(metadata).next() {
         detail["original"] = json!(raw);
     }
@@ -740,6 +748,13 @@ pub async fn forget_refused(pool: &PgPool, origin: &DelegationOrigin) -> Result<
         .await
         .map(|_| ())
         .map_err(|error| format!("forget refused delegation failed: {error}"))
+}
+
+pub async fn link_turn(db: &PgPool, ids: &[String], turn: &str, nonce: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE audit_logs SET detail=detail || jsonb_build_object('worker_turn',$2::text,'worker_nonce',$3::text)
+        WHERE entity_type='delegation_target' AND entity_id=ANY($1) AND detail->>'original'=ANY($1)
+          AND action='channel=' || split_part($2,':',2) AND detail ? 'next_check_at_ms' AND NOT detail ? 'done'")
+        .bind(ids).bind(turn).bind(nonce).execute(db).await.map(drop)
 }
 
 pub async fn forget_next_check(pool: &PgPool, origin_id: &str) -> Result<(), String> {
@@ -891,7 +906,8 @@ pub async fn click_reply(
         }.into();
     }
     let answer = reply.unwrap_or_default();
-    if let Some(until) = answer["user_stopped_until"].as_i64() {
+    if let Ok(until) = chrono::DateTime::<chrono::Utc>::deserialize(&answer["user_stopped_until"]) {
+        let until = until.timestamp();
         let status = if answer["result"] == "cancelled_before_start" {
             "시작 전에 취소했습니다."
         } else {
@@ -962,24 +978,36 @@ pub trait RequesterWaker: Send + Sync {
         details: &Value,
     ) -> Result<(), String>;
     async fn wake(&self, pool: &PgPool, wake: RequesterWake) -> Result<WakeOutcome, String>;
+    async fn refresh_routine_cards(&self, _pool: &PgPool) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 fn recorded_target(action: &str) -> Option<u64> {
     action.strip_prefix(TARGET_PREFIX)?.parse().ok()
 }
 
-async fn change(pool: &PgPool, key: &str, patch: Value) -> Result<bool, String> {
+async fn change<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    key: &str,
+    patch: Value,
+) -> Result<bool, String> {
     sqlx::query("WITH changed AS (
         UPDATE audit_logs SET detail=detail || $2::jsonb ||
             CASE WHEN $2 ? 'card' OR $2 ? 'answer' THEN '{}'::jsonb ELSE '{\"dirty\":true}'::jsonb END
         WHERE id=(SELECT id FROM audit_logs WHERE entity_type='delegation_target' AND entity_id=$1 ORDER BY id LIMIT 1)
           AND (NOT detail ? 'mixed' OR NOT $2 ? 'done' OR $2->>'preview'='')
-          AND NOT detail @> $2::jsonb AND (NOT detail ? 'done' OR $2 ? 'card' OR $2 ? 'late')
+          AND NOT detail @> $2::jsonb AND (NOT detail ? 'done' OR $2 ? 'card' OR $2 ? 'late'
+              OR (detail->>'missing'='true' AND NOT detail ? 'late' AND NOT $2 ? 'phase'
+                  AND ($2 ? 'overdue' OR $2 ? 'overdue_count')))
           AND (NOT detail ? 'mixed' OR NOT $2 ? 'preview' OR $2 ? 'done' OR $2->>'preview'='')
           AND (NOT detail ? 'card' OR NOT $2 ? 'card')
+          AND (NOT $2 ? 'overdue_count' OR COALESCE((detail->>'overdue_count')::int+1,0)=($2->>'overdue_count')::int)
+          AND ((NOT $2 ? 'overdue_count' AND $2->>'overdue' IS DISTINCT FROM 'true')
+              OR (detail ? 'next_check_at_ms' AND NOT detail ? 'user_stopped_at' AND NOT EXISTS (SELECT FROM global_stop)))
         RETURNING detail) SELECT pg_notify('adk_delegation_result','') FROM changed
         WHERE NOT $2 ? 'answer' OR detail ? 'dirty'")
-        .bind(key).bind(patch).fetch_optional(pool).await.map(|r|r.is_some()).map_err(|e| e.to_string())
+        .bind(key).bind(patch).fetch_optional(db).await.map(|r|r.is_some()).map_err(|e| e.to_string())
 }
 
 fn preview(text: &str) -> String {
@@ -1059,6 +1087,12 @@ async fn warn_deferred<'e>(
     Ok(())
 }
 
+pub(super) fn lease_ttl() -> u64 {
+    crate::config::snapshot().map_or_else(crate::config::default_cluster_lease_ttl_secs, |config| {
+        config.cluster.lease_ttl_secs
+    })
+}
+
 async fn wake_requester(
     pool: &PgPool,
     waker: &dyn RequesterWaker,
@@ -1104,17 +1138,13 @@ async fn wake_requester(
         let requester_agent = requester_agent(pool, &origin.id())
             .await
             .map_err(anyhow::Error::msg)?;
-        let ttl = crate::config::snapshot()
-            .map_or_else(crate::config::default_cluster_lease_ttl_secs, |config| {
-                config.cluster.lease_ttl_secs
-            });
         match SessionOwnerResolution::handoff_owner(
             pool,
             &requester_agent,
             provider,
             &origin.requester_channel.to_string(),
             &local,
-            crate::services::cluster::node_registry::list_worker_nodes(pool, ttl),
+            crate::services::cluster::node_registry::list_worker_nodes(pool, lease_ttl()),
         )
         .await
         {
@@ -1131,8 +1161,34 @@ async fn wake_requester(
             .unwrap_or(&state["title"])
             .as_str()
             .unwrap_or_default();
+        let marked: bool = sqlx::query_scalar(
+            "SELECT detail->>'user_stopped_at' IS NOT NULL FROM audit_logs WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let stopped = marked
+            && matches!(state["phase"].as_str(), Some("cancelled" | "partial"))
+            && find_agent_input_receipt(
+                pool,
+                &origin.reference(),
+                &origin.worker_agent,
+                &[worker.to_string()],
+            )
+            .await?
+            .is_some_and(|receipt| {
+                receipt.terminal_outcome == "cancelled" && receipt.retained_reason.is_none()
+            });
+        let (notice, title) = if stopped {
+            (
+                "사용자가 이 일을 멈췄어요. 다시 하지 말고, 사용자가 시키면 그때 하세요.\n",
+                "멈춘 일",
+            )
+        } else {
+            ("", "맡긴 내용")
+        };
         let assignment = format!(
-            "담당 에이전트 · {}\n맡긴 내용\n{request}",
+            "{notice}담당 에이전트 · {}\n{title}\n{request}",
             origin.worker_agent
         );
         let wake = RequesterWake {
@@ -1395,13 +1451,10 @@ async fn finish(
     origin: &DelegationOrigin,
     worker: u64,
     state: &Value,
+    root: OriginReceipt,
 ) -> anyhow::Result<Option<Value>> {
     let agent = &origin.worker_agent;
     let channels = [worker.to_string()];
-    let Some(root) = find_agent_input_receipt(pool, &origin.reference(), agent, &channels).await?
-    else {
-        return Ok(None);
-    };
     let completed = root.terminal_outcome == "completed";
     let mut work = Work {
         mixed: state["mixed"] == true || other_input(origin, &root.consumed_origin_ids),
@@ -1511,6 +1564,7 @@ async fn finish(
         return Ok(Some(waiting));
     }
     let Some(result) = last else { return Ok(None) };
+    missing |= completed && result.answer_absence == Some(AnswerAbsenceReason::ResultMissing);
     let at = if state["phase"] == "waiting" || seen.len() > 1 {
         chrono::Utc::now().timestamp()
     } else {
@@ -1649,25 +1703,14 @@ pub async fn observe_request_stage(
         };
         let key = d.origin.reference();
         let Some(target) = d.channel else { continue };
-        if !inputs.contains(&key) {
+        if !inputs.contains(&key)
+            || channel != target.id
+                && !d
+                    .channels(pool)
+                    .await
+                    .is_ok_and(|cs| cs.iter().any(|c| c.channel_id == channel))
+        {
             continue;
-        }
-        if channel != target.id {
-            if target.own_thread {
-                continue;
-            }
-            let bindings =
-                crate::db::agents::load_agent_channel_bindings_pg(pool, &d.origin.worker_agent)
-                    .await;
-            if !bindings.is_ok_and(|b| {
-                b.is_some_and(|b| {
-                    b.all_channels()
-                        .iter()
-                        .any(|c| resolve_channel(c) == Some(channel))
-                })
-            }) {
-                continue;
-            }
         }
         if let Err(error) = advance_stage(pool, &key, target.id, stage).await {
             tracing::warn!(%error,"delegation stage unavailable");
@@ -1682,13 +1725,7 @@ async fn observe_queued_stage(
     let Some(target) = d.channel else {
         return Ok(None);
     };
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, &d.origin.worker_agent)
-        .await
-        .map_err(|error| error.to_string())?;
-    let Some(bindings) = bindings else {
-        return Ok(None);
-    };
-    let channels = origin_channels(&bindings, Some(target));
+    let channels = d.channels(pool).await?;
     let key = d.origin.reference();
     let result = lookup(pool, &d.origin.worker_agent, &key, &channels).await?;
     let Some(stage) = super::input_result::observed_request_stage(result.as_ref()) else {
@@ -1735,16 +1772,9 @@ pub fn card_status(state: &Value) -> (&'static str, &'static str, &'static str) 
         Some("success") => ("결과 전달", "완료", quiet),
         Some("cancelled") => ("중단", "멈춤", quiet),
         Some("retained") => ("보관", "멈춤", "보관한 글을 확인해 주세요."),
-        Some("waiting") if state["overdue"] == true => {
-            ("작업 대기 · 기한 경과", "대기", "남은 작업을 기다려요.")
-        }
+        _ if state["done"].is_null() && state["overdue"] == true => ("확인 기한 경과", "대기", ""),
         Some("waiting") => ("작업 대기", "대기", quiet),
         Some(_) => ("실패", "실패", check),
-        None if state["overdue"] == true => (
-            "확인 기한 경과",
-            "진행 중",
-            "약속한 시간까지 끝나지 않았어요. 작업을 확인해 주세요.",
-        ),
         None => (
             request_stage_label(state),
             "진행 중",
@@ -1758,10 +1788,11 @@ async fn check_delegations(
     waker: Option<&dyn RequesterWaker>,
     mut report: impl FnMut(DelegationOrigin, u64, Value),
 ) -> anyhow::Result<(usize, bool)> {
-    let rows: Vec<(String, String, Value, i64, bool)> = sqlx::query_as(
-        "SELECT DISTINCT ON (entity_id) entity_id, action,
+    let rows: Vec<(String, Value, i64, i64, bool)> = sqlx::query_as(
+        "SELECT DISTINCT ON (entity_id) entity_id,
          detail || jsonb_build_object('start',extract(epoch FROM timestamp)::bigint),
          (extract(epoch FROM clock_timestamp())*1000)::bigint,
+         (extract(epoch FROM timestamp)*1000)::bigint,
          COALESCE(o.status='active' AND o.owner_instance_id=$1,true) AND wake.due
          FROM audit_logs a LEFT JOIN LATERAL (
            SELECT status, owner_instance_id FROM intake_session_owners
@@ -1780,19 +1811,17 @@ async fn check_delegations(
           AND NOT EXISTS (SELECT FROM global_stop) ORDER BY entity_id,id")
         .bind(crate::services::cluster::node_registry::resolve_self_instance_id_without_config()).fetch_all(pool).await?;
     let (mut count, mut pending) = (0, false);
-    for (key, action, mut state, now, can_wake) in rows {
-        let Some(worker) = recorded_target(&action) else {
-            continue;
-        };
+    for (key, mut state, now, started, can_wake) in rows {
         let Some(d) = recorded_delegation(pool, state["original"].as_str().unwrap_or_default())
             .await
             .map_err(anyhow::Error::msg)?
         else {
             continue;
         };
-        if d.origin.reference() != key {
+        let Some(target) = d.channel.filter(|_| d.origin.reference() == key) else {
             continue;
-        }
+        };
+        let worker = target.id;
         if state["done"].is_null() && request_stage(&state) < Some(RequestStage::Read) {
             match observe_queued_stage(pool, &d).await {
                 Ok(Some(stage)) => {
@@ -1810,31 +1839,75 @@ async fn check_delegations(
                 && state["late"] != true
                 && state["preview"] == ""
         {
-            let mut update = match finish(pool, &origin, worker, &state).await? {
-                Some(Value::Null) => {
-                    pending = true;
-                    Value::Null
-                }
-                Some(done) => done,
-                None => Value::Null,
+            let root =
+                find_agent_input_receipt(pool, &key, &origin.worker_agent, &[worker.to_string()])
+                    .await?;
+            let outcome = match &root {
+                Some(turn) => finish(pool, &origin, worker, &state, turn.clone()).await?,
+                None => None,
             };
-            if state["done"].is_null()
-                && update["done"].is_null()
-                && state["next_check_at_ms"]
-                    .as_i64()
-                    .is_some_and(|at| at <= now)
+            let awaiting_record = outcome == Some(Value::Null);
+            pending |= awaiting_record;
+            let mut update = outcome.unwrap_or_default();
+            if !awaiting_record
+                && (update["done"].is_null() || update["missing"] == true)
+                && let Some(at) = state["next_check_at_ms"].as_i64()
             {
-                update["overdue"] = json!(true);
+                let sent = state["overdue_count"].as_u64();
+                if at > now && sent.is_none() {
+                    update["overdue_count"] = json!(0);
+                } else if at <= now {
+                    update["overdue"] = json!(true);
+                    if state["silent"] != true
+                        && let Some(sent @ 0..=2) = sent
+                        && state["overdue_after_ms"].as_i64().unwrap_or(at) <= now
+                    {
+                        let missing = state["missing"] == true || update["missing"] == true;
+                        let reason =
+                            overdue_reason(pool, &origin, target, &state, root.as_ref(), missing)
+                                .await?;
+                        update["overdue_reason"] = json!(reason);
+                        if reason.is_some() {
+                            update["overdue_count"] = json!(sent + 1);
+                            update["overdue_after_ms"] = json!(now + (at - started).max(1));
+                        }
+                    }
+                }
             }
             if let Value::Object(fields) = &update
                 && fields.iter().any(|(k, v)| state[k] != *v)
             {
-                if !change(pool, &key, update.clone())
+                use crate::services::message_outbox::{
+                    OutboxMessage,
+                    enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx as enqueue,
+                };
+                let mut tx = pool.begin().await?;
+                if !change(&mut *tx, &key, update.clone())
                     .await
                     .map_err(anyhow::Error::msg)?
                 {
                     continue;
                 }
+                if let Some(reason) = update["overdue_reason"].as_str() {
+                    let ordinal = &update["overdue_count"];
+                    let reason_code = format!("overdue:{}:{ordinal}", wake_key(&origin.id()));
+                    let title = state["title"].as_str().unwrap_or_default();
+                    let content =
+                        format!("위임 기한 경과 ({ordinal}/3) · {reason}\n{title} <#{worker}>");
+                    enqueue(
+                        &mut tx,
+                        OutboxMessage {
+                            target: &format!("channel:{}", origin.requester_channel),
+                            content: &content,
+                            bot: state["requester_provider"].as_str().unwrap_or_default(),
+                            source: "system",
+                            reason_code: Some(&reason_code),
+                            session_key: None,
+                        },
+                    )
+                    .await?;
+                }
+                tx.commit().await?;
                 for (field, value) in fields {
                     state[field] = value.clone()
                 }
@@ -1912,6 +1985,7 @@ async fn check_delegations(
     Ok((count, pending))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn wake_overdue_delegations(
     pool: &PgPool,
     waker: Option<&dyn RequesterWaker>,
@@ -1977,7 +2051,11 @@ pub async fn result_card_loop_with_wakeup(
                 (0, true)
             })
             .1;
-        let next = if pending || !active.is_empty() {
+        let routine_pending = match waker.as_deref() {
+            Some(waker) => waker.refresh_routine_cards(&pool).await.unwrap_or(true),
+            None => false,
+        };
+        let next = if pending || routine_pending || !active.is_empty() {
             RECHECK_DELAY.min(fallback)
         } else {
             fallback

@@ -33,8 +33,11 @@ impl Audience {
     fn named(settings: &DiscordBotSettings, recipient: Option<&str>) -> Option<Self> {
         let owner = settings.owner_user_id.filter(|id| *id != 0)?;
         let recipient = match recipient {
-            Some(id) => (id.parse().ok())
-                .filter(|id| *id != 0 && (*id == owner || settings.allowed_user_ids.contains(id))),
+            Some(id) => crate::domain::decision_options::registered_recipient(
+                owner,
+                &settings.allowed_user_ids,
+                id,
+            ),
             None => Some(owner),
         };
         Some(Self {
@@ -63,9 +66,12 @@ impl Audience {
     }
 }
 
-pub async fn may_receive(shared: &SharedData, recipient: &str) -> bool {
-    Audience::named(&*shared.settings.read().await, Some(recipient))
-        .is_some_and(|a| a.recipient.is_some())
+pub async fn resolve_recipient(
+    shared: &SharedData,
+    recipient: &super::Recipient,
+) -> Result<super::Recipient, &'static str> {
+    let settings = shared.settings.read().await;
+    recipient.resolve(settings.owner_user_id, &settings.allowed_user_ids)
 }
 
 async fn target(http: &Http, request: &RequestRow) -> Result<(GuildId, ChannelId), Error> {
@@ -110,6 +116,9 @@ pub async fn publish(
     request: &RequestRow,
     audience: Audience,
 ) -> Result<(), Error> {
+    if request.scope != request.place {
+        return Ok(());
+    }
     let id = request.request_id;
     let app = ctx
         .http
@@ -183,10 +192,6 @@ pub async fn publish(
     Ok(())
 }
 
-fn silent(payload: &mut Value) {
-    payload["flags"] = json!(payload["flags"].as_u64().unwrap_or_default() | (1 << 12));
-}
-
 async fn publish_dm(
     pool: &PgPool,
     http: &Http,
@@ -205,15 +210,12 @@ async fn publish_dm(
         Err(error) => return Err(error.into()),
     };
     let parts = sections(request, None, "게시 준비 중");
-    let mut payload = json!(layout(
+    let payload = json!(layout(
         request,
         &parts,
         (handles, true),
         discord::CreateAllowedMentions::new()
     )?);
-    if request.scope == "both" {
-        silent(&mut payload);
-    }
     if !requests::claim(pool, id, None, Some(channel.get()), identity, handles).await? {
         return Ok(());
     }

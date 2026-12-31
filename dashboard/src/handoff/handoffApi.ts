@@ -80,7 +80,7 @@ export async function requestHandoff(
   if (action === "screen" && status === 200 && remoteScreen.test(body?.url)) {
     return { remote: body.url, shared: body.shared === true };
   }
-  if (action === "screen" && ["screen_failed", "screen_in_use", "handoff_restart_pending"].includes(body?.error)) {
+  if (action === "screen" && ["screen_failed", "screen_in_use", "handoff_restart_pending", "handoff_other_device"].includes(body?.error)) {
     const told = body.agent_notified === true
       ? say(" 에이전트에게 다시 준비해 달라고 알렸어요.", " The agent was asked to prepare it again.") : "";
     return { blocked: say(body.message, body.message_en ?? "Try again after the restart finishes.") + told };

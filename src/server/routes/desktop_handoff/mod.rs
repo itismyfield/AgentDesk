@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use super::agents_turn_deliver::{deliver_turn_input, resume_status};
 use super::agents_turn_target::resolve_agent_turn_target;
-use super::auth::{HumanInputCaller, from_server, is_tailnet_peer};
+use super::auth::{HumanInputCaller, from_peer_server, is_tailnet_peer};
 use super::respond::present;
 use super::{ApiRouter, AppState, protected_api_domain};
 use crate::cluster_join::tailnet_url;
@@ -424,7 +424,7 @@ async fn create(
         let _guard = desktop.cards.lock().await;
         let mut session = Session {
             card: None,
-            driver: format!("handoff-{hash}"),
+            driver: driver::new_session(),
             pid,
             window_id,
             device: None,
@@ -619,15 +619,25 @@ async fn open_screen(
         return frame(state, peer, headers, sessions, Path(id)).await;
     }
     let forwarded = forwarding::is_forwarded_request(&headers);
-    if !(forwarded && from_server(&state.config, &headers))
-        && !is_tailnet_peer(Some(direct_peer(&headers, peer)?))
-    {
-        return Err(Forbidden);
-    }
+    let socket = peer.as_ref().map(|Extension(ConnectInfo(peer))| *peer);
+    let device = if forwarded && from_peer_server(&state, &headers, socket).await {
+        None
+    } else {
+        let peer = direct_peer(&headers, peer)?;
+        if !is_tailnet_peer(Some(peer)) {
+            return Err(Forbidden);
+        }
+        Some(peer.ip().to_canonical().to_string())
+    };
     let pool = state.pg_pool_ref().ok_or(Unavailable)?;
     let card = shared_config::remote_handoff(pool, &hash)
         .await?
         .ok_or(Closed)?;
+    if let Some(device) = device
+        && !shared_config::bind_remote_handoff(pool, &hash, &device).await?
+    {
+        return Err(HandoffError::OtherDevice);
+    }
     let context = forwarding::ForwardCallerContext::from(&*state);
     let local = context.cluster_instance_id.as_deref();
     let owner = card[3].as_str().or(local);

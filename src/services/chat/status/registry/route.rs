@@ -130,3 +130,6 @@ async fn remote_channel_settings_route_keeps_thread_and_owner_boundaries() {
     }
     assert_eq!(launch().await, (saved.0, None));
 }
+
+#[path = "thread_mode_tests.rs"]
+mod thread_mode_tests;

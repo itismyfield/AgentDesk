@@ -431,17 +431,10 @@ fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Com
     Ok(command)
 }
 
-fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), &'static str> {
-    let Some(rules) = &by.landing_rules else {
+fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), String> {
+    let Some(rules) = run.executor.landing_rules(by) else {
         return Ok(());
     };
-    if !run
-        .executor
-        .tool()
-        .is_some_and(|name| rules.tools.contains(name))
-    {
-        return Ok(());
-    }
     let declared = open.case.spec.input.get("landing_metrics");
     let Some(declared) = declared.filter(|declared| !declared.is_null()) else {
         return Ok(());
@@ -453,7 +446,7 @@ fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), &'
         .collect::<Option<_>>()
         .ok_or("landing_metrics_invalid")?;
     if metrics.len() != listed.len() {
-        return Err("landing_metrics_invalid");
+        return Err("landing_metrics_invalid".to_owned());
     }
     if metrics.is_empty() {
         return Ok(());
@@ -466,7 +459,7 @@ fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), &'
         .filter(|reference| reference.stage == stage && reference.output == output)
         .collect();
     if refs.is_empty() {
-        return Err("landing_measurement_target_missing");
+        return Err("landing_measurement_target_missing".to_owned());
     }
     let target = |id: &str| open.case.definition.stage(id).and_then(Stage::judges);
     let proof = open
@@ -492,34 +485,31 @@ fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), &'
         || proof.revoked_at.is_some()
         || runs::registered(by, proof).is_none()
     {
-        return Err("landing_verifier_not_passed");
+        return Err("landing_verifier_not_passed".to_owned());
     }
     let report = proof
         .verdict
         .as_ref()
         .ok_or("landing_measurement_missing")?;
     if report.passing != proof.input.candidates {
-        return Err("landing_verifier_not_passed");
+        return Err("landing_verifier_not_passed".to_owned());
     }
     validate_measurements(&report.report["measures"], &metrics)
 }
 
-fn validate_measurements(measures: &Value, metrics: &BTreeSet<&str>) -> Result<(), &'static str> {
+fn validate_measurements(measures: &Value, metrics: &BTreeSet<&str>) -> Result<(), String> {
     if measures["production_scale"] != true
         || !measures["workload_size"]
             .as_u64()
             .is_some_and(|size| size > 0)
     {
-        return Err("landing_production_scale_missing");
+        return Err("landing_production_scale_missing".to_owned());
     }
-    let pairs = measures["before_after"]
-        .as_object()
-        .ok_or("landing_numbers_missing")?;
     for name in metrics {
-        let pair = pairs.get(*name).ok_or("landing_numbers_missing")?;
+        let pair = &measures["before_after"][*name];
         for field in ["before", "after"] {
             if !pair[field].as_f64().is_some_and(f64::is_finite) {
-                return Err("landing_numbers_missing");
+                return Err(format!("landing_numbers_missing: {name}.{field}"));
             }
         }
     }

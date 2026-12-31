@@ -55,8 +55,20 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
     }
 }
 
-#[derive(Clone, Default)]
-pub struct AcpSink(pub Arc<Mutex<Vec<String>>>);
+#[derive(Clone)]
+pub struct AcpSink(pub Arc<Mutex<Vec<String>>>, u64);
+
+impl AcpSink {
+    pub fn for_channel(channel: u64) -> Self {
+        Self(Arc::default(), channel)
+    }
+}
+
+impl Default for AcpSink {
+    fn default() -> Self {
+        Self::for_channel(833_900_001)
+    }
+}
 
 impl Transport for AcpSink {
     fn bot(&self) -> Option<NonZeroU64> {
@@ -64,7 +76,7 @@ impl Transport for AcpSink {
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
-        assert_eq!(channel, 833_900_001);
+        assert_eq!(channel, self.1);
         let mut messages = self.0.lock().unwrap();
         messages.push(piece.payload.clone());
         Post::Created(NonZeroU64::new(833_900_008 + messages.len() as u64).unwrap())
@@ -75,12 +87,12 @@ impl Transport for AcpSink {
         channel: u64,
         _: Option<NonZeroU64>,
     ) -> Result<Vec<Evidence>, String> {
-        assert_eq!(channel, 833_900_001);
+        assert_eq!(channel, self.1);
         Ok(Vec::new())
     }
 
     async fn check_history_access(&self, channel: u64) -> Result<(), String> {
-        assert_eq!(channel, 833_900_001);
+        assert_eq!(channel, self.1);
         Ok(())
     }
 }
@@ -259,4 +271,107 @@ pub async fn check_unread_steering(
         .unwrap();
     let held = (drive.handoff)(front).await.map_err(String::from);
     assert_eq!(held, Err(r#"NotSent("acp_turn_running")"#.into()));
+}
+
+use crate::services::chat::agy_delivery::{
+    TurnLease, projection::AgyProjection, recovery_ports::ChannelLeases,
+};
+use crate::services::tui_o::{ownership, store::agy_delivery::TurnKey};
+
+pub async fn send_fresh_prompt(
+    root: &std::path::Path,
+    turn: TurnKey,
+    fresh: uuid::Uuid,
+    text: &str,
+) -> (std::path::PathBuf, crate::services::agy_acp::relay::Header) {
+    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
+
+    let dir = root.join(format!("r{:x}", fresh.as_u64_pair().0));
+    let header = Header::new(turn.destination.get(), fresh, "fixture".into());
+    let relay = Relay::create(&dir, header.clone()).unwrap();
+    let child = acp_child(fresh, &["fresh answer"], &root.join("acp-received"));
+    let running = tokio::spawn(relay.run(child));
+    let mut controller = Controller::attach(&dir, &header).await.unwrap();
+    let cause = controller
+        .intent(output::prompt_intent(turn))
+        .await
+        .unwrap()
+        .start;
+    let prompt = json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
+            "sessionId":fresh,"prompt":[{"type":"text","text":text}]}});
+    controller
+        .accept(Action {
+            key: output::prompt_action(turn),
+            cause,
+            members: Vec::new(),
+            direction: Direction::Request,
+            rpc_id: Some(1.into()),
+            raw: format!("{prompt}\n").into_bytes(),
+        })
+        .await
+        .unwrap();
+    let cause = controller
+        .intent(json!({"kind":"complete_fixture"}))
+        .await
+        .unwrap()
+        .start;
+    let done = json!({"jsonrpc":"2.0","method":"fixture/complete"});
+    if let Err(error) = controller
+        .accept(Action {
+            key: "fixture-complete".into(),
+            cause,
+            members: Vec::new(),
+            direction: Direction::Notification,
+            rpc_id: None,
+            raw: format!("{done}\n").into_bytes(),
+        })
+        .await
+    {
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+    running.await.unwrap().unwrap();
+    (dir, header)
+}
+
+pub async fn deliver_fresh_prompt(
+    root: &std::path::Path,
+    turn: TurnKey,
+    fresh: uuid::Uuid,
+    text: &str,
+    wire: &AcpSink,
+    projection: &AgyProjection,
+) {
+    use crate::services::chat::agy_delivery::{LiveReplay, recover_custody};
+    use crate::services::session_host::HostRecovery;
+
+    let gate = ownership::gate(projection.0.provider.as_str());
+    let channel = turn.destination.get();
+    let lease = TurnLease {
+        key: turn,
+        revision: NonZeroU64::MIN,
+    };
+    LiveReplay::reserve_for_test(
+        root,
+        &gate,
+        gate.current().epoch().unwrap(),
+        lease,
+        (fresh, &[], None),
+    );
+    let (dir, header) = send_fresh_prompt(root, turn, fresh, text).await;
+    let leases = ChannelLeases::from_shared(projection.0.clone());
+    for _ in 0..2 {
+        assert!(
+            recover_custody(
+                root,
+                channel,
+                (&dir, &header, Some(HostRecovery::Gone), None),
+                &gate,
+                wire,
+                &leases,
+                projection
+            )
+            .await
+            .unwrap()
+        );
+    }
 }

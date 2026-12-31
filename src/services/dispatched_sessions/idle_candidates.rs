@@ -24,7 +24,8 @@ use crate::services::session_forwarding::{
     resolve_forward_target, trusted_request,
 };
 use crate::services::session_host::idle_cleanup::{
-    HostedIdlePort, confirm_idle_cleanup_key_pg, eligible_hosted_pg, idle_cleanup_support,
+    HostedIdlePort, IdleRefusal, confirm_idle_cleanup_key_pg, eligible_hosted_pg,
+    idle_cleanup_support,
 };
 use crate::services::session_host::operation_policy::HOSTED_IDLE_POLICY;
 
@@ -280,7 +281,7 @@ async fn cleanup_with_context(
         Err(reply) => return reply,
     }
     let channel = runtime_channel_id.as_deref().unwrap_or(session_key);
-    let preserve = |reason| preserved(pool, session_key, channel, reason);
+    let preserve = |reason| preserved(pool, session_key, channel, (reason, None));
     if !primary {
         return preserve("session_occupied_or_recent").await;
     }
@@ -299,11 +300,11 @@ async fn cleanup_with_context(
     let Some(port) = hosted else {
         return preserve("idle_runtime_unavailable").await;
     };
-    if let Err(reason) = port
+    if let Err(refusal) = port
         .terminate_idle(pool.clone(), current_key.clone(), guard)
         .await
     {
-        return preserve(reason).await;
+        return preserved(pool, session_key, channel, refusal).await;
     }
     (
         StatusCode::OK,
@@ -320,7 +321,7 @@ async fn preserved(
     pool: &PgPool,
     session_key: &str,
     channel: &str,
-    reason: &'static str,
+    (reason, detail): IdleRefusal,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let last_seen = dispatched_sessions_db::session_last_seen_unix_nanos_pg(pool, session_key)
         .await
@@ -328,7 +329,7 @@ async fn preserved(
     crate::services::observability::record_idle_cleanup_preserved(
         session_key,
         channel,
-        reason,
+        (reason, detail.as_deref()),
         runtime_activity_age_minutes(last_seen, now_unix_nanos()),
     );
     (

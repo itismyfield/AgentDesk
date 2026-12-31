@@ -18,6 +18,12 @@ mod cards;
 pub mod plan;
 
 pub type Hash = [u8; 32];
+
+pub fn hash(text: &str) -> Hash {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).into()
+}
+
 pub(super) const DIR: &str = "agy-delivery";
 pub const READABLE_VERSIONS: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 pub const SPEECH_PIECE: usize = 1 << 31;
@@ -88,6 +94,8 @@ fn is_zero(bytes: &usize) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recorded {
+    #[serde(skip)]
+    pub display: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steered: Vec<u64>,
     pub terminal: Terminal,
@@ -102,9 +110,14 @@ pub struct Recorded {
     pub tool_spans: Vec<crate::services::agy_acp::protocol::RecordedToolSpan>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thoughts: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_start: Option<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permission_timeout: bool,
 }
 
 pub struct PlanStamp<'a> {
+    accepted: Option<chrono::DateTime<chrono::Utc>>,
     pub key: TurnKey,
     pub fingerprint: Hash,
     pub legacy_fingerprint: Hash,
@@ -678,9 +691,21 @@ impl<'a> Journal<'a> {
         {
             return Err(damage("agy seal differs from admitted live source"));
         }
+        if let Some(display) = &plan.recorded.display {
+            let bytes = serde_json::to_vec(&(plan.fingerprint, hash(display), display))?;
+            durable::replace_private(&self.path.with_extension("display"), &bytes)?;
+        }
         self.commit(|state| {
             if let Some(live) = &mut state.live {
                 live.screen_inputs = inputs.to_vec();
+                use crate::services::turn_summary_line::quota::legacy_started;
+                if let Some(source) = &mut live.transcript
+                    && let Some(at) = plan.accepted
+                    && let Some(start) = legacy_started(&source.started_at)
+                    && start.timestamp() == at.timestamp()
+                {
+                    source.started_at = at.to_rfc3339();
+                }
             }
             state.version = plan.version;
             state.last_seq = plan.last_seq;
@@ -795,6 +820,25 @@ impl<'a> Journal<'a> {
 }
 
 fn read_state(path: &Path) -> Result<Option<State>, StoreError> {
+    let Some(mut state) = read_record::<State>(path)? else {
+        return Ok(None);
+    };
+    if let Some(recorded) = &mut state.recorded
+        && let Terminal::Done { body, posted, .. } = &recorded.terminal
+        && body.get(*posted..).is_some_and(|s| s.contains(['|', '[']))
+        && let Some((key, checksum, display)) =
+            read_record::<(Hash, Hash, String)>(&path.with_extension("display"))?
+        && key == state.fingerprint
+    {
+        if hash(&display) != checksum {
+            return Err(damage("agy answer display checksum mismatch"));
+        }
+        recorded.display = Some(display);
+    }
+    Ok(Some(state))
+}
+
+fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, StoreError> {
     #[cfg(unix)]
     {
         match fs::symlink_metadata(path) {

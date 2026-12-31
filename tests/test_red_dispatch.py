@@ -51,7 +51,8 @@ class RedDispatch(unittest.TestCase):
             head = git("rev-parse", "HEAD")
             report = Path(directory, "red-result.json")
             with patch.dict(os.environ, GITHUB_SHA=head, GITHUB_RUN_ID="13"), redirect_stdout(io.StringIO()), \
-                    patch.object(history.subprocess, "Popen", runner):
+                    patch.object(history.subprocess, "Popen", runner), \
+                    patch.object(history, "changed_checks", return_value=[], create=True):
                 rc = history.run_red("--changed", report)
             self.assertEqual(rc, int(bool(status)))
             result = json.loads(report.read_text())
@@ -143,6 +144,74 @@ mod suite {
                 git("fetch", "-q", "--depth=8", "origin", "+refs/heads/main:refs/remotes/origin/main")
                 self.assertEqual(git("merge-base", "origin/main", "HEAD"), base)
                 run(["added::fresh"])
+
+    def test_changed_run_fails_on_the_lint_and_fast_checks_ci_applies(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=test", "-c", "user.email=test@local",
+                                            *args], text=True).strip()
+
+        def commit():
+            git("add", ".")
+            git("commit", "-qm", "change")
+            return git("rev-parse", "HEAD")
+
+        popen = subprocess.Popen
+
+        def run(*, warned=(), formatted=True):
+            def runner(cmd, **kwargs):
+                if cmd[0] != "cargo":
+                    return popen(cmd, **kwargs)
+                events = [dict(reason="compiler-message", manifest_path=str(Path("Cargo.toml").resolve()),
+                               target=dict(kind=["lib"], src_path=str(Path("src/lib.rs").resolve())),
+                               message=dict(level="warning", code=dict(code="clippy::type_complexity"), spans=[
+                                   dict(is_primary=True, file_name="src/lib.rs", line_start=line, line_end=line,
+                                        column_start=1, column_end=5)])) for line in warned]
+                events.append(dict(reason="build-finished", success=True))
+                proc = MagicMock()
+                proc.__enter__.return_value = proc
+                proc.stdout = io.BytesIO("\n".join(map(json.dumps, events)).encode() if cmd[1] == "clippy" else b"")
+                proc.returncode = proc.wait.return_value = int(cmd[1] == "fmt" and not formatted)
+                return proc
+
+            report = Path(directory, "red-result.json")
+            with patch.dict(os.environ, GITHUB_SHA=git("rev-parse", "HEAD")), redirect_stdout(io.StringIO()), \
+                    patch.object(history.subprocess, "Popen", runner):
+                rc = history.run_red("--changed", report)
+            result = json.loads(report.read_text())
+            self.assertEqual(result["rc"], rc)
+            return rc, result["log"]
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory, "repo")
+            (repo / "src").mkdir(parents=True)
+            (repo / "scripts").mkdir()
+            with chdir(repo):
+                git("init", "-q", "-b", "main")
+                Path("Cargo.toml").write_text('[package]\nname = "sample"\nversion = "0.1.0"\n')
+                source = Path("src/lib.rs")
+                source.write_text("fn old() {}\n")
+                checks = Path("scripts/ci-script-checks.sh")
+                checks.write_text('[ "$1" = --fast ]\n')
+                base = commit()
+                git("update-ref", "refs/remotes/origin/main", base)
+                git("checkout", "-qb", "lane")
+                Path("scripts/probe.py").write_text("# probe\n")
+                commit()
+                self.assertEqual(run(formatted=False)[0], 1)
+                source.write_text("fn old() {}\nfn fresh() {}\n")
+                commit()
+                self.assertEqual(run()[0], 0)
+                self.assertEqual(run(warned=[1])[0], 0)
+                rc, log = run(warned=[2])
+                self.assertEqual(rc, 1)
+                self.assertIn("CLIPPY_DIFF_WARN src/lib.rs:2 [clippy::type_complexity]", log)
+                self.assertEqual(run(formatted=False)[0], 1)
+                checks.write_text(f'[ "$1 $TEST_LANE_BASELINE_REF" = "--fast {base}" ] || exit 2\n'
+                                  'echo "FAILED_CHECKS: Portable deployable path lint"\nexit 1\n')
+                commit()
+                rc, log = run()
+                self.assertEqual(rc, 1)
+                self.assertIn("FAILED_CHECKS: Portable deployable path lint", log)
 
     def test_nextest_verdict_artifact(self):
         failure = """Nextest run ID x with nextest profile: default

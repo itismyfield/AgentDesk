@@ -117,13 +117,13 @@ async fn i8117_attention_survives_expiry_and_concurrent_loggers_pg() {
         .await
         .unwrap();
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
-    for run in 0..2 {
+    let fail = async || {
         let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
         store
             .fail_run(&claimed.run_id, "failure fixture", None, None)
             .await
             .unwrap();
-        let outcome = RoutineRunOutcome {
+        RoutineRunOutcome {
             run_id: claimed.run_id,
             routine_id: routine.id.clone(),
             script_ref: routine.script_ref.clone().unwrap(),
@@ -131,7 +131,13 @@ async fn i8117_attention_survives_expiry_and_concurrent_loggers_pg() {
             status: "failed".into(),
             result_json: None,
             error: Some("failure fixture".into()),
-        };
+        }
+    };
+    for run in 0..2 {
+        let outcome = fail().await;
+        if run == 1 {
+            fail().await;
+        }
         logger.log_run_outcome(&store, &outcome).await;
         sqlx::query("UPDATE message_outbox SET created_at=NOW()-INTERVAL '10 minutes', dedupe_expires_at=CASE WHEN dedupe_expires_at IS NULL THEN NULL ELSE NOW()-INTERVAL '1 second' END WHERE source='routine-runtime'")
             .execute(&pool).await.unwrap();
@@ -151,8 +157,11 @@ async fn i8117_attention_survives_expiry_and_concurrent_loggers_pg() {
         assert_eq!(
             count,
             run + 1,
-            "same run attention survives TTL expiry; a new run gets its own row"
+            "same run attention survives TTL expiry; a new failure streak gets its own row"
         );
+        let recovered = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+        let finished = store.finish_run(&recovered.run_id, None, None, None, None);
+        assert!(finished.await.unwrap());
     }
     pool.close().await;
     db.drop().await;
@@ -274,7 +283,17 @@ async fn i8117_failed_paused_notices_are_safe_and_nonturn_pg() {
             "one notice per run"
         );
         let (text, reason) = notices.last().unwrap();
-        assert!(text.contains("대시보드의 ‘루틴’ 화면"), "{text}");
+        assert_eq!(
+            text.contains("대시보드의 ‘루틴’ 화면"),
+            status == "paused",
+            "{text}"
+        );
+        if status == "failed" {
+            assert!(
+                text.starts_with("### failed\n실행에 실패했어요.\n실패 이유: 알 수 없어요."),
+                "{text}"
+            );
+        }
         for raw in [
             "raw-error-fixture",
             "raw-preview-fixture",

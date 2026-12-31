@@ -223,6 +223,7 @@ impl Case {
                 run.revoked_at = Some(self.now);
                 again.push(run.clone());
                 self.strike(made, Failure::new(Some(by.id), reason));
+                self.reopen_merge(made, Some(by.id));
             }
         }
         let restarts = again.into_iter().map(|run| {
@@ -259,18 +260,26 @@ impl Case {
         let open = run.open() && (outcome != Outcome::NotStarted || run.state == State::Reserved);
         if open {
             run.evidence["error"] = json!(reason);
-            let skip = run.kind == Kind::Skip && outcome == Outcome::Errored;
-            self.close(index, if skip { Outcome::NotSkipped } else { outcome });
+            let outcome = match (run.kind, outcome) {
+                (Kind::Skip, Outcome::Errored) => Outcome::NotSkipped,
+                (Kind::Work, Outcome::Errored) if self.spec.input.get("lane").is_some() => {
+                    Outcome::Stopped
+                }
+                _ => outcome,
+            };
+            self.close(index, outcome);
         }
         Ok(open)
     }
 
     pub fn redo(&mut self, stage: &str, key: &str, reason: &str) -> Result<Uuid, Refusal> {
+        self.adopt_merge();
         let maker = self.definition.stage(stage);
         let maker = maker.filter(|stage| stage.maker().is_some());
         let made = maker.and_then(|_| self.board().made(stage, key));
         let made = made.ok_or_else(|| Refusal::new("nothing_to_redo", stage))?;
         self.strike(made, Failure::new(None, reason));
+        self.reopen_merge(made, None);
         let restart = (stage.to_owned(), key.to_owned(), self.last(stage, key));
         let run = &mut self.runs[made];
         run.revoked_at = run.accepted_by.map(|_| self.now);

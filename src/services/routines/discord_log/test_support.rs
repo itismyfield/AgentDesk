@@ -95,7 +95,7 @@ mod tests {
                             Arc::new(()),
                             |_, _, _, _| panic!("no thread creation expected"),
                             |_| panic!("no parent read expected"),
-                            |_| panic!("no thread reopening expected"),
+                            |_, _| panic!("no thread edit expected"),
                             |_| panic!("no category check expected"),
                             |_, _| panic!("no notice expected"),
                         ))
