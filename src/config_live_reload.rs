@@ -443,33 +443,29 @@ mod tests {
         let _guard = global_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agentdesk.yaml");
-        for yaml in [
-            "discord: {}",
-            "discord: {channel_ai_switch: false}",
-            "discord: {channel_ai_switch: []}",
-        ] {
-            write(&path, yaml);
+        let yaml = |discord: &str| format!("server:\n  port: 8791\ndiscord: {{{discord}}}\n");
+        for discord in ["", "channel_ai_switch: false", "channel_ai_switch: []"] {
+            write(&path, &yaml(discord));
             let config = crate::config::load_from_path(&path).unwrap();
             assert!(config.discord.channel_ai_switch.is_empty());
             install(config);
         }
-        write(&path, "discord: {channel_ai_switch: [test-left]}");
+        write(&path, &yaml("channel_ai_switch: [test-left]"));
         assert!(matches!(
             reload_from_path(&path, writer_boot),
             ReloadOutcome::Applied { .. }
         ));
         assert_eq!(current().unwrap().discord.channel_ai_switch, ["test-left"]);
-        write(&path, "discord: {channel_ai_switch: true}");
-        let error = serde_yaml::from_str::<Config>("discord: {channel_ai_switch: true}")
-            .err()
-            .unwrap();
+        let invalid = yaml("channel_ai_switch: true");
+        write(&path, &invalid);
+        let error = serde_yaml::from_str::<Config>(&invalid).err().unwrap();
         assert!(error.to_string().contains("agent IDs"));
         assert!(matches!(
             reload_from_path(&path, writer_boot),
             ReloadOutcome::Rejected { .. }
         ));
         assert_eq!(current().unwrap().discord.channel_ai_switch, ["test-left"]);
-        write(&path, "discord: {channel_ai_switch: []}");
+        write(&path, &yaml("channel_ai_switch: []"));
         assert!(matches!(
             reload_from_path(&path, writer_boot),
             ReloadOutcome::Applied { .. }
