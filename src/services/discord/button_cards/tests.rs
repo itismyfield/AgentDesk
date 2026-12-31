@@ -314,6 +314,12 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
                 let interactive = sample().snapshot();
                 let refused = post(&registry, &f.pool, ChannelId::new(860301), &interactive, Some("notify"), None).await;
                 assert!(matches!(refused, Err(PostError::InteractiveBotMismatch)));
+                let mut long = question();
+                let nodes = long["createSurface"]["components"].as_array_mut().unwrap();
+                nodes[0]["children"].as_array_mut().unwrap().push(json!("long"));
+                nodes.push(json!({"id":"long","component":"Text","text":"가".repeat(4001)}));
+                let refused = post(&registry, &f.pool, ChannelId::new(860301), &long, Some("notify"), None).await;
+                assert!(matches!(refused, Err(PostError::InteractiveBotMismatch)));
                 assert!(sent.lock().unwrap().sent_paths.is_empty());
                 post(&registry, &f.pool, ChannelId::new(860301), &card, Some("notify"), None).await.unwrap();
                 assert_eq!(sent.lock().unwrap().sent_paths, ["/api/v10/channels/860301/messages"]);
@@ -375,6 +381,51 @@ fn only_own_bot_posts_in_a_verified_thread_can_be_deleted_pg() {
             f.finish().await;
         });
     });
+}
+
+#[tokio::test]
+async fn owned_delete_follows_card_answerability_pg() {
+    let ended = Some(chrono::Utc::now() - chrono::Duration::minutes(1));
+    let kept = Err((Code::CONFLICT, "awaiting_input"));
+    for (split, until, foreign, expected) in [
+        (true, None, false, kept),
+        (true, ended, false, Ok(())),
+        (false, None, false, kept),
+        (false, ended, false, Ok(())),
+        (false, ended, true, kept),
+    ] {
+        let f = fixture().await;
+        let mut card = question();
+        if split {
+            let nodes = card["createSurface"]["components"].as_array_mut().unwrap();
+            nodes[0]["children"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("long"));
+            nodes.push(json!({"id":"long","component":"Text","text":"가".repeat(4001)}));
+        }
+        let start = f.mock.lock().unwrap().sent.len();
+        let at = (ChannelId::new(42), ChannelId::new(41));
+        let agent = ("relay", "claude");
+        let posted = publish(&f.pool, &f.http, at, agent, &card, (None, until))
+            .await
+            .unwrap();
+        assert_eq!(posted["fallback"], split);
+        let id = posted["message_ids"][0].as_str().unwrap();
+        {
+            let mut mock = f.mock.lock().unwrap();
+            let mut parts = vec![mock.sent[start]["components"].clone()];
+            if foreign {
+                parts.push(json!([{"custom_id":"allow"}]));
+            }
+            mock.originals.push(json!({"id":id,"channel_id":"42",
+                "author":{"bot":true,"id":"99"},"components":parts}));
+        }
+        let message = MessageId::new(id.parse().unwrap());
+        let deleted = super::owned_messages::delete_verified(&f.http, &f.pool, at.0, message).await;
+        assert_eq!(deleted, expected, "{split} {until:?} {foreign}");
+        f.finish().await;
+    }
 }
 
 impl Fixture {

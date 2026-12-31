@@ -411,6 +411,9 @@ async fn publish_card(
     let fallback = rendered.is_err();
     let all = surface.unbounded(token, 0).map_err(PostError::Invalid)?;
     let controls = !all.controls.is_empty();
+    if controls && bot.is_some_and(|name| !bot_http::bot_names_match(provider, name)) {
+        return Err(PostError::InteractiveBotMismatch);
+    }
     let keep = async |message: u64| {
         let shown = resend.is_none().then_some(cards::Shown {
             kind: if controls { "card" } else { "view" },
@@ -430,9 +433,6 @@ async fn publish_card(
     };
     match rendered {
         Ok(rendered) => {
-            if controls && bot.is_some_and(|name| !bot_http::bot_names_match(provider, name)) {
-                return Err(PostError::InteractiveBotMismatch);
-            }
             let message = if rendered.charts.is_empty() {
                 send(json!(rendered.message)).await?
             } else {
