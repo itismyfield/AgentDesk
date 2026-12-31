@@ -2044,6 +2044,7 @@ esac
         let _runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
         let bot = card_bot(&registry).await;
         let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        let _wakeup = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let _allowed = allow_loopback_for_test(address);
