@@ -107,6 +107,10 @@ async fn check_lane(provider: &str, output: &str) {
     let (marker, rest) = output.split_at(3);
     stream.observe_update_for_test(&chunk("final", marker));
     stream.observe_update_for_test(&chunk("final", rest));
+    stream.observe_update_for_test(&json!({
+        "sessionUpdate":"tool_call", "toolCallId":"last", "kind":"read",
+        "title":"Read", "status":"completed"
+    }));
     let events = TranscriptMetadata::completed_events_for_test(&stream);
     persist_turn_db(
         Some(pool),
