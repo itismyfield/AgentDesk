@@ -484,6 +484,14 @@ impl Exclusions {
             })
     }
 
+    fn card_exclusions(&self) -> impl Iterator<Item = (Prefix, &Arc<CardKey>)> {
+        self.card_calls.iter().flat_map(|(&scope, calls)| {
+            calls
+                .iter()
+                .filter_map(move |(key, excluded)| excluded.then_some((scope, key)))
+        })
+    }
+
     fn result_keys(&self, include: fn(&str) -> bool) -> impl Iterator<Item = UnitKey> {
         self.results
             .iter()
@@ -507,12 +515,7 @@ impl Exclusions {
     pub(super) fn keys(&self) -> impl Iterator<Item = UnitKey> {
         self.text_entries()
             .map(|(key, _)| key.into_owned())
-            .chain(self.card_calls.iter().flat_map(|(&scope, calls)| {
-                calls
-                    .iter()
-                    .filter(|(_, excluded)| *excluded)
-                    .map(move |(key, _)| key.unit(scope))
-            }))
+            .chain(self.card_exclusions().map(|(scope, key)| key.unit(scope)))
             .chain(self.result_keys(|_| true))
     }
 }
@@ -606,6 +609,20 @@ impl LedgerState {
             .map(|(&scope, calls)| (scope, calls.len()))
     }
 
+    pub fn card_tool_keys(&self) -> BTreeSet<UnitKey> {
+        self.card_tools()
+            .map(|(scope, call)| call.unit(scope))
+            .collect()
+    }
+
+    pub(in crate::services::tui_o) fn card_tools(
+        &self,
+    ) -> impl Iterator<Item = (Prefix, &Arc<CardKey>)> {
+        self.excluded
+            .card_exclusions()
+            .filter(|(_, key)| key.is_tool_name())
+    }
+
     pub fn non_card_tool_keys(&self) -> BTreeSet<UnitKey> {
         let excluded = self
             .excluded
@@ -665,5 +682,15 @@ impl LedgerState {
             )
             .filter(|key| matches!(key.kind, UnitKind::Body | UnitKind::Tool))
             .map(UnitKeyRef::unit_hash)
+    }
+
+    pub fn summary_disposed_unit_hashes(&self) -> BTreeSet<u64> {
+        self.summary_text_and_piece_hashes()
+            .chain(
+                self.excluded
+                    .card_exclusions()
+                    .map(|(scope, key)| UnitKeyRef::from(&key.unit(scope)).unit_hash()),
+            )
+            .collect()
     }
 }

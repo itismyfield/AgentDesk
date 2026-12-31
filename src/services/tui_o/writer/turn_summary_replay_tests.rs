@@ -6,7 +6,7 @@ fn deriver(writer: &mut Writer) -> UnitDeriver {
     let ledger = writer.store().ledger();
     UnitDeriver::new(CHANNEL, ShadowProvider::Claude).with_turn_summary(pieces::SummaryInputs {
         turn_marks: ledger.summary_turn_marks(),
-        disposed: ledger.summary_text_and_piece_hashes().collect(),
+        disposed: ledger.summary_disposed_unit_hashes(),
         context_window: Some(1000),
     })
 }

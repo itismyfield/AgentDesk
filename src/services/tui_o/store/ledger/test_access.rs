@@ -6,30 +6,12 @@ use chrono::{DateTime, Utc};
 use super::{LedgerEntry, LedgerLine, LedgerState, StoreError};
 
 impl LedgerState {
-    pub fn summary_hashes_for_test(&self) -> std::collections::BTreeSet<u64> {
-        self.summary_text_and_piece_hashes().collect()
-    }
-
     pub fn starting_at_for_test(initial_anchor: u64) -> Self {
         Self::starting_at(initial_anchor)
     }
 
     pub fn apply_for_test(&mut self, at: DateTime<Utc>, entry: LedgerEntry) {
         self.apply(at, entry);
-    }
-
-    pub(in crate::services::tui_o) fn card_tool_keys(
-        &self,
-    ) -> std::collections::BTreeSet<super::UnitKey> {
-        self.card_snapshot()
-            .iter()
-            .flat_map(|(&scope, calls)| {
-                calls
-                    .iter()
-                    .filter(|(key, excluded)| *excluded && key.is_tool_name())
-                    .map(move |(key, _)| key.unit(scope))
-            })
-            .collect()
     }
 
     pub fn excluded_count_for_test(&self) -> usize {
