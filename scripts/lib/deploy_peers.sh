@@ -151,7 +151,7 @@ _cleanup_peer_binary() {
         "$ADK_REL/bin/.peer-transfer."??????)
             [ "${directory%/*}" = "$ADK_REL/bin" ] || return 0
             [ ! -L "$directory" ] || return 0
-            rm -f "$directory/agentdesk" "$directory/manifest.json" 2>/dev/null || true
+            rm -f "$directory/agentdesk" "$directory/manifest.json" "$directory/dashboard.zip" 2>/dev/null || true
             rmdir "$directory" 2>/dev/null || true
             ;;
     esac
@@ -190,14 +190,17 @@ _peer_binary_platform"
     PEER_BINARY_FAILURE="local signature or manifest failed"
     signature="$(_peer_binary_signature "$DEPLOY_PEER_BINARY_SOURCE")" || return 1
     local_dir="$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-peer-manifest.XXXXXX")" || return 1
-    if ! python3 - "$DEPLOY_PEER_BINARY_SOURCE" "$local_dir/manifest.json" "$sha" "$platform" "$signature" "$DEPLOY_BUILD_PROFILE" "$SCRIPT_DIR" <<'PY'
+    local dashboard="${DASHBOARD_SOURCE:-$REPO/dashboard/dist}"
+    PEER_BINARY_FAILURE="dashboard or binary manifest creation failed"
+    if ! python3 - "$DEPLOY_PEER_BINARY_SOURCE" "$local_dir/manifest.json" "$sha" "$platform" "$signature" "$DEPLOY_BUILD_PROFILE" "$SCRIPT_DIR" "$dashboard" <<'PY'
 import hashlib
 import json
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
-binary, output, sha, platform, signature, profile, scripts = sys.argv[1:]
+binary, output, sha, platform, signature, profile, scripts, dashboard = sys.argv[1:]
 sys.path.insert(0, scripts)
 from release_source import sidecar, verified
 digest = hashlib.sha256()
@@ -212,13 +215,24 @@ if witness is not None and witness["source_sha"] == sha and witness["sha256"] ==
     manifest["running_source"] = witness
 subprocess.run([binary, 'build-info'], check=True, timeout=30,
                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+dist = Path(dashboard)
+if not (dist / 'index.html').is_file():
+    sys.exit(f"Missing dashboard: {dist}/index.html")
+archive = Path(output).with_name("dashboard.zip")
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+    for path in dist.rglob("*"):
+        if path.is_symlink():
+            sys.exit(f"Unexpected dashboard symlink: {path}")
+        if path.is_file():
+            bundle.write(path, path.relative_to(dist))
+manifest["dashboard_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
 Path(output).write_text(json.dumps(manifest) + '\n')
 print(f"▸ [peer-binary] source={sha} sha256={manifest['sha256']} size={manifest['size']}")
 PY
     then
-        rm -f "$local_dir/manifest.json"
+        rm -f "$local_dir/manifest.json" "$local_dir/dashboard.zip"
         rmdir "$local_dir" 2>/dev/null || true
-        return 1
+        return 2
     fi
     PEER_BINARY_FAILURE="transfer failed"
     command="mkdir -p $(printf '%q' "$peer_root/bin") && mktemp -d $(printf '%q' "$peer_root/bin/.peer-transfer.XXXXXX")"
@@ -226,7 +240,11 @@ PY
         && [[ "$remote_dir" == "$peer_root/bin/.peer-transfer."?????? ]]; then
         started="$SECONDS"
         scp -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$DEPLOY_PEER_BINARY_SOURCE" "$peer:$remote_dir/agentdesk" \
-            && scp -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$local_dir/manifest.json" "$peer:$remote_dir/manifest.json" || rc=$?
+            && scp -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$local_dir/manifest.json" "$peer:$remote_dir/manifest.json" || rc=1
+        if [ "$rc" = 0 ] && ! scp -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$local_dir/dashboard.zip" "$peer:$remote_dir/dashboard.zip"; then
+            PEER_BINARY_FAILURE="dashboard transfer failed"
+            rc=2
+        fi
         echo "▸ [timing] phase=peer-transfer peer=$peer seconds=$((SECONDS - started)) rc=$rc"
         if [ "$rc" = 0 ]; then
             PEER_BINARY_ENV="AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR=$(printf '%q' "$remote_dir")"
@@ -236,9 +254,9 @@ PY
     else
         rc=1
     fi
-    rm -f "$local_dir/manifest.json"
+    rm -f "$local_dir/manifest.json" "$local_dir/dashboard.zip"
     rmdir "$local_dir" 2>/dev/null || true
-    [ "$rc" = 0 ]
+    return "$rc"
 }
 
 _deploy_builder_host() {
@@ -387,7 +405,7 @@ echo \"\$port\"")"'')"; then
     if _prepare_peer_binary "$peer" "$remote_cd_command" "$peer_adk_rel" "$expected_repo_head"; then
         env_prelude="$env_prelude $PEER_BINARY_ENV"
     else
-        if [ "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}" != 1 ]; then
+        if [ "$?" = 2 ] || [ "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}" != 1 ]; then
             echo "✗ [peer:$peer] DEPLOY_FAILED_PEER: $PEER_BINARY_FAILURE" >&2
             return 1
         fi
