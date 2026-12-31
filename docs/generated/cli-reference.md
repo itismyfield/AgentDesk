@@ -41,7 +41,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
 | [`agentdesk ask-external`](#agentdesk-ask-external) | Ask an allowed external service and wait for the answer on stdout |  |
-| [`agentdesk screen-handoff`](#agentdesk-screen-handoff) | Hand off a task by phone using TailRemote (full desktop) or one Mac window |  |
+| [`agentdesk screen-handoff`](#agentdesk-screen-handoff) | Hand off a task by phone using TailRemote or one Mac window |  |
 | [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
 | [`agentdesk discord`](#agentdesk-discord) | Run standalone Discord utilities |  |
 | [`agentdesk discord read`](#agentdesk-discord-read) | Read channel messages |  |
@@ -290,7 +290,7 @@ Usage: `agentdesk ask-external [OPTIONS]`
 
 ## `agentdesk screen-handoff`
 
-Hand off a task by phone using TailRemote (full desktop) or one Mac window
+Hand off a task by phone using TailRemote or one Mac window
 
 Usage: `agentdesk screen-handoff [OPTIONS]`
 
@@ -304,7 +304,9 @@ Usage: `agentdesk screen-handoff [OPTIONS]`
 | `--human-only <HUMAN_ONLY>` | `String` |  | Instead of --tried and --blocked: payment, verification (a code sent to the phone or an approval on the phone), captcha or trust. Try the autofill-login skill first for logins and terms |
 | `--title <TITLE>` | `String` |  | Unique part of the window title |
 | `--window-id <WINDOW_ID>` | `u64` |  | Exact window number |
-| `--expect-text <EXPECT_TEXT>` | `String` |  | Only post if this text appears in the active view. Use a unique phrase from the page. In ego lite, first bring the workspace forward with task.handOff() |
+| `--expect-text <EXPECT_TEXT>` | `String` |  | Only post if this text appears in the active view. Use a unique phrase from the page. For ego lite use --ego-space instead |
+| `--ego-space <EGO_SPACE>` | `String` |  | Exact ego lite task space name. The space opens when the user presses the button, so do not call task.handOff() first (conflicts with `expect_text`) |
+| `--ego-tab <EGO_TAB>` | `String` |  | Page label in that task space, such as p1 |
 | `--dir <DIR>` | `PathBuf` |  | Start macOS Terminal here |
 | `--command <COMMAND>` | `String` |  | Shell command for the new Terminal window |
 | `--no-thumbnail` | flag |  | Hide the preview only while one-time codes or card numbers are visible |
