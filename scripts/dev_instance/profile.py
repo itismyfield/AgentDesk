@@ -6,6 +6,7 @@ import re
 from .files import InstanceError
 
 PROFILE_NAME = "tui-live"
+PROFILE_NAMES = (PROFILE_NAME, "tui-live-2")
 PROVIDERS = ("claude", "codex")
 
 ENV_FLAGS = {
@@ -60,7 +61,7 @@ def validate_profile(profile):
     required = {"schema_version", "name", "bots", "channels", "category_id"}
     human = isinstance(profile, dict) and "human_user" in profile
     exact_keys(profile, required | ({"features", "human_user"} if human else {"features"}))
-    if type(profile["schema_version"]) is not int or profile["schema_version"] != 1 or profile["name"] != PROFILE_NAME:
+    if type(profile["schema_version"]) is not int or profile["schema_version"] != 1 or profile["name"] not in PROFILE_NAMES:
         raise InstanceError("unsupported profile")
     exact_keys(profile["bots"], {*PROVIDERS, "driver"})
     bot_ids = [snowflake(value) for value in profile["bots"].values()]

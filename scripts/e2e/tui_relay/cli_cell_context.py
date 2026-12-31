@@ -17,7 +17,7 @@ from scripts.dev_instance.driver_admission import admit
 from scripts.dev_instance.files import InstanceError, safe_absolute
 from scripts.dev_instance.identity import _transport, recheck_credentials
 from scripts.dev_instance.manifest import API_PORTS, child_environment
-from scripts.dev_instance.profile import snowflake
+from scripts.dev_instance.profile import PROFILE_NAMES, snowflake
 
 from .message_text import visible_messages
 
@@ -125,7 +125,7 @@ def admit_cli_cell(args, *, provider, kind, admission=admit,
     admitted = admission(safe_absolute(args.dev_instance_base), args.dev_instance_id, time.monotonic() + 30)
     manifest, receipt = admitted.manifest, admitted.run
     profile = manifest["profile"]
-    if profile["name"] != "tui-live" or args.base_url != manifest["api"]["self_url"] or receipt["port"] != port:
+    if profile["name"] not in PROFILE_NAMES or args.base_url != manifest["api"]["self_url"] or receipt["port"] != port:
         raise InstanceError("CLI smoke server differs from declared live TUI instance")
     channels = dict(zip(("claude", "codex"), profile["channels"], strict=True))
     if channels[provider] != channel:

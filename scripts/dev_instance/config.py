@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 from .files import InstanceError, _open_dir, hc_socket, safe_absolute
-from .profile import PROVIDERS, channel_agent
+from .profile import PROFILE_NAMES, PROVIDERS, channel_agent
 
 CODEX_SLOTS = '.adk/dev/codex-login'
 CLAUDE_SLOTS = '.adk/dev/claude-login'
@@ -416,7 +416,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         # Remote human input needs an explicit owner as well as the allow list (`DiscordBotSettings::allows_human_input`).
         "discord": {
             "bots": bots, "decisions": {"quiet_categories": [profile["category_id"]]},
-            "channel_ai_switch": profile.get("name") in ("tui-live", "tui-live-2"),
+            "channel_ai_switch": profile.get("name") in PROFILE_NAMES,
             **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {}),
         },
         "agents": list(agents.values()),

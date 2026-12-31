@@ -150,8 +150,8 @@ export function Step1BotConnection({
       >
         <p className="m-0 text-[13px] leading-5 break-keep text-[var(--fg-dim)]">
           {tr(
-            "사용할 AI 서비스마다 봇을 하나씩 추가하세요. 에이전트의 채널에서 AI를 바꾸면 해당 봇이 같은 채널에 답해요.",
-            "Add one bot per AI service. When you switch AI services in an agent’s channel, the selected bot replies in that same channel.",
+            "사용할 AI 서비스마다 봇을 하나씩 추가하세요. 첫 번째 봇의 AI가 기본으로 답해요. 채널에서 AI를 바꾸려면 서버에서 전환을 켜야 해요.",
+            "Add one bot per AI service. The first bot’s AI replies by default. Switching AI services in a channel requires the server setting to be enabled.",
           )}
         </p>
         {providerBots.map((bot, i) => (

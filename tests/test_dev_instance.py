@@ -222,9 +222,10 @@ class InstanceDeclarationTests(unittest.TestCase):
     def test_decisions_are_quiet_with_or_without_human_user(self):
         from scripts.dev_instance.config import build_config
 
-        for selected in (dict(profile(), human_user="900006"), profile()):
+        for selected in (dict(profile(), human_user="900006"), profile(), dict(profile(), name="tui-live-2")):
             validate_profile(selected)
             config = build_config(self.base / self.instance_id, selected, 18080, 25432, self.instance_id)
+            self.assertIs(config["discord"]["channel_ai_switch"], True)
             self.assertEqual(config["discord"].get("decisions", {}).get("quiet_categories"), [selected["category_id"]])
 
     def test_validate_accepts_yaml_config_after_clear(self):

@@ -853,11 +853,17 @@ fn answer_display_restores_both_pieces_and_keeps_the_original_journal_readable()
         assert_eq!(new.source, old.source);
         assert_ne!(new.payload, old.payload);
     }
-    Journal::live_recorded(root, lease, (Uuid::new_v4(), &[], None), None, true)
-        .unwrap()
-        .seal(plan.stamp())
-        .unwrap();
-    let bytes = std::fs::read(fixture.dir().join("100.json")).unwrap();
+    Journal::live_for(
+        root,
+        lease,
+        (Uuid::new_v4(), &[], None),
+        None,
+        Some("antigravity"),
+    )
+    .unwrap()
+    .seal(plan.stamp())
+    .unwrap();
+    let bytes = std::fs::read(fixture.recorded_dir().join("100.json")).unwrap();
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert!(value["recorded"].get("display").is_none());
     let state: State = serde_json::from_slice(&bytes).unwrap();

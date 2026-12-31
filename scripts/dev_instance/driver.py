@@ -20,7 +20,7 @@ from .files import InstanceError, safe_absolute, save_attempt_text, _open_parent
 from .identity import redact_log, request_json
 from .manifest import child_environment
 from .resources import live_terminals
-from .profile import PROFILE_NAME, channel_agent, snowflake
+from .profile import PROFILE_NAMES, channel_agent, snowflake
 
 MAX_OBSERVE_SECONDS = 600
 
@@ -415,7 +415,7 @@ def run(base, instance_id, provider, timeout, *, input_target='thread', identity
         print(f"instance identity admission refused: {error}", file=sys.stderr)
         return refused
     manifest = admitted.manifest
-    if manifest["profile"]["name"] != PROFILE_NAME:
+    if manifest["profile"]["name"] not in PROFILE_NAMES:
         return refused
     if provider == 'codex' and 'codex_login' not in manifest:
         return {**refused,'status':'UNEVALUABLE(codex_login)','provider':'codex'}
