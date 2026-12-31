@@ -1796,6 +1796,17 @@ mod rotation {
                 .await
         }
 
+        async fn notices(&self, origin: &str) -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT content FROM message_outbox
+                 WHERE reason_code='session_rotation.waiting' AND session_key=$1",
+            )
+            .bind(origin)
+            .fetch_all(&self.host.pool)
+            .await
+            .unwrap()
+        }
+
         async fn owner_input(&self) -> String {
             let owner = input_mailbox_for_test(&self.host.shared, self.channel)
                 .v2_request(|owner| owner.as_ref().map(|owner| owner.json()).transpose())
@@ -1855,28 +1866,21 @@ mod rotation {
             let answer = f.ask(origin).await;
             assert_eq!(answer["status"], "queued", "{answer}");
         }
-        let notices = async |f: &Rotating, origin: &str| -> Vec<String> {
-            sqlx::query_scalar(
-                "SELECT content FROM message_outbox
-                 WHERE reason_code='session_rotation.waiting' AND session_key=$1",
-            )
-            .bind(origin)
-            .fetch_all(&f.host.pool)
-            .await
-            .unwrap()
-        };
-        assert!(f.advance().await);
-        assert!(notices(&f, "rotate-2").await.is_empty());
-        f.elapse_minute();
-        assert!(f.advance().await);
-        let active = notices(&f, "rotate-2").await;
-        assert_eq!(active.len(), 1);
-        assert!(active[0].contains("답변"));
         f.host.shared.restart.legacy_deferred_begin();
-        end_turn(&f.host.shared, f.channel).await;
         assert!(f.advance().await);
         assert_eq!((f.clears().await, f.kept().await), (0, 2));
         f.host.shared.restart.legacy_deferred_rollback();
+        assert!(f.advance().await);
+        assert!(f.notices("rotate-2").await.is_empty());
+        f.elapse_minute();
+        assert!(f.advance().await);
+        let active = f.notices("rotate-2").await;
+        assert_eq!(active.len(), 1);
+        assert!(active[0].contains("답변"));
+        assert_eq!(f.ask("rotate-2").await["status"], "queued");
+        assert!(f.advance().await);
+        assert_eq!(f.notices("rotate-2").await.len(), 1);
+        end_turn(&f.host.shared, f.channel).await;
 
         let writer_hold = Gate::begin(&f.host.shared, ChannelId::new(f.channel), false).unwrap();
         let check_waiting = async |f: &mut Rotating, kept: i64| {
@@ -1934,11 +1938,10 @@ mod rotation {
             .await
             .unwrap();
         assert!(f.advance().await);
-        let reasons = notices(&f, "rotate-2").await;
-        assert_eq!(reasons.len(), 3);
-        assert!(reasons.iter().any(|text| text.contains("준비")));
+        let reasons = f.notices("rotate-2").await;
+        assert_eq!(reasons.len(), 2);
         assert!(reasons.iter().any(|text| text.contains("글")));
-        assert!(notices(&f, "rotate-3").await.is_empty());
+        assert!(f.notices("rotate-3").await.is_empty());
         f.host.shared.restart.legacy_deferred_begin();
         assert!(f.advance().await);
         f.host.shared.restart.legacy_deferred_rollback();
@@ -1946,8 +1949,8 @@ mod rotation {
         assert!(f.advance().await);
         assert_eq!(f.ask("rotate-2").await["status"], "queued");
         assert!(f.advance().await);
-        assert_eq!(notices(&f, "rotate-2").await.len(), 3);
-        let other = notices(&f, "rotate-3").await;
+        assert_eq!(f.notices("rotate-2").await.len(), 2);
+        let other = f.notices("rotate-3").await;
         assert_eq!(other.len(), 1);
         assert!(other[0].contains("글"));
         assert!(mailbox.try_snapshot().await.unwrap().holds_input());
@@ -2048,8 +2051,16 @@ mod rotation {
         let _unknown = TestConfirmation::new(f.channel);
         let answer = f.ask("rotate-unknown").await;
         assert_eq!(answer["status"], "queued", "{answer}");
+        f.host.shared.restart.legacy_deferred_begin();
         assert!(f.advance().await);
         assert_eq!((f.clears().await, f.kept().await), (0, 1));
+        f.elapse_minute();
+        assert!(f.advance().await);
+        let first = f.notices("rotate-unknown").await;
+        assert_eq!(first.len(), 1);
+        assert!(first[0].contains("준비"));
+        f.host.shared.restart.legacy_deferred_rollback();
+        assert!(f.advance().await);
         f.elapse_minute();
         assert!(!f.advance().await);
         assert!(!f.advance().await);
@@ -2057,6 +2068,21 @@ mod rotation {
         let notices =
             "SELECT COUNT(*) FROM message_outbox WHERE reason_code='session_rotation.kept'";
         assert_eq!(f.count(notices).await, 1);
+        let previous = f.notices("rotate-unknown").await.len();
+        assert_eq!(f.ask("rotate-unknown").await["status"], "queued");
+        f.host.shared.restart.legacy_deferred_begin();
+        assert!(f.advance().await);
+        assert_eq!(f.notices("rotate-unknown").await.len(), previous);
+        f.elapse_minute();
+        assert!(f.advance().await);
+        assert!(f.advance().await);
+        let retried = f.notices("rotate-unknown").await;
+        assert_eq!(retried.len(), previous + 1);
+        assert_eq!(
+            retried.iter().filter(|text| text.contains("준비")).count(),
+            2
+        );
+        f.host.shared.restart.legacy_deferred_rollback();
         f.close().await;
     }
 
