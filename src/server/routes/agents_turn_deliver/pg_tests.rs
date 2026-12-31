@@ -667,53 +667,6 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
 }
 
 #[cfg(unix)]
-async fn submit_only_followup(
-    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
-    channel: u64,
-    expected: &str,
-) {
-    use crate::services::chat::queue::input_owner::{
-        drive::{claim_turn, grant_stalled_for_tests},
-        effect::{Completion, PreparedPayload},
-        pump::submit_front,
-    };
-
-    let grant = || grant_stalled_for_tests(mailbox.clone(), channel);
-    let front = grant().await.unwrap();
-    let claim = claim_turn(mailbox, front.1.message_id, &front)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(claim.followers().is_empty());
-    let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let prepared = PreparedPayload {
-        frame: front.1.text,
-        sources: vec![],
-        attempt: json!({"nonce":nonce,"provider":"claude",
-            "target":{"host":"herdr_core","owner":format!("drive-{channel}"),"root":"/drive",
-                "execution_nonce":nonce},
-            "source":{"kind":"pre_source","expected_session_id":null,
-                "expected_transcript":null,"binding_watermark":null}}),
-    };
-    let (sent, received) = std::sync::mpsc::channel();
-    let result = submit_front(
-        mailbox,
-        Some(claim),
-        prepared,
-        Arc::new(|| chrono::Utc::now().timestamp_millis() as u64),
-        Box::new(move |frame| {
-            sent.send(frame).unwrap();
-            Ok(Completion::Submitted)
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(result, Completion::Submitted);
-    assert!(grant().await.is_none());
-    assert_eq!(received.try_iter().collect::<Vec<_>>(), [expected]);
-}
-
-#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_deliver_is_admitted_pg() {
     use crate::services::chat::button_cards::{
@@ -725,6 +678,9 @@ async fn owner_channel_deliver_is_admitted_pg() {
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_chat::services::chat::actions::stop::command_text;
+    use adk_chat::services::chat::input::start::{
+        install_root_recovery_launch, test_support::replay_start::OwnedEnd, wake_drive_for_test,
+    };
     use adk_chat::services::chat::stop::begin_user_stop;
     use tokio::sync::Notify;
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -823,7 +779,20 @@ async fn owner_channel_deliver_is_admitted_pg() {
     };
     let run_followup = async |expected: &str| {
         assert_eq!(queue_texts(&shared, channel).await, [expected]);
-        submit_only_followup(&mailbox, channel, expected).await;
+        let (sent, delivered) = tokio::sync::oneshot::channel();
+        let _launch = install_root_recovery_launch(
+            id,
+            Box::new(move |owner, text| {
+                let text = text.to_owned();
+                tokio::spawn(async move {
+                    owner.settle(OwnedEnd::HandOff).await;
+                    sent.send(text).unwrap();
+                });
+                Ok(())
+            }),
+        );
+        wake_drive_for_test(&shared, id);
+        assert_eq!(await_within(delivered, WAIT_CAP).await.unwrap(), expected);
         assert!(queue_texts(&shared, channel).await.is_empty());
     };
     let withdrawn = async |message: u64, card: Value, claimed: bool| {
