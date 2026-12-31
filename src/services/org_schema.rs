@@ -442,6 +442,14 @@ fn routed_launch_overlay(
     resolve(provider.clone(), Some(&selected), None, catalog).map_err(|error| error.to_string())
 }
 
+pub fn preview_channel_launch_overlay(
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<ProviderAuthOverlay, String> {
+    let agent = org_role_binding(channel, None).map(|binding| binding.role_id);
+    preview_resume_launch_overlay(provider, channel.get(), agent.as_deref(), None)
+}
+
 pub fn preview_resume_launch_overlay(
     provider: &ProviderKind,
     channel: u64,

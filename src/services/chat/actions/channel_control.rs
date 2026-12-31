@@ -10,7 +10,7 @@ fn discord_event(body: &ChannelClearBody, key: &str) -> Option<u64> {
 
 use crate::db::postgres::shared_config::{self, CHANNEL_CONTROL, Setting};
 use crate::domain::ids::{ChannelId, UserId};
-use crate::domain::provider::{ProviderKind, provider_auth_check_argv};
+use crate::domain::provider::ProviderKind;
 use crate::services::{
     cluster::{
         intake_router_hook::owner_record::{self, OwnerIdentity},
@@ -52,23 +52,24 @@ pub(super) fn local_node() -> String {
     )
 }
 
-async fn local_login(provider: &ProviderKind) -> Option<bool> {
-    use crate::services::platform::{
-        binary_resolver::probe_provider_login, probe_provider_binary_version, resolve_agy_binary,
-    };
-    let binary = provider.capabilities()?.binary_name;
-    provider_auth_check_argv(binary)?;
+async fn local_login(provider: &ProviderKind, channel: ChannelId) -> Option<bool> {
+    use adk_runtime::services::{claude_command::ClaudeBinary, org_schema, platform};
+    let kind = provider.clone();
     let probe = async {
-        let resolution = tokio::task::spawn_blocking(move || {
-            if binary == "agy" {
-                resolve_agy_binary()
-            } else {
-                probe_provider_binary_version(binary).resolution
-            }
+        let (resolution, overlay) = tokio::task::spawn_blocking(move || {
+            let overlay = org_schema::preview_channel_launch_overlay(&kind, channel).ok()?;
+            let binary = match kind {
+                ProviderKind::Claude => ClaudeBinary::resolve().ok()?.1,
+                ProviderKind::Codex => platform::resolve_provider_binary("codex"),
+                ProviderKind::Antigravity => platform::resolve_agy_binary(),
+                ProviderKind::Unsupported(_) => return None,
+            };
+            Some((binary, overlay))
         })
         .await
-        .ok()?;
-        probe_provider_login(&resolution).await
+        .ok()??;
+        platform::binary_resolver::probe_provider_login_with_overlay(&resolution, Some(&overlay))
+            .await
     };
     tokio::time::timeout(Duration::from_secs(4), probe)
         .await
@@ -76,15 +77,14 @@ async fn local_login(provider: &ProviderKind) -> Option<bool> {
 }
 
 pub(super) async fn destination_login(
-    pool: &PgPool,
-    bot: &str,
+    shared: &crate::services::chat::SharedData,
     target: &str,
-    provider: &ProviderKind,
     channel: ChannelId,
     operation: Uuid,
 ) -> Option<bool> {
+    let provider = &shared.provider;
     if local_node() == target {
-        return local_login(provider).await;
+        return local_login(provider, channel).await;
     }
     let body = ChannelClearBody {
         reason: LOGIN_CHECK.into(),
@@ -93,6 +93,8 @@ pub(super) async fn destination_login(
         discord_actor: None,
     };
     let key = format!("{operation}:login");
+    let pool = shared.pg_pool.as_ref()?;
+    let bot = &shared.token_hash;
     let request = send(pool, bot, target, channel, body, Some(operation), &key);
     let Reply(200, reply, _) = tokio::time::timeout(Duration::from_secs(7), request)
         .await

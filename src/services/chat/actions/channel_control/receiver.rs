@@ -38,7 +38,7 @@ pub async fn receive(
         {
             return Reply::error(503, "not_ready");
         }
-        let logged_in = super::local_login(&kind).await;
+        let logged_in = super::local_login(&kind, channel).await;
         return Reply(200, json!({ "logged_in": logged_in }), None);
     }
     if body.reason.trim() == "/stop" {

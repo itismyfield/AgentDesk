@@ -18,9 +18,7 @@ pub fn message(reason: &str) -> &'static str {
     match reason {
         "answering" | "cancel_token" => ANSWERING,
         "queued" | "v2_queue" | "reservations" => QUEUED,
-        "external" => {
-            "외부 세션이 연결되어 있어요. `agentdesk unbind`로 연결을 푼 뒤 다시 골라 주세요."
-        }
+        "external" => "`agentdesk unbind`로 외부 세션 연결을 푼 뒤 다시 골라 주세요.",
         "transition" | "native clear transition busy" | "retiring" => SWITCHING,
         "host busy" | "busy" => "이전 컴퓨터에서 작업이 끝났는지 확인한 뒤 다시 골라 주세요.",
         "custody" | "delivery" => "답변이 도착했는지 /status로 확인해 주세요.",
@@ -152,6 +150,7 @@ pub struct IdleTargets {
     rows: Vec<(u64, OwnerIdentity, Option<i64>)>,
     clear: Vec<u64>,
     staying: BTreeSet<u64>,
+    retained: Vec<OwnerIdentity>,
     queued: BTreeMap<u64, (ChannelMailboxHandle, String)>,
     deliveries: BTreeMap<u64, Vec<i64>>,
     gates: BTreeMap<u64, tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -453,23 +452,23 @@ async fn idle_targets(
         let owner = read_latest_owner_in_tx(tx, &id).await?;
         let foreign = channel != channels[0] && owner.is_none() && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2)
-             AND (NULLIF(instance_id,'') <> $3 OR hosted_execution->'owner'->>'owner_node' <> $3))"
+             AND (status='idle' AND NULLIF(instance_id,'') <> $3 OR hosted_execution->'owner'->>'owner_node' <> $3))"
         )
         .bind(provider)
         .bind(id.raw_channel_id())
         .bind(old)
         .fetch_one(&mut **tx)
         .await?;
-        let moving = !foreign
-            && owner
-                .as_ref()
-                .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
+        let follows_parent = owner
+            .as_ref()
+            .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
+        let moving = follows_parent && !foreign;
         let idle = check_idle(tx, runtime, channel, Some(old), moving, foreign).await?;
         if !moving {
-            ensure!(
-                !foreign || idle.is_some(),
-                IdleBlock::new(channel, "answering")
-            );
+            if foreign {
+                ensure!(idle.is_some(), IdleBlock::new(channel, "answering"));
+                targets.retained.push(id);
+            }
             continue;
         }
         if let Some((attached, waiting)) = idle {
@@ -621,15 +620,9 @@ pub async fn apply(
     targets.lock(runtime, &[parent])?;
     let default = default_home(parent).context("home unknown")?;
     let target = next.unwrap_or(&default);
-    let login = channel_control::destination_login(
-        pool,
-        &shared.token_hash,
-        target,
-        &shared.provider,
-        pick.target_channel_id,
-        pick.operation,
-    )
-    .await;
+    let login =
+        channel_control::destination_login(shared, target, pick.target_channel_id, pick.operation)
+            .await;
     ensure!(login != Some(false), blocked("login_required"));
     let mut tx = pool.begin().await?;
     let id = &OwnerIdentity::new(provider, &parent.to_string());
@@ -725,6 +718,16 @@ pub async fn apply(
         } else {
             let acquired = acquire_owner_in_tx(&mut tx, id, target).await?;
             ensure!(matches!(acquired, AcquireOutcome::AcquiredLocal { .. }));
+        }
+    }
+    for id in &targets.retained {
+        let live = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT BTRIM(instance_id) FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2)
+             AND status='idle' AND BTRIM(instance_id)<>'' AND hosted_execution->>'state' IS DISTINCT FROM 'retired'"
+        ).bind(provider).bind(id.raw_channel_id()).fetch_all(&mut *tx).await?;
+        if let [node] = live.as_slice() {
+            let pinned = acquire_owner_in_tx(&mut tx, id, node).await?;
+            ensure!(matches!(pinned, AcquireOutcome::AcquiredLocal { .. }));
         }
     }
     let outcome = homes::write_on_tx(&mut tx, id, pick.revision, pick.operation, next).await?;

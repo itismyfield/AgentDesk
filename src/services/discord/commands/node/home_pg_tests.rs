@@ -137,6 +137,8 @@ impl RuntimeRoot {
         let mut config = crate::config::Config::default();
         config.data.dir = root.path().join("data");
         crate::config_live_reload::install(config);
+        #[cfg(unix)]
+        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
         Self {
             #[cfg(unix)]
             _providers: [
@@ -144,12 +146,7 @@ impl RuntimeRoot {
                 "AGENTDESK_CODEX_PATH",
                 "AGENTDESK_AGY_PATH",
             ]
-            .map(|key| {
-                crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                    key,
-                    std::path::Path::new("/bin/true"),
-                )
-            }),
+            .map(|key| set(key, "/bin/true".as_ref())),
             _live: live,
             root,
             previous,
@@ -1017,21 +1014,19 @@ mod movement_tests {
                 let result = attempt(json!({"logged_in":false}), &mut cleared).await;
                 if slow {
                     assert!(matches!(result, Ok(WriteOutcome::Applied(_))), "{result:?}");
-                    pool.close().await;
-                    db.drop().await;
-                    return;
+                } else {
+                    let at = result.unwrap_err().downcast::<IdleBlock>().unwrap();
+                    assert_eq!(at.reason, "login_required");
+                    assert!(!cleared && core.world().sessions.iter().any(|s| s.live));
+                    assert!(
+                        channel_node_override(&pool, &provider, child.into())
+                            .await
+                            .unwrap()
+                            .is_none()
+                    );
+                    let legacy = attempt(json!({}), &mut cleared).await;
+                    assert!(matches!(legacy, Ok(WriteOutcome::Applied(_))), "{legacy:?}");
                 }
-                let at = result.unwrap_err().downcast::<IdleBlock>().unwrap();
-                assert_eq!(at.reason, "login_required");
-                assert!(!cleared && core.world().sessions.iter().any(|s| s.live));
-                assert!(
-                    channel_node_override(&pool, &provider, child.into())
-                        .await
-                        .unwrap()
-                        .is_none()
-                );
-                let legacy = attempt(json!({}), &mut cleared).await;
-                assert!(matches!(legacy, Ok(WriteOutcome::Applied(_))), "{legacy:?}");
                 pool.close().await;
                 db.drop().await;
                 return;
@@ -1676,77 +1671,6 @@ mod movement_tests {
     }
 
     #[tokio::test]
-    async fn unassigned_foreign_threads_keep_idle_and_retired_sessions_pg() {
-        let (parent, child, ended) = (7930740_u64, 7930741_u64, 7930742_u64);
-        let _root = RuntimeRoot::new();
-        let _id = local(B);
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let mut config = boot_config((B, &parent.to_string(), &Claude), HerdrCore, &[]);
-        config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
-        crate::config_live_reload::install(config.clone());
-        let _hosts = force_config_for_test(&config);
-        let _boot = force_boot(BootChannels::validate(&config).unwrap());
-        let (http, shared, _store) = runtime(&pool, &Claude);
-        let idle = IdleClear(&turn_io(&http), &shared);
-        let key = format!("claude/{TOKEN}/{NODE}:foreign");
-        test_support::seed_session_row_keyed(&pool, &key, child, None).await;
-        let error = movement::verify_family(idle, &[child], B)
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.downcast::<IdleBlock>().unwrap().reason, "busy");
-        let owner = test_support::owner(&ended.to_string());
-        let retired = test_support::record(&owner, "ended", HostedState::Retired);
-        test_support::insert_session(&pool, &retired).await;
-        acquire(&pool, parent, B).await;
-        for thread in [child, ended] {
-            register_thread(parent, thread);
-        }
-        let before = detached_rows(&pool, [child, ended]).await;
-        assert_eq!(before.len(), 2);
-        let pick = NodePickerPending {
-            owner: 42.into(),
-            target_channel_id: parent.into(),
-            revision: 0,
-            operation: Uuid::new_v4(),
-            provider: Claude.as_str().into(),
-            updated_at: Instant::now(),
-        };
-        let next = "desk-c";
-        let result = movement::apply(idle, &pick, Some(next), false, &mut false).await;
-        assert!(matches!(result, Ok(WriteOutcome::Applied(_))), "{result:?}");
-        placement(&pool, &pick, parent, next).await;
-        assert_only_parent_cleared(&pool, parent).await;
-        assert_eq!(detached_rows(&pool, [child, ended]).await, before);
-        assert!(
-            chat::mailbox_try_start_turn(
-                &shared,
-                child.into(),
-                Arc::new(chat::CancelToken::new()),
-                pick.owner,
-                89.into()
-            )
-            .await
-        );
-        let error = movement::verify_family(idle, &[parent], next)
-            .await
-            .err()
-            .unwrap();
-        let blocked = error.downcast::<IdleBlock>().unwrap();
-        assert_eq!(
-            (blocked.channel, blocked.reason.as_str()),
-            (child, "answering")
-        );
-        shared
-            .mailbox(child.into())
-            .finish_turn(shared.queue_persistence_context(&Claude))
-            .await;
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test]
     async fn registered_external_thread_blocks_parent_movement_before_discovery_pg() {
         use crate::services::chat::runtime_store::channel_prefs::settle_move;
         use crate::services::session_host::surface_policy::{Relation, relation};
@@ -1957,10 +1881,71 @@ mod movement_tests {
             assert_eq!(blocked.reason, "unresolved");
             assert!(!cleared);
         }
+        use crate::services::cluster::intake_router_hook::{
+            IntakeRouterDecision::Forwarded, IntakeRoutingMode, o_input, pg_tests::ctx_for_channel,
+        };
+        let [foreign, ended, stale, ambiguous] = [30, 31, 32, 33].map(|n| parent + n);
+        let key = format!("claude/{TOKEN}/{NODE}:foreign");
+        test_support::seed_session_row_keyed(pool, &key, foreign, None).await;
+        let blocked = async |channel| {
+            let check = movement::verify_family(runtime, &[channel], "mac-a").await;
+            check.err().unwrap().downcast::<IdleBlock>().unwrap()
+        };
+        assert_eq!(blocked(foreign).await.reason, "busy");
+        let owner = test_support::owner(&ended.to_string());
+        let retired = test_support::record(&owner, "ended", HostedState::Retired);
+        test_support::insert_session(pool, &retired).await;
+        for thread in [foreign, ended, stale, ambiguous] {
+            register_thread(parent, thread);
+        }
+        sqlx::query(
+            "INSERT INTO sessions(session_key,provider,channel_id,instance_id,status) VALUES
+            ('stale','claude',$1,'other','disconnected'),
+            ('first','claude',$2,'one','idle'), ('second','claude',$2,'two','idle')",
+        )
+        .bind(stale.to_string())
+        .bind(ambiguous.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+        let unowned = detached_rows(pool, [ambiguous, ended]).await;
+        let before = detached_rows(pool, [foreign, ended]).await;
+        assert_eq!(before.len(), 2);
+        let worker = sqlx::query(
+            "INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities)
+             SELECT $1,status,now(),capabilities FROM worker_nodes WHERE instance_id='mac-b'",
+        );
+        worker.bind(NODE).execute(pool).await.unwrap();
+        let mailbox = shared.mailbox(foreign.into());
+        let cancel = Arc::new(chat::CancelToken::new());
+        assert!(mailbox.try_start_turn(cancel, pick.owner, 89.into()).await);
+        let at = blocked(parent).await;
+        assert_eq!((at.channel, at.reason.as_str()), (foreign, "answering"));
+        mailbox
+            .finish_turn(shared.queue_persistence_context(&Claude))
+            .await;
         let result = movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
             .await
             .unwrap();
         assert!(matches!(result, WriteOutcome::Applied(_)));
+        assert_eq!(detached_rows(pool, [ambiguous, ended]).await, unowned);
+        let raw = foreign.to_string();
+        let mut after = detached_rows(pool, [foreign, ended]).await;
+        assert_eq!(after.len(), before.len() + 1);
+        after.retain(|r| r["raw_channel_id"] != raw || r["owner_instance_id"] != NODE);
+        assert_eq!(after, before);
+        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &raw);
+        ctx.leader_instance_id = "mac-a";
+        ctx.policy_channel_id = &fixture.channel;
+        let routed = o_input::route(pool, &ctx).await;
+        let Forwarded { outbox_id, .. } = routed else {
+            panic!("{routed:?}")
+        };
+        assert_eq!(spawn(pool, NODE, "claude").await.id, outbox_id);
+        assert!(outbox::mark_done(pool, outbox_id, "worker").await.unwrap());
+        let extra = outbox::claim_pending_for_target(pool, NODE, "claude", "duplicate").await;
+        assert!(extra.unwrap().is_none());
+        placement(pool, &pick, stale, "mac-b").await;
         placement(pool, &pick, parent, "mac-b").await;
         placement(pool, &pick, child, "mac-b").await;
         placement(pool, &pick, empty, "mac-b").await;
@@ -2253,12 +2238,37 @@ mod movement_tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let cli = _root.root.path().join("claude");
-            let script = "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.6.4 && exit 0\n[ \"$*\" = 'auth status' ] && exit 1\nexit 2\n";
-            std::fs::write(&cli, script).unwrap();
+            let script = |op: &str| {
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.6.4 && exit 0\n[ \"$*\" = 'auth status' ] || exit 2\n[ \"$CLAUDE_CONFIG_DIR\" {op} \"$HOME/.adk/profiles/claude/acct-b\" ]\n"
+                )
+            };
+            std::fs::write(&cli, script("=")).unwrap();
             std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
             let _cli =
                 TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &cli);
             assert_eq!(rejection(move_back().await.unwrap_err()), "login_required");
+            let home = _root.root.path().canonicalize().unwrap();
+            let _home = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
+            let profile = home.join(".adk/profiles/claude/acct-b");
+            std::fs::create_dir_all(&profile).unwrap();
+            let org = chat::runtime_store::org_schema_path_for_root(
+                &crate::config::runtime_root().unwrap(),
+            );
+            std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+            let catalog = json!({
+                "version":1, "agents":{"coder":{"display_name":"Coder","provider":"claude"}},
+                "channels":{"by_id":{parent.to_string():{"agent":"coder","auth_profile":"acct-b"}}},
+                "provider_auth_profiles":{"acct-b":{"provider":"claude","home":profile}}
+            });
+            std::fs::write(org, catalog.to_string()).unwrap();
+            let mut stale = pick.clone();
+            stale.revision = 0;
+            let result = movement::apply(idle, &stale, None, false, &mut false)
+                .await
+                .unwrap();
+            assert!(matches!(result, WriteOutcome::Conflict(_)));
+            std::fs::write(&cli, script("!=")).unwrap();
             let destination = "desk-c";
             ready(destination, boot_id()).await;
             let receive = async {
