@@ -5,6 +5,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::decision_options::Recipient;
 use crate::services::chat::status::routine_ports::build_routine_discord_logger;
 use crate::services::chat::test_fixtures::discord_http::MockDiscord;
 use crate::services::routines::RoutineDiscordLogger;
@@ -212,6 +213,19 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
 struct BotHttp(Vec<(&'static str, Arc<poise::serenity_prelude::Http>)>);
 
 impl RoutineBotHttpPort for BotHttp {
+    fn decision_recipient<'a>(
+        &'a self,
+        _: &'a str,
+        _: u64,
+        recipient: &'a Recipient,
+    ) -> BoxFuture<'a, anyhow::Result<Recipient>> {
+        Box::pin(async move {
+            recipient
+                .resolve(Some(100), &[101])
+                .map_err(anyhow::Error::msg)
+        })
+    }
+
     fn input_target<'a>(
         &'a self,
         _: &'a str,
@@ -681,6 +695,12 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
         .await
         .unwrap();
     assert_eq!(requests, 1);
+    let default_scope: (String, Option<String>) =
+        sqlx::query_as("SELECT scope, recipient_user_id FROM decision_requests")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(default_scope, ("forum".into(), None));
 
     let restarted = || self::store(&pool);
     let select = |run: String, ordinal: i16| {
@@ -796,6 +816,102 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
             .unwrap();
     assert_eq!(closed, 1);
 
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn decision_pause_private_recipient_never_claims_a_forum_pg() {
+    use crate::db::decisions::requests;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
+         VALUES ('decision-agent', 'decision agent', 'claude', '6553001', '6553001')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let store = store(&pool);
+    let bot = BotHttp(Vec::new());
+    for (i, (recipient, available, accepted)) in [
+        (json!({"dm_only": "owner"}), true, true),
+        (json!({"dm_only": "101"}), true, true),
+        (json!({"dm_only": "102"}), true, false),
+        (json!({"dm_only": ""}), true, false),
+        (json!({"dm_only": "owner", "extra": true}), true, false),
+        (json!({"dm_only": "owner"}), false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("private-{i}");
+        let path = temp.path().join(format!("{name}.js"));
+        let script =
+            DECISION_SCRIPT.replace("expiresAt:", &format!("recipient: {recipient}, expiresAt:"));
+        std::fs::write(&path, script).unwrap();
+        let script_ref = loader.load_script(temp.path(), &path).unwrap();
+        let mut routine = new_routine(&name, Some("decision-agent"), None);
+        routine.script_ref = Some(script_ref);
+        routine.schedule = None;
+        store.attach_routine(routine).await.unwrap();
+        let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let port = available.then_some(&bot as &dyn RoutineBotHttpPort);
+        let (_, outcomes) = run_due_tick(&store, &loader, port, None, 1, false)
+            .await
+            .unwrap();
+        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+        assert_eq!(
+            outcomes[0].status,
+            if accepted { "paused" } else { "failed" }
+        );
+        let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(after, before + i64::from(accepted));
+        if !accepted {
+            continue;
+        }
+        let (id, scope, user, record_only): (uuid::Uuid, String, String, bool) = sqlx::query_as(
+            "SELECT request_id, scope, recipient_user_id, record_only
+             FROM decision_requests JOIN routine_runs ON decision_request_id=request_id WHERE id=$1",
+        ).bind(&outcomes[0].run_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            (scope.as_str(), user.as_str(), record_only),
+            ("dm", if i == 0 { "100" } else { "101" }, true)
+        );
+        assert!(
+            !requests::claim(&pool, id, Some(11), None, (55, 66), &[])
+                .await
+                .unwrap()
+        );
+        assert!(
+            requests::claim(&pool, id, None, Some(22), (55, 66), &[])
+                .await
+                .unwrap()
+        );
+        assert!(
+            !requests::claim(&pool, id, None, Some(22), (55, 66), &[])
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM decision_publications WHERE place='forum'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
     pool.close().await;
     db.drop().await;
 }

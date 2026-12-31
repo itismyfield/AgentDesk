@@ -6,6 +6,7 @@ use futures::future::BoxFuture;
 use super::store::RoutineStore;
 use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::decision_options::Recipient;
 
 pub type RoutineBotHttpResult = Result<RoutineInputTarget, (&'static str, String)>;
 type OpenThread = dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
@@ -178,6 +179,15 @@ pub(crate) async fn forward_receipt(pool: &sqlx::PgPool, owner: &str, path: &str
 }
 
 pub trait RoutineBotHttpPort: Send + Sync {
+    fn decision_recipient<'a>(
+        &'a self,
+        _provider: &'a str,
+        _channel: u64,
+        _recipient: &'a Recipient,
+    ) -> BoxFuture<'a, Result<Recipient>> {
+        Box::pin(async { anyhow::bail!("decision_bot_unavailable") })
+    }
+
     fn official_ready(
         &self,
         _provider: &str,

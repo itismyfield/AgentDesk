@@ -155,7 +155,7 @@ The caller channel narrows a request, but it does not authenticate a person. Any
 
 ## Wait for a decision
 
-Return `pause` with `decision` to ask the operator in the Decision forum and stop until they answer:
+Return `pause` with `decision` to ask the operator and stop until they answer. Omitting `recipient` posts only in the Decision forum:
 
 ```js
 tick(ctx) {
@@ -175,7 +175,7 @@ tick(ctx) {
 }
 ```
 
-`title`, `context`, `options` and `expiresAt` are required, and `expiresAt` must be in the future. Options follow the `POST /api/decisions` rules: two to five, distinct names, optional `key`, `detail` and `recommendation_percent`, and the same 1,400-unit limit on the whole question. The option key `reject` means rejection. The routine needs an agent, whose primary channel selects the forum. An invalid question fails the run and stores no request.
+`title`, `context`, `options` and `expiresAt` are required, and `expiresAt` must be in the future. Options follow the `POST /api/decisions` rules: two to five, distinct names, optional `key`, `detail` and `recommendation_percent`, and the same 1,400-unit limit on the whole question. The option key `reject` means rejection. The routine needs an agent, whose selected channel determines the decision audience. To send a private decision only to the configured owner, include `recipient: { dm_only: "owner" }` inside `decision`. A registered recipient ID is also accepted in `dm_only`; a plain recipient ID keeps the forum-only delivery. An invalid question, unregistered recipient, or unavailable owner fails the run and stores no request. A failed private DM is never redirected to the forum.
 
 The request and the pause commit together. While waiting, the routine has `pause_reason: "decision"` and raises no long-pause alert. The wait ends as follows:
 

@@ -548,6 +548,11 @@ from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
     log.write(json.dumps([tool, args]) + "\n")
+context = Path(__file__).with_name(args["session"])
+ended = context.with_suffix(".ended")
+if ended.exists():
+    print(json.dumps({"structuredContent":{"code":"session_ended","effect":"refused"}}))
+    sys.exit()
 marker = Path(__file__).with_name(tool + ".fail")
 if marker.exists():
     marker.unlink()
@@ -565,7 +570,6 @@ if marker.exists():
     marker.unlink()
     print(json.dumps({"code": marker_code, "effect": "refused"}))
     sys.exit(1)
-context = Path(__file__).with_name(args["session"])
 if tool == "bring_to_front":
     lost = all(Path(__file__).with_name(name).exists() for name in ("front-lost", "virtual"))
     activated = args["pid"] == 41 and args["window_id"] == 93 and not lost
@@ -574,7 +578,8 @@ if tool == "bring_to_front":
     print(json.dumps({"activated": activated}))
     sys.exit()
 if tool == "list_windows":
-    print(json.dumps({"windows":[{"pid":41,"window_id":93,"title":"Workspace","bounds":{"x":1300,"y":10,"width":500,"height":300}}]}))
+    windows = [{"pid":41,"window_id":93,"title":"Workspace","bounds":{"x":1300,"y":10,"width":500,"height":300}}]
+    print(json.dumps({"windows":[] if context.with_name("closed").exists() else windows}))
     sys.exit()
 space = context.with_name("space")
 if tool == "get_window_state" and args.get("screenshot_out_file"):
@@ -621,6 +626,7 @@ if tool in ("click", "drag") and not context.exists():
     sys.exit(1)
 if tool == "end_session":
     context.unlink(missing_ok=True)
+    ended.touch()
 print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "drag") else "confirmed"}))
 "#;
 
@@ -1247,14 +1253,15 @@ esac
                 buttons[0]["url"],
                 format!("http://node-a.tail1234.ts.net:8791/handoff/{id}")
             );
-            let preview = format!("/api/handoff/{id}/screen");
-            let preview = send(&app, "GET", &preview, TAILNET, &[], Value::Null).await;
+            let screen = format!("/api/handoff/{id}/screen");
+            let preview = send(&app, "GET", &screen, TAILNET, &[], Value::Null).await;
             assert_eq!(preview.status(), StatusCode::GONE);
             assert!(!root.path().join("foreground").exists());
             assert!(!root.path().join("added").exists());
-            for _ in 0..2 {
-                let (status, opened) = open_card(&app, id).await;
-                assert_eq!(status, StatusCode::OK, "{case}");
+            for peer in [TAILNET, TAILNET, OTHER_DEVICE] {
+                let response = send(&app, "POST", &screen, peer, &[], Value::Null).await;
+                assert_eq!(response.status(), StatusCode::OK, "{case}");
+                let opened = json_body(response).await;
                 let url = format!("https://node-a.tail1234.ts.net:7443/display/{display}");
                 assert_eq!(opened, json!({"url":url,"shared":case != "mac"}));
             }
@@ -1270,7 +1277,9 @@ esac
             let app = match case {
                 "restart" => {
                     drop(app);
-                    Some(serve(root.path(), &creator))
+                    let restarted = serve(root.path(), &creator);
+                    assert_eq!(open_card(&restarted, id).await.0, StatusCode::OK);
+                    Some(restarted)
                 }
                 "late" => {
                     drop(app);
@@ -1319,6 +1328,33 @@ esac
             pool.close().await;
             db.drop().await;
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn screen_open_distinguishes_driver_refusal_from_missing_window_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (app, pool, db, _, (runtime, bot)) = pg_app(dir, Fake::windows()).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        let _busy = crate::services::chat::status::hold_busy_channel(&runtime, 7_896_451).await;
+        let card = json_body(create_link(&app).await).await;
+        let id = card["close_id"].as_str().unwrap();
+        for (marker, code, reason) in [
+            ("list_windows.refuse", "session_ended", "거절"),
+            ("bring_to_front.refuse", "permission_denied", "거절"),
+            ("list_windows.fail", "", "연결"),
+            ("closed", "", "창을 찾지 못했어요"),
+        ] {
+            std::fs::write(dir.join(marker), code).unwrap();
+            let (status, body) = open_card(&app, id).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["error"], "screen_failed");
+            assert!(body["message"].as_str().unwrap().contains(reason), "{body}");
+            assert!(body["url"].is_null());
+        }
+        drop(app);
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test(flavor = "current_thread")]

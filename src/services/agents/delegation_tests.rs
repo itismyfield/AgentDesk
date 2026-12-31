@@ -620,7 +620,20 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     let early = wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
     assert_no_separate_post(&pool, &origin).await;
     assert_eq!(early, 0);
-    assert!(waker.edits.lock().unwrap().is_empty());
+    assert_eq!(waker.edits.lock().unwrap().len(), 1);
+    assert_eq!(
+        request_stage_label(&waker.edits.lock().unwrap()[0].2),
+        "읽음"
+    );
+    assert!(waker.edits.lock().unwrap()[0].2["done"].is_null());
+    sqlx::query(
+        "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',0)
+        WHERE entity_type='delegation_target' AND entity_id=$1",
+    )
+    .bind(&origin)
+    .execute(&pool)
+    .await
+    .unwrap();
     assert!(waker.wakes.lock().unwrap().is_empty());
 
     let events = json!([
@@ -645,13 +658,14 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
         assert_eq!(published, expected);
     }
     let edits = waker.edits.into_inner().unwrap();
-    assert_eq!(edits.len(), 1);
-    assert_eq!(card_status(&edits[0].2).0, "실패");
-    assert!(edits[0].2["done"].is_i64());
-    assert_eq!(edits[0].2["action"], "Retry save");
-    assert_eq!(edits[0].2["preview"], "Six times seven\nFinal: 42");
+    assert_eq!(edits.len(), 2);
+    assert_eq!(card_status(&edits[1].2).0, "실패");
+    assert_eq!(request_stage_label(&edits[1].2), "처리함");
+    assert!(edits[1].2["done"].is_i64());
+    assert_eq!(edits[1].2["action"], "Retry save");
+    assert_eq!(edits[1].2["preview"], "Six times seven\nFinal: 42");
     assert_eq!(
-        edits[0].2["result"],
+        edits[1].2["result"],
         "Calculation\n~~~txt\nSix times seven\n~~~\n```txt\nFinal: 42\n```"
     );
     let attempts = waker.ids.into_inner().unwrap();
