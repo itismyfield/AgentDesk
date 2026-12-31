@@ -500,6 +500,8 @@ async fn resume_thread(fault: Option<StartFault>) {
         .await;
     leader.tick(&config).await.unwrap();
     leader.tick(&config).await.unwrap();
+    world.busy.store(true, Ordering::SeqCst);
+    wake_worker(&world).await;
     let start_writer = || {
         host::start_managed(
             ShadowProvider::Claude,
@@ -518,8 +520,6 @@ async fn resume_thread(fault: Option<StartFault>) {
     };
     if matches!(fault, Some(StartFault::Activation)) {
         use crate::services::tui_o::writer::activation::test_hook::{self, Step};
-        world.busy.store(true, Ordering::SeqCst);
-        wake_worker(&world).await;
         for _ in 0..3 {
             test_hook::set(child, Step::BeforeWrite, || Err("write unavailable".into()));
             let writer = start_writer().unwrap();
@@ -546,22 +546,18 @@ async fn resume_thread(fault: Option<StartFault>) {
     }
     crate::services::cluster::node_registry::bootstrap(&config, Some(world.site.pool.clone()))
         .await;
+    let writer = start_writer().unwrap();
+    expect_thread_writer(child, &root).await;
     let engine = tick_engine(&world, Some(registry.clone()));
-    let worker = Box::pin(run_worker_until(&world, engine, async {
+    Box::pin(run_worker_until(&world, engine, async {
         if !matches!(fault, Some(StartFault::Adapter)) {
-            expect_relay_start(&world, &item, child, &root).await;
+            expect_relay_start(&world, &item, &root).await;
         }
-    }));
-    let writer = poll_within(
-        async || start_writer().ok_or_else(|| "no thread writer".to_string()),
-        WAIT_CAP,
-        "start the runner writer",
-    );
-    let ((), writer) = tokio::join!(worker, writer);
+    }))
+    .await;
     let runs = world.runs(&item).await;
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[1]["evidence"]["thread_id"], thread);
-    let writer = writer.unwrap();
     if matches!(fault, Some(StartFault::Adapter)) {
         let why = crate::services::agy_acp::MISSING_ADAPTER;
         assert_eq!(runs[1]["outcome"], "stopped");
@@ -621,8 +617,7 @@ async fn resume_thread(fault: Option<StartFault>) {
     world.site.close().await;
 }
 
-async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path) {
-    let delivered = &world.runs(item).await[1];
+async fn expect_thread_writer(child: u64, root: &Path) {
     poll_within(
         async || {
             host::channel_accepts(child)
@@ -639,6 +634,10 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
         store.read_init(child).unwrap().unwrap().policy_parent,
         Some(PARENT)
     );
+}
+
+async fn expect_relay_start(world: &World, item: &Value, root: &Path) {
+    let delivered = &world.runs(item).await[1];
     let received = poll_within(
         async || {
             let line =
