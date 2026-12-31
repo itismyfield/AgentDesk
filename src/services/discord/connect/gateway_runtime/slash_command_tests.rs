@@ -2274,8 +2274,6 @@ fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
     isolated(async {
         use crate::db::agents::{channel_selection, finish_switch};
         use crate::domain::provider::ProviderKind::{Claude, Codex};
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
         use crate::services::chat::queue::input_owner::drive::{
             claim_turn, grant_stalled_for_tests,
         };
@@ -2304,6 +2302,8 @@ fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
             );
         }
 
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
         let (data, registry) = receiver_with_codex(&pool).await;
         let _ = data.shared.http.cached_bot_token.set(data.token.clone());
         registry
@@ -2331,14 +2331,21 @@ fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
             channel_selection(&pool, channel.get()).await.unwrap(),
             Some((Codex, Some(Claude)))
         );
-        let bound = crate::db::agents::load_agent_channel_bindings_pg(&pool, "commands")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(bound.resolved_primary_provider_kind(), Some(Claude));
-        assert_eq!(bound.provider_for_request(None, |_| true), Some(Claude));
+        let bindings = async || {
+            crate::db::agents::load_agent_channel_bindings_pg(&pool, "commands")
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let pending = bindings().await;
         assert_eq!(
-            bound.provider_for_request(Some(&Codex), |_| true),
+            pending.provider_for_request(None, |_| true),
+            Some(Claude),
+            "unassigned server turn must stay on Claude until the queue drains"
+        );
+        assert_eq!(pending.resolved_primary_provider_kind(), Some(Claude));
+        assert_eq!(
+            pending.provider_for_request(Some(&Codex), |_| true),
             Some(Codex)
         );
         run_once(old, api).await;
@@ -2347,6 +2354,13 @@ fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
         assert_eq!(
             channel_selection(&pool, channel.get()).await.unwrap(),
             Some((Codex, None))
+        );
+        let settled = bindings().await;
+        assert_eq!(settled.provider_for_request(None, |_| true), Some(Codex));
+        assert_eq!(settled.resolved_primary_provider_kind(), Some(Codex));
+        assert_eq!(
+            settled.provider_for_request(Some(&Claude), |_| true),
+            Some(Claude)
         );
 
         let message = COMMAND_CHANNEL + 1;
