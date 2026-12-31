@@ -7,6 +7,7 @@ pub enum RunRequest {
     #[default]
     Automatic,
     Direct,
+    Card(DateTime<Utc>),
     Message(DateTime<Utc>),
 }
 
@@ -132,10 +133,16 @@ impl RoutineStore {
         id: &str,
         request: &RunRequest,
     ) -> Result<bool> {
-        let until = self.rest_deadline(tx, id).await?;
+        let mut until = self.rest_deadline(tx, id).await?;
+        if until.is_none() && !matches!(request, RunRequest::Automatic) {
+            until = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(concat!("SELECT ",restart_key!("$1")))
+                .bind(id).fetch_one(&mut **tx).await?
+                .filter(|key| !matches!(request, RunRequest::Message(at) if *at <= *key - chrono::Duration::hours(24)));
+        }
         let Some(until) = until else { return Ok(false) };
         let authorized = match request {
-            RunRequest::Direct => true,
+            RunRequest::Card(expected) if *expected != until => return Ok(false),
+            RunRequest::Direct | RunRequest::Card(_) => true,
             RunRequest::Message(at) => *at > until - chrono::Duration::hours(24),
             RunRequest::Automatic => false,
         };

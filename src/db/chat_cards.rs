@@ -164,12 +164,10 @@ pub async fn clear_finished_handoffs(pool: &PgPool, keys: Option<&[String]>) -> 
         WHERE c.snapshot ? 'handoff' AND ($1::text[] IS NULL OR c.card_token=ANY($1))
         AND NOT EXISTS (
             SELECT FROM audit_logs a WHERE a.entity_type='delegation_target' AND a.entity_id=c.card_token
-            AND NOT a.detail ? 'user_released_at' AND
-            CASE WHEN a.detail ? 'user_stopped_at' THEN
-                (a.detail->>'user_stopped_at')::timestamptz + interval '24 hours'>now()
-            ELSE c.expires_at>now() AND (NOT a.detail ? 'done'
-                OR (a.detail->>'done')::bigint > extract(epoch from now()-interval '1 minute'))
-            END
+            AND c.status='active' AND NOT a.detail ? 'user_released_at' AND (
+                NOT a.detail ? 'done' OR (a.detail ? 'user_stopped_at' AND a.detail->>'phase' IS DISTINCT FROM 'success')
+                OR (NOT a.detail ? 'user_stopped_at' AND c.expires_at>now()
+                    AND (a.detail->>'done')::bigint > extract(epoch from now()-interval '1 minute')))
         )"
     ).bind(keys).execute(pool).await?;
     Ok(())
@@ -182,11 +180,13 @@ pub async fn prepare_delegation(
     user: u64,
 ) -> Result<(), String> {
     let changed = sqlx::query(
-        "UPDATE discord_chat_cards c SET pending_origin=$2,pending_user_id=$3,expires_at=clock_timestamp()+interval '1 minute'
-        FROM audit_logs a WHERE c.card_token=$1 AND c.snapshot ? 'handoff' AND (c.pending_origin IS NULL OR c.expires_at<clock_timestamp())
+        "UPDATE discord_chat_cards c SET pending_origin=$2,pending_user_id=$3,expires_at=clock_timestamp()+interval '1 minute',
+        snapshot=jsonb_set(c.snapshot,'{handoff,origin_id}',COALESCE(c.snapshot#>'{handoff,origin_id}',to_jsonb(gen_random_uuid()::text)))
+        FROM audit_logs a WHERE c.card_token=$1 AND c.status='active' AND c.snapshot ? 'handoff'
+        AND (c.pending_origin IS NULL OR c.expires_at<clock_timestamp())
         AND a.entity_type='delegation_target' AND a.entity_id=c.card_token
         AND a.detail->'card'->>'id'=c.card_message_id::text AND NOT a.detail ? 'user_released_at'
-        AND (a.detail->>'user_stopped_at')::timestamptz + interval '24 hours'>clock_timestamp()",
+        AND a.detail ? 'user_stopped_at' AND a.detail->>'phase' IS DISTINCT FROM 'success'",
     )
     .bind(key)
     .bind(ticket)
@@ -195,7 +195,19 @@ pub async fn prepare_delegation(
     .await
     .map_err(|e| e.to_string())?;
     if changed.rows_affected() != 1 {
-        return Err("stale delegation restart".into());
+        let reason = sqlx::query_scalar::<_, String>(
+            "SELECT CASE WHEN a.detail->>'phase'='success' THEN 'restart_ended'
+              WHEN a.detail ? 'user_released_at' THEN 'restart_already_released'
+              WHEN NOT a.detail ? 'user_stopped_at' THEN 'restart_not_stopped'
+              WHEN c.status='active' AND c.snapshot ? 'handoff' AND c.pending_origin IS NOT NULL THEN 'restart_claimed'
+              ELSE 'restart_missing' END FROM audit_logs a LEFT JOIN discord_chat_cards c ON c.card_token=a.entity_id
+              WHERE a.entity_type='delegation_target' AND a.entity_id=$1 ORDER BY a.id LIMIT 1",
+        )
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        return Err(reason.unwrap_or_else(|| "restart_missing".into()));
     }
     Ok(())
 }
@@ -218,7 +230,7 @@ pub async fn take_delegation(
     ticket: &str,
 ) -> sqlx::Result<Option<(String, Value)>> {
     sqlx::query_as("UPDATE discord_chat_cards SET pending_user_id=NULL
-        WHERE pending_origin=$1 AND agent_id=$2 AND pending_user_id IS NOT NULL AND snapshot ? 'handoff' AND expires_at>clock_timestamp()
+        WHERE pending_origin=$1 AND agent_id=$2 AND status='active' AND pending_user_id IS NOT NULL AND snapshot ? 'handoff' AND expires_at>clock_timestamp()
         RETURNING card_token,snapshot->'handoff'")
         .bind(ticket).bind(worker).fetch_optional(pool).await
 }
