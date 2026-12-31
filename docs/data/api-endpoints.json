@@ -7273,7 +7273,7 @@
   },
   {
     "category": "ops",
-    "description": "Read the decision and connect. 202 {pairing} while the owner has not decided, then 200 {device, features}; repeating it returns the same device. 404 pairing_not_found also for another key; 409 pairing_rejected; 410 pairing_expired. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
+    "description": "Read the decision and connect. 202 {pairing} while the owner has not decided, then 200 {device, features}; repeating it returns the same device while the request is kept, at least ten minutes from when it was opened. 404 pairing_not_found for another key or a request no longer kept; if an earlier answer was lost, check GET /api/mobile/v2/device before asking again. 409 pairing_rejected; 410 pairing_expired. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
     "method": "POST",
     "params": {
       "pairing_id": {
