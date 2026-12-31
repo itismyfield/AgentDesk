@@ -8,7 +8,7 @@ import { listen, type Settle, type Turn } from './listen.ts'
 import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { recording, recent, said, handoff, nod, question } from './record.ts'
 import { cutMark, voicePlayer, type Purpose } from './player.ts'
-import { called, dropped, label, later, ledger, namedRequest, self, snowflake, statusText, type Agent, type Answering, type Api, type Decision, type Job, type Receipts, type Speech, type Target } from './results.ts'
+import { called, dropped, label, later, ledger, namesOf, namedRequest, self, snowflake, statusText, type Agent, type Answering, type Api, type Decision, type Job, type Receipts, type Speech, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
 
@@ -163,7 +163,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   const drop = (job: Job, result: string, state = 'refused') => work.fail(job, result, left && state === 'refused' ? 'held' : state)
   function which(job: Job, question: string) {
-    if (left) return drop(job, '누구한테 맡길지 정하지 못해서 보내지 않았어.')
+    if (left) return work.fail(job, '통화가 끝나서 보내지 않았어.', 'refused')
     Object.assign(job, { state: 'asking', told: 'full' })
     void respond(job, question)
   }
@@ -186,14 +186,15 @@ export function connectVoice(input: Binding, ports: Ports) {
         if (job.halted) throw stopped
         if (r.reason === 'unlisted') {
           work.store(job, 'judging')
-          return which(job, '목록에 없는 이름이야. 누구한테 맡길까?')
+          return which(job, '담당을 정하지 못했어. 누구한테 맡길까?')
         }
         if (r.reason === 'undecided') {
           assign(job, agentId)
           r = await submit(agentId)
         }
       }
-      if (!r.ok || r.origin_id !== job.ref || !r.to_agent_id || r.to_agent_id === 'auto' ||
+      if (r.ok === false) return refuse(job, '받는 쪽에서 거절해서 보내지 않았어.')
+      if (r.ok !== true || r.origin_id !== job.ref || !r.to_agent_id || r.to_agent_id === 'auto' ||
           job.agent !== 'auto' && job.agent !== r.to_agent_id) throw new Error('no receipt')
       assign(job, r.to_agent_id)
       if (job.state === 'sending') {
@@ -217,7 +218,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (refused) { drop(job, '받는 쪽에서 거절해서 시작하지 않았어.'); log.missed([job.ref], status === 429 ? 'rate-limit' : 'unanswered') }
       void respond(job, refused ? `${job.to === self ? '일을 시작하지' : job.to + '한테 보내지'} 못했어. 아직 아무한테도 맡기지 않았어.` : unknown)
       job.halted = undefined
-      failed()
+      if (!refused || status === 429) failed()
     }
   }
   const conversation = (lines: ReturnType<typeof log.read>, asked: string[] = []) => lines.filter(x => !asked.includes(x.ref)).map(said)
@@ -255,7 +256,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       const result = await answer(scope, { ...u, text }, config, io, speak, ports.split, play.signal, context, () => {
         play.texted()
         if (valid()) for (const ref of asked) db.prepare('UPDATE voice_answers SET text_ms=?-end_ms WHERE ref=?').run(Date.now(), ref)
-      }, ready)
+      }, ready, tasks.at(-1)?.state === 'sending' ? unknown : statusText(tasks))
       if (!left && result.audio !== 'ready') log.missed(asked, result.audio)
       if (!left) timed.run(result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, result.rejected, result.audio, asked.at(-1)!)
       if (!valid() || play.signal.aborted || result.audio === 'ready') return
@@ -289,52 +290,51 @@ export function connectVoice(input: Binding, ports: Ports) {
     const id = pending ? post.forum_id : thread
     if (snowflake(id)) await send(`음성 요청 확인 https://discord.com/channels/${guildId}/${id}`)
   }
+  function refuse(job: Job, text: string, state = 'refused') {
+    drop(job, text, state)
+    void respond(job, text)
+  }
   async function entrust(u: Turn, { intent, mixed, grave }: Instruction) {
     log.delegated(u)
-    const asking = work.find('asking'), action = intent === 'research' || intent === 'work', lines = log.read()
-    const text = [asking?.request, action || !asking ? u.text : ''].filter(Boolean).join('\n')
-    const job: Job = asking ?? work.add({ ref: reference(u), origin: reference(u), agent: '', to: '', request: u.text, content: '', state: 'judging', told: 'full' })
-    const { ref } = job
-    if (job.name === undefined) {
-      const fallback = fallbackName(text, intent === 'research', jobs.filter(other => other.request).length)
-      setName(job, fallback.name, fallback.missing)
-      void taskName(scope, { ...speaker, text }, config, io).then(({ name }) => {
-        if (valid() && !job.halted && !job.nameFrozen && job.state !== 'failed') setName(job, name)
-      }).catch(failed)
-    }
-    job.state = 'judging'
+    const text = u.text, ref = reference(u)
+    const job = work.add({ ref, origin: ref, agent: '', to: '', request: text, content: '', state: 'judging', told: 'full' })
+    const fallback = fallbackName(text, intent === 'research', jobs.filter(other => other.request).length)
+    setName(job, fallback.name, fallback.missing)
+    void taskName(scope, { ...speaker, text }, config, io).then(({ name }) => {
+      if (valid() && !job.halted && !job.nameFrozen && job.state !== 'failed') setName(job, name)
+    }).catch(failed)
     db.prepare(`INSERT OR IGNORE INTO voice_requests(ref,owner,channel,room,agent,content,state)
       VALUES(?,?,?,?,'',?,'judging')`).run(ref, ownerId, channelId, roomId, u.text)
     void say(entrusting, 'progress', player.stream(generation, ownerId, { kind: 'progress', refs: [reference(u)] }))
-    const [list, judged] = await Promise.all([read<{ agents: Agent[] }>('/api/agents').catch(failed), action && grave(() => !job.halted)])
+    const [list, judged] = await Promise.all([read<{ agents: Agent[] }>('/api/agents').catch(failed), grave(() => !job.halted)])
     if (job.state !== 'judging') return
-    function refuse(text: string, state?: 'expired') {
-      drop(job, text, state)
-      void respond(job, text)
-    }
-    if (!list) return refuse('에이전트 목록을 확인 못 해서 보내지 않았어.')
+    if (!list) return refuse(job, '에이전트 목록을 확인 못 해서 보내지 않았어.')
     agents = list.agents
-    const direct = !(judged ?? (intent !== 'research' || !!mixed)) && job.direct !== false
-    const found = asking ? called(u.text, asking.choices ?? agents, true) : called(u.text, agents)
-    let worker = found[0]?.id ?? (direct ? 'auto' : agentId)
-    job.direct = direct
-    if (!direct && !found.length) {
+    job.direct = !(judged ?? (intent !== 'research' || !!mixed))
+    const found = called(text, agents)
+    if (found.length > 1) {
+      const names = found.map(agent => label(agents, agent.id)), same = new Set(names).size < names.length
+      return which(job, names.map((name, i) => same ? `${name}(${found[i].id})` : name).join(', ') + ' 중에 누구한테 맡길까?')
+    }
+    let worker = found[0]?.id ?? (job.direct ? 'auto' : agentId)
+    if (!job.direct && !found.length) {
       const pick = await read<{ ok: boolean; reason?: string; to_agent_id?: string }>('/api/agents/auto/handoff', {
         ...requester, select_only: true, routing_prompt: u.text,
       }).catch(() => undefined)
       if (job.state !== 'judging') return
-      if (pick?.reason === 'unlisted') return which(job, '목록에 없는 이름이야. 누구한테 맡길까?')
+      if (pick?.reason === 'unlisted') return which(job, '담당을 정하지 못했어. 누구한테 맡길까?')
       if (pick?.ok && pick.to_agent_id) worker = pick.to_agent_id
     }
-    if (found.length > 1) {
-      job.choices = found
-      const names = found.map(agent => label(agents, agent.id)), same = new Set(names).size < names.length
-      return which(job, names.map((name, i) => same ? `${name}(${found[i].id})` : name).join(', ') + ' 중에 누구한테 맡길까?')
-    }
+    return submitJob(job, worker)
+  }
+  async function submitJob(job: Job, worker: string) {
+    const { ref, direct } = job
+    job.state = 'judging'
     assign(job, !direct && worker.trim() === 'auto' ? agentId : worker)
-    const draft = turnRequest(text, !direct)
-    job.content = handoff(lines.filter(l => l.ref !== ref && l.ref !== reference(u)), draft.note, draft.request)
-    if (job.content.length > 1200) return refuse('요청이 너무 길어. 글로 남겨 줘.')
+    const draft = turnRequest(job.request!, !direct)
+    const lines = log.read()
+    job.content = handoff(lines.slice(0, lines.findIndex(l => l.ref === ref)), draft.note, draft.request)
+    if (job.content.length > 1200) return refuse(job, '요청이 너무 길어. 글로 남겨 줘.')
     const ready = db.prepare("UPDATE voice_requests SET agent=?,content=?,state=? WHERE ref=? AND state='judging'")
     if (!ready.run(job.agent, job.content, direct ? 'ready' : 'waiting', ref).changes) return
     Object.assign(job, { state: 'waiting', told: 'no' })
@@ -343,7 +343,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       const channel_id = job.agent === agentId ? channelId : (await read<{ bindings: { agentId: string; channelId: string | null }[] }>(
         '/api/discord/bindings')).bindings.find(b => b.agentId === job.agent)?.channelId
       if (job.halted) return
-      if (!snowflake(channel_id)) return refuse('담당 글방을 찾지 못해서 보내지 않았어.')
+      if (!snowflake(channel_id)) return refuse(job, '담당 글방을 찾지 못해서 보내지 않았어.')
       job.halted = false
       const d = await read<Decision & { request_id: string }>('/api/decisions', {
         agent_id: job.agent, target: { channel_id }, ref, context: job.content, options,
@@ -360,7 +360,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       job.deferred = true
       await announce(job, d)
     } catch (error) {
-      if (!job.decision) refuse('결정 글을 올렸는지 확인 못 했어. 결정 글 목록을 봐 줘.', 'expired')
+      if (!job.decision) refuse(job, '결정 글을 올렸는지 확인 못 했어. 결정 글 목록을 봐 줘.', 'expired')
       throw error
     }
   }
@@ -377,30 +377,50 @@ export function connectVoice(input: Binding, ports: Ports) {
     const stopping = intent === 'stop' || intent === 'stop_speaking' || (!!uncertain && halted)
     const taken = work.take(), open = stopping ? undefined : taken
     settle(stopping ? 'stop' : 'continued')
-    const asking = work.find('asking')
-    const resolved = !stopping && !!asking && called(u.text, asking.choices ?? agents, true).length === 1
-    if (asking && !resolved) work.fail(asking, '누구한테 맡길지 정하지 못해서 보내지 않았어.', 'refused')
     if (intent === 'stop_speaking') return
     if (intent === 'stop') return finish(work.cancel(result.foreground, reference(u)))
-    if (!resolved && intent === 'status') return converse(u, result, open, 'check')
-    if (!resolved && intent === 'think') return converse(u, result, open, 'think')
-    if (!resolved && result.route === 'conversation') return converse(u, result, open, uncertain && (halted || uncertain === 'stop' || uncertain === 'stop_speaking') ? undefined : 'neutral')
+    if (intent === 'status') return converse(u, result, open, 'check')
+    if (intent === 'think') return converse(u, result, open, 'think')
+    if (result.route === 'conversation') return converse(u, result, open, uncertain && (halted || uncertain === 'stop' || uncertain === 'stop_speaking') ? undefined : 'neutral')
     const owed = open && !open.uncertain ? work.begin({ asked: open.asked }) : undefined
     try {
-      if (!resolved && intent === 'approval') await say(work.find('waiting') ? '승인이나 거절은 결정 글에서 골라 줘.' : '지금 기다리는 결정은 없어. 맡길 일이 있으면 무슨 일인지 말해 줘.',
+      if (intent === 'approval') await say(work.find('waiting') ? '승인이나 거절은 결정 글에서 골라 줘.' : '지금 기다리는 결정은 없어. 맡길 일이 있으면 무슨 일인지 말해 줘.',
         'reply', player.stream(generation, ownerId, { kind: 'reply', refs: [reference(u)] }))
       else void finish(entrust(u, result)).catch(failed)
     } finally {
       if (owed && work.end(owed) && valid()) void converse(u, { ...result, intent: 'chat' }, owed, 'neutral', owed.asked).catch(failed)
     }
   }
+  async function recipient(turn: Turn): Promise<Agent | 'retry' | 'cancel' | 'other' | 'unavailable'> {
+    if (!scope.accepts(turn)) return 'retry'
+    const text = turn.text.trim()
+    if (halt.test(text) || /취소|^됐어[.!]*$|(?:하지|보내지|맡기지)\s*(?:마|말)/.test(text)) return 'cancel'
+    const list = await read<{ agents: Agent[] }>('/api/agents').catch(failed)
+    if (!list) return 'unavailable'
+    agents = list.agents
+    const found = called(text, agents, true)
+    if (found.length === 1) return found[0]
+    if (found.length || /^[\p{L}\p{N}_-]{1,16}(?:\s*(?:한테|에게|말고|으로|님))?[.!]*$/u.test(text)) return 'retry'
+    return 'other'
+  }
+  function resolve(job: Job, turn: Turn, choice: Agent | 'cancel' | 'retry') {
+    work.take()
+    log.delegated(turn)
+    if (choice === 'cancel') return refuse(job, '앞 요청은 취소했어.', 'declined')
+    if (choice === 'retry') {
+      if (job.askedAgain) return refuse(job, '담당을 정하지 못해서 보내지 않았어.')
+      job.askedAgain = true
+      return which(job, '누구한테 맡길지 이름을 다시 말해 줘.')
+    }
+    void finish(submitJob(job, choice.id)).catch(failed)
+  }
   function context() {
     const speaking = player.playing(), lines = log.read()
     const last = lines.findLast(l => l.role === 'user' || l.kind === 'reply' || l.kind === 'result')
     const asked = !!work.find('asking') || question.test(speaking) || (last?.role === 'assistant' && question.test(last.text))
     const waiting = work.waiting()
-    const scene = { recent: recent(lines).map(said), opening: log.opening(), speaking: !!speaking, assistant_asked: asked, waiting_decision: waiting.length > 0, agents: [...new Set(agents.flatMap(agent => [agent.name_ko, agent.name, agent.id]).filter(name => name != null))] }
-    return { scene, key: JSON.stringify([scene, speaking, waiting.map(job => job.ref)]) }
+    const scene = { recent: recent(lines).map(said), opening: log.opening(), speaking: !!speaking, assistant_asked: asked, waiting_decision: waiting.length > 0, agents: [...new Set(agents.flatMap(namesOf))] }
+    return { scene, key: JSON.stringify([work.find('asking')?.ref, scene, speaking, waiting.map(job => job.ref)]) }
   }
   let lastActive: string | undefined
   function observeWork(text: string) {
@@ -411,6 +431,11 @@ export function connectVoice(input: Binding, ports: Ports) {
   async function decide(turn: Turn, signal: AbortSignal, observed?: { foreground: ReturnType<typeof observeWork>; grave: Instruction['grave'] }) {
     const { scene, key } = context()
     if (!valid() || signal.aborted) return { key: '' }
+    const asking = work.find('asking')
+    if (asking) {
+      const choice = await recipient(turn)
+      if (choice !== 'other') return { key, choice, asking } as const
+    }
     if (!scene.opening && murmur(turn.text) && !scene.assistant_asked && (scene.speaking || !scene.waiting_decision)) return { key }
     if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
     const seen = observed ?? { foreground: observeWork(turn.text), grave: consequential(scope, turn, io, signal) }
@@ -435,10 +460,24 @@ export function connectVoice(input: Binding, ports: Ports) {
     classify: (_, turn, signal) => decide(turn, signal),
     async accept(turn, guess, settle, signal) {
       if (!valid() || signal.aborted) return settle('stop')
-      if (guess.key !== context().key) guess = await decide(turn, signal, guess.seen)
+      if (guess.key !== context().key && !(guess.choice && work.find('asking') === guess.asking)) guess = await decide(turn, signal, guess.seen)
       if (!valid() || signal.aborted) return settle('stop')
       const ms = guess.ms ?? Date.now() - turn.endMs
-      if (guess.key !== context().key) { log.classify(turn, ms, 4); settle('aside'); return failed() }
+      const asking = work.find('asking')
+      if (guess.key !== context().key && !(guess.choice && asking === guess.asking)) {
+        log.classify(turn, ms, 4)
+        return settle('aside')
+      }
+      if (asking) {
+        const choice = guess.choice
+        if (choice) {
+          log.classify(turn, ms, 0, scope.accepts(turn) ? 2 : 0)
+          settle(choice === 'cancel' ? 'stop' : 'continued')
+          if (choice === 'unavailable') return refuse(asking, '에이전트 목록을 확인 못 해서 보내지 않았어.')
+          return resolve(asking, turn, choice)
+        }
+        refuse(asking, '앞 요청은 담당을 정하지 못해서 보내지 않았어.')
+      }
       const result = guess.result
       if (!result || result === 'clarify' || result.intent === 'not_for_me')
         log.classify(turn, ms, !result || result !== 'clarify' && result.silence === 'backchannel' ? 1 : result === 'clarify' ? 2 : 3)
@@ -477,6 +516,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     const listening = receiveAudio(event)
     player.observe(event)
     await listening
+    for (const job of jobs) if (job.state === 'asking') work.fail(job, '통화가 끝나서 보내지 않았어.', 'refused')
     work.leave()
     await Promise.race([sends, new Promise(done => setTimeout(done, 30_000).unref())])
   }

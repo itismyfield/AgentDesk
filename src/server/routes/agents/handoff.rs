@@ -64,6 +64,21 @@ pub(super) struct Requester {
     pub reused: Option<ThreadWorker>,
 }
 
+fn addressed(text: &str, name: &str) -> bool {
+    let key = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| regex::escape(&c.to_string()))
+        .collect::<Vec<_>>()
+        .join(r"[\s_-]*");
+    if key.is_empty() {
+        return false;
+    }
+    regex::Regex::new(&format!(
+        r"(?i)(?:^\s*{key}(?:님|씨|야|아)?\s*[.,!?]|(?:^|[^\pL\pN]){key}\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?:\s|$)|\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)))"
+    )).is_ok_and(|pattern| pattern.is_match(text))
+}
+
 pub(super) async fn pick_agent(
     pool: &PgPool,
     from: &str,
@@ -113,10 +128,27 @@ pub(super) async fn pick_agent(
             .collect();
         ok(json!({"ok":false,"reason":"undecided","candidates":peers}))
     };
-    let gate = installed().ok_or_else(|| undecided(OffReason::NotInstalled.as_str(), None))?;
     if masked_text(&input_text) != input_text {
         return Err(undecided("masked", None));
     }
+    let mut named = candidates.iter().filter(|(id, fields, row)| {
+        std::iter::once(*id)
+            .chain(row.try_get::<&str, _>("name_ko").ok())
+            .chain(row.try_get::<&str, _>("name").ok())
+            .chain(
+                fields
+                    .iter()
+                    .filter_map(|field| field.strip_prefix("호칭:")),
+            )
+            .any(|name| addressed(&input_text, name))
+    });
+    if let Some((id, _, _)) = named.next() {
+        if named.next().is_some() {
+            return Err(ok(json!({"ok":false,"reason":"unlisted","ambiguous":true})));
+        }
+        return Ok((*id).to_owned());
+    }
+    let gate = installed().ok_or_else(|| undecided(OffReason::NotInstalled.as_str(), None))?;
     let mut options = vec![
         ("none".into(), "특정 담당의 일이 아니거나 애매함".into()),
         (
@@ -125,7 +157,12 @@ pub(super) async fn pick_agent(
         ),
     ];
     for (index, (_, fields, _)) in candidates.iter().enumerate() {
-        let keywords = fields.join(", ");
+        let keywords = fields
+            .iter()
+            .filter(|k| !k.starts_with("호칭:"))
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
         let description = if keywords.is_empty() {
             "분야 미지정".into()
         } else {

@@ -8,7 +8,7 @@ export type Speech = 'notice' | 'reply' | 'result' | 'progress'
 export type Api = (path: string, init: RequestInit, before?: () => void) => Promise<Response>
 export type Read = <T>(path: string, body?: object) => Promise<T>
 export type State = 'judging' | 'asking' | 'waiting' | 'held' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
-export interface Agent { id: string; name?: string; name_ko?: string | null }
+export interface Agent { id: string; name?: string; name_ko?: string | null; peer_keywords?: string[] | null }
 interface Input { agent: string; origin: string; channels?: string[]; confirmedTurn?: string }
 interface Outcome {
   state: State; turn?: string; result?: string; retained?: boolean
@@ -17,7 +17,7 @@ interface Outcome {
 export type Receipts = Map<Job, Outcome | undefined>
 export interface Decision { ok: boolean; publication?: string; forum_thread_id?: string; forum_id?: string; delivery?: string | null; delivery_detail?: string | null }
 export interface Job extends Input, Outcome {
-  ref: string; to: string; request?: string; name?: string; nameMissing?: boolean; nameFrozen?: boolean; acknowledged?: boolean; started?: boolean; content: string; direct?: boolean; choices?: Agent[]
+  ref: string; to: string; request?: string; name?: string; nameMissing?: boolean; nameFrozen?: boolean; acknowledged?: boolean; started?: boolean; content: string; direct?: boolean; askedAgain?: boolean
   message?: string; decision?: (action?: 'close') => Promise<Decision | null>; deferred?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
 export type Task = Pick<Job, 'state' | 'name' | 'result' | 'terminal' | 'retained'> & { to?: string; heard?: boolean; unconfirmed?: boolean }
@@ -34,7 +34,7 @@ export const snowflake = (id: unknown): id is string =>
 const agentPath = (id: string) => '/api/agents/' + encodeURIComponent(id)
 export const inputOf = (channel: string, message: string) => `dlg:discord:${channel}:${message}#delivered`
 export const self = '나'
-export const later = '앞 일이 끝나면 이어서 맡길게.'
+export const later = '앞 일이 끝나길 기다리고 있어. 아직 접수되지 않았어.'
 export const dropped = '기다리던 일은 보내지 않고 닫았어.'
 const held = (to: string, name = '일') => (to === self ? '내가 맡은 ' : to ? `${to}한테 맡긴 ` : '맡기려던 ') + name
 
@@ -157,13 +157,20 @@ const everything = new RegExp(`^(?:${adverb}(?:\\s+|$))*(?:(?:(?:(?:${adverb}|\\
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const declined = /말고|(?:하지|보내지|맡기지)\s*(?:마|말)|아니(?:야|고|라)|취소|됐어|[?？]\s*$/
 
+export function namesOf(agent: Agent) {
+  const aliases = agent.peer_keywords?.filter(k => k.startsWith('호칭:')).map(k => k.slice(3).trim()) ?? []
+  return [agent.name_ko, agent.name, agent.id, ...aliases].filter((s): s is string => !!s)
+}
+
 export function called(text: string, agents: Agent[], answering = false) {
   if (answering && declined.test(text)) return []
   const heard = text.normalize('NFKC').toLowerCase()
-  const hits = agents.flatMap(agent => [agent.name_ko, agent.name, agent.id].flatMap(name => {
-    const key = letters(name ?? ''), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
-    const address = new RegExp(answering ? spoken : `${spoken}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?!서)|\\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\\p{L}\\p{N}]))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'u')
-    return key.length > 1 && address.test(heard) ? [{ agent, key }] : []
+  const hits = agents.flatMap(agent => namesOf(agent).flatMap(name => {
+    const key = letters(name), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
+    const address = new RegExp(answering
+      ? `^\\s*(?:${adverb}\\s+)*${spoken}(?:님|씨)?(?:한테|에게|께|이?야|으?로)?(?:\\s*(?:맡겨|부탁해|해|보내)\\s*줘?)?[\\s.!]*$`
+      : `${spoken}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?!서)|\\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\\p{L}\\p{N}]))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'u')
+    return (key.length > 1 || key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name)) && address.test(heard) ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))
   return [...new Set(longest.map(hit => hit.agent))]
@@ -176,7 +183,7 @@ export function namedRequest(text: string, agents: Agent[], action: boolean) {
   if (action) return !/지\s*(?:마(?:세요)?|말아(?:\s*줘)?)[\s.!?？]*$/.test(text)
   if (/달라고\s*[가-힣]+\s*(?:줘|줄래)[\s.!?？]*$/.test(text)) return true
   const [agent] = found
-  return /달라고\s*해[\s.!]*$/.test(text) && [agent.name_ko, agent.name, agent.id].some(name => name && letters(text).startsWith(letters(name)))
+  return /달라고\s*해[\s.!]*$/.test(text) && namesOf(agent).some(name => name && letters(text).startsWith(letters(name)))
 }
 
 export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, read: Read, db: DatabaseSync,
@@ -279,7 +286,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
 
   function task(job: Job, state: State): Task {
     const { to, name = '', result, told, terminal } = job
-    const item: Task = job.request ? { to, name, state } : { state }
+    const item: Task = job.request ? { to: state === 'failed' && !job.acknowledged ? '' : to, name, state } : { state }
     const pending = awaitingRecord(job), incomplete = partial(job)
     if (job.retained) item.retained = true
     if (pending || incomplete) item.terminal = terminal

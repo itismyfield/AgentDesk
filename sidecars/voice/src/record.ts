@@ -64,7 +64,10 @@ export function recording(db: DatabaseSync, call: string, generation: number, ch
     },
     first(kind: string, refs: string[], purpose: Purpose) {
       if (response(kind)) answered = true
-      if (purpose === 'answer') for (const ref of refs) sound.run(Date.now(), ref)
+      if (purpose === 'answer' && refs.length) {
+        missed(refs.slice(0, -1), 'cancelled')
+        sound.run(Date.now(), refs.at(-1)!)
+      }
     },
     missed,
     delegated: (u: Turn) => { db.prepare('UPDATE voice_answers SET reason=6 WHERE ref=?').run(reference(u)) },
@@ -91,14 +94,15 @@ export function answerLatency(rows: { reason?: unknown; sound_ms?: unknown; audi
   for (const row of rows) {
     const exclusion = exclusions[row.reason as keyof typeof exclusions]
     if (exclusion) excluded[exclusion]++
+    else if (row.audio === 'cancelled') missing.cancelled++
     else if (typeof row.sound_ms === 'number' && row.sound_ms >= 0) values.push(row.sound_ms)
     else if (row.audio === 'rate-limit') missing.rateLimit++
-    else if (row.audio === 'cancelled' || row.reason == null) missing.cancelled++
+    else if (row.reason == null) missing.cancelled++
     else if (row.audio === 'external') missing.external++
     else missing.unanswered++
   }
   values.sort((a, b) => a - b)
-  const count = values.length, unheard = Object.values(missing).reduce((sum, n) => sum + n, 0), total = count + unheard
+  const count = values.length, unheard = Object.values(missing).reduce((sum, n) => sum + n, 0), total = count + unheard - missing.cancelled
   const low = values[Math.floor((total - 1) / 2)], high = values[Math.floor(total / 2)]
   return { count, missing: unheard, reasons: missing, excluded,
     medianMs: high === undefined ? null : (low + high) / 2,
