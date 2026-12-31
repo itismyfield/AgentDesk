@@ -23,14 +23,21 @@ static ASK: LazyLock<Regex> = LazyLock::new(|| {
 });
 static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+)[.)]\s+(.+)$").unwrap());
 
-pub(super) fn candidate(text: &str) -> bool {
+pub(super) type Decision = (&'static str, &'static str, Option<Vec<String>>);
+
+pub(super) fn excluded(text: &str) -> Option<Decision> {
     if text.contains("결정 포럼")
         || text.contains("discord.com/channels/")
         || text.ends_with("답이 길이 한도에서 잘렸어요.)")
     {
-        return false;
+        return Some(("rule_skip", "not_candidate", None));
     }
-    question(&MARKUP.replace_all(text, "")).is_some()
+    let plain = MARKUP.replace_all(text, "");
+    match question(&plain) {
+        Some(_) => None,
+        None if ASK.is_match(&plain) => Some(("not_question", "not_closing", None)),
+        None => Some(("not_question", "no_question", None)),
+    }
 }
 
 fn question(plain: &str) -> Option<&str> {
@@ -67,34 +74,32 @@ fn numbered(text: &str) -> Option<Vec<String>> {
     (2..=5).contains(&answers.len()).then_some(answers)
 }
 
+pub(super) fn record(agent: &str, provider: &str, (result, reason, _): &Decision) {
+    let ai = match provider {
+        "claude" | "codex" | "antigravity" => provider,
+        _ => "other",
+    };
+    let (kind, route) = match agent {
+        _ if work(agent) => ("work", "classifier"),
+        "claude" | "codex" | "antigravity" => ("test", "rules"),
+        _ if agent.ends_with("-e2e") => ("test", "rules"),
+        _ => ("other", "rules"),
+    };
+    tracing::info!(ai = %ai, channel_kind = %kind, route = %route, result = %result, reason = %reason, "answer_button_decision");
+}
+
 pub(super) async fn classify(
     agent: &str,
-    provider: &ProviderKind,
     text: &str,
     decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
-) -> Option<Vec<String>> {
-    let business = work(agent);
-    let finish = |result: &'static str, reason: &'static str, buttons| {
-        let ai = match provider {
-            ProviderKind::Unsupported(_) => "other",
-            ai => ai.as_str(),
-        };
-        let (kind, route) = match agent {
-            _ if business => ("work", "classifier"),
-            "claude" | "codex" | "antigravity" => ("test", "rules"),
-            _ if agent.ends_with("-e2e") => ("test", "rules"),
-            _ => ("other", "rules"),
-        };
-        tracing::info!(ai = %ai, channel_kind = %kind, route = %route, result = %result, reason = %reason, "answer_button_decision");
-        buttons
-    };
-    let attach = |reason, items| finish("attached", reason, Some(items));
+) -> Decision {
+    let attach = |reason, items| ("attached", reason, Some(items));
     let yes_no = || attach("yes_no", vec!["네".into(), "아니요".into()]);
     let list = || match numbered(text) {
         Some(items) => attach("numbered", items),
-        None => finish("rule_skip", "missing_numbered", None),
+        None => ("rule_skip", "missing_numbered", None),
     };
-    if !business {
+    if !work(agent) {
         static DANGER: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new("어느|어떤|어떻게|언제|어디|무엇|얼마|몇 |삭제|지우|지울|지워|없애|제거|비우|버리|결제|주문|구매|송금|보내|보낼|보냅|발송|외부|공개|게시|업로드|올리|올릴").unwrap()
         });
@@ -102,17 +107,21 @@ pub(super) async fn classify(
             Regex::new(r"(?:할까요|맞나요|될까요|볼까요|드릴까요|괜찮나요|좋을까요)[?？]?$")
                 .unwrap()
         });
-        if DANGER.is_match(text) || text.matches(['?', '？']).count() > 1 {
-            return None;
-        }
         static PICK: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?:(?:골라|선택해)\s*주세요|번호로 알려(?:\s*주세요)?)[.!?？]?$").unwrap()
         });
         let plain = MARKUP.replace_all(text, "");
-        if PICK.is_match(question(&plain)?) {
-            return list();
-        }
-        return SINGLE.is_match(plain.trim()).then(yes_no).flatten();
+        let closing = plain.trim_end().ends_with(['?', '？']);
+        let multiple = text.matches(['?', '？']).count() > 1;
+        return match question(&plain) {
+            _ if DANGER.is_match(text) => ("rule_skip", "danger", None),
+            _ if multiple => ("rule_skip", "many_questions", None),
+            None => ("not_question", "no_question", None),
+            Some(q) if PICK.is_match(q) => list(),
+            Some(_) if SINGLE.is_match(plain.trim()) => yes_no(),
+            Some(_) if closing => ("rule_skip", "not_single", None),
+            _ => ("not_question", "not_closing", None),
+        };
     }
     let body = json!({"format":"choice","state":text,
     "question":"이 답을 받은 사용자가 지금 어떻게 답하면 되는가?","options":[
@@ -124,20 +133,20 @@ pub(super) async fn classify(
     ]});
     let result = match timeout(Duration::from_millis(1500), decide(&body)).await {
         Ok(Ok(value)) => value,
-        Ok(Err(_)) => return finish("error", "api", None),
-        Err(_) => return finish("timeout", "deadline", None),
+        Ok(Err(_)) => return ("error", "api", None),
+        Err(_) => return ("timeout", "deadline", None),
     };
     let Some(answer) = result["answer"].as_str() else {
-        return finish("error", "invalid_reply", None);
+        return ("error", "invalid_reply", None);
     };
     match (answer, result["probabilities"][answer].as_f64()) {
-        (_, Some(p)) if p < 0.6 => finish("low_probability", "below_threshold", None),
+        (_, Some(p)) if p < 0.6 => ("low_probability", "below_threshold", None),
         ("예아니오", Some(_)) => yes_no(),
         ("목록", Some(_)) => list(),
-        ("직접", Some(_)) => finish("rule_skip", "free_text", None),
-        ("없음", Some(_)) => finish("not_question", "no_question", None),
-        ("되돌리기 어려운 승인", Some(_)) => finish("irreversible", "approval", None),
-        _ => finish("error", "invalid_reply", None),
+        ("직접", Some(_)) => ("rule_skip", "free_text", None),
+        ("없음", Some(_)) => ("not_question", "no_question", None),
+        ("되돌리기 어려운 승인", Some(_)) => ("irreversible", "approval", None),
+        _ => ("error", "invalid_reply", None),
     }
 }
 
@@ -260,61 +269,82 @@ pub(in crate::services::chat) async fn attach(
     start_ms: i64,
     posted: Option<crate::services::tui_o::writer::PostedAnswer>,
 ) -> Result<(), Error> {
-    let start = DateTime::from_timestamp_millis(start_ms).ok_or("invalid turn start")?;
-    advance(&scope.pool, channel, start).await?;
-    let Some(post) = posted.filter(|p| candidate(&p.text)) else {
-        return Ok(());
-    };
-    if let Some(origin) = post.origin
-        && !origin.restore_execution(&mut scope, channel)
-    {
-        return Ok(());
-    }
-    let pool = &scope.pool;
-    let message = post.id;
-    let through = post
-        .through_ms
-        .and_then(DateTime::from_timestamp_millis)
-        .unwrap_or(start)
-        .max(start);
-    let id = ChannelId::new(channel);
-    let parent = match session_runtime::known_thread_parent(id) {
-        Some(parent) => parent.into(),
-        None if binding(id).is_some() => id,
-        None => session_runtime::checked_thread_parent(&turn_io(http), id)
-            .await
-            .map_err(|_| "thread lookup failed")?
-            .ok_or("unknown thread")?,
-    };
-    let (agent, provider) = binding(parent).ok_or("unbound answer")?;
-    let available = || free(&scope, channel, parent.get(), &agent, start, through);
-    let token = token(message);
-    static OBSERVER: LazyLock<uuid::Uuid> = LazyLock::new(uuid::Uuid::new_v4);
-    let mut pending = snapshot(&[], through);
-    pending["createSurface"]["dataModel"]["observer"] = json!(*OBSERVER);
-    if provider.as_str() != scope.provider
-        || MessageId::new(message).created_at() < Utc::now() - chrono::Duration::hours(24)
-        || !available().await?
-        || !cards::publish(
-            pool,
-            &token,
-            (channel, (parent != id).then_some(parent.get()), message),
-            (&agent, provider.as_str()),
-            pending,
-        )
-        .await?
-    {
-        return Ok(());
-    }
-    if let Some(answers) = classify(&agent, &provider, &post.text, answer_choice).await
-        && available().await?
-        && binding(parent) == Some((agent, provider))
-    {
-        let card = snapshot(&answers, through);
-        Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
-        if cards::show_answer(pool, &token, card).await? {
-            resume(pool, http, &token, &Default::default()).await?;
+    let mut agent = None;
+    let mut decision = ("error", "preflight", None);
+    let result = async {
+        let start = DateTime::from_timestamp_millis(start_ms).ok_or("invalid turn start")?;
+        advance(&scope.pool, channel, start).await?;
+        let Some(post) = &posted else {
+            return Ok(());
+        };
+        if let Some(skip) = excluded(&post.text) {
+            decision = skip;
+            return Ok(());
         }
+        if let Some(origin) = &post.origin
+            && !origin.restore_execution(&mut scope, channel)
+        {
+            decision = ("rule_skip", "stale_origin", None);
+            return Ok(());
+        }
+        let pool = &scope.pool;
+        let message = post.id;
+        let through = post
+            .through_ms
+            .and_then(DateTime::from_timestamp_millis)
+            .unwrap_or(start)
+            .max(start);
+        let id = ChannelId::new(channel);
+        let parent = match session_runtime::known_thread_parent(id) {
+            Some(parent) => parent.into(),
+            None if binding(id).is_some() => id,
+            None => session_runtime::checked_thread_parent(&turn_io(http), id)
+                .await
+                .map_err(|_| "thread lookup failed")?
+                .ok_or("unknown thread")?,
+        };
+        let (name, provider) = binding(parent).ok_or("unbound answer")?;
+        let agent = agent.insert(name);
+        let available = || free(&scope, channel, parent.get(), agent, start, through);
+        let token = token(message);
+        static OBSERVER: LazyLock<uuid::Uuid> = LazyLock::new(uuid::Uuid::new_v4);
+        let mut pending = snapshot(&[], through);
+        pending["createSurface"]["dataModel"]["observer"] = json!(*OBSERVER);
+        if provider.as_str() != scope.provider
+            || MessageId::new(message).created_at() < Utc::now() - chrono::Duration::hours(24)
+            || !available().await?
+            || !cards::publish(
+                pool,
+                &token,
+                (channel, (parent != id).then_some(parent.get()), message),
+                (agent, provider.as_str()),
+                pending,
+            )
+            .await?
+        {
+            decision = ("rule_skip", "unavailable", None);
+            return Ok(());
+        }
+        decision = classify(agent, &post.text, answer_choice).await;
+        if let Some(answers) = &decision.2
+            && available().await?
+            && binding(parent) == Some((agent.clone(), provider))
+        {
+            let card = snapshot(answers, through);
+            Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
+            if cards::show_answer(pool, &token, card).await? {
+                resume(pool, http, &token, &Default::default()).await?;
+            }
+        }
+        Ok(())
     }
-    Ok(())
+    .await;
+    if posted.is_some() {
+        let name = agent.or_else(|| {
+            let id = ChannelId::new(channel);
+            binding(session_runtime::known_thread_parent(id).map_or(id, Into::into)).map(|b| b.0)
+        });
+        record(&name.unwrap_or_default(), &scope.provider, &decision);
+    }
+    result
 }
