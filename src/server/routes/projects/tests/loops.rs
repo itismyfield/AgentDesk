@@ -23,23 +23,40 @@ const MISSED: [&str; 4] = [
 
 #[tokio::test]
 async fn lane_uses_the_completed_turn_and_finishes_archiving_a_deleted_thread_pg() {
+    for provider in ["claude", "codex"] {
+        check_lane(provider, "REVIEW_DONE\n조건을 확인했습니다.").await;
+    }
+    check_lane("codex", "NO_REPLY").await;
+}
+
+async fn check_lane(provider: &str, output: &str) {
     use crate::db::projects::events;
+    use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
     use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::agy_acp::{
+        dialect::Dialect,
+        relay::output::{Activity, TurnOutput},
+    };
+    use crate::services::chat::agy_delivery::TranscriptMetadata;
 
     let mut world = World::open().await;
     let _repo = world.repository();
     let head = world::git(world.tools.path().join("repo"), "rev-parse HEAD");
     world
-        .shaped("code", thread(), |body| {
-            body["pipeline"]["stages"]
-                .as_array_mut()
-                .unwrap()
-                .truncate(1);
-        })
+        .shaped(
+            "code",
+            json!({"agent":"lab-agent","provider":provider}),
+            |body| {
+                body["pipeline"]["stages"]
+                    .as_array_mut()
+                    .unwrap()
+                    .truncate(1);
+            },
+        )
         .await;
     let server = world.serve(SOON);
     let item = json!({"id":"audit","title":"검토","priority":"1","body":"변경된 조건을 확인하세요.",
-        "input":{"lane":{"key":"audit","role":"review","provider":"claude","head":head}},
+        "input":{"lane":{"key":"audit","role":"review","provider":provider,"head":head}},
         "acceptance":[{"id":"done","text":"검토 결과를 받는다."}]});
     world.site.done("POST", "/projects/code/items", item).await;
     let first = world.turn().await;
@@ -81,11 +98,31 @@ async fn lane_uses_the_completed_turn_and_finishes_archiving_a_deleted_thread_pg
     assert!(turn.prompt.contains("누락된 항목도 확인하세요."));
     assert!(!turn.prompt.contains("agentdesk project"));
     world.deleted.store(turn.channel, Ordering::SeqCst);
-    let output = "REVIEW_DONE\n조건을 확인했습니다.";
-    let result = json!([{"kind":"result","status":"success","content":output}]);
-    sqlx::query("INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json) VALUES ($1,$2,$3,$4)")
-        .bind(&turn.origin).bind(turn.channel.to_string()).bind(&turn.provider).bind(result)
-        .execute(pool).await.unwrap();
+    let mut stream = TurnOutput::default();
+    stream.dialect = Dialect::named(&turn.provider).unwrap();
+    stream.body.push_str("확인 중입니다.");
+    stream.activity.push((stream.body.len(), Activity::Message));
+    stream.body.push_str(output);
+    let events = TranscriptMetadata::default()
+        .events(TerminalOutcome::Completed, Some(&stream.body))
+        .unwrap();
+    persist_turn_db(
+        Some(pool),
+        PersistSessionTranscript {
+            turn_id: &turn.origin,
+            session_key: None,
+            channel_id: Some(&turn.channel.to_string()),
+            provider: Some(&turn.provider),
+            agent_id: Some("lab-agent"),
+            user_message: &turn.prompt,
+            assistant_message: &stream.body,
+            events: &events,
+            duration_ms: None,
+            turn_started_at_millis: None,
+        },
+    )
+    .await
+    .unwrap();
     let archived = async || {
         events::list(pool, "code", Some("lane_archived"), 0)
             .await
@@ -94,8 +131,13 @@ async fn lane_uses_the_completed_turn_and_finishes_archiving_a_deleted_thread_pg
     assert!(archived().await.is_empty());
     finish(&turn).await;
     let done = world.until(&path, "run", |r| r["state"] == "settled").await;
-    assert_eq!(done["verdict"]["report"]["measures"]["lane_output"], output);
-    assert_eq!(done["verdict"]["report"]["outputs"]["doc"], "REVIEW_DONE");
+    if output == "NO_REPLY" {
+        world.status("code", "audit", "failed").await;
+        assert_eq!(done["evidence"]["error"], "레인의 최종 답변이 없습니다.");
+    } else {
+        assert_eq!(done["verdict"]["report"]["measures"]["lane_output"], output);
+        assert_eq!(done["verdict"]["report"]["outputs"]["doc"], "REVIEW_DONE");
+    }
     let once = async || match archived().await.len() {
         1 => Ok(()),
         n => Err(n.to_string()),

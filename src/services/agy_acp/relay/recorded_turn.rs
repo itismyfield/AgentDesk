@@ -3331,6 +3331,20 @@ done"#,
         }
         let refused = json!({"outcome":{"outcome":"cancelled"}});
         assert_eq!(wire::permission_outcome(wire::plan_exit(&ask)), refused);
+        let mut ask = ask;
+        ask["options"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"reject_once","optionId":"decline"}));
+        let answer = || TurnDisplay::form((&header, epoch), 2, &ask, true, true, Dialect::Codex);
+        assert!(matches!(answer(), Some(None)));
+        recorded_state(808_121).unwrap().permission_shown();
+        tokio::time::advance(Duration::from_secs(91)).await;
+        let (reply, _) = answer().flatten().unwrap();
+        assert_eq!(
+            reply,
+            json!({"outcome":{"outcome":"selected","optionId":"decline"}})
+        );
     }
 
     #[tokio::test]
