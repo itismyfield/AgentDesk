@@ -3756,10 +3756,12 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
         ))
         .unwrap();
         crate::config_live_reload::install(config);
-        let f = fixture().await;
-        let _rest = test_rest::install(f.http.clone());
-        f.mock.lock().unwrap().attachment_pool = Some(f.pool.clone());
-        let shared = receipt_boot(&f.pool, &root, provider.clone(), 1, channel).await;
+        let pool = rig.pool.clone();
+        let (http, port, server, mock) = mock_http().await;
+        let http = Arc::new(http);
+        let _rest = test_rest::install(http.clone());
+        mock.lock().unwrap().attachment_pool = Some(pool.clone());
+        let shared = receipt_boot(&pool, &root, provider.clone(), 1, channel).await;
         let source = Source {
             origin: Source::origin(
                 receipt_target(&shared, &root, channel).await,
@@ -3814,7 +3816,7 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
         );
         test_clock::pin(channel, 10_000);
         native_poll(&mut capture, &shared).await;
-        assert_eq!(f.mock.lock().unwrap().sent.len(), 1);
+        assert!(mock.lock().unwrap().sent.is_empty());
         if screen.is_empty() {
             use std::io::Write;
             let mut file = std::fs::OpenOptions::new()
@@ -3828,9 +3830,8 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
                 writeln!(file, "{item}").unwrap();
                 test_clock::pin(channel, 40_000);
                 native_poll(&mut capture, &shared).await;
-                assert_eq!(
-                    f.mock.lock().unwrap().sent.len(),
-                    1,
+                assert!(
+                    mock.lock().unwrap().sent.is_empty(),
                     "notice during compaction"
                 );
                 assert!(mailbox.cancel_token().await.unwrap().is_some());
@@ -3848,22 +3849,22 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
         test_clock::pin(channel, if compacting { 65_000 } else { 40_000 });
         native_poll(&mut capture, &shared).await;
         native_poll(&mut capture, &shared).await;
-        let posts = f.mock.lock().unwrap().sent.clone();
+        let posts = mock.lock().unwrap().sent.clone();
         assert!(
-            receipts(&f.pool, turn)
+            receipts(&pool, turn)
                 .await
                 .iter()
                 .all(|(_, result)| result.as_deref() != Some("completed"))
         );
-        assert!(f.mock.lock().unwrap().inputs.is_empty());
+        assert!(mock.lock().unwrap().inputs.is_empty());
         if screen.is_empty() {
-            assert_eq!(posts.len(), 1, "{posts:?}");
-        } else if posts.len() == 1 {
+            assert!(posts.is_empty(), "{posts:?}");
+        } else if posts.is_empty() {
             missed.push(n);
         } else {
-            assert_eq!(posts.len(), 2, "{posts:?}");
+            assert_eq!(posts.len(), 1, "{posts:?}");
             assert!(mailbox.cancel_token().await.unwrap().is_none());
-            let card = &posts[1];
+            let card = &posts[0];
             assert!(
                 card.to_string().contains("전달됐는지 확인하지 못했어요"),
                 "{card}"
@@ -3877,24 +3878,25 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
                 token: String::new(),
                 provider,
             };
-            let mut click = f.click(0, 0);
-            click.message.id = 9.into();
+            let mut click = click("", 0, 0);
+            click.message.id = 8.into();
             click.data.custom_id = choices[0].1.clone();
             click.member.get_or_insert_default().permissions =
                 Some(Permissions::SEND_MESSAGES_IN_THREADS);
-            super::super::local_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
-                let press = || select(&f.http, &click, &data);
+            super::super::local_api::with_scoped_for_tests(port, Some(pool.clone()), async {
+                let press = || select(&http, &click, &data);
                 let (a, b) = tokio::join!(press(), press());
                 assert_ne!(a.unwrap(), b.unwrap());
                 assert!(!press().await.unwrap());
             })
             .await;
-            let inputs = f.mock.lock().unwrap().inputs.clone();
+            let inputs = mock.lock().unwrap().inputs.clone();
             assert_eq!(inputs.len(), 1);
             assert_eq!(inputs[0]["text"], FRAME);
         }
         drop(shared);
-        f.finish().await;
+        server.abort();
+        pool.close().await;
     }
     assert!(
         missed.is_empty(),
