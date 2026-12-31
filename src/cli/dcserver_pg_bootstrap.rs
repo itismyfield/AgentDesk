@@ -104,6 +104,27 @@ pub(crate) fn schema_ahead_hold_enabled() -> bool {
     crate::utils::env_flag(SCHEMA_AHEAD_HOLD_ENV, true)
 }
 
+pub(super) async fn check_schema() -> Result<(), String> {
+    let config = crate::config::runtime_config();
+    let pool = crate::services::settings::startup::connect(&config)
+        .await?
+        .ok_or("database disabled")?;
+    let status = crate::db::postgres::migration_status(&pool).await?;
+    if schema_ahead_detail(&status).is_some() {
+        println!("schema_ahead");
+    } else if !status.missing_from_resolved.is_empty()
+        || status.applied.iter().any(|migration| !migration.success)
+        || !crate::db::postgres::applied_migration_checksum_mismatch_details(&pool)
+            .await?
+            .is_empty()
+    {
+        return Err("postgres migration drift".into());
+    } else {
+        println!("compatible");
+    }
+    Ok(())
+}
+
 const LAST_SEQUENTIAL_MIGRATION: i64 = 9999;
 
 fn schema_ahead_detail(status: &MigrationStatus) -> Option<String> {

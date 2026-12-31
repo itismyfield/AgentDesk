@@ -136,21 +136,62 @@ fn systemctl_user(args: &[&str]) -> bool {
     std::process::Command::new("systemctl")
         .arg("--user")
         .args(args)
-        .arg(SYSTEMD_SERVICE_NAME)
         .status()
         .is_ok_and(|status| status.success())
 }
 
 pub fn is_systemd_service_active() -> bool {
-    cfg!(target_os = "linux") && systemctl_user(&["is-active", "--quiet"])
+    cfg!(target_os = "linux") && systemctl_user(&["is-active", "--quiet", SYSTEMD_SERVICE_NAME])
 }
 
 pub fn is_systemd_service_enabled() -> bool {
-    cfg!(target_os = "linux") && systemctl_user(&["is-enabled", "--quiet"])
+    cfg!(target_os = "linux") && systemctl_user(&["is-enabled", "--quiet", SYSTEMD_SERVICE_NAME])
+}
+
+fn wsl_follow_root() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux")
+        || config::test_instance::environment::refuse_service_management().is_err()
+    {
+        return None;
+    }
+    config::runtime_root().filter(|root| root.join("config/wsl-follow.env").is_file())
+}
+
+fn request_wsl_follow() -> Result<(), String> {
+    if systemctl_user(&["--no-block", "start", "agentdesk-wsl-follow.service"]) {
+        Ok(())
+    } else {
+        Err("failed to request WSL release update".into())
+    }
+}
+
+pub(super) fn check_wsl_restart() -> Result<(), String> {
+    let Some(root) = wsl_follow_root() else {
+        return Ok(());
+    };
+    let check = std::process::Command::new(root.join("bin/agentdesk"))
+        .args(["dcserver", "--check-schema"])
+        .output()
+        .map_err(|error| format!("cannot check installed WSL binary: {error}"))?;
+    match (
+        check.status.success(),
+        String::from_utf8_lossy(&check.stdout).trim(),
+    ) {
+        (true, "compatible") => Ok(()),
+        (true, "schema_ahead") => {
+            request_wsl_follow()?;
+            Err("schema ahead of binary: WSL update requested, restart deferred".into())
+        }
+        _ => Err("cannot verify WSL database migrations, restart deferred".into()),
+    }
 }
 
 pub fn restart_systemd_service() -> bool {
-    cfg!(target_os = "linux") && systemctl_user(&["restart"])
+    cfg!(target_os = "linux")
+        && check_wsl_restart()
+            .inspect_err(|error| eprintln!("{error}"))
+            .is_ok()
+        && systemctl_user(&["restart", SYSTEMD_SERVICE_NAME])
 }
 
 pub fn restart_systemd_dcserver_and_verify(timeout: Duration) -> Result<(), String> {
@@ -360,6 +401,7 @@ pub fn handle_restart_dcserver(
     use services::chat::restart_report::{RestartAttempt, restart_report_context_from_env};
 
     config::test_instance::environment::refuse_service_management()?;
+    check_wsl_restart()?;
     let report_context = report_context_override.or_else(restart_report_context_from_env);
     if report_context.is_none() {
         eprintln!(
@@ -586,6 +628,11 @@ pub fn handle_dcserver(token: Option<String>) {
                 }
                 Err(failure) => {
                     if let (true, Some(watch)) = (failure.schema_ahead, exe_watch.as_ref()) {
+                        if wsl_follow_root().is_some()
+                            && let Err(error) = request_wsl_follow()
+                        {
+                            eprintln!("  ⚠ {error}");
+                        }
                         crate::cli::dcserver_pg_bootstrap::hold_while_schema_ahead(
                             watch,
                             &failure.last_error,
