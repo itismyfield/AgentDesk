@@ -1227,12 +1227,15 @@ impl TurnStart<'_> {
         let resident = owner.as_ref().and_then(OwnerTurn::resident);
         #[cfg(windows)]
         let resident = None;
-        let (recorded, host): (_, TurnHost) = if resident.is_some()
+        let lane_review = session.project.as_ref().and_then(|p| p.lane_review);
+        let (recorded, host): (_, TurnHost) = if lane_review.is_some()
+            || resident.is_some()
             || self.recorded.is_some()
             || uses_relay(provider, channel.get())
         {
             let handoff = match self.recorded {
-                Some(candidate) => {
+                Some(mut candidate) => {
+                    candidate.lane_review = lane_review;
                     candidate.stamp_target(&mut turn);
                     let input = agy_recorded::Input {
                         resident,

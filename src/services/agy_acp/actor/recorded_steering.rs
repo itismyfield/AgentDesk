@@ -230,6 +230,12 @@ async fn persist(
 }
 
 impl Active {
+    pub fn lane_turn(&self, turn: &str) -> bool {
+        self.header.lane_review.is_some()
+            && crate::db::turns::discord_turn_id(self.key.destination.get(), self.primary_message())
+                == turn
+    }
+
     pub fn primary_message(&self) -> u64 {
         self.key.id.get()
     }

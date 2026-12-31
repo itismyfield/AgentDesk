@@ -91,6 +91,7 @@ impl Drop for RestartHold {
 
 #[derive(Clone)]
 pub struct Candidate {
+    pub lane_review: Option<bool>,
     pub restart: Arc<RestartHold>,
     pub planned_resume: Option<bool>,
     pub channel: ReadyChannel,
@@ -128,6 +129,7 @@ pub fn candidate(
     let restart = RestartHold::new(shared);
     let channel = ready_candidate(shared, provider, destination)?;
     Some(Candidate {
+        lane_review: None,
         restart,
         planned_resume: None,
         channel,
@@ -389,7 +391,7 @@ impl Candidate {
                 &self.channel.root,
                 pool,
                 (channel, self.channel.target.logical_channel()),
-                (session, &shared.token_hash),
+                (session, &shared.token_hash, self.lane_review),
                 (&request, self.planned_resume, input.resident),
                 context.clone(),
                 (&transition, gateway),
@@ -408,6 +410,15 @@ impl Candidate {
                 .map_err(recorded_failure)?;
             (placement, host) = prepared().await.map_err(recorded_failure)?;
             placement.number()?;
+        }
+        if self.lane_review.is_some()
+            && state
+                .input_origin_ids
+                .iter()
+                .any(|s| s.starts_with("project-run:") && s.split(':').count() == 3)
+            && !placement.resumes()
+        {
+            return Err("lane requires the previous provider session".into());
         }
         if self
             .planned_resume
