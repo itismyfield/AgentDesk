@@ -1303,8 +1303,9 @@ fn with_question_channels(check: impl FnOnce()) {
         let sockets = std::env::temp_dir();
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({
             "server": {}, "cluster": {"instance_id": "here"},
+            "providers": {"claude": {"runtime": "tui"}, "codex": {"runtime": "tui"}},
             "agents": [{"id": "relay", "name": "Relay", "provider": "claude", "channels": {
-                "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "43"}}}],
+                "claude": {"id": "41"}, "codex": {"id": "43"}}}],
             "session_hosts": {
                 "herdr_core": {"channels": {"41": "hc"}, "endpoints": {
                     "hc": {"execution_node": "here", "socket_path": sockets.join("hc.sock")}}},
@@ -1405,7 +1406,10 @@ fn forum_decisions_leave_only_an_acknowledgement_in_chat() {
             ));
             assert!(prompt.contains("`agentdesk decision ask`로 한 번만 묻는다"));
             assert!(prompt.contains("게시 성공을 확인한 뒤 결과의 `chat_reply`만 채팅에 쓴다"));
-            assert!(prompt.contains(fact_rule), "{provider:?} {channel}: {fact_rule}");
+            assert!(
+                prompt.contains(fact_rule),
+                "{provider:?} {channel}: {fact_rule}"
+            );
         }
     });
 }
