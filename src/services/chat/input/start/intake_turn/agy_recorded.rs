@@ -171,6 +171,7 @@ fn add_official_settings(
     request: &mut ProviderTurnRequest,
     channel: u64,
     compact_token_limit: Option<u64>,
+    lane_review: Option<bool>,
 ) -> Result<(), String> {
     use crate::services::{claude, claude_tui, codex};
     use adk_runtime::services::claude_compact_context;
@@ -188,8 +189,13 @@ fn add_official_settings(
         }
         ProviderKind::Codex => {
             let overlay = &request.auth_overlay;
-            request.env =
-                codex::tui_session_launch::official_env(overlay, channel, compact_token_limit)?;
+            let lane = lane_review.map(|review| (request.working_directory.as_path(), review));
+            request.env = codex::tui_session_launch::official_env(
+                overlay,
+                channel,
+                compact_token_limit,
+                lane,
+            )?;
         }
         _ => {}
     }
@@ -334,6 +340,7 @@ impl Candidate {
             ToolPolicy::from_legacy_allowed_tools(input.allowed_tools),
         );
         let (kind, compact_token_limit) = (provider.clone(), input.compact_token_limit);
+        let lane_review = self.lane_review;
         let request = tokio::task::spawn_blocking(move || {
             crate::services::platform::with_provider_execution_context(build_context, || {
                 let mut request = crate::services::chat::agy_delivery::for_discord_turn(
@@ -345,7 +352,7 @@ impl Candidate {
                     cwd.into(),
                     Duration::from_secs(300),
                 )?;
-                add_official_settings(&mut request, channel, compact_token_limit)?;
+                add_official_settings(&mut request, channel, compact_token_limit, lane_review)?;
                 Ok::<_, String>(request)
             })
         })
