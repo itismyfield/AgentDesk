@@ -8,7 +8,7 @@ use crate::services::cluster::intake_router_hook::owner_record::{cleanup, input_
 
 #[tokio::test]
 async fn stop_before_first_prompt_releases_pending_direct_pg() {
-    stop_direct(false, false, None).await;
+    Box::pin(stop_direct(false, false, None)).await;
 }
 
 #[tokio::test]
