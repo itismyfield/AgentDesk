@@ -1676,6 +1676,77 @@ mod movement_tests {
     }
 
     #[tokio::test]
+    async fn unassigned_foreign_threads_keep_idle_and_retired_sessions_pg() {
+        let (parent, child, ended) = (7930740_u64, 7930741_u64, 7930742_u64);
+        let _root = RuntimeRoot::new();
+        let _id = local(B);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut config = boot_config((B, &parent.to_string(), &Claude), HerdrCore, &[]);
+        config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+        crate::config_live_reload::install(config.clone());
+        let _hosts = force_config_for_test(&config);
+        let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        let (http, shared, _store) = runtime(&pool, &Claude);
+        let idle = IdleClear(&turn_io(&http), &shared);
+        let key = format!("claude/{TOKEN}/{NODE}:foreign");
+        test_support::seed_session_row_keyed(&pool, &key, child, None).await;
+        let error = movement::verify_family(idle, &[child], B)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.downcast::<IdleBlock>().unwrap().reason, "busy");
+        let owner = test_support::owner(&ended.to_string());
+        let retired = test_support::record(&owner, "ended", HostedState::Retired);
+        test_support::insert_session(&pool, &retired).await;
+        acquire(&pool, parent, B).await;
+        for thread in [child, ended] {
+            register_thread(parent, thread);
+        }
+        let before = detached_rows(&pool, [child, ended]).await;
+        assert_eq!(before.len(), 2);
+        let pick = NodePickerPending {
+            owner: 42.into(),
+            target_channel_id: parent.into(),
+            revision: 0,
+            operation: Uuid::new_v4(),
+            provider: Claude.as_str().into(),
+            updated_at: Instant::now(),
+        };
+        let next = "desk-c";
+        let result = movement::apply(idle, &pick, Some(next), false, &mut false).await;
+        assert!(matches!(result, Ok(WriteOutcome::Applied(_))), "{result:?}");
+        placement(&pool, &pick, parent, next).await;
+        assert_only_parent_cleared(&pool, parent).await;
+        assert_eq!(detached_rows(&pool, [child, ended]).await, before);
+        assert!(
+            chat::mailbox_try_start_turn(
+                &shared,
+                child.into(),
+                Arc::new(chat::CancelToken::new()),
+                pick.owner,
+                89.into()
+            )
+            .await
+        );
+        let error = movement::verify_family(idle, &[parent], next)
+            .await
+            .err()
+            .unwrap();
+        let blocked = error.downcast::<IdleBlock>().unwrap();
+        assert_eq!(
+            (blocked.channel, blocked.reason.as_str()),
+            (child, "answering")
+        );
+        shared
+            .mailbox(child.into())
+            .finish_turn(shared.queue_persistence_context(&Claude))
+            .await;
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn registered_external_thread_blocks_parent_movement_before_discovery_pg() {
         use crate::services::chat::runtime_store::channel_prefs::settle_move;
         use crate::services::session_host::surface_policy::{Relation, relation};
@@ -1771,6 +1842,7 @@ mod movement_tests {
             movement::message(&blocked.reason)
         };
         let registered = refused().await;
+        assert!(registered.contains("agentdesk unbind"));
         settle_move(&pool, child, Some(HerdrCore.as_str()))
             .await
             .unwrap();

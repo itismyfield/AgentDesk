@@ -18,7 +18,9 @@ pub fn message(reason: &str) -> &'static str {
     match reason {
         "answering" | "cancel_token" => ANSWERING,
         "queued" | "v2_queue" | "reservations" => QUEUED,
-        "external" => "외부 세션이 연결되어 있어요. 연결을 푼 뒤에 다시 골라 주세요.",
+        "external" => {
+            "외부 세션이 연결되어 있어요. `agentdesk unbind`로 연결을 푼 뒤 다시 골라 주세요."
+        }
         "transition" | "native clear transition busy" | "retiring" => SWITCHING,
         "host busy" | "busy" => "이전 컴퓨터에서 작업이 끝났는지 확인한 뒤 다시 골라 주세요.",
         "custody" | "delivery" => "답변이 도착했는지 /status로 확인해 주세요.",
@@ -126,7 +128,7 @@ async fn family(
                     anyhow::bail!(IdleBlock::new(id, "unresolved"))
                 }
                 (None, None) => {
-                    check_idle(db, runtime, id, None, false)
+                    check_idle(db, runtime, id, None, false, false)
                         .await?
                         .ok_or_else(|| IdleBlock::new(id, "answering"))?;
                 }
@@ -364,6 +366,7 @@ async fn check_idle(
     channel: u64,
     old: Option<&str>,
     moving: bool,
+    foreign: bool,
 ) -> Result<Option<(bool, bool)>> {
     let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     let (queued, busy, attached, answering, external): (bool, bool, bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -390,7 +393,7 @@ async fn check_idle(
         .await?;
     let blocked = |item| IdleBlock::new(channel, item);
     ensure!(!external, blocked("external"));
-    if answering || old.is_some() && !moving {
+    if answering || old.is_some() && !moving && !foreign {
         return Ok(None);
     }
     ensure!(!queued, blocked("queued"));
@@ -448,11 +451,25 @@ async fn idle_targets(
     for &channel in channels {
         let id = OwnerIdentity::new(provider, &channel.to_string());
         let owner = read_latest_owner_in_tx(tx, &id).await?;
-        let moving = owner
-            .as_ref()
-            .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
-        let idle = check_idle(tx, runtime, channel, Some(old), moving).await?;
+        let foreign = channel != channels[0] && owner.is_none() && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2)
+             AND (NULLIF(instance_id,'') <> $3 OR hosted_execution->'owner'->>'owner_node' <> $3))"
+        )
+        .bind(provider)
+        .bind(id.raw_channel_id())
+        .bind(old)
+        .fetch_one(&mut **tx)
+        .await?;
+        let moving = !foreign
+            && owner
+                .as_ref()
+                .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
+        let idle = check_idle(tx, runtime, channel, Some(old), moving, foreign).await?;
         if !moving {
+            ensure!(
+                !foreign || idle.is_some(),
+                IdleBlock::new(channel, "answering")
+            );
             continue;
         }
         if let Some((attached, waiting)) = idle {
@@ -600,6 +617,8 @@ pub async fn apply(
             blocked("agy_registration")
         );
     }
+    let mut targets = IdleTargets::default();
+    targets.lock(runtime, &[parent])?;
     let default = default_home(parent).context("home unknown")?;
     let target = next.unwrap_or(&default);
     let login = channel_control::destination_login(
@@ -612,8 +631,6 @@ pub async fn apply(
     )
     .await;
     ensure!(login != Some(false), blocked("login_required"));
-    let mut targets = IdleTargets::default();
-    targets.lock(runtime, &[parent])?;
     let mut tx = pool.begin().await?;
     let id = &OwnerIdentity::new(provider, &parent.to_string());
     custody::lock(&mut tx, id).await?;
