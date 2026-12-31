@@ -4212,7 +4212,10 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                     {
                         let mut host = desk.core.world();
                         host.sessions[0].screen = if thread {
-                            screen.replace("\n↓\n", "\n")
+                            screen.replace("\n↓\n", "\n").replace(
+                                "navigate  ←/→ effort  enter select  esc go back",
+                                "Navigate  ←/→ Effort  enter Select  esc Go Back",
+                            )
                         } else {
                             screen.to_owned()
                         };
