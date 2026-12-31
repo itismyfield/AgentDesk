@@ -1,11 +1,18 @@
 """PR-only phase layout and observations for the complete nextest plan."""
 
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
+import tempfile
 
 import nextest_required
+
+
+MAIN_HISTORY_RUNS = 10
 
 
 def configured_count(name, default, minimum, maximum):
@@ -61,6 +68,86 @@ def phase_layout(ci, args, weights, serial, test_threads=4):
     return workers, loads, {"mode": "full", "reason": reason, "scope_workers": 0}
 
 
+def _changed_hunks(repo, base, head):
+    diff = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "-U0", "-M",
+         "--src-prefix=a/", "--dst-prefix=b/", base, head, "--", "*.rs"],
+        cwd=repo, capture_output=True, check=True).stdout.decode(errors="replace")
+    hunks, path = {}, None
+    for line in diff.split("\n"):
+        if line.startswith("+++ "):
+            path = line[6:].rstrip("\t") if line.startswith("+++ b/") else None
+        elif path and (match := re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)):
+            hunks.setdefault(path, []).append((int(match[1]), int(match[2] or 1)))
+    return hunks
+
+
+def _touches_tests(sources, path, chains, hunks):
+    if sources._rust_cfg().file_is_test_only(chains):
+        return True
+    raw, ranges = path.read_text("utf-8"), []
+    sources.production_tokens(path, raw=raw, test_ranges=ranges)
+    regions = [(raw.count("\n", 0, start) + 1, raw.count("\n", 0, end - 1) + 1) for start, end in ranges]
+    return any(first <= start + count - 1 and start <= last if count else first <= start < last
+               for start, count in hunks for first, last in regions)
+
+
+def changed_tests(ci, head, tests):
+    import rust_test_sources as sources
+
+    repo = Path.cwd().resolve()
+    try:
+        _, base = nextest_required.comparison_base(repo, head, os.environ.get("PR_HEAD_SHA", ""), "origin/main")
+        hunks = _changed_hunks(repo, base, head)
+        libraries = sources.lib_tests_by_binary(repo)
+        sites = {(binary, name): {site.rpartition(":")[0] for site, _ in declared}
+                 for binary, (_, inventory) in libraries.items() for name, declared in inventory.tests.items()}
+        chains = {}
+        for _, inventory in libraries.values():
+            for path, texts in inventory.file_cfg_texts.items():
+                chains.setdefault(path, set()).update(texts)
+        edited = {path for path in set(hunks) & set().union(*sites.values())
+                  if _touches_tests(sources, repo / path, chains.get((repo / path).resolve()), hunks[path])}
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise ci.PlanError(f"cannot find the tests this PR adds or edits: {exc}") from exc
+    own = {test for test in tests if sites.get(test, set()) & edited}
+    print(f"{len(own)} tests this PR adds or edits get no retry; "
+          f"{len(set(tests) - set(sites))} tests have no known source file and keep one retry")
+    return own
+
+
+def _main_run_lines(ci, repo, failed, run):
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+        if subprocess.run(["gh", "run", "download", str(run["id"]), "--repo", repo, "--pattern", "nextest-worker-*",
+                           "--dir", directory], capture_output=True, timeout=60).returncode:
+            return []
+        return [f"- main 에서도 {'실패' if outcome == 'failed' else '재시도 통과'}: `{' '.join(test)}` · "
+                f"[{run['created_at']}]({run['html_url']})"
+                for report in sorted(Path(directory).glob("*/junit.xml"))
+                for test, outcome, attempts, *_ in ci._reported_cases(report)
+                if test in failed and (outcome == "failed" or attempts > 1)]
+
+
+def cmd_main_history(ci, args):
+    failed = {test for test, outcome, *_ in ci._reported_cases(Path(args.record) / "junit.xml") if outcome == "failed"}
+    repo, lines = os.environ["GITHUB_REPOSITORY"], []
+    try:
+        listing = subprocess.check_output(
+            ["gh", "api", f"repos/{repo}/actions/workflows/ci-main.yml/runs"
+             f"?branch=main&status=completed&per_page={MAIN_HISTORY_RUNS}"], timeout=30)
+        runs = json.loads(listing)["workflow_runs"] if failed else []
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            for found in pool.map(lambda run: _main_run_lines(ci, repo, failed, run), runs):
+                lines += found
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        print(f"::warning::cannot read recent CI Main results ({type(exc).__name__})")
+    print("\n".join(lines))
+    if lines and os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
+            output.write("\n".join(lines) + "\n")
+    return 0
+
+
 def validate_layout(ci, plan):
     phase = plan["pr_scope"]
     mode, count = phase.get("mode"), phase.get("scope_workers")
@@ -109,7 +196,7 @@ def cmd_scope_worker(ci, args):
     if "pr_scope" not in plan or not 0 <= args.worker < validate_layout(ci, plan):
         raise ci.PlanError(f"worker {args.worker} is not a scope worker")
     policy_ids = {(entry["binary_id"], entry["test"]) for entry in plan["retry_policy"]}
-    problems, _, _ = ci.audit_worker(plan, args.worker, Path(args.record), policy_ids, base_sha=os.environ.get("BASE_SHA"))
+    problems, _, _ = ci.audit_worker(plan, args.worker, Path(args.record), policy_ids)
     for problem in problems[:20]:
         print(f"ERROR scope worker {args.worker} {problem['kind']}: {problem.get('id', '')} {problem['detail']}")
     return int(bool(problems))
@@ -122,7 +209,7 @@ def _phase_complete(workers, kinds_by_worker, indices):
     for index in indices:
         row = workers[index]
         kinds = kinds_by_worker.get(index, set())
-        expected_exit = 100 if kinds & failed_kinds or row.get("base_rerun", {}).get("tests") else 0
+        expected_exit = 100 if kinds & failed_kinds else 0
         if (row["executed"] != row["planned"] or row["exit_code"] != expected_exit
                 or kinds - failed_kinds - {"nonzero-exit"}):
             return False
@@ -180,7 +267,6 @@ def audit_observation(ci, args, plan, verdict, cases, run_attempts):
             unusable.add(worker)
     failed = {case["id"] for case in cases if case["outcome"] == "failed"
               and case["worker"] not in unusable and workers[case["worker"]]["exit_code"] == 100}
-    failed -= {tuple(t) for w in workers for t in w.get("base_rerun", {}).get("tests", [])}
     early, late = failed & scope_ids, failed - scope_ids
     scope_state, full_state = "not_run", "incomplete"
     if count:
@@ -213,8 +299,10 @@ def register(sub):
     worker.add_argument("--plan", required=True)
     worker.add_argument("--worker", type=int, required=True)
     worker.add_argument("--record", required=True)
+    history = sub.add_parser("main-history")
+    history.add_argument("--record", required=True)
     unavailable = sub.add_parser("pr-scope-unavailable")
     unavailable.add_argument("--output", required=True)
     unavailable.add_argument("--reason", choices=("rust-path-filter", "rust-build-unavailable", "plan-unavailable"),
                              required=True)
-    return {"audit-scope-worker": cmd_scope_worker, "pr-scope-unavailable": lambda _, args: cmd_unavailable(args)}
+    return {"audit-scope-worker": cmd_scope_worker, "main-history": cmd_main_history, "pr-scope-unavailable": lambda _, args: cmd_unavailable(args)}

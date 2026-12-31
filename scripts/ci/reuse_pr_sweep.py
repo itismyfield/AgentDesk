@@ -194,7 +194,6 @@ def record():
     context = {}
     results = Path(os.environ["RUNNER_TEMP"]) / "nextest-results"
     if "pull_request" in event:
-        require(not any(results.glob("worker-*/base-failed-tests.json")), "PR base exceptions are not reusable sweeps")
         require(os.environ.get("FULL_SCRIPT_CHECKS") == "true", "PR proof requires full script checks")
         context = {"pr": event["number"], "script_checks": "full"}
     (results / "sweep-context.json").write_text(json.dumps(context) + "\n")
