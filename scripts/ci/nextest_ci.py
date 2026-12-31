@@ -49,6 +49,7 @@ FORBIDDEN_ENV = ("NEXTEST_RETRIES", "NEXTEST_TEST_THREADS", "NEXTEST_FLAKY_RESUL
 RETRY_TAGS = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
 CASE_CHILD_TAGS = ("skipped", "failure", "error", *RETRY_TAGS)
 RETRY_MODES = ("policy", "all-once")
+NO_RETRY_REASON = "이 PR 이 넣거나 고친 시험이라 재시도 통과를 주지 않는다"
 
 
 def _sha256_file(path):
@@ -332,28 +333,28 @@ def _replace_ci_line(lines, old, new):
     lines[hits[0]] = new
 
 
-def worker_config(base, tests, policy, mode="policy"):
+def worker_config(base, tests, policy, mode="policy", no_retry=()):
     """Checked base config with this worker's exact default-filter and its retries: the policy overrides, or
-    one retry with a passing flaky result for every test under all-once."""
+    one retry with a passing flaky result under all-once for every test outside no_retry."""
     lines, filter_line = list(base[0]), base[1]
     expr = default_filter(tests)
     lines[filter_line] = f'default-filter = "{expr}"'
     if mode == "all-once":
         _replace_ci_line(lines, "retries = 0", "retries = 1")
         _replace_ci_line(lines, 'flaky-result = "fail"', 'flaky-result = "pass"')
+        own = set(tests) & set(no_retry)
+        overrides = [(default_filter(own), 0, "fail")] if own else []
     else:
-        for entry in policy:
-            lines += ["", "[[profile.ci.overrides]]",
-                      f'filter = "{_exact(entry["binary_id"], [entry["test"]])}"',
-                      "retries = 1", 'flaky-result = "pass"']
+        overrides = [(_exact(e["binary_id"], [e["test"]]), 1, "pass") for e in policy]
+    for selected, retries, flaky in overrides:
+        lines += ["", "[[profile.ci.overrides]]", f'filter = "{selected}"',
+                  f"retries = {retries}", f'flaky-result = "{flaky}"']
     text = "\n".join(lines) + "\n"
     ci = tomllib.loads(text)["profile"]["ci"]
-    retry_filters = [o["filter"] for o in ci.get("overrides", []) if "retries" in o]
-    wanted = [] if mode == "all-once" else [_exact(e["binary_id"], [e["test"]]) for e in policy]
+    written = [(o["filter"], o["retries"], o["flaky-result"]) for o in ci.get("overrides", []) if "retries" in o]
     profile_retry = (1, "pass") if mode == "all-once" else (0, "fail")
-    if ci.get("default-filter") != expr or retry_filters != wanted or \
-            (ci.get("retries"), ci.get("flaky-result")) != profile_retry or \
-            any(o.get("retries") != 1 for o in ci.get("overrides", []) if "retries" in o):
+    if ci.get("default-filter") != expr or written != overrides or \
+            (ci.get("retries"), ci.get("flaky-result")) != profile_retry:
         raise PlanError("generated worker config does not round-trip to the planned filter and retries")
     return text
 
@@ -415,12 +416,13 @@ def cmd_plan(args):
     weights, timing = weights_for(universe, timings)
     timing["invalid_records"] = invalid
     base, serial, test_threads = base_config(Path(args.base_config).read_text(), universe)
-    phase = None
+    phase, no_retry = None, set()
     if args.pr_scope:
         if args.only:
             raise PlanError("PR scope requires the unfiltered head universe")
         args.workers = pr_nextest.configured_count("ADK_CI_PR_WORKERS", args.workers, 1, 20)
         buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights, serial, test_threads)
+        no_retry = pr_nextest.changed_tests(_SELF, args.sha, universe)
     else:
         buckets, loads = lpt(weights, args.workers, serial, test_threads)
     today = datetime.date.fromisoformat(args.today) if args.today else datetime.datetime.now(datetime.UTC).date()
@@ -436,7 +438,7 @@ def cmd_plan(args):
     out.mkdir(parents=True, exist_ok=True)
     workers = []
     for index, tests in enumerate(buckets):
-        text = worker_config(base, tests, policy, args.retry_mode)
+        text = worker_config(base, tests, policy, args.retry_mode, no_retry)
         (out / f"worker-{index}.toml").write_bytes(text.encode())
         workers.append({"index": index, "tests": [list(t) for t in tests],
                         "expected_seconds": round(loads[index], 3),
@@ -449,6 +451,7 @@ def cmd_plan(args):
             "timing": timing, "workers": workers}
     if phase:
         plan["pr_scope"] = phase
+        plan["no_retry"] = sorted(list(t) for t in no_retry)
         pr_nextest.validate_layout(_SELF, plan)
         pr_nextest.write_matrix(plan, args.pr_scope)
     plan["plan_digest"] = _plan_digest(plan)
@@ -539,7 +542,7 @@ def _reported_cases(path):
         yield (binary_id, case.get("name")), *classify(case, retry_children), *case_seconds(case, retry_children)
 
 
-def audit_worker(plan, index, wdir, policy_ids, run_attempts=None, base_sha=None):
+def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     """Problems, executed-case details and summary row for one planned worker."""
     problems, planned = [], {tuple(t) for t in plan["workers"][index]["tests"]}
     row = {"index": index, "planned": len(planned), "executed": 0, "exit_code": None, "seconds": 0.0,
@@ -581,6 +584,7 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None, base_sha=None
         bad("missing-junit", str(exc))
         return problems, [], row
     executed, cases, all_once = set(), [], retry_mode(plan) == "all-once"
+    no_retry = {tuple(t) for t in plan.get("no_retry", [])}
     for test_id, outcome, attempts, seconds, total in reported:
         if outcome == "skipped":
             bad("unexpected-skip", "testcase reported as skipped", test_id)
@@ -596,11 +600,12 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None, base_sha=None
         row["total_attempt_seconds"] += total
         cases.append({"worker": index, "id": test_id, "outcome": outcome, "attempts": attempts, "seconds": seconds,
                       "total_attempt_seconds": total})
+        own = f"; {NO_RETRY_REASON}" if test_id in no_retry else ""
         if outcome == "failed":
             bad("failed" if attempts == 1 else "retry-exhausted",
-                f"failed after {attempts} attempt(s)", test_id)
-        if attempts > 1 and not all_once and test_id not in policy_ids:
-            bad("retry-not-allowed", f"{attempts} attempts but not in the retry policy", test_id)
+                f"failed after {attempts} attempt(s){own}", test_id)
+        if attempts > 1 and (own or not all_once and test_id not in policy_ids):
+            bad("retry-not-allowed", f"{attempts} attempts{own or ' but not in the retry policy'}", test_id)
         elif attempts > 2:
             bad("retry-over-limit", f"{attempts} attempts; at most one retry is allowed", test_id)
     row["executed"] = len(executed)
@@ -612,13 +617,10 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None, base_sha=None
         bad("extra", "executed but not planned for this worker", test_id)
     row["seconds"] = round(row["seconds"], 3)
     row["total_attempt_seconds"] = round(row["total_attempt_seconds"], 3)
-    if base_sha and "pr_scope" in plan:
-        import nextest_base_rerun
-        nextest_base_rerun.adjudicate(_SELF, plan["identity"], base_sha, wdir, meta, problems, cases, row)
     return problems, cases, row
 
 
-def audit(plan, results, all_cases=None, run_attempts=None, base_sha=None):
+def audit(plan, results, all_cases=None, run_attempts=None):
     policy = {(e["binary_id"], e["test"]): e for e in plan["retry_policy"]}
     mode = retry_mode(plan)
     problems, rows, retry_pass, totals = [], [], [], {"planned": plan["universe_count"], "executed": 0,
@@ -629,7 +631,7 @@ def audit(plan, results, all_cases=None, run_attempts=None, base_sha=None):
         problems.append({"worker": None, "kind": "unplanned-artifact", "detail": f"{name} is not in the plan"})
     for worker in plan["workers"]:
         found, cases, row = audit_worker(plan, worker["index"], results / f"worker-{worker['index']}",
-                                         set(policy), run_attempts, base_sha)
+                                         set(policy), run_attempts)
         problems += found
         if all_cases is not None:
             all_cases.extend(cases)
@@ -659,9 +661,6 @@ def render_summary(verdict, limit=50):
     lines += [f"| {r['index']} | {r['planned']} | {r['executed']} | {r['exit_code']} | {r['seconds']} "
               f"| {r['total_attempt_seconds']} |"
               for r in verdict["workers"]]
-    if any(r.get("base_rerun") for r in verdict["workers"]):
-        import nextest_base_rerun
-        lines += ["", *nextest_base_rerun.summary(verdict["workers"])]
     if verdict["retry_pass"]:
         lines += ["", "### FLAKY: passed only on retry", "", "| test | attempts | seconds | all attempts | issue | expires |",
                   "|---|---|---|---|---|---|"]
@@ -685,7 +684,7 @@ def cmd_audit(args):
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
     cases, run_attempts = [], {}
-    verdict = audit(plan, Path(args.results), cases, run_attempts, os.environ.get("BASE_SHA") if args.pr_scope_out else None)
+    verdict = audit(plan, Path(args.results), cases, run_attempts)
     if args.pr_scope_out:
         if "pr_scope" not in plan:
             raise PlanError("PR audit requires a PR scope layout")
