@@ -1,4 +1,5 @@
 from contextlib import chdir, redirect_stdout
+from fnmatch import fnmatch
 import io
 import json
 import os
@@ -206,6 +207,42 @@ class ChangedTestRetryTests(unittest.TestCase):
             self.assertEqual(refused, [f"agentdesk {name}" for name in own])
             self.assertEqual(len(problems), len(own) + 1)
             self.assertIn("1 tests have no known source file", output.getvalue())
+
+
+class MainHistoryTests(unittest.TestCase):
+    def test_failed_test_links_main_runs_that_ran_or_reused_the_sweep(self):
+        def report(path, child):
+            path.parent.mkdir(parents=True)
+            path.write_text(f"<testsuites><testsuite name='agentdesk'><testcase name='a::works' time='1'>{child}"
+                            "</testcase></testsuite></testsuites>")
+
+        flaky, failure = "<flakyFailure time='1'/>", "<failure/>"
+        artifacts = {1: {"nextest-worker-0-attempt-1/junit.xml": failure},
+                     2: {"nextest-reused/nextest-worker-0-attempt-1/junit.xml": flaky},
+                     3: {"nextest-reused/nextest-worker-0-attempt-1/junit.xml": ""}}
+
+        def gh(args, **kwargs):
+            if args[:2] == ["gh", "api"]:
+                return subprocess.CompletedProcess(args, 0, json.dumps({"workflow_runs": [
+                    {"id": rid, "created_at": f"day-{rid}", "html_url": f"https://runs/{rid}"} for rid in artifacts]}))
+            options = list(zip(args[4::2], args[5::2]))
+            wanted = [value for flag, value in options if flag in ("--name", "--pattern")]
+            found = {name: child for name, child in artifacts[int(args[3])].items()
+                     if any(fnmatch(name.split("/")[0], value) for value in wanted)}
+            for name, child in found.items():
+                inner = name if "--pattern" in args or len(wanted) > 1 else name.split("/", 1)[1]
+                report(Path(dict(options)["--dir"]) / inner, child)
+            return subprocess.CompletedProcess(args, 0 if found else 1)
+
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            summary = Path(directory) / "summary.md"
+            report(Path(directory) / "record/junit.xml", failure)
+            env = {"GITHUB_REPOSITORY": "org/repo", "RUNNER_TEMP": directory, "GITHUB_STEP_SUMMARY": str(summary)}
+            with patch.dict(os.environ, env, clear=True), patch("subprocess.run", gh):
+                self.assertEqual(nextest_ci.main(["main-history", "--record", str(Path(directory) / "record")]), 0)
+            self.assertEqual(summary.read_text().splitlines(), [
+                "- main 에서도 실패: `agentdesk a::works` · [day-1](https://runs/1)",
+                "- main 에서도 재시도 통과: `agentdesk a::works` · [day-2](https://runs/2)"])
 
 
 class CiActionPinsTests(unittest.TestCase):
