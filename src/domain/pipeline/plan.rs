@@ -590,12 +590,12 @@ impl Case {
         let skip_if = stage.judge().and_then(|judge| judge.skip_if.as_ref());
         let mut assignment = None;
         let asks = step.ask.is_some() || step.people;
-        if let Some(why) = desk.repeat
+        if let Some(W::RepeatDesign) = desk.repeat
             && step.kind == Kind::Work
             && !asks
             && stage.implements()
         {
-            return Err(why);
+            return Err(W::RepeatDesign);
         }
         let executor = match (step.kind, &stage.run, skip_if) {
             _ if asks => Executor::Decision,

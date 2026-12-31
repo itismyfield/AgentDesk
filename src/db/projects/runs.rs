@@ -347,6 +347,9 @@ impl Open {
         if self.workspace.is_none() {
             return self.wait_on_item(W::WorkspaceMissing, None, false);
         }
+        if let Some(W::RepeatReason) = repeat {
+            return self.wait_on_item(W::RepeatReason, None, partial);
+        }
         let plan = self.case.plan(&Desk {
             only: seat.only,
             seat: seat.seat && !self.blocked,

@@ -82,7 +82,7 @@ pub(super) async fn unmet(
     .await?;
     let told = item.spec.input[WHY].as_str();
     let told = told.is_some_and(|why| !why.trim().is_empty());
-    if !told && shipped.iter().any(|s| s.elsewhere) {
+    if case.runs.is_empty() && !told && shipped.iter().any(|s| s.elsewhere) {
         return Ok(Some(WaitReason::RepeatReason));
     }
     let needs_design = shipped.iter().any(|s| s.fixes >= 2 && !s.redesigned);
