@@ -897,6 +897,7 @@ async fn routed_owner_cannot_start_after_its_generation_moves_pg() {
         });
         drain_routed(&f).await;
         assert_eq!(starts.try_recv().ok(), (!moved).then_some(Some(row.id)));
+        assert!(starts.try_recv().is_err(), "routed input started twice");
         let origin = output::source_origin(
             Some(pool),
             &row.provider,

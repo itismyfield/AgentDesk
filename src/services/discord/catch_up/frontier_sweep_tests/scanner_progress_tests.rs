@@ -685,6 +685,7 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
                 .unwrap();
             assert_eq!(row.channel_id, channel.to_string());
             assert_eq!(row.user_msg_id, expected.to_string());
+            assert_eq!(row.user_text, human(channel, expected).content);
             assert!(outbox::mark_accepted(pool, row.id, "worker").await.unwrap());
             assert!(outbox::mark_spawned(pool, row.id, "worker").await.unwrap());
             assert!(outbox::mark_done(pool, row.id, "worker").await.unwrap());
