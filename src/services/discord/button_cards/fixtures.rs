@@ -67,9 +67,14 @@ pub async fn continuation_edit(pool: &PgPool, channel: u64, message: u64) -> Val
     let discord = MockDiscord::start().await;
     let token = continuation_token(message);
     assert!(
-        resume(pool, &discord.http, &token, &RuntimeHttpCache::default())
-            .await
-            .unwrap()
+        resume(
+            pool,
+            Some(&discord.http),
+            &token,
+            &RuntimeHttpCache::default()
+        )
+        .await
+        .unwrap()
     );
     let [request]: [String; 1] = discord.every_write().try_into().unwrap();
     let mut parts = request.splitn(3, ' ');
@@ -112,9 +117,14 @@ async fn pending_payload(pool: &PgPool, token: &str) -> Value {
 pub async fn press_again(pool: &PgPool, provider: &str, channel: u64, token: &str) {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let discord = MockDiscord::start().await;
-    resume(pool, &discord.http, token, &RuntimeHttpCache::default())
-        .await
-        .unwrap();
+    resume(
+        pool,
+        Some(&discord.http),
+        token,
+        &RuntimeHttpCache::default(),
+    )
+    .await
+    .unwrap();
     let revision =
         sqlx::query_scalar("SELECT displayed_revision FROM discord_chat_cards WHERE card_token=$1")
             .bind(token)
@@ -139,6 +149,24 @@ async fn press(pool: &PgPool, provider: &str, channel: u64, token: &str, revisio
 
 pub async fn press_button(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> bool {
     select(http, i, data).await.unwrap()
+}
+
+pub fn answer_token(message: u64) -> String {
+    auto::token(message)
+}
+
+pub async fn discord_press(
+    pool: &PgPool,
+    provider: &str,
+    (channel, message, user): (u64, u64, &str),
+    (token, revision, index): (&str, i64, usize),
+) -> bool {
+    let mut button = click(token, revision, index);
+    button.channel_id = poise::serenity_prelude::ChannelId::new(channel);
+    button.message.id = poise::serenity_prelude::MessageId::new(message);
+    button.user.id = user.parse().unwrap();
+    let pressed = accept(pool, &button, provider, None, |_, _| true).await;
+    pressed.unwrap().is_some()
 }
 
 pub fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {

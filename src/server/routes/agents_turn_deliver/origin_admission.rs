@@ -62,7 +62,7 @@ pub(super) async fn deliver(
     let response = admission::deliver_once(
         pool,
         input,
-        || super::card::claim(pool, approval),
+        approval.and_then(|approved| approved.card),
         || {
             executed = true;
             async {

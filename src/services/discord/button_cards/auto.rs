@@ -40,7 +40,7 @@ pub(super) fn excluded(text: &str) -> Option<Decision> {
     }
 }
 
-fn question(plain: &str) -> Option<&str> {
+pub(super) fn question(plain: &str) -> Option<&str> {
     plain
         .lines()
         .rev()
@@ -179,9 +179,10 @@ pub(super) async fn free(
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT NOT EXISTS(
         SELECT FROM discord_chat_cards c WHERE c.channel_id=$1 AND c.agent_id=$2 AND c.created_at>=$3
-        AND c.card_token NOT LIKE 'a1157e12a1157e12%' AND EXISTS (
+        AND c.card_token NOT LIKE 'a1157e12a1157e12%' AND c.discord_view<>'text'
+        AND COALESCE(c.kind='card', EXISTS (
           SELECT FROM jsonb_array_elements(c.snapshot#>'{createSurface,components}') AS e
-          WHERE e->>'component' IN ('Button','LinkButton','Select','ChoicePicker','Overflow','Modal')))
+          WHERE e->>'component' IN ('Button','LinkButton','Select','ChoicePicker','Overflow','Modal'))))
         AND NOT EXISTS(SELECT FROM decision_requests WHERE requester_agent_id=$2 AND logical_channel_id=$4
           AND target_channel_id=$1::bigint::text AND created_at>=$3)
         AND NOT EXISTS(SELECT FROM kv_meta WHERE setting_name='session_choice'
@@ -239,7 +240,7 @@ pub(in crate::services::chat) async fn display(
             "SELECT snapshot,COALESCE(parent_channel_id,channel_id),agent_id
              FROM discord_chat_cards WHERE channel_id=$1 AND provider=$2 AND created_at BETWEEN $3 AND $4
              AND card_token NOT LIKE 'a1157e12a1157e12%' AND displayed_revision=revision
-             AND revision=0 AND card_message_id>0",
+             AND revision=0 AND card_message_id>0 AND discord_view<>'text'",
         )
         .bind(channel as i64)
         .bind(&scope.provider)
@@ -313,7 +314,6 @@ pub(in crate::services::chat) async fn attach(
         let mut pending = snapshot(&[], through);
         pending["createSurface"]["dataModel"]["observer"] = json!(*OBSERVER);
         if provider.as_str() != scope.provider
-            || MessageId::new(message).created_at() < Utc::now() - chrono::Duration::hours(24)
             || !available().await?
             || !cards::publish(
                 pool,
@@ -334,8 +334,8 @@ pub(in crate::services::chat) async fn attach(
         {
             let card = snapshot(answers, through);
             Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
-            if cards::show_answer(pool, &token, card).await? {
-                resume(pool, http, &token, &Default::default()).await?;
+            if cards::show_answer(pool, &token, card, &post.text).await? {
+                resume(pool, Some(http), &token, &Default::default()).await?;
             }
         }
         Ok(())

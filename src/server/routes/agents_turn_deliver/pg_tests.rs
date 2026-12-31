@@ -1422,6 +1422,205 @@ mod s1a {
         f.close().await;
     }
 
+    async fn stored_card(f: &Fixture, message: i64, token: &str, pending: Option<&Value>) {
+        sqlx::query(
+            "INSERT INTO discord_chat_cards(card_token,agent_id,channel_id,provider,card_message_id,
+                revision,displayed_revision,snapshot,pending_origin,pending_payload,pending_user_id,
+                delivery_state,expires_at)
+             VALUES($1,'s1a-agent',$2,'claude',$3,1,1,$4,$5::jsonb->>'origin_id',$5,200,
+                CASE WHEN $5::jsonb IS NULL THEN 'idle' ELSE 'pending' END,'9999-01-01')",
+        )
+        .bind(token)
+        .bind(f.channel as i64)
+        .bind(message)
+        .bind(json!({"createSurface": {"dataModel": {"start": chrono::Utc::now()}}}))
+        .bind(pending)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn card_state(f: &Fixture, token: &str) -> (String, String) {
+        sqlx::query_as("SELECT status,delivery_state FROM discord_chat_cards WHERE card_token=$1")
+            .bind(token)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn card_claim_without_a_ledger_row_is_undone_and_delivered_once_pg() {
+        let f = Fixture::create(8_624_521).await;
+        let _busy = f.busy().await;
+        let token = "5".repeat(32);
+        let body = json!({
+            "text": "이어서 진행해 주세요.", "author_discord_user_id": "200", "provider": "claude",
+            "channel_id": f.channel.to_string(), "source": "a2ui_card", "auto_continue": "run",
+            "origin_id": format!("a2ui:{token}:r1:0"),
+        });
+        stored_card(&f, 11, &token, Some(&body)).await;
+        let guard = "ALTER TABLE imsg_reply_obligations ADD CONSTRAINT cut CHECK (false) NOT VALID";
+        sqlx::query(guard).execute(&f.pool).await.unwrap();
+        let cut = f.call(body.clone()).await;
+        assert_eq!(cut.0, StatusCode::SERVICE_UNAVAILABLE, "{}", cut.1);
+        assert_eq!(card_state(&f, &token).await.1, "pending");
+        sqlx::query("ALTER TABLE imsg_reply_obligations DROP CONSTRAINT cut")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let delivered = f.call(body.clone()).await;
+        assert_eq!(delivered.0, StatusCode::OK, "{}", delivered.1);
+        assert_eq!(f.call(body).await, delivered);
+        f.assert_calls(1);
+        assert_eq!(f.counts().await, (1, 0));
+        f.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_card_cut_around_execution_runs_at_most_once_pg() {
+        let f = Fixture::create(8_624_522).await;
+        let _busy = f.busy().await;
+        let receipt = "INSERT INTO turns(turn_id,channel_id,provider,started_at,finished_at,consumed_origin_ids)
+            VALUES('cut-turn',$1,'claude',now(),now(),ARRAY[$2])";
+        let archived = "INSERT INTO turns_archive(turn_id,channel_id,provider,started_at,finished_at,consumed_origin_ids)
+            VALUES('old-turn',$1,'claude',now(),now(),ARRAY[$2])";
+        for (n, execution, receipt, state) in [
+            (6, "reserved", None, "pending"),
+            (7, "started", None, "unknown"),
+            (8, "started", Some(receipt), "confirmed"),
+            (9, "started", Some(archived), "confirmed"),
+        ] {
+            let token = n.to_string().repeat(32);
+            let origin = format!("a2ui:{token}:r1:0");
+            let body = json!({
+                "text": format!("답 {n}"), "author_discord_user_id": "200", "provider": "claude",
+                "channel_id": f.channel.to_string(), "source": "a2ui_card", "origin_id": origin,
+                "oneShot": true,
+            });
+            stored_card(&f, n, &token, Some(&body)).await;
+            sqlx::query(
+                "INSERT INTO imsg_reply_obligations(origin_id,source,agent_id,channel_id,person_id,
+                    request_hash,opened_at,expires_at,execution)
+                 SELECT $1,'external','s1a-agent',$2,200,'v2:cut',now()-interval '3 minutes',
+                    now()-interval '3 minutes'+interval '24 hours',$3",
+            )
+            .bind(&origin)
+            .bind(f.channel.to_string())
+            .bind(execution)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+            if let Some(receipt) = receipt {
+                sqlx::query(receipt)
+                    .bind(f.channel.to_string())
+                    .bind(&origin)
+                    .execute(&f.pool)
+                    .await
+                    .unwrap();
+            }
+            let before = f.calls.load(Ordering::SeqCst);
+            for _ in 0..2 {
+                crate::db::chat_cards::app::reconcile(&f.pool, "claude")
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(card_state(&f, &token).await.1, state, "{n} {execution}");
+            let sent = f.call(body.clone()).await;
+            assert_eq!(f.call(body).await, sent);
+            let ran = f.calls.load(Ordering::SeqCst) - before;
+            assert_eq!(ran, usize::from(execution == "reserved"), "{}", sent.1);
+        }
+        f.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_a_newly_admitted_message_withdraws_the_open_question_pg() {
+        let f = Fixture::create(8_624_523).await;
+        let _busy = f.busy().await;
+        let question = |n: u64| crate::services::chat::button_cards::fixtures::answer_token(n);
+        stored_card(&f, 21, &question(21), None).await;
+        set_human_input_auth_for_tests(&f.shared, Some(100), Vec::new(), false).await;
+        let refused = f.call(input("typed", "새 글", 200)).await;
+        assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+        assert_eq!(card_state(&f, &question(21)).await.0, "active");
+        set_human_input_auth_for_tests(&f.shared, Some(100), vec![200], false).await;
+        let typed = f.call(input("typed", "새 글", 200)).await;
+        assert_eq!(typed.0, StatusCode::OK, "{}", typed.1);
+        assert_eq!(card_state(&f, &question(21)).await.0, "closed");
+        stored_card(&f, 22, &question(22), None).await;
+        assert_eq!(f.call(input("typed", "새 글", 200)).await, typed);
+        assert_eq!(card_state(&f, &question(22)).await.0, "active");
+        f.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn accepted_answer_survives_a_new_message_and_is_delivered_once_pg() {
+        let f = Fixture::create(8_624_525).await;
+        let _busy = f.busy().await;
+        let token = crate::services::chat::button_cards::fixtures::answer_token(23);
+        let body = json!({
+            "text": "네", "author_discord_user_id": "200", "provider": "claude",
+            "channel_id": f.channel.to_string(), "source": "a2ui_card", "oneShot": true,
+            "origin_id": format!("a2ui:{token}:r1:0"),
+        });
+        stored_card(&f, 23, &token, Some(&body)).await;
+        let typed = f.call(input("typed", "새 글", 200)).await;
+        assert_eq!(typed.0, StatusCode::OK, "{}", typed.1);
+        let kept = ("active".to_owned(), "pending".to_owned());
+        assert_eq!(card_state(&f, &token).await, kept);
+        let before = f.calls.load(Ordering::SeqCst);
+        let answered = f.call(body.clone()).await;
+        assert_eq!(answered.0, StatusCode::OK, "{}", answered.1);
+        let taken = ("active".to_owned(), "unknown".to_owned());
+        assert_eq!(card_state(&f, &token).await, taken);
+        assert_eq!(f.call(body).await, answered);
+        assert_eq!(f.calls.load(Ordering::SeqCst) - before, 1);
+        f.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_cut_before_the_card_heard_it_is_replayed_pg() {
+        let f = Fixture::create(8_624_526).await;
+        let _busy = f.busy().await;
+        let token = "a".repeat(32);
+        let body = json!({
+            "text": "답", "author_discord_user_id": "200", "provider": "claude",
+            "channel_id": f.channel.to_string(), "source": "a2ui_card", "oneShot": true,
+            "origin_id": format!("a2ui:{token}:r1:0"),
+        });
+        stored_card(&f, 24, &token, Some(&body)).await;
+        let admitted = f.call(body.clone()).await;
+        assert_eq!(admitted.0, StatusCode::OK, "{}", admitted.1);
+        let refused = (
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "author_not_allowed"}),
+        );
+        let before = f.calls.load(Ordering::SeqCst);
+        sqlx::query(
+            "UPDATE imsg_reply_obligations SET opened_at=opened_at-interval '3 minutes',
+                expires_at=expires_at-interval '3 minutes',admission='refused',admission_kind=NULL,
+                delivery_confirmed=NULL,admission_result=$1",
+        )
+        .bind(json!({"status": 403, "body": &refused.1}))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        for left in ["pending", "unknown"] {
+            sqlx::query("UPDATE discord_chat_cards SET delivery_state=$1")
+                .bind(left)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            crate::db::chat_cards::app::reconcile(&f.pool, "claude")
+                .await
+                .unwrap();
+            assert_eq!(card_state(&f, &token).await.1, "pending", "{left}");
+            assert_eq!(f.call(body.clone()).await, refused);
+        }
+        assert_eq!(f.calls.load(Ordering::SeqCst), before);
+        f.close().await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn s1a_pg_failure_no_effect() {
         let f = Fixture::create(8_624_508).await;
