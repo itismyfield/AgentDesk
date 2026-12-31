@@ -1,11 +1,12 @@
 --------------------------- MODULE NodeMove ---------------------------
 EXTENDS Naturals, Sequences
-VARIABLES owner, gate, queue, sent, active, login, wait, notified, notices, restart, proof, route, cached, cancelled
+VARIABLES owner, gate, queue, sent, active, login, wait, notified, notices, restart, proof, route, cached, cancelled, destination
 inputs == <<queue, sent, cancelled>>
 signals == <<login, wait, notified, notices>>
 stored == <<owner, route, cached, inputs, signals>>
-vars == <<stored, gate, active, restart, proof>>
+vars == <<stored, gate, active, restart, proof, destination>>
 Init ==
+    /\ destination = "unknown"
     /\ owner = 0 /\ gate = "open" /\ queue = <<1>> /\ sent = <<>> /\ cancelled = FALSE
     /\ active = FALSE /\ login = FALSE /\ wait = FALSE /\ notified = FALSE
     /\ notices = 0 /\ restart = FALSE /\ route = "admitted" /\ cached = TRUE
@@ -32,14 +33,16 @@ Finish ==
     /\ active /\ active' = FALSE
     /\ UNCHANGED <<stored, gate, restart, proof>>
 Check ==
-    /\ owner = 0 /\ ~active /\ gate = "open" /\ gate' = "checking"
+    /\ owner = 0 /\ ~active /\ gate = "open"
+    /\ destination' \in {"ready", "required", "unknown"}
+    /\ gate' = IF destination' = "required" THEN "open" ELSE "checking"
     /\ UNCHANGED <<stored, active, restart, proof>>
 Confirm ==
     /\ gate = "checking" /\ proof \in {"quiet", "dead"} /\ gate' = "confirmed"
     /\ UNCHANGED <<stored, active, restart, proof>>
 Return ==
     /\ gate = "confirmed" /\ owner' = 1 /\ route' = "held" /\ gate' = "open"
-    /\ login' = TRUE /\ wait' = FALSE
+    /\ login' \in (IF destination = "ready" THEN {TRUE} ELSE BOOLEAN) /\ wait' = FALSE
     /\ UNCHANGED <<inputs, active, notified, notices, restart, proof, cached>>
 Release ==
     /\ owner = 1 /\ cached /\ cached' = FALSE
@@ -57,11 +60,13 @@ Timeout ==
 Restart ==
     /\ ~restart /\ restart' = TRUE /\ gate' = "open"
     /\ UNCHANGED <<stored, active, proof>>
-Next == Auth \/ Cancel \/ NewPost \/ Prompt \/ Finish \/ Check \/ Confirm \/ Return \/ Release
-        \/ AdvancePending \/ Refuse \/ Timeout \/ Restart
+Next == Check \/ (UNCHANGED destination /\
+        (Auth \/ Cancel \/ NewPost \/ Prompt \/ Finish \/ Confirm \/ Return \/ Release
+         \/ AdvancePending \/ Refuse \/ Timeout \/ Restart))
 Spec == Init /\ [][Next]_vars
 Ordered == (sent \o queue) \in (IF cancelled THEN {<<>>, <<2>>} ELSE {<<1>>, <<1,2>>})
 Fenced == (active => gate = "open") /\ (owner = 1 => proof \in {"quiet","dead"})
+          /\ (destination = "required" => (owner = 0 /\ gate = "open"))
 Once == notices <= 1 /\ (wait => notified /\ ~login /\ queue # <<>>)
 Preserved == owner = 0 => (cached /\ route = "admitted" /\ (notices = 1 => notified))
 =======================================================================
