@@ -55,7 +55,7 @@ def until(read, message):
 
 def pipeline():
     writer = {"agent": args.agent, "provider": "claude"}
-    judge = {"agent": args.agent, "provider": "codex"}
+    judge = {"agent": args.judge or args.agent, "provider": "codex"}
     return {
         "pipeline": "code",
         "roles": {"designer": [writer], "implementer": [writer], "verifier": [judge]},
@@ -157,13 +157,14 @@ def run_test():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=(
-        "ADK_TEST_TOKEN을 환경으로 받습니다. 전용 시험 저장소와 두 제공자가 연결된 시험 담당이 필요합니다. "
+        "ADK_TEST_TOKEN을 환경으로 받습니다. 전용 시험 저장소와 구현·확인 담당이 필요합니다. "
         "시험 프로젝트 하나를 만들고 마지막 기기 질문은 답하지 않은 상태로 둡니다."))
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--head", required=True, help="시험 서버 커밋 전체 해시")
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--repo", required=True, help="시험 서버에만 등록한 폐기 가능 저장소")
-    parser.add_argument("--agent", required=True, help="시험 담당 ID")
+    parser.add_argument("--agent", required=True, help="구현 담당 ID")
+    parser.add_argument("--judge", help="확인 담당 ID가 구현 담당과 다를 때 지정")
     args = parser.parse_args()
     require(os.getenv("ADK_TEST_TOKEN"), "시험 API 인증 환경이 필요합니다.")
     require(1 <= args.port <= 65535 and args.port != 15433, "시험 HTTP 포트를 지정하세요.")
