@@ -49,16 +49,24 @@ pub(super) async fn delete_verified(
     if !value["webhook_id"].is_null() || value["author"]["id"] != me.id.to_string() {
         return Err((Code::FORBIDDEN, "other_bot_message"));
     }
-    let (open, stored) = sqlx::query_as::<_, (bool, Option<String>)>(
+    let rows = sqlx::query_as::<_, (bool, Option<String>, Option<i64>)>(
         "SELECT EXISTS(SELECT FROM decision_requests r JOIN decision_publications p USING(request_id)
                        WHERE r.closed_at IS NULL AND (p.forum_message_id=$1 OR p.dm_message_id=$1))
-             OR COALESCE(c.status='active' AND c.expires_at>NOW() AND c.kind IS DISTINCT FROM 'view'
-                         AND (c.answerable_until IS NULL OR c.answerable_until>NOW()),FALSE),
-                CASE WHEN c.kind IS NOT NULL THEN c.card_token END
-         FROM (SELECT) one LEFT JOIN discord_chat_cards c ON c.card_message_id=$2"
+             OR COALESCE(c.status='active' AND c.kind IS DISTINCT FROM 'view'
+                         AND (c.delivery_state IN ('pending','unknown') OR c.expires_at>NOW()
+                         AND (c.answerable_until IS NULL OR c.answerable_until>NOW())),FALSE),
+                CASE WHEN c.kind IS NOT NULL THEN c.card_token END, c.channel_id
+         FROM (SELECT) one LEFT JOIN discord_chat_cards c
+              ON c.card_message_id=$2 OR c.fragment_message_ids @> ARRAY[$2::bigint]"
     ).bind(message_id).bind(message.get() as i64)
-        .fetch_one(pool).await.map_err(|_| (Code::SERVICE_UNAVAILABLE, "card_state_unavailable"))?;
-    if open || awaiting_input(&value["components"], stored.as_deref()) {
+        .fetch_all(pool).await.map_err(|_| (Code::SERVICE_UNAVAILABLE, "card_state_unavailable"))?;
+    let [(open, stored, scope)] = rows.as_slice() else {
+        return Err((Code::SERVICE_UNAVAILABLE, "card_state_unavailable"));
+    };
+    if scope.is_some_and(|id| id != channel.get() as i64) {
+        return Err((Code::FORBIDDEN, "message_scope_mismatch"));
+    }
+    if *open || awaiting_input(&value["components"], stored.as_deref()) {
         return Err((Code::CONFLICT, "awaiting_input"));
     }
     http::delete_channel_message(bot, channel, message)

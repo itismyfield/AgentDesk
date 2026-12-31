@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::db::chat_cards::app::AppCard;
+use crate::db::chat_cards::app::{AppCard, Cursor, LIST_LIMIT};
+use crate::server::routes::respond::{cursor_position, next_cursor};
 use crate::services::chat::button_cards::app::{self, Input, Press, Refused as CardRefused};
 
 fn view(card: AppCard) -> serde_json::Value {
@@ -18,6 +19,7 @@ fn view(card: AppCard) -> serde_json::Value {
         "revision": card.revision, "state": card.state, "refused": card.refused,
         "answered_by": card.answered_by, "answer": card.answer,
         "answerable_until": card.answerable_until, "created_at": card.created_at,
+        "after_turn_id": card.after_turn_id,
     })
 }
 
@@ -68,6 +70,7 @@ fn refused(refused: CardRefused) -> AppError {
 struct Known {
     #[serde(default)]
     known: HashMap<String, String>,
+    after: Option<String>,
 }
 
 pub(in crate::server::routes) async fn sync(
@@ -78,12 +81,21 @@ pub(in crate::server::routes) async fn sync(
     caller.device().await?;
     let asked: Known = serde_json::from_slice(&caller.body)
         .map_err(|_| invalid_request("the body does not match the card list request"))?;
-    let (listed, cards, more) = app::sync(&caller.pool, &asked.known)
+    let scope = json!("mobile-card-list");
+    let after = cursor_position::<Cursor>(&scope, asked.after.as_deref())?;
+    let (mut listed, cards, more) = app::sync(&caller.pool, &asked.known, after.as_ref())
         .await
         .map_err(refused)?;
+    let next_after = next_cursor(&mut listed, LIST_LIMIT, &scope, |row| {
+        json!([row.created_at, row.card_token])
+    })
+    .filter(|_| !more);
     let order: Vec<_> = listed.into_iter().map(|card| card.card_token).collect();
     let cards: Vec<_> = cards.into_iter().map(view).collect();
-    Ok(Json(json!({"order": order, "cards": cards, "more": more})).into_response())
+    Ok(
+        Json(json!({"order": order, "cards": cards, "more": more, "next_after": next_after}))
+            .into_response(),
+    )
 }
 
 #[derive(Deserialize)]
@@ -108,7 +120,7 @@ pub(in crate::server::routes) async fn press(
             "answering cards from the app is turned off",
         ));
     }
-    let caller = caller(&mobile, request).await?;
+    let caller = caller_with_limit(&mobile, request, PRESS_BODY_LIMIT).await?;
     let device = caller.device().await?;
     let unreadable = || invalid_request("the body does not match a card answer");
     let answer: Answer = serde_json::from_slice(&caller.body).map_err(|_| unreadable())?;

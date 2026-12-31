@@ -333,8 +333,16 @@ pub(in crate::services::chat) async fn attach(
         {
             let card = snapshot(answers, through);
             Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
-            if cards::show_answer(pool, &token, card, &post.text).await? {
-                resume(pool, Some(http), &token, &Default::default()).await?;
+            if cards::show_answer(
+                pool,
+                &token,
+                card,
+                &post.text,
+                post.after_turn_id.as_deref(),
+            )
+            .await?
+            {
+                resume(pool, Some(http), &token, &Default::default(), |_| false).await?;
             }
         }
         Ok(())
