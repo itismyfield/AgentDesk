@@ -530,6 +530,25 @@ fn official_cancellation_reports_only_live_delegations() {
                 .contains("맡긴 일")
         );
         assert!(!footer(log.append(&[update(end)])).contains("맡긴 일"));
+        if claude {
+            let turn = log.append(&[
+                update(json!({"sessionUpdate":"tool_call","toolCallId":"later",
+                    "status":"pending","_meta":{"claudeCode":{"toolName":"Agent"}}})),
+                update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"later",
+                    "_meta":{"claudeCode":{"toolResponse":{"status":"async_launched"}}}}),
+                ),
+                update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"later",
+                    "status":"completed"}),
+                ),
+            ]);
+            assert!(footer(turn).contains("맡긴 일도 함께 멈췄어요."));
+            let turn = log.append(&[update(json!({"sessionUpdate":"tool_call",
+                "toolCallId":"report","_meta":{"claudeCode":{
+                    "toolName":"SubagentHandback","parentToolUseId":"later"}}}))]);
+            assert!(!footer(turn).contains("맡긴 일"));
+        }
     }
 }
 

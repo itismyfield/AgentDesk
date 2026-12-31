@@ -268,6 +268,7 @@ fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, u
             .join("\n"),
         options,
         multiple: false,
+        written: false,
     };
     Some((question, at))
 }

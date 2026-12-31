@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::model::{EFFORT_CONFIG, requested_effort};
+use crate::domain::message_split::discord_message_units;
 use crate::domain::provider::ProviderKind;
+use crate::services::agent_protocol::choice::ChoiceRequest;
 
 const HALF_HOUR: Duration = Duration::from_secs(30 * 60);
 pub(super) const LONG_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
@@ -21,6 +23,30 @@ pub enum Dialect {
 pub(super) struct Adapter {
     pub(super) entry: &'static str,
     pub(super) cli_env: &'static str,
+}
+
+const QUESTION_UNITS: usize = 2200;
+const OTHER_ANSWER: &str = "None of the above";
+
+pub(super) struct Asked {
+    pub(super) key: String,
+    pub(super) request: ChoiceRequest,
+    note: Option<String>,
+    offers_other: bool,
+}
+
+impl Asked {
+    pub(super) fn answer(&self, picked: Value) -> Vec<(String, Value)> {
+        let Some(text) = picked.get("written") else {
+            return vec![(self.key.clone(), picked)];
+        };
+        let note = self.note.as_ref().unwrap_or(&self.key);
+        let mut answer = vec![(note.clone(), text.clone())];
+        if self.offers_other {
+            answer.push((self.key.clone(), OTHER_ANSWER.into()));
+        }
+        answer
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,14 +183,123 @@ impl Dialect {
         Uuid::parse_str(id).is_ok_and(|uuid| uuid.get_version_num() == version && id.len() == 36)
     }
 
-    pub(super) fn forms(self) -> bool {
-        matches!(self, Self::Codex | Self::Agy)
+    fn note(self, name: &str, field: &Value) -> bool {
+        match self {
+            Self::Agy => name.ends_with("_other") && field["type"] == "string",
+            Self::Claude => name.ends_with("_custom") && field["type"] == "string",
+            Self::Codex => field["_meta"]["codex"]["role"] == "user_note",
+        }
+    }
+
+    pub(super) fn delivers_later(self, params: &Value) -> bool {
+        self == Self::Codex && params["_meta"]["codex"]["delivery"] == "async"
+    }
+
+    pub(super) fn questions(self, params: &Value) -> Option<Vec<Asked>> {
+        let schema = &params["requestedSchema"];
+        let fields = schema["properties"].as_object()?;
+        let (notes, asked): (Vec<_>, Vec<_>) = fields
+            .iter()
+            .partition(|(name, field)| self.note(name, field));
+        let numbered = asked.iter().all(|(name, _)| name.starts_with("question_"));
+        let required = match &schema["required"] {
+            Value::Null => true,
+            Value::Array(names) => names
+                .iter()
+                .all(|name| asked.iter().any(|(key, _)| name == key.as_str())),
+            _ => false,
+        };
+        let supported = match self {
+            Self::Agy => {
+                asked.len() == 1
+                    && notes
+                        .iter()
+                        .all(|(name, _)| name.strip_suffix("_other") == Some(asked[0].0.as_str()))
+            }
+            Self::Claude => numbered && params["toolCallId"].is_string(),
+            Self::Codex => {
+                let blocking = params["toolCallId"].is_string()
+                    && params["_meta"]["codex"].get("autoResolutionMs") == Some(&Value::Null);
+                (self.delivers_later(params) && numbered || blocking)
+                    && asked
+                        .iter()
+                        .all(|(_, field)| field["_meta"]["codex"]["isSecret"] == false)
+            }
+        };
+        if params["mode"] != "form" || asked.is_empty() || !required || !supported {
+            return None;
+        }
+        let many = asked.len();
+        asked
+            .into_iter()
+            .enumerate()
+            .map(|(at, (key, field))| {
+                let note = notes.iter().find(|(name, note)| match self {
+                    Self::Agy => false,
+                    Self::Claude => name.strip_suffix("_custom") == Some(key.as_str()),
+                    Self::Codex => note["_meta"]["codex"]["questionId"] == key.as_str(),
+                });
+                let place = (many > 1).then(|| format!("{}/{many} · ", at + 1));
+                self.question(params, field, note.is_some(), place)
+                    .map(|request| Asked {
+                        key: key.clone(),
+                        request,
+                        note: note.map(|(name, _)| (*name).clone()),
+                        offers_other: field["oneOf"]
+                            .as_array()
+                            .is_some_and(|all| all.iter().any(|it| it["const"] == OTHER_ANSWER)),
+                    })
+            })
+            .collect()
+    }
+
+    fn question(
+        self,
+        params: &Value,
+        field: &Value,
+        noted: bool,
+        place: Option<String>,
+    ) -> Option<ChoiceRequest> {
+        let message = params["message"].as_str();
+        if self == Self::Agy {
+            let message = Some(message.unwrap_or_default());
+            return ChoiceRequest::question(field, "oneOf", "const", message);
+        }
+        let mut field = field.clone();
+        if self == Self::Claude {
+            field["title"] = field["description"].as_str().or(message)?.into();
+        }
+        let free = field["type"] == "string" && field.get("oneOf").is_none();
+        let mut request = if free && self == Self::Codex {
+            ChoiceRequest::Question {
+                title: field["title"].as_str()?.to_owned(),
+                options: Vec::new(),
+                multiple: false,
+                written: true,
+            }
+        } else {
+            ChoiceRequest::question(&field, "oneOf", "const", None)?
+        };
+        let ChoiceRequest::Question {
+            title,
+            options,
+            written,
+            ..
+        } = &mut request
+        else {
+            return None;
+        };
+        *written |= noted;
+        title.insert_str(0, place.as_deref().unwrap_or_default());
+        let shown = options
+            .iter()
+            .map(|(label, about)| discord_message_units(label) + discord_message_units(about) + 8)
+            .sum::<usize>();
+        (discord_message_units(title) + shown <= QUESTION_UNITS).then_some(request)
     }
 
     pub(super) fn declare(self, mut initialize: Value) -> Value {
-        if self.forms() {
-            initialize["clientCapabilities"]["elicitation"] = json!({"form":{}});
-        }
+        initialize["clientCapabilities"]["elicitation"] = json!({"form":{}});
         if self == Self::Claude {
             initialize["clientCapabilities"]["_meta"] =
                 json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}});
@@ -294,6 +429,13 @@ impl Dialect {
         let mut input = input.clone();
         input["command"] = command.into();
         Some(input)
+    }
+
+    pub(super) fn handed_back(self, update: &Value) -> Option<&str> {
+        let meta = &update["_meta"]["claudeCode"];
+        (self == Self::Claude && meta["toolName"] == "SubagentHandback")
+            .then(|| meta["parentToolUseId"].as_str())
+            .flatten()
     }
 
     pub(super) fn sent_by_subagent(self, update: &Value) -> bool {

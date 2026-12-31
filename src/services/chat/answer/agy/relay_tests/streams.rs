@@ -868,7 +868,7 @@ async fn adapter_options_follow_advertised_capabilities() {
             let (done, seen) = stream
                 .turn(request, async |agent: &mut Agent| {
                     agent.greet().await;
-                    assert_eq!(agent.forms, dialect == Dialect::Codex);
+                    assert!(agent.forms);
                     let id = agent.peer.request("session/new").await;
                     let mut opened = agent.opened();
                     let options = opened["configOptions"].as_array_mut().unwrap();
@@ -1128,6 +1128,74 @@ async fn codex_form_returns_one_answer_even_after_end_turn() {
         assert_eq!(stream.replies(), 2);
         stream.restart().await;
     }).await;
+}
+
+#[tokio::test]
+async fn several_questions_reach_the_adapter_as_one_answer() {
+    within(async {
+        for dialect in [Dialect::Claude, Dialect::Codex] {
+            let mut stream = Stream::start(dialect).await;
+            let request = stream.relay.request(None);
+            let claude = dialect == Dialect::Claude;
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.open().await;
+                    assert!(agent.forms);
+                    let options = json!([{"const":"Red","title":"Red"},{"const":"Blue","title":"Blue"}]);
+                    let other = json!({"const":"None of the above","title":"None of the above",
+                        "description":"Provide a different answer in the note field."});
+                    let properties = if claude {
+                        json!({
+                            "question_0":{"type":"string","title":"Color","description":"Which color?","oneOf":options},
+                            "question_0_custom":{"type":"string","title":"Other"},
+                            "question_1":{"type":"array","title":"Mix","description":"Which mix?","items":{"anyOf":options}},
+                            "question_1_custom":{"type":"string","title":"Other"}})
+                    } else {
+                        let meta = json!({"codex":{"isSecret":false}});
+                        let mut offered = options.clone();
+                        offered.as_array_mut().unwrap().push(other);
+                        json!({
+                            "question_0":{"type":"string","title":"Which color?","oneOf":offered,"_meta":meta},
+                            "question_0_note":{"type":"string","_meta":{"codex":{"role":"user_note","questionId":"question_0"}}},
+                            "question_1":{"type":"string","title":"Which mix?","_meta":meta}})
+                    };
+                    let sid = agent.session();
+                    agent.peer.send(json!({"jsonrpc":"2.0","id":"form","method":"elicitation/create",
+                        "params":{"sessionId":sid,"mode":"form","toolCallId":claude.then_some("ask"),
+                            "message":"Please answer the following questions.",
+                            "_meta":{"codex":{"delivery":"async"}},
+                            "requestedSchema":{"type":"object","properties":properties}}})).await;
+                    for (key, title, picked) in [
+                        ("question_0", "1/2 · Which color?", json!({"written":"teal, maybe"})),
+                        ("question_1", "2/2 · Which mix?",
+                            if claude { json!(["Red","Blue"]) } else { json!({"written":"both"}) }),
+                    ] {
+                        let asked = || recorded_state(CHANNEL).filter(|t| {
+                            t.question.as_ref().is_some_and(|q| q.1 == key)
+                        });
+                        until(|| asked().is_some()).await;
+                        let turn = asked().unwrap();
+                        assert!(serde_json::to_string(&turn.question).unwrap().contains(title));
+                        turn.permission_shown();
+                        assert!(turn.pick(picked, || {}).is_some());
+                    }
+                    let frame = agent.frame().await;
+                    assert_eq!(frame["id"], "form");
+                    let content = if claude {
+                        json!({"question_0_custom":"teal, maybe","question_1":["Red","Blue"]})
+                    } else {
+                        json!({"question_0":"None of the above","question_0_note":"teal, maybe","question_1":"both"})
+                    };
+                    assert_eq!(frame["result"], json!({"action":"accept","content":content}));
+                    agent.say("answered").await;
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            assert_eq!(stream.replies(), 1, "{dialect:?}");
+        }
+    })
+    .await;
 }
 
 #[tokio::test]

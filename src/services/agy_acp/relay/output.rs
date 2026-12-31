@@ -100,6 +100,7 @@ pub struct Tool {
     pub(crate) ended: Option<ToolEnd>,
     pub(crate) recorded_status: Option<&'static str>,
     pub(crate) may_still_run: bool,
+    background: bool,
 }
 
 impl Tool {
@@ -665,7 +666,8 @@ impl TurnOutput {
                     _ => false,
                 };
                 child
-                    && (tool.status.as_deref() == Some("in_progress")
+                    && (tool.background
+                        || tool.status.as_deref() == Some("in_progress")
                         || tool.ended.as_ref().is_some_and(|end| end.after_stop))
             });
         let notice = delegated.then(|| turn_summary_line::cancelled_with_delegation(None, true));
@@ -789,6 +791,8 @@ impl TurnOutput {
                     }
                     tool.merge(call, data);
                     tool.merge_stream(&call, data);
+                    tool.background |=
+                        data["_meta"]["claudeCode"]["toolResponse"]["status"] == "async_launched";
                     if self.dialect == Dialect::Codex
                         && call.title == Some("spawnAgent")
                         && call.kind == Some("other")
@@ -986,11 +990,17 @@ impl<'a> SessionOutput<'a> {
                     self.turn.claude_quota = quota;
                 }
             }
-            Some(Notification { method, params })
-                if !sent
-                    && method == "session/update"
-                    && !self.turn.dialect.sent_by_subagent(&params["update"]) =>
-            {
+            Some(Notification { method, params }) if !sent && method == "session/update" => {
+                let (dialect, update) = (self.turn.dialect, &params["update"]);
+                if dialect.sent_by_subagent(update) {
+                    if phase == Phase::Live
+                        && let Some(worker) = dialect.handed_back(update)
+                        && let Some(tool) = self.turn.tools.get_mut(worker)
+                    {
+                        tool.background = false;
+                    }
+                    return;
+                }
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
                     Some(tool @ SessionUpdate::Tool(_)) if config_only => {
