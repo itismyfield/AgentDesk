@@ -127,14 +127,14 @@ mod onboarding_tests {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
-        let body = serde_json::from_value(serde_json::json!({
+        let mut request = serde_json::json!({
             "token": "first", "provider": "codex", "guild_id": "100",
             "provider_token_2": "second", "provider_provider_2": "claude",
             "provider_token_3": "third", "provider_provider_3": "antigravity",
             "command_token": "command", "template": "solo",
             "channels": [{"role_id":"assistant", "channel_id":"101", "channel_name":"help"}]
-        }))
-        .unwrap();
+        });
+        let body = serde_json::from_value(request.clone()).unwrap();
         let load = || load_agent_setup_config(root.path()).unwrap().0;
         let plan = plan_completion(&load(), &body).unwrap_or_else(|_| panic!("invalid request"));
         save_existing_for_test(&pool, plan)
@@ -146,7 +146,7 @@ mod onboarding_tests {
         };
         assert_eq!(agent.channel.as_ref().unwrap().id.as_deref(), Some("101"));
         let launch = super::chat::load_discord_bot_launch_configs(&config);
-        assert_eq!(launch.len(), 3);
+        assert_eq!(launch.len(), 3, "expected one launch per selected AI bot");
         for (provider, token) in [
             ("codex", "first"),
             ("claude", "second"),
@@ -165,10 +165,11 @@ mod onboarding_tests {
                 .is_none_or(|ids| ids.is_empty() || ids.contains(&101))
         }));
         assert!(config.agy_acp.enabled);
-        let mut reduced = body;
-        reduced.provider_token_3 = None;
-        reduced.provider_provider_3 = None;
-        reduced.rerun_policy = Some("replace_existing".into());
+        let fields = request.as_object_mut().unwrap();
+        fields.remove("provider_token_3");
+        fields.remove("provider_provider_3");
+        request["rerun_policy"] = "replace_existing".into();
+        let reduced = serde_json::from_value(request).unwrap();
         let plan = plan_completion(&config, &reduced).unwrap_or_else(|_| panic!("invalid rerun"));
         save_existing_for_test(&pool, plan)
             .await
