@@ -7,7 +7,7 @@ use crate::domain::message_split::split_with_source_ranges;
 use crate::services::agy_acp::protocol::RecordedToolSpan;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
-pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
+pub use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
 use crate::services::tui_o::store::{StoreError, damage};
 use crate::services::turn_summary_line::{self, CANCELLED_MARK, FAILED_MARK, INTERRUPTED_MARK};
 use crate::utils::format::is_no_reply_only;
@@ -23,16 +23,15 @@ pub struct Plan {
     pub footer: Piece,
 }
 
-pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
+pub const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
-pub(super) const DONE_SPLIT_VERSION: u32 = 2;
-pub(super) const LOST_NOTICE: &str =
-    "이전 대화를 이어 가지 못했어요. 필요한 내용을 다시 알려 주세요.";
-pub(super) const STEERING_NOTICE: &str =
+pub const DONE_SPLIT_VERSION: u32 = 2;
+pub const LOST_NOTICE: &str = "이전 대화를 이어 가지 못했어요. 필요한 내용을 다시 알려 주세요.";
+pub const STEERING_NOTICE: &str =
     "작업 중에 보낸 글을 모두 처리하지 못했어요. 빠진 글만 다시 보내 주세요.";
-pub(super) const UNREAD_NOTICE: &str =
+pub const UNREAD_NOTICE: &str =
     "답변 중에 넣은 글이 읽혔는지 확인되지 않았어요. 필요하면 다시 보내 주세요.";
-pub(super) const UNCONFIRMED_NOTICE: &str = "보낸 글이 전달됐는지 확인하지 못했어요.";
+pub const UNCONFIRMED_NOTICE: &str = "보낸 글이 전달됐는지 확인하지 못했어요.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Piece {
@@ -67,7 +66,7 @@ impl Plan {
         Self::record(seal, output_origin, None, None)
     }
 
-    pub(super) fn restore(state: &State) -> Result<Self, StoreError> {
+    pub fn restore(state: &State) -> Result<Self, StoreError> {
         let (seal, recorded) = state.recorded_source()?;
         let plan = Plan::record(
             seal,
@@ -130,14 +129,14 @@ impl Plan {
         plan
     }
 
-    pub(super) fn done_body(&self) -> Option<&str> {
+    pub fn done_body(&self) -> Option<&str> {
         match &self.recorded.terminal {
             Terminal::Done { body, .. } => Some(body.as_str()),
             Terminal::Failed => None,
         }
     }
 
-    pub(super) fn outcome(&self) -> TerminalOutcome {
+    pub fn outcome(&self) -> TerminalOutcome {
         let footer = self.footer.payload.as_str();
         match &self.recorded.terminal {
             Terminal::Done { .. } if shows_stop(footer) => TerminalOutcome::Cancelled,
@@ -146,7 +145,7 @@ impl Plan {
         }
     }
 
-    pub(crate) fn stamp(&self) -> PlanStamp<'_> {
+    pub fn stamp(&self) -> PlanStamp<'_> {
         PlanStamp {
             key: self.key,
             fingerprint: self.fingerprint,
@@ -169,7 +168,7 @@ impl Plan {
         }
     }
 
-    pub(crate) fn record(
+    pub fn record(
         seal: Seal,
         output_origin: Option<&Origin>,
         recorded_footer: Option<String>,
@@ -358,7 +357,7 @@ impl Plan {
         })
     }
 
-    pub(super) fn with_metadata(
+    pub fn with_metadata(
         mut self,
         model: Option<String>,
         tool_spans: Vec<RecordedToolSpan>,
@@ -394,12 +393,8 @@ impl Plan {
     }
 }
 
-pub fn hash_echo(content: &str) -> Hash {
-    hash(crate::services::tui_o::payload::echo_text(content))
-}
-
 impl Piece {
-    pub(super) fn new(
+    pub fn new(
         key: Sha256,
         source: Range<usize>,
         payload: String,
