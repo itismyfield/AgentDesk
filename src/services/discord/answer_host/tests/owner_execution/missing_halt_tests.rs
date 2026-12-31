@@ -369,7 +369,7 @@ async fn scenario(wake: Wake) {
     let config: crate::config::Config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"missing-agent","name":"fixture","provider":"claude",
-            "channel":{"id":channel.to_string(),"name":name,"runtime":"tui"}}],
+            "channels":{"claude":{"id":channel.to_string(),"name":name,"runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[channel],"dormant_channels": if role == "worker" { vec![channel] } else { vec![] }}}}))
     .unwrap();
     crate::config_live_reload::install(config.clone());

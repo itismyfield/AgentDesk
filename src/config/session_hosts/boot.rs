@@ -148,7 +148,7 @@ pub(crate) struct Hosting {
 
 pub(crate) static HOSTING: LazyLock<RwLock<Hosting>> = LazyLock::new(Default::default);
 
-pub(crate) fn screen_bindings() -> BTreeMap<u64, Vec<String>> {
+pub(crate) fn screen_bindings() -> BTreeMap<u64, String> {
     let hosting = HOSTING.read().unwrap_or_else(PoisonError::into_inner);
     let mut channels = BTreeMap::new();
     for (provider, requests) in &hosting.requests {
@@ -156,10 +156,7 @@ pub(crate) fn screen_bindings() -> BTreeMap<u64, Vec<String>> {
             if let Some(id) = id
                 && enabled
             {
-                channels
-                    .entry(id)
-                    .or_insert_with(Vec::new)
-                    .push(provider.clone());
+                channels.insert(id, provider.clone());
             }
         }
     }

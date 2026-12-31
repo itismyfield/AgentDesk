@@ -13,7 +13,9 @@ fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
     both(8_480_001, Legacy);
     let config = serde_json::from_value(serde_json::json!({
         "server": {}, "tui_o": {"writer": {"channels": [8_480_011]}},
-        "agents": [{"id": "w", "name": "W", "channel":{"id": "8480011", "runtime": "tui"}}, {"id":"w-1","name":"w-1","provider":"codex","channel":{"id": "8480012", "runtime": "tui"}}],
+        "agents": [{"id": "w", "name": "W", "channels": {
+            "claude": {"id": "8480011", "runtime": "tui"}, "codex": {"id": "8480012", "runtime": "tui"}
+        }}],
     }))
     .unwrap();
     for (state, expected) in [(Adoption::Committed, O), (Adoption::Held, O)] {

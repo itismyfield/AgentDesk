@@ -572,6 +572,12 @@ impl Data {
         if target == &current {
             return prepare.await;
         }
+        if !crate::db::agents::channel_owner_on(pool, parent)
+            .await?
+            .is_some_and(|binding| binding.all_channels().len() == 1)
+        {
+            return Err("채널 하나만 쓰는 에이전트에서 AI를 바꿀 수 있어요.".into());
+        }
         let source = if current == self.provider {
             self.shared.clone()
         } else {

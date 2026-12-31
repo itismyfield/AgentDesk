@@ -42,37 +42,30 @@ fn shared_config_keeps_standalone_missing_and_invalid_file_contract() {
 fn card_channel_binding_tracks_validated_reload() {
     isolated(|| {
         let fixture = Fixture::new();
-        let initial = "agents:\n  - id: relay\n    name: Relay\n    provider: claude\n    channel: {id: '42'}\n  - id: second\n    name: second\n    provider: codex\n    channel: '43'\n";
-        let renamed = initial.replace("name: Relay", "name: Relay2");
-        fixture.install(initial, &renamed);
+        let omitted = "agents:\n  - id: relay\n    name: Relay\n    provider: claude\n    channels:\n      claude: {id: '42'}\n      codex: '43'\n";
+        let legacy = omitted.replace("'42'", "'42', a2ui_enabled: false");
+        fixture.install(omitted, &legacy);
 
         let bound = |id| channel_has_agent_binding(ChannelId::new(id), None);
         assert!(bound(42));
         assert!(bound(43));
         assert!(!bound(44));
-        let reload = |restart_required| {
+        let reload = || {
             let outcome = crate::config_live_reload::reload_from_path(
                 &fixture.path,
                 crate::services::tui_o::channel_policy::writer_boot,
             );
-            assert_eq!(
-                outcome,
-                crate::config_live_reload::ReloadOutcome::Applied { restart_required }
+            assert!(
+                matches!(outcome, crate::config_live_reload::ReloadOutcome::Applied { restart_required } if restart_required.is_empty())
             );
         };
-        reload(vec!["agents.*.name"]);
-        let updated = renamed.replace("id: '42'", "id: '42', owner_id: 7");
-        fixture.write(&updated);
-        reload(vec![]);
+        reload();
         assert!(bound(42));
         assert!(bound(43));
         assert!(!bound(44));
-        fixture.write(&updated.replace("'42'", "'44'"));
-        assert!(bound(42));
-        assert!(!bound(44));
+        fixture.write(&omitted.replace("'42'", "'44'"));
         fixture.reload();
         assert!(!bound(42));
-        assert!(bound(43));
         assert!(bound(44));
     });
 }
@@ -81,7 +74,7 @@ fn card_channel_binding_tracks_validated_reload() {
 fn remote_reply_slot_cannot_start_a_gateway() {
     let config: Config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id":"local","name":"Local","provider":"claude","channel":"123"}],
+        "agents": [{"id":"local","name":"Local","provider":"claude","channels":{"claude":"123"}}],
         "discord":{"bots":{"reply_only":{},"claude":{},"provider":{"provider":"claude"}}},
         "remote_agents":{"bindings":[{"channel_id":321,"ingress_bot_user_id":789,"service":"pilot","reply_bot":"reply_only"}]}
     })).unwrap();

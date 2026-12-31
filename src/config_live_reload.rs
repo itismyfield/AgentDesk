@@ -38,7 +38,7 @@ pub fn current() -> Option<Arc<Config>> {
     LIVE_UPDATES.get()?.borrow().clone()
 }
 
-pub fn default_channel_provider() -> Option<crate::domain::provider::ProviderKind> {
+pub(crate) fn default_channel_provider() -> Option<crate::domain::provider::ProviderKind> {
     current()
         .map(|config| config.onboarding.effective_default_provider())
         .unwrap_or_else(|| crate::config::OnboardingConfig::default().effective_default_provider())
@@ -385,13 +385,17 @@ mod tests {
             kind: None,
             name: "Dispatcher".to_string(),
             name_ko: None,
-            provider: "claude".to_string(),
-            channel: Some(crate::config::AgentChannelConfig {
-                id: Some(channel_id.to_string()),
-                tui_hosting,
-                runtime: runtime.map(str::to_string),
-                ..crate::config::AgentChannelConfig::default()
-            }),
+            provider: "codex".to_string(),
+            channels: crate::config::AgentChannels::new().with(
+                "claude",
+                crate::config::AgentChannelConfig {
+                    id: Some(channel_id.to_string()),
+                    provider: Some("claude".to_string()),
+                    tui_hosting,
+                    runtime: runtime.map(str::to_string),
+                    ..crate::config::AgentChannelConfig::default()
+                },
+            ),
             peer_keywords: Vec::new(),
             peer_directory: true,
             link_previews: false,

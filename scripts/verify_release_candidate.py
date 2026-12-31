@@ -441,24 +441,17 @@ class Trial:
                 provider=dict(provider=self.kind, token="provider"), command=dict(token="command"),
                 notify=dict(token="notify"))),
             providers={self.kind: dict(runtime="tui")}, agy_acp=dict(enabled=self.kind == "antigravity"),
-            agents=[dict(id=AGENT, name="Initial", provider=self.kind, channel=channel)],
+            agents=[dict(id=AGENT, name="Initial", provider=self.kind, channels={self.kind: channel})],
             routines=dict(enabled=self.stage != "upgrade_once", tick_interval_secs=1,
                           startup_grace_secs=0, dir=str(site / "routines")),
             session_hosts=dict(herdr_core=dict(default_endpoint="local", channels={CHANNEL: "local"},
                                endpoints=dict(local=dict(execution_node="single-node", socket_path=str(host))))))
+        write(self.config, self.settings)
         self.name = f"Release {self.kind}"
         self.ask = f"question-{uuid.uuid4().hex}"
         self.answer = f"reply-{uuid.uuid4().hex}"
         self.scheduled = f"scheduled-{uuid.uuid4().hex}"
         self.delivered = f"delivered-{uuid.uuid4().hex}"
-
-    def write_config(self, binary):
-        settings = self.settings
-        if binary == self.previous:
-            agent = settings["agents"][0].copy()
-            agent["channels"] = {self.kind: agent.pop("channel")}
-            settings = dict(settings, agents=[agent])
-        write(self.config, settings)
 
     async def api(self, path, body=None, method=None):
         headers = {"Origin": self.origin, "X-Agent-Id": AGENT}
@@ -477,7 +470,6 @@ class Trial:
         self.boot += 1
         if binary in (self.candidate, self.previous) and self.installed != binary:
             provision(binary.parent, self.site)
-            self.write_config(binary)
             self.installed = binary
         write(self.site / "script.json", dict(agentdesk=str(binary), endpoint=self.origin, steps={
             self.ask: dict(answer=self.answer), self.scheduled: dict(answer=self.delivered)}))
@@ -590,7 +582,7 @@ class Trial:
             require(not await self.runs(), "premature run")
         due = datetime.fromisoformat(before["routine"]["next_due_at"])
         self.settings["routines"]["enabled"] = True
-        self.write_config(self.candidate)
+        write(self.config, self.settings)
         async with self.serve(self.candidate):
             async def complete():
                 runs = await self.runs()
@@ -649,8 +641,6 @@ class Trial:
         else:
             require(output.count("bootstrap") == 1 and not backup.exists() and sha256(live) == sha256(target),
                     "compatible binary not restored")
-            if target == self.previous:
-                self.write_config(target)
             async with self.serve(live):
                 await self.unchanged(before)
 

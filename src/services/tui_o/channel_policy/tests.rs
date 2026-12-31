@@ -28,7 +28,7 @@ async fn live_channel_membership_changes_after_current_input_finishes() {
     use RuntimeHandoffKind::{ClaudeTui, CodexTui};
     let write = |channels: &str| {
         std::fs::write(&path, format!(
-            "server: {{}}\ncluster: {{enabled: true, instance_id: node, gateway_preferred_instance_id: node}}\nagents:\n  - id: fixture\n    name: Fixture\n{channels}\ntui_o:\n  writer:\n    all_tui: true\n"
+            "server: {{}}\ncluster: {{enabled: true, instance_id: node, gateway_preferred_instance_id: node}}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n{channels}\ntui_o:\n  writer:\n    all_tui: true\n"
         )).unwrap();
     };
     let reload = |channels| {
@@ -37,13 +37,13 @@ async fn live_channel_membership_changes_after_current_input_finishes() {
             ReloadOutcome::Applied { restart_required } if !restart_required.contains(&"tui_o.writer.channels")));
         live::current().unwrap()
     };
-    write("    provider: claude\n    channel: {id: '41', runtime: tui}");
+    write("      claude: {id: '41', runtime: tui}");
     let original = crate::config::load_from_path(&path).unwrap();
     install(&original).unwrap();
     live::install(original);
-    assert!(worker_required("codex"));
+    assert!(!worker_required("codex"));
     let added = reload(
-        "    provider: claude\n    channel: {id: '41', runtime: tui}\n  - id: second\n    name: Second\n    provider: codex\n    channel: {id: '42', runtime: tui, workspace: first}",
+        "      claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui, workspace: first}",
     );
     assert!(reconcile_channels(&added, async |_| Some(())).await);
     assert!(worker_required("codex"));
@@ -55,12 +55,7 @@ async fn live_channel_membership_changes_after_current_input_finishes() {
         )
     };
     assert_eq!(workspace().as_deref(), Some("first"));
-    let screens = crate::config::session_hosts::boot::screen_bindings();
-    for provider in ["claude", "codex"] {
-        assert!(screens[&42].iter().any(|p| p == provider));
-    }
-    let replaced =
-        reload("    provider: claude\n    channel: {id: '42', runtime: tui, workspace: second}");
+    let replaced = reload("      claude: {id: '42', runtime: tui, workspace: second}");
     let gate = Arc::new(tokio::sync::RwLock::new(()));
     let turn = gate.read().await;
     let idle = |_: BTreeSet<u64>| std::future::ready(gate.clone().try_write_owned().ok());
@@ -70,11 +65,8 @@ async fn live_channel_membership_changes_after_current_input_finishes() {
     assert!(reconcile_channels(&replaced, idle).await);
     assert_eq!(boot().unwrap().kind(42), Some(ClaudeTui));
     assert_eq!(boot().unwrap().kind(41), None);
-    assert!(!boot().unwrap().receives(41));
-    assert!(boot().unwrap().receives(42));
-    assert!(worker_required("codex"));
+    assert!(!worker_required("codex"));
     assert_eq!(workspace().as_deref(), Some("second"));
-    assert!(!crate::config::session_hosts::boot::screen_bindings().contains_key(&41));
     std::fs::write(&path, "server: {}\ntui_o: {writer: {channels: [0]}}\n").unwrap();
     assert!(matches!(
         live::reload_from_path(&path, writer_boot),
@@ -161,7 +153,10 @@ fn boot_role(test: &str, roles: &[&str]) -> Option<String> {
 }
 
 fn boot_config(selected: &[u64], registered: &[u64], cluster: serde_json::Value) -> Config {
-    let agent = |id: &u64| serde_json::json!({"id": format!("a{id}"), "name": "A", "provider": "claude", "channel": {"id": id.to_string(), "runtime": "tui"}});
+    let agent = |id: &u64| {
+        let binding = serde_json::json!({"claude": {"id": id.to_string(), "runtime": "tui"}});
+        serde_json::json!({"id": format!("a{id}"), "name": "A", "channels": binding})
+    };
     let agents: Vec<_> = registered.iter().map(agent).collect();
     serde_json::from_value(serde_json::json!({
         "server": {}, "cluster": cluster, "agents": agents,
@@ -208,7 +203,9 @@ fn an_unbound_member_holds_claimed_placed_and_discovered_intake() {
 fn tui_bound(writer: serde_json::Value, cluster: serde_json::Value) -> Config {
     serde_json::from_value(serde_json::json!({
         "server": {}, "cluster": cluster, "tui_o": {"writer": writer},
-        "agents": [{"id": "w", "name": "W", "channel":{"id": "41", "runtime": "tui"}}, {"id":"w-1","name":"w-1","provider":"codex","channel":{"id": "42", "runtime": "tui"}}, {"id": "p", "name": "P", "channel":{"id": "43", "tui_hosting": false}}],
+        "agents": [{"id": "w", "name": "W", "channels": {
+            "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
+        }}, {"id": "p", "name": "P", "channels": {"claude": {"id": "43", "tui_hosting": false}}}],
     }))
     .unwrap()
 }
@@ -246,7 +243,7 @@ fn explicit_writer_off_refuses_the_boot_while_tui_bindings_exist() {
     }
     let pipe_only: Config = serde_json::from_value(serde_json::json!({
         "server": {}, "tui_o": {"writer": {"all_tui": false, "late_adopt": false}},
-        "agents": [{"id": "p", "name": "P", "channel":{"id": "43", "tui_hosting": false}}],
+        "agents": [{"id": "p", "name": "P", "channels": {"claude": {"id": "43", "tui_hosting": false}}}],
     }))
     .unwrap();
     let boot = BootChannels::validate(&pipe_only).unwrap();
@@ -302,8 +299,13 @@ fn o_home_routes_channel_before_agent_then_gateway() {
                 "enabled": true, "instance_id": local, "gateway_preferred_instance_id": "gateway"
             },
             "agents": [
-                {"id": "one", "name": "One", "o_home": "agent-node", "channel":{"id": "41", "runtime": "tui", "o_home": "worker"}}, {"id":"one-1","name":"one-1","o_home": "agent-node","provider":"codex","channel":{"id": "42", "runtime": "tui"}},
-                {"id": "two", "name": "Two", "channel":{"id": "43", "runtime": "tui"}}
+                {"id": "one", "name": "One", "o_home": "agent-node", "channels": {
+                    "claude": {"id": "41", "runtime": "tui", "o_home": "worker"},
+                    "codex": {"id": "42", "runtime": "tui"}
+                }},
+                {"id": "two", "name": "Two", "channels": {
+                    "claude": {"id": "43", "runtime": "tui"}
+                }}
             ],
             "tui_o": {"writer": {"all_tui": true}}
         }))
@@ -316,18 +318,21 @@ fn o_home_routes_channel_before_agent_then_gateway() {
             })
             .unwrap();
         let _boot = test_override::force_boot(snapshot.clone());
-        for p in ["claude", "codex"] {
-            assert!(intake_route::worker_required(p));
-        }
-        assert!(!intake_route::worker_required("other"));
+        assert_eq!(
+            intake_route::worker_required("claude"),
+            local == "worker" || local == "gateway"
+        );
+        assert_eq!(
+            intake_route::worker_required("codex"),
+            local == "agent-node"
+        );
+        assert!(intake_route::routed_home("codex", 41).is_none());
         let thread = crate::domain::channel::ChannelInfo::thread_for_test(44, 41);
         assert!(crate::services::tui_o::cutover::record_thread_child(
             &thread
         ));
         for (provider, channel, home) in [
             ("claude", 41, "worker"),
-            ("codex", 41, "worker"),
-            ("antigravity", 41, "worker"),
             ("codex", 42, "agent-node"),
             ("claude", 43, "gateway"),
             ("claude", 44, "worker"),
@@ -366,7 +371,7 @@ fn explicit_home_without_a_gateway_does_not_admit_an_unknown_destination() {
         "server": {},
         "cluster": {"enabled": true, "instance_id": "worker"},
         "agents": [{"id":"one", "name":"One", "o_home":"worker",
-            "channel":{"id":"41","runtime":"tui"}}],
+            "channels":{"claude":{"id":"41","runtime":"tui"}}}],
         "tui_o":{"writer":{"all_tui":true}}
     }))
     .unwrap();
@@ -387,7 +392,7 @@ fn agy_routes_to_its_configured_home_without_a_pane() {
         "server": {},
         "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
         "agents":[{"id":"moved","name":"Moved","o_home":"worker",
-            "provider":"antigravity","channel":{"id":"50","runtime":"tui"}}],
+            "channels":{"antigravity":{"id":"50","runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[50],"all_tui":false}}
     })).unwrap();
     let boot = BootChannels::validate(&config).unwrap();
@@ -401,8 +406,8 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
         "server": {},
         "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
         "agents":[
-            {"id":"one","name":"One","provider":"agy","channel":"50"}, {"id":"one-1","name":"one-1","provider":"antigravity","channel":"51"},
-            {"id":"two","name":"Two","provider":"agy","channel":"52"}, {"id":"two-1","name":"two-1","provider":"codex","channel":{"id":"53","runtime":"tui"}}
+            {"id":"one","name":"One","channels":{"agy":"50","antigravity":"51"}},
+            {"id":"two","name":"Two","channels":{"agy":"52","codex":{"id":"53","runtime":"tui"}}}
         ],
         "tui_o":{"writer":{"channels":[50,51],"all_tui":false}}
     })).unwrap();
@@ -410,6 +415,7 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
     for id in [50, 51] {
         assert!(boot.agy_selected(id));
         assert_eq!(boot.agy_target(id).unwrap().logical_channel, id);
+        assert!(!boot.provider_conflict(id));
         assert_eq!(boot.kind(id), None);
     }
     let seeded = boot
@@ -419,11 +425,14 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
         .unwrap();
     assert!(seeded.agy_selected(50));
     assert_eq!(seeded.agy_target(50).unwrap().destination, 50);
-    assert_eq!(seeded.agy_target(51).unwrap().destination, 51);
-    assert!(seeded.output_candidate(51).is_none());
-    assert!(!seeded.agy_selected(52));
-    assert!(seeded.agy_target(52).is_none());
-    assert_eq!(seeded.kind(52), None);
+    assert!(!seeded.provider_conflict(50));
+    assert!(seeded.provider_conflict(51));
+    assert!(!seeded.provider_conflict(52));
+    for id in [51, 52] {
+        assert!(!seeded.agy_selected(id));
+        assert!(seeded.agy_target(id).is_none());
+        assert_eq!(seeded.kind(id), None);
+    }
     assert_eq!(seeded.kind(53), Some(RuntimeHandoffKind::CodexTui));
     let kinds = registered_kinds(&config, "o_store", &BTreeSet::from([50, 51, 52])).unwrap();
     for id in [50, 51, 52] {
@@ -451,7 +460,7 @@ fn agy_acp_standby_leaves_channel_and_thread_unread() {
         let config: Config = serde_json::from_value(serde_json::json!({
             "server": {},
             "cluster":{"enabled":true,"instance_id":local,"gateway_preferred_instance_id":preferred},
-            "agents":[{"id":"one","name":"One","provider":"agy","channel":"50"}],
+            "agents":[{"id":"one","name":"One","channels":{"agy":"50"}}],
             "agy_acp":{"enabled":enabled},
             "tui_o":{"writer":{"channels":[50],"all_tui":false}}
         })).unwrap();

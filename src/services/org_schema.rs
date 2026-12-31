@@ -78,10 +78,6 @@ fn configured_launch_profile(
     channel_id: Option<u64>,
     agent_id: Option<&str>,
 ) -> Option<String> {
-    let applies_to_turn = |raw: Option<&str>| {
-        raw.and_then(ProviderKind::from_str)
-            .is_none_or(|bound| &bound == provider)
-    };
     let channel_profile = channel_id.and_then(|id| {
         let snapshot = schema?;
         let channel = std::num::NonZeroU64::new(id)
@@ -102,7 +98,6 @@ fn configured_launch_profile(
                         .iter()
                         .any(|agent| agent.channel_id.is_none() && agent.agent_id == input.agent_id)
             })
-            .filter(|input| applies_to_turn(input.provider.as_deref()))
             .and_then(|input| input.channel_profile.clone())
     });
     let agent_profile = agent_id.and_then(|id| {
@@ -110,7 +105,6 @@ fn configured_launch_profile(
             .bindings
             .iter()
             .find(|input| input.channel_id.is_none() && input.agent_id == id)
-            .filter(|input| applies_to_turn(input.provider.as_deref()))
             .and_then(|input| input.agent_profile.clone())
     });
     configured_auth_profile(channel_profile.as_deref(), agent_profile.as_deref())
@@ -453,14 +447,13 @@ fn spawn_auth_overlay_for_context(
 ) -> Result<ProviderAuthOverlay, String> {
     let overlay = routed_launch_overlay(&provider, channel_id, agent_id, AccountLookup::Launch)?;
     if let Some(binding) = channel_id.and_then(|id| org_role_binding(ChannelId::new(id), None)) {
-        if let Some(bound_provider) = binding.provider {
-            let model = binding.model.filter(|_| bound_provider == provider);
+        if let Some(bound_provider) = binding.provider.clone() {
             let identity = identity_from_parts(
                 &binding.role_id,
                 &binding.role_id,
-                provider,
-                model,
-                Some(&overlay.profile_id),
+                bound_provider,
+                binding.model.clone(),
+                Some(binding.auth_profile.as_str()),
             );
             tracing::info!(
                 identity = %identity_label(&identity),
@@ -691,16 +684,50 @@ pub(crate) fn try_registered_channel_bindings() -> Option<Vec<RegisteredChannelB
     }
     let schema = crate::services::org_catalog::load_runtime_document_at(Some(&path))?;
 
-    let mut bindings: Vec<_> = schema
-        .registered()
-        .map(|(channel_id, owner_provider)| RegisteredChannelBinding {
-            channel_id,
-            owner_provider,
-            fallback_name: None,
-        })
-        .collect();
+    let mut bindings = Vec::new();
+    if let Some(by_id) = schema
+        .channels
+        .as_ref()
+        .and_then(|channels| channels.by_id.as_ref())
+    {
+        for (channel_id_raw, binding) in by_id {
+            let Ok(channel_id) = channel_id_raw.parse::<u64>() else {
+                continue;
+            };
+            let owner_provider = binding
+                .provider
+                .as_deref()
+                .or_else(|| {
+                    schema
+                        .agents
+                        .get(&binding.agent)
+                        .and_then(|agent| agent.provider.as_deref())
+                })
+                .and_then(ProviderKind::from_str);
+            let Some(owner_provider) = owner_provider.filter(ProviderKind::is_supported) else {
+                continue;
+            };
+            bindings.push(RegisteredChannelBinding {
+                channel_id,
+                owner_provider,
+                fallback_name: None,
+            });
+        }
+    }
+
     bindings.sort_by_key(|binding| binding.channel_id);
     Some(bindings)
+}
+
+pub fn lookup_suffix_provider(channel_name: &str) -> Option<ProviderKind> {
+    let schema = load_org_schema()?;
+    let suffix_map = schema.suffix_map.as_ref()?;
+    for (suffix, provider_str) in suffix_map {
+        if channel_name.ends_with(suffix.as_str()) {
+            return Some(ProviderKind::from_str_or_unsupported(provider_str));
+        }
+    }
+    None
 }
 
 #[cfg(test)]

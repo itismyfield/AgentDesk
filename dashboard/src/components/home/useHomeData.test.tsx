@@ -129,8 +129,8 @@ describe("home data", () => {
   it("probes live Memento connection status from the first bound non-test agent's anchors endpoint", async () => {
     vi.mocked(request).mockClear().mockResolvedValueOnce({ memento: { status: "connected" } });
     const status = await loadHomeMemento([
-      { id: "relay-e2e", discord_channel_id: "9" } as never,
-      { id: "adk-dashboard", discord_channel_id: "1" } as never,
+      { id: "relay-e2e", discord_channel_cc: "9" } as never,
+      { id: "adk-dashboard", discord_channel_cc: "1" } as never,
     ]);
     expect(status).toEqual({ connected: true, status: "connected" });
     expect(vi.mocked(request).mock.calls[0][0]).toBe("/api/agents/adk-dashboard/anchors?provider=claude");

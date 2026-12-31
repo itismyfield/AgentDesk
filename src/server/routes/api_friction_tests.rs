@@ -94,7 +94,7 @@ async fn friction_post_records_one_report_for_the_live_thread_turn_pg() {
         &pool,
         "reporter",
         Some(&parent.to_string()),
-        "claude",
+        None,
     )
     .await;
     assert_eq!(

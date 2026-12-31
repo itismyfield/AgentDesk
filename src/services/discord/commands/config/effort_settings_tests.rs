@@ -123,8 +123,7 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, ChannelId, &Path)) {
     })).unwrap()).unwrap();
     let _restore =
         crate::services::chat::status::test_support::HostingConfig::tui(&["claude", "codex"]);
-    let mut shared = make_shared_data_for_tests();
-    std::sync::Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
+    let shared = make_shared_data_for_tests();
     check(&shared, ChannelId::new(8109101), &home);
 }
 
@@ -267,7 +266,7 @@ fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier
 
 fn codex_channel(channel: ChannelId, model: &str, effort: &str) {
     let yaml = format!(
-        "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channel: {{id: '{channel}', providers: {{codex: {{model: {model}, reasoning_effort: {effort}}}}}}}\n"
+        "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', model: {model}, reasoning_effort: {effort}}}\n"
     );
     std::fs::write(crate::config::resolved_config_path(), yaml).unwrap();
 }
@@ -858,7 +857,7 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
             }
             let path = crate::config::resolved_config_path();
             let yaml = std::fs::read_to_string(&path).unwrap();
-            let stopped = yaml.replace("providers:", "thread_inherit: false, providers:");
+            let stopped = yaml.replace("model:", "thread_inherit: false, model:");
             std::fs::write(&path, stopped).unwrap();
             let unbound = ChannelId::new(8109112);
             assert_eq!(

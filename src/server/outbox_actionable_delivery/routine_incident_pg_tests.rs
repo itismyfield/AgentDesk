@@ -13,7 +13,7 @@ async fn setup() -> (TestPostgresDb, PgPool) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id)
+        "INSERT INTO agents (id, name, provider, discord_channel_cc)
          VALUES ('boot-agent', 'boot agent', 'claude', '6551001')",
     )
     .execute(&pool)

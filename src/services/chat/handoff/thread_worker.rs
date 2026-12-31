@@ -111,6 +111,7 @@ impl ThreadWorkerHandoff<'_> {
             channel_id_num: thread.get(),
             to_agent_id: agent.to_owned(),
             channel_id: thread.to_string(),
+            channel_kind: "thread",
             turn_id,
             status,
         })

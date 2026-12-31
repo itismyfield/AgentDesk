@@ -7,7 +7,8 @@ use anyhow::{Context, Result, ensure};
 use crate::config::Config;
 pub use crate::config::runtime_validation::tui_o_of;
 use crate::config::runtime_validation::{
-    SelectedChannelKind, ValidatedWriter, normalized_id, registered_kinds, validate_writer,
+    SelectedChannelKind, ValidatedWriter, agent_bindings, normalized_id, registered_kinds,
+    validate_writer,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::alarm::AlarmRouter;
@@ -120,10 +121,19 @@ impl BootChannels {
             agy_acp_enabled: config.agy_acp.enabled,
             selected: channels.clone(),
             agy,
-            hosting: crate::config::runtime_settings::channel_requests(config)
-                .map(|(id, requests)| (id, requests.map(|(_, enabled)| enabled)))
+            hosting: agent_bindings(config)
+                .map(|(id, _, binding, _)| {
+                    (
+                        id,
+                        ["claude", "codex", "antigravity"].map(|p| {
+                            crate::config::runtime_settings::channel_effective_tui_request(
+                                config, binding, p,
+                            )
+                        }),
+                    )
+                })
                 .collect(),
-            bindings: config.agent_bindings().map(|(id, ..)| id).collect(),
+            bindings: agent_bindings(config).map(|(id, ..)| id).collect(),
             children: children::ChildEntries::default(),
             child_alarm_clock: tokio::runtime::Handle::try_current().ok(),
             init_scope: Arc::default(),

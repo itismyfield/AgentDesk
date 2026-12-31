@@ -41,7 +41,7 @@ impl Fixture {
             &pool,
             AGENT,
             Some(&channel.to_string()),
-            "claude",
+            None,
         )
         .await;
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());

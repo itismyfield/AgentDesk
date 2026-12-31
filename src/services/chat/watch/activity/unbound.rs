@@ -375,7 +375,7 @@ fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, St
 }
 fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentChannelConfig)> {
     let id = |b: &crate::config::AgentChannelConfig| b.channel_id().and_then(|id| id.parse().ok());
-    let all = config.agents.iter().flat_map(|a| a.binding());
+    let all = config.agents.iter().flat_map(|a| a.channels.iter());
     all.filter(|(_, b)| id(b) == Some(channel)).collect()
 }
 async fn registration_channel(

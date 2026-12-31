@@ -144,7 +144,10 @@ mod onboarding_tests {
         let [agent] = config.agents.as_slice() else {
             panic!("expected one agent");
         };
-        assert_eq!(agent.channel.as_ref().unwrap().id.as_deref(), Some("101"));
+        assert_eq!(
+            agent.channels.get("codex").unwrap().channel_id().as_deref(),
+            Some("101")
+        );
         let launch = super::chat::load_discord_bot_launch_configs(&config);
         assert_eq!(launch.len(), 3, "expected one launch per selected AI bot");
         for (provider, token) in [

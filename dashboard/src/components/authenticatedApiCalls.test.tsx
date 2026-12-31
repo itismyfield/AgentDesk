@@ -295,12 +295,12 @@ describe("onboarding wizard under token authentication", () => {
       "GET /api/onboarding/status": ok({
         completed: false,
         agent_count: 0,
-        bot_tokens: { provider: null, command: null, notify: null, provider2: null, provider3: null },
-        bot_providers: { provider: null, provider2: null, provider3: null },
+        bot_tokens: { provider: null, command: null, notify: null, provider2: null },
+        bot_providers: { provider: null, provider2: null },
         guild_id: null,
         owner_id: null,
         agents: [],
-        draft_available: true,
+        draft_available: false,
         setup_mode: "fresh",
         resume_state: "none",
         completion_state: null,
@@ -308,9 +308,7 @@ describe("onboarding wizard under token authentication", () => {
         retry_recommended: false,
         rerun_policy: { applied: "reuse_existing", explicit: false, supported: ["reuse_existing", "replace_existing"] },
       }),
-      "GET /api/onboarding/draft": ok({
-        draft: { version: 1, provider_bots: [{ provider: "claude" }, { provider: "codex" }] },
-      }),
+      "GET /api/onboarding/draft": ok({ draft: null }),
       "PUT /api/onboarding/draft": ok({ ok: true, available: true }),
     });
     const view = await render(<OnboardingWizard isKo={false} onComplete={() => {}} />);
@@ -318,21 +316,13 @@ describe("onboarding wizard under token authentication", () => {
     expectBearer("GET /api/onboarding/draft");
     const input = view.querySelector<HTMLInputElement>('input[aria-label="Provider bot 1 token"]');
     expect(input?.value).toBe("");
-    const add = () => Array.from(view.querySelectorAll("button")).find((button) => button.textContent?.includes("Add third provider bot"));
-    await act(async () => { add()!.click(); });
-    expect(add()).toBeUndefined();
-    const third = view.querySelector<HTMLInputElement>('input[aria-label="Provider bot 3 token"]');
+
     await act(async () => { typeInto(input!, "edited-command-token"); });
-    await act(async () => { typeInto(third!, "third-token"); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
     await settle();
     expectBearer("PUT /api/onboarding/draft");
     expect(callsTo("PUT /api/onboarding/draft").at(-1)?.body).toMatchObject({
-      provider_bots: [
-        { provider: "claude", token: "edited-command-token" },
-        { provider: "codex", token: "" },
-        { provider: "antigravity", token: "third-token" },
-      ],
+      provider_bots: [{ provider: "claude", token: "edited-command-token" }],
     });
     expect(input?.value).toBe("edited-command-token");
   });

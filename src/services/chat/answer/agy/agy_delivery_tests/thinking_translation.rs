@@ -24,7 +24,6 @@ use crate::test_support::wait::poll_within;
 impl super::super::live::LatePort for Wire {
     fn late_port(&self) -> Self {
         Wire {
-            store: self.store.clone(),
             messages: self.messages.clone(),
             titles: self.titles.clone(),
             replies: self.replies.clone(),
@@ -56,7 +55,7 @@ impl Recorded {
     }
 
     fn dir(&self) -> PathBuf {
-        self.root.path().join("o_store/7/agy-delivery/antigravity")
+        self.root.path().join("o_store/7/agy-delivery")
     }
 }
 
