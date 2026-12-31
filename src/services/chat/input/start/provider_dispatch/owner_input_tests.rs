@@ -129,7 +129,7 @@ fn hosted_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement(
                     assert!(state.prepare_input(&mut input));
                     state.finish_input(&mut input, HostedSubmission::Unsubmitted, true);
                     scope::vetoed("no start signal, with no key sent");
-                    let hold = PreparationHold::before(
+                    let hold = PreparationHold::before_for_test(
                         &logical,
                         "hosted_composer_not_ready",
                         "no start signal".into(),

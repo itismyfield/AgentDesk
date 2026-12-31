@@ -501,24 +501,12 @@ impl CoreExecution {
         self.submit_checked(text, false)
     }
 
-    pub fn model_menu_open(&self) -> Result<bool, HostError> {
-        let provider = self.expected.binding_provider.as_str();
-        if !matches!(provider, "claude" | "codex") {
-            return Ok(false);
-        }
-        Ok(self
-            .host
-            .visible_screen(self.session())?
-            .is_some_and(|screen| super::model_menu::open(provider, &screen)))
-    }
-
     pub(super) fn choice_pending(&self, claude_followup: bool) -> bool {
         matches!(self.host.observe_status(self.session()), HostStatusObservation::Reported(r)
             if r.kind == Some(super::model::BlockedKind::Permission)
                 && !(claude_followup && self.expected.binding_provider == "claude"
                     && r.reported_at.is_some() && r.unlabelled()))
             || crate::services::agent_protocol::choice::permission_open(&self.nonce)
-            || self.model_menu_open().unwrap_or(true)
     }
 
     pub(super) fn submit_checked(

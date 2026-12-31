@@ -71,7 +71,6 @@ impl CodexInput {
             Ok(Outcome::NotSent(veto)) => {
                 if veto == Veto::Modal {
                     let probe = move || match target.admit(&self.rollout) {
-                        Ok(()) if target.waiting_for_choice(false) => Screen::Blocked,
                         Ok(()) => Screen::Ready,
                         Err(Veto::Modal) => Screen::Blocked,
                         Err(_) => Screen::Unknown,

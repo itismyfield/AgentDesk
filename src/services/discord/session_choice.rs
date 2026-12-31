@@ -404,12 +404,8 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     };
     let mut prompt = Prompt {
         first_screen: window.first_screen,
-        nonblocking: if window.reads_screen() {
-            !matches!(choice, Some((_, _, ChoiceRequest::Question { title, .. }))
-                if crate::services::session_host::model_menu::model_title(title))
-        } else {
-            record.is_some_and(|r| r.state != Osc7501State::Blocked)
-        },
+        nonblocking: window.reads_screen()
+            || record.is_some_and(|r| r.state != Osc7501State::Blocked),
         title: format!("{provider} {kind_name}"),
         reported_at: record
             .filter(|_| !window.answers_with(Text))
@@ -663,15 +659,6 @@ impl Card {
             && self.guild.is_some()
             && !self.prompt.choices.is_empty()
             && !self.prompt.nonblocking
-    }
-
-    fn screen_options(&self) -> bool {
-        matches!(self.prompt.choices.first(), Some(Answer::Option(..)))
-            && self
-                .prompt
-                .request
-                .as_ref()
-                .is_some_and(|(_, id)| id.is_empty())
     }
 
     async fn authorized(
@@ -1735,7 +1722,6 @@ impl Worker {
                     _ => "카드를 누르기 전에 창이 닫혔어요. 터미널이나 일반 글로 답했을 수 있어요.",
                 };
                 let abandoned = ended
-                    && !row.card.screen_options()
                     && row.card.picked.is_none()
                     && (row.card.hook().is_some() || recorded || !seen);
                 self.finish(row, why.to_owned(), seen, abandoned).await?;
@@ -1949,9 +1935,6 @@ async fn stored_cards(
         .collect())
 }
 
-pub(super) const MENU_NOTICE: &str =
-    "터미널에서 모델 또는 추론 메뉴를 선택하거나 닫아 주세요. 닫으면 글을 자동으로 전달해요.";
-
 pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<String>, String> {
     let Some(pool) = &shared.pg_pool else {
         return Ok(None);
@@ -1959,7 +1942,7 @@ pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<
     let cards = stored_cards(pool, &shared.token_hash, &shared.provider)
         .await
         .map_err(|e| e.to_string())?;
-    let notice = cards.into_iter().find_map(|card| {
+    Ok(cards.into_iter().find_map(|card| {
         if card.channel != channel || card.state == State::Closed || !card.blocks_input() {
             return None;
         }
@@ -1969,21 +1952,7 @@ pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<
             return Some(format!("[위 {question}]({link})에 보낸 답을 확인하고 있어요."));
         }
         Some(format!("답을 기다리고 있어요. [위 {question}]({link})에 먼저 답해 주세요. 답하면 글을 자동으로 전달해요."))
-    });
-    if notice.is_some() || !matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex) {
-        return Ok(notice);
-    }
-    let Some(run) = admitted_execution(shared, &shared.provider, channel.into(), None).await else {
-        return Ok(None);
-    };
-    let Some(core) = CoreExecution::of(&run) else {
-        return Ok(None);
-    };
-    let open = tokio::task::spawn_blocking(move || core.model_menu_open())
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{e:?}"))?;
-    Ok(open.then(|| MENU_NOTICE.into()))
+    }))
 }
 
 pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {

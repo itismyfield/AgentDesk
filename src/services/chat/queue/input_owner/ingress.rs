@@ -165,10 +165,6 @@ impl Hold {
     }
 
     pub fn is_notice(text: &str) -> bool {
-        #[cfg(unix)]
-        if text.trim() == crate::services::chat::session_choice::MENU_NOTICE {
-            return true;
-        }
         matches!(
             text.trim(),
             QUEUE_NOTICE
