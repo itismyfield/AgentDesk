@@ -112,3 +112,49 @@ fn a_native_end_is_only_the_latest_turns_own() {
         assert_eq!(read_native_end(&path), expected, "{case}");
     }
 }
+
+#[test]
+fn stopped_inputs_require_a_complete_turn_and_a_known_tool_start() {
+    use serde_json::json;
+    let start = json!({"type":"event_msg","timestamp":"2026-01-01T00:00:00Z","payload":{"type":"task_started","turn_id":"t","root_turn_id":"t"}});
+    let user = |text: &str| {
+        event(
+            json!({"type":"item_completed","turn_id":"t","item":{"type":"UserMessage","content":[{"type":"text","text":text}]}}),
+        )
+    };
+    let call = |kind: &str, id: &str| {
+        format!(
+            "{}\n",
+            json!({"type":"response_item","payload":{"type":kind,"call_id":id}})
+        )
+    };
+    let before = format!("{start}\n{}{}", user("open"), call("function_call", "old"));
+    let abort = event(json!({"type":"turn_aborted","turn_id":"t"}));
+    let sent = BTreeMap::from([(7, "extra".to_owned())]);
+    let extra = user("extra");
+    for (rows, expected) in [
+        (extra.clone(), Some(true)),
+        (
+            extra.clone() + &call("function_call_output", "old"),
+            Some(true),
+        ),
+        (
+            extra.clone() + &call("function_call_output", "unknown"),
+            Some(false),
+        ),
+        (extra.clone() + &call("function_call", "new"), Some(false)),
+        (extra.clone() + &item("t", "Reasoning"), Some(false)),
+        (extra.clone() + &item("t", "AgentMessage"), Some(false)),
+        (
+            extra.clone()
+                + &event(json!({"type":"agent_message_delta","turn_id":"t","delta":"part"})),
+            Some(false),
+        ),
+        (extra + "{torn\n", None),
+        (String::new(), None),
+    ] {
+        let (_dir, path) = temporary(&format!("{before}{rows}{abort}"));
+        let ids = stopped_inputs(&path, (0, "open"), &sent);
+        assert_eq!(ids.map(|ids| ids.contains(&7)), expected, "{rows}");
+    }
+}

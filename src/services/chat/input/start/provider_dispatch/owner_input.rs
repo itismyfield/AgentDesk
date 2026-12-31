@@ -325,7 +325,7 @@ pub fn owner_drive(
                             target::exclusive(pool.as_ref(), channel, active, kept.as_ref());
                         match running {
                             None => handed(front).await,
-                            Some(_) if exclusive.await => {
+                            Some(_) if front.1.resumed_from.is_some() || exclusive.await => {
                                 acp_input::hold(&mailbox, front, None, true).await
                             }
                             Some(Err(error)) => Err(error),

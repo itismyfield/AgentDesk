@@ -30,8 +30,11 @@ pub fn records_activity(record: &Value, turn: &str) -> bool {
                 Some("event_msg"),
                 Some(
                     "agent_message"
+                        | "agent_message_delta"
                         | "agent_reasoning"
+                        | "agent_reasoning_delta"
                         | "agent_reasoning_raw_content"
+                        | "agent_reasoning_raw_content_delta"
                         | "user_message"
                         | "item_started"
                         | "item_completed"
@@ -96,25 +99,29 @@ impl Generation {
             return;
         }
         let item = &p["item"];
-        let id = text(p, "call_id")
-            .or_else(|| text(item, "id"))
-            .filter(|id| !id.is_empty());
         let started = match (text(record, "type"), kind) {
-            (Some("response_item"), "message") => p["role"] == "assistant",
+            (Some("response_item"), "message") if p["role"] != "assistant" => return,
             (Some("response_item"), k) => !k.ends_with("_output"),
             (_, "item_started" | "item_completed") => match text(item, "type") {
                 Some("UserMessage" | "EnteredReviewMode" | "ExitedReviewMode") => return,
-                Some("AgentMessage" | "Reasoning" | "Plan") => true,
+                Some("AgentMessage" | "Reasoning" | "Plan") => {
+                    self.last = inputs;
+                    return;
+                }
                 _ => kind == "item_started",
             },
             (_, "user_message") | (Some("turn_context"), _) => return,
             _ => !kind.ends_with("_end") && kind != "exec_command_output_delta",
         };
+        let id = text(p, "call_id")
+            .or_else(|| text(item, "id"))
+            .filter(|id| !id.is_empty());
+        if id.is_some_and(|id| self.calls.contains(id)) {
+            return;
+        }
         if started {
             self.calls.extend(id.map(str::to_owned));
         }
-        if started || !id.is_some_and(|id| self.calls.contains(id)) {
-            self.last = inputs;
-        }
+        self.last = inputs;
     }
 }

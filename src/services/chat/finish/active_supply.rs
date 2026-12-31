@@ -345,10 +345,11 @@ async fn restart_inputs(
                         )
                 {
                     if pending {
-                        store.finish_return(&mailbox,&id).await
+                        store.finish_return(&mailbox, &id).await
                     } else {
-                        store.return_ended(&mailbox,id,None).await
-                    }.map_err(store_error)?;
+                        store.return_ended(&mailbox, id, None).await
+                    }
+                    .map_err(store_error)?;
                     markers.extend(originals);
                     continue;
                 }
