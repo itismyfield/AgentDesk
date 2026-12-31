@@ -154,9 +154,23 @@ impl RoutineTurnStartStatus {
     }
 }
 
+pub struct RoutineCardNotice {
+    pub pool: sqlx::PgPool,
+    pub run_id: String,
+    pub origin_id: String,
+    pub agent_id: String,
+    pub provider: String,
+    pub parent: u64,
+    pub name: String,
+    pub description: Option<String>,
+    pub detection: Option<String>,
+    pub started: i64,
+}
+
 pub enum RoutineNotice {
     Text(String),
     Detection(String),
+    Card(RoutineCardNotice),
 }
 
 pub(crate) async fn forward_receipt(pool: &sqlx::PgPool, owner: &str, path: &str) -> Result<bool> {
