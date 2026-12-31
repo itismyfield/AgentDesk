@@ -530,8 +530,8 @@ async fn commit_drop(
                    terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
                    terminal_confirmed_at =
                        COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)
-              RETURNING retained_reason";
-    let saved = sqlx::query_scalar::<_, Option<String>>(sql)
+              RETURNING retained_reason, terminal_outcome";
+    let saved = sqlx::query_as::<_, (Option<String>, String)>(sql)
         .bind(receipt.turn_id)
         .bind(receipt.channel_id)
         .bind(receipt.provider)
@@ -542,7 +542,20 @@ async fn commit_drop(
         .bind(steered)
         .fetch_optional(&mut *tx)
         .await?;
-    if saved.flatten().as_deref() == Some(agy_input::MISMATCH)
+    if receipt.outcome == crate::db::turns::TerminalOutcome::Cancelled
+        && saved
+            .as_ref()
+            .is_some_and(|(_, outcome)| outcome == receipt.outcome.as_str())
+    {
+        for origin in receipt
+            .consumed_origin_ids
+            .iter()
+            .filter(|origin| origin.starts_with("a2ui:"))
+        {
+            crate::db::chat_cards::reopen(&mut tx, receipt, origin).await?;
+        }
+    }
+    if saved.and_then(|(reason, _)| reason).as_deref() == Some(agy_input::MISMATCH)
         && retained_reason == Some(agy_input::MISMATCH)
         && receipt.provider == "antigravity"
         && let [origin] = receipt.consumed_origin_ids

@@ -482,11 +482,7 @@ pub(super) async fn hosted_command_stop_on_row(
             Some(pool) => match interrupt_hosted_on_row(pool, &token, provider, expected, until)
                 .await
             {
-                delivery
-                    if delivery == HostedDelivery::NotSent(HostedNotSent::Pending)
-                        || (*provider == ProviderKind::Codex
-                            && delivery == HostedDelivery::NotSent(HostedNotSent::Unobserved)) =>
-                {
+                delivery if retries(provider, delivery) => {
                     #[cfg(all(any(test, feature = "test-support"), unix))]
                     test_hooks::before_late_stop().await;
                     let retried =
@@ -578,21 +574,18 @@ async fn late_stop(
     if state.arm_late_stop(run.clone().into_stop()) {
         return HostedDelivery::NotSent(HostedNotSent::Pending);
     }
-    let after = state.seen_progress().unwrap_or(0);
-    let delivery = run.attempt(shared, token).await;
-    if retries(delivery) {
-        state.retry_late_stop(run.into_stop(), after);
-    }
-    delivery.unwrap_or(HostedDelivery::NotSent(HostedNotSent::Generation))
+    run.attempt(shared, token)
+        .await
+        .unwrap_or(HostedDelivery::NotSent(HostedNotSent::Generation))
 }
 
-fn retries(delivery: Option<HostedDelivery>) -> bool {
-    matches!(
-        delivery,
-        Some(HostedDelivery::NotSent(
-            HostedNotSent::Pending | HostedNotSent::Unobserved
-        ))
-    )
+fn retries(provider: &ProviderKind, delivery: HostedDelivery) -> bool {
+    use HostedNotSent::*;
+    match delivery {
+        HostedDelivery::NotSent(Pending | Unobserved) => true,
+        HostedDelivery::NotSent(Idle) => *provider == ProviderKind::Claude,
+        _ => false,
+    }
 }
 
 #[derive(Clone)]
@@ -616,13 +609,23 @@ impl LateRun {
         token: &Arc<CancelToken>,
     ) -> Option<HostedDelivery> {
         let mailbox = shared.mailbox_peek(self.channel)?;
-        let current = mailbox.cancel_token().await.ok()??;
-        if !Arc::ptr_eq(&current, token) {
-            return None;
+        let state = token.hosted_interrupt_state()?;
+        loop {
+            let after = state.seen_progress()?;
+            let current = mailbox.cancel_token().await.ok()??;
+            if !Arc::ptr_eq(&current, token) || token.is_completion_cleanup() {
+                return None;
+            }
+            let expected = self.expected.as_ref();
+            let delivery =
+                interrupt_hosted_on_row(&self.pool, token, &self.provider, expected, self.until)
+                    .await;
+            if !retries(&self.provider, delivery)
+                || state.retry_late_stop(self.clone().into_stop(), after)
+            {
+                return Some(delivery);
+            }
         }
-        let expected = self.expected.as_ref();
-        let send = interrupt_hosted_on_row(&self.pool, token, &self.provider, expected, self.until);
-        Some(send.await)
     }
 
     fn into_stop(self) -> LateStop {
@@ -634,10 +637,6 @@ impl LateRun {
             let previous =
                 crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE
                     .replace(self.enabled);
-            let after = token
-                .hosted_interrupt_state()
-                .and_then(|state| state.seen_progress())
-                .unwrap_or(0);
             let attempt = self.attempt(&shared, &token);
             let delivery = self.handle.block_on(attempt);
             if delivery == Some(HostedDelivery::NotSent(HostedNotSent::Idle)) {
@@ -653,11 +652,6 @@ impl LateRun {
                 ?delivery,
                 "hosted late user stop"
             );
-            if retries(delivery)
-                && let Some(state) = token.hosted_interrupt_state()
-            {
-                state.retry_late_stop(self.clone().into_stop(), after);
-            }
         })
     }
 }
@@ -841,6 +835,15 @@ fn deliver(
                 None
             }
         };
+        if *provider == ProviderKind::Claude
+            && let Some(id) = state.seen_turn_id()
+        {
+            match &identity {
+                Some(TurnIdentity::Claude(turn)) if turn.is_prompt(&id) => {}
+                None => return Err(Unobserved),
+                _ => return Err(Identity),
+            }
+        }
         if let Some(TurnIdentity::Codex(turn)) = &identity {
             let seen = state.seen_turn_id();
             let start = state.turn_start.get().ok_or(Pending)?;

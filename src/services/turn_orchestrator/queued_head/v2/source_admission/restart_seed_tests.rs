@@ -59,11 +59,7 @@ fn stale_successor_callback_does_not_revive_withdrawn_seed() {
     waiting(&mut owner, 1);
     assert_eq!(admit(&mut owner, SEED, "restart-a"), Ok(Admitted::Queued));
     let (front, number) = claim(&mut owner);
-    let stop = || SeedStopAuthority::Claimed {
-        front: front.clone(),
-        number,
-    };
-    assert_eq!(owner.cancel_seed_not_sent(stop()), Ok(()));
+    owner.cancel_claimed_locally((&front, number), 0).unwrap();
     let after = owner.json().unwrap();
     assert!(
         owner
@@ -85,7 +81,7 @@ fn stale_successor_callback_does_not_revive_withdrawn_seed() {
             .record_seed_successor((&front, number), "late")
             .is_err()
     );
-    assert!(owner.cancel_seed_not_sent(stop()).is_err());
+    assert!(owner.cancel_claimed_locally((&front, number), 0).is_err());
     assert_eq!(order(&owner), [SEED + 1, 1]);
     assert_eq!(
         owner.record_seed_successor((&next, current), "mine"),

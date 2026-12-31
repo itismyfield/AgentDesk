@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 pub use super::super::queued_head::OriginalGroup;
+pub(super) use super::super::queued_head::v2_types::NoKeyQueueDebt;
 use super::super::queued_head::{
     QueueIdentity,
     v2::NativeReservation,
@@ -273,13 +274,6 @@ impl From<Attribution> for StoredAttribution {
             live,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum NoKeyQueueDebt {
-    Refused(String),
-    Interrupted,
-    Restart,
 }
 
 impl Attribution {
@@ -1950,6 +1944,16 @@ impl ChannelStore {
         mailbox: &ChannelMailboxHandle,
         key: &AttemptRef,
     ) -> Result<(), StoreError> {
+        self.finish_unissued(mailbox, key, false).await
+    }
+
+    #[cfg(unix)]
+    pub async fn finish_unissued(
+        &mut self,
+        mailbox: &ChannelMailboxHandle,
+        key: &AttemptRef,
+        stopped: bool,
+    ) -> Result<(), StoreError> {
         if self.settlement().pending.is_some() {
             self.resume_publication().await?;
         }
@@ -1969,7 +1973,7 @@ impl ChannelStore {
             return mailbox
                 .v2_request(move |slot| {
                     let queue = slot.as_mut().ok_or("native queue owner unavailable")?;
-                    queue.release_reserved(&key).map(drop)
+                    queue.finish_reserved(&key, stopped).map(drop)
                 })
                 .await
                 .map_err(StoreError::Reservation);
@@ -1978,9 +1982,22 @@ impl ChannelStore {
         match input.phase {
             Planned { .. } | Bound { .. } if attr.channel.is_some() => {
                 let restored = attr.planned_epoch != 0 && attr.planned_epoch < state.epoch();
-                self.abandon_unarmed(id.clone(), restored).await?;
+                if stopped && !restored && !state.control_holds_input(&id, input) {
+                    self.commit_event(SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
+                        attempt: id.clone(),
+                        debt: NoKeyQueueDebt::cancelled(),
+                    }))
+                    .await?;
+                } else {
+                    self.abandon_unarmed(id.clone(), restored).await?;
+                }
             }
             Abandoned { .. } if attr.queue_refusal == Some(NoKeyQueueDebt::Interrupted) => (),
+            NotSent { .. }
+                if attr
+                    .queue_refusal
+                    .as_ref()
+                    .is_some_and(NoKeyQueueDebt::is_cancelled) => {}
             _ => return Ok(()),
         }
         self.finish_return(mailbox, &id).await
@@ -2015,7 +2032,7 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    async fn finish_return(
+    pub async fn finish_return(
         &mut self,
         mailbox: &ChannelMailboxHandle,
         id: &AttemptId,
@@ -2026,16 +2043,15 @@ impl ChannelStore {
         };
         let ticket = attr.native_ticket().ok_or(missing)?;
         let (key, members) = attr.original_group();
-        let restart = attr.queue_refusal == Some(NoKeyQueueDebt::Restart);
-        let reason = match &attr.queue_refusal {
-            Some(NoKeyQueueDebt::Refused(reason)) => Some(reason.clone()),
-            _ => None,
-        };
+        let debt = attr
+            .queue_refusal
+            .clone()
+            .ok_or(StoreError::Refused(Refusal::UnknownAttempt))?;
         mailbox
             .v2_request(move |slot| {
                 slot.as_mut()
                     .ok_or("native queue owner unavailable")?
-                    .recover_native_no_key(&key, &members, &ticket, reason, restart)
+                    .recover_native_no_key(&key, &members, &ticket, debt)
             })
             .await
             .map_err(StoreError::Reservation)?;
@@ -2060,7 +2076,9 @@ impl ChannelStore {
                 }
                 Ok(NativeRefusal {
                     attempt: attempt.clone(),
-                    debt: if requeue {
+                    debt: if proof.hosted_user_stop() {
+                        NoKeyQueueDebt::cancelled()
+                    } else if requeue {
                         NoKeyQueueDebt::Interrupted
                     } else {
                         NoKeyQueueDebt::Refused(proof.reason().to_owned())

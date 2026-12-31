@@ -518,6 +518,7 @@ pub(super) async fn handle_text_message(
             Ok(prepared) => prepared,
             Err(refused) => {
                 release_unstarted_turn(shared, channel_id, &cancel_token).await;
+                drop(replay_start::pending_setup(start.owner.take(), &cancel_token).await);
                 clear_view("attachment_prepare_failed").await;
                 return Err(match refused {
                     Unprepared::Uploads(error) => error.into(),
