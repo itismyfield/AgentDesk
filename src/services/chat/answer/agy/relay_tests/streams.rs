@@ -928,7 +928,12 @@ async fn adapter_options_follow_advertised_capabilities() {
                     agent.end(id).await;
                 })
                 .await;
-            assert_eq!(matches!(done, Err(PromptFailure::Refused(_))), refused);
+            if refused {
+                assert!(
+                    matches!(done, Err(PromptFailure::SettingRefused(_))),
+                    "{done:?}"
+                );
+            }
             assert_eq!(done.is_ok(), !refused, "{done:?}");
             assert_eq!(seen.ready, !refused);
             let sent = stream.relay.accepted("session/prompt");
@@ -2879,3 +2884,5 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
     })
     .await;
 }
+
+mod refusal_tests;

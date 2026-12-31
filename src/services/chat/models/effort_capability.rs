@@ -71,6 +71,12 @@ fn refused(reason: String) -> Capability {
     }
 }
 
+pub(in crate::services::chat) fn codex_home(
+    channel: ChannelId,
+) -> Result<Option<std::path::PathBuf>, String> {
+    super::super::org_schema::predicted_launch_home(ProviderKind::Codex, Some(channel.get()), "")
+}
+
 pub fn for_model(
     provider: &ProviderKind,
     model: Option<&str>,
@@ -95,22 +101,15 @@ pub fn for_model(
                 )
             })
         }
-        Ok(Hosted(RelaunchTui)) => {
-            let home = super::super::org_schema::predicted_launch_home(
-                ProviderKind::Codex,
-                Some(channel.get()),
-                "",
-            );
-            match home {
-                Ok(home) => listed(super::effort::codex_supported_efforts(
-                    model,
-                    home.as_deref(),
-                )),
-                Err(_) => listed(Err(
-                    "Codex 실행 계정을 알 수 없어 추론 강도 지원 여부를 확인하지 못했어요.".into(),
-                )),
-            }
-        }
+        Ok(Hosted(RelaunchTui)) => match codex_home(channel) {
+            Ok(home) => listed(super::effort::codex_supported_efforts(
+                model,
+                home.as_deref(),
+            )),
+            Err(_) => listed(Err(
+                "Codex 실행 계정을 알 수 없어 추론 강도 지원 여부를 확인하지 못했어요.".into(),
+            )),
+        },
         Ok(AcpOption) => listed(super::effort::agy_supported_efforts(model, channel.get())),
         Err(reason) => refused(reason.into()),
     }
