@@ -78,8 +78,8 @@
 | `POST` | `/api/decisions/{id}/result` | `decisions::result` | `src/server/routes/decisions.rs:220` | `src/server/routes/domains/runtime.rs:229` |
 | `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:87` | `src/server/routes/domains/integrations.rs:44` |
 | `POST` | `/api/discord/card` | `health_api::card_handler` | `src/server/routes/health_api.rs:642` | `src/server/routes/domains/ops.rs:18` |
-| `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:462` | `src/server/routes/domains/integrations.rs:49` |
-| `GET` | `/api/discord/channels/{id}/messages` | `discord::channel_messages` | `src/server/routes/discord.rs:237` | `src/server/routes/domains/integrations.rs:45` |
+| `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:499` | `src/server/routes/domains/integrations.rs:49` |
+| `GET` | `/api/discord/channels/{id}/messages` | `discord::channel_messages` | `src/server/routes/discord.rs:261` | `src/server/routes/domains/integrations.rs:45` |
 | `DELETE` | `/api/discord/channels/{id}/messages/{message_id}` | `health_api::delete_owned_message` | `src/server/routes/health_api.rs:218` | `src/server/routes/domains/ops.rs:14` |
 | `POST` | `/api/discord/send` | `health_api::send_handler` | `src/server/routes/health_api.rs:614` | `src/server/routes/domains/ops.rs:19` |
 | `POST` | `/api/discord/send-to-agent` | `health_api::send_to_agent_handler` | `src/server/routes/health_api/discord_control.rs:46` | `src/server/routes/domains/ops.rs:20` |
@@ -187,7 +187,7 @@
 | `POST` | `/api/routines/{id}/hook/{token}` | `routines::routine_hook` | `src/server/routes/routines/hook.rs:22` | `src/server/routes/domains/ops.rs:54` |
 | `POST` | `/api/routines/{id}/pause` | `routines::pause_routine` | `src/server/routes/routines/handlers.rs:172` | `src/server/routes/domains/ops.rs:42` |
 | `POST` | `/api/routines/{id}/resume` | `routines::resume_routine` | `src/server/routes/routines/handlers.rs:185` | `src/server/routes/domains/ops.rs:43` |
-| `POST` | `/api/routines/{id}/run-now` | `routines::run_routine_now` | `src/server/routes/routines/handlers.rs:348` | `src/server/routes/domains/ops.rs:45` |
+| `POST` | `/api/routines/{id}/run-now` | `routines::run_routine_now` | `src/server/routes/routines/handlers.rs:351` | `src/server/routes/domains/ops.rs:45` |
 | `GET` | `/api/routines/{id}/runs` | `routines::list_routine_runs` | `src/server/routes/routines/handlers.rs:95` | `src/server/routes/domains/ops.rs:41` |
 | `GET` | `/api/sessions` | `agents_crud::list_sessions` | `src/server/routes/agents_crud.rs:493` | `src/server/routes/domains/runtime.rs:151` |
 | `GET` | `/api/sessions/adopt-external` | `super::super::session_termination::list` | `src/server/routes/session_termination.rs:164` | `src/server/routes/domains/runtime.rs:295` |
