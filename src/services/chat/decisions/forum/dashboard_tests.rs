@@ -1391,6 +1391,15 @@ async fn decision_cancel_and_expiry_close_both_cards_pg() {
         };
         rig.run_worker().await;
         rig.both_show(expected);
+        let app = rig.api(Some(OWNER));
+        let detail = http_owned(&app, format!("{INBOX}/{id}")).await;
+        assert_eq!(detail.status, 200, "{}", detail.body);
+        let decision = &detail.body["decision"];
+        assert_eq!(decision["request_id"], id.to_string());
+        assert_eq!(decision["lifecycle"], "closed");
+        assert_eq!(decision["conclusion"], expected);
+        assert_eq!(decision["selectable"], false);
+        assert!(decision["selection"].is_null());
         for card in [rig.read(id).await, rig.dm(id).await] {
             assert_eq!(card.lifecycle, Lifecycle::Closed);
             assert!(card.moderated_at.is_some());

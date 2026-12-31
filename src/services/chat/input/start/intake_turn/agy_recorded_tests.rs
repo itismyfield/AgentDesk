@@ -2309,27 +2309,50 @@ fn official_setup_retry_preserves_the_same_front_pg() {
     use crate::config::TestEnvVarGuard;
     use crate::services::agy_acp::CLAUDE_CLI;
     use crate::services::chat::{
-        adk_session::build_adk_session_key, host_defer_gate::tests::map_channel,
+        Data, actions::admit_mode_for_tests, adk_session::build_adk_session_key,
+        host_defer_gate::tests::map_channel, runtime_store::channel_prefs::change_surface,
         test_fixtures::discord_http::MockDiscord,
     };
     use crate::services::claude_command::ClaudeBinary;
+    use crate::services::session_host::{
+        surface_policy::mode,
+        terminal_choice::{Mode, switch_mode},
+        terminal_switch::restore_choices,
+    };
     use std::os::unix::fs::PermissionsExt;
 
     official_channels(async |shared, channel, core| {
         let provider = shared.provider.clone();
         let root = crate::config::runtime_root().unwrap();
-        let program = |path: &str| {
+        let program = |path: &str, script: &str| {
             let path = root.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "#!/bin/sh\necho 9.9.9\n").unwrap();
+            std::fs::write(&path, script).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path
         };
-        let (cli, adapter) = match provider {
-            ProviderKind::Claude => ("AGENTDESK_CLAUDE_PATH", "claude-agent-acp"),
-            _ => ("AGENTDESK_CODEX_PATH", "codex-acp"),
+        const READY: &str = "#!/bin/sh\necho 9.9.9\n";
+        let (cli, adapter, old_script, old_reason, missing_reason) = match provider {
+            ProviderKind::Claude => (
+                "AGENTDESK_CLAUDE_PATH",
+                "claude-agent-acp",
+                "#!/bin/sh\necho 1.0.0\n",
+                "Claude CLI 2.1.327 이상이 필요해요. 지금 버전은 1.0.0이에요.",
+                "Claude CLI not found",
+            ),
+            _ => (
+                "AGENTDESK_CODEX_PATH",
+                "codex-acp",
+                "#!/bin/sh\necho 0.1.0\n",
+                "Codex CLI 0.166.0 이상이 필요해요. 지금 버전은 0.1.0이에요.",
+                "Codex CLI not found",
+            ),
         };
-        let _cli = TestEnvVarGuard::set_path_after_shared_test_env_lock(cli, &program("bin/cli"));
+        let current = program("bin/cli", READY);
+        let stale = program("bin/stale-cli", old_script);
+        let missing = root.join("bin/missing-cli");
+        let versions = [(&missing, missing_reason), (&stale, old_reason)];
+        let _cli = TestEnvVarGuard::set_path_after_shared_test_env_lock(cli, &current);
         CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, found)| found));
         map_channel(shared, channel, "official-setup").await;
         let key = build_adk_session_key(shared, channel, &provider, None).await;
@@ -2346,6 +2369,37 @@ fn official_setup_retry_preserves_the_same_front_pg() {
         .execute(shared.pg_pool.as_ref().unwrap())
         .await
         .unwrap();
+        let pool = shared.pg_pool.as_ref().unwrap();
+        let set_mode = async |wanted| {
+            change_surface(pool, channel.get(), |saved| saved.mode = Some(wanted))
+                .await
+                .unwrap();
+            restore_choices(pool).await.unwrap();
+        };
+        let adapter_path = format!("acp-agents/node_modules/.bin/{adapter}");
+        let installed = program(&adapter_path, READY);
+        set_mode(Mode::Tui).await;
+        let data = Data {
+            shared: shared.clone(),
+            provider: provider.clone(),
+            token: "fixture".into(),
+        };
+        for (path, expected) in versions {
+            let _bad = TestEnvVarGuard::set_path_after_shared_test_env_lock(cli, path);
+            let refused = admit_mode_for_tests(&data, channel, (Mode::Stream, false), async {
+                panic!("the transition must not start the provider")
+            })
+            .await;
+            let Err(reason) = refused else {
+                panic!("unavailable CLI must refuse the transition");
+            };
+            assert!(reason.contains(expected), "{reason}");
+            assert_eq!(mode(&provider, channel.get()), Ok(Mode::Tui));
+            assert_eq!(switch_mode(channel.get()), None);
+            assert!(core.world().sessions.is_empty());
+        }
+        set_mode(Mode::Stream).await;
+        std::fs::rename(installed, root.join("held-adapter")).unwrap();
         let me = serde_json::json!({
             "id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true
         });
@@ -2379,30 +2433,43 @@ fn official_setup_retry_preserves_the_same_front_pg() {
                 .await;
             prepared.map(drop)
         };
-        let repairs: [&dyn Fn(); 2] = [&|| core.reachable(true), &|| {
-            program(&format!("acp-agents/node_modules/.bin/{adapter}"));
-        }];
-        core.reachable(false);
-        for repair in repairs {
+        let retry = async |expected: Option<&str>| {
             attempt_setup(shared, channel, front, async |state, cancel| {
                 let failed = setup(state, cancel).await;
                 assert!(matches!(failed, Err(SetupError::Failed(_))));
+                if let Some(expected) = expected {
+                    assert!(matches!(&failed, Err(SetupError::Failed(reason)) if reason.contains(expected)), "{expected}");
+                }
                 failed
-            })
-            .await;
+            }).await;
             let (_, wait) = shared.restart.queue_release_waits.remove(&channel).unwrap();
             wait.abort();
             assert_eq!(
                 owned_inputs(shared, channel).await,
                 [front.get(), behind.get()]
             );
-            repair();
+        };
+        let due = async || {
             let mailbox = shared.mailbox(channel);
             let due = mailbox.v2_request(|slot| {
                 let owner = slot.as_mut().unwrap();
                 owner.tick(owner.deadline_due().ok_or("retry due missing")?)
             });
             due.await.unwrap();
+        };
+        core.reachable(false);
+        retry(None).await;
+        core.reachable(true);
+        due().await;
+        retry(None).await;
+        program(&adapter_path, READY);
+        due().await;
+        for (path, expected) in versions {
+            {
+                let _bad = TestEnvVarGuard::set_path_after_shared_test_env_lock(cli, path);
+                retry(Some(expected)).await;
+            }
+            due().await;
         }
         attempt_setup(shared, channel, front, async |state, cancel| {
             let ready = setup(state, cancel).await;

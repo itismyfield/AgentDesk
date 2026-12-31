@@ -1075,6 +1075,24 @@ async fn a_first_prompt_its_session_lost_goes_to_the_next_session_once() {
             assert_eq!(prompts, [&rig.typed()], "{case}, live={live}");
         }
     }
+    for (kind, provider, channel) in everywhere(8_834_261) {
+        let case = format!("{kind:?} {provider:?}");
+        let rig = Rig::start(kind, provider, channel).await;
+        let core = rig.core(kind);
+        core.world().program(|session| session.end(Some(1)), |_| {});
+        assert!(rig.turn().is_err(), "{case}: the program never started");
+        {
+            let world = core.world();
+            assert_eq!(taken(&world), [(false, 0)], "{case}");
+            assert_eq!(creates(&world), 1, "{case}");
+        }
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let world = core.world();
+        assert_eq!(creates(&world), 2, "{case}");
+        assert_eq!(taken(&world), [(false, 0), (true, 1)], "{case}");
+        assert_eq!(world.sessions[1].typed, [rig.typed()], "{case}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1116,7 +1134,7 @@ async fn a_create_whose_reply_was_lost_leaves_one_session_with_the_prompt() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_its_launch_never_recorded_is_closed_before_the_next_one_starts() {
-    for (kind, provider, channel) in everywhere(7_583_131) {
+    for (kind, provider, channel) in everywhere(7_583_131).chain(everywhere(8_834_251)) {
         let case = format!("{kind:?} {provider:?}");
         let rig = Rig::start(kind, provider, channel).await;
         rig.answers();
@@ -1130,15 +1148,24 @@ async fn a_session_its_launch_never_recorded_is_closed_before_the_next_one_start
         );
         assert!(rig.turn().is_err(), "{case}: nobody can say what it left");
         assert_eq!(rig.record().execution_nonce, left.execution_nonce, "{case}");
+        {
+            let world = rig.core(kind).world();
+            assert_eq!(creates(&world), 1, "{case}: absence is not proven");
+            assert_eq!(taken(&world), [(true, 0)], "{case}");
+        }
         rig.lose_temp_files();
-        rig.core(kind).world().sessions[0].name = "renamed".into();
-        rig.core(kind).world().down = false;
+        {
+            let mut world = rig.core(kind).world();
+            world.sessions[0].name = "renamed".into();
+            world.down = false;
+        }
+        if channel >= 8_834_251 {
+            rig.core(kind).world().sessions[0].end(None);
+        }
         assert_eq!(rig.turn(), Ok(()), "{case}");
-        assert_eq!(
-            taken(&rig.core(kind).world()),
-            [(false, 0), (true, 1)],
-            "{case}"
-        );
+        let world = rig.core(kind).world();
+        assert_eq!(creates(&world), 2, "{case}: retry after resolution");
+        assert_eq!(taken(&world), [(false, 0), (true, 1)], "{case}");
     }
 }
 
