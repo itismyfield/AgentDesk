@@ -164,7 +164,7 @@ pub(crate) fn hosting_request(
     .copied()
 }
 
-pub(crate) fn screen_bindings() -> BTreeMap<u64, String> {
+pub(crate) fn screen_bindings() -> BTreeMap<u64, Vec<String>> {
     let hosting = HOSTING.read().unwrap_or_else(PoisonError::into_inner);
     let mut channels = BTreeMap::new();
     for (provider, requests) in &hosting.requests {
@@ -172,7 +172,10 @@ pub(crate) fn screen_bindings() -> BTreeMap<u64, String> {
             if let Some(id) = id
                 && request.enabled
             {
-                channels.insert(id, provider.clone());
+                channels
+                    .entry(id)
+                    .or_insert_with(Vec::new)
+                    .push(provider.clone());
             }
         }
     }

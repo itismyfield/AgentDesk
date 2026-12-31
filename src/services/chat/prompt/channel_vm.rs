@@ -7,7 +7,7 @@ use crate::services::channel_roles::config_projection::{
 };
 use crate::services::chat::response_sanitizer::PromptSection;
 use crate::services::session_host::surface_policy::{Relation, relation, uses_relay};
-use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
 
 pub struct ChannelContext {
     direct: bool,
@@ -66,7 +66,7 @@ fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
     let PolicyHost::Hosted {
         endpoint,
         via_parent,
-    } = parent_policy(channel.get())
+    } = parent_policy_for(channel.get(), "claude")
     else {
         return false;
     };

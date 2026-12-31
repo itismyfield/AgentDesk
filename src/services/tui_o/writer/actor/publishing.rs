@@ -364,18 +364,9 @@ where
         if actor.writer.is_stopped() {
             break;
         }
-        let channel = actor.writer.channel();
-        let hosted = crate::services::session_host::thread_host::current_execution_cached(channel)
-            .endpoint()
-            .is_some();
-        if hosted
-            || crate::services::tui_o::turn_mode::confirmed(channel)
-            || crate::services::tui_o::cutover::thread_child(channel)
-        {
-            let asked = owing.demand.asked();
-            if owing.demand.wanted() {
-                owing.published.send_replace(actor.undelivered(asked));
-            }
+        let asked = owing.demand.asked();
+        if owing.demand.wanted() {
+            owing.published.send_replace(actor.undelivered(asked));
         }
         if matches!(wake, idle::Wake::Signal) && hold.is_none() && position.debt != 0 {
             next = Some(Duration::ZERO);

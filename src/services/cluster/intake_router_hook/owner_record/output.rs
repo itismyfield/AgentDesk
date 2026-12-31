@@ -35,6 +35,10 @@ pub(crate) fn hash(payload: &str) -> String {
 }
 
 impl Origin {
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
     pub async fn start_prompt(&self, pool: &PgPool) -> Result<(), AcquireError> {
         let scope = Scope {
             pool: pool.clone(),

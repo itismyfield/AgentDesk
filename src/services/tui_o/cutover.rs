@@ -257,7 +257,7 @@ fn record_read(
             return Err(detail);
         }
     };
-    let kind = snapshot.kind(parent);
+    let kind = snapshot.kinds.get(&parent).copied();
     let surface = kind.and_then(|kind| VerifiedSurface::from_discord(read, kind));
     Ok(snapshot.resolve_child(channel, parent, surface))
 }
@@ -389,7 +389,7 @@ fn claim_for_placement(
                 .map_err(PlacementHold::Blocked)?;
         }
         if let Some(channel) = channel
-            && let Some(view) = snapshot.execution(channel)
+            && let Some(view) = snapshot.execution_for(channel, provider)
         {
             return view.permit.map(|_| ()).map_err(PlacementHold::Blocked);
         }

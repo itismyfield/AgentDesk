@@ -292,6 +292,8 @@ pub(crate) fn org_role_binding(
     let auth_profile = configured_auth_profile(
         ch_binding.auth_profile.as_deref(),
         agent_def.auth_profile.as_deref(),
+        provider.as_ref().map(ProviderKind::as_str),
+        schema.provider_auth_profiles.as_ref(),
     )
     .map(str::to_string)
     .unwrap_or_else(|| {

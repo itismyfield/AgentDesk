@@ -372,6 +372,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 config["session_hosts"]["herdr_core"]["channels"] =
                     json!({(THREAD_ID.to_string()):"local"});
             }
+            if name == "model8688" {
+                config["discord"]["channel_ai_switch"] = json!(true);
+            }
             configure(&mut config);
             fs::write(
                 r.join("agentdesk.yaml"),
@@ -1802,6 +1805,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .join("o_store")
                 .join(self.channel.to_string())
                 .join("agy-delivery")
+                .join(self.provider)
         }
 
         fn agy_journal_path(&self, event: &Value) -> PathBuf {

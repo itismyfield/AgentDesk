@@ -175,10 +175,25 @@ pub async fn start_reserved_headless_turn_admitted(
     }
     let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
     let role_binding = resolved_role_binding.role_binding.take();
-    let provider = role_binding
+    let mut provider = role_binding
         .as_ref()
         .and_then(|binding| binding.provider.clone())
         .unwrap_or(settings_provider);
+    let target_channel = expected_parent
+        .or_else(|| early_thread_parent.as_ref().map(|p| p.0))
+        .unwrap_or(channel_id);
+    if provider != shared.provider
+        && shared.provider.is_supported()
+        && let (Some(pool), Some(role)) = (&shared.pg_pool, &role_binding)
+        && let Some(bound) = crate::db::agents::load_agent_channel_bindings_pg(pool, &role.role_id)
+            .await
+            .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
+        && bound
+            .switchable_channel()
+            .is_some_and(|id| crate::config::channel_snowflake(id) == Some(target_channel.get()))
+    {
+        provider = shared.provider.clone();
+    }
     if provider != shared.provider {
         return Err(reject(
             StartFailureKind::ProviderUnsupported,
@@ -330,6 +345,17 @@ pub async fn start_reserved_headless_turn_admitted(
         return Err(HeadlessTurnStartError::InvalidTarget(
             crate::services::turn_host::HostedRefusal::HostUnconfigured.to_string(),
         ));
+    }
+    let ready = match shared.reset_pending(channel_id).await {
+        Ok(true) => shared.finish_pending_clear(io, channel_id).await,
+        Ok(false) => true,
+        Err(_) => false,
+    };
+    if !ready {
+        if let Some(owner) = owner.take() {
+            owner.hold_before_submit("provider_reset_pending").await;
+        }
+        return Err(HeadlessTurnStartError::original_start_deferred());
     }
     let claimed = super::super::turn_start::claim_reserved_headless_turn(
         shared,
@@ -524,11 +550,20 @@ pub async fn start_reserved_headless_turn_admitted(
             *owner =
                 super::intake_turn::replay_start::pending_setup(start.owner.take(), &cancel_token)
                     .await;
+            if let Unprepared::Rejected(reason @ Unprepared::UPLOAD_REJECTED) = refused {
+                if let Some(owner) = owner.take() {
+                    owner.hold_before_submit("upload_rejected").await;
+                }
+                return Err(HeadlessTurnStartError::SetupFailed(reason.into()));
+            }
+            if let Some(owner) = owner.take() {
+                refused.settle(owner, io, channel_id).await;
+            }
             return Err(match refused {
-                Unprepared::Uploads(error) => HeadlessTurnStartError::Internal(error),
-                Unprepared::NoConversation => HeadlessTurnStartError::InvalidTarget(
-                    "agy has no conversation to compact".into(),
-                ),
+                Unprepared::Retry(error) => HeadlessTurnStartError::Internal(error),
+                Unprepared::Rejected(reason) => {
+                    HeadlessTurnStartError::InvalidTarget(reason.into())
+                }
             });
         }
     };

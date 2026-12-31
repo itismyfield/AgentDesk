@@ -160,7 +160,7 @@ pub async fn attach_launched_hosted_source(
     let binding = claude_tui_rehydrated_binding(session_id, transcript);
     dedupe::register_tmux_channel(logical, channel);
     let child = matches!(
-        session_host::thread_host::parent_policy(channel),
+        session_host::thread_host::parent_policy_for(channel, &owner.provider),
         session_host::thread_host::PolicyHost::Hosted {
             via_parent: Some(_),
             ..

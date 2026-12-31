@@ -33,6 +33,7 @@ pub struct SharedData {
     pub last_message_ids: dashmap::DashMap<ChannelId, u64>,
     pub catch_up_retry_pending: dashmap::DashMap<ChannelId, CatchUpRetryState>,
     pub catch_up_scan_in_progress: dashmap::DashMap<ChannelId, (bool, Option<CatchUpRetryState>)>,
+    pub receiver_gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
     pub tenure_gate: super::gateway_tenure::TenureCell,
     pub channel_rosters: dashmap::DashMap<ChannelId, Vec<UserRecord>>,
     pub http: RuntimeHttpCache,
@@ -325,6 +326,11 @@ pub fn make_shared_data_for_tests_with_ports(
         last_message_ids: dashmap::DashMap::new(),
         catch_up_retry_pending: dashmap::DashMap::new(),
         catch_up_scan_in_progress: dashmap::DashMap::new(),
+        receiver_gate: {
+            let gate = Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
+            gate.acquired();
+            gate
+        },
         tenure_gate: Default::default(),
         channel_rosters: dashmap::DashMap::new(),
         http: RuntimeHttpCache::default(),

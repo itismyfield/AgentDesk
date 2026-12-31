@@ -216,7 +216,7 @@ pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn screen_channels(tools: &Value) -> BTreeMap<u64, String> {
+fn screen_channels(tools: &Value) -> BTreeMap<u64, Vec<String>> {
     use crate::config::session_hosts::{boot::core_on, local_node};
     let Some(node) = local_node().filter(|_| cfg!(unix)) else {
         return BTreeMap::new();

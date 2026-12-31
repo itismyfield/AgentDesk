@@ -151,7 +151,8 @@ export function isMeaningfulOnboardingDraft(draft: OnboardingDraft | null | unde
   if (!draft) return false;
   return (
     draft.step > 1 ||
-    draft.providerBots.some((bot) => Boolean(bot.token.trim())) ||
+    draft.providerBots.length > 1 ||
+    draft.providerBots.some((bot) => bot.provider !== "claude" || Boolean(bot.token.trim())) ||
     Boolean(draft.commandToken.trim()) ||
     Boolean(draft.notifyToken.trim()) ||
     Object.keys(draft.providerStatuses).length > 0 ||

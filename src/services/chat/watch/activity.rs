@@ -5,7 +5,7 @@ use crate::services::session_host::with_tmux_source_authority;
 use crate::services::session_host::{
     model::{BlockedKind, HostError, HostStatusObservation, Osc7501Record, Osc7501State},
     registry::CoreExecution,
-    thread_host::{ReattachRoute, reattach_route},
+    thread_host::{ReattachRoute, reattach_route_for},
 };
 #[cfg(unix)]
 use adk_runtime::services::agent_protocol::choice::permission_open;
@@ -619,7 +619,8 @@ async fn read_now(
             if let Some(pending) = run.take_if(|run| run.record.state == HostedState::Pending) {
                 if let Ok(read) =
                     tokio::task::spawn_blocking(move || HostReading::read(pending, tick)).await
-                    && reattach_route(channel.get()).as_ref() == Some(&read.route)
+                    && reattach_route_for(channel.get(), provider.as_str()).as_ref()
+                        == Some(&read.route)
                 {
                     if read.first_screen && *provider == ProviderKind::Claude {
                         match (read.liveness, read.status.as_ref().map(|s| s.state)) {
@@ -769,7 +770,15 @@ struct HostReading {
 #[cfg(unix)]
 impl HostReading {
     fn current(&self, key: &Key, notice: &NoticeObservation) -> bool {
-        reattach_route(key.channel).as_ref() == Some(&self.route)
+        reattach_route_for(
+            key.channel,
+            match key.provider {
+                ShadowProvider::Claude => "claude",
+                ShadowProvider::Codex => "codex",
+            },
+        )
+        .as_ref()
+            == Some(&self.route)
             && !matches!(&notice.identity, notice_identity::ExecutionIdentity::Nonce(n) if n != &self.nonce)
             && crate::services::tui_prompt_dedupe::hosted_listing(&key.session)
                 .is_some_and(|(nonce, admitted)| admitted && nonce == self.nonce)

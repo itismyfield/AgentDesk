@@ -450,8 +450,8 @@ impl<'a> Journal<'a> {
         if plan.recorded.footer.is_none() {
             return Err(damage("recorded agy replay requires a recorded plan"));
         }
-        let dir = recorded_dir(root, plan.key.destination.get(), false)?
-            .ok_or_else(|| damage("recorded agy journal is missing"))?;
+        let dir =
+            existing(root, plan.key)?.ok_or_else(|| damage("recorded agy journal is missing"))?;
         crate::services::hosted_launch::clear_epoch::admit_recorded(
             plan.key.destination.get(),
             || Self::open_at(Backing::Recorded { failed: false }, &dir, plan, None),
@@ -503,18 +503,22 @@ impl<'a> Journal<'a> {
         })
     }
 
-    pub fn live_recorded(
+    pub fn live_for(
         root: &Path,
         lease: TurnLease,
         (execution_nonce, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&Origin>,
-        only_new: bool,
+        provider: Option<&str>,
     ) -> Result<Self, StoreError> {
+        let only_new = provider.is_some();
         if execution_nonce.is_nil() || lease.key.nonce.is_nil() {
             return Err(damage("agy recorded execution or turn has no nonce"));
         }
-        let dir = recorded_dir(root, lease.key.destination.get(), only_new)?
-            .ok_or_else(|| damage("recorded agy journal is missing"))?;
+        let dir = match provider {
+            Some(p) => scoped(root, lease.key.destination.get(), p, true)?,
+            None => existing(root, lease.key)?,
+        }
+        .ok_or_else(|| damage("recorded agy journal is missing"))?;
         crate::services::hosted_launch::clear_epoch::admit_recorded(
             lease.key.destination.get(),
             || {
@@ -609,7 +613,7 @@ impl<'a> Journal<'a> {
         execution: Uuid,
         only_unsealed: bool,
     ) -> Result<bool, StoreError> {
-        let Some(dir) = recorded_dir(root, lease.key.destination.get(), false)? else {
+        let Some(dir) = existing(root, lease.key)? else {
             return Ok(false);
         };
         let (path, lock, state) = Self::locked(&dir, lease.key)?;
@@ -722,6 +726,10 @@ impl<'a> Journal<'a> {
 
     fn lock(dir: &Path, key: TurnKey) -> Result<durable::LockedFile, StoreError> {
         let path = dir.join(format!("{}.lock", key.id));
+        Ok(durable::LockedFile::try_lock(Self::lock_file(path)?)?)
+    }
+
+    fn lock_file(path: PathBuf) -> Result<fs::File, StoreError> {
         #[cfg(unix)]
         let file = {
             use std::os::unix::fs::OpenOptionsExt;
@@ -746,7 +754,7 @@ impl<'a> Journal<'a> {
             }
             file
         };
-        Ok(durable::LockedFile::try_lock(file)?)
+        Ok(file)
     }
 
     pub fn state(&self) -> &State {
@@ -853,7 +861,31 @@ fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>,
     }
 }
 
-fn recorded_dir(root: &Path, channel: u64, create: bool) -> Result<Option<PathBuf>, StoreError> {
+pub fn recorded_provider<'a>(
+    origin: Option<&'a Origin>,
+    transcript: Option<&'a TranscriptSource>,
+) -> &'a str {
+    origin
+        .map(Origin::provider)
+        .or_else(|| transcript?.session_key.split_once('/').map(|x| x.0))
+        .filter(|p| PROVIDERS.contains(p))
+        .unwrap_or("antigravity")
+}
+
+const PROVIDERS: [&str; 3] = ["antigravity", "claude", "codex"];
+fn existing(root: &Path, key: TurnKey) -> Result<Option<PathBuf>, StoreError> {
+    let mut found = None;
+    for p in PROVIDERS {
+        if let Some(dir) = scoped(root, key.destination.get(), p, false)?
+            && read_state(&dir.join(format!("{}.json", key.id)))?.is_some_and(|s| s.key == key)
+            && found.replace(dir).is_some()
+        {
+            return Err(damage("ambiguous recorded input"));
+        }
+    }
+    Ok(found)
+}
+fn scoped(root: &Path, channel: u64, p: &str, create: bool) -> Result<Option<PathBuf>, StoreError> {
     let exists = directory_exists(root, false)?;
     if !exists && !create {
         return Ok(None);
@@ -863,8 +895,12 @@ fn recorded_dir(root: &Path, channel: u64, create: bool) -> Result<Option<PathBu
     }
     let base = root.join(super::STORE_DIR_NAME);
     let destination = base.join(channel.to_string());
-    let dir = destination.join(DIR);
-    for part in [&base, &destination, &dir] {
+    if !PROVIDERS.contains(&p) {
+        return Err(damage("unknown journal provider"));
+    }
+    let legacy = destination.join(DIR);
+    let dir = legacy.join(p);
+    for part in [&base, &destination, &legacy, &dir] {
         if create {
             #[cfg(unix)]
             durable::ensure_dir(part)?;
@@ -875,7 +911,7 @@ fn recorded_dir(root: &Path, channel: u64, create: bool) -> Result<Option<PathBu
                 return Err(error.into());
             }
         }
-        if !directory_exists(part, part == &dir)? {
+        if !directory_exists(part, part == &dir || part == &legacy)? {
             if create {
                 return Err(damage("recorded agy directory disappeared"));
             }
@@ -899,7 +935,7 @@ fn directory_exists(path: &Path, _private: bool) -> Result<bool, StoreError> {
 }
 
 pub fn writer_busy(root: &Path, key: TurnKey) -> Result<bool, StoreError> {
-    let Some(dir) = recorded_dir(root, key.destination.get(), false)? else {
+    let Some(dir) = existing(root, key)? else {
         return Ok(false);
     };
     match Journal::lock(&dir, key) {
@@ -914,7 +950,7 @@ pub fn holds_recorded(
     key: TurnKey,
     execution_nonce: Uuid,
 ) -> Result<bool, StoreError> {
-    let Some(dir) = recorded_dir(root, key.destination.get(), false)? else {
+    let Some(dir) = existing(root, key)? else {
         return Ok(false);
     };
     let Some(state) = read_state(&dir.join(format!("{}.json", key.id)))? else {
@@ -944,6 +980,31 @@ pub fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
                 && directory_exists(&entry.path(), false)?
                 && directory_exists(&entry.path().join(DIR), true)?
             {
+                let old = entry.path().join(DIR);
+                let _migration =
+                    durable::LockedFile::lock(Journal::lock_file(old.join("migration.lock"))?)?;
+                for state in read_dir_states(&old, channel.get())? {
+                    let Some(live) = &state.live else { continue };
+                    let _lock = Journal::lock(&old, state.key)?;
+                    let p = recorded_provider(live.origin.as_ref(), live.transcript.as_ref());
+                    let new = scoped(root, channel.get(), p, true)?
+                        .ok_or_else(|| damage("missing journal directory"))?;
+                    let name = format!("{}.json", state.key.id);
+                    let (src, dst) = (old.join(&name), new.join(&name));
+                    if !src.try_exists()? {
+                        continue;
+                    }
+                    let _target = Journal::lock(&new, state.key)?;
+                    if dst.try_exists()? {
+                        return Err(damage("recorded journal migration conflict"));
+                    }
+                    fs::rename(&src, &dst)?;
+                    #[cfg(unix)]
+                    {
+                        fsync_parent_dir(&dst)?;
+                        fsync_parent_dir(&src)?;
+                    }
+                }
                 channels.push(channel.get());
             }
         }
@@ -952,9 +1013,20 @@ pub fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
 }
 
 pub fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
-    let Some(dir) = recorded_dir(root, channel, false)? else {
+    let mut all = Vec::new();
+    for p in PROVIDERS {
+        all.extend(survey_for(root, channel, p)?)
+    }
+    Ok(all)
+}
+pub fn survey_for(root: &Path, channel: u64, provider: &str) -> Result<Vec<State>, StoreError> {
+    let Some(dir) = scoped(root, channel, provider, false)? else {
         return Ok(Vec::new());
     };
+    read_dir_states(&dir, channel)
+}
+
+fn read_dir_states(dir: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
     let mut states = Vec::new();
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;

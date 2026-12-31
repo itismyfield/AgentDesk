@@ -201,6 +201,11 @@ pub(in crate::services::chat::finish) struct RunFold {
 }
 
 impl RunFold {
+    pub(in crate::services::chat::finish) fn live(mut self) -> Self {
+        self.tools.live = true;
+        self
+    }
+
     pub(in crate::services::chat::finish) fn open(
         source: &Source,
         run: Option<u64>,

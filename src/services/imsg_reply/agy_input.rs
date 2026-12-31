@@ -68,7 +68,7 @@ fn lookup(
     if let Ok(writer) = SELECTED_WRITER.try_with(Clone::clone) {
         return Ok((writer.destination == destination).then_some(writer));
     }
-    if resolve_recorded_seat(destination, logical_channel)?.is_none() {
+    if resolve_recorded_seat(destination, logical_channel, "antigravity")?.is_none() {
         return Ok(None);
     }
     WRITER_LOOKUP

@@ -211,7 +211,7 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         let scope = output::Scope {
             pool: pool.clone(),
             provider: provider.into(),
-            execution: chat::agy_delivery::projection::execution_of(child),
+            execution: chat::agy_delivery::projection::execution_of(child, provider),
         };
         assert!(
             scope
@@ -743,7 +743,7 @@ async fn expect_relay_start(
         let view = cutover::with_boot_channels(|boot| boot?.execution(child)).unwrap();
         assert!(view.permit.unwrap().project_run.is_some());
         let parent = cutover::writer_policy_channel(child);
-        (parent, recorded_seat(child, parent))
+        (parent, recorded_seat(child, parent, "claude"))
     })
     .await
     .unwrap();

@@ -13,10 +13,7 @@ use crate::services::session_host::{
     thread_launch::placed_elsewhere,
 };
 use crate::services::tui_o::channel_policy::BootChannels;
-use crate::services::tui_o::cutover::{
-    self,
-    intake_route::{provider_kind, relay_gate},
-};
+use crate::services::tui_o::cutover::{self, intake_route::relay_gate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use serde_json::Value;
 use std::future::Future;
@@ -146,7 +143,7 @@ pub(super) fn host_read(record: &HostedExecution) -> HostRead {
 
 fn moved(snapshot: &BootChannels, channel: u64, record: &HostedExecution) -> bool {
     snapshot.relay_target(channel).is_some_and(|target| {
-        let seat = recorded_seat(channel, target.logical_channel());
+        let seat = recorded_seat(channel, target.logical_channel(), &record.owner.provider);
         placed_elsewhere(record, seat.as_ref().and_then(RecordedSeat::core))
     })
 }
@@ -174,17 +171,12 @@ pub(super) async fn recovery_fence(
     provider: &ProviderKind,
     channel: u64,
 ) -> Option<(Arc<OwnershipGate>, u64)> {
-    let agy = *provider == ProviderKind::Antigravity;
-    if agy {
-        if snapshot.agy_target(channel).is_some() {
-            return fence(snapshot, provider, channel);
-        }
-    } else if let Some(kind) = snapshot.kind(channel) {
-        if kind != provider_kind(provider.as_str())? {
-            return None;
-        }
+    if snapshot.receives(channel) {
         return fence(snapshot, provider, channel);
-    } else if let Some(current) = fence(snapshot, provider, channel) {
+    }
+    if *provider != ProviderKind::Antigravity
+        && let Some(current) = fence(snapshot, provider, channel)
+    {
         return Some(current);
     }
     if channel == 0 || snapshot.configured_binding(channel) {
@@ -195,14 +187,12 @@ pub(super) async fn recovery_fence(
     if read.id.get() != channel {
         return None;
     }
-    if agy {
+    let parent =
+        crate::services::session_host::surface_policy::VerifiedSurface::checked_parent(&read)?;
+    snapshot.receives(parent).then_some(())?;
+    if snapshot.agy_target(parent).is_some() {
         snapshot.record_agy_thread(&read).then_some(())?;
     } else {
-        let parent =
-            crate::services::session_host::surface_policy::VerifiedSurface::checked_parent(&read)?;
-        if snapshot.kind(parent)? != provider_kind(provider.as_str())? {
-            return None;
-        }
         cutover::record_thread_child(&read).then_some(())?;
     }
     fence(snapshot, provider, channel)
@@ -264,7 +254,7 @@ where
         return settled;
     };
     let streams = *provider != ProviderKind::Antigravity;
-    if !streams && snapshot.agy_channels().is_empty() {
+    if !streams && !snapshot.agy_acp_enabled() && snapshot.agy_channels().is_empty() {
         return settled;
     }
     let node = crate::config::session_hosts::local_node();
@@ -380,7 +370,8 @@ where
                 continue;
             };
             if !matches!(mailbox_active(channel).await, Ok(false))
-                || !super::unfinished(root, channel).is_ok_and(|v| v.is_empty())
+                || !super::pending_for(root, channel, provider.as_str(), false)
+                    .is_ok_and(|v| v.is_empty())
                 || !streams && pending_timer(root, &dir, &header) != Ok(timer)
             {
                 continue;
@@ -392,9 +383,14 @@ where
         if independent && only.is_some() {
             let deadline =
                 tokio::time::Instant::now() + crate::services::tui_o::writer::deliver::POST_TIMEOUT;
-            if super::recovery::wait_for_channel_writers(root.to_owned(), channel, deadline)
-                .await
-                .is_err()
+            if super::recovery::wait_for_channel_writers(
+                root.to_owned(),
+                provider.as_str(),
+                channel,
+                deadline,
+            )
+            .await
+            .is_err()
             {
                 continue;
             }
@@ -522,7 +518,7 @@ where
             tracing::warn!(channel, %error, "agy cleared custody projection held");
         }
         let plans = checked(
-            sealed_plans(root, channel),
+            sealed_plans(root, channel, provider.as_str()),
             Some(channel),
             "agy sealed custody could not be read",
         )
@@ -611,7 +607,9 @@ async fn take_over_pending<M>(
             continue;
         };
         if !matches!(mailbox_active(channel).await, Ok(false))
-            || displaced && !super::unfinished(scope.root, channel).is_ok_and(|v| v.is_empty())
+            || displaced
+                && !super::pending_for(scope.root, channel, scope.provider.as_str(), false)
+                    .is_ok_and(|v| v.is_empty())
         {
             continue;
         }
@@ -628,7 +626,7 @@ pub async fn stop_autonomous(
     scope: &RecoveryScope<'_>,
     channel: u64,
 ) -> Result<Option<bool>, String> {
-    if let Some(stopped) = super::autonomous::stop(channel).await {
+    if let Some(stopped) = super::autonomous::stop_for(channel, scope.provider.as_str()).await {
         return Ok(Some(stopped));
     }
     let node = crate::config::session_hosts::local_node();
@@ -659,10 +657,11 @@ where
 {
     use crate::services::hosted_launch::unplaced::launch_in_flight;
     let node = crate::config::session_hosts::local_node();
-    if explicit_clear {
+    if explicit_clear && *scope.provider == ProviderKind::Antigravity {
         super::autonomous::signal_screen(channel, false);
     }
-    let turns = super::unfinished_all(scope.root, channel).map_err(|error| format!("{error:?}"))?;
+    let turns = super::pending_for(scope.root, channel, scope.provider.as_str(), true)
+        .map_err(|error| format!("{error:?}"))?;
     for turn in turns
         .into_iter()
         .filter(|turn| explicit_clear || !turn.sealed && !watched(channel, turn.execution))
@@ -798,11 +797,14 @@ where
     let Some(node) = crate::config::session_hosts::local_node() else {
         return Ok(());
     };
-    let cleared: Vec<_> = super::recovery::cleared_turns(scope.root, channel)
-        .map_err(|error| format!("{error:?}"))?
-        .into_iter()
-        .filter(|(_, execution)| expected_execution.is_none_or(|expected| expected == *execution))
-        .collect();
+    let cleared: Vec<_> =
+        super::recovery::cleared_turns(scope.root, channel, scope.provider.as_str())
+            .map_err(|error| format!("{error:?}"))?
+            .into_iter()
+            .filter(|(_, execution)| {
+                expected_execution.is_none_or(|expected| expected == *execution)
+            })
+            .collect();
     if cleared.is_empty() || mailbox_active(channel).await? {
         return Ok(());
     }
@@ -1005,7 +1007,8 @@ where
     };
     if unbound && let Some(now) = observe(channel).await?.filter(|now| turn.same(now)) {
         if cancel {
-            let turns = super::unfinished(scope.root, channel).map_err(|e| format!("{e:?}"))?;
+            let turns = super::pending_for(scope.root, channel, scope.provider.as_str(), false)
+                .map_err(|e| format!("{e:?}"))?;
             if let [open] = turns.as_slice()
                 && open.lease == turn.lease
                 && open.execution == turn.execution

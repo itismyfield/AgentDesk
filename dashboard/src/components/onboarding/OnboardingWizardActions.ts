@@ -132,6 +132,12 @@ export function useOnboardingWizardActions({
     setValidating(true);
     setError("");
     try {
+      const tokens = [...providerBots.map((bot) => bot.token), commandToken, notifyToken]
+        .map((token) => token.trim()).filter(Boolean);
+      if (new Set(tokens).size !== tokens.length) {
+        setError(tr("봇마다 다른 토큰을 사용해 주세요.", "Use a different token for each bot."));
+        return;
+      }
       for (let i = 0; i < providerBots.length; i += 1) {
         const trimmedToken = providerBots[i].token?.trim() || "";
         if (!trimmedToken) {
@@ -331,8 +337,10 @@ export function useOnboardingWizardActions({
         token: providerBots[0]?.token.trim() || "",
         command_token: commandToken.trim() || null,
         notify_token: notifyToken.trim() || null,
-        provider_token_2: providerBots.length > 1 ? providerBots[1].token.trim() || null : null,
-        provider_provider_2: providerBots.length > 1 ? providerBots[1].provider : null,
+        provider_token_2: providerBots[1]?.token.trim() || null,
+        provider_provider_2: providerBots[1]?.provider ?? null,
+        provider_token_3: providerBots[2]?.token.trim() || null,
+        provider_provider_3: providerBots[2]?.provider ?? null,
         guild_id: selectedGuild,
         owner_id: ownerId || null,
         provider: primaryProvider,

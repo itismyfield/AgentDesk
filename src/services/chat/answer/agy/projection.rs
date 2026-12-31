@@ -539,6 +539,15 @@ impl Projection for AgyProjection {
             }
         }
         tx.commit().await.map_err(|error| error.to_string())?;
+        crate::db::agents::visible(
+            pool,
+            channel,
+            provider,
+            &delivery.messages.iter().copied().collect::<Vec<_>>(),
+            None,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         if let Some(recorded) = recorded {
             recorded.show();
         }
@@ -632,11 +641,17 @@ impl Projection for AgyProjection {
         if lease.key.discord_message().is_some() {
             super::autonomous::signal_screen(channel.get(), true);
         }
+        let switched = shared
+            .transfer_waiting(channel)
+            .await
+            .map_err(|e| e.to_string())?;
         let (mailbox, adopted) = crate::services::chat::queue::waiting_inputs::adopt_waiting_queue(
             shared, provider, channel,
         )
         .await?;
-        if adopted {
+        let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
+        let evidence = mailbox.agy_queue_evidence(persistence).await;
+        if adopted && (!switched || !matches!(evidence, Ok(QueueEvidence::CheckedEmpty))) {
             schedule_deferred_idle_queue_kickoff(
                 shared.clone(),
                 provider.clone(),
@@ -644,12 +659,11 @@ impl Projection for AgyProjection {
                 "agy_done",
             );
         }
-        let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
-        mailbox.agy_queue_evidence(persistence).await
+        evidence
     }
 }
 
-pub fn execution_of(channel: u64) -> Option<(String, i64)> {
-    let permit = with_boot_channels(|boot| boot?.execution(channel)?.permit.ok())?;
+pub fn execution_of(channel: u64, provider: &str) -> Option<(String, i64)> {
+    let permit = with_boot_channels(|boot| boot?.execution_for(channel, provider)?.permit.ok())?;
     Some((permit.executor.clone(), permit.generation))
 }

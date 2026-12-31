@@ -98,7 +98,7 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
     assert_eq!(memory.as_deref(), Some("/memory"));
 }
 
-fn fixture(check: impl FnOnce(&Arc<SharedData>, ChannelId, &Path)) {
+fn fixture(provider: ProviderKind, check: impl FnOnce(&Arc<SharedData>, ChannelId, &Path)) {
     let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -123,7 +123,8 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, ChannelId, &Path)) {
     })).unwrap()).unwrap();
     let _restore =
         crate::services::chat::status::test_support::HostingConfig::tui(&["claude", "codex"]);
-    let shared = make_shared_data_for_tests();
+    let mut shared = make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().provider = provider;
     check(&shared, ChannelId::new(8109101), &home);
 }
 
@@ -137,7 +138,7 @@ fn on_hosted(channel: ChannelId) -> impl Sized {
 
 #[test]
 fn capability_false_or_unknown_has_zero_save_stop() {
-    fixture(|shared, channel, home| {
+    fixture(ProviderKind::Claude, |shared, channel, home| {
         let _hosted = on_hosted(channel);
         runtime().block_on(async {
             for (provider, model) in [
@@ -179,7 +180,7 @@ fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier
     use crate::services::chat::actions::fast_mode::fast_save_notice;
     use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
 
-    fixture(|shared, channel, home| {
+    fixture(ProviderKind::Codex, |shared, channel, home| {
         let _hosted = on_hosted(channel);
         codex_channel(channel, LUNA, "low");
         std::fs::write(
@@ -275,7 +276,7 @@ fn codex_channel(channel: ChannelId, model: &str, effort: &str) {
 fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
     use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
 
-    fixture(|shared, channel, _| {
+    fixture(ProviderKind::Codex, |shared, channel, _| {
         codex_channel(channel, LUNA, "low");
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
@@ -318,7 +319,7 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
 fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
     use crate::services::chat::e2e_control::TestControlGuard;
 
-    fixture(|shared, channel, _| {
+    fixture(ProviderKind::Codex, |shared, channel, _| {
         let _hosted = on_hosted(channel);
         let _ordinary = TestControlGuard::set(false, []);
         let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
@@ -374,7 +375,7 @@ fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
 
 #[test]
 fn codex_effort_persists_and_restores_on_its_channel() {
-    fixture(|shared, channel, _| {
+    fixture(ProviderKind::Codex, |shared, channel, _| {
         let _hosted = on_hosted(channel);
         codex_channel(channel, LUNA, "low");
         runtime().block_on(async {
@@ -444,7 +445,7 @@ fn hosted_claude_offers_and_saves_ultra_for_a_supported_model() {
     use crate::services::chat::host_defer_gate::tests::map_channel;
     use crate::services::claude::capability_probe::tests::{answer, stand_in};
 
-    fixture(|shared, channel, home| {
+    fixture(ProviderKind::Claude, |shared, channel, home| {
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
         let _hosts =
@@ -516,7 +517,7 @@ fn hosted_claude_offers_and_saves_ultra_for_a_supported_model() {
 
 #[test]
 fn invalid_raw_effort_cannot_be_saved_or_promoted() {
-    fixture(|shared, channel, _| {
+    fixture(ProviderKind::Claude, |shared, channel, _| {
         runtime().block_on(async {
             for raw in ["ultracode", "ULTRA", "invalid"] {
                 assert!(
@@ -546,7 +547,7 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
         ("max", "gpt-5.5", false),
         ("high", "gpt-5.5", true),
     ] {
-        fixture(|shared, channel, _| {
+        fixture(ProviderKind::Codex, |shared, channel, _| {
             runtime().block_on(async {
                 let key = channel.to_string();
                 shared
@@ -605,7 +606,7 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
 
 #[test]
 fn effort_rechecks_the_role_after_waiting_for_settings() {
-    fixture(|shared, channel, _| {
+    fixture(ProviderKind::Codex, |shared, channel, _| {
         let _hosted = on_hosted(channel);
         runtime().block_on(async {
             codex_channel(channel, ASTRA, "ultra");
@@ -666,7 +667,7 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
 
 #[test]
 fn a_launch_drops_a_saved_level_the_current_model_lacks() {
-    fixture(|shared, channel, _| {
+    fixture(ProviderKind::Codex, |shared, channel, _| {
         let _hosted = on_hosted(channel);
         runtime().block_on(async {
             let codex = ProviderKind::Codex;
@@ -709,7 +710,7 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
 fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    fixture(|_, _, _| {
+    fixture(ProviderKind::Claude, |_, _, _| {
         runtime().block_on(async {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
@@ -794,7 +795,7 @@ fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
 fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effort() {
     use crate::services::chat::e2e_control::TestControlGuard;
 
-    fixture(|shared, parent, _| {
+    fixture(ProviderKind::Codex, |shared, parent, _| {
         let thread = ChannelId::new(8109111);
         let _hosted = on_hosted(thread);
         crate::services::channel_roles::config_projection::remember_thread_parent(thread, parent);
@@ -877,7 +878,7 @@ fn setting_notices_across_providers_pg() {
     };
     use crate::services::chat::models::settings::save_model;
 
-    fixture(|_, first, home| {
+    fixture(ProviderKind::Claude, |_, first, home| {
         std::fs::write(home.join("config.toml"), format!("model = '{ASTRA}'")).unwrap();
         runtime().block_on(async {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -951,7 +952,7 @@ fn default_settings_round_trip_without_a_session() {
         (ProviderKind::Claude, "claude-opus-4-8"),
         (ProviderKind::Antigravity, "gemini-pro"),
     ] {
-        fixture(|shared, channel, home| {
+        fixture(provider.clone(), |shared, channel, home| {
             let _hosted = on_hosted(channel);
             std::fs::write(home.join("config.toml"), "model_reasoning_effort = 'low'").unwrap();
             runtime().block_on(async {
@@ -1020,7 +1021,7 @@ fn default_settings_round_trip_without_a_session() {
 
 #[test]
 fn default_settings_codex_uses_launch_home_on_reset() {
-    fixture(|shared, channel, home| {
+    fixture(ProviderKind::Codex, |shared, channel, home| {
         let _hosted = on_hosted(channel);
         runtime().block_on(async {
             let provider = ProviderKind::Codex;

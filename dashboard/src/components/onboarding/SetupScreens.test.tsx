@@ -268,7 +268,7 @@ it("gives the first message in restart-then-paste order with its channel", async
 
 it("offers the skipped memory store as soon as an existing setup is reopened", async () => {
   replies = {
-    "GET /api/onboarding/status": { completed: true, agent_count: 1, agents: [], guild_id: null, owner_id: null, bot_providers: { provider: null, provider2: null }, bot_tokens: { provider: null, command: null, notify: null, provider2: null }, draft_available: false, setup_mode: "rerun", resume_state: "none", completion_state: null, partial_apply: false, retry_recommended: false, rerun_policy: { applied: "reuse_existing", explicit: false, supported: ["reuse_existing", "replace_existing"] } },
+    "GET /api/onboarding/status": { completed: true, agent_count: 1, agents: [], guild_id: null, owner_id: null, bot_providers: { provider: null, provider2: null, provider3: null }, bot_tokens: { provider: null, command: null, notify: null, provider2: null, provider3: null }, draft_available: false, setup_mode: "rerun", resume_state: "none", completion_state: null, partial_apply: false, retry_recommended: false, rerun_policy: { applied: "reuse_existing", explicit: false, supported: ["reuse_existing", "replace_existing"] } },
     "GET /api/onboarding/draft": { draft: null },
     "GET /api/onboarding/memory": { connected: false, error: null, first_message: null },
     "GET /api/doctor/startup/latest": { artifact: null },

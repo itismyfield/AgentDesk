@@ -8,7 +8,8 @@ use tokio::runtime::Handle;
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
-use super::terminal_choice::{Mode, note_live, switch_mode};
+use super::surface_policy::note_provider_live;
+use super::terminal_choice::{Mode, switch_mode};
 use super::thread_host::{hosted_parent, switch_resume, switching_to};
 use super::traits::InteractiveSessionHost;
 use super::{
@@ -337,8 +338,8 @@ impl<'a> Place<'a> {
         prepare: Prepare<'_>,
         resume: Option<ResumePreparation>,
     ) -> Result<HostedLaunchOutcome, HostedLaunchError> {
-        let parent =
-            hosted_parent(self.channel).map_err(|why| HostedLaunchError::NotSent(why.into()))?;
+        let parent = hosted_parent(self.channel, &self.owner.provider)
+            .map_err(|why| HostedLaunchError::NotSent(why.into()))?;
         let labels = [
             ("adk_provider", Some(self.owner.provider.clone())),
             ("adk_channel", Some(self.owner.channel_id.clone())),
@@ -413,7 +414,7 @@ impl<'a> Place<'a> {
         };
         let mode =
             Mode::running(matches!(&row.record, HostedRecord::Known(now) if now.is_recorded()));
-        note_live(self.channel, Some((self.kind, mode)));
+        note_provider_live(self.channel, &self.owner.provider, Some((self.kind, mode)));
         match self.record_evidence(&row, &nonce, (handle, process)) {
             Ok(location) => Ok(HostedLaunchOutcome::Launched {
                 execution_nonce: nonce,

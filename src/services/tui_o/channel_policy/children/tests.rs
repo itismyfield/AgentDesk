@@ -397,16 +397,19 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
 
         let agy = boot("agy");
         assert!(agy.agy_target(PEER_AGY).is_some());
-        assert!(agy.agy_target(channel).is_none());
+        assert!(agy.agy_target(channel).is_some());
         assert!(!agy.output_channels().contains(&channel));
         assert!(agy.output_candidate(channel).is_none());
         assert!(agy.output_candidate(child).is_none());
         let agy_thread =
             crate::domain::channel::ChannelInfo::thread_for_test(channel + 200, channel);
-        assert!(!agy.record_agy_thread(&agy_thread));
-        assert!(agy.agy_target(channel + 200).is_none());
+        assert!(agy.record_agy_thread(&agy_thread));
+        assert_eq!(
+            agy.agy_target(channel + 200).unwrap().logical_channel(),
+            channel
+        );
         activate(&agy, PEER_PANE);
-        assert!(health_reasons().contains(&format!("tui_o:provider_conflict:{channel}")));
+        assert!(!health_reasons().contains(&format!("tui_o:provider_conflict:{channel}")));
         assert_eq!(read_bytes(&pane_files), pane_bytes);
 
         let claude = boot("claude");

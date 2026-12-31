@@ -89,6 +89,12 @@ async fn follow_channel_selector(
     {
         return false;
     }
+    if super::super::terminal::clears::sync(pool, channel_id.get())
+        .await
+        .is_err()
+    {
+        return false;
+    }
     if matches!(
         follow_cached_selector(runtime, channel_id, rotation).await,
         CacheStep::Kept
@@ -153,6 +159,11 @@ pub async fn follow_pending_rotation_selector(
     tmux_session_name: &str,
 ) -> Option<String> {
     let rotation = dedupe::claude_session_rotation_for_tmux(tmux_session_name)?;
+    if let Some(pool) = &shared.pg_pool {
+        super::super::terminal::clears::sync(pool, channel_id.get())
+            .await
+            .ok()?;
+    }
     let step = follow_cached_selector(shared, channel_id, &rotation).await;
     matches!(step, CacheStep::New).then_some(rotation.new_session_id)
 }

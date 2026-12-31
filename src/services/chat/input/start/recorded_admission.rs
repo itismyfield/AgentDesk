@@ -51,8 +51,12 @@ pub fn ready_channel(
         Some((boot?.relay_target(channel)?, gate))
     })
     .ok_or("ACP writer target is unavailable")?;
-    resolve_recorded_seat(destination.get(), target.logical_channel())?
-        .ok_or("ACP recorded endpoint is unavailable")?;
+    resolve_recorded_seat(
+        destination.get(),
+        target.logical_channel(),
+        provider.as_str(),
+    )?
+    .ok_or("ACP recorded endpoint is unavailable")?;
     let root = crate::config::runtime_root().ok_or("ACP runtime root is unavailable")?;
     if !idle_scan_complete(&root) {
         return Err("ACP initial custody scan is pending");

@@ -5,8 +5,8 @@ import { buildConnectionSignalRows, connectionItems, connectionStatusRows, descr
 const onboarding = {
   completed: true, bot_restart_required: false, agent_count: 1, agents: [], draft_available: false, setup_mode: "rerun" as const,
   resume_state: "none" as const, completion_state: null, partial_apply: false, retry_recommended: false,
-  rerun_policy: null, bot_tokens: { provider: null, provider2: null, command: null, notify: null },
-  bot_providers: { provider: null, provider2: null },
+  rerun_policy: null, bot_tokens: { provider: null, provider2: null, provider3: null, command: null, notify: null },
+  bot_providers: { provider: null, provider2: null, provider3: null },
 };
 const tr = (ko: string) => ko;
 const ready = <T,>(data: T) => ({ data, isError: false, isPending: false });
@@ -17,7 +17,7 @@ const bot = (name: string, connected: boolean) => ({
 describe("connection status rows", () => {
   it("reports onboarding setup or live runtime health without false disconnected warnings", () => {
     const onboarded = connectionStatusRows(
-      ready<OnboardingConnectionStatus>({ ...onboarding, guild_id: "1", owner_id: "2", bot_providers: { provider: "claude", provider2: "codex" } }),
+      ready<OnboardingConnectionStatus>({ ...onboarding, guild_id: "1", owner_id: "2", bot_providers: { provider: "claude", provider2: "codex", provider3: null } }),
       ready<HealthResponse>({ status: "healthy", providers: [bot("claude", true), bot("codex", true)] }),
       tr,
     );

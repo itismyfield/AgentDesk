@@ -110,8 +110,8 @@ export function Step1BotConnection({
     <div className={stepBox}>
       <StepIntro headingRef={stepHeadingRef} title={tr("Discord 봇 연결", "Connect Discord Bots")}>
         {tr(
-          "AI 서비스 봇과 커맨드 봇을 하나씩은 연결해 주세요.",
-          "Connect at least one provider bot and the command bot.",
+          "AI 서비스 봇을 1~3개 연결하고 커맨드 봇을 하나 연결해 주세요. 봇마다 다른 토큰을 사용하세요.",
+          "Connect one to three provider bots and one command bot. Use a different token for each bot.",
         )}
       </StepIntro>
 
@@ -150,8 +150,8 @@ export function Step1BotConnection({
       >
         <p className="m-0 text-[13px] leading-5 break-keep text-[var(--fg-dim)]">
           {tr(
-            "메시지를 받으면 고른 AI 서비스를 실행하고 답변을 올려요.",
-            "Runs the chosen provider when a message arrives and posts the answer.",
+            "사용할 AI 서비스마다 봇을 하나씩 추가하세요. 첫 번째 봇의 AI가 기본으로 답해요. 채널에서 AI를 바꾸려면 서버에서 전환을 켜야 해요.",
+            "Add one bot per AI service. The first bot’s AI replies by default. Switching AI services in a channel requires the server setting to be enabled.",
           )}
         </p>
         {providerBots.map((bot, i) => (
@@ -198,7 +198,7 @@ export function Step1BotConnection({
             "Auto-configured: Send Messages, Read Message History, Manage Messages, Manage Threads, Create Public Threads, Send Messages in Threads",
           )}
         </Cap>
-        {providerBots.length < 2 && (
+        {providerBots.length < BOT_PROVIDERS.length && (
           <button type="button" disabled={validating}
             onClick={() => {
               const used = new Set(providerBots.map((bot) => bot.provider));
@@ -207,7 +207,9 @@ export function Step1BotConnection({
             }}
             className={cn(btnSmall, "self-start")}
           >
-            <Plus size={14} aria-hidden />{tr("두 번째 AI 서비스 봇", "Add second provider bot")}
+            <Plus size={14} aria-hidden />{providerBots.length === 1
+              ? tr("두 번째 AI 서비스 봇 추가", "Add second provider bot")
+              : tr("세 번째 AI 서비스 봇 추가", "Add third provider bot")}
           </button>
         )}
       </WizardSection>
@@ -273,8 +275,8 @@ export function Step1BotConnection({
         {!providerBotsReady || !commandReady ? (
           <Cap className="leading-[18px] break-keep">
             {tr(
-              "지금은 건너뛰어도 되지만, 필수 봇 두 개를 검증하고 초대해야 설정을 마칠 수 있어요.",
-              "You can skip this for now, but setup cannot finish until both required bots are validated and invited.",
+              "지금은 건너뛰어도 돼요. 설정을 마치려면 커맨드 봇과 추가한 모든 AI 서비스 봇을 검증하고 서버에 초대하세요.",
+              "You can skip this for now. To finish setup, validate and invite the command bot and every provider bot you added.",
             )}
           </Cap>
         ) : null}

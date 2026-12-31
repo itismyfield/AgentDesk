@@ -237,7 +237,7 @@ pub(super) async fn bind(
         let name = role.fallback_name.as_deref();
         let picked = asked
             .is_some_and(|key| key == id.to_string() || Some(key.trim_start_matches('#')) == name);
-        let endpoint = match thread_host::parent_policy(id) {
+        let endpoint = match thread_host::parent_policy_for(id, provider.as_str()) {
             PolicyHost::Hosted { endpoint, .. }
                 if endpoint.execution_node == original.node
                     && local.iter().any(|core| core.host == endpoint.host) =>
@@ -340,6 +340,7 @@ pub(super) async fn bind(
         window.store(&mut *tx, thread).await.map_err(unavailable)?;
     }
     let moved = TerminalMove {
+        provider: provider.as_str().into(),
         was_screen: false,
         host: host.as_str().into(),
         resume: Some(intent),
@@ -353,7 +354,7 @@ pub(super) async fn bind(
     {
         return Err(Refusal::new(503, "commit_unknown", error));
     }
-    thread_host::begin_switch(thread, host, moved.resume);
+    thread_host::begin_for(thread, host, moved.resume, None, moved.provider);
     (place.checked.as_ref())
         .filter(|thread| match provider {
             ProviderKind::Antigravity => {
@@ -563,10 +564,10 @@ async fn finish(
         withhold_hosted_execution(&record.owner.logical_key, Some(&record.execution_nonce));
     }
     thread_host::end_switch(id, false);
-    thread_host::note_live(id, None);
+    crate::services::session_host::surface_policy::note_provider_live(id, provider.as_str(), None);
     if let Some(boot) = cutover::boot_snapshot() {
         boot.retire_released(id);
-        boot.install_execution(id, None);
+        boot.observe_for(provider.as_str(), id, Ok(None));
     }
     Ok(())
 }

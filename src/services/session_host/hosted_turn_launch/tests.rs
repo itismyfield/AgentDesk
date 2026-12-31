@@ -101,7 +101,7 @@ pub struct Rig {
     _endpoint: HookEndpointGuard,
     _hosting: crate::services::provider_hosting::ForcedHosting,
     _forced: (ForcedSessionHosts, ForcedAdmission, Vec<TestEnvVarGuard>),
-    boot: crate::config::Config,
+    boot: Arc<crate::config::Config>,
     _db: TestPostgresDb,
     root: TestRuntimeRootGuard,
 }
@@ -206,7 +206,7 @@ impl Rig {
             hooks: broadcast::channel(16).0,
             _endpoint: hook_server::publish_hook_endpoint("http://127.0.0.1:9".into()),
             _forced: forced,
-            boot,
+            boot: Arc::new(boot),
             _hosting: hosting,
             _db: db,
             root,
@@ -362,6 +362,7 @@ impl Rig {
         append(&path, &[said]);
         let path = path.canonicalize().unwrap();
         let spoken = Range {
+            provider: String::new(),
             conversation: id.into(),
             from,
             to: Some(path.metadata().unwrap().len()),

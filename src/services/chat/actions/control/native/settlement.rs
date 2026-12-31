@@ -3,7 +3,8 @@ use crate::services::chat::host_defer_gate::host_decision_of;
 use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLookup, HostedRecord, HostedState,
+    HostedLookup,
+    record::{HostedExecution, HostedRecord, HostedState},
 };
 use crate::db::dispatched_sessions::rotation_selector::capture_selector_pg;
 use crate::domain::ids::ChannelId;
@@ -67,6 +68,41 @@ impl SharedData {
             let _ = route_clear(self, &self.provider, channel, true, None).await;
         }
     }
+}
+
+pub(in super::super) async fn pending_child(
+    lookup: HostedLookup,
+    channel: ChannelId,
+    idle: bool,
+) -> anyhow::Result<bool> {
+    let HostedLookup::Found(row) = lookup else {
+        return Ok(false);
+    };
+    let HostedRecord::Known(host) = row.record else {
+        return Ok(false);
+    };
+    if host.state != HostedState::Bound
+        || host.is_recorded()
+        || host.external().is_some()
+        || host.owner.provider != "claude"
+        || host.owner.channel_id != channel.get().to_string()
+    {
+        return Ok(false);
+    }
+    Ok(tokio::task::spawn_blocking(move || {
+        if crate::services::claude_tui::activity::pending_child(
+            &host.owner.logical_key,
+            channel.get(),
+            &host.execution_nonce,
+        ) {
+            return Ok(true);
+        }
+        if idle && let Some(run) = CoreExecution::of(&host) {
+            return run.has_command_session();
+        }
+        Ok(false)
+    })
+    .await??)
 }
 
 pub(in super::super) async fn route_clear(

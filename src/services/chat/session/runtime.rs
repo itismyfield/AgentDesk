@@ -184,7 +184,7 @@ pub async fn auto_restore_session(
     gateway: &TurnIo,
 ) -> Option<String> {
     let binding = Span::current("restore_binding");
-    let status = resolve_runtime_channel_binding_status(
+    let status = resolve_queued_channel_binding_status(
         shared.turn_io().as_ref().unwrap_or(gateway),
         &shared.provider,
         channel_id,
@@ -492,55 +492,57 @@ async fn apply_thread_bootstrap(
     session.channel_name = ch_name;
     session.category_name = cat_name;
     if let Some(wt_info) = restored_worktree {
-        let restored_path = wt_info.worktree_path.clone();
         let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] ↻ Restored thread worktree: {} (branch: {})",
-            wt_info.worktree_path,
-            wt_info.branch_name
-        );
+        let path = &wt_info.worktree_path;
+        let branch = &wt_info.branch_name;
+        tracing::info!("  [{ts}] ↻ Restored thread worktree: {path} (branch: {branch})");
+        session.current_path = Some(path.clone());
         session.worktree = Some(wt_info);
-        session.current_path = Some(restored_path.clone());
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!("  [{ts}] ↻ Bootstrapped thread session: {restored_path}");
         restore.defer("reused_worktree");
         return true;
     }
 
-    let effective_path = {
-        let provider_str = provider_kind.as_str().to_string();
-        let (repo, channel) = (parent_path.to_string(), ch.clone());
-        let git = Span::current("restore_git_worktree");
-        let created = tokio::task::spawn_blocking(move || {
-            create_git_worktree(&repo, &channel, &provider_str)
-        })
-        .await
-        .unwrap_or_else(|error| Err(format!("worktree task failed: {error}")));
-        git.defer(if created.is_ok() { "created" } else { "failed" });
-        match created {
-            Ok((wt_path, branch)) => {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] 🌿 Thread worktree created: {} (branch: {})",
-                    wt_path,
-                    branch
-                );
-                session.worktree = Some(WorktreeInfo {
-                    original_path: parent_path.to_string(),
-                    worktree_path: wt_path.clone(),
-                    branch_name: branch,
-                });
-                wt_path
-            }
-            Err(e) => {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!(
-                    "  [{ts}] ⚠ Thread worktree creation failed: {e}, falling back to parent path"
-                );
-                parent_path.to_string()
-            }
+    let (repo, channel, provider) = (parent_path.to_owned(), ch.clone(), provider_kind.clone());
+    let git = Span::current("restore_git_worktree");
+    let created = tokio::task::spawn_blocking(move || {
+        let result = create_git_worktree(&repo, &channel, provider.as_str());
+        if result.is_err()
+            && let Err(error) = crate::services::git::GitCommand::new()
+                .repo(&repo)
+                .env("LC_ALL", "C")
+                .args(["rev-parse", "--git-dir"])
+                .run_output()
+            && error.status_code() == Some(128)
+            && error
+                .stderr_text()
+                .starts_with("fatal: not a git repository (or any ")
+        {
+            return Ok(None);
+        }
+        result.map(Some)
+    })
+    .await
+    .unwrap_or_else(|error| Err(format!("worktree task failed: {error}")));
+    let ts = chrono::Local::now().format("%H:%M:%S");
+    let (effective_path, outcome) = match created {
+        Ok(Some((path, branch))) => {
+            tracing::info!("  [{ts}] 🌿 Thread worktree created: {path} (branch: {branch})");
+            session.worktree = Some(WorktreeInfo {
+                original_path: parent_path.to_owned(),
+                worktree_path: path.clone(),
+                branch_name: branch,
+            });
+            (path, "created")
+        }
+        Ok(None) => (parent_path.to_owned(), "parent"),
+        Err(e) => {
+            tracing::warn!(
+                "  [{ts}] ⚠ Thread worktree creation failed: {e}, falling back to parent path"
+            );
+            (parent_path.to_owned(), "failed")
         }
     };
+    git.defer(outcome);
     session.current_path = Some(effective_path.clone());
     let created_worktree = session.worktree.is_some();
     drop(data);
@@ -573,7 +575,6 @@ async fn apply_thread_bootstrap(
             }
         }
     }
-    let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!("  [{ts}] ↻ Bootstrapped thread session: {effective_path}");
     restore.defer(if created_worktree {
         "created_worktree"

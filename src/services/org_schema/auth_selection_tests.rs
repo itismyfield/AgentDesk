@@ -171,16 +171,30 @@ fn inherited_review_thread_launches_with_the_parent_providers_account() {
         "agents":{"owner":{"display_name":"Owner","provider":"claude","auth_profile":"first"}},
         "channels":{"by_id":{"820301":{"agent":"owner","provider":"codex","auth_profile":"second"}}}
     });
-    for (provider, profile) in [("claude", "first"), ("codex", "second")] {
+    for (provider, profile) in [
+        ("claude", "first"),
+        ("codex", "second"),
+        ("claude", "primary"),
+    ] {
         let path = home.join(".adk/profiles").join(provider).join(profile);
         std::fs::create_dir_all(&path).unwrap();
         org["provider_auth_profiles"][profile] =
             serde_json::json!({"provider":provider,"home":path});
     }
+    org["provider_auth_primary_profiles"] = serde_json::json!({"claude":"primary"});
     let path = crate::services::chat::runtime_store::org_schema_path().unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, serde_yaml::to_string(&org).unwrap()).unwrap();
     remember_thread_parent(820302.into(), 820301.into());
     let preview = preview_resume_launch_overlay(&ProviderKind::Codex, 820302, Some("owner"), None);
     assert_eq!(preview.unwrap().profile_id, "second");
+    let preview = preview_resume_launch_overlay(&ProviderKind::Claude, 820302, Some("owner"), None);
+    assert_eq!(preview.unwrap().profile_id, "primary");
+    let preview = preview_resume_launch_overlay(&ProviderKind::Codex, 820302, Some("owner"), None);
+    assert_eq!(preview.unwrap().profile_id, "second");
+    org["channels"]["by_id"]["820301"]["auth_profile"] = "first".into();
+    assert!(parse_org_schema(&org.to_string()).is_err());
+    org["channels"]["by_id"]["820301"]["auth_profile"] = "second".into();
+    org["agents"]["owner"]["auth_profile"] = "second".into();
+    assert!(parse_org_schema(&org.to_string()).is_err());
 }

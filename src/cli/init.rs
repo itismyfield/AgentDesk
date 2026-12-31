@@ -424,12 +424,14 @@ mod tests {
         let path = root.path().join("setup.yaml");
         let _config = root.set_value("AGENTDESK_CONFIG", path.to_str().unwrap());
         let mut saved = Config::default();
-        saved.discord.upsert_provider_bot(false, "sample", "codex");
+        saved
+            .discord
+            .upsert_provider_bot("provider", "sample", "codex");
         crate::config::save_to_path(&path, &saved).unwrap();
         let mut previous = saved.clone();
         previous
             .discord
-            .upsert_provider_bot(false, "previous", "codex");
+            .upsert_provider_bot("provider", "previous", "codex");
         for (boot, needs_restart) in [(saved, false), (Config::default(), true), (previous, true)] {
             let state = AppState {
                 config: boot.into(),

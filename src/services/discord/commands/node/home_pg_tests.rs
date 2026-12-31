@@ -463,6 +463,7 @@ mod movement_tests {
         if matches!(case, Engine) {
             use chat::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
             let engine = TerminalMove {
+                provider: String::new(),
                 was_screen: false,
                 host: HerdrCore.as_str().into(),
                 resume: None,
@@ -1569,10 +1570,14 @@ mod movement_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_open_thread_waiting_for_its_first_message_can_move_or_clear_pg() {
-        exercise(HerdrCore, Codex, 7930890, Some(7930891), Waiting).await;
-        exercise(Rex, Codex, 7930892, Some(7930893), Exited).await;
-        exercise(HerdrCore, Codex, 7930894, Some(7930895), TextClear).await;
-        exercise(Rex, Claude, 7930896, Some(7930897), Waiting).await;
+        for (host, provider, parent, scenario) in [
+            (HerdrCore, Codex, 7930890, Waiting),
+            (Rex, Codex, 7930892, Exited),
+            (HerdrCore, Codex, 7930894, TextClear),
+            (Rex, Claude, 7930896, Waiting),
+        ] {
+            Box::pin(exercise(host, provider, parent, Some(parent + 1), scenario)).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1812,6 +1817,8 @@ mod movement_tests {
         assert!(outbox::mark_done(pool, delivery, "worker").await.unwrap());
         assert_only_parent_cleared(pool, parent).await;
         let _id = local("mac-b");
+        config.cluster.instance_id = Some("mac-b".into());
+        let host_b = force_config_for_test(&config);
         let fresh = execution::tests::thread_admission(&fixture, parent + 19, "mac-b").await;
         answer(&shared, "mac-b", fresh, || {}).await;
         let waiting = execution::tests::thread_admission(&fixture, parent + 20, "mac-b").await;
@@ -1828,6 +1835,7 @@ mod movement_tests {
         let request = crate::services::cluster::intake_worker::test_executor::request(&late);
         let replay = chat::input::start::worker_replay_admission(&shared, &request, true);
         assert!(replay.await.is_some());
+        drop(host_b);
         drop(_id);
         cleanup::advance_pending(pool, "claude").await.unwrap();
         for id in [waiting, pending] {

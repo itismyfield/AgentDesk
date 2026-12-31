@@ -620,6 +620,16 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     insert(&pool, "owed-agent", Some(&channel.to_string()), None).await;
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let uri = "/agents/owed-agent/input-result?origin_id=G-owed";
+    let (_, _other) = hold_inputs(
+        crate::domain::provider::ProviderKind::Codex,
+        channel,
+        &[(54, "G-other")],
+    )
+    .await;
+    let (status, other) =
+        local_get(&app, "/agents/owed-agent/input-result?origin_id=G-other").await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(other["consumption"], "accepted");
 
     let persistence =
         QueuePersistenceContext::new(&crate::domain::provider::ProviderKind::Claude, "", None);

@@ -452,17 +452,18 @@ mod codex_context_window_tests {
     fn resolve_falls_back_to_documented_constant_when_cache_unusable() {
         assert_eq!(
             runtime::resolve_context_window_with(&ProviderKind::Codex, None),
-            CODEX_FALLBACK_CONTEXT_WINDOW
+            Some(CODEX_FALLBACK_CONTEXT_WINDOW)
         );
 
         assert_eq!(
             ProviderKind::Codex.default_context_window(),
-            CODEX_FALLBACK_CONTEXT_WINDOW
+            Some(CODEX_FALLBACK_CONTEXT_WINDOW)
         );
         assert_eq!(
             runtime::resolve_context_window_with(&ProviderKind::Codex, Some(123_456)),
-            123_456
+            Some(123_456)
         );
+        assert_eq!(ProviderKind::Antigravity.resolve_context_window(None), None);
     }
 
     #[test]
@@ -471,7 +472,7 @@ mod codex_context_window_tests {
         let empty_resolved = ProviderKind::Codex.resolve_context_window(Some(""));
         assert_eq!(none_resolved, empty_resolved);
 
-        assert!(none_resolved > 0);
+        assert!(none_resolved.is_some_and(|v| v > 0));
     }
 }
 

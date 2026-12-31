@@ -91,16 +91,40 @@ it("uses ASCII parts of a mixed-language custom name as its ID", async () => {
 });
 
 it("uses the same normalized tokens for validation, channel lookup and completion", async () => {
-  await render();
+  await render({
+    providerBots: [
+      { provider: "claude", token: " test-command ", botInfo: null },
+      { provider: "codex", token: "\ttest-command-2\n", botInfo: null },
+      { provider: "antigravity", token: " test-third\n", botInfo: null },
+    ],
+    channelAssignments: [{
+      agentId: "assistant", agentName: "Assistant", recommendedName: "help", channelId: "", channelName: "help",
+    }],
+  });
   await act(async () => { await actions.validateStep1(); await actions.fetchChannels(); await actions.handleComplete(); });
   expect(payloads("/api/onboarding/validate-token").map((value) => value.token))
-    .toEqual(["test-command", "test-command-2", "test-utility", "test-notify"]);
+    .toEqual(["test-command", "test-command-2", "test-third", "test-utility", "test-notify"]);
   expect(payloads("/api/onboarding/channels")).toEqual([{ token: "test-utility" }]);
   expect(payloads("/api/onboarding/complete")[0]).toMatchObject({
     engine: "rex",
     token: "test-command", provider_token_2: "test-command-2", provider_provider_2: "codex",
+    provider_token_3: "test-third", provider_provider_3: "antigravity",
+    channels: [{ role_id: "assistant", channel_name: "help" }],
     command_token: "test-utility", notify_token: "test-notify",
   });
+});
+
+it("rejects a third provider token reused by the command bot before submitting credentials", async () => {
+  const args = await render({
+    providerBots: [
+      { provider: "claude", token: "first", botInfo: null },
+      { provider: "codex", token: "second", botInfo: null },
+      { provider: "antigravity", token: "test-utility", botInfo: null },
+    ],
+  });
+  await act(async () => { await actions.validateStep1(); });
+  expect(args.setError).toHaveBeenLastCalledWith(expect.stringMatching(/different token/i));
+  expect(payloads("/api/onboarding/validate-token")).toHaveLength(0);
 });
 
 it("carries explicit secretary and general choices for each channel but omits legacy choices", async () => {

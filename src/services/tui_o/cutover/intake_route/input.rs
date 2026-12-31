@@ -52,7 +52,7 @@ pub fn transient_placement(
             (TransientIntake::GatewayLease, IntakeRoute::Gateway) => true,
             (TransientIntake::ExecutionRead, IntakeRoute::Hold(detail)) => {
                 super::super::boot_snapshot()
-                    .and_then(|s| s.execution(channel))
+                    .and_then(|s| s.execution_for(channel, provider))
                     .is_some_and(|view| view.permit.as_ref().err() == Some(detail))
             }
             _ => false,

@@ -27,7 +27,7 @@ pub struct GuildChannelAccess {
 type GuildChannels = for<'a> fn(
     u64,
     &'a str,
-    [Option<&'a str>; 4],
+    &'a [Option<&'a str>],
     Option<&'a str>,
     &'a str,
 ) -> BoxFuture<'a, Result<(Vec<GuildChannelAccess>, bool), String>>;
@@ -35,7 +35,7 @@ type GuildChannels = for<'a> fn(
 pub async fn guild_channel_access(
     id: u64,
     command: &str,
-    tokens: [Option<&str>; 4],
+    tokens: &[Option<&str>],
     notify: Option<&str>,
     denied: &str,
 ) -> Result<(Vec<GuildChannelAccess>, bool), String> {

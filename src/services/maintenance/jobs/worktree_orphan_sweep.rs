@@ -241,6 +241,11 @@ pub async fn fetch_resumable_cwds(pool: &PgPool) -> Result<HashSet<String>> {
            AND COALESCE(last_heartbeat, created_at) >= NOW() - INTERVAL '30 days'
          ORDER BY COALESCE(channel_id, thread_channel_id, session_key),
                   COALESCE(last_heartbeat, created_at) DESC)
+         UNION SELECT tree->>'cwd' FROM (
+             SELECT (CASE WHEN setting_name='channel_ai' THEN value::jsonb END)->'worktree' AS tree
+             FROM kv_meta WHERE setting_name='channel_ai'
+         ) t WHERE NULLIF(tree->>'cwd','') IS NOT NULL AND tree->>'busy' IS DISTINCT FROM 'true'
+               AND (tree->>'at')::bigint >= EXTRACT(EPOCH FROM NOW() - INTERVAL '30 days')
          UNION SELECT r.evidence->>'cwd' FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
          WHERE r.evidence->>'cwd' IS NOT NULL AND (r.state <> 'settled' OR i.status NOT IN ('done','cancelled'))",
     )

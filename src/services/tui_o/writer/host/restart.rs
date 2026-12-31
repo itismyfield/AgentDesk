@@ -292,7 +292,6 @@ impl<I: HostIo> Hosted<'_, I> {
             self.runtime_root,
             self.channel,
             cause.unsent.as_ref(),
-            accepts_writer,
         ))
     }
 
@@ -336,12 +335,7 @@ impl<I: HostIo> Hosted<'_, I> {
             );
             unless_stopped(&self.stopping, tokio::time::sleep(wait)).await?;
             let phase = self.boot.attempt(attempt).phase("recover");
-            let recovered = recover(
-                self.runtime_root,
-                self.channel,
-                cause.unsent.as_ref(),
-                accepts_writer,
-            );
+            let recovered = recover(self.runtime_root, self.channel, cause.unsent.as_ref());
             phase.finish(if recovered.is_ok() { "ok" } else { "held" });
             match recovered {
                 Err(error) if error.transient => {

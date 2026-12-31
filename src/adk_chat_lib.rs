@@ -560,10 +560,7 @@ pub mod services {
         pub use session_notice::input_notice::input_notice_content;
         use session_runtime::DiscordSession;
 
-        use settings::{
-            RoleBinding, load_last_session_path_async,
-            validate_bot_channel_routing_with_provider_channel,
-        };
+        use settings::{RoleBinding, load_last_session_path_async};
         pub use settings::{
             load_discord_bot_launch_configs, resolve_discord_bot_provider,
             resolve_discord_token_by_hash,

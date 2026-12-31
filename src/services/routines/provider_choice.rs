@@ -49,6 +49,12 @@ impl AgentProviderChannels {
         preferred: Option<&ProviderKind>,
     ) -> Option<(ProviderKind, String)> {
         let matches = |channel: &str| channel_snowflake(channel) == Some(parent);
+        if let Some(channel) = self.bindings.switchable_channel().filter(|id| matches(id)) {
+            return self
+                .bindings
+                .provider_for_request(preferred, matches)
+                .map(|provider| (provider, channel.to_owned()));
+        }
         let mut owners: Vec<(ProviderKind, String)> = Vec::new();
         let mut own = |provider: ProviderKind, channel: &str| {
             if !owners.iter().any(|(prior, _)| prior == &provider) {

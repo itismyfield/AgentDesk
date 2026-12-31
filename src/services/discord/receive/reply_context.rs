@@ -299,6 +299,59 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn explicit_reply_quotes_the_target_even_before_clear_pg() -> anyhow::Result<()> {
+        use crate::db::session_transcripts::{
+            clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
+        };
+        use crate::services::chat::terminal::relay_e2e::discord_mock as mock;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = ChannelId::new(mock::CHANNEL_ID);
+        let pg = Some(&pool);
+        record_recent_context_boundary(pg, &channel.to_string(), &CLEARED).await?;
+        let old = mock::CHANNEL_ID + 1;
+        let new = (chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000) << 22;
+        let state = mock::DiscordMockState::new();
+        state.seed_history_message(mock::history_message_json(old, "cleared-walnut", false));
+        state.seed_history_message(mock::history_message_json(new - 1, "late-before", true));
+        state.seed_history_message(mock::history_message_json(new, "fresh-apricot", false));
+        let (proxy, gateway, server) = mock::start(state).await;
+        let ctx = mock::serenity_context(proxy, gateway).await;
+        let reply = |target, bot| -> serde_json::Result<serenity::Message> {
+            let mut message = mock::history_message_json(new + 2, "current", false);
+            message["message_reference"] = serde_json::json!({
+                "type":0, "channel_id":channel.to_string(), "message_id":format!("{target}")
+            });
+            message["referenced_message"] = mock::history_message_json(target, "target", bot);
+            serde_json::from_value(message)
+        };
+        let quote = |msg| build_reply_context(&ctx.http, channel, msg);
+        let old_reply = reply(old, false)?;
+        let original = quote(&old_reply).await.unwrap();
+        assert!(original.contains("target"), "{original}");
+        let card = reply(new + 1, true)?;
+        let text = quote(&card).await.unwrap();
+        assert!(
+            text.contains("target") && text.contains("fresh-apricot"),
+            "selected notification missing: {text}"
+        );
+        assert!(
+            text.contains("cleared-walnut") && text.contains("late-before"),
+            "{text}"
+        );
+        let mut stale = reply(new + 1, true)?;
+        stale.referenced_message.as_mut().unwrap().message_reference =
+            old_reply.message_reference.clone();
+        let quoted = quote(&stale).await.unwrap();
+        assert!(quoted.contains("target"), "{quoted}");
+        server.abort();
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn the_message_that_opened_a_thread_is_quoted_and_a_missing_one_is_skipped() {
         use crate::services::chat::terminal::relay_e2e::discord_mock;
         let parent = ChannelId::new(discord_mock::CHANNEL_ID);
