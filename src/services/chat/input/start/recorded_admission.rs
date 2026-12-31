@@ -1,5 +1,7 @@
 use super::{ChannelId, ProviderKind, SharedData};
-use crate::services::session_host::surface_policy::uses_relay;
+use crate::services::session_host::{
+    surface_policy::uses_relay, thread_host::resolve_recorded_seat,
+};
 use crate::services::tui_o::store::agy_spool::AgyTarget;
 use crate::services::{
     chat::agy_delivery::idle_scan_complete,
@@ -49,11 +51,11 @@ pub fn ready_channel(
         Some((boot?.relay_target(channel)?, gate))
     })
     .ok_or("ACP writer target is unavailable")?;
-    crate::services::turn_host::recorded_seat(
+    resolve_recorded_seat(
         destination.get(),
         target.logical_channel(),
         provider.as_str(),
-    )
+    )?
     .ok_or("ACP recorded endpoint is unavailable")?;
     let root = crate::config::runtime_root().ok_or("ACP runtime root is unavailable")?;
     if !idle_scan_complete(&root) {

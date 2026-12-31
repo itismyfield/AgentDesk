@@ -203,7 +203,14 @@ pub async fn for_key(
         })
     };
     if thread_host::allows_direct(channel_id) && surface_policy::uses_relay(provider, channel_id) {
-        return unsupported();
+        return match thread_host::parent_policy(channel_id) {
+            thread_host::PolicyHost::Unknown(reason) => {
+                TurnHost::Refused(HostedRefusal::HostedRowUnreadable {
+                    detail: reason.into(),
+                })
+            }
+            _ => unsupported(),
+        };
     }
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, mode, true).await;
     if *provider == ProviderKind::Antigravity {
