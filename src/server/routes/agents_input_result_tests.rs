@@ -1199,6 +1199,9 @@ async fn remote_delegation(stop: bool) {
                 "/api/automations/control",
                 axum::routing::post(control_automations),
             )
+            .layer(axum::Extension(
+                crate::api_caller_observability::DashboardAction,
+            ))
             .with_state(caller.clone());
         let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = http.local_addr().unwrap().port();
