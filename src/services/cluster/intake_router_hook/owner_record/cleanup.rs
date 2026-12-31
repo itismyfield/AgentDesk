@@ -251,7 +251,7 @@ pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<bool, sqlx
         }
     }
     let eligible = custody::PROJECT_ALLOWS_DELIVERY;
-    let heads:Vec<(i64,String,String,i64)>=sqlx::query_as(&format!(
+    let heads: Vec<(i64, String, String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT d.id,d.target_instance_id,o.owner_instance_id,o.generation FROM intake_outbox d
          JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id
            AND o.status='active' AND o.generation=d.routing_wait_owner_generation AND o.owner_instance_id=d.target_instance_id
@@ -259,8 +259,10 @@ pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<bool, sqlx
            AND {eligible}
            AND NOT EXISTS(SELECT 1 FROM intake_outbox h WHERE h.provider=d.provider AND h.channel_id=d.channel_id AND h.routing_state='held' AND h.id<d.id)
            AND EXISTS(SELECT 1 FROM intake_session_owners history WHERE history.provider=d.provider AND history.raw_channel_id=d.channel_id AND history.routing_cleanup IS NOT NULL)
-         ORDER BY d.id LIMIT 32"))
-        .bind(provider).fetch_all(pool).await?;
+         ORDER BY d.id LIMIT 32")))
+    .bind(provider)
+    .fetch_all(pool)
+    .await?;
     for (id, target, owner, generation) in heads {
         custody::promote(
             pool,
@@ -271,17 +273,20 @@ pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<bool, sqlx
         )
         .await?;
     }
-    let planned:Vec<(i64,String,Option<String>,Option<i64>)>=sqlx::query_as(&format!(
+    let planned: Vec<(i64, String, Option<String>, Option<i64>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT d.id,d.target_instance_id,o.owner_instance_id,o.generation FROM intake_outbox d
          LEFT JOIN LATERAL (SELECT owner_instance_id,generation,status,project_handoff_id FROM intake_session_owners x
            WHERE x.provider=d.provider AND x.raw_channel_id=d.channel_id ORDER BY generation DESC LIMIT 1) o ON TRUE
          WHERE d.provider=$1 AND d.routing_state='held' AND d.routing_plan->>'target'=d.target_instance_id
-           AND (o.status IS DISTINCT FROM 'active' OR o.owner_instance_id=d.target_instance_id)
-           AND {eligible}
+           AND (o.status IS DISTINCT FROM 'active'
+                OR (o.owner_instance_id=d.target_instance_id AND {eligible}))
            AND NOT EXISTS(SELECT 1 FROM intake_outbox h WHERE h.provider=d.provider AND h.channel_id=d.channel_id AND h.routing_state='held' AND h.id<d.id)
            AND NOT EXISTS(SELECT 1 FROM intake_session_owners history WHERE history.provider=d.provider AND history.raw_channel_id=d.channel_id AND history.routing_cleanup IS NOT NULL)
-         ORDER BY d.id LIMIT 32"))
-        .bind(provider).fetch_all(pool).await?;
+         ORDER BY d.id LIMIT 32")))
+        .bind(provider)
+        .fetch_all(pool)
+        .await?;
     for (id, target, owner, generation) in planned {
         custody::promote(
             pool,
