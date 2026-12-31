@@ -8,7 +8,7 @@ const MAX_QUESTION_UTF16: usize = 32_768;
 const MAX_REGISTRATION_BYTES: usize = 65_536;
 pub const PULL_RECEIPT: &str = "remote_agent.pull_receipt";
 pub const PULL_PROGRESS: &str = "remote_agent.pull_progress";
-const PULL_RECEIPT_SUFFIX: &str = "이 다음에 확인할 때 가져가요(10분마다).";
+const PULL_RECEIPT_PREFIX: &str = "다음에 확인할 때 가져가요(10분마다). 받는 곳: ";
 pub const PICKED_UP: &str = "가져갔어요. 답을 기다리고 있어요.";
 pub(super) const MAX_REPLY_UTF16: usize = 8000;
 const CALL_FIELDS: &str = "request_id,service,reply_text AS reply,deadline_at,
@@ -104,7 +104,7 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
                             && crate::utils::redact::redact_known_secrets(name) == *name
                     })
                     .unwrap_or_else(|| display_name(&row));
-                let notice = format!("{name}{PULL_RECEIPT_SUFFIX}");
+                let notice = format!("{PULL_RECEIPT_PREFIX}{name}");
                 queue_pull_display(&mut tx, &row, PULL_RECEIPT, &notice).await;
             }
         }
@@ -385,7 +385,7 @@ async fn registered_display_name(
         .bind(row.request_id).bind(PULL_RECEIPT).fetch_optional(&mut **tx).await?;
     Ok(text
         .as_deref()
-        .and_then(|text| text.strip_suffix(PULL_RECEIPT_SUFFIX))
+        .and_then(|text| text.strip_prefix(PULL_RECEIPT_PREFIX))
         .unwrap_or_else(|| display_name(row))
         .to_owned())
 }
@@ -443,7 +443,7 @@ async fn settle(
     {
         let name = registered_display_name(tx, row).await?;
         format!(
-            "{name}가 확인하러 오지 않아 전하지 못했어요. 앱이 켜져 있는지 보고 다시 보내 주세요."
+            "{name}에서 확인하러 오지 않아 전하지 못했어요. 앱이 켜져 있는지 보고 다시 보내 주세요."
         )
     } else {
         String::new()
@@ -717,7 +717,8 @@ async fn progress_notice(
     text: &str,
     confirmed: bool,
 ) -> Result<(), Error> {
-    let notice = if confirmed && remote_agents::is_pull(&row.service) {
+    let picked_up = confirmed && remote_agents::is_pull(&row.service);
+    let notice = if picked_up {
         if row.state != "progress" {
             queue_pull_display(tx, row, PULL_PROGRESS, PICKED_UP).await;
         }
@@ -729,6 +730,7 @@ async fn progress_notice(
         notice.map(|id| (digest(text), id)).into_iter().unzip();
     sqlx::query(
         "UPDATE remote_agent_requests SET state=CASE WHEN $4 THEN 'progress' ELSE state END,
+          collected_at=CASE WHEN $5 THEN coalesce(collected_at,clock_timestamp()) ELSE collected_at END,
           wake_accepted=wake_accepted OR $4, progress_digests=progress_digests||$2::text[],
           progress_outbox_ids=progress_outbox_ids||$3::bigint[] WHERE request_id=$1",
     )
@@ -736,6 +738,7 @@ async fn progress_notice(
     .bind(hashes)
     .bind(ids)
     .bind(confirmed)
+    .bind(picked_up)
     .execute(&mut **tx)
     .await?;
     Ok(())

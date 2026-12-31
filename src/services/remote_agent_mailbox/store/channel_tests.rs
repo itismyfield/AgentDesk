@@ -159,7 +159,7 @@ async fn channel_wait_and_expiry_pg() {
         posted(&pool).await,
         [(
             "channel:23".into(),
-            "fixture-reader이 다음에 확인할 때 가져가요(10분마다).".into()
+            "다음에 확인할 때 가져가요(10분마다). 받는 곳: fixture-reader".into()
         )]
     );
     let receipt: i64 = sqlx::query_scalar(
@@ -195,6 +195,16 @@ async fn channel_wait_and_expiry_pg() {
     let mut reply = final_reply(id, "picked up");
     reply.kind = Kind::PickleProgress;
     assert_eq!(receive(&pool, &m, reply).await, Err(Error::Denied));
+    let collected_at = || async {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT collected_at FROM remote_agent_requests WHERE request_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(collected_at().await, None);
     let reply = || Reply {
         request_id: id,
         kind: Kind::PickleFinal,
@@ -211,6 +221,7 @@ async fn channel_wait_and_expiry_pg() {
     )
     .await
     .unwrap();
+    let first_pickup = collected_at().await.expect("first pickup time");
     receive(
         &pool,
         &m,
@@ -221,6 +232,7 @@ async fn channel_wait_and_expiry_pg() {
     )
     .await
     .unwrap();
+    assert_eq!(collected_at().await, Some(first_pickup));
     let pending = posted(&pool).await;
     assert_eq!(pending.len(), 2);
     assert_eq!(pending[1], ("channel:23".into(), PICKED_UP.into()));
@@ -290,7 +302,7 @@ async fn channel_wait_and_expiry_pg() {
     let disposition: Vec<(String,String,String)> = sqlx::query_as("SELECT r.discord_message_id,r.state,o.content FROM remote_agent_requests r JOIN message_outbox o ON o.id=r.outbox_id WHERE r.request_id IN ($1,$2) ORDER BY r.discord_message_id")
         .bind(untouched).bind(together).fetch_all(&pool).await.unwrap();
     assert_eq!(disposition, [
-        ("202".into(),"timed_out".into(),"fixture-reader가 확인하러 오지 않아 전하지 못했어요. 앱이 켜져 있는지 보고 다시 보내 주세요.".into()),
+        ("202".into(),"timed_out".into(),"fixture-reader에서 확인하러 오지 않아 전하지 못했어요. 앱이 켜져 있는지 보고 다시 보내 주세요.".into()),
         ("203".into(),"final".into(),"answer".into()),
     ]);
     let (tx, terminal) = lock_pull_display(&pool, receipt).await.unwrap().unwrap();

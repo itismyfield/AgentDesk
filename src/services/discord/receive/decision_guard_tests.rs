@@ -681,7 +681,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             let posts=ops.iter().filter(|(method,_,_)|method=="POST").collect::<Vec<_>>();
             assert_eq!(posts.len(),1);
             assert_eq!(posts[0].2["message_reference"]["message_id"],(id+100).to_string());
-            assert!(posts[0].2["content"].as_str().unwrap().contains("fixture이 다음에 확인할 때 가져가요(10분마다)."));
+            assert!(posts[0].2["content"].as_str().unwrap().contains("다음에 확인할 때 가져가요(10분마다). 받는 곳: fixture"));
             assert!(ops.iter().any(|(method,path,_)|method=="PUT" && path.contains(&format!("/{}/reactions/",id+100)) && path.to_ascii_uppercase().contains("%F0%9F%93%AC")));
         }
         for _ in 0..2 {
