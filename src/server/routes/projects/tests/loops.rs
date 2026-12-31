@@ -2136,22 +2136,16 @@ async fn project_session_failure_rechecks_login_and_starts_the_live_account_pg()
 }
 
 #[tokio::test]
-async fn project_login_wait_tells_the_stage_thread_once_without_account_details_pg() {
+async fn project_login_wait_tells_each_project_per_outage_once_without_account_details_pg() {
     use crate::services::cswap::CswapService;
     let mut world = World::open().await;
     let (_fake, exe, ids) = fake_project_accounts(&world);
     let service = CswapService::global();
+    login_sample(&exe, &ids, "relogin_required", 100);
     service.switch_account("fixture").await.unwrap();
-    login_sample(&exe, &ids, "ok", 20);
     world.project("code", thread()).await;
     world.add("code", "fix", "초안").await;
     let config = crate::config::snapshot().unwrap();
-    tick_engine(&world, Some(world.bots()))
-        .tick(&config)
-        .await
-        .unwrap();
-    login_sample(&exe, &ids, "relogin_required", 100);
-    service.switch_account("fixture").await.unwrap();
     world.add("code", "later", "초안").await;
     for _ in 0..5 {
         tick_engine(&world, Some(world.bots()))
@@ -2164,22 +2158,15 @@ async fn project_login_wait_tells_the_stage_thread_once_without_account_details_
     let text = item["pending"]["text"].as_str().unwrap();
     assert!(text.starts_with("다시 로그인해야 해요"));
     assert!(text.contains("컴퓨터") && !text.contains("한도"));
-    let runs = world.runs(&item).await;
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0]["outcome"], "not_started");
-    let thread = runs[0]["evidence"]["thread_id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let posts = world.discord.successful_requests_for(thread);
-    assert_eq!(
-        posts
-            .iter()
-            .filter(|p| p.contains("다시 로그인해야 해요"))
-            .count(),
-        1
-    );
+    assert!(world.runs(&item).await.is_empty());
+    let notices = || {
+        sqlx::query_scalar::<_, String>(
+        "SELECT content FROM message_outbox WHERE target='channel:4242' AND content LIKE '%다시 로그인%'"
+    ).fetch_all(&world.site.pool)
+    };
+    let posts = notices().await.unwrap();
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].to_lowercase().contains("claude") && posts[0].contains("컴퓨터"));
     for id in &ids {
         assert!(!text.contains(id) && posts.iter().all(|p| !p.contains(id)));
     }
@@ -2187,6 +2174,20 @@ async fn project_login_wait_tells_the_stage_thread_once_without_account_details_
     assert_eq!(later["pending"]["reason"], "provider_login");
     assert!(world.runs(&later).await.is_empty());
     assert!(world.quiet());
+    login_sample(&exe, &ids, "ok", 20);
+    service.switch_account("fixture").await.unwrap();
+    tick_engine(&world, Some(world.bots()))
+        .tick(&config)
+        .await
+        .unwrap();
+    login_sample(&exe, &ids, "relogin_required", 100);
+    service.switch_account("fixture").await.unwrap();
+    world.add("code", "again", "초안").await;
+    tick_engine(&world, Some(world.bots()))
+        .tick(&config)
+        .await
+        .unwrap();
+    assert_eq!(notices().await.unwrap().len(), 2);
     service.switch_account("fixture").await.unwrap();
     world.site.close().await;
 }
