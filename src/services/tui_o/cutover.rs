@@ -518,9 +518,15 @@ pub mod test_override {
         force_snapshot(snapshot)
     }
 
-    pub fn shared_channels() -> impl FnOnce() -> ChannelsGuard + Send + 'static {
+    pub fn shared_channels() -> impl Fn() -> ChannelsGuard + Send + Sync + 'static {
         let snapshot = CHANNELS.with(|cell| cell.borrow().clone());
-        move || force_snapshot(snapshot.expect("channels are forced on this thread"))
+        move || {
+            force_snapshot(
+                snapshot
+                    .clone()
+                    .expect("channels are forced on this thread"),
+            )
+        }
     }
 
     fn force_snapshot(snapshot: BootChannels) -> ChannelsGuard {

@@ -376,8 +376,13 @@ async fn resolve(
         (Some(ThreadLaunch::Unconfigured), None) => Ok(None),
         _ => read_row(pool, session_key).await,
     };
-    let launch =
-        preflight.unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
+    let launch = preflight.unwrap_or_else(|| {
+        let facts = match session_key {
+            Some(_) => facts.with_observation(session_key, &row),
+            None => facts.with_unresolved_key(&row),
+        };
+        facts.judge(provider)
+    });
     match launch {
         ThreadLaunch::Hosted { endpoint, kind } => {
             if let Err(refusal) = check_placement(&row, &endpoint) {
