@@ -339,7 +339,18 @@ pub async fn handle_event(
             }
             if observation.validate(receiver,&*data.shared.settings.read().await,Some(false)).is_err(){return Ok(())}
             let stop = actions::text_command_match::is_stop_command(new_message.content.trim());
-            let selected = data.selected(channel_id, observation.effective_channel_id(), stop, Some(new_message.id.get())).await?;
+            let mut selected = data.selected(channel_id, observation.effective_channel_id(), stop, Some(new_message.id.get())).await?;
+            if matches!(&handoff, http::Handoff::Ordinary) && !stop {
+                let route = gate::resolve_automatic_input(
+                    receiver_data, selected.as_ref().unwrap_or(receiver_data), ctx,
+                    &observation, &roles, new_message, position.as_ref(),
+                ).await?;
+                if let Some(route) = route {
+                    use crate::services::chat::models::auto::ConversationRoute;
+                    if matches!(route, ConversationRoute::Stale) { return Ok(()); }
+                    selected = receiver_data.selected(channel_id, observation.effective_channel_id(), false, Some(new_message.id.get())).await?;
+                }
+            }
             let data=selected.as_ref().unwrap_or(data);
             let mut dispatch_ctx;
             let (ctx,current_bot_id)=if selected.is_some(){

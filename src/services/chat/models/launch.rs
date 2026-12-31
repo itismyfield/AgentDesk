@@ -210,6 +210,33 @@ fn runtime_model_for_turn(
     }
 }
 
+pub async fn auto_assignment_defaults(
+    pool: Option<&sqlx::PgPool>,
+    channel_id: ChannelId,
+    provider: &ProviderKind,
+    discord_human: bool,
+) -> anyhow::Result<Option<(Option<String>, Option<String>)>> {
+    let Some(pool) = pool.filter(|_| discord_human) else {
+        return Ok(None);
+    };
+    let Some(assignment) =
+        crate::db::agents::auto_channel_assignment(pool, channel_id.get()).await?
+    else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        &assignment.provider == provider,
+        "automatic channel assignment belongs to another provider"
+    );
+    let specified = |value: String| {
+        (!value.is_empty() && !value.eq_ignore_ascii_case("default")).then_some(value)
+    };
+    Ok(Some((
+        specified(assignment.model),
+        specified(assignment.effort),
+    )))
+}
+
 pub async fn resolve_model_for_turn(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
