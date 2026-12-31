@@ -9,6 +9,7 @@ use serde::Deserialize;
 use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::relay::launch::last_model_options;
 
+pub mod auto;
 pub(super) mod bounded_cache_file;
 mod claude;
 pub mod effort;
@@ -180,6 +181,20 @@ pub fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
             .collect(),
         ProviderKind::Unsupported(_) => Vec::new(),
     }
+}
+
+fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntry> {
+    known_models(provider).into_iter().filter(|entry| {
+        is_valid_discord_select_option_value(&entry.value)
+            && !entry.value.trim().is_empty()
+            && !entry.value.contains(char::is_control)
+            && ![&entry.value, &entry.label].iter().any(|name| {
+                let name = name.to_ascii_lowercase();
+                ["haiku", "luna", "helium"]
+                    .into_iter()
+                    .any(|family| name.contains(family))
+            })
+    })
 }
 
 pub fn record_current_claude_model_answer(
