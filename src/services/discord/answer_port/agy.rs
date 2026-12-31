@@ -82,6 +82,15 @@ fn post_result(outcome: PostOutcome, action: &str) -> Post {
 }
 
 impl Transport for GatewayPort {
+    async fn answer_display(
+        &self,
+        channel: u64,
+        turn: Option<(i64, i64)>,
+        text: &str,
+    ) -> Option<String> {
+        DiscordPort::answer_display(self, channel, turn, text).await
+    }
+
     fn recorded_answer(&self, channel: u64, start_ms: i64, posted: Option<PostedAnswer>) {
         self.answer_event(channel, start_ms, posted);
     }

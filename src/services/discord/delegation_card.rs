@@ -34,18 +34,27 @@ fn fit(text: &str, limit: usize, url: &str) -> String {
 }
 
 fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value {
+    let start = state["start"].as_i64().unwrap_or_default();
+    let done = state["done"].as_i64();
+    let duration = done.map(|end| {
+        let seconds = end.saturating_sub(start).max(0);
+        format!("{}분 {}초", seconds / 60, seconds % 60)
+    });
     let Some(origin) = origin else {
         let phase = state["phase"].as_str().unwrap_or_default();
         let (label, color) = match phase {
             "success" => ("끝남", "완료"),
+            "cancelled" => ("중단", "중단"),
             "failed" => ("실패", "실패"),
             _ => ("실행 중", "진행 중"),
         };
         let mut text = format!(
-            "### {}\n**{label}** · <t:{}:f>",
-            state["title"].as_str().unwrap_or_default(),
-            state["start"].as_i64().unwrap_or_default()
+            "### {}\n**{label}** · <t:{start}:t>",
+            state["title"].as_str().unwrap_or_default()
         );
+        if let Some(elapsed) = duration {
+            text.push_str(&format!(" · {elapsed}"));
+        }
         if let Some(description) = state["description"].as_str().filter(|s| !s.is_empty()) {
             text.push_str(&format!("\n{description}"));
         }
@@ -73,15 +82,10 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
             &text, color, parts
         ));
     };
-    let start = state["start"].as_i64().unwrap_or_default();
-    let done = state["done"].as_i64();
-    let elapsed = match (done, state["next_check_at_ms"].as_i64()) {
+    let elapsed = match (duration, state["next_check_at_ms"].as_i64()) {
         (None, Some(at)) if state["overdue"] == true => format!("<t:{}:R> 만료", at / 1000),
         (None, _) => format!("<t:{start}:R> 시작"),
-        (Some(end), _) => {
-            let seconds = (end - start).max(0);
-            format!("{}분 {}초", seconds / 60, seconds % 60)
-        }
+        (Some(elapsed), _) => elapsed,
     };
     let (label, color, default_action) = card_status(state);
     let stage = request_stage_label(state);
@@ -425,12 +429,15 @@ async fn routine_card_post(
             let text = payload["components"][0]["components"][0]["content"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("routine card content unavailable"))?;
+            let time = format!("\n**실행 중** · <t:{}:", state["start"]);
+            let legacy = crate::domain::outbound::alert_origin::legacy_mailbox_content(text)
+                .replacen(&format!("{time}t>"), &format!("{time}f>"), 1);
             match reconcile_post(
                 http,
                 channel,
                 nonce,
                 Some(bot),
-                &content_hash(text),
+                &[&content_hash(text), &content_hash(&legacy)],
                 started,
             )
             .await
@@ -456,6 +463,10 @@ async fn routine_card_terminal(
     pool: &sqlx::PgPool,
     state: &Value,
 ) -> anyhow::Result<Option<Value>> {
+    use chrono::{DateTime, Utc};
+
+    type RoutineRunRow = (String, bool, Option<DateTime<Utc>>, DateTime<Utc>);
+
     let Some(channel) = state["channel"].as_u64() else {
         return Ok(None);
     };
@@ -465,6 +476,8 @@ async fn routine_card_terminal(
     if agent.is_empty() || origin.is_empty() || provider.is_empty() {
         return Ok(None);
     }
+    let cancelled =
+        |done: i64| json!({"phase":"cancelled","done":done,"failure_reason":"실행이 중단됐어요."});
     if let Some(receipt) =
         crate::db::turns::find_agent_input_receipt(pool, origin, agent, &[channel.to_string()])
             .await?
@@ -472,21 +485,26 @@ async fn routine_card_terminal(
         && receipt.provider.as_deref() == Some(provider)
         && receipt.terminal_confirmed_at.timestamp() >= state["start"].as_i64().unwrap_or(i64::MAX)
     {
+        let done = receipt.terminal_confirmed_at.timestamp();
         return Ok(Some(match receipt.terminal_outcome.as_str() {
-            "completed" => json!({"phase":"success"}),
-            "cancelled" => json!({"phase":"failed","failure_reason":"실행이 중단됐어요."}),
+            "completed" => json!({"phase":"success","done":done}),
+            "cancelled" => cancelled(done),
             "retained" => {
-                json!({"phase":"failed","failure_reason":"실행을 마치지 못하고 보관됐어요."})
+                json!({"phase":"failed","done":done,"failure_reason":"실행을 마치지 못하고 보관됐어요."})
             }
-            _ => json!({"phase":"failed","failure_reason":"AI 실행을 마치지 못했어요."}),
+            _ => {
+                json!({"phase":"failed","done":done,"failure_reason":"AI 실행을 마치지 못했어요."})
+            }
         }));
     }
-    let run: Option<(String, bool, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
-        "SELECT rr.status, CASE WHEN rr.status='interrupted' THEN
+    let run: Option<RoutineRunRow> = sqlx::query_as(
+        "SELECT CASE WHEN rr.status='skipped' AND rr.result_json->>'reason'='stopped'
+            THEN 'cancelled' ELSE rr.status END, CASE WHEN rr.status='interrupted' THEN
             COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false)
             AND r.status='enabled' AND r.next_due_at IS NOT NULL
           ELSE rr.next_retry_at IS NOT NULL END,
-          CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN r.updated_at END
+          CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN r.updated_at END,
+          COALESCE(rr.finished_at, rr.updated_at)
          FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
          WHERE rr.id=$1 OR (rr.routine_id=(SELECT routine_id FROM routine_runs WHERE id=$1)
             AND rr.run_spec->>'input_origin'=$2) ORDER BY rr.started_at DESC LIMIT 1",
@@ -496,7 +514,10 @@ async fn routine_card_terminal(
     .fetch_optional(pool)
     .await?;
     Ok(match run {
-        Some((status, false, paused_at))
+        Some((status, false, _, done)) if status == "cancelled" => {
+            Some(cancelled(done.timestamp()))
+        }
+        Some((status, false, paused_at, done))
             if matches!(status.as_str(), "failed" | "interrupted" | "skipped") =>
         {
             let reason = if let Some(paused_at) = paused_at {
@@ -513,11 +534,11 @@ async fn routine_card_terminal(
             } else {
                 "예약 실행을 시작하거나 마치지 못했어요.".to_owned()
             };
-            Some(json!({"phase":"failed","failure_reason":reason}))
+            Some(json!({"phase":"failed","done":done.timestamp(),"failure_reason":reason}))
         }
-        None => {
-            Some(json!({"phase":"failed","failure_reason":"예약 실행 기록을 확인하지 못했어요."}))
-        }
+        None => Some(
+            json!({"phase":"failed","done":Utc::now().timestamp(),"failure_reason":"예약 실행 기록을 확인하지 못했어요."}),
+        ),
         _ => None,
     })
 }

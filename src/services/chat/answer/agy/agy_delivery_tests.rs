@@ -697,6 +697,47 @@ async fn agy_repeated_image_reads_post_once_across_delivery_restart() {
 }
 
 #[test]
+fn answer_display_restores_both_pieces_and_keeps_the_original_journal_readable() {
+    use crate::services::tui_o::store::agy_delivery::survey;
+    let fixture = Fixture::new();
+    let (root, lease) = (fixture.root.path(), fixture.lease);
+    let middle = "A line of regular text.\n".repeat(95);
+    let raw = format!("| 항목 | 값 |\n|---|---|\n| 가 | 1 |\n\n{middle}\n- [x] 끝");
+    let shown = format!("-# 항목 · 값\n**가**\n1\n\n{middle}\n✅ 끝");
+    let seal = || Seal {
+        steered: Vec::new(),
+        key: lease.key,
+        last_seq: 51,
+        terminal: Terminal::Done {
+            conversation: lease.key.nonce,
+            body: raw.clone(),
+            sha256: hash(&raw),
+            split_version: 1,
+            posted: 0,
+        },
+    };
+    let original = Plan::record(seal(), None, Some(DONE_FOOTER.into()), None).unwrap();
+    let plan = Plan::record_with_display(seal(), None, Some(DONE_FOOTER.into()), None, Some(shown))
+        .unwrap();
+    assert_eq!(plan.body.len(), 2);
+    for (new, old) in plan.body.iter().zip(&original.body) {
+        assert_eq!(new.nonce, old.nonce);
+        assert_eq!(new.source, old.source);
+        assert_ne!(new.payload, old.payload);
+    }
+    Journal::live_recorded(root, lease, (Uuid::new_v4(), &[], None), None, true)
+        .unwrap()
+        .seal(plan.stamp())
+        .unwrap();
+    let bytes = std::fs::read(fixture.dir().join("100.json")).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(value["recorded"].get("display").is_none());
+    let state: State = serde_json::from_slice(&bytes).unwrap();
+    assert!(Plan::restore(&state).unwrap() == original);
+    assert!(Plan::restore(&survey(root, 7).unwrap()[0]).unwrap() == plan);
+}
+
+#[test]
 fn grouped_tool_journal_names_a_version_older_readers_refuse() {
     use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
     use crate::services::tui_o::store::agy_delivery::{Journal, survey};

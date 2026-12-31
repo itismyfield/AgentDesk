@@ -286,6 +286,7 @@ pub(super) async fn recover(
                     }
                     plan = Some(
                         seal_resumed(
+                            port,
                             root,
                             &prompt,
                             live.transcript.as_ref(),
@@ -346,6 +347,7 @@ pub(super) async fn recover(
 }
 
 async fn seal_resumed(
+    port: &impl LiveTransport,
     root: &Path,
     prompt: &RecordedPrompt,
     source: Option<&super::TranscriptSource>,
@@ -400,7 +402,8 @@ async fn seal_resumed(
     let steering = projection.steering(prompt).await;
     let steering = steering.map_err(StoreError::Rejected)?;
     activity
-        .seal(prompt, times, steering, quota)
+        .seal_answer(prompt, times, steering, quota, port)
+        .await
         .map_err(failed("source seal held"))
 }
 
