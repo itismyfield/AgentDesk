@@ -28,19 +28,21 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
     let cancel = boolean(snapshot, "has_cancel_token")?;
     let queue = count(snapshot, "queue_depth")?;
     let watcher = boolean(snapshot, "watcher_attached")?;
-    if snapshot.get("tmux_present").is_none() && snapshot.get("process_present").is_none() {
+    let execution = read(
+        snapshot,
+        "execution",
+        "mailbox execution observation",
+        |value| serde_json::from_value::<MailboxExecution>(value.clone()).ok(),
+    )?;
+    if execution == MailboxExecution::Alive {
         return Ok(None);
     }
-    let tmux = boolean(snapshot, "tmux_present")?;
-    let process = boolean(snapshot, "process_present")?;
-    let live = tmux || process;
-    let (id, detail) = if cancel && !live {
+    let (id, detail) = if cancel {
         (
             "mailbox_busy_without_active_turn",
-            "mailbox cancel token without live tmux/process evidence",
+            "a cancel token after execution ended",
         )
     } else if queue == 0
-        && !tmux
         && boolean(snapshot, "session_record_present")?
         && matches!(
             read(snapshot, "session_status", "string", Value::as_str)?,
@@ -49,16 +51,67 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
     {
         (
             "tmux_missing_with_session_record",
-            "a working session record but no live tmux/process evidence",
+            "a working session after execution ended",
         )
     } else {
         return Ok(None);
     };
+    let execution_issue = || {
+        FieldIssue::new(
+            "execution",
+            snapshot.get("execution"),
+            "confirmed end for this mailbox",
+        )
+    };
+    let MailboxExecution::Ended {
+        nonce,
+        revision,
+        token_generation,
+    } = &execution
+    else {
+        let mut issue = execution_issue();
+        issue.code = "unconfirmed";
+        return Err(issue);
+    };
+    if nonce.trim().is_empty() || revision.trim().is_empty() || token_generation.is_some() != cancel
+    {
+        return Err(execution_issue());
+    }
+    let provider = read(snapshot, "provider", "provider name", |value| {
+        value.as_str().filter(|name| !name.trim().is_empty())
+    })?;
+    let message = read(
+        snapshot,
+        "active_user_message_id",
+        "positive message ID or null",
+        |value| {
+            if value.is_null() {
+                Some(None)
+            } else {
+                value.as_u64().filter(|id| *id != 0).map(Some)
+            }
+        },
+    )?;
+    let relay = &snapshot["relay_health"];
+    let blocked = queue > 0
+        || boolean(snapshot, "queue_holds_input")?
+        || boolean(snapshot, "recovery_started")?
+        || message.is_some() != cancel
+        || matches!(
+            snapshot["session_status"].as_str(),
+            Some("awaiting_bg" | "awaiting_user")
+        )
+        || read(relay, "active_turn", "known turn kind", |v| {
+            v.as_str()
+                .filter(|s| matches!(*s, "none" | "foreground" | "explicit_background"))
+        })? == "explicit_background"
+        || boolean(relay, "delivery_active")?
+        || relay["tmux_alive"] == true;
     let evidence = json!({
         "mailbox": snapshot, "frontier_provenance": frontier_provenance_evidence(snapshot),
         "turn_state_sources": {
             "agent_turn_status": snapshot["agent_turn_status"], "queue_depth": queue,
-            "tmux_present": tmux, "process_present": process, "watcher_attached": watcher,
+            "execution": execution, "watcher_attached": watcher,
             "session_status": snapshot["session_status"], "session_record_present": snapshot["session_record_present"]
         },
         "session": {"record_present": snapshot["session_record_present"], "status": snapshot["session_status"]}
@@ -67,11 +120,14 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         id,
         detail: format!("channel {channel_id} has {detail}"),
         evidence,
-        request: Some(RepairRequest {
+        request: (!blocked).then(|| RepairRequest {
+            provider: provider.to_owned(),
+            expected_execution: execution,
+            expected_active_user_message_id: message,
             channel_id,
             expected_has_cancel_token: cancel,
         }),
-        live_work_present: Ok(live),
+        live_work_present: Ok(blocked),
     }))
 }
 
@@ -79,11 +135,13 @@ pub(crate) fn classify_mailbox_snapshot(snapshot: &Value) -> Option<MailboxFindi
     match measured_snapshot(snapshot) {
         Ok(finding) => finding,
         Err(issue) => {
-            let not_started = issue.code == "not_started";
+            let code = issue.code;
             let mut finding = unavailable(snapshot, issue);
-            if not_started {
-                finding.id = "mailbox_session_lookup_not_started";
-            }
+            finding.id = match code {
+                "not_started" => "mailbox_session_lookup_not_started",
+                "unconfirmed" => "mailbox_observation_unavailable",
+                _ => finding.id,
+            };
             Some(finding)
         }
     }

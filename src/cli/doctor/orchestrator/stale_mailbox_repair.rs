@@ -37,7 +37,7 @@ pub(super) fn apply_stale_mailbox_fixes_with_post(
                             "Stale Mailbox Repair",
                             "skipped stale mailbox repair because live work evidence exists",
                             FixSafety::ExplicitRestartRequired,
-                            "live tmux/process/dispatch evidence present",
+                            "pending input, live work or changed mailbox evidence",
                         )
                         .with_evidence(finding.evidence),
                     );
