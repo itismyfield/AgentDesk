@@ -101,8 +101,10 @@ pub(super) async fn classify(
     };
     if !work(agent) {
         static DANGER: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new("어느|어떤|어떻게|언제|어디|무엇|얼마|몇 |삭제|지우|지울|지워|없애|제거|비우|버리|결제|주문|구매|송금|보내|보낼|보냅|발송|외부|공개|게시|업로드|올리|올릴").unwrap()
+            Regex::new("삭제|지우|지울|지워|없애|제거|비우|버리|결제|주문|구매|송금|보내|보낼|보냅|발송|외부|공개|게시|업로드|올리|올릴").unwrap()
         });
+        static OPEN: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new("어느|어떤|어떻게|언제|어디|무엇|얼마|몇 ").unwrap());
         static SINGLE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?:할까요|맞나요|될까요|볼까요|드릴까요|괜찮나요|좋을까요)[?？]?$")
                 .unwrap()
@@ -117,7 +119,7 @@ pub(super) async fn classify(
             _ if DANGER.is_match(text) => ("rule_skip", "danger", None),
             _ if multiple => ("rule_skip", "many_questions", None),
             None => ("not_question", "no_question", None),
-            Some(q) if PICK.is_match(q) => list(),
+            Some(q) if PICK.is_match(q) || OPEN.is_match(q) => list(),
             Some(_) if SINGLE.is_match(plain.trim()) => yes_no(),
             Some(_) if closing => ("rule_skip", "not_single", None),
             _ => ("not_question", "not_closing", None),

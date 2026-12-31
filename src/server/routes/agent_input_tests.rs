@@ -2025,6 +2025,105 @@ esac
         (response.status(), json_body(response).await)
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_a_registered_server_opens_a_handed_over_window_without_a_token_pg() {
+        use crate::server::routes::agents_input_result::tests::{registered_node, trust_peer};
+        use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+        const HUB_IP: &str = "100.64.0.11";
+        let roots = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            Some("7896451"),
+            None,
+        )
+        .await;
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let _runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
+        let bot = card_bot(&registry).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        let _wakeup = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _allowed = allow_loopback_for_test(address);
+        let hub_address = format!("{HUB_IP}:8791").parse().unwrap();
+        let mut owner = registered_node(&pool, "owner", address, false).await;
+        let mut hub = registered_node(&pool, "hub", hub_address, false).await;
+        trust_peer(&mut hub, &owner);
+        trust_peer(&mut owner, &hub);
+        let serve = |root: &std::path::Path, mut config: crate::config::Config| {
+            let mut state = state(root);
+            config.data.dir = root.join("data");
+            config.discord.owner_id = Some(200);
+            state.cluster_instance_id = config.cluster.instance_id.clone();
+            state.config = Arc::new(config);
+            state.pg_pool = Some(pool.clone());
+            state.health_registry = Some(registry.clone());
+            with_driver(root, state, SERVING, Fake::windows())
+        };
+        let owner = serve(roots[0].path(), owner);
+        let hub = serve(roots[1].path(), hub);
+        let created = send(
+            &owner,
+            "POST",
+            "/api/handoffs",
+            LOCAL,
+            &[],
+            card_request(true),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = json_body(created).await;
+        let id = created["close_id"].as_str().unwrap();
+        let screen = format!("/api/handoff/{id}/screen");
+        let foreground = roots[0].path().join("foreground");
+
+        for (peer, by, source) in [
+            (LOCAL, "hub", "100.64.0.13"),
+            (LOCAL, "stranger", HUB_IP),
+            (LOCAL, "hub", "100.64.0.13, 100.64.0.11"),
+            (OTHER_DEVICE, "hub", HUB_IP),
+        ] {
+            let headers = [
+                ("x-agentdesk-forwarded-by", by),
+                ("x-agentdesk-session-owner", "owner"),
+                ("x-forwarded-for", source),
+            ];
+            let refused = send(&owner, "POST", &screen, peer, &headers, Value::Null).await;
+            assert_eq!(
+                refused.status(),
+                StatusCode::FORBIDDEN,
+                "{peer} {by} {source}"
+            );
+        }
+        assert!(!foreground.exists());
+
+        let proxied = owner
+            .layer(axum::middleware::map_request(
+                |mut request: Request<Body>| async move {
+                    let source = header::HeaderValue::from_static(HUB_IP);
+                    request.headers_mut().insert("x-forwarded-for", source);
+                    request
+                },
+            ))
+            .layer(axum::Extension(ConnectInfo(
+                LOCAL.parse::<std::net::SocketAddr>().unwrap(),
+            )));
+        let server = tokio::spawn(async move { axum::serve(listener, proxied).await.unwrap() });
+        let (status, opened) = open_card(&hub, id).await;
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        assert_eq!(std::fs::read_to_string(&foreground).unwrap(), "93");
+        let other = send(&hub, "POST", &screen, OTHER_DEVICE, &[], Value::Null).await;
+        assert_eq!(json_body(other).await["error"], "handoff_other_device");
+        assert_eq!(open_card(&hub, id).await.0, StatusCode::OK);
+        server.abort();
+        drop(hub);
+        pool.close().await;
+        db.drop().await;
+    }
+
     async fn create_link(app: &Router) -> axum::response::Response {
         create_card(app, false).await
     }

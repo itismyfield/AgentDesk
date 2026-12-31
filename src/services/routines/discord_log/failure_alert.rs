@@ -89,9 +89,26 @@ impl RoutineDiscordLogger {
             "routine:{}:consecutive_failures:{}",
             routine.id, outcome.run_id
         );
+        use super::super::builtin_check::{WEB_OPEN_ERROR, WEB_PRIVATE, WEB_TIMEOUT};
+        let reason = match stored_error.as_deref().or(outcome.error.as_deref()) {
+            Some(error) if error.starts_with(WEB_OPEN_ERROR) => WEB_OPEN_ERROR,
+            Some(WEB_PRIVATE) => WEB_PRIVATE,
+            Some(WEB_TIMEOUT) => WEB_TIMEOUT,
+            Some(super::super::loader::ROUTINE_TICK_ERROR_PUBLIC_REASON) => {
+                "예약 조건을 확인하지 못했어요."
+            }
+            _ => "예약 실행을 시작하거나 마치지 못했어요.",
+        };
+        let retry = if routine.status == "enabled" {
+            "\n예약은 켜져 있고 다음 시각에 다시 해요."
+        } else {
+            ""
+        };
         let message = presentation::attention_message(
             &routine,
-            &format!("{threshold}번 연속으로 실행에 실패했어요."),
+            &format!(
+                "{threshold}번 연속으로 실행에 실패했어요.\n마지막 실패 이유: {reason}{retry}"
+            ),
         );
         let posted = self
             .log_to_routine_target(

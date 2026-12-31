@@ -14,9 +14,9 @@ use super::{
 
 const WEB: &str = "builtin/watch-web";
 const WEB_LIMIT_MIB: usize = 2;
-const WEB_PRIVATE: &str = "비공개 주소는 감시할 수 없어요.";
-const WEB_OPEN_ERROR: &str = "웹 페이지를 열 수 없어요.";
-const WEB_TIMEOUT: &str = "검사 시간이 초과됐어요.";
+pub(super) const WEB_PRIVATE: &str = "비공개 주소는 감시할 수 없어요.";
+pub(super) const WEB_OPEN_ERROR: &str = "웹 페이지를 열 수 없어요.";
+pub(super) const WEB_TIMEOUT: &str = "검사 시간이 초과됐어요.";
 const BUILD: &str = "builtin/watch-build";
 const MAIL: &str = "builtin/watch-mail";
 
