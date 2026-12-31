@@ -116,22 +116,24 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertNotIn("/IDENTITY.md", text)
 
     def test_readme_cluster_snippet_uses_starter_node_names(self):
-        text = self.read("README.md")
-
-        self.assertNotIn("instance_id: mac-mini-release", text)
-        self.assertNotIn("mac-book-release", text)
-        cluster = re.search(r"(?ms)^```yaml\ncluster:\n(.*?)^```$", text)
-        self.assertIsNotNone(cluster, "README cluster YAML example is missing")
+        readme = self.read("README.md")
+        nodes = "docs/operations/node-terminology.md"
+        scaffold = "docs/source-of-truth.md"
+        for path in (nodes, scaffold):
+            self.assertIn(f"]({path})", readme)
+        for text in (readme, self.read(nodes)):
+            self.assertNotRegex(text, r"(?i)mac[-_](?:mini|book)[-_]release")
+        cluster = re.search(r"(?ms)^```yaml\ncluster:\n(.*?)^```$", self.read(nodes))
+        self.assertIsNotNone(cluster, "The linked node guide has no hub example")
         self.assertIn("instance_id: example-main-node", cluster.group(1))
+        self.assertIn("role: hub", cluster.group(1))
         self.assertNotIn("default_preferred_labels:", cluster.group(1))
-        self.assertIn("operator-init-portable.py --root ~/.adk/release", text)
+        self.assertIn("operator-init-portable.py --root ~/.adk/release", self.read(scaffold))
 
     def test_session_host_guidance_matches_supported_paths(self):
         readme = self.read("README.md")
-        current = readme.split("\n## Direction\n", 1)[0]
-        current += readme.split("\n## Limitations\n", 1)[1].split("\n## ", 1)[0]
         features = self.read("FEATURES.md").split("\n## Routines\n", 1)[0]
-        for path, text in (("README.md", current), ("FEATURES.md", features)):
+        for path, text in (("README.md", readme), ("FEATURES.md", features)):
             with self.subTest(path=path):
                 self.assertIsNone(re.search(
                     r"(?i)\b(?:can use|falls back to)\s+`?ProcessBackend\b"
@@ -152,27 +154,33 @@ class PortableDocsExamplesTests(unittest.TestCase):
 
     def test_readme_quick_start_matches_release_install_contract(self):
         quick_start = self.read("README.md").split("## Quick Start\n", 1)[1].split("\n## ", 1)[0]
+        path = "docs/native-installation.md"
+        guide = self.read(path)
+        for section in ("verify-a-windows-archive", "start-the-dashboard-from-an-archive", "source-builds"):
+            self.assertIn(f"]({path}#{section})", quick_start)
+            self.assertRegex(guide.lower(), rf"(?m)^#+ {section.replace('-', ' ')}$")
         with self.subTest("published artifacts"):
             self.assertEqual(
-                re.findall(r"^\| ([^|]+) \| `(agentdesk-[^ `]+)` \|$", quick_start, re.MULTILINE),
+                re.findall(r"^\| ([^|]+) \| `(agentdesk-[^ `]+)` \|$", guide, re.MULTILINE),
                 [
                     ("macOS (Apple Silicon)", "agentdesk-darwin-aarch64.tar.gz"),
                     ("Windows (x86_64)", "agentdesk-windows-x86_64.zip"),
                     ("Linux (x86_64)", "agentdesk-linux-x86_64.tar.gz"),
                 ],
             )
-        macos = quick_start.split("### One-Click Install (macOS)", 1)[1].split("\n### ", 1)[0]
+        section = " ".join(guide.split("## Release archives", 1)[1].split("### ", 1)[0].split())
         with self.subTest("macOS fallback"):
-            self.assertRegex(macos, r"(?i)Intel Macs?.*build from source")
-            self.assertRegex(macos, r"(?i)no stable release.*matching archive")
-            self.assertRegex(macos, r"(?i)checksum.*stops installation instead of switching")
+            self.assertRegex(section, r"Intel Macs? build from source at the stable tag")
+            self.assertRegex(section, r"no stable release, the macOS installer builds from .*main branch")
+            self.assertRegex(section, r"missing expected asset, or a checksum mismatch stops installation instead of switching")
         with self.subTest("manual verification"):
-            self.assertIn("download `checksums.txt` from the same release", quick_start)
-            self.assertIn("Get-FileHash", quick_start)
-            self.assertIn("sha256sum --strict --check", quick_start)
+            self.assertIn("Download the archive and `checksums.txt` from the **same** stable [GitHub release]", section)
+            self.assertIn("Get-FileHash", guide)
+            self.assertIn("sha256sum --strict --check", guide)
+            self.assertLess(quick_start.index("#verify-a-windows-archive"), quick_start.index("Expand-Archive"))
         with self.subTest("Windows and Linux source alternative"):
-            self.assertRegex(quick_start, r"If the matching archive is not available.*Build from Source")
-            self.assertRegex(quick_start, r"(?i)Windows:.*agentdesk\.exe onboarding")
+            self.assertRegex(quick_start, r"(?si)Build from Source.+no matching archive.+release build instructions")
+            self.assertIn(r".\agentdesk.exe onboarding", guide)
 
     def test_tui_relay_plan_uses_portable_channel_id_examples(self):
         text = self.read("docs/plans/tui-relay-e2e-stabilization.md")

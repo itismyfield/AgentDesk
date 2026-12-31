@@ -28,6 +28,7 @@ use crate::services::routines::provider_choice::ProviderRouteError;
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
 pub(crate) const PROJECT_STOP: &str = "project stopped";
+type ChannelProfiles = Result<Option<Vec<String>>, W>;
 type CloseRefusals = BTreeMap<(String, i64, String), String>;
 pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
      JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
@@ -123,7 +124,7 @@ struct Room {
     reviews: usize,
     open: Vec<Run>,
     trusted: BTreeSet<String>,
-    routes: BTreeMap<(String, String), Result<Option<Vec<String>>, W>>,
+    routes: BTreeMap<(String, String), ChannelProfiles>,
     credentials: BTreeMap<(String, String), Result<BTreeSet<String>, W>>,
     project_accounts: BTreeMap<bool, Result<(), W>>,
     leader: String,
@@ -338,6 +339,16 @@ impl Room {
         if asked.is_none() && judged.is_some_and(|key| !self.trusted.contains(&key)) {
             return Err(W::JudgeNotEvaluated);
         }
+        self.login(open, by, makes)?;
+        self.provider(&by.provider, Some((code, makes)))?;
+        if self.free_agents(config) == 0 {
+            return Err(W::AgentRunsFull);
+        }
+        let taken = self.open.iter().filter(|run| !self.parked(run));
+        Ok(taken.filter(|run| run.agent() == Some(by)).count())
+    }
+
+    fn login(&self, open: &Open, by: &Candidate, makes: bool) -> Result<bool, W> {
         let (agent, provider) = by.subject();
         let profiles = self
             .routes
@@ -363,13 +374,10 @@ impl Room {
             }) {
                 return Err(W::ProviderLogin);
             }
+        } else {
+            return Ok(false);
         }
-        self.provider(&by.provider, Some((code, makes)))?;
-        if self.free_agents(config) == 0 {
-            return Err(W::AgentRunsFull);
-        }
-        let taken = self.open.iter().filter(|run| !self.parked(run));
-        Ok(taken.filter(|run| run.agent() == Some(by)).count())
+        Ok(true)
     }
 }
 
@@ -601,7 +609,9 @@ impl Engine {
                 for by in open.case.definition.roles.values().flatten() {
                     let (agent, provider) = by.subject();
                     let key = (agent.to_owned(), provider.to_owned());
-                    if !room.routes.contains_key(&key) {
+                    if let std::collections::btree_map::Entry::Vacant(route) =
+                        room.routes.entry(key)
+                    {
                         let result = agent::parent_of(&self.pool, agent, Some(provider)).await;
                         let ready = result
                             .map(|(_, parent)| {
@@ -614,7 +624,7 @@ impl Engine {
                                 Some(ProviderRouteError::Database(_)) => W::RetryAfter,
                                 _ => W::NoCandidate,
                             });
-                        room.routes.insert(key, ready);
+                        route.insert(ready);
                     }
                 }
             }
@@ -662,8 +672,81 @@ impl Engine {
                 room.project_accounts.insert(makes, ready);
             }
         }
+        if let Err(error) = self.login_notices(&room, opened).await {
+            tracing::warn!(%error, "project login recovery not saved");
+        }
         room.cap(opened);
         Ok(room)
+    }
+
+    async fn login_notices(&self, room: &Room, opened: &[Open]) -> sqlx::Result<()> {
+        let mut logins = BTreeMap::new();
+        for open in opened
+            .iter()
+            .filter(|o| o.project.live() || o.item.eval.is_some())
+        {
+            let initial = (&open.project, None, None);
+            for run in &open.case.runs {
+                let Some(by) = run.agent() else { continue };
+                let failed = run.provider_wait() == Some(W::ProviderLogin);
+                let at = match (failed, run.started_at) {
+                    (true, _) => run.settled_at.unwrap_or(run.reserved_at),
+                    (false, Some(started)) => started,
+                    _ => continue,
+                };
+                let key = (&open.project.id, &by.provider);
+                let (_, _, latest) = logins.entry(key).or_insert(initial);
+                if latest.is_none_or(|(seen, _)| at > seen) {
+                    *latest = Some((at, failed.then_some(by)));
+                }
+            }
+            let pipeline = &open.case.definition;
+            for (role, candidates) in &pipeline.roles {
+                let makes = pipeline
+                    .stages
+                    .iter()
+                    .any(|stage| stage.role() == Some(role.as_str()) && stage.judges().is_none());
+                for by in candidates {
+                    let key = (&open.project.id, &by.provider);
+                    let missing = match room.login(open, by, makes) {
+                        Err(W::ProviderLogin) => Some(by),
+                        Ok(true) | Err(W::ProviderLimited) => None,
+                        _ => continue,
+                    };
+                    let (_, candidate, _) = logins.entry(key).or_insert(initial);
+                    *candidate = candidate.or(missing);
+                }
+            }
+        }
+        let mut recovered = Vec::new();
+        for ((id, provider), (project, candidate, latest)) in logins {
+            let key = format!("project:{id}:login:{provider}");
+            if let Some(by) = candidate.or(latest.and_then(|(_, failed)| failed)) {
+                if let Err(error) = self.tell_login(project, by, &key).await {
+                    tracing::warn!(%error, "project login notice failed");
+                }
+            } else {
+                recovered.push(key);
+            }
+        }
+        crate::db::message_outbox::release_dedupe_keys(&self.pool, &recovered).await
+    }
+
+    async fn tell_login(&self, project: &Project, by: &Candidate, key: &str) -> Result<()> {
+        let (agent, provider) = by.subject();
+        let (_, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
+        let name = &project.name;
+        let guide = W::ProviderLogin.label();
+        let message = OutboxMessage {
+            target: &format!("channel:{channel}"),
+            content: &format!("{name} 프로젝트에서 {provider}에 {guide}"),
+            bot: UtilityBotRole::Notify.alias(),
+            source: "system",
+            reason_code: Some("project_login"),
+            session_key: Some(key),
+        };
+        crate::db::message_outbox::send_once(&self.pool, message, key).await?;
+        Ok(())
     }
 
     async fn tend(
@@ -930,11 +1013,6 @@ impl Engine {
                 return None;
             }
         };
-        for wait in plan.waiting.iter().filter(|w| w.reason == W::ProviderLogin) {
-            if let Err(error) = self.tell_login(config, open, &wait.stage, &wait.key).await {
-                tracing::warn!(%error, "project login notice failed");
-            }
-        }
         for id in &plan.cancel {
             let mut runs = open
                 .case

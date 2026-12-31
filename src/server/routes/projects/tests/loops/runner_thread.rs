@@ -623,14 +623,15 @@ async fn resume_thread(fault: Option<StartFault>) {
         assert!(runs[1]["started_at"].is_null());
         let rejected = std::fs::read_to_string(root.join("claude.rejected")).unwrap();
         assert_eq!(rejected.lines().count(), 1);
-        let posts = world.discord.successful_requests_for(child);
-        assert_eq!(
-            posts
-                .iter()
-                .filter(|p| p.contains("다시 로그인해야 해요"))
-                .count(),
-            1
-        );
+        let notices = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM message_outbox
+             WHERE target = $1 AND content LIKE '%다시 로그인해야 해요%'",
+        )
+        .bind(format!("channel:{PARENT}"))
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+        assert_eq!(notices, 1);
         assert!(
             chat::queue::waiting_inputs::list_waiting_inputs(&shared.mailbox(child.into()))
                 .await
