@@ -219,7 +219,28 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     if cancel_requested(cancel_token) {
         return Ok(OutboxEnqueueOutcome::Cancelled);
     }
-    let notice = session_notice::designation(&mut *pool.acquire().await?, message).await?;
+    let mut tx = pool.begin().await?;
+    let id = enqueue_outbox_pg_with_exact_origin_on_tx(
+        &mut tx,
+        message,
+        dedupe_key,
+        origin,
+        producer_turn_nonce,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(OutboxEnqueueOutcome::Enqueued { id })
+}
+
+pub async fn enqueue_outbox_pg_with_exact_origin_on_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    message: OutboxMessage<'_>,
+    dedupe_key: &str,
+    origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
+    producer_turn_nonce: Option<&str>,
+) -> Result<i64, OutboxEnqueueError> {
+    validate_outbox_source(message.source)?;
+    let notice = session_notice::designation(&mut **tx, message).await?;
     let row = NewRow {
         message: OutboxMessage {
             reason_code: normalized_reason_code(message.reason_code),
@@ -231,10 +252,7 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
         output_origin: encoded_output_origin(origin)?,
         producer_turn_nonce,
     };
-    let mut tx = pool.begin().await?;
-    let id = message_outbox::insert_or_reuse(&mut tx, row).await?;
-    tx.commit().await?;
-    Ok(OutboxEnqueueOutcome::Enqueued { id })
+    Ok(message_outbox::insert_or_reuse(tx, row).await?)
 }
 
 pub async fn enqueue_outbox_pg_with_ttl_origin(
