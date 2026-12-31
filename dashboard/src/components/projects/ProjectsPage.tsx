@@ -199,6 +199,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
                   </a>
                 ) : null}
               </div>
+              {project.controls?.waiting_reason && <Cap role="status">{project.controls.waiting_reason}</Cap>}
               {view !== "timeline" && project.goals?.map(goal => (
                 <Cap key={goal.id} className="max-w-[72ch]">
                   {goal.text} {goal.op} {goal.value} · {goal.measured == null ? "아직 잰 값 없음" : `잰 값 ${goal.measured}`} · {goal.status}

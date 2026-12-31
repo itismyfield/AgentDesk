@@ -235,10 +235,11 @@ impl SharedData {
         channel: ChannelId,
         message: u64,
         original: Option<crate::services::turn_orchestrator::PendingQueueItem>,
+        unconfirmed: bool,
     ) -> Result<(), String> {
         use crate::services::chat::queue::retained_notice;
         let (excerpt, input) = retained_notice::original(original, channel, message);
-        self.unanswered_notice(channel, message, excerpt, input)
+        self.unanswered_notice(channel, message, excerpt, input, unconfirmed)
             .await
     }
 
@@ -248,6 +249,7 @@ impl SharedData {
         message: u64,
         mut excerpt: String,
         item: Option<ResendInput>,
+        unconfirmed: bool,
     ) -> Result<(), String> {
         use crate::services::chat::queue::retained_notice;
         use crate::services::tui_input::input_key::is_real_discord_message_id_value;
@@ -286,7 +288,12 @@ impl SharedData {
             .unwrap_or(channel);
         let reference = is_real_discord_message_id_value(message).then_some(message);
         let notice = |excerpt: &str, can_resend: bool| {
-            let mut text = "이 글에 대한 답을 마치지 못했어요.".to_owned();
+            let mut text = if unconfirmed {
+                retained_notice::UNCONFIRMED_NOTICE
+            } else {
+                "이 글에 대한 답을 마치지 못했어요."
+            }
+            .to_owned();
             if !excerpt.is_empty() {
                 text.push_str(&format!("\n> {excerpt}"));
             }

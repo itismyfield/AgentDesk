@@ -185,14 +185,15 @@ fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, u
         .unwrap()
     });
     static EFFORT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?m)^ *(Select Reasoning Level for GPT-[0-9]+\.[0-9]+ [A-Za-z]+) *\n\s*",
-            r"((?:› )?1\. Low \(default\)(?: \(current\))? {2,}Fast responses with lighter reasoning *\n",
-            r" *(?:› )?2\. Medium {2,}Balances speed and reasoning depth for everyday tasks *\n",
-            r" *(?:› )?3\. High {2,}Greater reasoning depth for complex problems *\n",
-            r" *(?:› )?4\. Extra high {2,}Extra high reasoning depth for complex problems *\n",
-            r" *(?:› )?5\. More reasoning… {2,}Max and Ultra consume usage limits faster *\n)",
-            r"\s*enter default · s session · esc back\s*\z"
+        Regex::new(&format!(
+            concat!(
+                r"(?m)^ *(Select Reasoning Level for \S[^\n]*)\n\s*",
+                r"((?:› )?1\. Low{detail} *(?:› )?2\. Medium{detail}",
+                r" *(?:› )?3\. High{detail} *(?:› )?4\. Extra high{detail}",
+                r" *(?:› )?5\. More reasoning…{detail})",
+                r"\s*enter default · s session · esc back\s*\z"
+            ),
+            detail = r"(?: \(default\))?(?: \(current\))?  +\S[^\n]*\n"
         ))
         .unwrap()
     });
