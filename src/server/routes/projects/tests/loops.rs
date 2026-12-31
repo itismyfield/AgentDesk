@@ -556,7 +556,7 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
 
     let (mut world, config) = remote_stage("claude", 4242).await;
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
-    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let first_boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     wake_worker(&world).await;
     let turn = world.try_turn().unwrap();
     let child = turn.channel;
@@ -602,6 +602,26 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
         .v2_admit_ticket(item, "merged".into())
         .await
         .unwrap();
+    drop(mailbox);
+    drop(shared);
+    drop(first_boot);
+    let root = crate::config::runtime_root().unwrap();
+    let _restart = cutover::test_override::force_boot(
+        BootChannels::reboot_from_store_for_test(&config, &root).unwrap(),
+    );
+    chat::connect::owner_execution::prepare(&provider, Some(pool)).await;
+    let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    chat::connect::restore_queued_work(&shared, &provider).await;
+    assert_eq!(execution_of(child), Some((node.clone(), generation)));
+    let io = chat::outbound::channel::turn_io(&world.discord.http);
+    let parent = chat::session_runtime::read_thread_parent(&io, child.into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        crate::services::session_host::thread_host::recorded_seat(child, parent.get()).is_some()
+    );
+    let mailbox = shared.mailbox(child.into());
     assert_eq!(
         waiting_inputs::list_waiting_inputs(&mailbox)
             .await

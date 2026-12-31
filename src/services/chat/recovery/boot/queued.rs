@@ -90,12 +90,13 @@ pub async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &Provider
 pub async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
     use crate::services::turn_orchestrator::read_channel_queue;
     let candidates = disk_candidates(shared, provider, std::convert::identity);
-    let channels: HashSet<_> = candidates.iter().map(|(id, _)| *id).collect();
+    let mut channels: HashSet<_> = candidates.iter().map(|(id, _)| *id).collect();
     shared.register_restart_recovery(
         candidates
             .into_iter()
             .chain(channels.iter().map(|&id| (id, RestartWork::History))),
     );
+    channels.retain(|id| shared.restart_work_in_scope(*id, RestartWork::Owner));
     if channels.is_empty() {
         return;
     }
@@ -112,10 +113,8 @@ pub async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &Provide
         return;
     };
     let token = &shared.token_hash;
+    super::owner_execution::prepare_queued(shared.pg_pool.as_ref(), provider, &channels).await;
     for channel in channels {
-        if !shared.restart_work_in_scope(channel, RestartWork::Owner) {
-            continue;
-        }
         let Ok(Some(snapshot)) = read_channel_queue(provider, token, channel) else {
             continue;
         };
@@ -144,6 +143,7 @@ pub async fn restore_queued_work(shared: &Arc<SharedData>, provider: &ProviderKi
             .into_iter()
             .filter(|channel| shared.restart_work_in_scope(*channel, RestartWork::Owner))
             .collect();
+        super::owner_execution::prepare_queued(shared.pg_pool.as_ref(), provider, &channels).await;
         #[cfg(windows)]
         let (native, ordinary) = (Vec::new(), channels.iter().copied().collect::<Vec<_>>());
         #[cfg(unix)]

@@ -10,7 +10,11 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
 }
 
 pub(super) fn project_execution(channel: u64) -> bool {
-    PROJECT.get().is_some_and(|active| active(channel))
+    project_status(channel) == Some(true)
+}
+
+pub(crate) fn project_status(channel: u64) -> Option<bool> {
+    PROJECT.get().map_or(Some(false), |status| status(channel))
 }
 
 fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
@@ -101,7 +105,7 @@ pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
 type HomeLookup = fn(u64) -> Option<(String, bool)>;
 
 pub(crate) static RELATION: OnceLock<fn(u64) -> Relation> = OnceLock::new();
-pub(crate) static PROJECT: OnceLock<fn(u64) -> bool> = OnceLock::new();
+pub(crate) static PROJECT: OnceLock<fn(u64) -> Option<bool>> = OnceLock::new();
 pub(crate) static AGY: OnceLock<fn(u64) -> bool> = OnceLock::new();
 pub(crate) static EXECUTOR: OnceLock<fn(u64) -> Option<String>> = OnceLock::new();
 pub(crate) static HOME: OnceLock<HomeLookup> = OnceLock::new();
