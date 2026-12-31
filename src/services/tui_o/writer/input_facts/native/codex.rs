@@ -22,6 +22,7 @@ struct Frame {
 struct RunRecords {
     start: u64,
     mirrors: Vec<[u8; 32]>,
+    generation: crate::services::agent_protocol::codex_record::Generation,
     end: Option<(Range, Disposition)>,
     answer: Option<Range>,
     failed: bool,
@@ -94,6 +95,11 @@ impl Rollout {
             }
             return Ok(());
         }
+        if let Some(id) = &self.open
+            && let Some(run) = self.runs.get_mut(id)
+        {
+            run.generation.observe(value, id, run.mirrors.len());
+        }
         if value["type"] != "event_msg" {
             return Ok(());
         }
@@ -119,6 +125,7 @@ impl Rollout {
                 RunRecords {
                     start: range.0,
                     mirrors: Vec::new(),
+                    generation: Default::default(),
                     end: None,
                     answer: None,
                     failed: false,
@@ -295,8 +302,19 @@ impl Rollout {
                 membership_range: Some(fact.range),
                 membership_row: Some(fact.row.clone()),
                 closer_range: Some(end),
-                disposition,
+                disposition: disposition.clone(),
                 supersedes: None,
+                stopped_before_generation: disposition == Disposition::Cancelled
+                    && !run.failed
+                    && r.ticket.owning_episode.is_none()
+                    && run.generation.stopped_from.is_some_and(|from| {
+                        let mut positions =
+                            run.mirrors.iter().enumerate().filter(|(_, hash)| {
+                                fact.hashes.0.contains(&FrameHash::Digest(**hash))
+                            });
+                        positions.next().is_some_and(|(i, _)| i >= from)
+                            && positions.next().is_none()
+                    }),
                 raw: None,
             });
         }

@@ -326,6 +326,13 @@ impl NativeEffectPorts<'_> {
             .await?;
         let mut failure = None;
         for (_, items) in inputs {
+            if !matches!(
+                claim.capture().reason,
+                EffectReason::Unanswered | EffectReason::Unconfirmed
+            ) && !items.iter().any(|item| item.resumed_from.is_some())
+            {
+                continue;
+            }
             for source in original.1.iter().flat_map(|member| &member.sources) {
                 let message = source.message_id;
                 let item = items.iter().find(|item| {
@@ -440,10 +447,11 @@ impl NativeEffectPorts<'_> {
             let closing = matches!(step, EffectStep::ReleaseLease | EffectStep::ObserveAck);
             let pending = if closing
                 && !cleared
-                && matches!(
+                && (matches!(
                     claim.capture().reason,
                     EffectReason::Unanswered | EffectReason::Unconfirmed
-                )
+                ) || claim.outcome().disposition == Disposition::Cancelled
+                    && claim.episode().is_some())
                 && !ops_episode(claim.episode())
             {
                 Box::pin(self.notify_unanswered(&claim, &original)).await?

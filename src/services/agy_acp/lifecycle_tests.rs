@@ -1239,7 +1239,7 @@ mod screen_turns {
                     &pool,
                     &owner.discord_token_hash,
                     message,
-                    text.into(),
+                    (text.into(), None),
                     |act| {
                         act();
                         true

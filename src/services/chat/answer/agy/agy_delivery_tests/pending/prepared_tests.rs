@@ -352,6 +352,7 @@ impl Rig {
         let lease = turn_lease(self.channel, message);
         let execution = placement.nonce();
         let transcript = TranscriptSource {
+            resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: self.session_key(),
             logical_channel: self.channel,
@@ -3762,7 +3763,7 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
                             &rig.pool,
                             &rig.owner.discord_token_hash,
                             message,
-                            text.to_owned(),
+                            (text.to_owned(), None),
                             |send| {
                                 send();
                                 true

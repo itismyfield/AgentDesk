@@ -83,7 +83,7 @@ async fn a_repeated_headless_start_is_admitted_once_under_its_reservation() {
         InputOrigin::stable_identity(channel, Some("routine-runtime"), provenance.get("metadata"))
             .unwrap();
     assert_eq!(replayed.message_id, message);
-    let joined = crate::services::turn_orchestrator::joined_intervention(
+    let joined = crate::services::chat::input::dispatch::joined_intervention(
         replayed.clone(),
         &[],
         (std::time::SystemTime::now(), std::time::Instant::now()),

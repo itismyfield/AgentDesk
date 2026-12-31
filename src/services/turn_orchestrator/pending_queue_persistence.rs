@@ -33,6 +33,8 @@ pub struct PendingQueueItem {
     pub message_id: u64,
     #[serde(default, skip_serializing_if = "queue_notice_unclaimed")]
     pub(super) queue_notice_claimed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<u64>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at_wall_time_ms: Option<u64>,
@@ -239,7 +241,6 @@ pub fn cleanup_stale_pending_queue_tmp_files_all_tokens() -> Vec<PendingQueueTmp
     )
 }
 
-#[cfg(any(test, feature = "test-support"))]
 fn created_at_wall_time_ms_from_instant(
     created_at: Instant,
     reference_wall_time: SystemTime,
@@ -276,7 +277,20 @@ fn created_at_instant_from_wall_time_ms(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+impl Intervention {
+    pub fn pending_queue_item(
+        &self,
+        channel: ChannelId,
+        role: Option<u64>,
+        claimed: bool,
+    ) -> PendingQueueItem {
+        let (wall, now) = (SystemTime::now(), Instant::now());
+        let mut item = pending_queue_item_from_intervention(self, channel, role, wall, now);
+        item.queue_notice_claimed = Some(claimed);
+        item
+    }
+}
+
 pub(super) fn pending_queue_item_from_intervention(
     intervention: &Intervention,
     channel_id: ChannelId,
@@ -317,6 +331,7 @@ pub(super) fn pending_queue_item_from_intervention(
         author_is_bot: intervention.author_is_bot,
         message_id: intervention.message_id.get(),
         queue_notice_claimed: Some(false),
+        resumed_from: None,
         created_at_wall_time_ms: created_at_wall_time_ms_from_instant(
             intervention.created_at,
             reference_wall_time,
@@ -427,32 +442,6 @@ pub fn pending_queue_item_to_intervention(
         merge_consecutive: item.merge_consecutive,
         pending_uploads: item.pending_uploads,
     }
-}
-
-pub fn joined_intervention(
-    front: PendingQueueItem,
-    followers: &[PendingQueueItem],
-    (wall, instant): (SystemTime, Instant),
-) -> Intervention {
-    let mut joined = pending_queue_item_to_intervention(front, wall, instant);
-    if !followers.is_empty() {
-        joined.source_text_segments = joined.source_text_segments();
-    }
-    for item in followers {
-        let item = pending_queue_item_to_intervention(item.clone(), wall, instant);
-        joined
-            .source_text_segments
-            .extend(item.source_text_segments());
-        joined.text = format!("{}\n{}", joined.text, item.text);
-        joined.pending_uploads.extend(item.pending_uploads);
-        for owner in item.source_message_queued_generations {
-            if !joined.source_message_ids.contains(&owner.message_id) {
-                joined.source_message_ids.push(owner.message_id);
-                joined.source_message_queued_generations.push(owner);
-            }
-        }
-    }
-    joined
 }
 
 pub fn warn_legacy_pending_queue_files(provider: &ProviderKind) {

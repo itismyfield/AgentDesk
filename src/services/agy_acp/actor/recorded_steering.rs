@@ -270,7 +270,7 @@ impl Active {
         pool: &PgPool,
         token: &str,
         message: u64,
-        original: String,
+        (frame, saved): (String, Option<String>),
         admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
         record_joined: RecordJoined,
     ) -> SteeringOffer {
@@ -298,7 +298,8 @@ impl Active {
         }
         let owner = (self.dialect.id(), token);
         let allowed = || admit(&mut || {});
-        let joined = join(pool, key, header, owner, message, &original, allowed).await;
+        let original = saved.as_deref().unwrap_or(&frame);
+        let joined = join(pool, key, header, owner, message, original, allowed).await;
         let offer = match joined {
             Ok(Joined::AlreadyOwned) if streams => {
                 self.judge(pool, message, std::time::Duration::ZERO).await
@@ -306,7 +307,7 @@ impl Active {
             Ok(Joined::AlreadyOwned) if message == key.id.get() => SteeringOffer::Joined,
             Ok(Joined::AlreadyOwned) => return prior.await,
             Ok(Joined::Closed) => SteeringOffer::Queue,
-            Ok(Joined::New) => self.submit(pool, message, original, admit).await,
+            Ok(Joined::New) => self.submit(pool, message, frame, admit).await,
             Err(error) => {
                 tracing::warn!(channel, %error, "agy steering custody held");
                 SteeringOffer::Held
