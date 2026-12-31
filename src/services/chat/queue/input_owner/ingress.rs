@@ -739,20 +739,22 @@ pub async fn enqueue(
     .await
 }
 
-pub async fn return_steered(
-    shared: &std::sync::Arc<SharedData>,
-    channel: ChannelId,
-    input: &Intervention,
-) -> Option<MailboxEnqueueOutcome> {
-    enqueue_ordered(
-        shared,
-        &shared.provider,
-        channel,
-        input,
-        Arrival::Returned,
-        &mut None,
-    )
-    .await
+impl SharedData {
+    pub(in crate::services::chat) async fn return_steered(
+        self: &std::sync::Arc<Self>,
+        channel: ChannelId,
+        input: &Intervention,
+    ) -> Option<MailboxEnqueueOutcome> {
+        enqueue_ordered(
+            self,
+            &self.provider,
+            channel,
+            input,
+            Arrival::Returned,
+            &mut None,
+        )
+        .await
+    }
 }
 
 pub(in crate::services::chat::queue) async fn enqueue_ordered(

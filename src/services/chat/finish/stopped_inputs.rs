@@ -167,7 +167,7 @@ impl Port {
         } else {
             action.await?
         };
-        mark_returned(&self.shared, channel, queued).await;
+        self.shared.mark_returned(channel, queued).await;
         Ok(true)
     }
 }

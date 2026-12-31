@@ -68,7 +68,6 @@ impl AgyProjection {
         saved: Option<PendingQueueItem>,
     ) -> Result<bool, String> {
         use crate::services::chat::mailbox_ops::soft_input;
-        use crate::services::chat::queue::input_owner::ingress::return_steered;
         use crate::services::chat::runtime_store::dispatched;
         use crate::services::turn_orchestrator::EnqueueRefusalReason::{
             ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
@@ -97,7 +96,8 @@ impl AgyProjection {
             input
         };
         dispatched::return_to_queue(provider, channel, id)?;
-        let outcome = return_steered(shared, channel, &input)
+        let outcome = shared
+            .return_steered(channel, &input)
             .await
             .ok_or("input owner unavailable")?;
         if let Some(error) = outcome.persistence_error {

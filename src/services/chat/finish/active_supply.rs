@@ -291,17 +291,19 @@ pub async fn restart_ended(
     }
 }
 
-async fn mark_returned(shared: &Arc<SharedData>, channel: ChannelId, messages: Vec<u64>) {
-    use crate::services::chat::marks::TurnViewState::Queued;
-    if messages.is_empty() {
-        return;
+impl SharedData {
+    async fn mark_returned(self: &Arc<Self>, channel: ChannelId, messages: Vec<u64>) {
+        use crate::services::chat::marks::TurnViewState::Queued;
+        if messages.is_empty() {
+            return;
+        }
+        let view = &self.turn_view_reconciler;
+        let markers = messages
+            .into_iter()
+            .map(|msg| view.native_marker(self, channel, msg.into(), Queued));
+        futures::future::join_all(markers).await;
+        self.owner_wake(channel);
     }
-    let view = &shared.turn_view_reconciler;
-    let markers = messages
-        .into_iter()
-        .map(|msg| view.native_marker(shared, channel, msg.into(), Queued));
-    futures::future::join_all(markers).await;
-    shared.owner_wake(channel);
 }
 
 async fn restart_inputs(
@@ -385,7 +387,7 @@ async fn restart_inputs(
         failure.map_or(Ok(deferred), Err)
     }
     .await;
-    mark_returned(shared, channel, markers).await;
+    shared.mark_returned(channel, markers).await;
     result
 }
 
