@@ -176,7 +176,7 @@ async fn relay(server: &Router, method: &str, path: &str) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mobile_device_connects_once_by_dm_and_only_its_own_fresh_signature_is_accepted_pg() {
     let rig = Rig::new().await;
-    let (app, _) = rig.servers(false);
+    let (app, server) = rig.servers(false);
     rig.start_bot();
     let (phone, stranger) = (Phone::new(), Phone::new());
 
@@ -192,14 +192,13 @@ async fn mobile_device_connects_once_by_dm_and_only_its_own_fresh_signature_is_a
 
     let opened = phone.open(&app).await;
     assert_eq!(opened.status, 201, "{}", opened.body);
-    let again = phone.open(&app).await;
+    let claim = claim_path(&opened);
+    let (again, pairing) = tokio::join!(phone.open(&app), phone.dm_sent(&app, &claim));
     assert_eq!(again.status, 200);
     assert_eq!(
         again.body["pairing"]["pairing_id"],
         opened.body["pairing"]["pairing_id"]
     );
-    let claim = claim_path(&opened);
-    let pairing = phone.dm_sent(&app, &claim).await;
     let dm = rig.mock.lock().unwrap().dms.last().unwrap().clone();
     let text = dm["content"].as_str().unwrap();
     assert!(text.contains("시험용 폰"), "{text}");
@@ -219,7 +218,13 @@ async fn mobile_device_connects_once_by_dm_and_only_its_own_fresh_signature_is_a
     assert_eq!((one.status, two.status), (StatusCode::OK, StatusCode::OK));
     assert_eq!(one.body, two.body);
     assert_eq!(one.body["features"]["cards"], false);
-    assert_eq!(rig.count("SELECT COUNT(*) FROM mobile_devices").await, 1);
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 1);
+    let owner = rig.login(&server).await;
+    let devices = http(&server, ("GET", "/mobile/v2/devices"), &owner, Value::Null).await;
+    assert_eq!(devices.status, 200);
+    let listed = devices.body["devices"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["device_id"], one.body["device"]["device_id"]);
 
     let proof = phone.key.proof("GET", DEVICE, "");
     let first = signed(&app, ("GET", DEVICE), &proof, "", &[]).await;
