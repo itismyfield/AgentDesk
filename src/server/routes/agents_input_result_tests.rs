@@ -1237,6 +1237,16 @@ async fn remote_delegation(stop: bool) {
                 .count(),
             1
         );
+        sqlx::query(
+            "UPDATE discord_chat_cards SET expires_at=now()-interval '1 hour' WHERE card_token=$1",
+        )
+        .bind(origin.reference())
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::db::chat_cards::clear_finished_handoffs(&pool, None)
+            .await
+            .unwrap();
         let answer = press().await;
         assert!(answer.contains("시작 전에 취소"), "{answer}");
         let _ = press().await;
@@ -1271,18 +1281,49 @@ async fn remote_delegation(stop: bool) {
             .await
             .unwrap()
         };
-        crate::db::chat_cards::clear_finished_handoffs(&pool, None)
+        sqlx::query("UPDATE audit_logs SET detail=jsonb_set(detail,'{user_stopped_at}',to_jsonb(now()-interval '25 hours'))
+            WHERE entity_type='delegation_target' AND entity_id=$1")
+            .bind(origin.reference()).execute(&pool).await.unwrap();
+        publish(&peer, None).await.unwrap();
+        crate::db::chat_cards::clear_finished_handoffs(&peer, None)
             .await
             .unwrap();
         assert!(retained(origin.reference()).await);
-        let restart = || {
+        let restart = async |user: u64| {
+            let actor = Actor::for_card_click(None, Some(7), user, 7_340_822, None)
+                .with_restart_permission(true);
             with_scoped_for_tests(
                 port,
-                Some(pool.clone()),
-                click_reply(&Loopback, Click::Restart, &target, &owner),
+                Some(peer.clone()),
+                click_reply(&Loopback, Click::Restart, &target, &actor),
             )
+            .await
         };
-        let (first, second) = tokio::join!(restart(), restart());
+        let node = node_registry::resolve_self_instance_id_without_config();
+        sqlx::query("UPDATE worker_nodes SET status='offline' WHERE instance_id=$1")
+            .bind(&node)
+            .execute(&peer)
+            .await
+            .unwrap();
+        let offline = restart(7).await;
+        assert!(offline.contains("맡은 컴퓨터"), "{offline}");
+        assert!(retained(origin.reference()).await);
+        assert_eq!(queue_texts(&shared, channel).await, kept);
+        let attempt: String = sqlx::query_scalar(
+            "SELECT snapshot#>>'{handoff,origin_id}' FROM discord_chat_cards WHERE card_token=$1",
+        )
+        .bind(origin.reference())
+        .fetch_one(&peer)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE worker_nodes SET status='online',last_heartbeat_at=now() WHERE instance_id=$1",
+        )
+        .bind(&node)
+        .execute(&peer)
+        .await
+        .unwrap();
+        let (first, second) = tokio::join!(restart(7), restart(8));
         assert_eq!(
             [&first, &second]
                 .iter()
@@ -1300,6 +1341,32 @@ async fn remote_delegation(stop: bool) {
             1
         );
         assert!(!retained(origin.reference()).await);
+        assert!(
+            restart(7)
+                .await
+                .contains("다시 시작할 요청이 남아 있지 않아요")
+        );
+        let rows = crate::services::agents::delegation::delegation_rows(&pool, Some(&attempt))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        sqlx::query(
+            "UPDATE audit_logs SET detail=detail || jsonb_build_object('done',0,'phase','success')
+            WHERE entity_type='delegation_target' AND entity_id=$1",
+        )
+        .bind(origin.reference())
+        .execute(&peer)
+        .await
+        .unwrap();
+        assert!(restart(7).await.contains("이미 끝난 위임"));
+        sqlx::query(
+            "DELETE FROM audit_logs WHERE entity_type='delegation_target' AND entity_id=$1",
+        )
+        .bind(origin.reference())
+        .execute(&peer)
+        .await
+        .unwrap();
+        assert!(restart(7).await.contains("원래 요청 기록이 없어"));
         let again = delegate("7340822", None, "next assignment").await;
         let newer = DelegationOrigin::parse(again["origin_id"].as_str().unwrap()).unwrap();
         let stopped = with_scoped_for_tests(

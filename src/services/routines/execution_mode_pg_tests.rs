@@ -1684,7 +1684,15 @@ async fn stopped_thread_input_skips_schedules_until_direct_run_pg() {
         .err()
         .unwrap();
     assert!(error.is::<UserStopped>(), "{error}");
-    placement.request = RunRequest::Direct;
+    placement.request = RunRequest::Card(deadline - Duration::seconds(1));
+    assert!(
+        reopened
+            .claim_placed_run_now(&row.id, &placement, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    placement.request = RunRequest::Card(deadline);
     let immediate = reopened
         .claim_placed_run_now(&row.id, &placement, None)
         .await
@@ -1702,6 +1710,13 @@ async fn stopped_thread_input_skips_schedules_until_direct_run_pg() {
     .unwrap()
     .unwrap();
     assert_eq!(bot.starts.lock().unwrap().len(), 1);
+    assert!(
+        reopened
+            .claim_placed_run_now(&row.id, &placement, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let active = reopened.get_routine(&row.id).await.unwrap().unwrap();
     assert!(active.user_stopped_until.is_none());
     assert!(active.next_due_at.unwrap() < deadline);
@@ -1924,6 +1939,61 @@ async fn stopped_watch_restarts_only_as_a_scheduled_check_pg() {
     assert!(error.is::<UserStopped>());
     assert!(store.restart_watch(&id, &RunRequest::Direct).await.unwrap());
     assert!(!store.restart_watch(&id, &RunRequest::Direct).await.unwrap());
+    std::fs::write(dir.path().join("detected"), "second result").unwrap();
+    run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    let second_origin = bot.starts.lock().unwrap().pop().unwrap().0.origin_id;
+    assert_ne!(second_origin, origin);
+    RoutineStore::stopped_input(&pool, "Asia/Seoul", &second_origin, 7)
+        .await
+        .unwrap()
+        .unwrap();
+    let peer = db.connect_and_migrate().await;
+    let reopened = self::store(&peer);
+    let old = Utc::now() - Duration::hours(25);
+    sqlx::query("UPDATE routine_runs SET result_json=jsonb_set(result_json,'{user_stopped_at}',to_jsonb($2::timestamptz))
+        WHERE routine_id=$1 AND result_json ? 'user_stopped_at' AND NOT result_json ? 'user_released_at'")
+        .bind(&id).bind(old).execute(&pool).await.unwrap();
+    assert!(
+        reopened
+            .get_routine(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .user_stopped_until
+            .is_none()
+    );
+    let latest = reopened
+        .latest_runs(std::slice::from_ref(&id))
+        .await
+        .unwrap();
+    let key = latest[0].result_json.as_ref().unwrap()["restart_key"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let card = RunRequest::Card(key);
+    assert!(
+        !reopened
+            .restart_watch(&id, &RunRequest::Automatic)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !reopened
+            .restart_watch(&id, &RunRequest::Message(old - Duration::seconds(1)))
+            .await
+            .unwrap()
+    );
+    let (first, second) = tokio::try_join!(
+        store.restart_watch(&id, &card),
+        reopened.restart_watch(&id, &card)
+    )
+    .unwrap();
+    assert_ne!(first, second);
+    assert!(!store.restart_watch(&id, &RunRequest::Direct).await.unwrap());
+    peer.close().await;
     assert!(store.claim_run_now(&id).await.unwrap().is_none());
     let (count, _) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
         .await

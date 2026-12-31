@@ -592,10 +592,37 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
         .join(provider.as_str());
     std::fs::create_dir_all(&delivery).unwrap();
     let journal_path = delivery.join(format!("{}.json", third.id));
+    let routine = provider == crate::domain::provider::ProviderKind::Codex;
+    let input = if routine {
+        sqlx::raw_sql("INSERT INTO routines(id,name,script_ref,schedule) VALUES('check','check','check.sh','0 8 * * *');
+            INSERT INTO routine_runs(id,routine_id,status,action) VALUES('recovered','check','succeeded','agent')")
+            .execute(&pool).await.unwrap();
+        "routine:check:run:recovered".to_owned()
+    } else {
+        let input = format!("dlg:{channel}:0123456789abcdef:worker");
+        sqlx::query(
+            "INSERT INTO audit_logs(entity_type,entity_id,action,actor,detail)
+            VALUES('delegation_target',$1,$2,'agent-handoff','{}')",
+        )
+        .bind(&input)
+        .bind(format!("channel={channel}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        input
+    };
+    let resting = async || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM audit_logs WHERE entity_type='delegation_target'
+                 AND entity_id=$1 AND (detail->>'user_stopped_at')::timestamptz + interval '24 hours'>now())
+               OR EXISTS(SELECT FROM routine_runs WHERE id='recovered' AND routine_id='check'
+                 AND (result_json->>'user_stopped_at')::timestamptz + interval '24 hours'>now())"
+        ).bind(&input).fetch_one(&pool).await.unwrap()
+    };
     let journal = json!({
         "version":4, "key":third, "revision":1, "fingerprint":vec![0_u8; 32], "last_seq":0,
         "receipts":[], "footer":null, "attempt":null, "ended":null,
-        "live":{"execution_nonce":id.execution_nonce, "origin":null, "cards":[]},
+        "live":{"execution_nonce":id.execution_nonce, "origin":null, "cards":[], "inputs":[input]},
     });
     std::fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
     let (slash, prior_token) = begin_slash_stop(&restarted, &provider, channel, 7).await;
@@ -626,6 +653,7 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
         ChannelStop::hosted_user_stop(&restarted, &provider, channel, Some(until)).await;
     assert!(matches!(forwarded, Some(CommandStop::HostRefused)));
     assert_eq!(recovered.snapshot().await.v2_front.unwrap().source, source);
+    assert!(!resting().await);
     sqlx::query("UPDATE sessions SET active_turn_nonce=$2 WHERE session_key=$1")
         .bind(key)
         .bind(third.nonce.to_string())
@@ -646,6 +674,7 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     )
     .await;
     wait_for_cancelled(&dir, &id, third).await;
+    assert!(resting().await);
     let stopped = output::recorded_prompt(&dir, &id, third).unwrap().unwrap();
     let footer = stopped.output.summary_footer(
         stopped.interruption().unwrap(),

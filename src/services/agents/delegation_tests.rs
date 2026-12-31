@@ -1192,6 +1192,53 @@ async fn mixed_delegations_never_relay_another_answer_pg() {
 }
 
 #[tokio::test]
+async fn a_user_stopped_mixed_delegation_stays_restartable_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
+        .await;
+    let terms = DelegationTerms::default();
+    let origin = delegated(&pool, &terms).await;
+    let other = delegated(&pool, &terms).await;
+    let d = DelegationOrigin::parse(&origin).unwrap();
+    let key = d.reference();
+    keep_accept_card(&pool, &d, json!({"id":"1"}))
+        .await
+        .unwrap();
+    crate::db::chat_cards::publish(
+        &pool,
+        &key,
+        (d.requester_channel, None, 1),
+        ("worker-a", "antigravity"),
+        json!({"handoff":{"prompt":"original"}}),
+    )
+    .await
+    .unwrap();
+    user_stop::stop(&pool, &origin, 7).await.unwrap().unwrap();
+    end_turn(
+        &pool,
+        "discord:7340901:771",
+        &[&origin, &other],
+        TerminalOutcome::Cancelled,
+    )
+    .await;
+    let waker = FakeWaker::default();
+    wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
+    crate::db::chat_cards::clear_finished_handoffs(&pool, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::db::chat_cards::prepare_delegation(&pool, &key, "ticket", 7).await,
+        Ok(())
+    );
+    user_stop::Admission::check(&pool, &terms, "worker-a", [None, None], None, Some(&key))
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn agy_thread_delegation_accepts_its_wake_origin_once_pg() {
     use crate::services::{agy_acp::steering, tui_o::store::agy_delivery::TurnKey};
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

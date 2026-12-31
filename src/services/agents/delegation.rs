@@ -868,17 +868,27 @@ pub async fn click_reply(
     } else if actor.owner != Some(actor.user) || actor.channel != origin.requester_channel {
         return "이 위임 카드는 비서 채널 소유자만 이 채널에서 조작할 수 있습니다.".to_string();
     }
-    let answer = control
-        .control(origin, actor.user, click)
-        .await
-        .unwrap_or_default();
+    let reply = control.control(origin, actor.user, click).await;
     if click == Click::Restart {
-        return if answer["result"] == "restarted" {
-            "다시 맡겼어요.".into()
-        } else {
-            "다시 시작하지 못했어요. 위임 상태를 확인해 주세요.".into()
-        };
+        return match reply {
+            Ok(answer) if answer["result"] == "restarted" => "다시 맡겼어요.",
+            Err(reason) => match reason.as_str() {
+                "restart_already_released" => "이 카드에는 다시 시작할 요청이 남아 있지 않아요. 이미 재개했거나 이전 기록이 정리됐어요.",
+                "restart_changed" => "처리 중에 위임 상태가 바뀌었어요. 위임 카드를 다시 확인해 주세요.",
+                "restart_ended" => "이미 끝난 위임이라 다시 시작할 수 없어요.",
+                "restart_not_stopped" => "사용자가 멈춘 위임이 아니에요.",
+                "restart_claimed" => "다른 누름을 처리하고 있어요. 잠시 뒤 확인해 주세요.",
+                "restart_missing" => "원래 요청 기록이 없어 이 카드로 다시 시작할 수 없어요.",
+                "restart_newer_stop" => "더 최근에 멈춘 요청이 있어요. 그 카드에서 다시 시작해 주세요.",
+                "agent not found" | "agent_not_found" | "delegation_requester_not_found" => "위임에 필요한 에이전트를 찾을 수 없어요.",
+                "session owner worker node is missing" | "session owner worker node is stale" => "맡은 컴퓨터가 꺼져 있거나 연결되지 않았어요. 연결되면 다시 눌러 주세요.",
+                "invalid_restart" => "이 누름은 이미 처리됐거나 유효 시간이 지났어요. 위임 상태를 확인해 주세요.",
+                _ => "접수 여부를 확인하지 못했어요. 연결 상태를 확인하고 같은 카드에서 다시 눌러 주세요.",
+            },
+            _ => "다시 시작 여부를 확인하지 못했어요.",
+        }.into();
     }
+    let answer = reply.unwrap_or_default();
     if let Some(until) = answer["user_stopped_until"].as_i64() {
         let status = if answer["result"] == "cancelled_before_start" {
             "시작 전에 취소했습니다."
@@ -1585,9 +1595,7 @@ async fn check_delegations(
          ) wake WHERE entity_type='delegation_target' AND detail ? 'original'
           AND NOT EXISTS (SELECT FROM audit_logs first WHERE first.entity_type=a.entity_type
               AND first.entity_id=a.entity_id AND first.id<a.id)
-          AND (NOT detail ? 'done' OR (detail ? 'card' AND (detail ? 'dirty'
-               OR (NOT detail ? 'user_released_at' AND
-                   (detail->>'user_stopped_at')::timestamptz + interval '24 hours' <= clock_timestamp())))
+          AND (NOT detail ? 'done' OR (detail ? 'card' AND detail ? 'dirty')
                OR (timestamp > now()-interval '7 days' AND detail->>'missing'='true' AND NOT detail ? 'late')
                OR (wake.due AND COALESCE(o.status='active',true) AND detail->>'woken' IS DISTINCT FROM 'true' AND detail->>'silent'='false'))
           AND (o.status IS DISTINCT FROM 'active' OR o.owner_instance_id=$1)
@@ -1598,13 +1606,6 @@ async fn check_delegations(
         let Some(worker) = recorded_target(&action) else {
             continue;
         };
-        if !state["user_stopped_at"].is_null()
-            && state["user_released_at"].is_null()
-            && let Some(released) = user_stop::expire(pool, &key).await?
-        {
-            state["user_released_at"] = released;
-            state["dirty"] = json!(true);
-        }
         let Some(d) = recorded_delegation(pool, state["original"].as_str().unwrap_or_default())
             .await
             .map_err(anyhow::Error::msg)?

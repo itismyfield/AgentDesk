@@ -835,6 +835,20 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             .next_due_at
             .unwrap();
         assert!(due >= until && due < until + chrono::Duration::minutes(7));
+        let guarded = app
+            .clone()
+            .oneshot(
+                Request::post(format!(
+                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={PROMPT_CLAUDE}"
+                ))
+                .header("x-agent-id", "prompt-agent")
+                .header("x-agentdesk-restart-key", until.to_rfc3339())
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(guarded.status(), StatusCode::FORBIDDEN);
         let run_now = |agent: &'static str| {
             app.clone().oneshot(
                 Request::post(format!(

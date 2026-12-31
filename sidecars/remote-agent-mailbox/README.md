@@ -90,7 +90,7 @@ Enable each account independently. Keep the same state directory and encryption 
 | --- | --- | --- | --- | --- |
 | `pickle` | `ADK_MAILBOX_PICKLE_PULL` | `pickle.sha256` | `/pickle` | `Pickle <key>` |
 | `pickle-b` | `ADK_MAILBOX_PICKLE_B_PULL` | `pickle-b.sha256` | `/pickle` | `Pickle <key>` |
-| `muse` | `ADK_MAILBOX_MUSE_PULL` | `muse.sha256` | `/muse` | `Muse <key>` |
+| `muse` | `ADK_MAILBOX_MUSE_PULL` | `muse.sha256` | `/muse` | `Bearer <key>` |
 | `field-notes-2` (example) | `ADK_MAILBOX_FIELD_NOTES_2_PULL` | `field-notes-2.sha256` | `/pickle` | `Pickle <key>` |
 
 1. Block channel writes and pause new internal calls. Upgrade both Macs on their old settings, then upgrade the home sidecar. Check the existing apps with their original URLs, headers and keys.
@@ -99,7 +99,7 @@ Enable each account independently. Keep the same state directory and encryption 
 4. To retire an account, block channel writes, new internal calls and scheduled notices first. Keep polling until pending questions finish or expire (up to 40 minutes from acceptance). Check queued deliveries. Set `_PULL` to `0` and restart the sidecar. **Keep the variable defined** so accepted replies can finish delivery. Remove the binding and its callers from both Macs and restart both servers.
 5. For rollback, drain first, restore the old configuration on both Macs and the sidecar, then revert the binaries. Preserve the state directory and encryption key.
 
-Muse uses a `muse_` prefix followed by 64 lowercase hexadecimal characters. Use the same JSON POST contract for pull and reply as Pickle. Expose only the required paths. Keep the schedule comfortably below 40 minutes and verify that the app can authenticate unattended. Disable automation if the app cannot keep credentials private.
+Muse uses a `muse_` prefix followed by 64 lowercase hexadecimal characters. Its app sends a saved credential either as `Bearer <key>` or as the bare key, so the `/muse` routes accept both, along with `Muse <key>`. Prefer `Bearer <key>`. Use the same JSON POST contract for pull and reply as Pickle. Expose only the required paths. Keep the schedule comfortably below 40 minutes and verify that the app can authenticate unattended. Disable automation if the app cannot keep credentials private.
 
 Independent notices are off by default. Without an account publication token, `/publish` returns 404. Set the binding's `publication` with its guild and reply bot ID. Match each account's `ADK_MAILBOX_<ACCOUNT>_PUBLISH_TOKEN` to its separate home credential `mailbox_publish_<service>_token`. Use the original spelling in the filename and a distinct value of at least 32 printable non-space ASCII characters per account. The sidecar queues the notice before checking the receiving server, so an outage can return 202 and delivery can resume on recovery.
 

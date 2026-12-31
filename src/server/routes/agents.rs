@@ -731,8 +731,8 @@ async fn submit_handoff(
             release = Some(
                 user_stop::Admission::check(
                     pool,
-                    from,
-                    &body.prompt,
+                    &terms,
+                    &d.origin.worker_agent,
                     [caller, supersedes],
                     human,
                     restart.as_deref(),
