@@ -112,6 +112,7 @@ pub(crate) trait Seat: HostedPane + Sized + 'static {
     fn of(record: &HostedExecution) -> Result<Self, String>;
     fn confirmed(&self) -> bool;
     fn gone(&self) -> bool;
+    fn working(&self) -> bool;
     fn moved(_channel: u64) -> Option<EffortResume> {
         None
     }
@@ -612,6 +613,28 @@ impl HostedTurnLines {
     #[cfg(any(test, feature = "test-support"))]
     pub fn process_for_test(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {
         self.process(line, sender)
+    }
+
+    pub fn process_live(
+        &mut self,
+        line: &str,
+        sender: &Sender<StreamMessage>,
+        state: &crate::services::provider::cancel_token_claude_interrupt::HostedInterruptState,
+        progress: u64,
+    ) -> bool {
+        let processed = self.process(line, sender);
+        if processed
+            && !self.mixed
+            && self.terminal().is_none()
+            && let Some(id) = self
+                .stream
+                .submitted_prompt
+                .as_deref()
+                .filter(|id| !id.is_empty())
+        {
+            state.own_start_observed(progress, id);
+        }
+        processed
     }
 
     pub(crate) fn process(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {

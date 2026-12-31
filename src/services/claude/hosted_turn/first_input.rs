@@ -393,8 +393,15 @@ pub(super) fn observe<T: Seat>(
     }
     let gone = || attached.target.gone();
     let ended = |at: (u64, SourceFileIdentity)| {
-        terminal_replay::ended_tail(&transcript, at, started_at, gone)
-            .or_else(|| (token.is_completion_cleanup() && length() == at.0).then(String::new))
+        let tail = terminal_replay::ended_tail(&transcript, at, started_at, gone)
+            .or_else(|| (token.is_completion_cleanup() && length() == at.0).then(String::new));
+        if tail.is_none() && state.user_stop.load(std::sync::atomic::Ordering::Acquire) {
+            state.retry_on_activity(|id| {
+                crate::services::claude_tui::activity::submitted(logical, &attached.nonce, id)
+                    || attached.target.working()
+            });
+        }
+        tail
     };
     let terminal = read_to_provider_terminal(&transcript, start, &sender, token, ended)?;
     if terminal.is_none() && token.is_completion_cleanup() {

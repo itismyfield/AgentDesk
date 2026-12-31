@@ -4,7 +4,6 @@ use crate::services::chat::queue::input_owner::admission::{AdmissionTicket, admi
 use crate::services::chat::queue::input_owner::effect::Completion;
 use crate::services::chat::queue::input_owner::refusal::{Cause, NoKey};
 use crate::services::session_host;
-use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
 use crate::test_support::synthetic_channel_id;
 use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
@@ -302,14 +301,11 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             };
             tokio::runtime::Handle::current().block_on(async {
                 let state = capture_owner.lock().await;
-                let attempt = state.settlement().attempt(&id).unwrap();
-                assert!(matches!(attempt.phase, AttemptPhase::Bound { .. }));
                 assert_eq!(
                     state.native_ticket(&id).unwrap().owning_episode.is_some(),
                     primary
                 );
             });
-            assert_eq!(scope::key_attempted(), Some(false));
             scope::ready_payload().map_err(|error| format!("{error:?}"))?;
             tokio::runtime::Handle::current().block_on(async {
                 let state = capture_owner.lock().await;
@@ -324,7 +320,6 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             });
             scope::start_payload()?;
             scope::keyed();
-            assert_eq!(scope::key_attempted(), Some(true));
             Ok(Completion::WriteUncertain("after key".into()))
         });
         let producer = Producer::at(shared.clone(), key, primary.then(|| token.clone()));
@@ -339,44 +334,43 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
         )
         .await;
         let state = native.lock().await;
-        let attempts: Vec<_> = state.settlement().attempts().collect();
-        assert_eq!(attempts.len(), 1);
-        let (_, attempt) = attempts[0];
         if stale || foreign != 0 {
             assert!(matches!(result, Ok(Completion::NotSent(_))), "{result:?}");
-            assert!(matches!(attempt.phase, AttemptPhase::NotSent { .. }));
-            let current = mailbox.snapshot().await.cancel_token;
+            assert!(state.settlement().attempts().all(|(_, attempt)| {
+                !attempt.phase.may_have_sent() && !attempt.phase.holds_turn()
+            }));
+            drop(state);
+            let queue = queue_json(&mailbox).await;
+            let originals = queue["items"].as_array().into_iter().flatten().chain(
+                queue["retained_inputs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|entry| &entry["input"]["original"]),
+            );
+            assert_eq!(
+                originals
+                    .map(|item| item["message_id"].as_u64().unwrap())
+                    .collect::<Vec<_>>(),
+                [id],
+                "{queue}"
+            );
+            assert!(queue["head_injection"].is_null(), "{queue}");
             if foreign >= 3 {
-                assert!(current.is_none());
-                assert!(token.is_completion_cleanup());
-            } else {
-                assert!(Arc::ptr_eq(current.as_ref().unwrap(), &active_token));
-                assert_eq!(
-                    shared
-                        .restart
-                        .global_active
-                        .load(std::sync::atomic::Ordering::SeqCst),
-                    1
-                );
+                start_next_turn(&mailbox, id + 1).await;
+                continue;
             }
-            continue;
+        } else {
+            assert_eq!(result, Ok(Completion::WriteUncertain("after key".into())));
+            let (_, attempt) = state.settlement().attempts().next().unwrap();
+            assert!(attempt.phase.may_have_sent());
+            assert!(attempt.phase.outcome().is_none());
+            drop(state);
         }
-        assert_eq!(result, Ok(Completion::WriteUncertain("after key".into())));
-        assert!(attempt.phase.may_have_sent());
-        assert!(attempt.phase.outcome().is_none());
-        drop(state);
-        assert_eq!(
-            shared
-                .restart
-                .global_active
-                .load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
-        let snap = mailbox.snapshot().await;
-        assert!(std::sync::Arc::ptr_eq(
-            snap.cancel_token.as_ref().unwrap(),
-            &token
-        ));
+        let stop = mailbox
+            .cancel_active_turn_if_current_with_reason(active_token, "!stop".into())
+            .await;
+        assert!(stop.token.is_some() && !stop.already_stopping);
     }
 }
 
@@ -400,7 +394,7 @@ async fn a_refused_native_intent_reserves_nothing_and_ends_its_turn() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shutdown_before_the_first_key_keeps_the_input_queued() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Closed {
         BeforeEffect,
@@ -415,15 +409,14 @@ async fn a_shutdown_before_the_first_key_keeps_the_input_queued() {
         Closed::BeforePayload,
     ] {
         let channel = synthetic_channel_id();
-        let [effects, approvals, keys] = [(); 3].map(|()| Arc::new(AtomicUsize::new(0)));
-        let (ran, approved, sent) = (effects.clone(), approvals.clone(), keys.clone());
+        let keyed = Arc::new(AtomicBool::new(false));
+        let sent = keyed.clone();
         let result = no_key_round_with(channel, 0, move |shared| {
             let shared = shared.clone();
             if closed == Closed::BeforeEffect {
                 shared.restart.legacy_sigterm();
             }
             Box::new(move |_| {
-                ran.fetch_add(1, Ordering::SeqCst);
                 if closed == Closed::BeforeApproval {
                     shared.restart.legacy_sigterm();
                 }
@@ -440,7 +433,6 @@ async fn a_shutdown_before_the_first_key_keeps_the_input_queued() {
                     recv_within(&wait, WAIT_CAP);
                 }
                 let mut refused = scope::ready_payload().is_err();
-                approved.fetch_add(usize::from(!refused), Ordering::SeqCst);
                 if closed == Closed::BeforePayload {
                     shared.restart.legacy_sigterm();
                 }
@@ -452,22 +444,13 @@ async fn a_shutdown_before_the_first_key_keeps_the_input_queued() {
                     )));
                 }
                 scope::keyed();
-                sent.fetch_add(1, Ordering::SeqCst);
+                sent.store(true, Ordering::SeqCst);
                 Ok(Completion::WriteUncertain("stopped after key".into()))
             })
         })
         .await;
         assert!(matches!(result, Ok(Completion::NotSent(_))), "{result:?}");
-        assert_eq!(keys.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            effects.load(Ordering::SeqCst),
-            usize::from(closed != Closed::BeforeEffect)
-        );
-        assert_eq!(
-            approvals.load(Ordering::SeqCst),
-            usize::from(closed == Closed::BeforePayload),
-            "{closed:?}"
-        );
+        assert!(!keyed.load(Ordering::SeqCst), "{closed:?}");
     }
 }
 
@@ -568,7 +551,6 @@ async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Fai
 struct NoKeyFront {
     shared: Shared,
     mailbox: ChannelMailboxHandle,
-    token: Arc<CancelToken>,
     producer: Producer,
     prepared: PreparedPayload,
     id: u64,
@@ -577,6 +559,16 @@ struct NoKeyFront {
 async fn queue_json(mailbox: &ChannelMailboxHandle) -> serde_json::Value {
     let queue = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
     queue.await.unwrap()
+}
+
+async fn start_next_turn(mailbox: &ChannelMailboxHandle, id: u64) {
+    let next = Arc::new(CancelToken::new());
+    assert!(
+        mailbox
+            .try_start_turn(next, UserId::new(7), id.into())
+            .await,
+        "{id}"
+    );
 }
 
 fn empty(list: &serde_json::Value) -> bool {
@@ -641,7 +633,7 @@ async fn no_key_front(
     let item = serde_json::from_value(json!({"author_id":7,"message_id":front,"channel_id":channel.get(),"source_message_ids":[front],"queued_generation":1,"text":"our input"})).unwrap();
     let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
     let attempt = cold_attempt(&root, channel.get()).0;
-    let producer = Producer::at(shared.clone(), key, Some(token.clone()));
+    let producer = Producer::at(shared.clone(), key, Some(token));
     let prepared = PreparedPayload {
         frame: "our input".into(),
         sources: vec![front.to_string()],
@@ -650,7 +642,6 @@ async fn no_key_front(
     NoKeyFront {
         shared,
         mailbox,
-        token,
         producer,
         prepared,
         id,
@@ -669,50 +660,28 @@ async fn no_key_round_with(
     let channel = ChannelId::new(channel);
     let round = no_key_front(&base, &singleton, channel, front_offset).await;
     let (shared, mailbox) = (round.shared.clone(), round.mailbox.clone());
-    let (token, id) = (round.token.clone(), round.id);
+    let id = round.id;
     let leaf = leaf(&shared);
     let result = round.submit(leaf).await;
     assert!(
         !matches!(result, Ok(Completion::WriteUncertain(_))),
         "{result:?}"
     );
-    assert!(mailbox.snapshot().await.cancel_token.is_none());
-    assert_eq!(
-        shared
-            .restart
-            .global_active
-            .load(std::sync::atomic::Ordering::SeqCst),
-        0
-    );
-    assert!(token.is_completion_cleanup());
     let owner = native_owner(&shared, channel).await;
     let state = owner.lock().await;
-    if front_offset != 0 {
-        assert_eq!(state.settlement().attempts().count(), 0);
-        let reserved =
-            mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().active_attempt().is_ok()));
-        assert!(!reserved.await.unwrap());
-        return result;
-    }
-    let (_, attempt) = state.settlement().attempts().next().unwrap();
-    assert!(matches!(attempt.phase, AttemptPhase::NotSent { .. }));
-    assert!(attempt.phase.outcome().is_none());
-    let snapshot = mailbox
-        .v2_request(|s| s.as_ref().unwrap().json())
-        .await
-        .unwrap();
+    assert!(state.settlement().attempts().all(|(_, attempt)| {
+        !attempt.phase.may_have_sent()
+            && !attempt.phase.holds_turn()
+            && attempt.phase.outcome().is_none()
+    }));
+    drop(state);
+    let snapshot = queue_json(&mailbox).await;
+    assert_eq!(snapshot["items"].as_array().unwrap().len(), 1, "{snapshot}");
+    assert_eq!(snapshot["items"][0]["message_id"], id + front_offset);
     assert_eq!(snapshot["items"][0]["text"], "our input", "{snapshot}");
     assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert!(
-        snapshot["retained_inputs"]
-            .as_array()
-            .is_none_or(Vec::is_empty),
-        "{snapshot}"
-    );
-    drop(state);
-    let next = std::sync::Arc::new(CancelToken::new());
-    let user = UserId::new(7);
-    assert!(mailbox.try_start_turn(next, user, (id + 1).into()).await);
+    assert!(empty(&snapshot["retained_inputs"]), "{snapshot}");
+    start_next_turn(&mailbox, id + front_offset + 1).await;
     result
 }
 
@@ -729,7 +698,11 @@ mod pre_key {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_producer_unwound_pre_key_start_keeps_its_input() {
-        for (channel, stop) in [(8_441_501, false), (8_441_502, true)] {
+        for (channel, late_stop, early_stop) in [
+            (8_441_501, false, false),
+            (8_441_502, true, false),
+            (8_441_503, false, true),
+        ] {
             let guard = crate::config::TestRuntimeRootGuard::new();
             let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
             let root = guard.path().join("runtime");
@@ -780,10 +753,21 @@ mod pre_key {
                 sources: vec![id.to_string()],
                 attempt,
             };
+            let current = (mailbox.clone(), token.clone());
             let leaf: effect::Leaf = Box::new(move |_| {
+                if early_stop {
+                    let stopped = tokio::runtime::Handle::current().block_on(
+                        current
+                            .0
+                            .admit_hosted_user_stop_if_current(current.1, "!stop".into()),
+                    );
+                    assert!(stopped.token.is_some() && !stopped.already_stopping);
+                }
                 let mut input = state.submission.lock().unwrap();
-                assert!(state.prepare_input(&mut input));
-                state.finish_input(&mut input, HostedSubmission::Unsubmitted, true);
+                assert_eq!(state.prepare_input(&mut input), !early_stop);
+                if !early_stop {
+                    state.finish_input(&mut input, HostedSubmission::Unsubmitted, true);
+                }
                 scope::vetoed("composer running");
                 Ok(Completion::Held(NoKey::new(
                     Cause::Other,
@@ -806,11 +790,11 @@ mod pre_key {
                 submitted,
                 Completion::NotSent(NoKey::new(Cause::Other, "composer running"))
             );
-            assert!(
-                token.is_completion_cleanup()
-                    && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
-            );
-            if stop {
+            if late_stop {
+                let stale = mailbox
+                    .admit_hosted_user_stop_if_current(token.clone(), "!stop".into())
+                    .await;
+                assert!(stale.token.is_none());
                 token.publish_cancel("explicit_stop");
             }
             let host = TurnHost::NonTerminal;
@@ -826,21 +810,24 @@ mod pre_key {
                     "our input",
                 )
             };
-            let failure = failure
-                .finish_attempt(&turn, Err(Failure::before_key(HELD)), None)
-                .unwrap_err();
+            let failure = tokio::task::block_in_place(|| {
+                failure.finish_attempt(&turn, Err(Failure::before_key(HELD)), None)
+            })
+            .unwrap_err();
             assert!(failure.proof().surely_unsent());
             assert_eq!(failure.as_str(), HELD);
 
-            let queue = mailbox
-                .v2_request(|slot| slot.as_ref().unwrap().json())
-                .await
-                .unwrap();
+            let queue = queue_json(&mailbox).await;
             let originals = queue["items"].as_array().unwrap();
-            assert_eq!(originals.len(), 1);
-            assert_eq!(originals[0]["message_id"], id);
+            if early_stop {
+                assert!(originals.is_empty(), "{queue}");
+            } else {
+                assert_eq!(originals.len(), 1);
+                assert_eq!(originals[0]["message_id"], id);
+            }
             assert!(queue["head_injection"].is_null());
-            assert_eq!(token.cancel_source().is_some(), stop);
+            assert!(empty(&queue["retained_inputs"]), "{queue}");
+            start_next_turn(&mailbox, id + 1).await;
         }
     }
 }
