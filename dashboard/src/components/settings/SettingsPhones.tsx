@@ -14,6 +14,10 @@ function PhoneRow({ phone, isKo, tr }: { phone: Phone; isKo: boolean; tr: Tr }) 
   const revoke = useMutation({
     networkMode: "always",
     mutationFn: () => revokePhone(phone.device_id),
+    onSuccess: async () => {
+      await client.cancelQueries({ queryKey: PHONES_KEY });
+      client.setQueryData<Phone[]>(PHONES_KEY, (phones) => phones?.filter((item) => item.device_id !== phone.device_id));
+    },
     onSettled: () => client.invalidateQueries({ queryKey: PHONES_KEY }),
   });
   const since = new Date(phone.connected_at).toLocaleDateString(isKo ? "ko-KR" : "en-US");
