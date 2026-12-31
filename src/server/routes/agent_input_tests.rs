@@ -704,10 +704,17 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             capture
                 .router(state.clone(), driver)
                 .merge(crate::server::routes::protected_api_domain(
-                    Router::new().route(
-                        "/routines/{id}/runs",
-                        axum::routing::get(crate::server::routes::routines::list_routine_runs),
-                    ),
+                    Router::new()
+                        .route(
+                            "/routines/{id}/runs",
+                            axum::routing::get(crate::server::routes::routines::list_routine_runs),
+                        )
+                        .route(
+                            "/channels/{id}/clear",
+                            axum::routing::post(
+                                crate::server::routes::channel_clear_api::clear_channel,
+                            ),
+                        ),
                     state.clone(),
                 ))
                 .with_state(state),
@@ -2026,7 +2033,7 @@ esac
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn only_a_registered_server_opens_a_handed_over_window_without_a_token_pg() {
+    async fn only_a_registered_server_forwards_a_handoff_or_clear_without_a_token_pg() {
         use crate::server::routes::agents_input_result::tests::{registered_node, trust_peer};
         use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
         const HUB_IP: &str = "100.64.0.11";
@@ -2080,25 +2087,49 @@ esac
         let screen = format!("/api/handoff/{id}/screen");
         let foreground = roots[0].path().join("foreground");
 
-        for (peer, by, source) in [
-            (LOCAL, "hub", "100.64.0.13"),
-            (LOCAL, "stranger", HUB_IP),
-            (LOCAL, "hub", "100.64.0.13, 100.64.0.11"),
-            (OTHER_DEVICE, "hub", HUB_IP),
+        let clear = "/api/channels/7896452/clear";
+        let idle = json!({"reason": "node move", "provider": "codex", "idle_family": [7_896_452]});
+        for (peer, by, sources) in [
+            (LOCAL, "hub", vec!["100.64.0.13"]),
+            (LOCAL, "stranger", vec![HUB_IP]),
+            (LOCAL, "hub", vec!["100.64.0.13, 100.64.0.11"]),
+            (LOCAL, "hub", vec![HUB_IP, HUB_IP]),
+            (OTHER_DEVICE, "hub", vec![HUB_IP]),
+            (OTHER_DEVICE, "hub", vec![]),
         ] {
-            let headers = [
+            let mut headers = vec![
                 ("x-agentdesk-forwarded-by", by),
                 ("x-agentdesk-session-owner", "owner"),
-                ("x-forwarded-for", source),
             ];
+            headers.extend(sources.iter().map(|source| ("x-forwarded-for", *source)));
+            let refused = send(&owner, "POST", clear, peer, &headers, idle.clone()).await;
+            assert_eq!(
+                json_body(refused).await["error"],
+                "unverified forwarded clear",
+                "{peer} {by} {sources:?}"
+            );
+            if sources.is_empty() {
+                continue;
+            }
             let refused = send(&owner, "POST", &screen, peer, &headers, Value::Null).await;
             assert_eq!(
                 refused.status(),
                 StatusCode::FORBIDDEN,
-                "{peer} {by} {source}"
+                "{peer} {by} {sources:?}"
             );
         }
         assert!(!foreground.exists());
+        let headers = [
+            ("x-agentdesk-forwarded-by", "hub"),
+            ("x-agentdesk-session-owner", "owner"),
+            ("x-forwarded-for", HUB_IP),
+        ];
+        let passed = send(&owner, "POST", clear, LOCAL, &headers, idle).await;
+        assert_eq!(passed.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            json_body(passed).await["error"],
+            "health registry unavailable in this runtime"
+        );
 
         let proxied = owner
             .layer(axum::middleware::map_request(
