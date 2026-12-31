@@ -173,7 +173,9 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                     assert_eq!(method, Method::POST);
                     assert_eq!(uri.path(), "/api/v10/channels/42/messages");
                     events.lock().unwrap().multipart = bytes.to_vec();
-                    return (Code::OK, Json(message()));
+                    let mut posted = message();
+                    posted["id"] = json!("108");
+                    return (Code::OK, Json(posted));
                 }
                 let mut body: Value = serde_json::from_slice(&bytes).unwrap();
                 if let Some(resend) = body.get_mut("resend") {
@@ -307,6 +309,7 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
                 }
                 let role = crate::domain::bot_role::UtilityBotRole::Notify;
                 let (notify, _, server, sent) = mock_http().await;
+                sent.lock().unwrap().sent.resize(100, Value::Null);
                 bot_http::clients(&registry).set_utility_bot_http_for_tests(role, Arc::new(notify)).await;
                 let interactive = sample().snapshot();
                 let refused = post(&registry, &f.pool, ChannelId::new(860301), &interactive, Some("notify"), None).await;
