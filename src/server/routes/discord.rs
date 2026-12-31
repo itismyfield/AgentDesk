@@ -868,6 +868,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn direct_read_accepts_configured_remote_channel_without_server_boot() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+
+        isolated(|| {
+            let fixture = Fixture::new();
+            fixture.write(
+                "remote_agents: {bindings: [{channel_id: 789, ingress_bot_user_id: 1, service: pilot}]}",
+            );
+            let query = MessagesQuery {
+                limit: None,
+                before: None,
+                after: None,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let read = |id| {
+                runtime
+                    .block_on(read_channel_messages_direct(id, &query))
+                    .unwrap_err()
+            };
+            assert_eq!(read("790").status(), StatusCode::FORBIDDEN);
+            assert_eq!(read("789").message(), "command bot token not found");
+        });
+    }
+
     #[tokio::test]
     async fn channel_messages_allows_only_configured_unbound_channels() {
         use crate::test_support::wait::{WAIT_CAP, await_within};
