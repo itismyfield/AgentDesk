@@ -268,6 +268,7 @@ class ReleasePackagingTests(unittest.TestCase):
         execute = subprocess.run
 
         def take(prefix, slots, *, mem_min, wait):
+            self.events.append("slot")
             if self.fault == "no-slot":
                 signal.raise_signal(signal.SIGALRM)
             return os.open(os.devnull, os.O_RDWR), 1
@@ -700,7 +701,8 @@ class ReleasePackagingTests(unittest.TestCase):
     def test_wsl_follow_retries_each_new_target(self):
         self.wsl_fixture()
         self.run_wsl("transient", "build")
-        self.assertIn("build", json.loads(self.status.read_text())["reason"])
+        reason = json.loads(self.status.read_text())["reason"]
+        self.assertIn("build", reason)
         self.run_wsl(failure="build", refresh=True)
         self.assertEqual(self.events.count(self.head), 1)
         self.assertFalse(self.restarts)
@@ -708,6 +710,7 @@ class ReleasePackagingTests(unittest.TestCase):
         latest = self.target = self.wsl_package("latest")
         self.run_wsl()
         self.assertEqual(self.restarts, [latest])
+        self.assertEqual(json.loads(self.status.read_text()), {"build_failures": {self.head: reason}})
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_discards_diverged_build(self):
@@ -792,6 +795,7 @@ class ReleasePackagingTests(unittest.TestCase):
         packaging.git(self.root, "add", "scripts", "prompts")
         self.target = self.head = self.wsl_package("unhealthy")
         self.run_wsl("registration", "did not register")
+        self.assertEqual(self.events.count("slot"), 1)
         self.assertEqual(self.events.count(self.head), 1)
         self.assertEqual(self.restarts, [self.head, self.old] * 2)
         self.assertEqual(self.installed.read_bytes(), b"old executable")
@@ -848,15 +852,33 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertFalse((self.site / "prompts/base-discord.md").exists())
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
-    def test_wsl_follow_keeps_installed_build_on_pool_or_verification_failure(self):
+    def test_wsl_follow_retries_same_commit_after_slot_timeout(self):
         self.wsl_fixture()
-        for fault, reason in (("no-slot", "pool slot unavailable"), ("wrong-run", "identity mismatch"),
-                              ("wrong-previous", "identity mismatch"), ("wrong-rollback", "identity mismatch"),
-                              ("missing-restore", "restore_backup")):
+        self.run_wsl("no-slot", "pool slot unavailable")
+        self.assertFalse(self.restarts)
+        self.assertNotIn(self.head, self.events)
+        self.assertEqual(self.installed.read_bytes(), b"old executable")
+        record = json.loads(self.status.read_text())
+        self.assertIn("pool slot unavailable after 600s", record["reason"])
+        self.run_wsl()
+        self.assertEqual(record["attempts"], 2)
+        self.assertNotIn("build_failures", record)
+        self.assertEqual(self.events.count("slot"), 3)
+        self.assertEqual(self.events.count(self.head), 1)
+        self.assertEqual(self.restarts, [self.head])
+        self.assertFalse(self.status.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_keeps_installed_build_on_verification_failure(self):
+        self.wsl_fixture()
+        for fault, reason in (("wrong-run", "identity mismatch"), ("wrong-previous", "identity mismatch"),
+                              ("wrong-rollback", "identity mismatch"), ("missing-restore", "restore_backup")):
             with self.subTest(fault=fault):
                 self.target = self.wsl_package(fault)
                 self.run_wsl(fault, reason)
                 self.assertIn(reason, json.loads(self.status.read_text())["reason"])
+                self.run_wsl(failure=reason)
+                self.assertEqual(self.events.count(self.target), 1)
                 self.assertFalse(self.restarts)
                 self.assertEqual(self.installed.read_bytes(), b"old executable")
 

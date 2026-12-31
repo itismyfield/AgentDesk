@@ -2,7 +2,7 @@
 set -euo pipefail
 export GIT_TERMINAL_PROMPT=0
 exec python3 -IB - "$AGENTDESK_ROOT_DIR/scripts" "$@" <<'PY'
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 from functools import cache
 import json
@@ -168,28 +168,26 @@ class BuildFailure(Exception):
     pass
 
 
-@cache
-def release(sha):
-    with slot() as pool:
-        return build(Path(tempfile.mkdtemp(dir=workspace)), sha, pool)
-
-
 def verified_archive(sha):
     record = json.loads(state.read_text()) if state.exists() else {}
     failures = record.get("build_failures", {})
     if sha in failures:
         raise BuildFailure(failures[sha])
-    try:
-        packed, version, rid, digest, rollback = release(sha)
-        archive = packed / archive_name
-        os.environ.update(GITHUB_RUN_ID=rid, PREVIOUS_SHA256=digest, ROLLBACK_COMMIT=rollback)
-        checked = verify._verify_archive(archive, sha, version, profile="release-fast")
-        verify.verify_results(packed, [checked], sha, version)
-    except Exception as error:
-        failures[sha] = f"build failed: {error}"
-        source.write(state, dict(sha=sha, build_failures=failures, reason=failures[sha], attempts=1))
-        raise BuildFailure(failures[sha]) from error
-    return archive
+    # A slot timeout precedes the build. Recheck cached artifacts on installation retries.
+    with (nullcontext() if sha in releases else slot()) as pool:
+        try:
+            if pool is not None:
+                releases[sha] = build(Path(tempfile.mkdtemp(dir=workspace)), sha, pool)
+            packed, version, rid, digest, rollback = releases[sha]
+            archive = packed / archive_name
+            os.environ.update(GITHUB_RUN_ID=rid, PREVIOUS_SHA256=digest, ROLLBACK_COMMIT=rollback)
+            checked = verify._verify_archive(archive, sha, version, profile="release-fast")
+            verify.verify_results(packed, [checked], sha, version)
+            return archive
+        except Exception as error:
+            failures[sha] = f"build failed: {error}"
+            source.write(state, dict(sha=sha, build_failures=failures, reason=failures[sha], attempts=1))
+            raise BuildFailure(failures[sha]) from error
 
 
 def stage(directory, sha, archive):
@@ -466,13 +464,18 @@ def main(lock, refresh):
                 os.utime(lock.fileno())
             refresh, failed_sha = False, None
         sha = cluster(wait=True)[0]
-    if state.exists() and not json.loads(state.read_text()).get("build_failures"):
-        state.unlink()
+    if state.exists():
+        record = json.loads(state.read_text())
+        if not record.get("build_failures"):
+            state.unlink()
+        elif "reason" in record:
+            source.write(state, dict(build_failures=record["build_failures"]))
 
 
 refresh_assets = sys.argv[2:] == ["--refresh-assets"]
 state.parent.mkdir(exist_ok=True)
 with state.with_suffix(".lock").open("a") as lock, tempfile.TemporaryDirectory() as workspace:
+    releases = {}
     # Only a completed installation satisfies refresh requests queued behind it.
     generation = os.fstat(lock.fileno()).st_mtime_ns
     try:
