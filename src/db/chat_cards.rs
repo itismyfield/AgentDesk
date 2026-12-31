@@ -158,6 +158,23 @@ pub async fn renew_notice(
     Ok(())
 }
 
+pub async fn clear_finished_handoffs(pool: &PgPool, keys: Option<&[String]>) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE discord_chat_cards c SET snapshot=snapshot-'handoff',pending_user_id=NULL,pending_origin=NULL
+        WHERE c.snapshot ? 'handoff' AND ($1::text[] IS NULL OR c.card_token=ANY($1))
+        AND NOT EXISTS (
+            SELECT FROM audit_logs a WHERE a.entity_type='delegation_target' AND a.entity_id=c.card_token
+            AND NOT a.detail ? 'user_released_at' AND
+            CASE WHEN a.detail ? 'user_stopped_at' THEN
+                (a.detail->>'user_stopped_at')::timestamptz + interval '24 hours'>now()
+            ELSE c.expires_at>now() AND (NOT a.detail ? 'done'
+                OR (a.detail->>'done')::bigint > extract(epoch from now()-interval '1 minute'))
+            END
+        )"
+    ).bind(keys).execute(pool).await?;
+    Ok(())
+}
+
 pub async fn prepare_delegation(
     pool: &PgPool,
     key: &str,
@@ -166,7 +183,7 @@ pub async fn prepare_delegation(
 ) -> Result<(), String> {
     let changed = sqlx::query(
         "UPDATE discord_chat_cards c SET pending_origin=$2,pending_user_id=$3,expires_at=clock_timestamp()+interval '1 minute'
-        FROM audit_logs a WHERE c.card_token=$1 AND (c.pending_origin IS NULL OR c.expires_at<clock_timestamp())
+        FROM audit_logs a WHERE c.card_token=$1 AND c.snapshot ? 'handoff' AND (c.pending_origin IS NULL OR c.expires_at<clock_timestamp())
         AND a.entity_type='delegation_target' AND a.entity_id=c.card_token
         AND a.detail->'card'->>'id'=c.card_message_id::text AND NOT a.detail ? 'user_released_at'
         AND (a.detail->>'user_stopped_at')::timestamptz + interval '24 hours'>clock_timestamp()",

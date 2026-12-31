@@ -188,6 +188,9 @@ impl RoutineStore {
             return Ok(CloseOutcome::Unchanged);
         }
 
+        if close.next_due_at.is_some() && should_update_next_due_at && terminal.is_none() {
+            Self::respect_rest(&mut tx, &run.routine_id, &self.default_timezone).await?;
+        }
         let run_updated = sqlx::query(
             r#"
             UPDATE routine_runs

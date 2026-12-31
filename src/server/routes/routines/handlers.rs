@@ -233,7 +233,10 @@ async fn logged(
 }
 
 pub(super) enum ForwardRun<'a> {
-    Manual(crate::services::session_forwarding::AuditCaller),
+    Manual(
+        crate::services::session_forwarding::AuditCaller,
+        Option<(&'a str, u64)>,
+    ),
     Hook(&'a str, Bytes),
 }
 
@@ -256,7 +259,7 @@ pub(super) async fn forward_run(
         .as_deref()
         .filter(|id| !id.trim().is_empty());
     let entry_path = match &entry {
-        ForwardRun::Manual(_) => RunEntryPath::Manual,
+        ForwardRun::Manual(..) => RunEntryPath::Manual,
         ForwardRun::Hook(_, _) => RunEntryPath::Hook,
     };
     let unavailable = |reason| {
@@ -285,7 +288,7 @@ pub(super) async fn forward_run(
         ForwardResolution::Forward(peer) => peer,
     };
     let suffix = match &entry {
-        ForwardRun::Manual(_) => "run-now".to_owned(),
+        ForwardRun::Manual(..) => "run-now".to_owned(),
         ForwardRun::Hook(token, _) => format!("hook/{}", encode_path_segment(token)),
     };
     let path = format!("/api/routines/{}/{suffix}", encode_path_segment(id));
@@ -294,16 +297,19 @@ pub(super) async fn forward_run(
         Err(error) => return Ok(Some(error.into_response())),
     };
     match entry {
-        ForwardRun::Manual(caller) => {
+        ForwardRun::Manual(caller, source) => {
             request = caller.forward(request);
+            if let Some((agent, channel)) = source {
+                request = request.query(&[
+                    ("agent_id", agent),
+                    ("caller_channel_id", &channel.to_string()),
+                ]);
+            }
             if matches!(
                 placement.request,
                 crate::services::routines::store::RunRequest::Direct
             ) {
                 request = request.header("x-agentdesk-dashboard-action", "1");
-            }
-            if let Some(channel) = headers.get("x-channel-id") {
-                request = request.header("x-channel-id", channel);
             }
         }
         ForwardRun::Hook(_, body) => {
@@ -344,6 +350,7 @@ pub async fn run_routine_now(
     dashboard: Option<axum::Extension<crate::api_caller_observability::DashboardAction>>,
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
+    Query(query): Query<ListRoutinesQuery>,
     headers: HeaderMap,
     principal: Option<axum::Extension<crate::api_caller_observability::RequestPrincipal>>,
 ) -> AppResult<Response> {
@@ -358,7 +365,14 @@ pub async fn run_routine_now(
         .run_now_placement(&routine_id)
         .await
         .map_err(request_error)?;
-    if dashboard.is_some() {
+    let source = query
+        .agent_id
+        .as_deref()
+        .zip(query.caller_channel_id)
+        .filter(|(agent, channel)| {
+            *channel != 0 && headers.get("x-agent-id").is_none_or(|v| v == *agent)
+        });
+    if dashboard.is_some() && query.agent_id.is_none() && query.caller_channel_id.is_none() {
         placement.request = RunRequest::Direct;
     }
     if let Some(response) = forward_run(
@@ -366,19 +380,14 @@ pub async fn run_routine_now(
         &routine_id,
         &placement,
         &headers,
-        ForwardRun::Manual(caller.clone()),
+        ForwardRun::Manual(caller.clone(), source),
     )
     .await?
     {
         return Ok(response);
     }
     use crate::services::routines::store::RunRequest;
-    if dashboard.is_none()
-        && let Some(channel) = headers
-            .get("x-channel-id")
-            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .filter(|id| *id != 0)
-        && let Some(agent) = headers.get("x-agent-id").and_then(|v| v.to_str().ok())
+    if let Some((agent, channel)) = source
         && let Ok(automations) = Automations::new(&state)
         && let Ok((_, Some(turn))) = automations
             .routine_turn(agent, &channel.to_string(), true)

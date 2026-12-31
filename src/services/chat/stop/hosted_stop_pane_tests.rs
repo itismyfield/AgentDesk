@@ -105,6 +105,7 @@ fn n2a_foreign_provider_binding_cannot_send_a_hosted_stop_key_pg() {
             &ProviderKind::Codex,
             case.channel,
             "!stop",
+            7,
         ));
         assert!(!matches!(
             stop,
@@ -269,6 +270,7 @@ fn text_stop(
         &case.provider,
         case.channel,
         "!stop",
+        7,
     )) else {
         panic!("expected a hosted stop")
     };

@@ -230,14 +230,7 @@ fn routine_item(row: AutomationRow, agents: &BTreeMap<String, AgentChannelBindin
         parent_id: None,
         one_shot: row.one_shot,
         expires_at: row.expires_at,
-        allowed_actions: if row.user_stopped_until.is_some()
-            && row.stoppable
-            && row.status == "enabled"
-        {
-            &["stop", "run_now"]
-        } else {
-            actions(row.stoppable)
-        },
+        allowed_actions: actions(row.stoppable),
         input: None,
         stopped_run: row.run_reason.as_deref() == Some("stopped"),
     }
@@ -273,11 +266,7 @@ fn delegation_item(row: DelegationRow, inputs: &[(String, LiveInput)]) -> Item {
         next_check_at: (row.next_check_at_ms.filter(|_| live))
             .and_then(DateTime::from_timestamp_millis),
         expires_at: None,
-        allowed_actions: if row.user_stopped_until.is_some() {
-            &["restart"]
-        } else {
-            actions(live)
-        },
+        allowed_actions: actions(live && row.user_stopped_until.is_none()),
         input: None,
         stopped_run: false,
     }

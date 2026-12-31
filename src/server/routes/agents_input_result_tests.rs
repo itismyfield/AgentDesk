@@ -1248,6 +1248,19 @@ async fn remote_delegation(stop: bool) {
         assert_eq!(status, StatusCode::CONFLICT, "{reason}");
         assert!(reason.to_string().contains("사용자가 멈춘 일"), "{reason}");
         assert_eq!(queue_texts(&shared, channel).await, kept);
+        let retained = |key: String| async {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT snapshot ? 'handoff' FROM discord_chat_cards WHERE card_token=$1",
+            )
+            .bind(key)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        crate::db::chat_cards::clear_finished_handoffs(&pool, None)
+            .await
+            .unwrap();
+        assert!(retained(origin.reference()).await);
         let restart = || {
             with_scoped_for_tests(
                 port,
@@ -1272,6 +1285,7 @@ async fn remote_delegation(stop: bool) {
                 .count(),
             1
         );
+        assert!(!retained(origin.reference()).await);
         let again = delegate("7340822", None, "next assignment").await;
         let newer = DelegationOrigin::parse(again["origin_id"].as_str().unwrap()).unwrap();
         let stopped = with_scoped_for_tests(
@@ -1296,6 +1310,7 @@ async fn remote_delegation(stop: bool) {
         );
         let resumed = delegate("7340822", None, "next assignment").await;
         assert_ne!(resumed["origin_id"], again["origin_id"]);
+        assert!(!retained(newer.reference()).await);
         assert_eq!(
             queue_texts(&shared, channel)
                 .await

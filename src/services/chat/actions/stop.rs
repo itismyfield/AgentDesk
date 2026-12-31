@@ -272,7 +272,7 @@ pub async fn run_slash_stop(
     actor: u64,
 ) -> StopReply {
     let (stop, cancelled_hosted) =
-        stop::judged_stop::begin_local_stop(shared, provider, channel, "/stop", Some(actor)).await;
+        stop::judged_stop::begin_slash_stop(shared, provider, channel, actor).await;
     StopReply {
         stop,
         cancelled_hosted,
@@ -716,7 +716,7 @@ mod tests {
             let finished = shared.mailboxes.turn_finished(channel);
             let mut child = Some(child);
             let CommandStop::Stop(stop) =
-                stop::begin_user_stop(&shared, &provider, channel, TEXT_STOP).await
+                stop::begin_user_stop(&shared, &provider, channel, TEXT_STOP, 7).await
             else {
                 panic!("text stop must cancel the active turn");
             };

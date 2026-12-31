@@ -206,8 +206,9 @@ pub async fn begin_user_stop(
     provider: &ProviderKind,
     channel: ChannelId,
     reason: &str,
+    actor: u64,
 ) -> CommandStop {
-    begin_local_stop(shared, provider, channel, reason, None)
+    begin_local_stop(shared, provider, channel, reason, actor)
         .await
         .0
 }
@@ -216,8 +217,9 @@ pub async fn begin_slash_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
+    actor: u64,
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
-    begin_local_stop(shared, provider, channel, "/stop", None).await
+    begin_local_stop(shared, provider, channel, "/stop", actor).await
 }
 
 impl ChannelStop {
@@ -505,16 +507,15 @@ async fn restarted_stop(
     }
 }
 
-pub(crate) async fn begin_local_stop(
+async fn begin_local_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     reason: &str,
-    actor: Option<u64>,
+    actor: u64,
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
     let until = command_deadline(provider).filter(|_| user_command(reason));
-    let user = actor.zip(shared.pg_pool.as_ref());
-    let origins = user.map(|_| {
+    let origins = shared.pg_pool.as_ref().map(|_| {
         crate::services::chat::status::waiting_inputs::input_origins(
             provider.as_str(),
             channel.get(),
@@ -527,7 +528,10 @@ pub(crate) async fn begin_local_stop(
                     Some(CommandStop::StoppedBeforeStart(events)) => {
                         events.first().map(|e| e.intervention.message_id)
                     }
-                    _ => None,
+                    _ => origins
+                        .as_ref()
+                        .and_then(|items| items.as_ref().ok()?.running)
+                        .map(MessageId::new),
                 };
                 ((answer.unwrap_or(CommandStop::NoActiveTurn), None), message)
             }
@@ -541,17 +545,19 @@ pub(crate) async fn begin_local_stop(
         CommandStop::Hosted(stop) => stop.observation().delivery == "sent",
         _ => false,
     };
-    if confirmed
-        && let (Some((user, pool)), Some(message), Some(origins)) = (user, message, origins)
-    {
+    if confirmed && let (Some(pool), Some(origins)) = (shared.pg_pool.as_ref(), origins) {
         match origins {
             Ok(items) => {
+                let Some(message) = message else {
+                    return result;
+                };
                 let origins: Vec<_> = items
+                    .items
                     .into_iter()
                     .filter_map(|(id, origin)| (id == message.get()).then_some(origin))
                     .collect();
                 if let Err(error) =
-                    crate::services::automation::stop::user_stopped(pool, user, &origins).await
+                    crate::services::automation::stop::user_stopped(pool, actor, &origins).await
                 {
                     tracing::warn!(%channel,%error,"automation stop was not saved");
                 }

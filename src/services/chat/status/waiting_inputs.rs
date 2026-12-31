@@ -72,10 +72,28 @@ pub struct WaitingCancelReport {
 const OBSERVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 const SERVER_AUTHOR: u64 = 1;
 
-pub(crate) fn input_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, String> {
-    let mut found = live_origins(provider, channel)?;
-    found.extend(journal_origins(provider, channel)?);
-    Ok(found)
+pub(crate) struct InputOrigins {
+    pub items: Vec<(u64, String)>,
+    pub running: Option<u64>,
+}
+
+pub(crate) fn input_origins(provider: &str, channel: u64) -> Result<InputOrigins, String> {
+    let entries = live_origins(provider, channel)?;
+    let journal = journal_origins(provider, channel)?;
+    let mut sent = entries
+        .iter()
+        .filter_map(|(id, _, sent)| sent.then_some(*id));
+    let running = if let Some((id, _)) = journal.first() {
+        journal.iter().all(|(other, _)| id == other).then_some(*id)
+    } else {
+        sent.next().filter(|id| sent.all(|other| *id == other))
+    };
+    let items = entries
+        .into_iter()
+        .map(|(id, origin, _)| (id, origin))
+        .chain(journal)
+        .collect();
+    Ok(InputOrigins { items, running })
 }
 
 fn journal_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, String> {
@@ -155,7 +173,7 @@ impl LiveInputs for HealthRegistry {
                 if inputs.is_empty() {
                     continue;
                 }
-                let origins = input_origins(provider, channel.get())?;
+                let origins = input_origins(provider, channel.get())?.items;
                 for (kind, message_id, user_id) in inputs {
                     let named = origins.iter().filter(|(id, _)| *id == message_id);
                     let seen = |input: &LiveInput| {

@@ -1,6 +1,6 @@
 use super::super::stop::{self, TEXT_STOP};
 use super::*;
-use crate::services::chat::stop::{CommandStop, judged_stop::begin_local_stop};
+use crate::services::chat::stop::{CommandStop, begin_user_stop};
 
 pub(super) async fn handle(
     ctx: &serenity::Context,
@@ -9,15 +9,7 @@ pub(super) async fn handle(
     channel_id: ChannelId,
 ) -> Result<bool, Error> {
     let (shared, provider) = (&data.shared, &data.provider);
-    let local = begin_local_stop(
-        shared,
-        provider,
-        channel_id,
-        TEXT_STOP,
-        Some(msg.author.id.get()),
-    )
-    .await
-    .0;
+    let local = begin_user_stop(shared, provider, channel_id, TEXT_STOP, msg.author.id.get()).await;
     let (reply, local) = if matches!(local, CommandStop::NoActiveTurn | CommandStop::HostRefused)
         && shared.pg_pool.is_some()
     {

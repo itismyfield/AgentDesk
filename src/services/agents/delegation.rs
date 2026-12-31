@@ -1753,7 +1753,14 @@ pub async fn result_card_loop_with_wakeup(
     let mut tasks = tokio::task::JoinSet::new();
     let mut active = std::collections::HashMap::<_, tokio::task::AbortHandle>::new();
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+    let mut cleanup_at = tokio::time::Instant::now();
     loop {
+        if tokio::time::Instant::now() >= cleanup_at {
+            if let Err(error) = crate::db::chat_cards::clear_finished_handoffs(&pool, None).await {
+                tracing::warn!(%error,"delegation handoff cleanup deferred");
+            }
+            cleanup_at = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        }
         while let Some(result) = tasks.try_join_next() {
             if let Err(error) = result {
                 tracing::warn!(%error,"delegation wake task lost");

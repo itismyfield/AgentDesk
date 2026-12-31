@@ -3940,7 +3940,7 @@
   },
   {
     "category": "routines",
-    "description": "Claim and execute one routine. Agent success means one Announce input was queued with its checkpoint and run outcome committed, not a Discord post or provider response.",
+    "description": "Claim and execute one routine. Agents use /api/routines/{id}/run-now?agent_id=ID&caller_channel_id=123 to verify a new human request after a user stop. Agent success means one Announce input was queued with its checkpoint and run outcome committed, not a Discord post or provider response.",
     "example": {
       "request": {
         "path": {
@@ -3967,6 +3967,18 @@
     },
     "method": "POST",
     "params": {
+      "agent_id": {
+        "description": "Requesting agent, paired with caller_channel_id",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "caller_channel_id": {
+        "description": "Current thread or channel of the requesting agent",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
       "id": {
         "description": "Routine id",
         "location": "path",

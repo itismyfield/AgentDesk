@@ -235,6 +235,10 @@ pub async fn auth_middleware(
             && headers
                 .get("x-agentdesk-dashboard-action")
                 .is_some_and(|v| v == "1")
+    } else if strength == AuthStrength::None {
+        req.extensions()
+            .get::<super::super::web_surface::browser_guard::SameOriginDashboard>()
+            .is_some()
     } else {
         headers
             .get(axum::http::header::ORIGIN)

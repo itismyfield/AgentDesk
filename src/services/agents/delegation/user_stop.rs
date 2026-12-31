@@ -84,14 +84,19 @@ impl Admission {
 
     pub async fn accepted(self, pool: &PgPool) -> sqlx::Result<()> {
         if !self.0.is_empty() {
-            sqlx::query(
+            let keys: Vec<String> = sqlx::query_scalar(
                 "UPDATE audit_logs SET detail=detail ||
                 jsonb_build_object('user_released_at',clock_timestamp(),'dirty',true)
-                WHERE id=ANY($1) AND NOT detail ? 'user_released_at'",
+                WHERE id=ANY($1) AND NOT detail ? 'user_released_at' RETURNING entity_id",
             )
             .bind(self.0)
-            .execute(pool)
+            .fetch_all(pool)
             .await?;
+            if let Err(error) =
+                crate::db::chat_cards::clear_finished_handoffs(pool, Some(&keys)).await
+            {
+                tracing::warn!(%error,"delegation handoff cleanup deferred");
+            }
         }
         Ok(())
     }

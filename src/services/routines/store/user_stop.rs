@@ -24,19 +24,19 @@ impl RoutineStore {
             return Ok(None);
         };
         let mut tx = pool.begin().await?;
-        let target: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
-            "SELECT r.schedule,r.next_due_at FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
+        let target: Option<String> = sqlx::query_scalar(
+            "SELECT r.id FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
              WHERE r.id=$1 AND rr.id=$2 AND r.status='enabled' AND rr.action='agent'
-             AND r.schedule IS NOT NULL AND NOT r.one_shot AND NOT r.wake_on_check
+             AND NOT r.one_shot AND (r.schedule IS NOT NULL OR r.runner #>> '{$adk,hook,tokenSha256}' IS NOT NULL)
              AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()) FOR UPDATE OF rr,r",
         )
         .bind(id)
         .bind(run)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((schedule, anchor)) = target else {
+        if target.is_none() {
             return Ok(None);
-        };
+        }
         let stopped: Option<DateTime<Utc>> = sqlx::query_scalar(
             "UPDATE routine_runs SET result_json=COALESCE(result_json,'{}'::jsonb)
               || jsonb_build_object('user_stopped_at',clock_timestamp())
@@ -52,11 +52,33 @@ impl RoutineStore {
             return Ok(None);
         };
         let until = stopped + chrono::Duration::hours(24);
-        if anchor.is_none_or(|at| at < until) {
+        Self::respect_rest(&mut tx, id, timezone).await?;
+        tx.commit().await?;
+        tracing::info!(%id,%run,%user,%until,"user stopped a routine input");
+        Ok(Some(until))
+    }
+
+    pub(super) async fn respect_rest(
+        tx: &mut Transaction<'_, Postgres>,
+        id: &str,
+        timezone: &str,
+    ) -> Result<()> {
+        let target: Option<(String, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> =
+            sqlx::query_as(concat!(
+                "SELECT r.schedule,r.next_due_at,",
+                rest_until!(),
+                " FROM routines r WHERE r.id=$1 AND r.schedule IS NOT NULL"
+            ))
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?;
+        if let Some((schedule, anchor, Some(until))) = target
+            && anchor.is_none_or(|at| at < until)
+        {
             let due = next_due(
                 &schedule,
                 timezone,
-                Some(anchor.unwrap_or(stopped)),
+                Some(anchor.unwrap_or(until - chrono::Duration::hours(24))),
                 until - chrono::Duration::microseconds(1),
             )?;
             sqlx::query(
@@ -64,12 +86,10 @@ impl RoutineStore {
             )
             .bind(id)
             .bind(due)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
-        tx.commit().await?;
-        tracing::info!(%id,%run,%user,%until,"user stopped a routine input");
-        Ok(Some(until))
+        Ok(())
     }
 
     pub(super) async fn rest_deadline(
