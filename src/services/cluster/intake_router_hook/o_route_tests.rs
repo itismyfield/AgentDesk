@@ -123,8 +123,7 @@ async fn agy_home_keeps_intake_despite_live_foreign_session_pg() {
     crate::services::agy_acp::install(&config);
     let _boot = test_override::force_boot(
         crate::services::tui_o::channel_policy::BootChannels::validate(&config).unwrap(),
-    )
-    .with_screen();
+    );
     assert!(matches!(
         resolve_session_owner(&pool, ctx.provider, O, ctx.leader_instance_id, 60, false)
             .await

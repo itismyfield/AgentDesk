@@ -456,8 +456,7 @@ async fn a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg()
         &[(parent, "test-node")],
         hosted.socket(),
         None,
-    )
-    .with_screen();
+    );
     for n in [1, 2, 3] {
         let thread = ChannelId::new(parent + n);
         let _thread = force_relation_for_test(thread.get(), Relation::Child { parent });
@@ -572,6 +571,8 @@ async fn previous_session_rejects_a_foreign_owner_and_omits_an_untrusted_path_pg
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = ChannelId::new(1_479_671_305_009_000_000);
+    let _screen =
+        crate::config::session_hosts::screen_test_support::Screen::new([(channel.get(), "claude")]);
     let provider = ProviderKind::Claude;
     let cwd = host.root.path();
     let id = uuid::Uuid::new_v4().to_string();

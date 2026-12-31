@@ -89,6 +89,7 @@ async fn a_dead_screen_without_a_saved_choice_never_refuses_the_waiting_input_pg
         crate::services::chat::increment_global_active(&shared, "waiting input");
         owner.settle(OwnedEnd::HandOff).await;
         let root = crate::config::runtime_root().unwrap();
+        crate::services::chat::agy_delivery::record_custody_scan(&root, [channel]);
         ownership::gate(provider.as_str()).acquired();
         let turn = TurnKey {
             destination: id.into(),

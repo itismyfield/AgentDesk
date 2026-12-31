@@ -929,7 +929,7 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
     for_input_placement("claude", child).await;
     let config = super::thread_child_tests::config(parent);
     let reboot = BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap();
-    let _reboot = cutover::test_override::force_boot(reboot).with_screen();
+    let _reboot = cutover::test_override::force_boot(reboot);
     assert!(!cutover::child_dormant(child), "a store left awake on disk");
     binding::retire_released(&pool).await.unwrap();
     refresh(&shared).await;
@@ -986,6 +986,7 @@ async fn codex_rebind_delivers_the_first_input_once_after_a_failed_seal_pg() {
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"custody-agent","name":"fixture","channels":{"codex":{"id":parent.to_string(),"runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[parent]}}})).unwrap();
+    crate::services::provider_hosting::install_provider_hosting_config(&config);
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     let (_registry, shared) = runtime(&pool, ProviderKind::Codex, parent, "gateway").await;
     shared.settings.write().await.provider = ProviderKind::Codex;
@@ -1392,7 +1393,8 @@ async fn restart_attached_threads() {
             "socket_path":root.path().join("core.sock")}}}},
         "tui_o":{"writer":{"channels":[parent]}}}))
     .unwrap();
-    let _hosts = crate::config::session_hosts::force_config_for_test(&config).with_screen();
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    crate::services::provider_hosting::install_provider_hosting_config(&config);
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     restore_choices(&pool).await.unwrap();
     let read_old = || execution::read(&pool, "claude", old, "mac-a");

@@ -226,6 +226,16 @@ mod tests {
                 assert_eq!(relayed(thread), expected == Mode::Stream);
                 assert_eq!(mode(&ProviderKind::Antigravity, parent), Ok(Mode::Stream));
             }
+            cfg.providers.get_mut(name).unwrap().tui_hosting = Some(false);
+            install_provider_hosting_config(&cfg);
+            assert!(!uses_relay(&provider, parent));
+            assert!(!relayed(thread));
+            assert_eq!(
+                resolve_provider_session_selection_with_channel(&provider, true, Some(parent))
+                    .driver,
+                ProviderSessionDriver::LegacyPrompt
+            );
+            cfg.providers.get_mut(name).unwrap().tui_hosting = Some(true);
             cfg.agents[0].channels = serde_json::from_value(serde_json::json!({
                 (name): {"id": parent.to_string(), "runtime": "tui"}
             }))

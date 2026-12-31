@@ -725,8 +725,7 @@ fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
                 &hosts,
                 rig.socket(),
                 None,
-            )
-            .with_screen();
+            );
             let _thread = force_relation_for_test(thread, Relation::Child { parent });
             let mut owner = test_support::owner(&thread.to_string());
             (owner.provider, owner.logical_key) = ("codex".into(), tmux.into());

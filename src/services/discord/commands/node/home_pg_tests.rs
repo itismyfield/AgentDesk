@@ -552,8 +552,7 @@ mod movement_tests {
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[(
             parent,
             RuntimeHandoffKind::ClaudeTui,
-        )])
-        .with_screen();
+        )]);
         register_thread(parent, child);
         for (id, chosen) in [(parent, Mode::Stream), (child, Mode::Tui)] {
             change_surface(&pool, id, |s| s.mode = Some(chosen))

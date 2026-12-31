@@ -465,6 +465,7 @@ async fn scenario(wake: Wake) {
     let (store, era, source) = missing_store_with(root.path(), channel, None, |path| {
         std::fs::hard_link(path, &saved).unwrap();
     });
+    crate::services::provider_hosting::install_provider_hosting_config(&config);
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     let followed_first = wake == Wake::ClaudeFollowedBeforeMissing;
     let fresh = dormant

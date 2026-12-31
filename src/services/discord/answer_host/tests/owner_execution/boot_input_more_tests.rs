@@ -391,6 +391,7 @@ async fn provider_scenario(
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
         .unwrap()
         .unwrap();
+    crate::services::provider_hosting::install_provider_hosting_config(&config);
     let boot = BootChannels::validate(&config).unwrap();
     let surface = parent.map(|parent| {
         use crate::services::session_host::surface_policy::VerifiedSurface;
@@ -422,7 +423,7 @@ async fn provider_scenario(
         } else {
             boot
         };
-        Some(cutover::test_override::force_boot(boot).with_screen())
+        Some(cutover::test_override::force_boot(boot))
     };
     assert_eq!(cutover::writer_policy_channel(channel), policy);
     let result = execution::read(&pool, name, channel, "mac-a").await;

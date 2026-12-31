@@ -4504,6 +4504,10 @@ fn a_stopped_channel_retires_its_choices_pg() {
     use super::super::watch::supervisor::tests::LiveSupervisor;
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_016, None), async |desk| {
+        let _screen = crate::config::session_hosts::screen_test_support::Screen::new([(
+            desk.rig.channel.get(),
+            "claude",
+        )]);
         let supervisor = LiveSupervisor::new(
             desk.rig.shared.clone(),
             ProviderKind::Claude,

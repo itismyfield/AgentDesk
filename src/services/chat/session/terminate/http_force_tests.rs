@@ -537,8 +537,7 @@ fn force_retires_a_confirmed_close_on_an_unlisted_socket_pg() {
         let _hosts = crate::config::session_hosts::force_for_test(
             Some(hosted::NODE),
             &[(CHANNEL, hosted::NODE)],
-        )
-        .with_screen();
+        );
         let (status, reply) = node.cancel().await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         let after = node.effects(&rig).await;

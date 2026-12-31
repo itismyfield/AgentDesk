@@ -168,8 +168,7 @@ async fn unconfigured_channel_with_a_hosted_row_is_refused_and_a_configured_one_
         &[(CHANNEL, "test-node")],
         "/adk/hosted.sock",
         Some("hosted.default"),
-    )
-    .with_screen();
+    );
     let _off = force_admission(Admission::new(false, None));
     assert!(matches!(
         refusal(judge().await),
@@ -270,6 +269,7 @@ async fn the_first_judgement_distinguishes_nonhosted_parent_from_unknown_relatio
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let (parent, child, unhosted_child, held) = (8_118_300, 8_118_301, 8_118_302, 8_118_303);
     let _hosts = force_hosts(Some("mac-mini"), &[(parent, "mac-mini")]);
+    choose_screen(parent);
     let _child = force_relation_for_test(child, Relation::Child { parent });
     let _unhosted = force_relation_for_test(unhosted_child, Relation::Child { parent: 8_118_399 });
     let _held = force_relation_for_test(held, Relation::Unresolved);
