@@ -381,12 +381,18 @@ curl() {
             fi
             if [ "$n" -ge 3 ]; then
                 case "$mode" in
-                    (marker) body='{"fully_recovered":true,"mailboxes":[{"channel_id":5997003,"provider":"fixture","relay_stall_state":"orphan_pending_token"}]}' ;;
+                    (marker|cleared|unavailable) body='{"fully_recovered":true,"mailboxes":[{"channel_id":5997003,"provider":"fixture","relay_stall_state":"orphan_pending_token"}]}' ;;
                     (http) code=500 ;;
                     (malformed) body='{broken' ;;
                     (empty) body='' ;;
                     (regressed) body='{"fully_recovered":false,"mailboxes":[]}' ;;
                 esac
+                if [ "$n" -eq 4 ]; then
+                    case "$mode" in
+                        cleared) body='{"fully_recovered":true,"mailboxes":[{"channel_id":5997003,"provider":"fixture","relay_stall_state":"stale_thread_proof"},{"channel_id":5997004,"provider":"fixture","relay_stall_state":"orphan_pending_token"}]}' ;;
+                        unavailable) return 7 ;;
+                    esac
+                fi
             fi ;;
         (*) return 90 ;;
     esac
@@ -413,6 +419,7 @@ CHILD
     printf '%s\n' "$output"
     case "$mode" in
         permanent|late|wait_http) expected_requests=2 ;;
+        marker|cleared|unavailable) expected_requests=4 ;;
         delayed_recovery) expected_requests=27 ;;
         *) expected_requests=3 ;;
     esac
@@ -432,7 +439,10 @@ CHILD
             reinvoke)
                 grep -q 'FIRST_RESULT rc=0 coverage=evaluated: 0 ' <<< "$output" || fail 'reinvoke-entry: first real run did not evaluate clean'
                 grep -q 'ENTRY_RESULT rc=1 coverage=not run: wedge check did not execute effects=3 warns=1' <<< "$output" || fail 'reinvoke-entry: setup failure retained prior wedge coverage' ;;
-            marker)
+            cleared)
+                grep -q 'ENTRY_RESULT rc=0 coverage=evaluated: 0 ' <<< "$output" || fail 'cleared marker failed smoke'
+                [ "$(grep -c '^relay wedge observation: .*channel=5997003 state=orphan_pending_token' <<< "$output")" = 1 ] || fail 'cleared marker needs one observation' ;;
+            marker|unavailable)
                 grep -q 'channel=5997003 state=orphan_pending_token' <<< "$output" || fail 'fresh-entry: third snapshot marker missing'
                 grep -q 'ENTRY_RESULT rc=1 coverage=evaluated: 1 .* effects=3 warns=1' <<< "$output" || fail 'fresh-entry: marker verdict or relay continuation missing' ;;
             clean|delayed_recovery)
@@ -445,7 +455,7 @@ CHILD
     fi
     printf 'ENTRY_CASE_DONE %s %s\n' "$mode" "$invocation"
 }
-for mode in marker clean permanent late wait_http http malformed empty regressed reinvoke delayed_recovery; do
+for mode in marker cleared unavailable clean permanent late wait_http http malformed empty regressed reinvoke delayed_recovery; do
     run_entry_case "$mode"
 done
 for mode in marker clean permanent; do run_entry_case "$mode" disposition; done
