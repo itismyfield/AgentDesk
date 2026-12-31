@@ -77,8 +77,9 @@ mod tests {
     }
 
     #[test]
-    fn live_execution_suppresses_the_busy_mailbox_finding() {
+    fn live_tmux_or_process_still_suppresses_the_busy_mailbox_finding() {
         let mut snapshot = mailbox_with_provenance(e2_provenance());
+        snapshot["queue_depth"] = json!(3);
         snapshot["execution"] = json!({"state":"alive"});
         assert!(classify_mailbox_snapshot(&snapshot).is_none());
     }

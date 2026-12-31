@@ -24,7 +24,7 @@ pub use consumer_ports::resume_ports;
 mod headless_turn;
 pub(in crate::services::chat) mod mailbox;
 mod mailbox_execution;
-pub use mailbox_execution::{MailboxExecution, repair_ended_mailbox};
+pub use mailbox_execution::repair_ended_mailbox;
 mod provider_probe;
 pub mod provider_reasons;
 pub use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
@@ -59,7 +59,7 @@ pub use super::watch::supervisor::{status as turn_presence_status, turn_busy};
 pub use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 pub use headless_turn::HttpStart;
 pub use headless_turn::start_headless_agent_turn;
-pub use mailbox::purge_idle_channel_mailbox_registry_entry;
+pub use mailbox::{MailboxExecution, purge_idle_channel_mailbox_registry_entry};
 pub use presence_unknown::attach_turn_presence_unknown;
 #[cfg(any(test, feature = "test-support"))]
 pub use recovery::TOKEN_SUPERSEDED_PATH;

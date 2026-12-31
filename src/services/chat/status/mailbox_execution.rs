@@ -1,45 +1,29 @@
+use super::mailbox::{MailboxExecution, peeked_provider_mailbox_state};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedRecord, HostedState, load_mailbox_executions_pg,
 };
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::SharedData;
-use crate::services::session_host::{HostLiveness, registry::CoreExecution};
+use crate::services::session_host::{HostLiveness, registry::recorded_liveness};
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 use futures::future::join_all;
-use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::time::{Instant, timeout_at};
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum MailboxExecution {
-    Alive,
-    #[default]
-    Unconfirmed,
-    Ended {
-        nonce: String,
-        revision: String,
-        token_generation: Option<String>,
-    },
-}
-
 async fn observations(
-    shared: &SharedData,
+    pool: &PgPool,
     provider: &ProviderKind,
-    channels: &[ChannelId],
+    token_hash: &str,
+    channels: &[u64],
     deadline: Instant,
 ) -> HashMap<u64, (HostedLookup, String)> {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return HashMap::new();
-    };
     if !cfg!(unix) || channels.is_empty() || Instant::now() >= deadline {
         return HashMap::new();
     }
-    let ids: Vec<_> = channels.iter().map(|channel| channel.get()).collect();
     timeout_at(
         deadline,
-        load_mailbox_executions_pg(pool, provider.as_str(), &shared.token_hash, &ids),
+        load_mailbox_executions_pg(pool, provider.as_str(), token_hash, channels),
     )
     .await
     .ok()
@@ -72,8 +56,9 @@ async fn observe(
     {
         return Unconfirmed;
     }
+    let nonce = record.execution_nonce.clone();
     let ended = || Ended {
-        nonce: record.execution_nonce.clone(),
+        nonce,
         revision,
         token_generation: token.map(|token| {
             let boot = adk_runtime::services::process_boot::initialize();
@@ -83,15 +68,8 @@ async fn observe(
     if record.state == HostedState::Retired && record.on_retired_host() {
         return ended();
     }
-    let Some(host) = CoreExecution::of(&record) else {
-        return Unconfirmed;
-    };
-    match timeout_at(
-        deadline,
-        tokio::task::spawn_blocking(move || host.liveness()),
-    )
-    .await
-    {
+    let probe = tokio::task::spawn_blocking(move || recorded_liveness(&record));
+    match timeout_at(deadline, probe).await {
         Ok(Ok(HostLiveness::DeadOrAbsent)) => ended(),
         Ok(Ok(HostLiveness::Live)) => Alive,
         _ => Unconfirmed,
@@ -99,16 +77,17 @@ async fn observe(
 }
 
 pub(super) async fn observe_all(
-    shared: &SharedData,
+    pool: Option<&PgPool>,
     provider: Option<&ProviderKind>,
-    channels: &[ChannelId],
+    token_hash: &str,
     mailboxes: &[(&ChannelId, &ChannelMailboxSnapshot)],
     deadline: Instant,
 ) -> HashMap<ChannelId, MailboxExecution> {
-    let Some(provider) = provider else {
+    let (Some(pool), Some(provider)) = (pool, provider) else {
         return HashMap::new();
     };
-    let mut rows = observations(shared, provider, channels, deadline).await;
+    let ids: Vec<_> = mailboxes.iter().map(|(channel, _)| channel.get()).collect();
+    let mut rows = observations(pool, provider, token_hash, &ids, deadline).await;
     let mut results = HashMap::new();
     for chunk in mailboxes.chunks(12) {
         let mut work = Vec::new();
@@ -129,7 +108,6 @@ pub async fn repair_ended_mailbox(
     message: Option<u64>,
     has_token: bool,
 ) -> Result<Option<u64>, sqlx::Error> {
-    use super::mailbox::peeked_provider_mailbox_state;
     use crate::db::dispatched_sessions::termination::prepare_mailbox_disconnect_pg;
     use crate::services::chat::relay_health::RelayActiveTurn;
     use std::time::Duration;
@@ -167,9 +145,15 @@ pub async fn repair_ended_mailbox(
         .as_ref()
         .and_then(|token| token.tmux_session_name());
     let deadline = Instant::now() + Duration::from_millis(1500);
-    let row = observations(&shared, provider, &[channel], deadline)
-        .await
-        .remove(&channel.get());
+    let row = observations(
+        pool,
+        provider,
+        &shared.token_hash,
+        &[channel.get()],
+        deadline,
+    )
+    .await
+    .remove(&channel.get());
     if observe(&before, row, deadline).await != *expected {
         return Ok(None);
     }

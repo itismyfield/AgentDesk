@@ -153,9 +153,9 @@ pub(super) async fn channel_entries<'s>(
     let (sessions, mut executions) = tokio::join!(
         SessionEnrichment::load_all(&entry.shared, provider_kind.as_ref(), &channels),
         super::super::mailbox_execution::observe_all(
-            &entry.shared,
+            entry.shared.pg_pool.as_ref(),
             provider_kind.as_ref(),
-            &channels,
+            &entry.shared.token_hash,
             &observed,
             snapshot_deadline(),
         )
