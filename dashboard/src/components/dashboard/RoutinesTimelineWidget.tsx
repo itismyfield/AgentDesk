@@ -256,7 +256,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
             {canEdit && <Button size="sm" variant="secondary" onClick={() => setEditing(selectedRoutine.id)}>{m("루틴 수정", "Edit routine")}</Button>}
             {!archive && (
             <Button size="sm" variant="primary" icon={<Play size={14} aria-hidden />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id) || selectedRoutine.wake_on_check} className="min-h-11 min-[900px]:min-h-0" data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
-              {m("지금 실행", "Run now", "今すぐ実行", "立即运行")}
+              {selectedRoutine.user_stopped_until ? m("지금 다시 시작", "Restart now", "今すぐ再開", "立即重启") : m("지금 실행", "Run now", "今すぐ実行", "立即运行")}
             </Button>
           )}</>} />
       ) : null}
@@ -341,6 +341,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                     const nextPhrase = enabled && due != null ? `${m("다음", "next", "次回", "下次")} ${nextText}` : nextText;
                     const rowLabel = [title, description, owner, schedule, nextPhrase, enabled && statusLabel(routine, t), latest].filter(Boolean).join(", ");
                     const runningNow = runningIds.has(routine.id) || Boolean(routine.in_flight_run_id), switchLocked = !canChangeRoutine(routine), switchPending = pendingIds.has(routine.id);
+                    const restart = routine.user_stopped_until ? m("지금 다시 시작", "Restart now", "今すぐ再開", "立即重启") : undefined;
                     const switchLabel = routine.status === "detached" ? m(`${title} 자동 실행 · 분리된 루틴이라 켜고 끌 수 없어요`, `${title} automatic runs · detached routines cannot be switched`) : m(`${title} 자동 실행`, `${title} automatic runs`);
                     return (
                       <li key={routine.id} data-selected={selected || undefined} className={`flex min-w-0 flex-wrap items-center gap-2 py-2.5 pr-1 pl-3 sm:pr-2 sm:pl-4 ${ROW_HOVER_CLASS}`} style={selected ? SELECTED_ROW_STYLE : undefined}>
@@ -366,7 +367,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                           </span>
                         </div>
                         <div className="ml-auto flex shrink-0 items-center">
-                          <Button size="sm" variant="ghost" icon={<Play size={14} aria-hidden />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow || routine.wake_on_check} className="min-h-11! min-w-11! shrink-0" data-testid={`routine-run-now-${routine.id}`} title={m("지금 실행", "Run now", "今すぐ実行", "立即运行")} aria-label={m(`${title} 지금 실행`, `Run ${title} now`)} onClick={() => void runNow(routine)} />
+                          <Button size="sm" variant="ghost" icon={<Play size={14} aria-hidden />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow || routine.wake_on_check} className="min-h-11! min-w-11! shrink-0" data-testid={`routine-run-now-${routine.id}`} title={restart ?? m("지금 실행", "Run now", "今すぐ実行", "立即运行")} aria-label={restart ?? m(`${title} 지금 실행`, `Run ${title} now`)} onClick={() => void runNow(routine)}>{restart}</Button>
                           {threadUrl ? <a href={threadUrl} target="_blank" rel="noreferrer" data-testid={`routine-thread-${routine.id}`} aria-label={m(`${title} 디스코드 스레드 열기`, `Open ${title} Discord thread`)} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><MessageSquare size={16} aria-hidden /></a> : null}
                           {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer" data-testid={`routine-source-${routine.id}`} aria-label={m(`${title} 디스코드 원본 메시지 열기`, `Open ${title} original Discord message`, `${title} の Discord 元メッセージを開く`, `打开 ${title} 的 Discord 原始消息`)} title={m("디스코드 원본 메시지", "Original Discord message", "Discord 元メッセージ", "Discord 原始消息")} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><FileText size={16} aria-hidden /></a> : null}
                           <span className="inline-flex size-11 shrink-0 items-center justify-center">

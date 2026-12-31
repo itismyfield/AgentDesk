@@ -68,6 +68,16 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
         Some("failed" | "cancelled" | "retained") => (result, ""),
         _ => ("", result),
     };
+    let until = state["user_stopped_at"]
+        .as_str()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.timestamp() + 86400)
+        .filter(|until| {
+            state["user_released_at"].is_null() && *until > chrono::Utc::now().timestamp()
+        });
+    if let Some(until) = until {
+        text.push_str(&format!("\n사용자가 멈춰 <t:{until}:F>까지 쉬어요."));
+    }
     let room = BODY_UNITS.saturating_sub(units(&text) + units(preview) + 8);
     let visible =
         room.saturating_sub(units(request).min(FOLD_RESERVE) + units(answer).min(FOLD_RESERVE));
@@ -103,7 +113,9 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
     let mut buttons = vec![
         json!({"type":2,"style":5,"label":if success{"전체 답 보기"}else{"작업 보기"},"url":url}),
     ];
-    if done.is_none() {
+    if until.is_some() {
+        buttons.push(json!({"type":2,"style":1,"label":"지금 다시 시작","custom_id":Click::Restart.custom_id(origin)}));
+    } else if done.is_none() && state["user_stopped_at"].is_null() {
         buttons.push(
             json!({"type":2,"style":4,"label":"중단","custom_id":Click::Stop.custom_id(origin)}),
         );
@@ -273,8 +285,25 @@ pub struct Loopback;
 
 #[async_trait::async_trait]
 impl DelegationControl for Loopback {
-    async fn stop(&self, origin_id: &str) -> Result<Value, String> {
-        let id = format!("delegation:{origin_id}");
+    async fn control(
+        &self,
+        origin: &DelegationOrigin,
+        user: u64,
+        click: Click,
+    ) -> Result<Value, String> {
+        use crate::services::agents::delegation::user_stop;
+        let pool = super::local_api::delegation_pool()?;
+        if click == Click::Restart {
+            let ticket = uuid::Uuid::new_v4().to_string();
+            crate::db::chat_cards::prepare_delegation(&pool, &origin.reference(), &ticket, user)
+                .await?;
+            let response =
+                super::local_api::restart_delegation(&origin.worker_agent, &ticket).await;
+            crate::db::chat_cards::end_delegation_click(&pool, &ticket).await?;
+            response?;
+            return Ok(json!({"result":"restarted"}));
+        }
+        let id = format!("delegation:{}", origin.id());
         let answer = super::local_api::stop_automation(&id).await?;
         let results = answer["results"].as_array().ok_or("missing results")?;
         let mut own = results.iter().filter(|row| row["id"] == id.as_str());
@@ -294,6 +323,14 @@ impl DelegationControl for Loopback {
         if own.next().is_some() || uncertain || (!confirmed && answer["ok"] != true) {
             return Ok(Value::Null);
         }
-        Ok(result.clone())
+        let mut result = result.clone();
+        if confirmed
+            && let Some(until) = user_stop::stop(&pool, &origin.id(), user)
+                .await
+                .map_err(|e| e.to_string())?
+        {
+            result["user_stopped_until"] = json!(until.timestamp());
+        }
+        Ok(result)
     }
 }

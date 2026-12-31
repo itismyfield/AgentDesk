@@ -1631,6 +1631,89 @@ async fn routine_turn_start_passes_stable_run_origin_id_without_forbidden_keys_p
     db.drop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn stopped_thread_input_skips_schedules_until_direct_run_pg() {
+    use crate::services::routines::store::{RunRequest, UserStopped};
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script) = input_script(temp.path(), "check");
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    let mut spec = routine(&script, "fresh", Some("9999"));
+    spec.schedule = Some("@every 5m".into());
+    let routines = store(&pool);
+    let row = routines
+        .attach_routine_with_execution(spec, Some(&thread_definition(&script)), 3)
+        .await
+        .unwrap();
+    let start = routines.claim_due_runs(1).await.unwrap().pop().unwrap();
+    let outcome = crate::services::routines::execute_claimed_script_run(
+        &routines,
+        &loader,
+        Some(&bot),
+        start,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(outcome.status, "succeeded");
+    let origin = bot.starts.lock().unwrap().pop().unwrap().0.origin_id;
+    let before = Utc::now();
+    RoutineStore::stopped_input(&pool, "Asia/Seoul", &origin, 7)
+        .await
+        .unwrap();
+    let reopened = store(&pool);
+    let resting = reopened.get_routine(&row.id).await.unwrap().unwrap();
+    let deadline = resting.user_stopped_until.unwrap();
+    assert!(
+        (deadline - before - Duration::hours(24))
+            .num_seconds()
+            .abs()
+            < 5
+    );
+    assert!(resting.next_due_at.unwrap() >= deadline);
+    assert!(reopened.claim_due_runs(1).await.unwrap().is_empty());
+    let mut placement = reopened
+        .run_placement(&row.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    placement.request = RunRequest::Message(before);
+    let error = reopened
+        .claim_placed_run_now(&row.id, &placement, None)
+        .await
+        .err()
+        .unwrap();
+    assert!(error.is::<UserStopped>(), "{error}");
+    placement.request = RunRequest::Direct;
+    let immediate = reopened
+        .claim_placed_run_now(&row.id, &placement, None)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::services::routines::execute_claimed_script_run(
+        &reopened,
+        &loader,
+        Some(&bot),
+        immediate,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(bot.starts.lock().unwrap().len(), 1);
+    let active = reopened.get_routine(&row.id).await.unwrap().unwrap();
+    assert!(active.user_stopped_until.is_none());
+    assert!(active.next_due_at.unwrap() < deadline);
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn command_watch_consumes_only_the_first_committed_input_pg() {

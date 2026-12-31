@@ -529,9 +529,29 @@ async fn submit_handoff(
     request: AgentHandoffRequest,
     admission: &mut Option<crate::db::postgres::PooledAdvisoryLock>,
 ) -> Result<Reply, Reply> {
+    use crate::services::agents::delegation::user_stop;
     use crate::services::session_forwarding as forward;
     use handoff::Requester;
+    let mut restart = None;
     let (mut body, approved) = match request {
+        AgentHandoffRequest::Restart { restart_ticket } => {
+            let pool = state.pg_pool_ref().ok_or_else(respond::pool_unavailable)?;
+            let (key, value) =
+                crate::db::chat_cards::take_delegation(pool, &to_agent_id, &restart_ticket)
+                    .await
+                    .map_err(|_| {
+                        fail(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "delegation_state_unavailable",
+                        )
+                    })?
+                    .ok_or_else(|| fail(StatusCode::FORBIDDEN, "invalid_restart"))?;
+            restart = Some(key);
+            (
+                serde_json::from_value(value).map_err(|_| bad_request("invalid_restart"))?,
+                None,
+            )
+        }
         AgentHandoffRequest::Direct(body) => (*body, None),
         AgentHandoffRequest::Forwarded(work) => {
             let pool = state.pg_pool_ref().ok_or_else(respond::pool_unavailable)?;
@@ -578,6 +598,7 @@ async fn submit_handoff(
     let key = key.map(|key| key_hash(&key));
     let unavailable = || refuse((503, "delegation_state_unavailable"));
     let forwarded = approved.is_some();
+    let mut release = None;
     let (prepared, requester) = if let Some(work) = approved {
         let origin = work
             .resume(pool, &mut body, &to_agent_id)
@@ -595,9 +616,6 @@ async fn submit_handoff(
             supersedes,
         )
         .map_err(|error| refuse((400, error)))?;
-        require_superseded_stopped(pool, from, supersedes)
-            .await
-            .map_err(refuse)?;
         use super::agents_turn_target::{
             authorize_delegation, delegation_requester, delegation_worker,
             resolve_agent_turn_target,
@@ -699,9 +717,37 @@ async fn submit_handoff(
             terms.requester_provider = d.requester_provider.as_str().to_owned();
             let task = respond::trimmed_nonempty(routing_prompt.as_deref());
             terms.set_request(&body.prompt, task);
+            let mut human = None;
             if let Ok(automations) = Automations::new(state) {
-                terms.requester_user = automations.channel_user(terms.requester_channel).await;
+                let turn = automations
+                    .channel_turn(terms.requester_channel)
+                    .await
+                    .ok()
+                    .flatten();
+                terms.requester_user = automations.turn_user(turn.as_ref()).await.ok().flatten();
+                human = turn.as_ref().and_then(|turn| turn.human_message_at());
             }
+            release = Some(
+                user_stop::Admission::check(
+                    pool,
+                    from,
+                    &body.prompt,
+                    [caller, supersedes],
+                    human,
+                    restart.as_deref(),
+                )
+                .await
+                .map_err(|error| {
+                    if error.is::<sqlx::Error>() {
+                        unavailable()
+                    } else {
+                        refuse((409, &error.to_string()))
+                    }
+                })?,
+            );
+            require_superseded_stopped(pool, from, supersedes)
+                .await
+                .map_err(refuse)?;
         }
         let private = requester.as_ref().is_some_and(|target| target.private());
         (
@@ -770,6 +816,11 @@ async fn submit_handoff(
             remote = Some((context, owner));
         }
     }
+    let restart_body = (!forwarded && delegation.is_some() && card_id.is_none()).then(|| json!({
+        "from_agent_id": body.from_agent_id, "prompt": body.prompt, "channel_kind": body.channel_kind,
+        "prefix": body.prefix, "expect_reply": body.expect_reply, "message_kind": body.message_kind,
+        "requester_channel_id":requester.terms.requester_channel.to_string(),"delegation":true
+    }));
     let result = async {
         if let Some((context, owner)) = remote {
             drop(route);
@@ -871,6 +922,9 @@ async fn submit_handoff(
     }
     .await;
     let (worker, mut value) = result?;
+    if let Some(release) = release {
+        release.accepted(pool).await.map_err(|_| unavailable())?;
+    }
     if let Some(d) = delegation {
         value["origin_id"] = json!(d.origin.id());
         if forwarded {
@@ -879,7 +933,16 @@ async fn submit_handoff(
             use crate::services::chat::delegation_card::accept_card;
             let card = accept_card(pool, registry, &d, worker, card_id, thread_parent).await;
             value["accept_card"] = match card {
-                Ok(message_id) => json!({"message_id": message_id}),
+                Ok(message_id) => {
+                    if let Some(body) = restart_body
+                        && let Err(error) =
+                            user_stop::keep_request(pool, &d, &message_id, thread_parent, body)
+                                .await
+                    {
+                        tracing::warn!(%error,"delegation restart request unavailable");
+                    }
+                    json!({"message_id": message_id})
+                }
                 Err(error) => json!({"error": error}),
             };
         }

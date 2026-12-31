@@ -67,7 +67,33 @@ pub async fn cancel_turn(
     let force = resolve_cancel_force(query.force, &body);
     let fence = StopFence::from_body(&body).map_err(AppError::bad_request)?;
     let until = forwarded_discord_stop(&headers, &parsed, force || fence.is_some());
-    let expected = expected_message(parsed)?;
+    use crate::services::automation::list::{Automations, LiveInputKind};
+    let stopped_input = if let (Some(_), Some(user), Ok(channel), Ok(service)) = (
+        until,
+        parsed["discord_user"].as_u64().filter(|id| *id != 0),
+        channel_id.parse::<u64>(),
+        Automations::new(&state),
+    ) {
+        service
+            .local_inputs(Some(channel))
+            .await
+            .ok()
+            .and_then(|inputs| {
+                inputs.into_iter().find(|i| {
+                    i.channel_id == channel
+                        && i.kind == LiveInputKind::Turn
+                        && !i.origins.is_empty()
+                })
+            })
+            .map(|input| (user, input))
+    } else {
+        None
+    };
+    let expected = expected_message(parsed)?.or_else(|| {
+        stopped_input
+            .as_ref()
+            .map(|(_, i)| MessageId::new(i.message_id))
+    });
     if force && (fence.is_some() || expected.is_some()) {
         return Err(AppError::bad_request("delegation_stop_cannot_force"));
     }
@@ -91,6 +117,19 @@ pub async fn cancel_turn(
         FenceSettled::Running(execution) => FENCED_EXECUTION.scope(execution, cancel).await?,
         FenceSettled::Unverified => cancel.await?,
     };
+    if let Some((user, input)) = stopped_input
+        && response["ok"] == true
+        && response["intent"] != "already_recorded"
+        && response["delivery"].as_str().is_none_or(|d| d == "sent")
+    {
+        crate::services::automation::stop::user_stopped(
+            state.require_pg_pool()?,
+            user,
+            &input.origins,
+        )
+        .await
+        .map_err(|e| AppError::database(e.to_string()))?;
+    }
     Ok(ok(response))
 }
 

@@ -48,7 +48,7 @@ pub(super) async fn discord_stop(
         &forward,
         &axum::http::HeaderMap::new(),
         &id,
-        &serde_json::json!({"force": false, "discord_stop": true}),
+        &serde_json::json!({"force": false, "discord_stop": true, "discord_user": actor.get()}),
     )
     .await;
     match answer {
@@ -95,7 +95,7 @@ pub(super) async fn discord_stop(
             tracing::error!(%channel, %error, "stop owner moved before local mutation");
             return notice("중지 요청 중 담당 컴퓨터가 바뀌었어요. 잠시 후 다시 시도해 주세요.");
         }
-        run_slash_stop(shared, provider, channel).await
+        run_slash_stop(shared, provider, channel, actor.get()).await
     };
     if matches!(
         local.stop,
@@ -269,9 +269,10 @@ pub async fn run_slash_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
+    actor: u64,
 ) -> StopReply {
     let (stop, cancelled_hosted) =
-        stop::judged_stop::begin_slash_stop(shared, provider, channel).await;
+        stop::judged_stop::begin_local_stop(shared, provider, channel, "/stop", Some(actor)).await;
     StopReply {
         stop,
         cancelled_hosted,

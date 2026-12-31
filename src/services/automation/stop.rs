@@ -13,6 +13,21 @@ const ROUNDS: usize = 3;
 const SETTLE: Duration = Duration::from_secs(1);
 const END_UNRECORDED: &str = "delegation_execution_unconfirmed";
 
+pub async fn user_stopped(pool: &sqlx::PgPool, user: u64, origins: &[String]) -> Result<()> {
+    if let Some(origin) = origins.iter().find(|s| s.starts_with("routine:")) {
+        let config = crate::config::snapshot();
+        let timezone = config
+            .as_ref()
+            .map(|c| c.routines.default_timezone.as_str())
+            .unwrap_or("UTC");
+        crate::services::routines::RoutineStore::stopped_input(pool, timezone, origin, user)
+            .await?;
+    } else if let Some(origin) = delegation::delegations_of(origins).next() {
+        delegation::user_stop::stop(pool, origin, user).await?;
+    }
+    Ok(())
+}
+
 pub enum Scope {
     Item(String),
     Requester(String),

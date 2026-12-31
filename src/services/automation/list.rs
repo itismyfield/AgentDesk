@@ -83,6 +83,8 @@ pub struct Item {
     pub one_shot: bool,
     pub next_check_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_stopped_until: Option<DateTime<Utc>>,
     pub allowed_actions: &'static [&'static str],
     #[serde(skip)]
     pub input: Option<(String, LiveInput)>,
@@ -99,7 +101,7 @@ pub fn stop_key(id: &str) -> &str {
 
 impl Item {
     pub fn live(&self) -> bool {
-        !self.allowed_actions.is_empty()
+        self.allowed_actions.contains(&"stop")
     }
 
     pub fn requested_by(&self, user: &str) -> bool {
@@ -156,6 +158,19 @@ fn routine_id(origin: &str) -> Option<&str> {
     origin.strip_prefix("routine:")?.split(':').next()
 }
 
+impl LiveInput {
+    pub fn human_message_at(&self) -> Option<DateTime<Utc>> {
+        self.user_id.as_ref()?;
+        if self.kind != LiveInputKind::Turn
+            || !crate::domain::human_input::is_real_discord_message_id_value(self.message_id)
+            || !self.origins.is_empty()
+        {
+            return None;
+        }
+        Some(crate::domain::ids::MessageId::new(self.message_id).created_at())
+    }
+}
+
 pub fn parent_ids(input: &LiveInput) -> Vec<String> {
     let routines = input.origins.iter().filter_map(|origin| routine_id(origin));
     let delegations = delegation::delegations_of(&input.origins);
@@ -199,7 +214,12 @@ fn routine_item(row: AutomationRow, agents: &BTreeMap<String, AgentChannelBindin
             (false, true) => Kind::Schedule,
             (false, false) => Kind::Routine,
         },
-        state: routine_state(&row),
+        state: if row.user_stopped_until.is_some() && row.status == "enabled" {
+            "user_stopped"
+        } else {
+            routine_state(&row)
+        },
+        user_stopped_until: row.user_stopped_until.filter(|_| row.status == "enabled"),
         requester: known(row.requester_user_id, row.requester_agent_id),
         target: (row.script_ref.as_deref().zip(row.check_input.as_ref()))
             .and_then(|(script, input)| builtin_check::public_target(script, input)),
@@ -210,7 +230,14 @@ fn routine_item(row: AutomationRow, agents: &BTreeMap<String, AgentChannelBindin
         parent_id: None,
         one_shot: row.one_shot,
         expires_at: row.expires_at,
-        allowed_actions: actions(row.stoppable),
+        allowed_actions: if row.user_stopped_until.is_some()
+            && row.stoppable
+            && row.status == "enabled"
+        {
+            &["stop", "run_now"]
+        } else {
+            actions(row.stoppable)
+        },
         input: None,
         stopped_run: row.run_reason.as_deref() == Some("stopped"),
     }
@@ -234,14 +261,23 @@ fn delegation_item(row: DelegationRow, inputs: &[(String, LiveInput)]) -> Item {
         agent_id: Some(row.worker_agent),
         channel_id: row.channel.map(|id| id.to_string()),
         requester: known(row.requester_user, row.requester_agent),
-        state,
+        state: if row.user_stopped_until.is_some() {
+            "user_stopped"
+        } else {
+            state
+        },
+        user_stopped_until: row.user_stopped_until,
         parent_id: None,
         target: None,
         one_shot: true,
         next_check_at: (row.next_check_at_ms.filter(|_| live))
             .and_then(DateTime::from_timestamp_millis),
         expires_at: None,
-        allowed_actions: actions(live),
+        allowed_actions: if row.user_stopped_until.is_some() {
+            &["restart"]
+        } else {
+            actions(live)
+        },
         input: None,
         stopped_run: false,
     }
@@ -455,8 +491,12 @@ impl Automations {
             let rows = delegation::delegation_rows(pool, id).await;
             let rows = rows.map_err(|error| anyhow!(error))?.into_iter();
             let shown = rows.map(|row| delegation_item(row, &inputs));
-            items
-                .extend(shown.filter(|item| only.is_some() || filter.include_ended || item.live()));
+            items.extend(shown.filter(|item| {
+                only.is_some()
+                    || filter.include_ended
+                    || item.live()
+                    || item.user_stopped_until.is_some()
+            }));
         }
         let owners: HashMap<u64, &String> = (agents.iter())
             .flat_map(|(agent, bindings)| {
@@ -489,6 +529,7 @@ impl Automations {
                 one_shot: false,
                 next_check_at: None,
                 expires_at: None,
+                user_stopped_until: None,
                 allowed_actions: actions(true),
                 input: Some((node, input)),
                 stopped_run: false,

@@ -1192,6 +1192,10 @@ async fn remote_delegation(stop: bool) {
         Arc::make_mut(&mut caller.config).cluster.enabled = true;
         let api = Router::new()
             .route(
+                "/api/agents/{id}/handoff",
+                axum::routing::post(super::super::agents::agent_handoff),
+            )
+            .route(
                 "/api/automations/control",
                 axum::routing::post(control_automations),
             )
@@ -1227,6 +1231,46 @@ async fn remote_delegation(stop: bool) {
             .filter(|s| !s.contains("another request"))
             .collect();
         assert_eq!(queue_texts(&shared, channel).await, kept);
+        let (status, axum::Json(reason)) = Box::pin(super::super::agents::agent_handoff(
+            axum::extract::State(gateway.clone()),
+            axum::extract::Path("ask".into()),
+            Default::default(),
+            axum::Json(
+                serde_json::from_value(json!({
+                    "from_agent_id":"work","requester_channel_id":"7340822",
+                    "prompt":"  another request\r\n", "delegation":true
+                }))
+                .unwrap(),
+            ),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{reason}");
+        assert!(reason.to_string().contains("사용자가 멈춘 일"), "{reason}");
+        assert_eq!(queue_texts(&shared, channel).await, kept);
+        let restart = || {
+            with_scoped_for_tests(
+                port,
+                Some(pool.clone()),
+                click_reply(&Loopback, Click::Restart, &target, &owner),
+            )
+        };
+        let (first, second) = tokio::join!(restart(), restart());
+        assert_eq!(
+            [&first, &second]
+                .iter()
+                .filter(|r| r.contains("다시 맡겼어요"))
+                .count(),
+            1,
+            "{first} / {second}"
+        );
+        assert_eq!(
+            queue_texts(&shared, channel)
+                .await
+                .iter()
+                .filter(|s| s.contains("another request"))
+                .count(),
+            1
+        );
         control.abort();
     }
     server.abort();

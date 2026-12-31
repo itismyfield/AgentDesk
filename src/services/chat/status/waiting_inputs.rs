@@ -72,6 +72,12 @@ pub struct WaitingCancelReport {
 const OBSERVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 const SERVER_AUTHOR: u64 = 1;
 
+pub(crate) fn input_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, String> {
+    let mut found = live_origins(provider, channel)?;
+    found.extend(journal_origins(provider, channel)?);
+    Ok(found)
+}
+
 fn journal_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, String> {
     use crate::services::tui_o::store::agy_delivery::running_origins;
     if crate::services::agy_acp::dialect::Dialect::named(provider).is_none() {
@@ -149,8 +155,7 @@ impl LiveInputs for HealthRegistry {
                 if inputs.is_empty() {
                     continue;
                 }
-                let mut origins = live_origins(provider, channel.get())?;
-                origins.extend(journal_origins(provider, channel.get())?);
+                let origins = input_origins(provider, channel.get())?;
                 for (kind, message_id, user_id) in inputs {
                     let named = origins.iter().filter(|(id, _)| *id == message_id);
                     let seen = |input: &LiveInput| {

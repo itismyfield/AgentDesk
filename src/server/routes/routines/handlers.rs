@@ -294,7 +294,12 @@ pub(super) async fn forward_run(
         Err(error) => return Ok(Some(error.into_response())),
     };
     match entry {
-        ForwardRun::Manual(caller) => request = caller.forward(request),
+        ForwardRun::Manual(caller) => {
+            request = caller.forward(request);
+            if let Some(channel) = headers.get("x-channel-id") {
+                request = request.header("x-channel-id", channel);
+            }
+        }
         ForwardRun::Hook(_, body) => {
             for name in ["content-type", "idempotency-key", "x-github-delivery"] {
                 if let Some(value) = headers.get(name) {
@@ -342,7 +347,7 @@ pub async fn run_routine_now(
     ensure_routine_runtime_runnable(&state.config.routines)?;
 
     let routines = routines(&state)?;
-    let placement = routines
+    let mut placement = routines
         .run_now_placement(&routine_id)
         .await
         .map_err(request_error)?;
@@ -356,6 +361,24 @@ pub async fn run_routine_now(
     .await?
     {
         return Ok(response);
+    }
+    use crate::services::routines::store::RunRequest;
+    if caller.direct_operator() {
+        placement.request = RunRequest::Direct;
+    } else if let Some(channel) = headers
+        .get("x-channel-id")
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+        .filter(|id| *id != 0)
+        && let Some(agent) = headers.get("x-agent-id").and_then(|v| v.to_str().ok())
+        && let Ok(automations) = Automations::new(&state)
+        && automations
+            .routine_requester(agent, &channel.to_string(), true)
+            .await
+            .is_ok()
+        && let Ok(Some(turn)) = automations.channel_turn(channel).await
+        && let Some(at) = turn.human_message_at()
+    {
+        placement.request = RunRequest::Message(at);
     }
     let outcome = routines
         .run_now(&routine_id, &placement, caller)

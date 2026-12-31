@@ -157,3 +157,51 @@ pub async fn renew_notice(
     .execute(pool).await?;
     Ok(())
 }
+
+pub async fn prepare_delegation(
+    pool: &PgPool,
+    key: &str,
+    ticket: &str,
+    user: u64,
+) -> Result<(), String> {
+    let changed = sqlx::query(
+        "UPDATE discord_chat_cards c SET pending_origin=$2,pending_user_id=$3,expires_at=clock_timestamp()+interval '1 minute'
+        FROM audit_logs a WHERE c.card_token=$1 AND (c.pending_origin IS NULL OR c.expires_at<clock_timestamp())
+        AND a.entity_type='delegation_target' AND a.entity_id=c.card_token
+        AND a.detail->'card'->>'id'=c.card_message_id::text AND NOT a.detail ? 'user_released_at'
+        AND (a.detail->>'user_stopped_at')::timestamptz + interval '24 hours'>clock_timestamp()",
+    )
+    .bind(key)
+    .bind(ticket)
+    .bind(user as i64)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if changed.rows_affected() != 1 {
+        return Err("stale delegation restart".into());
+    }
+    Ok(())
+}
+
+pub async fn end_delegation_click(pool: &PgPool, ticket: &str) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE discord_chat_cards SET pending_origin=NULL,pending_user_id=NULL
+        WHERE pending_origin=$1 AND snapshot ? 'handoff'",
+    )
+    .bind(ticket)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub async fn take_delegation(
+    pool: &PgPool,
+    worker: &str,
+    ticket: &str,
+) -> sqlx::Result<Option<(String, Value)>> {
+    sqlx::query_as("UPDATE discord_chat_cards SET pending_user_id=NULL
+        WHERE pending_origin=$1 AND agent_id=$2 AND pending_user_id IS NOT NULL AND snapshot ? 'handoff' AND expires_at>clock_timestamp()
+        RETURNING card_token,snapshot->'handoff'")
+        .bind(ticket).bind(worker).fetch_optional(pool).await
+}

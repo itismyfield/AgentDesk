@@ -194,7 +194,8 @@ impl RoutineStore {
             SET status = $2,
                 action = $3,
                 turn_id = COALESCE($6::text, turn_id),
-                result_json = $4,
+                result_json = CASE WHEN result_json ? 'user_stopped_at'
+                    THEN COALESCE($4::jsonb,'{}'::jsonb) || result_json ELSE $4 END,
                 error = $5,
                 attempts = CASE
                     WHEN $3 = 'agent' THEN COALESCE(attempts, '[]'::jsonb) || jsonb_build_array(

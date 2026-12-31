@@ -285,7 +285,13 @@ struct FakeControl {
 
 #[async_trait::async_trait]
 impl DelegationControl for FakeControl {
-    async fn stop(&self, origin_id: &str) -> Result<Value, String> {
+    async fn control(
+        &self,
+        origin: &DelegationOrigin,
+        _user: u64,
+        _click: Click,
+    ) -> Result<Value, String> {
+        let origin_id = origin.id();
         self.stops.fetch_add(1, Ordering::SeqCst);
         self.stopped.lock().unwrap().push(origin_id.to_string());
         let answer = self.answer.lock().unwrap().clone();

@@ -56,6 +56,10 @@ impl AuditCaller {
         }
     }
 
+    pub fn direct_operator(&self) -> bool {
+        self.verified && self.claimed.is_none()
+    }
+
     pub fn actor(&self, detail: &mut Value) -> String {
         if self.verified {
             "api:server-admin".into()
