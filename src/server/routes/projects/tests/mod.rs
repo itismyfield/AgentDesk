@@ -159,6 +159,7 @@ impl Site {
         let seat = runs::Seat {
             only: Some((stage, "")),
             seat: true,
+            pick: None,
             load: &|_, _, _| Ok(0),
         };
         runs::plan(&self.pool, &self.config.workspaces, uid, seat, "server")

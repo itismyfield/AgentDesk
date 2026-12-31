@@ -9,6 +9,8 @@ use super::board::{Board, Case, Slot};
 use super::definition::{
     BUDGET_STAGE, Candidate, LimitChoice, RETRY_OR_STOP, Stage, Work, option, stop,
 };
+use crate::domain::provider::ProviderKind;
+
 use super::run::{Ask, Executor, Failure, Input, ItemStatus, Kind, Outcome, Run, State};
 
 const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
@@ -76,6 +78,22 @@ impl WaitReason {
     }
 }
 
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct PickRequest {
+    pub revision: Uuid,
+    pub epoch: i64,
+    pub stage: String,
+    pub key: String,
+    pub digest: String,
+    pub attempt: i32,
+    pub role: &'static str,
+    pub difficulty: &'static str,
+    pub writer: Option<String>,
+}
+
+pub type PickOrder<'a> =
+    dyn Fn(PickRequest) -> Result<Option<ProviderKind>, WaitReason> + Sync + 'a;
+
 pub struct Desk<'a> {
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
@@ -83,6 +101,7 @@ pub struct Desk<'a> {
     pub files_available: bool,
     pub released: bool,
     pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, W>,
+    pub pick: Option<&'a PickOrder<'a>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -565,6 +584,7 @@ impl Case {
         desk: &Desk,
     ) -> Result<Run, W> {
         let skip_if = stage.judge().and_then(|judge| judge.skip_if.as_ref());
+        let mut assignment = None;
         let executor = match (step.kind, &stage.run, skip_if) {
             _ if step.ask.is_some() || step.people => Executor::Decision,
             (Kind::Work, _, _)
@@ -577,10 +597,12 @@ impl Case {
             (Kind::Skip, _, Some(call)) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Tool(call), _) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Agent { agent, .. }, _) => {
-                Executor::Agent(self.candidate(stage, key, slot, agent, desk)?)
+                let (by, reason) = self.candidate(stage, key, slot, agent, desk)?;
+                assignment = reason;
+                Executor::Agent(by)
             }
             _ => match self.candidate(stage, key, slot, "triage", desk) {
-                Ok(by) => Executor::Agent(by),
+                Ok((by, _)) => Executor::Agent(by),
                 Err(W::NoCandidate | W::JudgeNotEvaluated) => Executor::Decision,
                 Err(reason) => return Err(reason),
             },
@@ -598,6 +620,9 @@ impl Case {
         let input = slot.input.clone().unwrap_or_default();
         let digest = step.digest.take().unwrap_or_else(|| slot.digest.clone());
         let mut run = self.reserve((&stage.id, key), step, &digest, input, executor);
+        if let Some(reason) = assignment {
+            run.evidence["assignment_reason"] = json!(reason);
+        }
         Ok(run)
     }
 
@@ -615,7 +640,7 @@ impl Case {
         slot: &Slot,
         role: &str,
         desk: &Desk,
-    ) -> Result<Candidate, W> {
+    ) -> Result<(Candidate, Option<String>), W> {
         let works = stage.role() == Some(role);
         let blamed = stage.blames();
         let seen = slot.input.iter().flat_map(|input| self.ancestors(input));
@@ -635,7 +660,10 @@ impl Case {
         let previous = previous.and_then(Run::agent);
         let mut reason = W::NoCandidate;
         let mut ranked = Vec::new();
-        for by in self.definition.pool(role, self.level.as_deref()) {
+        let mut unavailable: BTreeMap<&str, W> = BTreeMap::new();
+        let pool = self.definition.pool(role, self.level.as_deref());
+        for by in &pool {
+            let by = *by;
             let mine = || past().filter(|run| run.agent() == Some(by));
             let full =
                 |run: &&Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
@@ -648,14 +676,19 @@ impl Case {
             });
             if own {
                 reason = reason.prefer(W::OnlyMakersLeft);
+                unavailable
+                    .entry(by.provider.as_str())
+                    .and_modify(|before| *before = before.prefer(W::OnlyMakersLeft))
+                    .or_insert(W::OnlyMakersLeft);
+                continue;
             }
-            if own || previous.is_some() && by.rework == Some(false) {
+            if previous.is_some() && by.rework == Some(false) {
                 continue;
             }
             let failed = |run: &Run| run.ended(Outcome::Errored) && run.input_digest == slot.digest;
             let other = previous.is_some_and(|previous| previous != by);
             let near = makers.iter().any(|(_, m)| m.provider == by.provider);
-            reason = reason.prefer(match (desk.load)(stage, role, by) {
+            let why = match (desk.load)(stage, role, by) {
                 Err(blocked) => blocked,
                 Ok(_) if full.is_some() => full
                     .and_then(Run::provider_wait)
@@ -664,10 +697,101 @@ impl Case {
                     ranked.push(((mine().any(failed), other, near, load), by));
                     continue;
                 }
-            });
+            };
+            unavailable
+                .entry(by.provider.as_str())
+                .and_modify(|before| *before = before.prefer(why))
+                .or_insert(why);
+            reason = reason.prefer(why);
         }
-        let best = ranked.into_iter().min_by_key(|(rank, _)| *rank);
-        best.map(|(_, by)| by.clone()).ok_or(reason)
+        if ranked.is_empty() {
+            return Err(reason);
+        }
+        let kind = match role {
+            "implementer" | "impl" | "implement" | "writer" => Some("impl"),
+            "designer" | "design" => Some("design"),
+            "reviewer" | "review" => Some("review"),
+            "verifier" | "verify" => Some("verify"),
+            "triage" => None,
+            _ => match stage.id.as_str() {
+                "implement" => Some("impl"),
+                "design" => Some("design"),
+                "review" | "design_review" => Some("review"),
+                "verify" => Some("verify"),
+                _ => None,
+            },
+        };
+        let companies: BTreeSet<_> = pool.iter().map(|by| &by.provider).collect();
+        let picked = if desk.seat
+            && works
+            && role != "triage"
+            && companies.len() > 1
+            && let (Some(pick), Some(kind)) = (desk.pick, kind)
+        {
+            let writer = matches!(kind, "review" | "verify")
+                .then(|| {
+                    makers
+                        .iter()
+                        .rev()
+                        .find(|(run, _)| stage.judges() == Some(run.stage_id.as_str()))
+                        .or_else(|| makers.last())
+                })
+                .flatten()
+                .map(|(_, by)| by.provider.clone());
+            let difficulty = if stage.level.as_deref().or(self.level.as_deref()) == Some("top") {
+                "극상"
+            } else {
+                "상"
+            };
+            Some(pick(PickRequest {
+                revision: self.revision_id,
+                epoch: self.control_epoch,
+                stage: stage.id.clone(),
+                key: key.to_owned(),
+                digest: slot.digest.clone(),
+                attempt: self.last(&stage.id, key) + 1,
+                role: kind,
+                difficulty,
+                writer,
+            })?)
+        } else {
+            None
+        };
+        let preferred = picked.as_ref().and_then(Option::as_ref);
+        let first = |by: &Candidate| preferred.is_some_and(|p| p.as_str() != by.provider);
+        let eligible = ranked.iter().any(|(_, by)| !first(by));
+        let (_, by) = ranked
+            .into_iter()
+            .min_by_key(|((failed, rework, near, load), by)| {
+                (*failed, *rework, *near, first(by), *load)
+            })
+            .ok_or(reason)?;
+        let selected = ProviderKind::from_str_or_unsupported(&by.provider);
+        let actual = selected.display_name();
+        let note = picked.as_ref().map(|answer| match answer {
+            Some(p) if p == &selected => format!("배정 규칙이 {actual}를 골랐어요"),
+            Some(p) if companies.iter().any(|name| name.as_str() == p.as_str()) => {
+                let why = match (eligible, unavailable.get(p.as_str())) {
+                    (true, _) => "기존 재작업·심사 조건을 우선해",
+                    (_, Some(W::ProviderLimited)) => "한도가 차서",
+                    (_, Some(W::ProviderLogin)) => "로그인이 필요해",
+                    (_, Some(W::ProviderPaused)) => "일시 정지되어",
+                    (_, Some(W::OnlyMakersLeft)) => "만든 회사라서",
+                    (_, Some(W::JudgeNotEvaluated)) => "심사 조건이 맞지 않아",
+                    _ => "맡을 수 없어",
+                };
+                format!(
+                    "배정 규칙은 {}였지만 {why} {actual}가 맡았어요",
+                    p.display_name()
+                )
+            }
+            Some(p) => format!(
+                "배정 규칙의 {}가 후보에 없어 목록 순서대로 {actual}가 맡았어요",
+                p.display_name()
+            ),
+            None => format!("배정 규칙의 답이 없어 담당 목록 순서대로 {actual}가 맡았어요"),
+        });
+        Ok((by.clone(), note))
     }
 
     pub(super) fn reserve(
