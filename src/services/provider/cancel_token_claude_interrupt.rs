@@ -461,10 +461,10 @@ impl ClaudeInterruptDeliveryGuard<'_> {
 }
 
 impl CancelToken {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn bind_claude_tmux_session(&self, tmux_session_name: &str) {
         self.bind_interrupt_session(ProviderKind::Claude, tmux_session_name);
     }
-
     pub(crate) fn bind_interrupt_session(&self, provider: ProviderKind, tmux_session_name: &str) {
         let tmux_session_name = tmux_session_name.trim();
         if tmux_session_name.is_empty() {

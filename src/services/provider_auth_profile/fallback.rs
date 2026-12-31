@@ -169,14 +169,5 @@ pub(crate) fn launch_account(
     router.launch(provider.as_str(), channel, candidates, now, preview, choose)
 }
 
-pub fn select_for_launch(
-    provider: &ProviderKind,
-    channel: u64,
-    candidates: &[String],
-    available: impl Fn(&str) -> bool,
-) -> Option<String> {
-    launch_account(provider, channel, candidates, None, available, false)
-}
-
 #[cfg(test)]
 mod tests;

@@ -96,16 +96,6 @@ pub fn claude_human_prompt_id(json: &Value) -> Option<Option<&str>> {
     row.human_prompt().then(|| row.prompt_id())
 }
 
-pub fn extract_claude_transcript_user_prompt_with_entry_id(
-    json: &Value,
-) -> Option<(String, Option<String>)> {
-    let row = ClaudeRecord::new(json);
-    if row.kind != Kind::User || row.meta || row.compact_summary {
-        return None;
-    }
-    claude_prompt_text(row)
-}
-
 fn claude_prompt_text(row: ClaudeRecord<'_>) -> Option<(String, Option<String>)> {
     if !row.compatible_user_role() {
         return None;

@@ -184,7 +184,7 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
             );
             assert_eq!(
                 writer
-                    .retry_local(Utc::now() + chrono::Duration::days(1))
+                    .retry_local_with_boot_hold(Utc::now() + chrono::Duration::days(1), false)
                     .await,
                 Step::Done,
                 "{case}"

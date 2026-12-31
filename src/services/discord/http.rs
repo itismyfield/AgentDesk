@@ -328,18 +328,6 @@ pub async fn dispatch_channel_message_with_policy(
     admitted("post", sdk_channel(channel_id).send_message(http, message)).await
 }
 
-pub(in crate::services::chat) async fn send_notice_with_reference(
-    http: &serenity::Http,
-    channel: ChannelId,
-    content: &str,
-    reference_channel: ChannelId,
-    message: MessageId,
-) -> serenity::Result<Message> {
-    let notice = channel_message_builder(None, content, Some((reference_channel, message)), None)
-        .map_err(serenity::Error::Other)?;
-    post_message(http, channel, notice).await
-}
-
 pub async fn send_channel_message_with_components(
     http: &serenity::Http,
     channel_id: ChannelId,
@@ -374,18 +362,6 @@ fn channel_edit_builder(
         edit = edit.components(components);
     }
     Ok(edit)
-}
-
-pub async fn edit_channel_message_with_components<'a>(
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    content: impl Into<Option<&'a str>>,
-    components: Vec<CreateActionRow>,
-) -> serenity::Result<Message> {
-    let edit =
-        channel_edit_builder(content.into(), Some(components)).map_err(serenity::Error::Other)?;
-    dispatch_channel_edit(http, channel_id, message_id, edit).await
 }
 
 pub async fn edit_channel_message(
@@ -772,13 +748,37 @@ mod tests {
     use super::relay_allowed_mentions;
     use super::{
         DISCORD_CONTENT_LIMIT_ERROR, DISCORD_EMPTY_MESSAGE_SENTINEL, channel_edit_builder,
-        edit_channel_message, edit_channel_message_with_components, send_channel_message,
-        send_channel_message_with_components, send_notice_with_reference,
+        channel_message_builder, dispatch_channel_edit, edit_channel_message, post_message,
+        send_channel_message, send_channel_message_with_components, serenity,
     };
     use crate::domain::ids::{ChannelId, MessageId};
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::services::chat::formatting::discord_message_units;
     use poise::serenity_prelude::{CreateActionRow, CreateButton, EditMessage, HttpBuilder};
+
+    async fn send_notice_with_reference(
+        http: &serenity::Http,
+        channel: ChannelId,
+        content: &str,
+        reference_channel: ChannelId,
+        message: MessageId,
+    ) -> serenity::Result<serenity::Message> {
+        let notice =
+            channel_message_builder(None, content, Some((reference_channel, message)), None)
+                .map_err(serenity::Error::Other)?;
+        post_message(http, channel, notice).await
+    }
+    async fn edit_channel_message_with_components(
+        http: &serenity::Http,
+        channel_id: ChannelId,
+        message_id: MessageId,
+        content: Option<&str>,
+        components: Vec<CreateActionRow>,
+    ) -> serenity::Result<serenity::Message> {
+        let edit =
+            channel_edit_builder(content, Some(components)).map_err(serenity::Error::Other)?;
+        dispatch_channel_edit(http, channel_id, message_id, edit).await
+    }
 
     #[tokio::test]
     async fn only_content_max_length_or_local_content_rejection_allows_compaction() {
