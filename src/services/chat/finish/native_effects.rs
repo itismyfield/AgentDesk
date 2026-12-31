@@ -319,6 +319,7 @@ impl NativeEffectPorts<'_> {
         &self,
         claim: &EffectClaim,
         original: &OriginalGroup,
+        unconfirmed: bool,
     ) -> Result<Option<String>, String> {
         let channel = ChannelId::new(claim.channel());
         let inputs = self
@@ -333,12 +334,7 @@ impl NativeEffectPorts<'_> {
                 });
                 if let Err(error) = self
                     .shared
-                    .unanswered_input_notice(
-                        channel,
-                        message,
-                        item.cloned(),
-                        claim.capture().reason == EffectReason::Unconfirmed,
-                    )
+                    .unanswered_input_notice(channel, message, item.cloned(), unconfirmed)
                     .await
                 {
                     failure.get_or_insert(error);
@@ -377,7 +373,7 @@ impl NativeEffectPorts<'_> {
     ) -> Result<EffectProgress, String> {
         let _driver = channel.drive.lock().await;
         loop {
-            let (claim, original, channel_id, cleared) = {
+            let (claim, original, channel_id, cleared, unconfirmed) = {
                 let mut owner = channel.lock().await;
                 let Some(input) = owner.settlement().attempt(id) else {
                     return Ok(EffectProgress::Pending);
@@ -433,20 +429,21 @@ impl NativeEffectPorts<'_> {
                     .settlement()
                     .clear_fence()
                     .is_some_and(|fence| fence.covers(id));
-                (claim, original, channel_id, cleared)
+                let unconfirmed = !ended
+                    && claim.episode().is_some()
+                    && claim.capture().proof.is_none()
+                    && owner.settlement().native_control_result(id).is_none();
+                (claim, original, channel_id, cleared, unconfirmed)
             };
             let step = claim.step();
             let can_receive = matches!(step, EffectStep::TerminalReceipt | EffectStep::ObserveAck);
             let closing = matches!(step, EffectStep::ReleaseLease | EffectStep::ObserveAck);
             let pending = if closing
                 && !cleared
-                && matches!(
-                    claim.capture().reason,
-                    EffectReason::Unanswered | EffectReason::Unconfirmed
-                )
+                && claim.capture().reason == EffectReason::Unanswered
                 && !ops_episode(claim.episode())
             {
-                Box::pin(self.notify_unanswered(&claim, &original)).await?
+                Box::pin(self.notify_unanswered(&claim, &original, unconfirmed)).await?
             } else {
                 None
             };

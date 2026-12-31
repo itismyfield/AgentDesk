@@ -189,8 +189,8 @@ pub(super) async fn settle_unreceived(
         )
     };
     let unanswered = match cancel {
-        None | Some(Cancellation::Discard | Cancellation::Unconfirmed) => false,
-        Some(Cancellation::Switched) => true,
+        None | Some(Cancellation::Discard) => false,
+        Some(Cancellation::Switched | Cancellation::Unconfirmed) => true,
         Some(Cancellation::Recovered | Cancellation::Ended) => attr.is_some_and(|a| {
             if a.owning_episode.is_some() {
                 return a.can_offer_resend() && stopped();
@@ -213,9 +213,7 @@ pub(super) async fn settle_unreceived(
         proof: None,
         origins,
         confirmed_at: chrono::Utc::now(),
-        reason: if matches!(cancel, Some(Cancellation::Unconfirmed)) {
-            EffectReason::Unconfirmed
-        } else if unanswered {
+        reason: if unanswered {
             EffectReason::Unanswered
         } else {
             EffectReason::Outcome

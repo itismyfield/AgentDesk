@@ -3725,7 +3725,7 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
 
   enter default · s session · esc back";
     let mut missed = Vec::new();
-    for (n, (provider, screen)) in [
+    for (n, (provider, screen, compacting)) in [
         (Claude, CLAUDE_DEFAULT),
         (Claude, expanded.as_str()),
         (Codex, CODEX_MODELS),
@@ -3734,6 +3734,8 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
         (Codex, ""),
     ]
     .into_iter()
+    .map(|(provider, screen)| (provider, screen, false))
+    .chain([(Codex, "", true)])
     .enumerate()
     {
         let channel = 42;
@@ -3819,11 +3821,31 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
                 .append(true)
                 .open(&path)
                 .unwrap();
+            if compacting {
+                writeln!(file, "{}", codex_event("task_started", "second")).unwrap();
+                let mut item = codex_event("item_started", "second");
+                item["payload"]["item"] = json!({"type":"ContextCompaction"});
+                writeln!(file, "{item}").unwrap();
+                test_clock::pin(channel, 40_000);
+                native_poll(&mut capture, &shared).await;
+                assert_eq!(
+                    f.mock.lock().unwrap().sent.len(),
+                    1,
+                    "notice during compaction"
+                );
+                assert!(mailbox.cancel_token().await.unwrap().is_some());
+                writeln!(
+                    file,
+                    "{}",
+                    json!({"type":"compacted","payload":{"message":"summary"}})
+                )
+                .unwrap();
+            }
             for row in codex_input("second", FRAME) {
                 writeln!(file, "{row}").unwrap();
             }
         }
-        test_clock::pin(channel, 40_000);
+        test_clock::pin(channel, if compacting { 65_000 } else { 40_000 });
         native_poll(&mut capture, &shared).await;
         native_poll(&mut capture, &shared).await;
         let posts = f.mock.lock().unwrap().sent.clone();

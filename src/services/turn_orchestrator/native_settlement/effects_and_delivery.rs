@@ -15,7 +15,6 @@ pub enum EffectReason {
     OperatorReleased {
         hold_bound_notice: Option<uuid::Uuid>,
     },
-    Unconfirmed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
