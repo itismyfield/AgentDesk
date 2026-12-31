@@ -9,7 +9,7 @@
 ## API
 - `agentdesk guide <topic>`(세션은 commands, 주제 생략 시 목록).
 - 1Password 로그인(autofill-login), 잠금 해제만 부탁. 암호·일회용 코드 타자 금지. 허락은 결정 포럼 승인 후 직접 누름. 폰 인증·결제·신뢰·권한 창만 `agentdesk screen-handoff --help`(내 ID·이 채널). 해결 시 `--close`에 링크나 `close_id`.
-- ego lite는 `--ego-space`(작업 공간 이름)와 `--ego-tab`(탭 라벨)을 준다. 화면은 사용자가 버튼을 누를 때 열린다. 다른 브라우저는 `--expect-text`에 탭 본문 고유 문구.
+- ego lite는 `--ego-space`(공간 이름)·`--ego-tab`(탭 라벨). 창은 버튼을 누를 때 앞에 선다. 그 외 `--expect-text`에 탭 본문 고유 문구.
 - 일정은 연결된 일반 캘린더에만, AgentDesk 달력은 자동 기록 전용.
 
 ## Channel

@@ -915,7 +915,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         sqlx::PgPool,
         TestPostgresDb,
         Fake,
-        (impl Sized, MockDiscord),
+        (Arc<crate::services::chat::SharedData>, MockDiscord),
     ) {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
