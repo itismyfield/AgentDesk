@@ -276,7 +276,7 @@ impl Rig {
             {
                 config.agents = serde_json::from_value(json!([{
                     "id":"slash-fixture", "name":"Slash", "provider":self.binding.1,
-                    "channel":self.binding.0.to_string()
+                    "channels":{(self.binding.1):self.binding.0.to_string()}
                 }]))
                 .unwrap();
                 crate::config_live_reload::install(config);

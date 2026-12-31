@@ -28,7 +28,7 @@ fn repository(root: &Path) -> anyhow::Result<String> {
     crate::services::chat::agentdesk_config::write_bindings_for_test(
         root,
         serde_json::json!([{"id":"thread","name":"Thread","provider":"claude",
-            "channel":{"id":"1255100","workspace":repo}}]),
+            "channels":{"claude":{"id":"1255100","workspace":repo}}}]),
     );
     Ok(repo.to_owned())
 }

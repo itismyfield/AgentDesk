@@ -397,22 +397,22 @@ async fn unread_after_switch(config_change: bool) -> anyhow::Result<()> {
     visible(&pool, id, p, &[first_id + 1], bot).await?;
     if config_change {
         use crate::db::agents::{AgentDefinition, insert_agent_channels_for_tests};
-        insert_agent_channels_for_tests(&pool, "switch", Some(&id.to_string()), "claude").await;
+        insert_agent_channels_for_tests(&pool, "switch", Some(&id.to_string()), None).await;
         let agent = AgentDefinition {
             id: "switch",
             name: "Switch",
             name_ko: None,
             provider: Antigravity.as_str(),
             avatar_emoji: None,
-            channel: Some(id.to_string()),
+            channels: Default::default(),
+            provider_channels: serde_json::json!({"antigravity":id.to_string()}),
             preferred_intake_node_labels: None,
         };
         crate::db::postgres::sync_agents_from_config_pg(&pool, &[agent])
             .await
             .unwrap();
-    } else {
-        channel_ai(&pool, id, id, &Claude, Some(&Antigravity)).await?;
     }
+    channel_ai(&pool, id, id, &Claude, Some(&Antigravity)).await?;
     let selected = crate::db::agents::channel_selection(&pool, id).await?;
     assert_eq!(selected, Some((Antigravity, Some(Claude))));
     finish_switch(&pool, id, &Claude, &Antigravity).await?;

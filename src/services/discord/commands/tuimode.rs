@@ -1,5 +1,5 @@
 use super::super::{Data, Error, check_auth, formatting::Context};
-use super::text_command_match::TuiMode;
+pub use super::text_command_match::TuiMode;
 use crate::domain::ids::ChannelId;
 #[cfg(unix)]
 use crate::domain::provider::ProviderKind;

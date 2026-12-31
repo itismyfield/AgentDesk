@@ -551,7 +551,11 @@ impl Observed {
         });
         Self {
             gateway: ownership::gate(provider).current(),
-            writer: writer_seen(channel, provider_kind(provider)),
+            writer: host::process_readiness().writer_state_for(
+                channel,
+                provider_kind(provider),
+                None,
+            ),
             claim,
         }
     }
@@ -588,7 +592,9 @@ impl Observed {
 }
 
 fn writer_route(provider: &str, channel: u64) -> IntakeRoute {
-    if Observed::now(provider, channel).runs() {
+    let writer = writer_seen(channel, provider_kind(provider));
+    let seen = Observed::now(provider, channel);
+    if (Observed { writer, ..seen }).runs() {
         IntakeRoute::Gateway
     } else {
         writer_unready(channel)

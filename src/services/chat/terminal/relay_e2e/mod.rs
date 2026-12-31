@@ -793,8 +793,10 @@ mod headless_turn_provider_tests {
         );
         increment_global_active(&shared, "test_unrelated_turn");
         let bindings = crate::db::agents::AgentChannelBindings {
-            provider: Some("claude".into()),
-            discord_channel_id: Some(CHANNEL_ID.to_string()),
+            provider: Some("codex".into()),
+            discord_channel_cc: Some(CHANNEL_ID.to_string()),
+            discord_channel_cdx: Some((CHANNEL_ID + 2).to_string()),
+            ..Default::default()
         };
         let provider = bindings
             .provider_for_channel(|channel| channel == CHANNEL_ID.to_string())

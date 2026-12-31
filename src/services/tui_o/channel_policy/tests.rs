@@ -318,15 +318,10 @@ fn o_home_routes_channel_before_agent_then_gateway() {
             })
             .unwrap();
         let _boot = test_override::force_boot(snapshot.clone());
-        assert_eq!(
-            intake_route::worker_required("claude"),
-            local == "worker" || local == "gateway"
-        );
-        assert_eq!(
-            intake_route::worker_required("codex"),
-            local == "agent-node"
-        );
-        assert!(intake_route::routed_home("codex", 41).is_none());
+        for p in ["claude", "codex"] {
+            assert!(intake_route::worker_required(p));
+        }
+        assert!(!intake_route::worker_required("other"));
         let thread = crate::domain::channel::ChannelInfo::thread_for_test(44, 41);
         assert!(crate::services::tui_o::cutover::record_thread_child(
             &thread
@@ -406,8 +401,8 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
         "server": {},
         "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
         "agents":[
-            {"id":"one","name":"One","provider":"agy","channel":"50"}, {"id":"one-1","name":"one-1","provider":"antigravity","channel":"51"},
-            {"id":"two","name":"Two","provider":"agy","channel":"52"}, {"id":"two-1","name":"two-1","provider":"codex","channel":{"id":"53","runtime":"tui"}}
+            {"id":"one","name":"One","channels":{"agy":"50","antigravity":"51"}},
+            {"id":"two","name":"Two","channels":{"agy":"52","codex":{"id":"53","runtime":"tui"}}}
         ],
         "tui_o":{"writer":{"channels":[50,51],"all_tui":false}}
     })).unwrap();

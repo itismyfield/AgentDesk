@@ -132,7 +132,7 @@ async fn an_unconfirmed_tool_post_does_not_pin_a_drained_writer_after_switch() {
             let config = serde_json::from_value(serde_json::json!({
                 "server": {}, "tui_o": {"writer": {"channels": [channel]}},
                 "agents": [{"id":"next","name":"Next","provider":"codex",
-                    "channel":{"id":channel.to_string(),"runtime":"tui"}}]
+                    "channels":{"codex":{"id":channel.to_string(),"runtime":"tui"}}}]
             }))
             .unwrap();
             let boot = BootChannels::reboot_from_store_for_test(&config, &root(&h)).unwrap();

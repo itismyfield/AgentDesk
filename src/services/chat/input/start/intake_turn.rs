@@ -159,11 +159,18 @@ pub(super) async fn handle_text_message(
                                 let conflict =
                                     detect_worktree_conflict(&data.sessions, &canonical, channel_id);
                                 drop(data);
-                                let provider_isolation_required =
+                                let provider_isolation_policy =
                                     super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
                                         channel_id,
                                         ch_name.as_deref(),
-                                    ).unwrap_or_default();
+                                    );
+                                let provider_isolation_required =
+                                    provider_isolation_policy.as_ref().is_some_and(|policy| {
+                                        super::provider_isolation::should_force_provider_worktree_isolation(
+                                            policy.non_main_provider_channel,
+                                            policy.isolate_override,
+                                        )
+                                    });
                                 let needs_worktree =
                                     is_thread || conflict.is_some() || provider_isolation_required;
                                 let mut fresh_worktree = false;

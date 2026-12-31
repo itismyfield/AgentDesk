@@ -52,9 +52,27 @@ impl HealthRegistry {
         &self,
         bindings: &crate::db::agents::AgentChannelBindings,
     ) -> Option<String> {
-        let id = crate::config::channel_snowflake(&bindings.primary_channel()?)?;
-        let provider = bindings.resolved_primary_provider_kind()?;
-        self.active_turn_id_for_channel(id, &provider).await
+        let resolve = |raw: &str| {
+            crate::config::resolve_channel_alias(raw)
+                .or_else(|| raw.parse::<u64>().ok())
+                .filter(|id| *id != 0)
+        };
+        let mut active = None;
+        for binding in bindings.all_channels() {
+            let id = resolve(&binding)?;
+            let provider = bindings.provider_for_channel(|other| resolve(other) == Some(id))?;
+            let channel = ChannelId::new(id);
+            let shared = resolve_direct_channel_shared(self, channel, &provider)
+                .await
+                .ok()?;
+            if let Some(turn) = live_parent_id(&shared, channel).await.ok()? {
+                if active.as_ref().is_some_and(|known| known != &turn) {
+                    return None;
+                }
+                active = Some(turn);
+            }
+        }
+        active
     }
 }
 
@@ -252,8 +270,9 @@ mod direct_channel_candidate_tests {
         use std::sync::Arc;
         let registry = crate::services::chat::outbound::registry::new_registry();
         let bindings = crate::db::agents::AgentChannelBindings {
-            provider: Some("claude".into()),
-            discord_channel_id: Some("41".into()),
+            discord_channel_cc: Some("41".into()),
+            discord_channel_cdx: Some("42".into()),
+            ..Default::default()
         };
         let cc = make_shared_data_for_tests();
         let cdx = make_shared_data_for_tests();
@@ -263,10 +282,7 @@ mod direct_channel_candidate_tests {
             registry.active_turn_id_for_agent_channels(&bindings).await,
             None
         );
-        for (shared, channel, expected) in [
-            (&cc, 41, Some("discord:41:7")),
-            (&cdx, 42, Some("discord:41:7")),
-        ] {
+        for (shared, channel, expected) in [(&cc, 41, Some("discord:41:7")), (&cdx, 42, None)] {
             assert!(
                 mailbox_try_start_turn(
                     shared,

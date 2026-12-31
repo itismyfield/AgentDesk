@@ -812,7 +812,7 @@ mod recorded_tests {
             let mut config = crate::config::Config::default();
             if enabled {
                 let agent = serde_json::json!({"id":"fixture","name":"Agent",
-                    "provider":"antigravity","channel":{"workspace":tmp.path()}});
+                    "channels":{"antigravity":{"workspace":tmp.path()}}});
                 config.agents.push(serde_json::from_value(agent).unwrap());
             }
             crate::config_live_reload::install(config);
