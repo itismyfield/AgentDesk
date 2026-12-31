@@ -1964,7 +1964,6 @@ mod rotation {
     async fn new_session_recovers_an_answer_across_restart_pg() {
         use crate::services::chat::finish::test_support::native_turn::*;
         use crate::services::chat::shared_state::ChannelOwners;
-        use crate::services::chat::status::queue_texts;
         use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
         use adk_chat::services::chat::input::start::test_support::owner_input::recover;
         use std::io::Write;
@@ -2032,10 +2031,18 @@ mod rotation {
         assert!(!f.advance().await);
         assert_eq!(f.ask("after-restart").await["turn_id"], request["turn_id"]);
         assert_eq!((f.clears().await, f.kept().await), (1, 0));
-        assert_eq!(
-            queue_texts(&f.host.shared, channel).await,
-            ["handoff after-restart"]
-        );
+        let owner = mailbox
+            .v2_request(|owner| owner.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        let accepted = owner["admission_binds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|bind| bind["context"]["original"]["text"].as_str())
+            .filter(|text| text.contains("handoff after-restart"))
+            .count();
+        assert_eq!(accepted, 1, "{owner}");
         f.close().await;
     }
 
