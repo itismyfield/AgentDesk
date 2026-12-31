@@ -211,6 +211,7 @@ struct Rig {
     transition: Transition,
     wire: Wire,
     world: Arc<Mutex<World>>,
+    inputs: Vec<String>,
 }
 
 impl Rig {
@@ -392,7 +393,7 @@ impl Rig {
             epoch: id(self.epoch),
             lease,
             origin: None,
-            inputs: &[],
+            inputs: &self.inputs,
             transcript: &transcript,
         };
         let produce = Box::pin(produce_recorded(turn, &self.wire, &Delivery, projection));
@@ -642,6 +643,7 @@ fn settled_on(
                 pool,
                 root: root.clone(),
                 owner,
+                inputs: Vec::new(),
             };
             let history = (first == "after-move").then(|| {
                 let nonce = Uuid::new_v4().simple().to_string();
@@ -975,6 +977,51 @@ fn handback_refuses_a_live_answer_then_accepts_an_ended_execution_pg() {
         assert_eq!(posts_of(rig, "after the pause"), 1);
         kill_direct(&stored(&rig.pool, &rig.owner).await).await;
         handback().await.unwrap();
+    });
+}
+
+#[test]
+fn a_running_delegation_reads_as_started_before_its_turn_ends_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as seed;
+    use crate::services::agents::delegation::{
+        DelegationTerms, RequestStage, handoff_origin, observe_request_stage, record_target,
+        request_progress,
+    };
+    direct_turns(async |rig: &mut Rig, _log: Log| {
+        let pool = rig.pool.clone();
+        seed(&pool, "requester", Some("7340920"), None).await;
+        seed(&pool, "worker", Some(&rig.channel.to_string()), None).await;
+        let handoff = handoff_origin(&pool, "requester", "worker", true, None, None, None);
+        let handoff = handoff.await.unwrap();
+        let origin = handoff.delegation.unwrap().origin.id();
+        let mut terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
+        terms.requester_channel = 7_340_920;
+        terms.requester_provider = "claude".into();
+        record_target(&pool, handoff.metadata.as_ref(), rig.channel, &terms, None)
+            .await
+            .unwrap();
+        rig.inputs = vec![origin.clone()];
+        observe_request_stage(&pool, &rig.inputs, rig.channel, RequestStage::Queued).await;
+        let stage = async || {
+            let progress = request_progress(&pool, "worker", &origin).await.unwrap();
+            progress.unwrap()["stage"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(stage().await, "queued");
+        let hold = rig.root.join("hold");
+        std::fs::write(&hold, "silence").unwrap();
+        let request = rig.request("pauses");
+        let placement = rig.prepare(&request).await.unwrap();
+        let started = async {
+            while stage().await != "read" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            ended = rig.produce(&request, placement, rig.channel + 11) => panic!("{ended:?}"),
+            seen = tokio::time::timeout(Duration::from_secs(20), started) =>
+                seen.expect("the running delegation still reads as queued"),
+        }
+        std::fs::remove_file(hold).unwrap();
     });
 }
 
