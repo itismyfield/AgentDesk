@@ -14,8 +14,6 @@ pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> Strin
         || routine.pause_reason.as_deref() == Some(PAUSE_REASON_DECISION)
     {
         ""
-    } else if routine.schedule.is_none() && routine.next_due_at.is_none() {
-        "이 채널에 새 시각과 함께 다시 켜 달라고 쓰면 돼요.\n"
     } else {
         "이 채널에 다시 켜 달라고 쓰면 돼요.\n"
     };
@@ -84,7 +82,6 @@ impl RoutineDiscordLogger {
         let thread = attention == AttentionTarget::Thread;
         let failure_paused = routine.status == "paused"
             && (thread || routine.pause_reason.as_deref() == Some(PAUSE_REASON_FAILURE));
-        let mut event = format!("run:{run_id}");
         let message = match status.as_str() {
             "failed" => {
                 let (streak, error) = consecutive_failed_runs(
@@ -100,9 +97,6 @@ impl RoutineDiscordLogger {
                 if streak != 1 {
                     return Ok(false);
                 }
-                if let Some(due) = routine.next_due_at.filter(|due| *due <= chrono::Utc::now()) {
-                    event = format!("due:{}", due.timestamp_micros());
-                }
                 let error = error.as_deref().or(outcome.error.as_deref());
                 failure_message(routine, "실행에 실패했어요.\n실패 이유: ", error)
             }
@@ -113,7 +107,7 @@ impl RoutineDiscordLogger {
             self.run_log_subject(store, routine, run_id, attention)
                 .await?,
             RUN_ATTENTION_REASON,
-            &format!("routine:{}:{event}:attention", routine.id),
+            &format!("routine:{}:run:{run_id}:attention", routine.id),
             &message,
             LogDedupe::Persistent,
         )

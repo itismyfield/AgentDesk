@@ -463,7 +463,7 @@ async fn routine_card_terminal(
     pool: &sqlx::PgPool,
     state: &Value,
 ) -> anyhow::Result<Option<Value>> {
-    type RoutineRunRow = (String, bool, Option<i64>, i64, Option<String>, bool);
+    type RoutineRunRow = (String, bool, Option<i64>, i64, Option<String>);
 
     let Some(channel) = state["channel"].as_u64() else {
         return Ok(None);
@@ -502,8 +502,7 @@ async fn routine_card_terminal(
             AND r.status='enabled' AND r.next_due_at IS NOT NULL
           ELSE rr.next_retry_at IS NOT NULL END,
           CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN FLOOR(EXTRACT(EPOCH FROM r.updated_at))::bigint END,
-          FLOOR(EXTRACT(EPOCH FROM COALESCE(rr.finished_at, rr.updated_at)))::bigint, rr.error,
-          r.schedule IS NULL AND r.next_due_at IS NULL
+          FLOOR(EXTRACT(EPOCH FROM COALESCE(rr.finished_at, rr.updated_at)))::bigint, rr.error
          FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
          WHERE rr.id=$1 OR (rr.routine_id=(SELECT routine_id FROM routine_runs WHERE id=$1)
             AND rr.run_spec->>'input_origin'=$2) ORDER BY rr.started_at DESC LIMIT 1",
@@ -514,22 +513,22 @@ async fn routine_card_terminal(
     .await?;
     Ok(match run {
         Some((status, false, _, done, ..)) if status == "cancelled" => Some(cancelled(done)),
-        Some((status, false, paused_at, done, error, needs_time))
+        Some((status, false, paused_at, done, error))
             if matches!(status.as_str(), "failed" | "interrupted" | "skipped") =>
         {
             let failure = crate::services::routines::discord_log::failure_reason(error.as_deref());
             let reason = if let Some(paused_at) = paused_at {
                 let seconds = crate::config::snapshot()
                     .map_or(0, |config| config.routines.failure_pause_auto_resume_secs);
-                let how = if needs_time {
-                    "새 시각과 함께 다시 켜 달라고 쓰면 돼요.".to_owned()
-                } else if seconds > 0 {
+                let auto = if seconds > 0 {
                     let at = paused_at.saturating_add_unsigned(seconds);
-                    format!("다시 켜 달라고 쓰면 돼요. <t:{at}:F> 이후에는 자동으로 켜져요.")
+                    format!(" <t:{at}:F> 이후에는 자동으로 켜져요.")
                 } else {
-                    "다시 켜 달라고 쓰면 돼요.".to_owned()
+                    String::new()
                 };
-                format!("{failure}\n예약 작업이 멈췄어요. 이 채널에 {how}")
+                format!(
+                    "{failure}\n예약 작업이 멈췄어요. 이 채널에 다시 켜 달라고 쓰면 돼요.{auto}"
+                )
             } else if status == "interrupted" {
                 "중간에 끊김".to_owned()
             } else {
