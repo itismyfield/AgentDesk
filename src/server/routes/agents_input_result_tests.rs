@@ -283,6 +283,10 @@ async fn only_a_verified_forwarder_can_read_input_result_and_cannot_write_pg() {
             vec![by, owner, ("x-forwarded-for", "unknown")],
         ),
         (
+            Some("127.0.0.1:50000"),
+            vec![by, owner, ("x-forwarded-for", "100.64.0.11")],
+        ),
+        (
             Some(REMOTE),
             vec![by, owner, ("origin", "https://evil.example")],
         ),
