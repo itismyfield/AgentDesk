@@ -553,6 +553,7 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
         self, agy_delivery::projection::execution_of, queue::waiting_inputs,
     };
     use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
+    use crate::services::session_host::thread_host::recorded_seat;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover};
     use crate::services::turn_orchestrator::test_support::queue_item;
     use poise::serenity_prelude::Http;
@@ -615,15 +616,16 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
     chat::connect::owner_execution::prepare(&provider, Some(pool)).await;
     let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     chat::connect::restore_queued_work(&shared, &provider).await;
-    assert_eq!(execution_of(child), Some((node.clone(), generation)));
+    assert_eq!(
+        execution_of(child, &turn.provider),
+        Some((node.clone(), generation))
+    );
     let io = chat::outbound::channel::turn_io(&world.discord.http);
     let parent = chat::session_runtime::read_thread_parent(&io, child.into())
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        crate::services::session_host::thread_host::recorded_seat(child, parent.get()).is_some()
-    );
+    assert!(recorded_seat(child, parent.get(), &turn.provider).is_some());
     let mailbox = shared.mailbox(child.into());
     assert_eq!(
         waiting_inputs::list_waiting_inputs(&mailbox)
@@ -2034,7 +2036,7 @@ async fn project_session_failure_rechecks_login_and_starts_the_live_account_pg()
         login_sample(&exe, &ids, "relogin_required", second);
         let _repo = (second == 100).then(|| world.repository());
         if second == 100 {
-            world.channels(json!({"codex":"4343"})).await;
+            world.channel("4343").await;
             world
                 .shaped("code", thread(), |body| {
                     world::commits(body);

@@ -117,11 +117,8 @@ impl ChannelRecentContextManifestInput {
             tail.insert_str(0, &pair);
             count += 1;
         }
-        if !self.rendered_context.is_empty() {
-            self.rendered_context.push_str("\n\n");
-        }
         block.push_str(&tail);
-        self.rendered_context.push_str(&block);
+        self.append_restore_block(&block);
         self.pair_count += count;
         self.audit_reason = format!(
             "channel_history;closed_channel={};pairs={}",
@@ -141,6 +138,56 @@ mod tests {
             "id":"11", "name":"station", "guild_id":"55", "type":0, "parent_id":"77",
             "permission_overwrites":[rule]
         }))?)
+    }
+
+    #[test]
+    fn unread_and_closed_channel_quotes_end_once_before_the_request() -> Result<()> {
+        let mut recent = ChannelRecentContextManifestInput::disabled("channel_history");
+        let rows = History::from([(7, (false, "> 사용자 #7\n> unread text\n".into()))]);
+        recent.rendered_context = quoted(&rows, 22, "55", false, Some(&[]));
+        let old = ClosedChannelPrompt {
+            channel_id: "11".into(),
+            lookup_turn: "before".into(),
+            pairs: vec![ChannelTranscriptPair {
+                user_message: "old question".into(),
+                assistant_message: "old answer".into(),
+            }],
+        };
+        let source = channel(json!({"id":"55","type":0,"allow":"1024","deny":"0"}))?;
+        let mut target = channel(json!({"id":"55","type":0,"allow":"1024","deny":"0"}))?;
+        target.id = DiscordId::new(22);
+        recent.include_checked("reader", old, &source, &target)?;
+        let text = recent.rendered_context;
+        assert!(text.contains("unread text") && text.contains("old answer"));
+        assert_eq!(text.matches(RESTORE_END).count(), 1);
+        assert!(text.ends_with(RESTORE_END));
+        Ok(())
+    }
+
+    #[test]
+    fn launch_fallback_keeps_one_end_marker_and_an_intact_user_context() -> Result<()> {
+        let mut recent = ChannelRecentContextManifestInput::disabled("resumed_session");
+        recent.allow_launch_previous = true;
+        recent.rendered_context = format!("옛 채널에서 나눈 대화\n> old\n\n{RESTORE_END}");
+        recent.pair_count = 1;
+        for pairs in [vec![], vec![("newer".into(), "reply".into())]] {
+            recent.restart_pairs = Some(RestartPairs {
+                fresh: false,
+                pairs,
+            });
+            let restored = recent
+                .with_launch_previous(Some(PreviousProviderSession {
+                    provider: "codex".into(),
+                    session_id: "previous".into(),
+                    path: None,
+                }))
+                .context("missing fallback")?;
+            let text = &restored.rendered_context;
+            assert!(text.ends_with(&recent.rendered_context));
+            assert_eq!(text.matches(RESTORE_END).count(), 1);
+            assert!(text[restored.pair_context_offset..].contains("옛 채널에서 나눈 대화"));
+        }
+        Ok(())
     }
 
     #[test]

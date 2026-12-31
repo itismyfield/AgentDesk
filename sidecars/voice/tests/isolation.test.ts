@@ -552,6 +552,7 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const said = t.mock.method(console, 'error', () => {}), waits = () => said.mock.calls.filter(call => /최대 두 시간/.test(String(call.arguments[0]))).length
   for (const ending of ['left', 'left and restarted', 'stopped', 'disconnected', 'expired']) {
+    const restart = ending === 'left and restarted'
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
     const original = `/api/v10/channels/${settings.VOICE_CHANNEL_ID}/messages`
     const oldRoom = lab(dir.path)
@@ -574,7 +575,7 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
           const previous = origin === origins[0], turn_id = previous ? 'discord:1:2' : 'discord:1:3'
           const final_answer_text = previous ? '보고서는 두 개야.' : '오늘 보고서는 세 개야.'
           return Response.json({ ok: true, contract: 'input-result-v1', origin_id: origin, agent_id: 'helper', channel_id: '1', turn_id, consumption: 'consumed',
-            terminal: { outcome: 'completed', status: 'success', final_answer_boundary: { turn_id }, final_answer_text } })
+            terminal: { outcome: 'completed', status: previous && restart ? 'partial' : 'success', final_answer_boundary: { turn_id }, final_answer_text } })
         }
         const response = await (pathname === original && body.components ? oldRoom : f).http(url, init)
         if (body.components && response.ok) cards.push(await response.clone().json() as Card)
@@ -601,7 +602,6 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
     await voice.finished
     await setImmediate()
     assert.equal(waits() - before, ending.startsWith('left') ? 1 : 0)
-    const restart = ending === 'left and restarted'
     if (restart) await voice.stop()
     await pass()
     if (ending === 'expired') t.mock.timers.tick(2 * 86_400_000)
@@ -622,7 +622,10 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
     assert.equal(cards.length, expected, ending)
     if (expected) {
       assert.ok(cards[0].channel_id === settings.VOICE_CHANNEL_ID, ending)
-      assert.match(JSON.stringify(cards[0].components), /오비서한테 맡긴 일이 끝났어.*보고서 찾아줘.*보고서는 두 개야/)
+      const card = JSON.stringify(cards[0].components)
+      assert.match(card, restart ? /오비서한테 맡긴 일이 일부 완료됐어/ : /오비서한테 맡긴 일이 끝났어/)
+      assert.match(card, /보고서 찾아줘.*보고서는 두 개야/)
+      if (restart) assert.doesNotMatch(card, /끝났어/)
     }
     if (restart) {
       const current = [...next!.f.chat.values()].join('\n')
