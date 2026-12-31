@@ -231,7 +231,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (!valid() || play.signal.aborted) return
       const selected = work.targets(u.text)
       const askingStatus = instruction.intent === 'status'
-      const tasks = work.tasks(active, askingStatus ? instruction.receipts : undefined, u.text)
+      const tasks = work.tasks(active, instruction.receipts, u.text)
       if (askingStatus && selected.length > 1 && !open && !/모두|전부|다른 일|몇 개|어떤 일들/.test(u.text))
         return await say('어떤 일이야? 일 이름을 말해 줘.', 'reply', play)
       const status = askingStatus && !open ? statusText(tasks) : undefined

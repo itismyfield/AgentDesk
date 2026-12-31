@@ -13,7 +13,7 @@ interface Outcome {
   state: State; turn?: string; result?: string; retained?: boolean
   terminal?: { status?: string; answer_absence_reason?: string }
 }
-export type Receipts = Map<Job, Outcome>
+export type Receipts = Map<Job, Outcome | undefined>
 export interface Decision { ok: boolean; publication?: string; forum_thread_id?: string; forum_id?: string; delivery?: string | null; delivery_detail?: string | null }
 export interface Job extends Input, Outcome {
   ref: string; to: string; request?: string; name?: string; nameMissing?: boolean; nameFrozen?: boolean; acknowledged?: boolean; started?: boolean; content: string; direct?: boolean; choices?: Agent[]
@@ -245,8 +245,10 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   function receipts(failed: () => void, text: string) {
     const ready: Receipts = new Map()
     const selected = targets(text)
-    for (const job of selected.length === 1 || /모두|전부|다른 일|몇 개|어떤 일들/.test(text) ? selected : []) if (live(job))
-      void outcome(read, job, id => assign(job, id)).then(value => { if (value) ready.set(job, value) }, failed)
+    for (const job of selected.length === 1 || /모두|전부|다른 일|몇 개|어떤 일들/.test(text) ? selected : []) if (live(job)) {
+      ready.set(job, undefined)
+      void outcome(read, job, id => assign(job, id)).then(value => { ready.set(job, value) }, failed)
+    }
     return ready
   }
 
@@ -265,10 +267,10 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   function tasks(active?: string, ready?: Receipts, text = '') {
     const matches = matching(text), selected = matches ?? named()
     const list = selected.map(job => {
-      const receipt = ready?.get(job)
+      const receipt = ready?.get(job), unanswered = ready?.has(job) && !receipt
       update(job, receipt)
-      const item = task(job, ready && !receipt && job.state === 'running' ? 'sent' : job.state)
-      if (ready && !receipt && live(job) && !awaitingRecord(job) && job.state !== 'held') item.unconfirmed = true
+      const item = task(job, unanswered && job.state === 'running' ? 'sent' : job.state)
+      if (unanswered && live(job) && !awaitingRecord(job) && job.state !== 'held') item.unconfirmed = true
       if (selected.length > 1) delete item.result
       return item
     })
