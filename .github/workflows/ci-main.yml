@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       red_tests:
-        description: Use --changed to require passing changed Rust library tests, or give comma/space-separated RED names with optional -p PACKAGE and --lib, --bin or --test
+        description: Use --changed to require passing changed Rust library tests plus CI lint and fast script checks, or give comma/space-separated RED names with optional -p PACKAGE and --lib, --bin or --test
         type: string
         default: ''
       cold_build:
@@ -31,7 +31,7 @@ jobs:
   red_tests:
     if: inputs.red_tests != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: read
     env:
@@ -90,6 +90,14 @@ jobs:
       - name: Ensure swap for the lib test build
         uses: ./.github/actions/ensure-swap
         with: {size-gb: "24"}
+      - name: Install lint components
+        if: inputs.red_tests == '--changed'
+        run: rustup component add --toolchain 1.94.1 clippy rustfmt
+      - name: Setup script checks environment
+        if: inputs.red_tests == '--changed'
+        uses: ./.github/actions/script-checks-setup
+        with:
+          apt-tool: shellcheck
       - name: Run requested RED tests
         id: red
         env:

@@ -74,13 +74,15 @@ pub fn idle_cleanup_support(
     Ok(())
 }
 
+pub type IdleRefusal = (&'static str, Option<String>);
+
 pub trait HostedIdlePort: Send + Sync {
     fn terminate_idle(
         &self,
         pool: PgPool,
         key: String,
         guard: HostedIdleGuard,
-    ) -> futures::future::BoxFuture<'_, Result<(), &'static str>>;
+    ) -> futures::future::BoxFuture<'_, Result<(), IdleRefusal>>;
 }
 
 #[derive(Clone, PartialEq, Eq)]

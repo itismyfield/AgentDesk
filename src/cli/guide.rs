@@ -112,7 +112,7 @@ fn operation(topic: &str) -> Option<String> {
             "Queued input was accepted without starting immediately. A hold delays delivery while its prerequisite is unresolved, including during restart recovery. After a restart, rely on the recorded status; do not replay an accepted message just because it has not appeared yet. Check its delivery before resending.\n\nExample: “재시작 뒤 기존 요청의 처리 여부를 확인하겠습니다.”"
         }
         "formatting" => {
-            "Use KST when presenting times. Keep Discord Markdown readable: short bullets and inline code for identifiers, fenced blocks for commands or logs, and no wide tables.\n\nExample: “12월 17일 21:30 KST에 확인했습니다.”"
+            "Use KST when presenting times. Keep Discord Markdown readable: short bullets, inline code for identifiers and fenced blocks for commands or logs.\n\nExample: “12월 17일 21:30 KST에 확인했습니다.”"
         }
         "api-friction" => {
             r#"`agentdesk api POST /api/friction '{"endpoint":"GET /api/agents","friction_type":"missing-docs","summary":"Missing response fields"}'` Optional `workaround`, `suggested_fix`. Omit private data."#
