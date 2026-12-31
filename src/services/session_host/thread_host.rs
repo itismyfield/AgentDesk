@@ -66,12 +66,16 @@ pub fn switching_to(channel: u64, mode: Mode) -> Option<HostKind> {
 }
 
 fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
-    let inherits = parent.filter(|_| !super::surface_policy::project_execution(channel));
+    let seats = super::surface_policy::project_execution(channel).then(local_cores);
+    let runs = |host: &HostKind| match &seats {
+        Some(cores) => cores.iter().any(|core| core.host == *host),
+        None => true,
+    };
     let choices = choices();
     let moving = |id| choices.switching.get(&id).map(|m| m.host);
     let saved = |id| choices.saved.get(&id).copied();
     let live = parent.and_then(|_| choices.live.get(&channel).map(|entry| entry.0));
-    let inherited = || moving(inherits?).or(saved(inherits?));
+    let inherited = || moving(parent?).or(saved(parent?)).filter(runs);
     moving(channel)
         .or(live)
         .or(saved(channel))

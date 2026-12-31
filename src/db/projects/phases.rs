@@ -121,6 +121,7 @@ macro_rules! listed {
                              WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
                              WHEN 'needs' THEN (c.labels->>c.reason) || COALESCE(' · ' || needs.names, '')
                              WHEN 'repo_unmapped' THEN COALESCE(run.repo_error, c.labels->>c.reason)
+                             WHEN 'retry_after' THEN COALESCE(run.start_refused, c.labels->>c.reason)
                              WHEN 'no_node' THEN COALESCE(run.offline_wait, concat_ws(' · ', run.tool_missing, c.labels->>c.reason))
                              WHEN 'unknown' THEN COALESCE(run.offline_wait, '실행이 살아 있는지 확인하지 못했어요')
                              ELSE COALESCE(c.labels->>c.reason, '이어서 할 차례를 기다려요') END) END AS pending
@@ -136,9 +137,10 @@ macro_rules! listed {
                              COALESCE(NULLIF(node.hostname, ''), node.instance_id, r.node_id, r.evidence->>'waiting_node', '담당 컴퓨터') || ' 꺼져 있음 · ' ||
                              stage.name || ' 단계'
                          END AS offline_wait,
-                         COALESCE(' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
-                             AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"') || '부터 멈췄어요 · ',
-                             CASE WHEN r.started_at IS NULL THEN ' 단계를 시작하지 못했어요 · ' END) || d.why AS delay,
+                         ' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
+                             AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"') || '부터 멈췄어요 · ' || d.why AS delay,
+                         CASE WHEN y.why = 'retry_after' THEN
+                             stage.name || ' 단계를 시작하지 못했어요 · ' || (r.evidence->>'error') END AS start_refused,
                          max(COALESCE(r.started_at, r.reserved_at))
                              FILTER (WHERE y.why IS DISTINCT FROM 'seat') OVER () AS since,
                          jsonb_agg(jsonb_build_object(
@@ -173,9 +175,7 @@ macro_rules! listed {
                              WHERE v.id=r.pipeline_revision_id AND s->>'id'=r.stage_id),r.stage_id) AS name) stage
                      CROSS JOIN LATERAL (SELECT COALESCE(r.evidence->>'recheck_block', CASE
                          WHEN r.check_after IS NULL AND r.evidence->>'recheck_at' IS NOT NULL AND r.evidence->>'error_at' IS NOT NULL
-                         THEN '에이전트를 다시 부르지 못했어요'
-                         WHEN r.started_at IS NULL AND r.evidence->>'error_at' IS NOT NULL
-                         THEN r.evidence->>'error' END) AS why) d
+                         THEN '에이전트를 다시 부르지 못했어요' END) AS why) d
                      CROSS JOIN LATERAL (SELECT CASE
                          WHEN r.state = 'unknown' THEN 'unknown'
                          WHEN q.prompt IS NOT NULL THEN 'user_reply'
@@ -188,6 +188,7 @@ macro_rules! listed {
                          WHEN r.state IN ('reserved','consumed') AND r.executor->>'type' = 'agent'
                               AND r.evidence->>'error' IS NOT NULL AND r.evidence->>'error_at' IS NULL
                              THEN 'repo_unmapped'
+                         WHEN r.started_at IS NULL AND r.evidence->>'error_at' IS NOT NULL THEN 'retry_after'
                          WHEN r.state = 'reserved' AND r.evidence->'idle' = 'true' THEN 'no_node'
                          WHEN stage.is_review
                               AND (r.state = 'reserved' OR r.state = 'consumed' AND r.started_at IS NULL)
