@@ -9,10 +9,12 @@ use crate::db::dispatched_sessions::hosted_execution::thread_unoccupied;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
-use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
-use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED};
+use crate::domain::pipeline::{
+    Candidate, Executor, Kind, Outcome, Run, Stage, State, WaitReason as W,
+};
+use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED, login_required};
 use crate::services::git::{ProjectRepo, project_repo};
-use crate::services::org_schema::project_account;
+use crate::services::org_schema::{project_account, project_setup_failure};
 use crate::services::provider_usage::snapshots::project_reset;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineNotice,
@@ -25,6 +27,7 @@ use crate::services::session_host::thread_host;
 use crate::services::tui_o::{
     channel_policy::Adoption, cutover, ownership::execution, writer::host,
 };
+use crate::services::turn_orchestrator::HeadlessTurnStartError;
 
 pub const THREADS: &str = "threads";
 const START_MINUTES: i64 = 10;
@@ -38,6 +41,12 @@ fn origin(run: &Run) -> String {
         0 => format!("project-run:{}", run.id),
         turn => format!("project-run:{}:{turn}", run.id),
     }
+}
+
+pub fn project_input(inputs: &[String]) -> Option<(uuid::Uuid, &str)> {
+    let [input] = inputs else { return None };
+    let id = input.strip_prefix("project-run:")?.split(':').next()?;
+    Some((id.parse().ok()?, input))
 }
 
 fn thread_of(run: &Run) -> Option<u64> {
@@ -56,7 +65,8 @@ fn matching_thread<'a>(open: &'a Open, run: &'a Run, by: &Candidate) -> Option<&
         old.beside(run)
             && watched
             && same
-            && old.node_id.as_deref() == Some(run.node_id.as_deref().unwrap_or(THREADS))
+            && old.node_id.as_deref().unwrap_or(THREADS)
+                == run.node_id.as_deref().unwrap_or(THREADS)
     };
     open.case
         .runs
@@ -273,16 +283,19 @@ async fn account_reset(
     (routed, makes): (bool, bool),
     danger: Option<u64>,
     (read, parent): (ChannelProfiles, Option<u64>),
-    project: bool,
+    (project, pinned): (bool, bool),
     account: &mut Option<String>,
-) -> Result<Option<DateTime<Utc>>> {
+) -> Result<Option<(DateTime<Utc>, W)>> {
     let Some(by) = by else { return Ok(None) };
     let (agent, provider) = by.subject();
     let until = |at| DateTime::from_timestamp(at, 0).context("quota reset");
     if project {
         match project_account(provider, account.as_deref(), makes, danger).await {
-            Err(at) => return until(at).map(Some),
+            Err((at, reason)) => return Ok(Some((until(at)?, reason))),
             Ok(Some(id)) => {
+                if pinned && account.as_ref().is_some_and(|held| held != &id) {
+                    return Ok(Some((Utc::now(), W::ProviderLogin)));
+                }
                 *account = Some(id);
                 return Ok(None);
             }
@@ -302,8 +315,90 @@ async fn account_reset(
     };
     project_reset(provider, routed, makes, danger, now)
         .max(channel)
-        .map(until)
+        .map(|at| until(at).map(|at| (at, W::ProviderLimited)))
         .transpose()
+}
+
+async fn withdraw_input(
+    pool: &PgPool,
+    run: &Run,
+    until: DateTime<Utc>,
+    reason: W,
+    unsent: bool,
+) -> Result<()> {
+    let config = crate::config::snapshot().context("프로젝트 설정 없음")?;
+    let withdraw = |latest: &mut Open| {
+        let pending = |r: &Run| {
+            r.id == run.id
+                && r.control_epoch == run.control_epoch
+                && r.open()
+                && if unsent {
+                    thread_of(run) == thread_of(r)
+                } else {
+                    r.evidence["turn_id"].is_null()
+                }
+                && r.evidence["turn"].as_u64() == run.evidence["turn"].as_u64()
+                && (r.started_at.is_some() || r.evidence["released"] != true)
+                && latest.admits(r)
+        };
+        if let Some(index) = latest.case.runs.iter().position(pending) {
+            let current = &mut latest.case.runs[index];
+            if unsent && current.evidence["turn"].as_u64().unwrap_or_default() == 0 {
+                current.started_at = None;
+                current.deadline_at = None;
+            }
+            let current = current.clone();
+            latest.case.withdraw(&current, until, reason);
+        }
+        Ok(())
+    };
+    runs::change(
+        pool,
+        &config.workspaces,
+        run.item_uid,
+        false,
+        super::ACTOR,
+        withdraw,
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn setup_failed(
+    pool: &PgPool,
+    (id, input): (uuid::Uuid, &str),
+    provider: &str,
+    thread: u64,
+    why: &str,
+) -> Result<bool> {
+    let config = crate::config::snapshot().context("프로젝트 설정 없음")?;
+    let open = runs::look(pool, &config.workspaces, id).await?;
+    let Some(run) = open.case.runs.iter().find(|r| {
+        r.id == id
+            && thread_of(r) == Some(thread)
+            && origin(r) == input
+            && r.agent().is_some_and(|by| by.provider == provider)
+    }) else {
+        return Ok(false);
+    };
+    if run.open() && open.admits(run) {
+        let makes = run.kind == Kind::Work
+            && run.evidence["turn"].as_u64().unwrap_or_default() == 0
+            && open
+                .case
+                .definition
+                .stage(&run.stage_id)
+                .is_some_and(|s| s.judges().is_none());
+        let held = run.evidence["project_profile"].as_str();
+        let danger = crate::services::provider_usage::policy::effective_danger_pct_pg(pool).await;
+        let login = login_required(why)
+            || why.contains("invalid_grant")
+            || why.contains(W::ProviderLogin.label());
+        let (at, reason) = project_setup_failure(provider, held, makes, danger, login).await;
+        let until = DateTime::from_timestamp(at, 0).context("project retry")?;
+        withdraw_input(pool, run, until, reason, true).await?;
+    }
+    Ok(true)
 }
 
 fn allowed(
@@ -318,7 +413,6 @@ fn allowed(
     let def = &open.case.definition;
     let work = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
     let makes = run.started_at.is_none() && work.is_some_and(|s| s.judges().is_none());
-    let turn = run.evidence["turn"].as_u64();
     let input = origin(run);
     let routed = work.is_some_and(|s| def.code_stage(s));
     let project = account.is_some();
@@ -327,7 +421,7 @@ fn allowed(
         .filter(|_| run.started_at.is_none() || project)
         .cloned();
     let engine_profiles = engine.agent_ports.channel_profiles;
-    let (pool, id, epoch, uid) = (engine.pool.clone(), run.id, run.control_epoch, run.item_uid);
+    let (pool, run) = (engine.pool.clone(), std::sync::Arc::new(run.clone()));
     RoutineInputClaim::new(move || {
         let live = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
@@ -342,7 +436,7 @@ fn allowed(
                     AND o.project_origin_id=$5)))",
         );
         let (pool, by, mut account) = (pool.clone(), by.clone(), account.clone());
-        let input = input.clone();
+        let (input, run) = (input.clone(), run.clone());
         Box::pin(async move {
             let reset = account_reset(
                 &pool,
@@ -350,13 +444,13 @@ fn allowed(
                 (routed, makes),
                 danger,
                 (engine_profiles, Some(parent)),
-                project,
+                (project, true),
                 &mut account,
             )
             .await?;
             if !live
-                .bind(id)
-                .bind(epoch)
+                .bind(run.id)
+                .bind(run.control_epoch)
                 .bind(ownership.map(|(_, generation)| generation))
                 .bind(ownership.map(|(thread, _)| thread.to_string()))
                 .bind(input)
@@ -365,33 +459,91 @@ fn allowed(
             {
                 return Ok(false);
             }
-            let Some(until) = reset else {
+            let Some((until, reason)) = reset else {
                 return Ok(true);
             };
-            let config = crate::config::snapshot().context("프로젝트 설정 없음")?;
-            let withdraw = |latest: &mut Open| {
-                let pending = |r: &&Run| {
-                    r.id == id
-                        && r.control_epoch == epoch
-                        && r.evidence["turn_id"].is_null()
-                        && r.evidence["turn"].as_u64() == turn
-                        && (r.started_at.is_none() || project)
-                        && (r.started_at.is_some() || r.evidence["released"] != true)
-                        && latest.admits(r)
-                };
-                if let Some(run) = latest.case.runs.iter().find(pending).cloned() {
-                    latest.case.withdraw(&run, until);
-                }
-                Ok(())
-            };
-            let ws = &config.workspaces;
-            runs::change(&pool, ws, uid, false, super::ACTOR, withdraw).await?;
+            withdraw_input(&pool, &run, until, reason, false).await?;
             Ok(false)
         })
     })
 }
 
 impl Engine {
+    pub(super) async fn tell_login(
+        &self,
+        config: &Config,
+        open: &Open,
+        stage: &str,
+        key: &str,
+    ) -> Result<()> {
+        use crate::db::postgres::PooledAdvisoryLock;
+        let notified = |open: &Open| {
+            open.case
+                .runs
+                .iter()
+                .rev()
+                .filter(|r| r.at(stage, key))
+                .take_while(|r| r.ended(Outcome::NotStarted))
+                .any(|r| r.evidence["login_notice"].is_string())
+        };
+        if notified(open) {
+            return Ok(());
+        }
+        let Some(last) = open.case.runs.iter().rev().find(|r| r.at(stage, key)) else {
+            return Ok(());
+        };
+        let place = format!("{}:{stage}:{key}", open.item.uid);
+        let lock = PooledAdvisoryLock::acquire(&self.pool, "project-thread", &place).await?;
+        let send = async {
+            let ws = &config.workspaces;
+            let open = runs::look(&self.pool, ws, last.id).await?;
+            let waiting = open
+                .item
+                .status_reason
+                .as_ref()
+                .and_then(|v| v["waiting"].as_array());
+            if !waiting.into_iter().flatten().any(|w| {
+                w["stage"] == stage && w["key"] == key && w["reason"] == json!(W::ProviderLogin)
+            }) || notified(&open)
+            {
+                return Ok(());
+            }
+            let Some(run) = open.case.runs.iter().rev().find(|r| {
+                r.at(stage, key)
+                    && open.admits(r)
+                    && r.provider_wait() == Some(W::ProviderLogin)
+                    && r.check_after > Some(open.case.now)
+            }) else {
+                return Ok(());
+            };
+            let by = run.agent().context("project agent")?;
+            let (agent, provider) = by.subject();
+            let (_, parent) = parent_of(&self.pool, agent, Some(provider)).await?;
+            let bots = self.bots.as_ref().context("project bot")?;
+            let target = bots.input_target(provider, parent, true).await?;
+            let known = matching_thread(&open, run, by).and_then(thread_of);
+            let thread = opened(&target, parent, known, &work::title(&open, run)).await?;
+            let notice = RoutineNotice::Detection(W::ProviderLogin.label().to_owned());
+            let posted = target.post_notice(thread, notice).await;
+            let remember = |latest: &mut Open| {
+                if let Some(r) = latest.case.runs.iter_mut().find(|r| r.id == run.id) {
+                    r.evidence["thread_id"] = json!(thread.to_string());
+                    r.evidence["parent"] = json!(parent.to_string());
+                    if let Ok(receipt) = &posted {
+                        r.evidence["login_notice"] = json!(receipt.to_string());
+                    }
+                }
+                Ok(())
+            };
+            runs::change(&self.pool, ws, run.item_uid, false, super::ACTOR, remember).await?;
+            posted?;
+            Ok(())
+        }
+        .await;
+        lock.unlock().await?;
+        send
+    }
+
     pub(super) async fn stalled(&self, config: &Config, run: &Run, why: &str) -> Result<()> {
         if run.evidence["recheck_block"] != why {
             mark(&self.pool, config, run, |current, _| {
@@ -461,7 +613,8 @@ impl Engine {
         let code = stage.is_some_and(|s| def.code_stage(s));
         let mut account = None;
         if running && (pending || ended) {
-            let previous = matching_thread(open, run, by);
+            let previous = matching_thread(open, run, by)
+                .filter(|r| r.provider_wait() != Some(W::ProviderLogin));
             let held = previous.and_then(|r| r.evidence["project_profile"].as_str());
             let makes = run.started_at.is_none() && stage.is_some_and(|s| s.judges().is_none());
             let remote = run
@@ -472,19 +625,19 @@ impl Engine {
             let project = !remote && (previous.is_none() || held.is_some());
             let ordinary = held.is_none() && (run.started_at.is_none() || code && ended);
             if (project || ordinary)
-                && let Some(until) = account_reset(
+                && let Some((until, reason)) = account_reset(
                     &self.pool,
                     Some(by),
                     (code, makes),
                     danger,
                     (self.agent_ports.channel_profiles, None),
-                    project,
+                    (project, thread_of(run).is_some()),
                     &mut account,
                 )
                 .await?
             {
                 let withdraw = |latest: &mut Open| {
-                    latest.case.withdraw(run, until);
+                    latest.case.withdraw(run, until, reason);
                     Ok(())
                 };
                 let ws = &config.workspaces;
@@ -671,7 +824,13 @@ impl Engine {
             Some((stage, repo)) => Some(workspace(open, &run, stage, repo).await?),
             None => None,
         };
-        let known = matching_thread(open, &run, by).and_then(thread_of);
+        let known = matching_thread(open, &run, by)
+            .filter(|r| {
+                r.evidence["project_profile"]
+                    .as_str()
+                    .is_none_or(|id| Some(id) == account.as_deref())
+            })
+            .and_then(thread_of);
         let name = work::title(open, &run);
         let thread = opened(&target, parent, known, &name).await?;
         let told = work::feedback(&open.case, &run).len();
@@ -761,7 +920,27 @@ impl Engine {
             prompt: work::prompt(open, &run, agent),
             origin_id: origin(&run),
         };
-        let turn = bots.start_agent_turn(&target, request).await?;
+        let turn = match bots.start_agent_turn(&target, request).await {
+            Ok(turn) => turn,
+            Err(error) => {
+                let Some(HeadlessTurnStartError::SetupFailed(message)) = error.downcast_ref()
+                else {
+                    return Err(error);
+                };
+                if !setup_failed(
+                    &self.pool,
+                    (run.id, &origin(&run)),
+                    &by.provider,
+                    thread,
+                    message,
+                )
+                .await?
+                {
+                    return Err(error);
+                }
+                return Ok(());
+            }
+        };
         mark(&self.pool, config, &run, |run, now| {
             run.evidence["turn_id"] = json!(turn.turn_id);
             run.evidence["told"] = json!(told);

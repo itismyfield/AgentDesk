@@ -26,10 +26,13 @@ macro_rules! waits {
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, serde::Deserialize)]
         pub enum WaitReason { $(#[serde(rename = $name)] $id,)* }
         impl WaitReason {
+            pub fn label(self) -> &'static str {
+                match self { $(Self::$id => $label,)* }
+            }
             pub fn action(self) -> Option<&'static str> {
-                let (release, text) = match self { $(Self::$id => (Release::$release, $label),)* };
+                let release = match self { $(Self::$id => Release::$release,)* };
                 match release {
-                    Release::Action => Some(text),
+                    Release::Action => Some(self.label()),
                     Release::Clock | Release::Event | Release::Existing => None,
                 }
             }
@@ -42,6 +45,7 @@ macro_rules! waits {
 waits! {
     Seat, "seat", Event, "시작할 자리가 나기를 기다려요";
     AgentRunsFull, "agent_runs_full", Event, "시작할 자리가 나기를 기다려요";
+    ProviderLogin, "provider_login", Clock, "다시 로그인해야 해요.\n이 단계를 실행할 컴퓨터에서 AI 계정에 로그인해 주세요.";
     ProviderLimited, "provider_limited", Clock, "AI 사용 한도가 풀리기를 기다려요";
     ProviderPaused, "provider_paused", Action, "AI 서비스가 멈춰 있어요. 서비스의 일시 정지 설정을 확인해 주세요";
     JudgeNotEvaluated, "judge_not_evaluated", Action, "판정자의 평가 기록이 부족해요. 현재 모델의 평가 표본을 확인하고 부족한 표본을 등록해 주세요";
@@ -318,11 +322,11 @@ impl Case {
                         }
                         runs.push(run);
                     }
-                    Err(W::ProviderLimited) => {
-                        let held = |r: &&Run| r.at(place.0, place.1) && r.limited();
+                    Err(reason @ (W::ProviderLimited | W::ProviderLogin | W::RetryAfter)) => {
+                        let held = |r: &&Run| r.at(place.0, place.1) && r.provider_wait().is_some();
                         let times = self.runs.iter().filter(held).filter_map(|r| r.check_after);
                         let until = times.filter(|at| *at > self.now).min();
-                        plan.wait(place, W::ProviderLimited, until);
+                        plan.wait(place, reason, until);
                     }
                     Err(reason) => plan.wait(place, reason, None),
                 }
@@ -653,8 +657,9 @@ impl Case {
             let near = makers.iter().any(|(_, m)| m.provider == by.provider);
             reason = reason.prefer(match (desk.load)(stage, role, by) {
                 Err(blocked) => blocked,
-                Ok(_) if full.is_some_and(Run::limited) => W::ProviderLimited,
-                Ok(_) if full.is_some() => W::AgentRunsFull,
+                Ok(_) if full.is_some() => full
+                    .and_then(Run::provider_wait)
+                    .unwrap_or(W::AgentRunsFull),
                 Ok(load) => {
                     ranked.push(((mine().any(failed), other, near, load), by));
                     continue;

@@ -178,6 +178,8 @@ pub async fn enqueue(
         _ if reason == "readiness_cap: first_screen_closed" => "확인 창이 닫혀 글을 전달하지 못했어요. 새 글로 다시 보내 주세요.".into(),
         _ if entry["disposition"] == "opaque_unsent" => "일부 글은 이미 접수돼 나머지를 보관했어요. 중복 실행을 막으려면 필요한 새 부분을 따로 보내 주세요.".into(),
         Some("retained_retry_required") if reason == "start_rejected: hosted_session_unconfigured" => format!("{HOST_CHANGE} 원문은 보관했어요. 재시작 후 다시 보내 주세요."),
+        Some("retained_retry_required") if reason == "start_rejected: host_unconfigured" => "대화를 시작할 컴퓨터가 설정되지 않았어요. 글을 전달하지 못해 원문을 보관했어요. 설정을 확인한 뒤 다시 보내 주세요.".into(),
+        Some("retained_retry_required") if reason.as_str().is_some_and(|why| why.starts_with("readiness_cap: ")) => "대화 준비 시간이 초과됐어요. 글을 전달하지 못해 원문을 보관했어요. 준비가 끝나면 다시 보내 주세요.".into(),
         Some("retained_retry_required") => "글을 전달하지 못해 원문을 보관했어요. 필요하면 다시 보내 주세요.".into(),
         _ => format!("{UNCONFIRMED_NOTICE} 원문은 보관했어요. {NO_AUTO_RESEND} 결과를 먼저 확인해 주세요."),
     };

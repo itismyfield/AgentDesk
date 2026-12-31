@@ -291,13 +291,20 @@ impl Run {
         matches!(self.outcome, Some(Cancelled | NotStarted | Superseded))
     }
 
-    pub(super) fn limited(&self) -> bool {
-        let verdict = self.verdict.as_ref();
-        verdict.is_some_and(|verdict| verdict.report["limited"] == true)
+    pub fn provider_wait(&self) -> Option<super::WaitReason> {
+        use super::WaitReason;
+        if !self.ended(Outcome::NotStarted) {
+            return None;
+        }
+        let report = &self.verdict.as_ref()?.report;
+        if report["limited"] == true {
+            return Some(WaitReason::ProviderLimited);
+        }
+        serde_json::from_value(report.get("provider_wait")?.clone()).ok()
     }
 
     pub(super) fn withdrew_at_limit(&self) -> bool {
-        self.ended(Outcome::NotStarted) && self.started_at.is_some() && self.limited()
+        self.started_at.is_some() && self.provider_wait().is_some()
     }
 
     pub fn worked(&self) -> bool {

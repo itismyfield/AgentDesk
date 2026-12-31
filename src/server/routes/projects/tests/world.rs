@@ -98,6 +98,7 @@ impl Turn {
 }
 
 struct Bots {
+    setup_failure: Arc<std::sync::Mutex<Option<&'static str>>>,
     http: Arc<Http>,
     pool: PgPool,
     auto_limit: Arc<AtomicBool>,
@@ -145,6 +146,10 @@ impl RoutineBotHttpPort for Bots {
             let mut held = self.held.subscribe();
             held.wait_for(|held| !held).await?;
             request.admission.check().await?;
+            if let Some(reason) = self.setup_failure.lock().unwrap().take() {
+                use crate::services::turn_orchestrator::HeadlessTurnStartError;
+                return Err(HeadlessTurnStartError::SetupFailed(reason.into()).into());
+            }
             anyhow::ensure!(
                 !self.busy.swap(false, Ordering::SeqCst),
                 "the thread is busy"
@@ -349,6 +354,7 @@ impl Drop for Server {
 }
 
 pub(super) struct World {
+    pub setup_failure: Arc<std::sync::Mutex<Option<&'static str>>>,
     pub site: Site,
     pub tools: tempfile::TempDir,
     pub node: &'static str,
@@ -564,6 +570,7 @@ impl World {
             node: "here",
             held: watch::Sender::new(false),
             stalled: watch::Sender::new(false),
+            setup_failure: Arc::default(),
             busy: Arc::default(),
             auto_limit: Arc::new(AtomicBool::new(true)),
             deleted,
@@ -591,6 +598,7 @@ impl World {
 
     pub fn bots(&self) -> Arc<dyn RoutineBotHttpPort> {
         Arc::new(Bots {
+            setup_failure: self.setup_failure.clone(),
             http: self.discord.http.clone(),
             pool: self.site.pool.clone(),
             auto_limit: self.auto_limit.clone(),
