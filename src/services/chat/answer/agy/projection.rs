@@ -630,7 +630,7 @@ impl Projection for AgyProjection {
         if lease.key.discord_message().is_some() {
             super::autonomous::signal_screen(channel.get(), true);
         }
-        shared
+        let switched = shared
             .transfer_waiting(channel)
             .await
             .map_err(|e| e.to_string())?;
@@ -640,7 +640,7 @@ impl Projection for AgyProjection {
         .await?;
         let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
         let evidence = mailbox.agy_queue_evidence(persistence).await;
-        if adopted && !matches!(evidence, Ok(QueueEvidence::CheckedEmpty)) {
+        if adopted && (!switched || !matches!(evidence, Ok(QueueEvidence::CheckedEmpty))) {
             schedule_deferred_idle_queue_kickoff(
                 shared.clone(),
                 provider.clone(),

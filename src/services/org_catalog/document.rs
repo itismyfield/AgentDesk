@@ -1,7 +1,9 @@
 use crate::domain::memory::MemoryConfigOverride;
 use crate::domain::provider::ProviderKind;
 use crate::services::provider_auth_profile::fallback::{self, FallbackPolicyRuntime};
-use crate::services::provider_auth_profile::{ProviderAuthProfileDef, validate_catalog};
+use crate::services::provider_auth_profile::{
+    AuthProfileError, ProviderAuthProfileDef, validate_catalog,
+};
 use serde::Deserialize;
 use std::{collections::HashMap, path::Path};
 
@@ -68,7 +70,7 @@ pub struct ChannelsByName {
 
 pub fn parse_org_schema(content: &str) -> Result<OrgSchema, String> {
     let schema = decode_org_schema(content)?;
-    validate_org_schema(&schema)?;
+    validate_org_schema(&schema, true)?;
     Ok(schema)
 }
 
@@ -88,7 +90,24 @@ pub(super) fn other_provider<'a>(
     (ProviderKind::from_str(actual)? != ProviderKind::from_str(provider?)?).then_some(actual)
 }
 
-fn validate_org_schema(schema: &OrgSchema) -> Result<(), String> {
+pub(in crate::services) fn validate_pin(
+    provider: Option<&str>,
+    id: Option<&str>,
+    catalog: &HashMap<String, ProviderAuthProfileDef>,
+) -> Result<(), AuthProfileError> {
+    if let (Some(expected), Some(id)) = (provider, id)
+        && let Some(actual) = other_provider(id, provider, Some(catalog))
+    {
+        return Err(AuthProfileError::ProviderMismatch {
+            profile_id: id.trim().into(),
+            expected: expected.into(),
+            actual: actual.into(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_org_schema(schema: &OrgSchema, strict_pins: bool) -> Result<(), String> {
     if let Some(catalog) = schema.provider_auth_profiles.as_ref() {
         validate_catalog(catalog).map_err(|error| error.to_string())?;
     }
@@ -97,35 +116,33 @@ fn validate_org_schema(schema: &OrgSchema) -> Result<(), String> {
         .provider_auth_profiles
         .as_ref()
         .unwrap_or(&empty_catalog);
-    let validate_pin = |provider: Option<&str>, id: Option<&str>| {
-        if let (Some(provider), Some(id)) = (provider, id)
-            && let Some(actual) = other_provider(id, Some(provider), Some(catalog))
-        {
-            return Err(format!(
-                "auth_profile '{id}' belongs to '{actual}', configured provider is '{provider}'"
-            ));
+    let check = |binding: &str, provider, id| {
+        if let Err(error) = validate_pin(provider, id, catalog) {
+            if strict_pins {
+                return Err(format!("{binding}: {error}"));
+            }
+            tracing::error!(binding, %error, "org account binding rejected");
         }
         Ok(())
     };
-    for agent in schema.agents.values() {
-        validate_pin(agent.provider.as_deref(), agent.auth_profile.as_deref())?;
+    for (name, agent) in &schema.agents {
+        check(
+            name,
+            agent.provider.as_deref(),
+            agent.auth_profile.as_deref(),
+        )?;
     }
     if let Some(channels) = &schema.channels {
         let named = channels
             .by_name
             .as_ref()
             .and_then(|names| names.mappings.as_ref());
-        for binding in channels
-            .by_id
-            .iter()
-            .chain(named)
-            .flat_map(|map| map.values())
-        {
+        for (name, binding) in channels.by_id.iter().chain(named).flatten() {
             let provider = binding
                 .provider
                 .as_deref()
                 .or_else(|| schema.agents.get(&binding.agent)?.provider.as_deref());
-            validate_pin(provider, binding.auth_profile.as_deref())?;
+            check(name, provider, binding.auth_profile.as_deref())?;
         }
     }
     for (name, policy) in &schema.provider_auth_fallbacks {
@@ -170,7 +187,7 @@ impl RegistrationDocument {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        validate_org_schema(&self.0)
+        validate_org_schema(&self.0, true)
     }
 
     pub fn validated_channels(
@@ -214,7 +231,11 @@ fn drop_retired_provider_auth(schema: &mut OrgSchema) {
 pub(in crate::services) fn read_document_at(path: &Path) -> Result<Option<OrgSchema>, String> {
     crate::config::test_instance::environment::validate_path(path)?;
     match std::fs::read_to_string(path) {
-        Ok(content) => parse_org_schema(&content)
+        Ok(content) => decode_org_schema(&content)
+            .and_then(|schema| {
+                validate_org_schema(&schema, false)?;
+                Ok(schema)
+            })
             .map(Some)
             .map_err(|error| format!("org schema rejected: {error}")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

@@ -11,7 +11,7 @@ use crate::services::agent_identity::{self, identity_from_parts, identity_label}
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::channel_roles::config_projection::org_role_binding;
 use crate::services::provider_auth_profile::{
-    ProviderAuthOverlay, ProviderAuthProfileDef, resolve,
+    AuthProfileError, ProviderAuthOverlay, ProviderAuthProfileDef, resolve,
 };
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
@@ -77,9 +77,11 @@ pub(crate) fn configured_launch_profile(
     provider: &ProviderKind,
     channel_id: Option<u64>,
     agent_id: Option<&str>,
-) -> Option<String> {
-    let channel_profile = channel_id.and_then(|id| {
-        let snapshot = schema?;
+) -> Result<Option<String>, AuthProfileError> {
+    let Some(snapshot) = schema else {
+        return Ok(None);
+    };
+    let channel = channel_id.and_then(|id| {
         let channel = std::num::NonZeroU64::new(id)
             .and_then(|id| {
                 crate::services::channel_roles::SettingsChannel::of(id.into(), None)
@@ -87,41 +89,49 @@ pub(crate) fn configured_launch_profile(
             })
             .map_or(id, ChannelId::get)
             .to_string();
+        snapshot.bindings.iter().find(|input| {
+            input.channel_id.as_deref() == Some(channel.as_str())
+                && agent_id.is_none_or(|agent| agent == input.agent_id)
+                && snapshot
+                    .bindings
+                    .iter()
+                    .any(|agent| agent.channel_id.is_none() && agent.agent_id == input.agent_id)
+        })
+    });
+    let agent = agent_id.and_then(|id| {
         snapshot
             .bindings
             .iter()
-            .find(|input| {
-                input.channel_id.as_deref() == Some(channel.as_str())
-                    && agent_id.is_none_or(|agent| agent == input.agent_id)
-                    && snapshot
-                        .bindings
-                        .iter()
-                        .any(|agent| agent.channel_id.is_none() && agent.agent_id == input.agent_id)
-            })
-            .and_then(|input| input.channel_profile.clone())
-    });
-    let agent_profile = agent_id.and_then(|id| {
-        schema?
-            .bindings
-            .iter()
             .find(|input| input.channel_id.is_none() && input.agent_id == id)
-            .and_then(|input| input.agent_profile.clone())
     });
-    configured_auth_profile(
-        channel_profile.as_deref(),
-        agent_profile.as_deref(),
+    let pin = crate::domain::provider_auth_profile::ProfileOverrides::new(
+        channel.and_then(|input| input.channel_profile.as_deref()),
+        agent.and_then(|input| input.agent_profile.as_deref()),
+    );
+    let declared = if pin.channel.is_some() {
+        channel
+    } else {
+        agent
+    };
+    crate::services::org_catalog::validate_pin(
+        declared.and_then(|input| input.provider.as_deref()),
+        pin.channel.or(pin.agent),
+        &snapshot.profiles,
+    )?;
+    let profile = configured_auth_profile(
+        pin.channel,
+        pin.agent,
         Some(provider.as_str()),
-        schema.map(|schema| &schema.profiles),
+        Some(&snapshot.profiles),
     )
     .map(str::to_string)
-    .or_else(|| {
-        schema.map(|schema| {
-            crate::services::org_catalog::provider_primary_profile(
-                Some(&schema.primary_profiles),
-                Some(provider.as_str()),
-            )
-        })
-    })
+    .unwrap_or_else(|| {
+        crate::services::org_catalog::provider_primary_profile(
+            Some(&snapshot.primary_profiles),
+            Some(provider.as_str()),
+        )
+    });
+    Ok(Some(profile))
 }
 
 type LaunchParts = (ProviderAuthOverlay, Option<(u64, FallbackPolicy)>);
@@ -133,7 +143,8 @@ fn launch_overlay_parts(
     agent_id: Option<&str>,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
 ) -> Result<LaunchParts, String> {
-    let profile = configured_launch_profile(schema, provider, channel_id, agent_id);
+    let profile = configured_launch_profile(schema, provider, channel_id, agent_id)
+        .map_err(|error| error.to_string())?;
     let primary = resolve(provider.clone(), profile.as_deref(), None, catalog)
         .map_err(|error| error.to_string())?;
     let route = channel_id.map(|channel| {
@@ -153,7 +164,7 @@ pub fn configured_launch_profile_for_test(
     channel_id: Option<u64>,
     agent_id: Option<&str>,
 ) -> Option<String> {
-    configured_launch_profile(schema, provider, channel_id, agent_id)
+    configured_launch_profile(schema, provider, channel_id, agent_id).unwrap()
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -780,6 +791,13 @@ channels:
             );
         }
         std::fs::write(&path, doc).unwrap();
+        let save = crate::services::provider_auth_profile::repository::set_agent_auth_profile_at;
+        assert!(
+            save(&path, "good", Some("default"))
+                .unwrap_err()
+                .contains("foreign")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), doc);
         let runtime = load_runtime_document_at(Some(&path)).unwrap();
         assert_eq!(
             runtime.channels.unwrap().by_id.unwrap()["61018514"].agent,

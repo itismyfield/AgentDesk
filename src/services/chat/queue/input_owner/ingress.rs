@@ -780,13 +780,20 @@ impl SharedData {
     pub(in crate::services::chat) async fn transfer_waiting(
         &self,
         channel: ChannelId,
-    ) -> Result<(), Error> {
-        if self.advance_switch(channel, false).await?
-            && let Some(pool) = &self.pg_pool
-        {
+    ) -> Result<bool, Error> {
+        self.advance_switch(channel, false).await
+    }
+
+    async fn advance_switch(&self, channel: ChannelId, notice: bool) -> Result<bool, Error> {
+        let mut wake = None;
+        let result = self.move_waiting(channel, notice, &mut wake).await;
+        if let Some(target) = &wake {
+            target.owner_wake(channel);
+        }
+        if result? && let Some(pool) = &self.pg_pool {
             crate::db::agents::wake_switch_receiver(pool, channel.get()).await?;
         }
-        Ok(())
+        Ok(wake.is_some())
     }
 
     pub(in crate::services::chat) async fn resume_switches(&self, notified: Option<u64>) {
@@ -794,10 +801,7 @@ impl SharedData {
         let channels = match notified {
             Some(id) => vec![ChannelId::new(id)],
             None => match crate::db::agents::switching_channels(pool).await {
-                Ok(ids) => ids
-                    .iter()
-                    .filter_map(|id| id.parse::<ChannelId>().ok())
-                    .collect(),
+                Ok(ids) => ids.iter().filter_map(|id| id.parse().ok()).collect(),
                 Err(error) => {
                     tracing::warn!(%error, "channel selection unavailable");
                     return;
@@ -811,7 +815,12 @@ impl SharedData {
         }
     }
 
-    async fn advance_switch(&self, channel: ChannelId, notice: bool) -> Result<bool, Error> {
+    async fn move_waiting(
+        &self,
+        channel: ChannelId,
+        notice: bool,
+        wake: &mut Option<std::sync::Arc<SharedData>>,
+    ) -> Result<bool, Error> {
         use crate::db::agents::{
             channel_selection, channel_snapshot, finish_switch_with_background, retire_transferred,
             selection_from,
@@ -926,6 +935,9 @@ impl SharedData {
                 && retire_transferred(pool, channel.get(), previous.as_str(), id)
                     .await
                     .is_ok();
+            if moved && prior.is_none() {
+                wake.get_or_insert_with(|| target.clone());
+            }
             mailbox
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("queue unavailable")?;
@@ -979,7 +991,7 @@ impl SharedData {
                 Err(error) => tracing::warn!(%error, %channel, "channel switch refresh failed"),
                 Ok(true) => {}
             }
-            target.owner_wake(channel);
+            *wake = Some(target);
         }
         Ok(false)
     }
