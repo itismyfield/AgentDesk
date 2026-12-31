@@ -883,15 +883,19 @@ impl<'a> LiveReplay<'a> {
         if cancelled && let Some(pending) = &prompt.screen_pending {
             members.extend(pending);
         }
-        let plan = self.save_seal(
-            *last_seq,
+        let seal = Seal {
+            steered: members.into_iter().collect(),
+            key: self.lease.key,
+            last_seq: *last_seq,
             terminal,
+        };
+        let plan = self.save_seal(
+            seal,
             if silent {
                 String::new()
             } else {
                 with_notice(footer, restored, cancelled, outcome == Outcome::Completed)
             },
-            members.into_iter().collect(),
             Some(prompt),
             final_start.filter(|_| answered && !silent && !prompt.compact),
             display,
@@ -940,32 +944,35 @@ impl<'a> LiveReplay<'a> {
         if !self.cards().is_empty() {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, footer, Vec::new(), None, None, None)
+        self.save_failed(0, footer)
     }
 
     pub(super) fn seal_interrupted(&mut self, notice: &str) -> Result<Plan, Error> {
         let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
-        self.save_seal(1, Terminal::Failed, footer, Vec::new(), None, None, None)
+        self.save_failed(1, footer)
+    }
+
+    fn save_failed(&mut self, last_seq: u64, footer: String) -> Result<Plan, Error> {
+        let seal = Seal {
+            steered: Vec::new(),
+            key: self.lease.key,
+            last_seq,
+            terminal: Terminal::Failed,
+        };
+        self.save_seal(seal, footer, None, None, None)
     }
 
     fn save_seal(
         &mut self,
-        last_seq: u64,
-        terminal: Terminal,
+        seal: Seal,
         footer: String,
-        steered: Vec<u64>,
         prompt: Option<&RecordedPrompt>,
         final_start: Option<usize>,
         display: Option<String>,
     ) -> Result<Plan, Error> {
         let output = prompt.map(|p| &p.output);
         let mut plan = Plan::record_with_display(
-            Seal {
-                steered,
-                key: self.lease.key,
-                last_seq,
-                terminal,
-            },
+            seal,
             self.origin,
             Some(footer),
             output.and_then(TurnOutput::token_usage),
