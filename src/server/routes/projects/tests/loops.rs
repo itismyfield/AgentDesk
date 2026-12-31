@@ -2159,10 +2159,13 @@ async fn project_login_wait_tells_each_project_per_outage_once_without_account_d
     assert!(text.starts_with("다시 로그인해야 해요"));
     assert!(text.contains("컴퓨터") && !text.contains("한도"));
     assert!(world.runs(&item).await.is_empty());
+    let pool = world.site.pool.clone();
     let notices = || {
         sqlx::query_scalar::<_, String>(
-        "SELECT content FROM message_outbox WHERE target='channel:4242' AND content LIKE '%다시 로그인%'"
-    ).fetch_all(&world.site.pool)
+            "SELECT content FROM message_outbox
+             WHERE target='channel:4242' AND content LIKE '%다시 로그인%'",
+        )
+        .fetch_all(&pool)
     };
     let posts = notices().await.unwrap();
     assert_eq!(posts.len(), 1);
