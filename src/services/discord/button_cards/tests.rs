@@ -1154,7 +1154,7 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     let file = format!("[File uploaded] sample.txt → {} (5 bytes)", path.display());
     let original = |text: &str, id: u64| -> crate::services::turn_orchestrator::PendingQueueItem {
         serde_json::from_value(json!({
-            "channel_id":42,"message_id":id,"author_id":7,"text":text,
+            "channel_id":42,"message_id":id,"author_id":9,"text":text,
             "pending_uploads":[file],"reply_context":"reply to 456"
         }))
         .unwrap()
@@ -1185,8 +1185,19 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
             .await
             .unwrap();
     }
+    let joined = message + 5;
+    let mut post = fixtures::message();
+    post["id"] = json!(joined.to_string());
+    post["author"]["id"] = json!("10");
+    post["content"] = json!("진행 중에 합류한 글");
+    f.mock.lock().unwrap().originals.push(post);
+    shared
+        .unanswered_input_notice(channel, joined, None)
+        .await
+        .unwrap();
     let posts = f.mock.lock().unwrap().sent.clone();
-    assert_eq!(posts.len(), 6);
+    assert_eq!(posts.len(), 7);
+    assert_eq!(buttons(&posts[6]).len(), 1);
     for (index, own, other) in [
         (4, "first question", "second question"),
         (5, "second question", "first question"),
@@ -1200,7 +1211,10 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     assert!(shown.contains("24시간"));
     assert!(shown.contains("첫 줄") && shown.contains("<https://example.org>"));
     assert_eq!(posts[1]["allowed_mentions"]["replied_user"], false);
-    assert!(shown.contains("두 번") && shown.contains("자동으로 다시 보내지 않아요"));
+    assert!(
+        shown.contains("이미 시작한 일이 두 번 실행될 수 있어요")
+            && shown.contains("자동으로 다시 보내지 않아요")
+    );
     assert!(
         !shown.contains("@everyone")
             && !shown.contains("숨긴 글")
@@ -1247,7 +1261,8 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
         click.member.get_or_insert_default().permissions = Some(send);
         let mut other = click.clone();
         other.user.id = 10.into();
-        let (one, two) = tokio::join!(press(&click), press(&other));
+        assert!(!press(&other).await);
+        let (one, two) = tokio::join!(press(&click), press(&click));
         assert_ne!(one, two);
         assert!(!press(&click).await);
     };
@@ -1270,6 +1285,19 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     let refused = f.mock.lock().unwrap().edits.last().unwrap().to_string();
     assert!(refused.contains("원래 글에서 다시 보내") && !refused.contains("다시 보냈어요"));
     assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
+    click.message.id = 14.into();
+    click.data.custom_id = buttons(&posts[6])[0].1.clone();
+    let scope = async {
+        assert!(!select(&f.http, &click, &data).await.unwrap());
+        click.user.id = 10.into();
+        assert!(select(&f.http, &click, &data).await.unwrap());
+        assert!(!select(&f.http, &click, &data).await.unwrap());
+    };
+    super::super::local_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), scope).await;
+    let sent = f.mock.lock().unwrap().inputs.clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["text"], "진행 중에 합류한 글");
+    assert_eq!(sent[1]["author_discord_user_id"], "10");
     drop(data);
     f.finish().await;
 }

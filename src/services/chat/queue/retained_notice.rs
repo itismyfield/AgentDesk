@@ -44,19 +44,27 @@ type Lookup<'a> = Option<(&'a SharedData, Instant)>;
 pub(crate) enum ResendInput {
     #[cfg(unix)]
     Queued(Box<PendingQueueItem>),
-    Text(String),
+    Text {
+        author: u64,
+        text: String,
+    },
+    Discord,
 }
 
 #[cfg(unix)]
 pub(crate) fn original(
-    mut item: PendingQueueItem,
+    item: Option<PendingQueueItem>,
     channel: ChannelId,
     message: u64,
-) -> (String, Option<PendingQueueItem>) {
+) -> (String, Option<ResendInput>) {
     use crate::services::cluster::attachment_transfer::uploads::Upload;
+    let Some(mut item) = item else {
+        return (String::new(), Some(ResendInput::Discord));
+    };
     if item.channel_id.is_some_and(|c| c != channel.get()) {
         return (String::new(), None);
     }
+    let discord = (!item.author_is_bot).then_some(ResendInput::Discord);
     let mut complete = true;
     if item.source_message_ids.len() > 1 {
         let merged = pending_queue_item_to_intervention(
@@ -66,7 +74,7 @@ pub(crate) fn original(
         );
         let parts = merged.source_text_segments();
         if item.source_text_segments.is_empty() && item.text.split('\n').count() != parts.len() {
-            return (String::new(), None);
+            return (String::new(), discord);
         }
         item.text = parts
             .into_iter()
@@ -87,10 +95,12 @@ pub(crate) fn original(
     if text.is_empty() && (!item.pending_uploads.is_empty() || !complete) {
         text = "첨부 파일".into();
     }
-    let available = !item.author_is_bot
-        && complete
-        && (!item.text.trim().is_empty() || !item.pending_uploads.is_empty());
-    (text, available.then_some(item))
+    let input = if !complete || item.text.trim().is_empty() && item.pending_uploads.is_empty() {
+        discord
+    } else {
+        (!item.author_is_bot).then(|| ResendInput::Queued(Box::new(item)))
+    };
+    (text, input)
 }
 
 pub(crate) fn excerpt(content: &str) -> String {
