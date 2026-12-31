@@ -1303,6 +1303,7 @@ fn with_question_channels(check: impl FnOnce()) {
         let sockets = std::env::temp_dir();
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({
             "server": {}, "cluster": {"instance_id": "here"},
+            "providers": {"claude": {"runtime": "tui"}, "codex": {"runtime": "tui"}},
             "agents": [{"id": "relay", "name": "Relay", "provider": "claude", "channels": {
                 "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "43"}}}],
             "session_hosts": {
@@ -1313,6 +1314,7 @@ fn with_question_channels(check: impl FnOnce()) {
         }))
         .unwrap();
         let _hosts = force_config_for_test(&config);
+        let _hosting = crate::services::provider_hosting::ForcedHosting::install(&config);
         crate::config_live_reload::install(config);
         let _thread = force_relation_for_test(42, Relation::Child { parent: 41 });
         check();
