@@ -666,18 +666,19 @@ impl CompleteBody {
             .into_iter()
             .zip(self.provider_bots(primary))
             .any(|(key, requested)| {
-                let Some(bot) = discord.bots.get(key) else {
-                    return false;
-                };
+                let bot = discord.bots.get(key);
+                let current_token = crate::credential::resolve_bot_token(
+                    key,
+                    bot.and_then(|bot| bot.token.as_deref()),
+                );
                 let Some((provider, token)) = requested else {
-                    return bot.runs_provider() || bot.token.is_some();
+                    return bot.is_some_and(|bot| bot.runs_provider()) || current_token.is_some();
                 };
-                bot.provider.as_deref().is_some_and(|current| {
-                    ProviderKind::from_str(current) != ProviderKind::from_str(provider)
-                }) || bot
-                    .token
-                    .as_deref()
-                    .is_some_and(|current| current.trim() != token.trim())
+                bot.and_then(|bot| bot.provider.as_deref())
+                    .is_some_and(|current| {
+                        ProviderKind::from_str(current) != ProviderKind::from_str(provider)
+                    })
+                    || current_token.is_some_and(|current| current != token.trim())
             })
     }
 }
@@ -1894,18 +1895,17 @@ async fn save_completion(
     if has_agents && resolved_channels.iter().any(|c| c.channel_id.is_empty()) {
         conflicts.push("Select an existing Discord channel by ID when rerunning setup".into());
     }
-    if ctx.policy.applied == OnboardingRerunPolicy::ReuseExisting
+    let error = if ctx.policy.applied == OnboardingRerunPolicy::ReuseExisting
         && body.replaces_provider_bot(provider, &discord)
     {
-        conflicts.push("Confirm replacement before changing or removing an existing AI bot".into());
-    }
+        let message = "Confirm replacement before changing or removing an existing AI bot";
+        conflicts.push(message.into());
+        message
+    } else {
+        "Check existing bindings. Select an existing channel by ID when ownership is unclear."
+    };
     if !conflicts.is_empty() {
-        return Err(ctx.reply(
-            StatusCode::CONFLICT,
-            None,
-            Some("Check existing bindings. Select an existing channel by ID when ownership is unclear.".into()),
-            conflicts,
-        ));
+        return Err(ctx.reply(StatusCode::CONFLICT, None, Some(error.into()), conflicts));
     }
     let checkpoint = |stage, partial, channels: &[ResolvedChannelMapping]| {
         let state = build_onboarding_completion_state(
