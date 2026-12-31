@@ -238,6 +238,18 @@ async fn landing_requires_measurements_from_the_registered_verifier_pg() {
     .await;
     let server = world.serve(world::SOON);
     world.project("proof", world::headless()).await;
+    let mut issue = board::child(7);
+    issue["labels"]["nodes"] = json!([
+        {"name":"priority:P1"}, {"name":"measure:speed"}, {"name":"measure:memory"}
+    ]);
+    world.answers(
+        "check-issue-7",
+        &json!({"status":"ok", "measures":{
+            "score":1, "production_scale":true, "workload_size":50_000,
+            "before_after":{"latency_ms":{"before":15,"after":10},"memory_bytes":{"before":4096}}
+        }}),
+    );
+    world.site.synced(&[issue]).await;
     world.shaped("indirect", world::headless(), |body| {
         let stages = &mut body["pipeline"]["stages"];
         stages[1]["judges"] = json!("other");
@@ -257,7 +269,19 @@ async fn landing_requires_measurements_from_the_registered_verifier_pg() {
         "before_after": {"latency_ms": {"before": 15.0, "after": 10.0}}
     });
     for (id, input, reply, failure) in [
+        (
+            "issue-7",
+            json!({"landing_metrics":["latency_ms","memory_bytes"]}),
+            Value::Null,
+            Some("landing_numbers_missing: memory_bytes.after"),
+        ),
         ("unclassified", json!({}), json!({"score": 1}), None),
+        (
+            "exempt",
+            json!({"landing_metrics":[]}),
+            json!({"score":1}),
+            None,
+        ),
         (
             "malformed",
             json!({"landing_metrics": "latency_ms"}),
@@ -285,23 +309,27 @@ async fn landing_requires_measurements_from_the_registered_verifier_pg() {
         ),
         ("complete", declared, complete, None),
     ] {
-        world.answers(
-            &format!("check-{id}"),
-            &json!({"status": "ok", "measures": reply}),
-        );
-        let project = if id == "indirect" { id } else { "proof" };
-        let item = world
-            .site
-            .done(
-                "POST",
-                &format!("/projects/{project}/items"),
-                json!({
-                    "id": id, "title": "초안", "priority": "1",
-                    "acceptance": [{"id": "done", "text": "된다"}],
-                    "input": input,
-                }),
-            )
-            .await;
+        let item = if id == "issue-7" {
+            world.site.get("/projects/proof/items/issue-7").await
+        } else {
+            world.answers(
+                &format!("check-{id}"),
+                &json!({"status": "ok", "measures": reply}),
+            );
+            let project = if id == "indirect" { id } else { "proof" };
+            world
+                .site
+                .done(
+                    "POST",
+                    &format!("/projects/{project}/items"),
+                    json!({
+                        "id": id, "title": "초안", "priority": "1",
+                        "acceptance": [{"id": "done", "text": "된다"}],
+                        "input": input,
+                    }),
+                )
+                .await
+        };
         if let Some(failure) = failure {
             world
                 .until("/project-runs", "runs", |runs| {
@@ -319,6 +347,12 @@ async fn landing_requires_measurements_from_the_registered_verifier_pg() {
         } else {
             assert_eq!(world.steps("proof", id).await, world::PASSED);
             world.called(&format!("land-{id}"), 1).await;
+            let runs = world.runs(&item["item"]).await;
+            let land = runs.iter().find(|run| run["stage_id"] == "land").unwrap();
+            assert_eq!(
+                land["evidence"]["landing_metrics"] == "unknown",
+                id == "unclassified"
+            );
         }
         let calls = world.reached(&format!("check-{id}"), 1).await;
         let checked: Vec<_> = calls.iter().map(|by| &by["runs"][0]).collect();

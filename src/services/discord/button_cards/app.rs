@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::chat_cards::app::{self, AppCard, Listed};
+use crate::db::chat_cards::app::{self, AppCard, Cursor, LIST_LIMIT, Listed};
 use std::collections::HashMap;
 
 const PAGE: usize = 20;
@@ -60,17 +60,20 @@ fn held(parent: i64, agent: &str, provider: &str) -> bool {
 pub async fn sync(
     pool: &PgPool,
     known: &HashMap<String, String>,
+    after: Option<&Cursor>,
 ) -> Result<(Vec<Listed>, Vec<AppCard>, bool), Refused> {
     let shown = |card: &Listed| held(card.parent, &card.agent_id, &card.provider);
-    let listed = app::newest(pool, shown).await?;
+    let listed = app::newest(pool, after, shown).await?;
     let mut changed: Vec<_> = listed
         .iter()
+        .take(LIST_LIMIT)
         .filter(|card| known.get(&card.card_token) != Some(&card.mark))
         .map(|card| card.card_token.as_str())
         .collect();
     let more = changed.len() > PAGE;
     changed.truncate(PAGE);
-    let cards = app::read(pool, &changed).await?;
+    let mut cards = app::read(pool, &changed).await?;
+    cards.retain(|card| held(card.parent, &card.agent_id, &card.provider));
     Ok((listed, cards, more))
 }
 
@@ -115,8 +118,24 @@ pub async fn press(
     let modal = format!("a2m:{token}:{}:{index}", row.revision);
     let (origin, action) = match press.input {
         Input::Button => ("a2ui", surface.activate(index, None).ok()),
-        Input::Choice { values } => ("a2ui", surface.activate(index, Some(&values)).ok()),
+        Input::Choice { values } => {
+            if serde_json::to_vec(&values)
+                .map_err(|_| Refused::Invalid)?
+                .len()
+                > crate::services::chat::a2ui::CARD_BYTES
+            {
+                return Err(Refused::Invalid);
+            }
+            ("a2ui", surface.activate(index, Some(&values)).ok())
+        }
         Input::Form { values } => {
+            if serde_json::to_vec(&values)
+                .map_err(|_| Refused::Invalid)?
+                .len()
+                > crate::services::chat::a2ui::CARD_BYTES
+            {
+                return Err(Refused::Invalid);
+            }
             let form = form(&surface, token, row.revision, &modal)?;
             ("a2ui-modal", form.and_then(|form| fill(form, values)))
         }
@@ -151,7 +170,11 @@ pub async fn press(
         let (pool, token) = (pool.clone(), token.to_owned());
         let http = bot_http::bot(&shared.http);
         tokio::spawn(async move {
-            if let Err(error) = resume(&pool, http.as_deref(), &token, &shared.http).await {
+            if let Err(error) = resume(&pool, http.as_deref(), &token, &shared.http, |channel| {
+                shared.delivery_ready(channel)
+            })
+            .await
+            {
                 tracing::warn!(%error, "app answer delivery deferred");
             }
         });

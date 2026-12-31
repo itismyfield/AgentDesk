@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) use render::TEXT_LIMIT;
 pub use render::{Control, DiscordMessage, OPENUI, Phase, RenderedSurface};
 
-const CARD_BYTES: usize = 256 * 1024;
+pub const CARD_BYTES: usize = 256 * 1024;
 pub const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 
 fn overflow(mut items: Vec<Value>) -> Value {
@@ -104,9 +104,6 @@ impl Surface {
                 continue;
             };
             render::check_flags(node)?;
-            if fields.len() > 5 {
-                return Err(SurfaceError("expected 1–5 modal fields"));
-            }
             let modal = text(&node["id"])?.to_owned();
             let mut names = HashSet::new();
             for field in fields {

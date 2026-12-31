@@ -7308,7 +7308,7 @@
   },
   {
     "category": "ops",
-    "description": "The newest 100 cards the phone may show, newest first: {order, cards, more}. order lists every card_id; cards carries only those whose mark differs from known, at most 20, and more says to ask again with the marks just received. Each card has its question, surface, revision, answer, refused reason and state: open, view (no buttons), sending, unknown (delivery unconfirmed), answered, expired or withdrawn. Permission, folder trust, resend and delegation cards are never listed. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch, proof_reused, device_unknown, device_revoked or device_expired.",
+    "description": "Up to 100 cards the phone may show, newest first with card_id as the tie-breaker: {order, cards, more, next_after}. order lists every card_id on the page; cards carries only those whose mark differs from known, at most 20. If more is true, repeat the same after with the marks just received; when more is false, pass next_after for the next older page if non-null. Omit after for the newest page. Each card has its question, surface, revision, answer, refused reason, after_turn_id (the known source turn id or null), and state: open, view (no buttons), sending, unknown (delivery unconfirmed), answered, expired or withdrawn. Permission, folder trust, resend and delegation cards are never listed. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch, proof_reused, device_unknown, device_revoked or device_expired.",
     "method": "POST",
     "params": {
       "known": {
@@ -7316,6 +7316,12 @@
         "location": "body",
         "required": false,
         "type": "object"
+      },
+      "after": {
+        "description": "Opaque next_after from the completed previous page; omit for newest",
+        "location": "body",
+        "required": false,
+        "type": "string"
       }
     },
     "path": "/api/mobile/v2/cards/sync",
@@ -7323,7 +7329,7 @@
   },
   {
     "category": "ops",
-    "description": "Answer a card. {card} is its state after the answer was taken; delivery then continues on the server. kind button takes no values, choice takes a list of option values, form takes an object of field id to text. Only one answer per revision wins across the phone and Discord. Repeating the body of the last answer taken on the card returns the current card without a second answer; once a later answer was taken, an older body gets 409 card_changed, so read the card again with POST /api/mobile/v2/cards/sync. 503 cards_not_open while mobile.cards is off, which is the default; 404 card_not_found; 409 card_changed, card_closed or card_expired; 400 invalid_request. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch, proof_reused, device_unknown, device_revoked or device_expired.",
+    "description": "Answer a card. {card} is its state after the answer was taken; delivery then continues on the server. kind button takes no values, choice takes a list of option values, form takes an object of field id to text. Encoded choice or form values (normalized JSON) are limited to 256 KiB; form text fields accept up to 4,000 UTF-16 units each. The signed press body is limited to 3 MiB plus 4 KiB, while other mobile endpoints keep their 16 KiB limit. Only one answer per revision wins across the phone and Discord. Repeating the body of the last answer taken on the card returns the current card without a second answer; once a later answer was taken, an older body gets 409 card_changed, so read the card again with POST /api/mobile/v2/cards/sync. 503 cards_not_open while mobile.cards is off, which is the default; 404 card_not_found; 409 card_changed, card_closed or card_expired; 400 invalid_request. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch, proof_reused, device_unknown, device_revoked or device_expired.",
     "method": "POST",
     "params": {
       "card_id": {
