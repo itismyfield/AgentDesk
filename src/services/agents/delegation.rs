@@ -817,12 +817,18 @@ pub fn parse_click(custom_id: &str) -> Option<(Click, CardOrigin)> {
 }
 
 pub struct Actor {
+    restart_allowed: bool,
     owner: Option<u64>,
     user: u64,
     channel: u64,
 }
 
 impl Actor {
+    pub fn with_restart_permission(mut self, allowed: bool) -> Self {
+        self.restart_allowed = allowed;
+        self
+    }
+
     pub fn for_card_click(
         config: Option<&Config>,
         bot_owner: Option<u64>,
@@ -832,6 +838,7 @@ impl Actor {
     ) -> Self {
         let owner = channel_owner(config, channel, thread_parent).or(bot_owner);
         Self {
+            restart_allowed: false,
             owner,
             user,
             channel,
@@ -855,7 +862,11 @@ pub async fn click_reply(
     origin: &DelegationOrigin,
     actor: &Actor,
 ) -> String {
-    if actor.owner != Some(actor.user) || actor.channel != origin.requester_channel {
+    if click == Click::Restart {
+        if !actor.restart_allowed || actor.channel != origin.requester_channel {
+            return "이 채널에서 허용된 사용자만 다시 시작할 수 있어요.".into();
+        }
+    } else if actor.owner != Some(actor.user) || actor.channel != origin.requester_channel {
         return "이 위임 카드는 비서 채널 소유자만 이 채널에서 조작할 수 있습니다.".to_string();
     }
     let answer = control
@@ -1575,7 +1586,9 @@ async fn check_delegations(
          ) wake WHERE entity_type='delegation_target' AND detail ? 'original'
           AND NOT EXISTS (SELECT FROM audit_logs first WHERE first.entity_type=a.entity_type
               AND first.entity_id=a.entity_id AND first.id<a.id)
-          AND (NOT detail ? 'done' OR (detail ? 'card' AND detail ? 'dirty')
+          AND (NOT detail ? 'done' OR (detail ? 'card' AND (detail ? 'dirty'
+               OR (NOT detail ? 'user_released_at' AND
+                   (detail->>'user_stopped_at')::timestamptz + interval '24 hours' <= clock_timestamp())))
                OR (timestamp > now()-interval '7 days' AND detail->>'missing'='true' AND NOT detail ? 'late')
                OR (wake.due AND COALESCE(o.status='active',true) AND detail->>'woken' IS DISTINCT FROM 'true' AND detail->>'silent'='false'))
           AND (o.status IS DISTINCT FROM 'active' OR o.owner_instance_id=$1)
@@ -1586,6 +1599,13 @@ async fn check_delegations(
         let Some(worker) = recorded_target(&action) else {
             continue;
         };
+        if !state["user_stopped_at"].is_null()
+            && state["user_released_at"].is_null()
+            && let Some(released) = user_stop::expire(pool, &key).await?
+        {
+            state["user_released_at"] = released;
+            state["dirty"] = json!(true);
+        }
         let Some(d) = recorded_delegation(pool, state["original"].as_str().unwrap_or_default())
             .await
             .map_err(anyhow::Error::msg)?

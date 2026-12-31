@@ -15,7 +15,7 @@ impl RoutineStore {
         pool: &PgPool,
         timezone: &str,
         origin: &str,
-        user: u64,
+        user: impl std::fmt::Display,
     ) -> Result<Option<DateTime<Utc>>> {
         let Some((id, run)) = origin
             .strip_prefix("routine:")
@@ -25,11 +25,13 @@ impl RoutineStore {
         };
         let mut tx = pool.begin().await?;
         let target: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
-            "SELECT schedule,next_due_at FROM routines WHERE id=$1 AND status='enabled'
-             AND schedule IS NOT NULL AND NOT one_shot AND NOT wake_on_check
-             AND (expires_at IS NULL OR expires_at>clock_timestamp()) FOR UPDATE",
+            "SELECT r.schedule,r.next_due_at FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
+             WHERE r.id=$1 AND rr.id=$2 AND r.status='enabled' AND rr.action='agent'
+             AND r.schedule IS NOT NULL AND NOT r.one_shot AND NOT r.wake_on_check
+             AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()) FOR UPDATE OF rr,r",
         )
         .bind(id)
+        .bind(run)
         .fetch_optional(&mut *tx)
         .await?;
         let Some((schedule, anchor)) = target else {
@@ -66,7 +68,7 @@ impl RoutineStore {
             .await?;
         }
         tx.commit().await?;
-        tracing::info!(%id,%run,user,%until,"user stopped a routine input");
+        tracing::info!(%id,%run,%user,%until,"user stopped a routine input");
         Ok(Some(until))
     }
 

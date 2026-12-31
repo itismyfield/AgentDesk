@@ -296,6 +296,12 @@ pub(super) async fn forward_run(
     match entry {
         ForwardRun::Manual(caller) => {
             request = caller.forward(request);
+            if matches!(
+                placement.request,
+                crate::services::routines::store::RunRequest::Direct
+            ) {
+                request = request.header("x-agentdesk-dashboard-action", "1");
+            }
             if let Some(channel) = headers.get("x-channel-id") {
                 request = request.header("x-channel-id", channel);
             }
@@ -335,6 +341,7 @@ pub(super) async fn forward_run(
 }
 
 pub async fn run_routine_now(
+    dashboard: Option<axum::Extension<crate::server::routes::auth::DashboardAction>>,
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
     headers: HeaderMap,
@@ -351,6 +358,9 @@ pub async fn run_routine_now(
         .run_now_placement(&routine_id)
         .await
         .map_err(request_error)?;
+    if dashboard.is_some() {
+        placement.request = RunRequest::Direct;
+    }
     if let Some(response) = forward_run(
         &state,
         &routine_id,
@@ -363,12 +373,11 @@ pub async fn run_routine_now(
         return Ok(response);
     }
     use crate::services::routines::store::RunRequest;
-    if caller.direct_operator() {
-        placement.request = RunRequest::Direct;
-    } else if let Some(channel) = headers
-        .get("x-channel-id")
-        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-        .filter(|id| *id != 0)
+    if dashboard.is_none()
+        && let Some(channel) = headers
+            .get("x-channel-id")
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .filter(|id| *id != 0)
         && let Some(agent) = headers.get("x-agent-id").and_then(|v| v.to_str().ok())
         && let Ok(automations) = Automations::new(&state)
         && automations

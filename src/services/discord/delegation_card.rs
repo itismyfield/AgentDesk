@@ -72,9 +72,7 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
         .as_str()
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.timestamp() + 86400)
-        .filter(|until| {
-            state["user_released_at"].is_null() && *until > chrono::Utc::now().timestamp()
-        });
+        .filter(|_| state["user_released_at"].is_null());
     if let Some(until) = until {
         text.push_str(&format!("\n사용자가 멈춰 <t:{until}:F>까지 쉬어요."));
     }
@@ -265,7 +263,27 @@ pub(super) async fn component(
                     component.channel_id.get(),
                     parent.map(|parent| parent.get()),
                 );
-                click_reply(&Loopback, click, &origin, &actor).await
+                let send = if parent.is_some() {
+                    serenity::Permissions::SEND_MESSAGES_IN_THREADS
+                } else {
+                    serenity::Permissions::SEND_MESSAGES
+                };
+                let allowed = click == Click::Restart
+                    && !component.user.bot
+                    && component
+                        .member
+                        .as_ref()
+                        .and_then(|m| m.permissions)
+                        .is_some_and(|p| p.contains(send))
+                    && super::settings::author_authorized(&data.shared, component.user.id.get())
+                        .await;
+                click_reply(
+                    &Loopback,
+                    click,
+                    &origin,
+                    &actor.with_restart_permission(allowed),
+                )
+                .await
             }
             Err(_) => "위임 대상을 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요.".into(),
         }

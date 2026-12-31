@@ -85,7 +85,7 @@ async fn stop_acknowledges_withdrawal_before_clearing_the_queue_marker() {
         .set("Bot test-token".to_string());
     let channel = ChannelId::new(100_000_013_023_190);
     let mailbox = queued_pair(&shared, channel).await;
-    let reply = run_slash_stop(&shared, &shared.provider, channel).await;
+    let reply = run_slash_stop(&shared, &shared.provider, channel, 101).await;
     assert_eq!(reply.text(), "시작하기 전에 멈췄어요.");
     assert_eq!(waiting(&mailbox).await, [channel.get() + 2]);
     let marks = || {
@@ -168,6 +168,7 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
                 &shared,
                 &ProviderKind::Claude,
                 channel,
+                101,
             )
             .await;
             assert!(
@@ -207,7 +208,7 @@ fn a_finished_turn_on_another_host_has_no_active_turn_to_stop() {
 
             let typed = begin_user_stop(&shared, &provider, channel, "!stop").await;
             let slash = crate::services::chat::actions::stop::run_slash_stop;
-            let slash = slash(&shared, &provider, channel).await;
+            let slash = slash(&shared, &provider, channel, 101).await;
 
             assert_eq!(slash.text(), answer);
             assert_eq!(matches!(typed, CommandStop::NoActiveTurn), finished);
@@ -245,7 +246,7 @@ fn a_judged_cancel_leaves_a_turn_that_replaced_the_judged_one() {
 async fn stop_reply(shared: &Arc<SharedData>, channel: ChannelId, slash: bool) -> String {
     let provider = &shared.provider;
     if slash {
-        run_slash_stop(shared, provider, channel).await.text()
+        run_slash_stop(shared, provider, channel, 101).await.text()
     } else {
         command_text(&begin_user_stop(shared, provider, channel, "!stop").await)
     }

@@ -7,7 +7,11 @@ pub fn fingerprint(prompt: &str) -> String {
     ))
 }
 
-pub async fn stop(pool: &PgPool, origin: &str, user: u64) -> sqlx::Result<Option<DateTime<Utc>>> {
+pub async fn stop(
+    pool: &PgPool,
+    origin: &str,
+    user: impl std::fmt::Display,
+) -> sqlx::Result<Option<DateTime<Utc>>> {
     let until = sqlx::query_scalar(
         "UPDATE audit_logs SET detail=(detail-'next_check_at_ms'-'overdue') ||
             jsonb_build_object('user_stopped_at',clock_timestamp(),'dirty',true)
@@ -20,8 +24,22 @@ pub async fn stop(pool: &PgPool, origin: &str, user: u64) -> sqlx::Result<Option
     .bind(receipt_reference(origin))
     .fetch_optional(pool)
     .await?;
-    tracing::info!(user, ?until, "user stopped a delegation");
+    tracing::info!(%user, ?until, "user stopped a delegation");
     Ok(until)
+}
+
+pub(super) async fn expire(pool: &PgPool, key: &str) -> sqlx::Result<Option<Value>> {
+    sqlx::query_scalar(
+        "UPDATE audit_logs SET detail=detail || jsonb_build_object('dirty',true,
+              'user_released_at',(detail->>'user_stopped_at')::timestamptz + interval '24 hours')
+         WHERE entity_type='delegation_target' AND entity_id=$1
+           AND NOT detail ? 'user_released_at'
+           AND (detail->>'user_stopped_at')::timestamptz + interval '24 hours' <= clock_timestamp()
+         RETURNING detail->'user_released_at'",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await
 }
 
 pub struct Admission(Vec<i64>);

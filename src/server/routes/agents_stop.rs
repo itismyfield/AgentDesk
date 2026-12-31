@@ -17,6 +17,7 @@ pub(crate) struct AgentTurnStopResponse {
 pub async fn stop_agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    dashboard: Option<axum::Extension<crate::server::routes::auth::DashboardAction>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pool) = state.pg_pool_ref() else {
         return respond::pool_unavailable();
@@ -34,6 +35,28 @@ pub async fn stop_agent_turn(
         Err(error) => return query_error(error),
     };
 
+    let origins = if dashboard.is_some()
+        && let Some(session) = session.as_ref().filter(|s| s.is_working)
+        && let Some(channel) = session
+            .runtime_channel_id
+            .as_deref()
+            .and_then(|c| c.parse().ok())
+        && let Ok(service) = crate::services::automation::list::Automations::new(&state)
+        && let Ok(Some(input)) = service.channel_turn(channel).await
+        && session.provider.as_deref() == Some(&input.provider)
+    {
+        input.origins
+    } else {
+        Vec::new()
+    };
+    let record_stop = async || {
+        if !origins.is_empty()
+            && let Err(error) =
+                crate::services::automation::stop::user_stopped(pool, "dashboard", &origins).await
+        {
+            tracing::warn!(%error, "dashboard stop was not saved");
+        }
+    };
     let reply = |status: StatusCode, details, agent_id, session_key, success| {
         let ok = status.is_success();
         (
@@ -59,6 +82,9 @@ pub async fn stop_agent_turn(
                 Some("recorded" | "already_recorded") => StatusCode::OK,
                 _ => StatusCode::CONFLICT,
             };
+            if body["intent"] == "recorded" && body["delivery"] == "sent" {
+                record_stop().await;
+            }
             body["queue_preserved"] = json!(true);
             body["turn_completed_at"] = serde_json::Value::Null;
             return reply(status, body, id, session.session_key.clone(), "stopping");
@@ -111,5 +137,8 @@ pub async fn stop_agent_turn(
         &format!("사용자가 {id} 에이전트 턴 수동 중단"),
     )
     .await;
+    if status.is_success() {
+        record_stop().await;
+    }
     reply(status, details, id, session.session_key, "stopped")
 }

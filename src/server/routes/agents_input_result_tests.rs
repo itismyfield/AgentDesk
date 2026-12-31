@@ -1206,7 +1206,8 @@ async fn remote_delegation(stop: bool) {
         let origin = DelegationOrigin::parse(direct["origin_id"].as_str().unwrap()).unwrap();
         let (click, route) = parse_click(&Click::Stop.custom_id(&origin)).unwrap();
         let target = route.resolve(Some(&pool)).await.unwrap();
-        let owner = Actor::for_card_click(None, Some(7), 7, 7_340_822, None);
+        let owner =
+            Actor::for_card_click(None, Some(7), 7, 7_340_822, None).with_restart_permission(true);
         let press = || {
             with_scoped_for_tests(
                 port,

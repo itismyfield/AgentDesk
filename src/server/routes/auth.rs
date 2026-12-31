@@ -186,6 +186,9 @@ async fn run_with_request_principal(
     next.run(req).await
 }
 
+#[derive(Clone, Copy)]
+pub struct DashboardAction;
+
 pub async fn auth_middleware(
     State(state): State<AppState>,
     req: axum::extract::Request,
@@ -227,6 +230,32 @@ pub async fn auth_middleware(
             Json(json!({"error":"forbidden","code":"cluster_setup_not_allowed"})),
         )
             .into_response();
+    }
+    let mut req = req;
+    let forwarded = crate::services::session_forwarding::is_forwarded_request(&headers);
+    let operator = if forwarded {
+        strength == AuthStrength::ServerAdmin
+            && headers
+                .get("x-agentdesk-dashboard-action")
+                .is_some_and(|v| v == "1")
+    } else {
+        headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|origin| {
+                (is_loopback_peer(peer)
+                    && crate::utils::loopback_url::is_loopback_url(
+                        origin,
+                        Some(state.config.server.port),
+                    ))
+                    || (strength == AuthStrength::ServerAdmin
+                        && headers
+                            .get("sec-fetch-site")
+                            .is_some_and(|v| v == "same-origin"))
+            })
+    };
+    if operator && !headers.contains_key("x-agent-id") && !headers.contains_key("x-channel-id") {
+        req.extensions_mut().insert(DashboardAction);
     }
     run_with_request_principal(req, next, strength).await
 }

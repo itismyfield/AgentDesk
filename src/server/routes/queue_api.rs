@@ -53,6 +53,7 @@ pub async fn cancel_turn(
     headers: HeaderMap,
     Path(channel_id): Path<String>,
     Query(query): Query<CancelTurnQuery>,
+    principal: Option<axum::Extension<crate::api_caller_observability::RequestPrincipal>>,
     body: Bytes,
 ) -> AppResult<Reply> {
     let parsed = serde_json::from_slice::<Value>(&body).unwrap_or_default();
@@ -68,12 +69,14 @@ pub async fn cancel_turn(
     let fence = StopFence::from_body(&body).map_err(AppError::bad_request)?;
     let until = forwarded_discord_stop(&headers, &parsed, force || fence.is_some());
     use crate::services::automation::list::{Automations, LiveInputKind};
-    let stopped_input = if let (Some(_), Some(user), Ok(channel), Ok(service)) = (
-        until,
-        parsed["discord_user"].as_u64().filter(|id| *id != 0),
-        channel_id.parse::<u64>(),
-        Automations::new(&state),
-    ) {
+    let stopped_input = if until.is_some()
+        && principal.is_some_and(|p| {
+            p.auth_strength == crate::api_caller_observability::AuthStrength::ServerAdmin
+        })
+        && let Some(user) = parsed["discord_user"].as_u64().filter(|id| *id != 0)
+        && let Ok(channel) = channel_id.parse::<u64>()
+        && let Ok(service) = Automations::new(&state)
+    {
         service
             .local_inputs(Some(channel))
             .await
@@ -119,6 +122,7 @@ pub async fn cancel_turn(
     };
     if let Some((user, input)) = stopped_input
         && response["ok"] == true
+        && response["already_absent"] != true
         && response["intent"] != "already_recorded"
         && response["delivery"].as_str().is_none_or(|d| d == "sent")
     {

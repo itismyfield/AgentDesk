@@ -13,7 +13,11 @@ const ROUNDS: usize = 3;
 const SETTLE: Duration = Duration::from_secs(1);
 const END_UNRECORDED: &str = "delegation_execution_unconfirmed";
 
-pub async fn user_stopped(pool: &sqlx::PgPool, user: u64, origins: &[String]) -> Result<()> {
+pub async fn user_stopped(
+    pool: &sqlx::PgPool,
+    user: impl std::fmt::Display,
+    origins: &[String],
+) -> Result<()> {
     if let Some(origin) = origins.iter().find(|s| s.starts_with("routine:")) {
         let config = crate::config::snapshot();
         let timezone = config

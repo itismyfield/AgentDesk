@@ -71,6 +71,7 @@ async fn manual_run_history_records_processing_node_pg() {
     let node = "fixture-manual-instance";
     let state = routine_api_state(&pool, root.path(), Some(node));
     let response = run_routine_now(
+        None,
         State(state.clone()),
         Path(routine.id.clone()),
         Default::default(),
@@ -338,6 +339,7 @@ async fn i8117_due_and_manual_store_without_diagnostic_wire_pg() {
         if manual {
             let state = routine_api_state(&pool, root.path(), None);
             let response = crate::server::routes::routines::run_routine_now(
+                None,
                 axum::extract::State(state),
                 axum::extract::Path(routine.id.clone()),
                 Default::default(),

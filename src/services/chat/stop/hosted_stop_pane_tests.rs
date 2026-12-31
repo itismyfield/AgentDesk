@@ -39,7 +39,7 @@ fn a_cancelled_turn_is_released_only_once_its_core_session_ended() {
             for live in [true, false] {
                 core.world().sessions[0].live = live;
                 let released = runtime.block_on(async {
-                    let reply = run_slash_stop(shared, provider, channel).await;
+                    let reply = run_slash_stop(shared, provider, channel, 101).await;
                     reply.finish(shared, provider, channel).await;
                     shared
                         .mailbox(channel)
@@ -82,14 +82,14 @@ fn a_finished_hosted_turn_answers_a_stop_once_a_passing_transition_ends() {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 drop(transition);
             };
-            tokio::join!(run_slash_stop(shared, provider, channel), ended).0
+            tokio::join!(run_slash_stop(shared, provider, channel, 101), ended).0
         });
 
         assert_eq!(reply.text(), "중지할 활성 턴이 없어요.");
         assert_eq!(case.escapes(), 0);
 
         *FINAL_HOOK_DURING_STOP.lock().unwrap() = Some(case.owner.logical_key.clone());
-        let reply = runtime.block_on(run_slash_stop(shared, provider, channel));
+        let reply = runtime.block_on(run_slash_stop(shared, provider, channel, 101));
         assert_eq!(reply.text(), "중지할 활성 턴이 없어요.");
         assert_eq!(case.escapes(), 0);
     });
@@ -160,8 +160,12 @@ fn claude_stop_escapes_a_foreground_command_past_its_hook_lease() {
                 }));
             }
             let _registry = case.rig.register();
-            let reply =
-                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            let reply = runtime.block_on(run_slash_stop(
+                &case.shared,
+                &case.provider,
+                case.channel,
+                101,
+            ));
             runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
             assert_eq!(case.escapes(), expected, "{name} background={background}");
         }
@@ -186,8 +190,12 @@ fn claude_stop_escapes_a_turn_thinking_past_its_last_record_until_its_stop_hook(
             let later = chrono::Duration::seconds(idle_secs);
             activity::advance_clock_for_tests(&case.owner.logical_key, later);
             let _registry = case.rig.register();
-            let reply =
-                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            let reply = runtime.block_on(run_slash_stop(
+                &case.shared,
+                &case.provider,
+                case.channel,
+                101,
+            ));
             runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
             assert_eq!(case.escapes(), expected, "{hooks:?}");
         }
@@ -235,8 +243,12 @@ fn claude_stop_keeps_its_turn_across_records_appended_during_the_host_identity_c
                 let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
                 writeln!(file, "{}", row()).unwrap();
             }));
-            let reply =
-                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            let reply = runtime.block_on(run_slash_stop(
+                &case.shared,
+                &case.provider,
+                case.channel,
+                101,
+            ));
             let sent = reply.text() == HostedStop::Requested(HostedDelivery::Sent).reply();
             runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
             observed.push((name, case.escapes(), sent));

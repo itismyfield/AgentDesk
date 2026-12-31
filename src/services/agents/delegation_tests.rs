@@ -191,6 +191,7 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
     );
     let control = FakeControl::default();
     let actor = Actor {
+        restart_allowed: false,
         owner: Some(7),
         user: 7,
         channel: 7_100_001,
@@ -316,6 +317,7 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
     let control = FakeControl::default();
     let press = |click, user, channel| {
         let actor = Actor {
+            restart_allowed: false,
             owner: Some(7),
             user,
             channel,
