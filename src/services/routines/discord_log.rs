@@ -55,7 +55,7 @@ impl<'a> RoutineLogSubject<'a> {
             store: thread.then_some(store),
             attention,
             routine_id: &routine.id,
-            routine_name: &routine.name,
+            routine_name: presentation::public_name(routine),
             agent_id: routine.agent_id.as_deref(),
             thread_id: id.filter(|_| thread),
         }

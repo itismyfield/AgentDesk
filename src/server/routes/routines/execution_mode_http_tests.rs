@@ -980,7 +980,7 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
     let state = conditional_state(pool.clone(), dir.path());
     let store = super::helpers::routine_store(&state).unwrap();
     let app = conditional_router(state);
-    let mut body = json!({"agent_id":"prompt-agent","prompt":"Review checklist","schedule":"@every 10m","execution_mode":"thread","provider":"codex"});
+    let mut body = json!({"agent_id":"prompt-agent","prompt":"Review checklist","post_prompt":false,"schedule":"@every 10m","execution_mode":"thread","provider":"codex"});
     let (status, refused) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
     assert_eq!(
@@ -1012,7 +1012,7 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
     let claimed = store.claim_run_now(id).await.unwrap().unwrap();
     let mock=MockDiscord::start_with(Arc::new(|method,path| {
         if *method == axum::http::Method::POST && path == format!("/api/v10/channels/{PROMPT_AGY}/threads") {
-            Some((200,json!({"id":PROMPT_THREAD.to_string(),"type":11,"name":"Review checklist","guild_id":"1234","parent_id":PROMPT_AGY.to_string()})))
+            Some((200,json!({"id":PROMPT_THREAD.to_string(),"type":11,"name":"알림","guild_id":"1234","parent_id":PROMPT_AGY.to_string()})))
         } else { Some((404,json!({"message":"unexpected fixture route"}))) }
     })).await;
     let port = PromptInputProbe::new(mock.http.clone(), ("antigravity", PROMPT_AGY, true));
@@ -1034,6 +1034,17 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
         [format!("POST /api/v10/channels/{PROMPT_AGY}/threads")]
     );
     assert!(mock.calls_for(PROMPT_CLAUDE).is_empty());
+    let request = &mock.requests_for(PROMPT_AGY)[0];
+    let body: Value = serde_json::from_str(request.splitn(3, ' ').nth(2).unwrap()).unwrap();
+    assert_eq!(body["name"], "알림");
+    {
+        let notices = port.payloads.lock().unwrap();
+        let [RoutineNotice::Card(card)] = notices.as_slice() else {
+            panic!("expected one reminder card");
+        };
+        assert_eq!(card.name, "알림");
+        assert!(card.description.is_none() && card.detection.is_none());
+    }
     assert_eq!(*port.notices.lock().unwrap(), [PROMPT_THREAD]);
     {
         let starts = port.starts.lock().unwrap();
@@ -1055,6 +1066,11 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
     }
     pool.close().await;
     db.drop().await;
+    let route = ("claude", PROMPT_CLAUDE, false);
+    assert_eq!(
+        thread_prompt_lands(route, 8484177, None, 403, None, None, true).await,
+        None
+    );
 }
 
 async fn thread_prompt_lands(
@@ -1251,7 +1267,7 @@ async fn prompt_follows_the_registered_channel_when_the_thread_has_another_paren
 async fn thread_permission_denial_ends_the_attempt_without_parent_delivery_pg() {
     let route = ("claude", PROMPT_CLAUDE, false);
     let daily = Some("@every 1d");
-    for (schedule, pause) in [(daily, false), (daily, true), (None, false), (None, true)] {
+    for (schedule, pause) in [(daily, false), (daily, true), (None, false)] {
         let landed = thread_prompt_lands(route, 8484176, None, 403, None, schedule, pause).await;
         assert_eq!(landed, None);
     }
