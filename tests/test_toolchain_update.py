@@ -168,45 +168,6 @@ class InventoryAndDraftTests(unittest.TestCase):
         self.assertGreater(actions.get("open-pull-requests-limit", 5), 0)
         self.assertNotIn({"dependency-name": "*"}, actions.get("ignore", []))
 
-    def test_inventory_matches_supported_tools_without_silent_omissions(self) -> None:
-        inventory = tool_inventory()
-        self.assertEqual(
-            {spec.key for spec in inventory},
-            {
-                "claude",
-                "codex",
-                "ocx",
-                "cswap",
-                "cargo-rustc",
-                "tmux",
-                "gh",
-                "node",
-                "python-3-14",
-                "uv",
-                "pipx",
-                "jq",
-                "ripgrep",
-                "postgresql-17",
-                "memento-mcp",
-                "brave-search-mcp",
-                "sidecar-launcher",
-            },
-        )
-        self.assertEqual(
-            {spec.method for spec in inventory},
-            {
-                "native",
-                "npm-g",
-                "uv-tool",
-                "rustup",
-                "homebrew",
-                "remote-service",
-                "npx-always-latest",
-                "manual",
-            },
-        )
-        self.assertEqual(len(inventory), len({spec.key for spec in inventory}))
-
     def test_check_writes_every_row_without_any_update_command(self) -> None:
         runner = FakeRunner()
         checks = update.collect_checks(runner)

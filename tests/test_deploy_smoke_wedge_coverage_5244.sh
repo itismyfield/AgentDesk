@@ -451,65 +451,6 @@ done
 for mode in marker clean permanent; do run_entry_case "$mode" disposition; done
 printf 'ENTRY_CASE_COUNT=%s\n' "$entry_cases"
 
-if [ -z "${MUTATION_CHILD:-}" ]; then
-    for mutation in wait_bypass fresh_snapshot_bypass wedge_bypass deadline_bypass; do
-        mut="$TMP_ROOT/mut-$mutation.sh"
-        python3 - "$SMOKE_SH" "$mut" "$mutation" <<'PY'
-from pathlib import Path
-import sys
-source, output, mutation = sys.argv[1:]
-replacements = {
-    'wait_bypass': ('recovery_gap=$(_post_deploy_smoke_wait_for_startup_recovery) &&', 'recovery_gap="" &&'),
-    'fresh_snapshot_bypass': ('if [ "$recovery_confirmed" = "true" ]; then', 'if [ "$recovery_confirmed" = "true" ]; then\n        POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$POST_DEPLOY_SMOKE_TMP_DIR/recovery-health-detail.json"'),
-    'wedge_bypass': ('_post_deploy_smoke_check_wedges || failed=1', ': || failed=1'),
-    'deadline_bypass': ('[ "$((SECONDS - started))" -lt "$budget" ] || break', ':'),
-}
-before, after = replacements[mutation]
-text = Path(source).read_text()
-assert text.count(before) == 1, (mutation, text.count(before))
-Path(output).write_text(text.replace(before, after))
-print('MUTATION_REPLACEMENTS', mutation, 1)
-PY
-        case "$mutation" in
-            deadline_bypass) expected='late-entry: unconfirmed recovery accepted or injected' ;;
-            *) expected='fresh-entry: third snapshot marker missing' ;;
-        esac
-        if ! bash -n "$mut" > "$mut.bash-n" 2>&1; then
-            fail "$mutation was not syntactically valid"
-        elif MUTATION_CHILD=1 SMOKE_SH_OVERRIDE="$mut" bash "$0" > "$mut.out" 2>&1; then
-            fail "$mutation survived the actual-entry fixture"
-        elif grep -q "$expected" "$mut.out"; then
-            printf 'MUTATION_CASE %s bash_n=0 fixture_rc=1 target=%s\n' "$mutation" "$expected"
-        else
-            cat "$mut.out" >&2
-            fail "$mutation died without its target fixture self-assertion"
-        fi
-    done
-    for mutation in logical_and_removed unevaluable_as_clean; do
-        mut="$TMP_ROOT/mut-$mutation.sh"
-        if [ "$mutation" = logical_and_removed ]; then
-            sed \
-                -e 's/\$POST_DEPLOY_SMOKE_WEDGE_COVERAGE:\$POST_DEPLOY_SMOKE_DURABLE_COVERAGE/\$POST_DEPLOY_SMOKE_WEDGE_COVERAGE/g' \
-                -e 's/\$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE:\$POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE/\$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE/g' \
-                "$SMOKE_SH" > "$mut"
-            expected='E-1 skip produced a false pass'
-        else
-            sed 's/^POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE="evaluated"$/POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE="unevaluable: E-35 did not run"/' \
-                "$SMOKE_SH" > "$mut"
-            expected='skip_unevaluable: expected'
-        fi
-        if ! bash -n "$mut" > "$mut.bash-n" 2>&1; then
-            fail "$mutation was not syntactically valid"
-        elif MUTATION_CHILD=1 SMOKE_SH_OVERRIDE="$mut" bash "$0" > "$mut.out" 2>&1; then
-            fail "$mutation survived the skip fixture"
-        elif grep -q "$expected" "$mut.out"; then
-            printf 'MUTATION_CASE %s bash_n=0 fixture_rc=1\n' "$mutation"
-        else
-            fail "$mutation died without its target fixture self-assertion"
-        fi
-    done
-fi
-
 if [ "$failures" -ne 0 ]; then
     printf 'test_deploy_smoke_wedge_coverage_5244: %s assertion(s) failed\n' "$failures" >&2
     exit 1

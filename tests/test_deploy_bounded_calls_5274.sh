@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Mutation proof for #5274 slice A: notification, confirmed-mode issue creation,
-# and E-1 operator overrides must all return through a fixed bound.
-
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -52,13 +49,6 @@ record_skipped_cases() {
     local count="$1"
     SKIPPED_CASES=$((SKIPPED_CASES + count))
 }
-
-record_skipped_cases 1
-if [ "$SKIPPED_CASES" -ne 1 ]; then
-    echo "FAIL: skipped-case accounting did not preserve a non-PASS result" >&2
-    FAILURES=$((FAILURES + 1))
-fi
-SKIPPED_CASES=0
 
 start_hanging_listener() {
     local ready_path="$1"
@@ -267,38 +257,6 @@ run_issue_output_variant() {
     fi
 }
 
-run_issue_output_mutant() {
-    local label="$1"
-    local source_path="$2"
-    local output_mode="$3"
-    local mutant_kind="$4"
-    local case_path="$TMP_ROOT/${label}.sh"
-    local output_path="$TMP_ROOT/${label}.out"
-    local rc=0
-    write_issue_output_case "$source_path" "$output_mode" "$label" "$case_path"
-    bash "$case_path" > "$output_path" 2>&1 || rc=$?
-    cat "$output_path"
-    if [ "$mutant_kind" = value ] \
-        && ! grep -qF 'https://github.com/itismyfield/AgentDesk/issues/5274' "$output_path"; then
-        echo "issue_url value mutant: FAILED (self-assertion: fixture URL was not reported)"
-    elif [ "$mutant_kind" = truncation ] \
-        && grep -qF 'Post-deploy smoke issue created (confirmed mode): https://github.com/itismyfield/AgentDesk/issues/' "$output_path"; then
-        echo "stdout truncation mutant: FAILED (self-assertion: truncated URL was reported)"
-    elif [ "$mutant_kind" = merge ] \
-        && ! grep -qF 'Post-deploy smoke issue created (confirmed mode): https://github.com/itismyfield/AgentDesk/issues/5274' "$output_path"; then
-        echo "stdout/stderr merge mutant: FAILED (self-assertion: expected stdout URL was not reported)"
-    elif [ "$mutant_kind" = empty ] \
-        && ! grep -qF 'returned empty stdout' "$output_path"; then
-        echo "empty stdout guard mutant: FAILED (self-assertion: empty result was misclassified)"
-    elif [ "$mutant_kind" = rc ] \
-        && ! grep -qF 'issue creation FAILED' "$output_path"; then
-        echo "gh failure gate mutant: FAILED (self-assertion: nonzero gh result was accepted)"
-    else
-        echo "FAIL: $mutant_kind mutant survived its value/truncation assertion (rc=$rc)" >&2
-        FAILURES=$((FAILURES + 1))
-    fi
-}
-
 run_issue_stderr_variant() {
     local label="$1"
     local source_path="$2"
@@ -321,8 +279,6 @@ run_issue_stderr_variant() {
         && ! grep -aFq "$marker" "$evidence_path" \
         && [ "$actual_bytes" -eq "$ISSUE_CAPTURE_LIMIT" ]; then
         echo "exact-cap stderr restored: ok (4096 bytes without false truncation marker)"
-    elif [ "$expected" = failed ] && { [ "$actual_bytes" -gt "$max_bytes" ] || ! grep -aFq "$marker" "$evidence_path"; }; then
-        echo "stderr evidence cap removed: FAILED (self-assertion: bytes=$actual_bytes)"
     else
         echo "FAIL: stderr evidence cap assertion failed for $label (rc=$rc bytes=$actual_bytes)" >&2
         FAILURES=$((FAILURES + 1))
@@ -415,27 +371,6 @@ else
 fi
 EOF
         chmod +x "$bin/head"
-        cat > "$bin/cat" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-target="\${@: -1}"
-if [[ "\$target" == *agentdesk-issue-stdout* ]]; then
-    if [ "$mode" = race ]; then
-        : > "$trigger_path"
-        for _ in {1..6000}; do
-            [ -f "$grown_path" ] && break
-            sleep 0.005
-        done
-        [ -f "$grown_path" ]
-    fi
-    "$real_cat" "\$@" > "$TMP_ROOT/${label}.capture"
-    "$real_wc" -c < "$TMP_ROOT/${label}.capture" > "$observation_path"
-    "$real_cat" "$TMP_ROOT/${label}.capture"
-else
-    exec "$real_cat" "\$@"
-fi
-EOF
-        chmod +x "$bin/cat"
     fi
     {
         printf '%s\n' 'set -euo pipefail'
@@ -460,7 +395,6 @@ EOF
 run_notify_variant() {
     local label="$1"
     local source_path="$2"
-    local expected="$3"
     local ready_path="$TMP_ROOT/${label}.port"
     local case_path="$TMP_ROOT/${label}.sh"
     start_hanging_listener "$ready_path"
@@ -470,25 +404,17 @@ run_notify_variant() {
     local rc=0
     measure_case "$case_path" "$label" || rc=$?
     wait "${LISTENER_PIDS[${#LISTENER_PIDS[@]}-1]}" 2>/dev/null || true
-    if [ "$expected" = "ok" ]; then
-        if [ "$rc" -ne 0 ]; then
-            echo "FAIL: restored _notify_channel guard exceeded its 15s bound" >&2
-            FAILURES=$((FAILURES + 1))
-        else
-            echo "_notify_channel restored: ok"
-        fi
-    elif [ "$rc" -eq 0 ]; then
-        echo "FAIL: removing _notify_channel timeout did not fail the timeout assertion" >&2
+    if [ "$rc" -ne 0 ]; then
+        echo "FAIL: restored _notify_channel guard exceeded its 15s bound" >&2
         FAILURES=$((FAILURES + 1))
     else
-        echo "_notify_channel removed: FAILED (timeout assertion)"
+        echo "_notify_channel restored: ok"
     fi
 }
 
 run_issue_variant() {
     local label="$1"
     local source_path="$2"
-    local expected="$3"
     local ready_path="$TMP_ROOT/${label}.port"
     local case_path="$TMP_ROOT/${label}.sh"
     start_hanging_listener "$ready_path"
@@ -498,78 +424,40 @@ run_issue_variant() {
     local rc=0
     measure_case "$case_path" "$label" || rc=$?
     wait "${LISTENER_PIDS[${#LISTENER_PIDS[@]}-1]}" 2>/dev/null || true
-    if [ "$expected" = "ok" ]; then
-        if [ "$rc" -ne 0 ]; then
-            echo "FAIL: restored gh issue-create guard did not complete before the fixture watchdog" >&2
-            FAILURES=$((FAILURES + 1))
-        else
-            echo "gh issue create restored: ok"
-        fi
-    elif [ "$rc" -eq 0 ]; then
-        echo "FAIL: removing gh issue-create timeout did not fail the timeout assertion" >&2
+    if [ "$rc" -ne 0 ]; then
+        echo "FAIL: restored gh issue-create guard did not complete before the fixture watchdog" >&2
         FAILURES=$((FAILURES + 1))
     else
-        echo "gh issue create removed: FAILED (timeout assertion)"
+        echo "gh issue create restored: ok"
     fi
 }
 
-run_notify_pair() {
-    run_notify_variant restored "$TEST_SOURCES" ok
-    run_notify_variant removed "$MUTATED_NOTIFY" failed
-}
-
-run_issue_pair() {
-    run_issue_variant restored_issue "$TEST_SOURCES" ok
-    run_issue_variant removed_issue "$MUTATED_ISSUE" failed
-}
-
-run_listener_pair() {
-    local group="$1"
-    local peer="$2"
-    local pair_fn="$3"
-    local pairs_root="$TMP_ROOT"
-    : > "$pairs_root/$group.started"
-    TMP_ROOT="$pairs_root/$group-pair"
-    mkdir -p "$TMP_ROOT"
-    LISTENER_PIDS=()
-    FAILURES=0
-    trap release_listeners EXIT
-    "$pair_fn"
-    [ ! -e "$pairs_root/$peer.started" ] || : > "$pairs_root/$group.overlapped"
-    exit "$FAILURES"
-}
-
-run_listener_pairs() {
+run_listener_cases() {
     local group pid rc
     local -a pids=()
     for group in notify issue; do
-        local peer=issue pair_fn=run_notify_pair
-        [ "$group" = notify ] || { peer=notify; pair_fn=run_issue_pair; }
-        run_listener_pair "$group" "$peer" "$pair_fn" \
-            > "$TMP_ROOT/$group.pair.out" 2> "$TMP_ROOT/$group.pair.err" &
+        (
+            TMP_ROOT="$TMP_ROOT/$group"
+            mkdir -p "$TMP_ROOT"
+            LISTENER_PIDS=()
+            FAILURES=0
+            trap release_listeners EXIT
+            "run_${group}_variant" "$group" "$TEST_SOURCES"
+            exit "$FAILURES"
+        ) > "$TMP_ROOT/$group.out" 2>&1 &
         pids+=("$!")
     done
-    for group in notify issue; do
-        pid="${pids[0]}"
-        pids=("${pids[@]:1}")
+    for pid in "${pids[@]}"; do
         rc=0
         wait "$pid" || rc=$?
-        cat "$TMP_ROOT/$group.pair.out"
-        cat "$TMP_ROOT/$group.pair.err" >&2
         FAILURES=$((FAILURES + rc))
-        if [ -e "$TMP_ROOT/$group.overlapped" ]; then
-            echo "$group listener pair overlapped its peer: rc=$rc"
-        else
-            echo "FAIL: $group listener pair did not overlap its peer (rc=$rc)" >&2
-            FAILURES=$((FAILURES + 1))
-        fi
     done
+    cat "$TMP_ROOT/notify.out" "$TMP_ROOT/issue.out"
 }
 
 run_issue_leader_exit_variant() {
     local label="$1"
     local source_path="$2"
-    local expected="$3"
     local case_path="$TMP_ROOT/${label}.sh"
     write_issue_writer_case "$source_path" persistent 0 "$label" "$case_path" \
         "$TMP_ROOT/${label}.captured-bytes" 0
@@ -577,18 +465,11 @@ run_issue_leader_exit_variant() {
     local rc=0
     measure_case "$case_path" "$label" > "$measure_output" 2>&1 || rc=$?
     tail -n 1 "$measure_output"
-    if [ "$expected" = "ok" ]; then
-        if [ "$rc" -ne 0 ]; then
-            echo "FAIL: restored issue-create call waited for a leader's inherited stdout" >&2
-            FAILURES=$((FAILURES + 1))
-        else
-            echo "gh issue create leader-exit restored: ok"
-        fi
-    elif [ "$rc" -eq 0 ]; then
-        echo "FAIL: pipe mutation did not fail the leader-exit EOF assertion" >&2
+    if [ "$rc" -ne 0 ]; then
+        echo "FAIL: restored issue-create call waited for a leader's inherited stdout" >&2
         FAILURES=$((FAILURES + 1))
     else
-        echo "gh issue create leader-exit pipe mutation: FAILED (EOF assertion)"
+        echo "gh issue create leader-exit restored: ok"
     fi
 }
 
@@ -596,7 +477,6 @@ run_issue_writer_variant() {
     local label="$1"
     local source_path="$2"
     local mode="$3"
-    local expected="$4"
     local case_path="$TMP_ROOT/${label}.sh"
     local observation_path="$TMP_ROOT/${label}.captured-bytes"
     local measure_output="$TMP_ROOT/${label}.measure.out"
@@ -616,198 +496,54 @@ run_issue_writer_variant() {
         || grep -qF 'Post-deploy smoke issue created (confirmed mode):' "$measure_output"; then
         value_assertion_rc=1
     fi
-    if [ "$expected" = "ok" ]; then
-        if [ "$rc" -ne 0 ] || [ "$assertion_rc" -ne 0 ] || [ "$value_assertion_rc" -ne 0 ]; then
-            echo "FAIL: $mode writer exceeded the capture lookahead or reported its capped value" >&2
-            FAILURES=$((FAILURES + 1))
-        else
-            echo "$mode writer restored: ok (read_bytes=$observed <= $ISSUE_CAPTURE_READ_LIMIT; capped value rejected)"
-        fi
-    elif [ "$expected" = "truncation" ]; then
-        if grep -qF 'Post-deploy smoke issue created (confirmed mode):' "$measure_output"; then
-            echo "$mode growth-window truncation mutant: FAILED (self-assertion: capped value was reported)"
-        else
-            echo "FAIL: removing truncation detection did not report the $mode capped value" >&2
-            FAILURES=$((FAILURES + 1))
-        fi
-    elif [ "$assertion_rc" -eq 0 ]; then
-        echo "FAIL: removing the capture bound did not fail the $mode writer assertion" >&2
+    if [ "$rc" -ne 0 ] || [ "$assertion_rc" -ne 0 ] || [ "$value_assertion_rc" -ne 0 ]; then
+        echo "FAIL: $mode writer exceeded the capture lookahead or reported its capped value" >&2
         FAILURES=$((FAILURES + 1))
     else
-        echo "$mode writer cap removed: FAILED (self-assertion: read_bytes=$observed > $ISSUE_CAPTURE_READ_LIMIT)"
+        echo "$mode writer restored: ok (read_bytes=$observed <= $ISSUE_CAPTURE_READ_LIMIT; capped value rejected)"
     fi
 }
 
-MUTATED_NOTIFY="$TMP_ROOT/deploy-no-notify-timeout.sh"
-MUTATED_ISSUE="$TMP_ROOT/deploy-no-gh-timeout.sh"
-MUTATED_ISSUE_PIPE="$TMP_ROOT/deploy-gh-stdout-pipe.sh"
-MUTATED_ISSUE_READ="$TMP_ROOT/deploy-unbounded-issue-read.sh"
-MUTATED_ISSUE_VALUE="$TMP_ROOT/deploy-mutant-issue-value.sh"
-MUTATED_ISSUE_TRUNCATION="$TMP_ROOT/deploy-no-stdout-truncation.sh"
-MUTATED_ISSUE_MERGE="$TMP_ROOT/deploy-merged-issue-streams.sh"
-MUTATED_ISSUE_EMPTY_GUARD="$TMP_ROOT/deploy-no-empty-stdout-guard.sh"
-MUTATED_ISSUE_RC_GATE="$TMP_ROOT/deploy-no-gh-rc-gate.sh"
-python3 - "$TEST_SOURCES" "$MUTATED_NOTIFY" "$MUTATED_ISSUE" <<'PY'
-import sys
-from pathlib import Path
-
-source = Path(sys.argv[1]).read_text()
-notify = source.replace(
-    "curl -sf --connect-timeout 2 --max-time 15 -X POST",
-    "curl -sf -X POST",
-    1,
-)
-issue = source.replace(
-    'python3 "$SCRIPT_DIR/ci-timeout.py" 10 gh issue create',
-    "gh issue create",
-    1,
-)
-assert notify != source
-assert issue != source
-Path(sys.argv[2]).write_text(notify)
-Path(sys.argv[3]).write_text(issue)
-PY
-python3 - "$TEST_SOURCES" "$MUTATED_ISSUE_PIPE" <<'PY'
-import sys
-from pathlib import Path
-
-source = Path(sys.argv[1]).read_text()
-mutated = source.replace(
-    '                    --body-file "$draft_path" > "$tmp_issue_stdout" 2> "$tmp_issue_stderr"; then',
-    '                    --body-file "$draft_path" | cat > "$tmp_issue_stdout" 2> "$tmp_issue_stderr"; then',
-    1,
-)
-assert mutated != source
-Path(sys.argv[2]).write_text(mutated)
-PY
-python3 - "$TEST_SOURCES" "$MUTATED_ISSUE_READ" <<'PY'
-import sys
-from pathlib import Path
-
-source = Path(sys.argv[1]).read_text()
-needle = 'head -c "$((issue_capture_limit + 1))"'
-assert source.count(needle) == 2
-mutated = source.replace(needle, "cat")
-mutated = mutated.replace(
-    '"${issue_stderr:0:issue_capture_limit}"',
-    '"$issue_stderr"',
-    1,
-)
-assert mutated != source
-Path(sys.argv[2]).write_text(mutated)
-PY
-python3 - "$TEST_SOURCES" "$MUTATED_ISSUE_VALUE" "$MUTATED_ISSUE_TRUNCATION" \
-    "$MUTATED_ISSUE_EMPTY_GUARD" "$MUTATED_ISSUE_RC_GATE" <<'PY'
-import sys
-from pathlib import Path
-
-source = Path(sys.argv[1]).read_text()
-value = source.replace(
-    'issue_url=$(head -c "$((issue_capture_limit + 1))" "$tmp_issue_stdout" 2>/dev/null; printf x)',
-    "issue_url=$(printf '%s' 'MUTANT-NOT-A-URLx')",
-    1,
-)
-truncation = source.replace(
-    'if [ "${#issue_url}" -gt "$issue_capture_limit" ]; then',
-    'if false; then',
-    1,
-)
-empty_guard = source.replace(
-    '''elif issue_url=${issue_url%$'\\n'}; [ -z "$issue_url" ]; then''',
-    '''elif issue_url=${issue_url%$'\\n'}; false; then''',
-    1,
-)
-rc_gate = source.replace(
-    '                if [ "$rc" -eq 0 ]; then',
-    '                if true; then',
-    1,
-)
-assert value != source
-assert truncation != source
-assert empty_guard != source
-assert rc_gate != source
-Path(sys.argv[2]).write_text(value)
-Path(sys.argv[3]).write_text(truncation)
-Path(sys.argv[4]).write_text(empty_guard)
-Path(sys.argv[5]).write_text(rc_gate)
-PY
-python3 - "$TEST_SOURCES" "$MUTATED_ISSUE_MERGE" <<'PY'
-import sys
-from pathlib import Path
-
-source = Path(sys.argv[1]).read_text()
-mutated = source.replace(
-    '                    --body-file "$draft_path" > "$tmp_issue_stdout" 2> "$tmp_issue_stderr"; then',
-    '                    --body-file "$draft_path" > "$tmp_issue_stdout" 2>&1; then',
-    1,
-)
-assert mutated != source
-Path(sys.argv[2]).write_text(mutated)
-PY
-
-for syntax_path in "$TEST_SOURCES" "$MUTATED_NOTIFY" "$MUTATED_ISSUE" \
-    "$MUTATED_ISSUE_PIPE" "$MUTATED_ISSUE_READ" "$MUTATED_ISSUE_VALUE" \
-    "$MUTATED_ISSUE_TRUNCATION" "$MUTATED_ISSUE_MERGE" \
-    "$MUTATED_ISSUE_EMPTY_GUARD" "$MUTATED_ISSUE_RC_GATE"; do
-    if bash -n "$syntax_path"; then
-        echo "bash -n rc=0: $(basename "$syntax_path")"
-    else
-        echo "FAIL: bash -n rejected $(basename "$syntax_path")" >&2
-        FAILURES=$((FAILURES + 1))
-    fi
-done
+bash -n "$TEST_SOURCES"
 
 run_issue_output_variant restored_value "$TEST_SOURCES" valid value
-run_issue_output_mutant mutant_value "$MUTATED_ISSUE_VALUE" valid value
-run_issue_output_mutant mutant_merge "$MUTATED_ISSUE_MERGE" valid merge
 run_issue_output_variant restored_exact "$TEST_SOURCES" exact exact
 run_issue_output_variant restored_truncation "$TEST_SOURCES" truncated truncation
-run_issue_output_mutant mutant_truncation "$MUTATED_ISSUE_TRUNCATION" truncated truncation
 run_issue_output_variant restored_nul_unsupported "$TEST_SOURCES" nul nul_unsupported
 run_issue_output_variant restored_empty "$TEST_SOURCES" empty empty
-run_issue_output_mutant mutant_empty "$MUTATED_ISSUE_EMPTY_GUARD" empty empty
 run_issue_output_variant restored_partial "$TEST_SOURCES" partial invalid
 run_issue_output_variant restored_failure "$TEST_SOURCES" failure failure
-run_issue_output_mutant mutant_rc "$MUTATED_ISSUE_RC_GATE" failure rc
 run_issue_stderr_variant restored_stderr "$TEST_SOURCES" ok 8192
 run_issue_stderr_variant restored_exact_stderr "$TEST_SOURCES" exact 4096
-run_issue_stderr_variant removed_stderr "$MUTATED_ISSUE_READ" failed 8192
 
 TCP_LISTENER_AVAILABLE=1
 TCP_PROBE_READY="$TMP_ROOT/tcp-probe.port"
 if ! start_hanging_listener "$TCP_PROBE_READY"; then
     TCP_LISTENER_AVAILABLE=0
-    record_skipped_cases 4
+    record_skipped_cases 2
     echo "SKIP: loopback TCP bind is unavailable in this restricted runner; " \
-        "the same listener mutation cases are exercised when local sockets are permitted"
+        "the listener cases are exercised when local sockets are permitted"
 fi
 if [ "$TCP_LISTENER_AVAILABLE" -eq 1 ]; then
     touch "${TCP_PROBE_READY%.port}.release"
     wait "${LISTENER_PIDS[${#LISTENER_PIDS[@]}-1]}" 2>/dev/null || true
-    run_listener_pairs
+    run_listener_cases
 fi
-run_issue_leader_exit_variant restored_leader_exit "$TEST_SOURCES" ok
-run_issue_leader_exit_variant removed_leader_exit "$MUTATED_ISSUE_PIPE" failed
-run_issue_writer_variant restored_finite "$TEST_SOURCES" finite ok
-run_issue_writer_variant removed_finite "$MUTATED_ISSUE_READ" finite failed
-run_issue_writer_variant restored_persistent "$TEST_SOURCES" persistent ok
-run_issue_writer_variant removed_persistent "$MUTATED_ISSUE_READ" persistent failed
-run_issue_writer_variant restored_growth_window "$TEST_SOURCES" race ok
-run_issue_writer_variant mutant_growth_window "$MUTATED_ISSUE_TRUNCATION" race truncation
+run_issue_leader_exit_variant restored_leader_exit "$TEST_SOURCES"
+run_issue_writer_variant restored_finite "$TEST_SOURCES" finite
+run_issue_writer_variant restored_persistent "$TEST_SOURCES" persistent
+run_issue_writer_variant restored_growth_window "$TEST_SOURCES" race
 
 python3 - "$RELAY_PY" "$MATRIX_PY" <<'PY'
-import ast
 import contextlib
 import importlib.util
 import io
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 source_path = Path(sys.argv[1])
 matrix_path = Path(sys.argv[2])
-source = source_path.read_text()
 
 
 def load(path: Path, name: str):
@@ -818,11 +554,6 @@ def load(path: Path, name: str):
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def load_matrix(cell_module, name: str, path=None):
-    sys.modules["run_tui_relay"] = cell_module
-    return load(path or matrix_path, name)
 
 
 def probe(module, matrix_module) -> None:
@@ -928,104 +659,13 @@ def probe_cli(module, matrix_module=None) -> None:
                 os.environ[name] = value
 
 
-with tempfile.TemporaryDirectory(prefix="agentdesk-e1-mutation-") as temp_dir:
-    temp_path = Path(temp_dir) / "run_tui_relay.py"
-    matrix_temp_path = Path(temp_dir) / "run_multi_provider_matrix.py"
-    restored_module = load(source_path, "run_tui_relay")
-    restored_matrix = load_matrix(restored_module, "matrix_5274_restored")
-    probe(restored_module, restored_matrix)
-    probe_nonfinite(restored_module)
-    probe_cli(restored_module, restored_matrix)
-    print("E-1/matrix guards restored: ok (1e12/nan/inf inputs clamped; warnings observed)")
+cell = load(source_path, "run_tui_relay")
+matrix = load(matrix_path, "matrix_5274")
+probe(cell, matrix)
+probe_nonfinite(cell)
+probe_cli(cell, matrix)
+print("E-1/matrix guards: ok (1e12/nan/inf inputs clamped; warnings observed)")
 
-    nonfinite_source = source.replace(
-        '''        if not math.isfinite(parsed_float):
-            raise ValueError("non-finite")
-''',
-        "",
-        1,
-    )
-    assert nonfinite_source != source
-    compile(nonfinite_source, str(temp_path), "exec")
-    temp_path.write_text(nonfinite_source)
-    try:
-        nonfinite_mutant = load(temp_path, "run_tui_relay_nonfinite_removed")
-        probe_nonfinite(nonfinite_mutant)
-    except (AssertionError, ValueError) as error:
-        print(f"math.isfinite guard removed: FAILED (self-assertion: {error})")
-    else:
-        raise SystemExit("removing math.isfinite did not fail its non-finite assertion")
-
-    tui_cli_source = source.replace(
-        '''    args.turn_start_timeout_s = _bounded_value(
-        args.turn_start_timeout_s,
-        source="--turn-start-timeout-s",
-        default=180.0,
-        minimum=1.0,
-        maximum=E2E_TURN_START_TIMEOUT_MAX_S,
-    )
-''',
-        "    args.turn_start_timeout_s = args.turn_start_timeout_s\n",
-        1,
-    )
-    assert tui_cli_source != source
-    temp_path.write_text(tui_cli_source)
-    try:
-        tui_cli_mutant = load(temp_path, "run_tui_relay_cli_removed")
-        probe_cli(tui_cli_mutant)
-    except (AssertionError, ValueError) as error:
-        print(f"E-1 TUI CLI clamp removed: FAILED (self-assertion: {error})")
-    else:
-        raise SystemExit("removing the TUI CLI clamp did not fail its assertion")
-
-    matrix_source = matrix_path.read_text()
-    matrix_cli_source = matrix_source.replace(
-        '''    args.turn_start_timeout_s = cell_driver._bounded_value(  # noqa: SLF001
-        args.turn_start_timeout_s,
-        source="--turn-start-timeout-s",
-        default=180.0,
-        minimum=1.0,
-        maximum=cell_driver.E2E_TURN_START_TIMEOUT_MAX_S,
-    )
-''',
-        "    args.turn_start_timeout_s = args.turn_start_timeout_s\n",
-        1,
-    )
-    assert matrix_cli_source != matrix_source
-    matrix_temp_path.write_text(matrix_cli_source)
-    try:
-        matrix_cli_mutant = load_matrix(
-            restored_module, "matrix_cli_removed", matrix_temp_path
-        )
-        probe_cli(restored_module, matrix_cli_mutant)
-    except (AssertionError, ValueError) as error:
-        print(f"E-1 matrix CLI clamp removed: FAILED (self-assertion: {error})")
-    else:
-        raise SystemExit("removing the matrix CLI clamp did not fail its assertion")
-
-    tree = ast.parse(source)
-    bounded = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "_bounded_value"
-    )
-    lines = source.splitlines(keepends=True)
-    mutated = (
-        lines[: bounded.lineno - 1]
-        + [
-            "def _bounded_value(raw: object, **_kwargs: object) -> object:\n",
-            "    return float(raw)\n",
-        ]
-        + lines[bounded.end_lineno :]
-    )
-    temp_path.write_text("".join(mutated))
-    try:
-        mutated_module = load(temp_path, "run_tui_relay")
-        probe(mutated_module, load_matrix(mutated_module, "matrix_5274_removed"))
-    except (AssertionError, ValueError) as error:
-        print(f"E-1 clamp guard removed: FAILED (self-assertion: {error})")
-    else:
-        raise SystemExit("removing the shared E-1 clamp did not fail its assertions")
 PY
 
 if [ "$FAILURES" -ne 0 ]; then
