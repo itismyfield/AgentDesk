@@ -414,20 +414,21 @@ async fn publish_card(
     if controls && bot.is_some_and(|name| !bot_http::bot_names_match(provider, name)) {
         return Err(PostError::InteractiveBotMismatch);
     }
-    let keep = async |message: u64| {
+    let keep = async |message: u64, fragments: &[i64]| {
         let shown = resend.is_none().then_some(cards::Shown {
             kind: if controls { "card" } else { "view" },
             view: if fallback { "text" } else { "card" },
             until,
         });
         let at = (id.get(), (parent != id).then_some(parent.get()), message);
-        let kept = cards::keep(
+        let kept = cards::keep_fragments(
             pool,
             token,
             at,
             (agent, provider),
             surface.snapshot(),
             shown,
+            fragments,
         );
         matches!(kept.await, Ok(true))
     };
@@ -443,7 +444,7 @@ async fn publish_card(
                 }
                 dispatch_channel_files(http, id, json!(rendered.message), files).await?
             };
-            if !keep(message.id.get()).await {
+            if !keep(message.id.get(), &[]).await {
                 if controls
                     && resend.is_none()
                     && let Ok(closed) = surface.card(token, 0, Phase::Disabled)
@@ -458,21 +459,26 @@ async fn publish_card(
                 }
                 return Err(Code::SERVICE_UNAVAILABLE.into());
             }
-            ids.push(message.id.to_string());
+            ids.push(message.id.get());
+        }
+        Err(reason) if controls && !crate::config::snapshot().is_some_and(|c| c.mobile.cards) => {
+            return Err(PostError::Invalid(reason));
         }
         Err(_) => {
             for content in surface.fallback().map_err(PostError::Invalid)? {
                 let body = json!({"content":content,"allowed_mentions":{"parse":[]}});
-                ids.push(send(body).await?.id.to_string());
+                ids.push(send(body).await?.id.get());
             }
-            let Some(first) = ids.first().and_then(|id| id.parse().ok()) else {
+            let Some((first, rest)) = ids.split_first() else {
                 return Err(Code::BAD_REQUEST.into());
             };
-            if resend.is_none() && !keep(first).await {
+            let fragments: Vec<i64> = rest.iter().map(|id| *id as i64).collect();
+            if resend.is_none() && !keep(*first, &fragments).await {
                 return Err(Code::SERVICE_UNAVAILABLE.into());
             }
         }
     }
+    let ids: Vec<_> = ids.into_iter().map(|id| id.to_string()).collect();
     tracing::info!(
         channel = id.get(),
         parent = parent.get(),
@@ -535,7 +541,12 @@ pub(super) async fn auto_continue(
         .inspect_err(|error| tracing::warn!(%error, "automatic continuation unavailable"))
         .ok()??;
     let http = bot_http::bot(&shared.http);
-    tokio::spawn(async move { resume(&pool, http.as_deref(), &token, &shared.http).await });
+    tokio::spawn(async move {
+        resume(&pool, http.as_deref(), &token, &shared.http, |channel| {
+            shared.delivery_ready(channel)
+        })
+        .await
+    });
     Some(())
 }
 
@@ -842,6 +853,7 @@ struct Card {
     channel_id: i64,
     card_message_id: i64,
     revision: i64,
+    displayed_revision: i64,
     snapshot: Value,
     closed: bool,
     pending: Option<Value>,
@@ -857,14 +869,15 @@ async fn resume(
     http: Option<&Http>,
     token: &str,
     cache: &RuntimeHttpCache,
+    delivery_ready: impl Fn(ChannelId) -> bool,
 ) -> Result<bool, Error> {
     let read = || {
-        sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,snapshot,
+        sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,displayed_revision,snapshot,
         status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
         delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
         pending_payload->>'refused' AS refused, COALESCE(pending_payload ? 'auto_continue',false) AS automatic,
         pending_payload->>'restored_notice' AS restored_notice,kind IS NOT NULL AS app,discord_view
-        FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision<revision AND expires_at>now()")
+        FROM discord_chat_cards WHERE card_token=$1 AND (delivery_state='pending' OR displayed_revision<revision) AND expires_at>now()")
         .bind(token).fetch_optional(pool)
     };
     let Some(mut card) = read().await? else {
@@ -872,6 +885,7 @@ async fn resume(
     };
     let edit = async |card: &Card| {
         if let Some(http) = http
+            && card.displayed_revision < card.revision
             && let Err(error) = project(pool, http, token, card, cache).await
         {
             tracing::warn!(%error,"card edit deferred");
@@ -879,9 +893,20 @@ async fn resume(
     };
     if let Some(body) = card.pending.take() {
         let channel = ChannelId::new(card.channel_id as u64);
-        if let Some(id) = body["input_id"].as_u64()
-            && eligible(cache, channel, id).await.is_none()
-        {
+        if !delivery_ready(channel) {
+            edit(&card).await;
+            return Ok(true);
+        }
+        let stale = if let Some(id) = body["input_id"].as_u64() {
+            eligible(cache, channel, id).await.is_none()
+        } else {
+            false
+        };
+        if !delivery_ready(channel) {
+            edit(&card).await;
+            return Ok(true);
+        }
+        if stale {
             let origin = body["origin_id"].as_str();
             cards::settle(pool, origin, "pending", "idle", false, Some(json!({}))).await?;
         } else {
@@ -965,13 +990,17 @@ async fn project(
     let done = card.delivery_state != "pending";
     let shown = card.revision - i64::from(!done);
     if card.discord_view != "card" {
-        return Ok(cards::displayed(pool, token, shown, View::Shown).await?);
+        if done {
+            cards::displayed(pool, token, shown, View::Shown).await?;
+        }
+        return Ok(());
     }
     let phase = match (card.delivery_state.as_str(), &card.refused) {
         ("pending", _) => Phase::Pressed("보내는 중", card.pressed as usize),
         ("unknown", _) => Phase::Pressed("전달 여부 미확인", card.pressed as usize),
-        _ if card.closed => Phase::Pressed("보냄", card.pressed as usize),
         (_, Some(reason)) => Phase::Refused(reason),
+        ("confirmed", _) if card.closed => Phase::Pressed("보냄", card.pressed as usize),
+        _ if card.closed => Phase::Disabled,
         _ => Phase::Live,
     };
     let Ok(rendered) = surface.card(token, card.revision, phase) else {
@@ -985,8 +1014,11 @@ async fn project(
         ))
         .await;
         let message = match message {
-            Err(e) if done && super::decision_forums::status(&e) == Some(404) => {
-                return Ok(cards::displayed(pool, token, shown, View::Deleted).await?);
+            Err(e) if super::decision_forums::status(&e) == Some(404) => {
+                return Ok(cards::displayed(pool, token, card.revision, View::Deleted).await?);
+            }
+            Err(e) if super::decision_forums::status(&e) == Some(403) => {
+                return Ok(cards::displayed(pool, token, card.revision, View::Hidden).await?);
             }
             message => message?,
         };
@@ -1029,12 +1061,16 @@ async fn project(
             }
             View::Hidden
         }
-        Err(e) if done => match (super::decision_forums::status(&e), card.app) {
-            (Some(404), _) => View::Deleted,
-            (Some(403), _) | (Some(400), true) => View::Hidden,
+        Err(e) => match (super::decision_forums::status(&e), card.app) {
+            (Some(404), _) => {
+                return Ok(cards::displayed(pool, token, card.revision, View::Deleted).await?);
+            }
+            (Some(403), _) => {
+                return Ok(cards::displayed(pool, token, card.revision, View::Hidden).await?);
+            }
+            (Some(400), true) if done => View::Hidden,
             _ => return Err(e.into()),
         },
-        Err(e) => return Err(e.into()),
     };
     cards::displayed(pool, token, shown, view).await?;
     Ok(())
@@ -1050,21 +1086,17 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
                 break;
             };
             let Some(pool) = &s.pg_pool else { break };
-            let http = bot_http::context(&s.http).map(|ctx| &*ctx.http);
-            let offline = crate::config_live_reload::current().is_some_and(|c| c.mobile.cards)
-                && !s.bot_connected.load(Ordering::SeqCst)
-                && !s.restart.shutting_down.load(Ordering::Acquire)
-                && s.restart.recovery_started_at.elapsed().as_secs() > 60;
+            let http = bot_http::bot(&s.http);
             if let Err(error) = cards::expire_answers(pool, s.provider.as_str()).await {
                 tracing::warn!(%error,"answer expiration deferred");
             }
             if let Err(error) = cards::app::reconcile(pool, s.provider.as_str()).await {
                 tracing::warn!(%error,"card delivery check deferred");
             }
-            let rows = sqlx::query_as::<_, (String, i64, i64)>(
-                "SELECT card_token,COALESCE(parent_channel_id,channel_id),channel_id
+            let rows = sqlx::query_as::<_, (String, i64)>(
+                "SELECT card_token,COALESCE(parent_channel_id,channel_id)
                 FROM discord_chat_cards WHERE provider=$1 AND expires_at>now()
-                AND displayed_revision<revision",
+                AND (delivery_state='pending' OR displayed_revision<revision)",
             )
             .bind(s.provider.as_str())
             .fetch_all(pool)
@@ -1080,14 +1112,16 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
                     .archived_cards
                     .retain(|token, _| pending.contains(token));
             }
-            for (token, parent, channel) in rows {
+            for (token, parent) in rows {
                 let id = ChannelId::new(parent as u64);
-                if (offline || s.delivery_ready(ChannelId::new(channel as u64)))
-                    && channel_has_agent_binding(id, None)
+                if channel_has_agent_binding(id, None)
                     && r.shared_for_provider_on_channel(&s.provider, id)
                         .await
                         .is_some_and(|bot| Arc::ptr_eq(&s, &bot))
-                    && let Err(error) = resume(pool, http, &token, &s.http).await
+                    && let Err(error) = resume(pool, http.as_deref(), &token, &s.http, |channel| {
+                        s.delivery_ready(channel)
+                    })
+                    .await
                 {
                     tracing::warn!(%error,"card recovery deferred");
                 }
@@ -1148,6 +1182,13 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
     let Some(card) = load(pool, &t, "a2m", provider.as_str(), bound(provider)).await? else {
         return Ok(None);
     };
+    if card
+        .surface
+        .card(card.token, card.revision, Phase::Live)
+        .is_err()
+    {
+        return Ok(None);
+    }
     Ok(form(&card.surface, card.token, card.revision, t.id)?
         .map(|form| json!({"type":9,"data":form.data})))
 }
@@ -1161,7 +1202,8 @@ fn fill(form: Form, mut values: serde_json::Map<String, Value>) -> Option<(Optio
         let field = &row["components"][0];
         let id = field["custom_id"].as_str()?;
         let value = values.get_mut(id)?;
-        if field["required"] == true && value == "" {
+        if value.as_str()?.encode_utf16().count() > 4000 || field["required"] == true && value == ""
+        {
             return None;
         }
         if form.numbers.iter().any(|n| n == id) {
@@ -1244,7 +1286,10 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     let Some(token) = commit(pool, t, provider, card, "a2ui-modal", action).await? else {
         return Ok(false);
     };
-    resume(pool, Some(http), &token, &data.shared.http).await
+    resume(pool, Some(http), &token, &data.shared.http, |channel| {
+        data.shared.delivery_ready(channel)
+    })
+    .await
 }
 
 pub(super) async fn modal_submit(
@@ -1290,7 +1335,10 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
     else {
         return Ok(false);
     };
-    resume(pool, Some(http), &token, &data.shared.http).await
+    resume(pool, Some(http), &token, &data.shared.http, |channel| {
+        data.shared.delivery_ready(channel)
+    })
+    .await
 }
 
 pub(super) async fn component(
