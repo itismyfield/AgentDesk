@@ -582,7 +582,12 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', t =>
   resultCards(t, ['left', 'left and restarted', 'stopped', 'disconnected', 'expired', 'post denied']))
 
 test('voice_lost_receipt_before_leave_delivers_one_card_to_the_original_room', async t => {
-  for (const ending of ['lost then restarted', 'late then restarted', 'legacy then restarted']) await t.test(ending, child => resultCards(child, [ending]))
+  for (const ending of ['lost then restarted', 'late then restarted', 'legacy then restarted', 'timeout', 'server error']) await t.test(ending, child => resultCards(child, [ending]))
+})
+
+test('voice_unaccepted_handoff_leaves_one_unsent_card_after_departure', async t => {
+  for (const ending of ['held', 'unlisted', 'refused during departure'])
+    await t.test(ending, child => resultCards(child, [ending]))
 })
 
 async function resultCards(t: import('node:test').TestContext, endings: string[]) {
@@ -590,6 +595,8 @@ async function resultCards(t: import('node:test').TestContext, endings: string[]
   const said = t.mock.method(console, 'error', () => {}), waits = () => said.mock.calls.filter(call => /최대 두 시간/.test(String(call.arguments[0]))).length
   for (const ending of endings) {
     const lost = ending === 'lost then restarted', late = ending === 'late then restarted', legacy = ending === 'legacy then restarted'
+    const refusal = Promise.withResolvers<Response>()
+    const unsent = ending === 'held' || ending === 'unlisted' || ending === 'refused during departure'
     const restart = ending === 'left and restarted' || lost || late || legacy
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
     const original = `/api/v10/channels/${settings.VOICE_CHANNEL_ID}/messages`
@@ -608,6 +615,11 @@ async function resultCards(t: import('node:test').TestContext, endings: string[]
         if (pathname.endsWith('/handoff')) {
           destinations.push(body.voice_room_id)
           origins.push(body.origin_id)
+          if (ending === 'held') return Response.json({ error: 'delegation_worker_cannot_delegate' }, { status: 403 })
+          if (ending === 'unlisted') return Response.json({ ok: false, reason: 'unlisted' })
+          if (ending === 'refused during departure') return refusal.promise
+          if (ending === 'timeout') return new Response(null, { status: 408 })
+          if (ending === 'server error') return new Response(null, { status: 503 })
           if (lost && origins.length === 1) throw new Error('lost receipt')
           return Response.json({ ok: true, to_agent_id: 'helper', origin_id: body.origin_id,
             voice_room_id: legacy ? undefined : body.voice_room_id,
@@ -657,12 +669,23 @@ async function resultCards(t: import('node:test').TestContext, endings: string[]
     if (ending === 'stopped' || ending === 'expired') await voice.stop()
     else if (ending === 'disconnected') f.disconnect()
     else f.depart()
+    if (ending === 'refused during departure') {
+      await setImmediate()
+      refusal.resolve(new Response(null, { status: 422 }))
+    }
     const report = await voice.finished
     if (ending === 'post denied') assert.ok(report.failures)
     await setImmediate()
     const lingered = waits() - before
     if (restart) await voice.stop()
     await pass()
+    if (unsent) {
+      assert.equal(cards.length, 1)
+      assert.equal(cards[0].channel_id, settings.VOICE_CHANNEL_ID)
+      assert.match(JSON.stringify(cards[0].components), /통화가 끝나서 보내지 않았어/)
+      await voice.stop()
+      continue
+    }
     if (ending === 'expired') t.mock.timers.tick(30 * 86_400_000)
     if (late) t.mock.timers.tick(2 * 86_400_000)
     if (lost) {
