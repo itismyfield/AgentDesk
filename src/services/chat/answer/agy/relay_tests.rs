@@ -342,7 +342,7 @@ async fn cancel_prompt(key: TurnKey, token: Arc<CancelToken>, source: &str) {
     let channel = ChannelId::new(key.destination.get());
     let input = MessageId::new(key.id.get());
     assert!(mailbox_try_start_turn(&shared, channel, token, UserId::new(7), input).await);
-    let (stop, _) = begin_slash_stop(&shared, &ProviderKind::Claude, channel).await;
+    let (stop, _) = begin_slash_stop(&shared, &ProviderKind::Claude, channel, 7).await;
     assert!(matches!(stop, CommandStop::Stop(_)));
 }
 

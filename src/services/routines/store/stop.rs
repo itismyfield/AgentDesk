@@ -40,6 +40,7 @@ pub struct AutomationRow {
     pub run_status: Option<String>,
     pub run_action: Option<String>,
     pub run_reason: Option<String>,
+    pub user_stopped_until: Option<DateTime<Utc>>,
 }
 
 impl RoutineStore {
@@ -50,7 +51,7 @@ impl RoutineStore {
     ) -> Result<Vec<AutomationRow>> {
         Ok(sqlx::query_as(concat!(
             "SELECT r.*, run.status AS run_status, run.action AS run_action,
-                    run.result_json->>'reason' AS run_reason
+                    run.result_json->>'reason' AS run_reason, ", rest_until!(), " AS user_stopped_until
              FROM (SELECT id, name, agent_id, provider, script_ref, status, pause_reason, wake_on_check,
                           one_shot, next_due_at, expires_at, requester_user_id, requester_agent_id,
                           runner #> '{$adk,check_input}' AS check_input, created_at, ",

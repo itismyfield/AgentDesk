@@ -178,7 +178,19 @@ async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) 
         authority,
         may_have_body,
     ) else {
-        if setup && guard.mode == BrowserGuardMode::Enforce {
+        if !setup
+            && req
+                .headers()
+                .get("sec-fetch-site")
+                .is_none_or(|site| site == "same-origin")
+            && request_host(req.headers(), authority)
+                .zip(header_str(req.headers(), header::ORIGIN.as_str()))
+                .and_then(|(host, origin)| super::host_allowlist::matching_origin(host, origin))
+                .is_some()
+        {
+            req.extensions_mut()
+                .insert(crate::api_caller_observability::SameOriginDashboard);
+        } else if setup && guard.mode == BrowserGuardMode::Enforce {
             let local = peer.to_canonical().is_loopback();
             let filtered = req
                 .extensions()

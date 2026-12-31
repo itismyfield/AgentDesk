@@ -22,6 +22,12 @@ pub struct RequestPrincipal {
     pub claimed_channel_id: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub struct DashboardAction;
+
+#[derive(Clone, Copy)]
+pub struct SameOriginDashboard;
+
 impl RequestPrincipal {
     pub fn audit_caller(
         principal: Option<&Self>,
