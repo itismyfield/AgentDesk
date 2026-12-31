@@ -5,7 +5,6 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::definition::{Definition, Stage, Tool, digest, elements, same_level};
-use super::merged::Merged;
 use super::run::{Draft, Executor, Input, Outcome, Ref, Run, Spec, State};
 
 #[derive(Clone, Debug)]
@@ -33,6 +32,12 @@ pub(super) struct Slot {
     pub failing: Option<usize>,
     pub exempt: bool,
     pub appeal: Option<BTreeSet<Uuid>>,
+}
+
+#[derive(Default)]
+pub(super) struct Merged<'a> {
+    pub stages: BTreeSet<&'a str>,
+    pub runs: BTreeSet<usize>,
 }
 
 #[derive(Debug, Default)]

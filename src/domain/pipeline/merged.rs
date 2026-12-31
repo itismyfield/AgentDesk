@@ -3,17 +3,11 @@ use std::collections::BTreeSet;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::board::Case;
+use super::board::{Case, Merged};
 use super::definition::Stage;
 use super::run::{Kind, Outcome, Run};
 
 const MARK: &str = "merged_outside";
-
-#[derive(Default)]
-pub(super) struct Merged<'a> {
-    pub stages: BTreeSet<&'a str>,
-    pub runs: BTreeSet<usize>,
-}
 
 impl Case {
     fn merge_stage(&self) -> Option<&Stage> {
@@ -47,46 +41,52 @@ impl Case {
         merged.unwrap_or_default()
     }
 
+    fn rebuilds(&self, merged: &Merged<'_>, run: &Run) -> bool {
+        let mut kept = merged.runs.iter().map(|index| &self.runs[*index]);
+        kept.any(|old| old.beside(run) && old.attempt <= run.attempt)
+    }
+
     pub(super) fn adopt_merge(&mut self) {
-        let Some((landed, restart, left)) = self.adoptable() else {
+        let Some((landed, merged)) = self.adoptable() else {
             return;
         };
-        let run = &mut self.runs[landed];
-        run.evidence[MARK] = json!(true);
-        run.verdict.get_or_insert_default().restarts.push(restart);
+        let left = |(index, run): (usize, &Run)| {
+            let newer = !merged.runs.contains(&index) && self.rebuilds(&merged, run);
+            (newer && run.ended(Outcome::Passed)).then_some(index)
+        };
+        let left: Vec<_> = self.runs.iter().enumerate().filter_map(left).collect();
+        let merge = self.definition.release_after.clone().unwrap_or_default();
+        let restart = (merge.clone(), String::new(), self.last(&merge, ""));
         for index in left {
             self.runs[index].outcome = Some(Outcome::Superseded);
         }
+        let run = &mut self.runs[landed];
+        run.evidence[MARK] = json!(true);
+        run.verdict.get_or_insert_default().restarts.push(restart);
     }
 
-    fn adoptable(&self) -> Option<(usize, (String, String, i32), Vec<usize>)> {
+    fn adoptable(&self) -> Option<(usize, Merged<'_>)> {
         let known = |run: &Run| self.merged.contains(&run.id);
         let landed = self.runs.iter().rposition(known)?;
         let merge = self.merge_stage()?;
-        let settled = |run: &Run| {
+        let merged = self.merged_at(landed)?;
+        let merges = |run: &Run| {
             let mut refs = run.input.refs.iter();
-            let merges = run.kind == Kind::Work
-                && run.stage_id == merge.id
-                && refs.any(|by| self.merged.contains(&by.run_id));
-            known(run) && !run.evidence[MARK].is_null()
-                || merges
-                    && (run.open() || run.ended(Outcome::Passed) || run.ended(Outcome::Rejected))
+            let mine = run.kind == Kind::Work && run.stage_id == merge.id;
+            let kept = [Outcome::Passed, Outcome::Rejected].map(|by| run.ended(by));
+            let used = mine && refs.any(|by| self.merged.contains(&by.run_id));
+            used && (run.open() || kept.contains(&true))
+        };
+        let settled = |run: &Run| {
+            let told = known(run) && !run.evidence[MARK].is_null();
+            told || merges(run) || run.sent_back_by_person() && self.rebuilds(&merged, run)
         };
         if self.runs.iter().any(settled) {
             return None;
         }
-        let merged = self.merged_at(landed)?;
         let board = self.board_after(&merged);
         board.slot(&merge.id, "")?.input.as_ref()?;
-        let newer = |run: &Run| {
-            let mut kept = merged.runs.iter().map(|index| &self.runs[*index]);
-            run.ended(Outcome::Passed)
-                && kept.any(|old| old.beside(run) && old.attempt < run.attempt)
-        };
-        let left = self.runs.iter().enumerate();
-        let left = left.filter(|(_, run)| newer(run)).map(|(index, _)| index);
-        let restart = (merge.id.clone(), String::new(), self.last(&merge.id, ""));
-        Some((landed, restart, left.collect()))
+        Some((landed, merged))
     }
 
     pub(super) fn reopen_merge(&mut self, made: usize, from: Option<Uuid>) {
