@@ -2028,6 +2028,7 @@ mod rotation {
         assert_eq!(request["status"], "queued");
         assert!(Box::pin(recover(shared, cid)).await);
         assert!(!mailbox.try_snapshot().await.unwrap().holds_input());
+        let writer_hold = Gate::begin(&f.host.shared, cid, false).unwrap();
         assert!(!f.advance().await);
         assert!(!f.advance().await);
         assert_eq!(f.ask("after-restart").await["turn_id"], request["turn_id"]);
@@ -2036,6 +2037,7 @@ mod rotation {
             queue_texts(&f.host.shared, channel).await,
             ["handoff after-restart"]
         );
+        drop(writer_hold);
         f.close().await;
     }
 
