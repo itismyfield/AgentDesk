@@ -2723,6 +2723,53 @@ fn a_pending_folder_trust_checks_the_same_host_and_directory_pg() {
 
 #[cfg(unix)]
 #[test]
+fn agy_folder_trust_is_one_nonblocking_notice_until_the_window_closes_pg() {
+    use crate::services::session_host::HostKind;
+    for (kind, id, parent) in [
+        (HostKind::HerdrCore, 86_032_410, None),
+        (HostKind::Rex, 86_032_411, Some(86_032_412)),
+    ] {
+        provider_desk(
+            Some(ProviderKind::Antigravity),
+            kind,
+            (id, parent),
+            false,
+            async |desk| {
+                desk.core.world().sessions[0].cwd = json!("/tmp/fresh project");
+                desk.ask("permission", "Trust this folder?").await;
+                let card = desk.shown(1).await;
+                let body = card.to_string();
+                assert!(buttons(&card).is_empty(), "{card}");
+                assert!(
+                    ["test-node", "/tmp/fresh project", "폴더 신뢰", "터미널"]
+                        .iter()
+                        .all(|shown| body.contains(shown)),
+                    "{card}"
+                );
+                assert_eq!(
+                    super::super::session_choice::waiting(&desk.rig.shared, id).await,
+                    Ok(None)
+                );
+                desk.ask("permission", "Trust this folder?").await;
+                if parent.is_some() {
+                    desk.restart(|_| {}).await;
+                    desk.card(Method::PATCH, 1, "폴더 신뢰").await;
+                    desk.answerable(1).await;
+                    desk.core.world().sessions[0].end(Some(0));
+                } else {
+                    desk.core.world().sessions[0].report("working");
+                }
+                desk.tick().await;
+                desk.card(Method::PATCH, 1, "창이 닫혔어요").await;
+                assert_eq!(desk.posts(), 1);
+                assert!(desk.keys().is_empty());
+            },
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn permission_hook_survives_gateway_restart_pg() {
     permission_reconnect(false);
 }
