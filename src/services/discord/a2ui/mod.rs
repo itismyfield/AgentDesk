@@ -9,7 +9,6 @@ mod tests;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
-#[cfg(unix)]
 pub(crate) use render::TEXT_LIMIT;
 pub use render::{Control, DiscordMessage, OPENUI, Phase, RenderedSurface};
 
