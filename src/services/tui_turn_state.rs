@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -83,6 +84,84 @@ fn provider_record_is_conversation(provider: &ProviderKind, json: &Value) -> boo
             _ => false,
         },
         _ => false,
+    }
+}
+
+#[derive(Default)]
+pub struct CodexChildren {
+    active: Option<String>,
+    v3: bool,
+    followups: HashSet<String>,
+    live: HashSet<(String, String)>,
+}
+
+impl CodexChildren {
+    pub fn observe(&mut self, row: &Value) -> Option<&HashSet<(String, String)>> {
+        let p = &row["payload"];
+        let kind = p["type"].as_str();
+        match row["type"].as_str()? {
+            "session_meta" | "turn_context" => {
+                if let Some(version) = p["multi_agent_version"].as_str() {
+                    self.v3 = version == "v3";
+                }
+                return None;
+            }
+            "response_item" if kind == Some("function_call") => {
+                if self.active.is_some()
+                    && (p["name"] == "followup_task" || self.v3 && p["name"] == "send_message")
+                    && let Some(call) = p["call_id"].as_str().filter(|id| !id.is_empty())
+                {
+                    self.followups.insert(call.to_owned());
+                }
+                return None;
+            }
+            "event_msg" => {}
+            _ => return None,
+        }
+        let turn = p["turn_id"].as_str().filter(|id| !id.is_empty());
+        let (item, call) = match kind? {
+            "task_started" => {
+                self.active = turn.map(str::to_owned);
+                self.followups.clear();
+                return None;
+            }
+            "task_complete" | "turn_aborted"
+                if turn.is_some() && turn == self.active.as_deref() =>
+            {
+                self.active = None;
+                return (kind == Some("turn_aborted")
+                    && p["reason"] == "interrupted"
+                    && !self.live.is_empty())
+                .then_some(&self.live);
+            }
+            "sub_agent_activity" => (p, &p["event_id"]),
+            "item_completed" if p["item"]["type"] == "SubAgentActivity" && turn.is_some() => {
+                (&p["item"], &p["item"]["id"])
+            }
+            _ => return None,
+        };
+        let child = item["agent_thread_id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())?;
+        let owner = turn.or(self.active.as_deref())?;
+        let activity = item["kind"].as_str()?;
+        match activity {
+            "completed" => {
+                self.live.remove(&(owner.to_owned(), child.to_owned()));
+            }
+            "interrupted" => self.live.retain(|(_, id)| id != child),
+            "started" | "interacted" if Some(owner) == self.active.as_deref() => {
+                if activity == "interacted"
+                    && (!self.followups.remove(call.as_str()?)
+                        || !item["agent_path"].as_str()?.starts_with("/root/"))
+                {
+                    return None;
+                }
+                self.live.insert((owner.to_owned(), child.to_owned()));
+            }
+            _ => {}
+        }
+        None
     }
 }
 

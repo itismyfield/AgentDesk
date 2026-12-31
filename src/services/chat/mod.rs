@@ -334,13 +334,13 @@ mod dl_turn_bridge_unix_test_host {
                     crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
                 let _ = shared.mailbox(channel);
                 assert!(matches!(
-                    begin_user_stop(&shared, &provider, channel, "!stop").await,
+                    begin_user_stop(&shared, &provider, channel, "!stop", 7).await,
                     CommandStop::NoActiveTurn
                 ));
                 shared.mailboxes.remove_fixture_for_test(channel);
                 shared.mailboxes.insert_unreachable_for_test(channel);
                 assert!(matches!(
-                    begin_user_stop(&shared, &provider, channel, "!stop").await,
+                    begin_user_stop(&shared, &provider, channel, "!stop", 7).await,
                     CommandStop::HostRefused
                 ));
             });

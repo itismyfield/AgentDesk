@@ -766,8 +766,9 @@ async fn owner_channel_deliver_is_admitted_pg() {
         .unwrap();
     assert_eq!(obligation.source, "external");
     assert!(state["items"][0]["reply_context"].is_null());
-    let stop =
-        async || command_text(&begin_user_stop(&shared, &ProviderKind::Claude, id, "!stop").await);
+    let stop = async || {
+        command_text(&begin_user_stop(&shared, &ProviderKind::Claude, id, "!stop", 7).await)
+    };
     let followup = async |origin: &str| {
         let mut next = input.clone();
         next["origin_id"] = json!(origin);

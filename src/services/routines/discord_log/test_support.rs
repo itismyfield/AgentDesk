@@ -20,6 +20,7 @@ pub fn routine_with_thread(
         post_prompt: true,
         source_message_url: None,
         schedule: None,
+        user_stopped_until: None,
         next_due_at: None,
         last_run_at: None,
         last_result: None,

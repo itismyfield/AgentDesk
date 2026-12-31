@@ -1,40 +1,46 @@
 use super::*;
-use crate::domain::tool_summary::{safe_section, safe_tool_summary};
+use crate::domain::tool_summary::{mask_prose, safe_section, safe_tool_summary};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::chat::subagent_events::read_complete_lines;
 use crate::services::provider_stream::codex_error_result;
 use adk_runtime::services::tui_task_card::{BACKGROUND_COMMAND, BACKGROUND_COMMAND_LABEL};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const MAX_ITEM_SPANS: usize = 512;
 const OUTPUT_TAIL_LINES: usize = 8;
 
-pub struct BackgroundCompletion {
-    pub item_id: String,
-    pub notification: String,
+pub enum BackgroundCompletion {
+    Command { id: String, notice: String },
+    Subagent { id: String, answer: String },
 }
 
+#[derive(Default)]
 pub struct BackgroundCommandTail {
     offset: u64,
     post_from: u64,
     completed_since_ms: i64,
     closed_turns: HashSet<String>,
+    delegations: crate::services::tui_turn_state::CodexChildren,
+    interrupted: HashSet<(String, String)>,
+    children: Vec<(Option<Instant>, Value)>,
 }
 
 impl BackgroundCommandTail {
     pub fn new(post_from: u64, completed_since_ms: i64) -> Self {
         Self {
-            offset: 0,
             post_from,
             completed_since_ms,
-            closed_turns: HashSet::new(),
+            ..Self::default()
         }
     }
 
     pub fn read_new(
         mut self,
         rollout: &Path,
+        session: Option<&str>,
     ) -> std::io::Result<(Self, Vec<BackgroundCompletion>)> {
         let file = std::fs::File::open(rollout)?;
         let len = file.metadata()?.len();
@@ -47,29 +53,161 @@ impl BackgroundCommandTail {
                 found.extend(self.observe(at, line));
             })?;
         }
+        if let Some(parent) = session
+            && let Some(root) = rollout.ancestors().find(|path| path.ends_with("sessions"))
+        {
+            self.children.retain_mut(|(retry, activity)| {
+                if retry.is_some_and(|at| Instant::now() < at) {
+                    return true;
+                }
+                match child_answer(root, parent, activity) {
+                    Ok(result) => found.extend(result),
+                    Err(_) if retry.is_none() => {
+                        *retry = Some(Instant::now() + Duration::from_secs(5));
+                        return true;
+                    }
+                    Err(error) => tracing::warn!(%error, "Codex child answer not available"),
+                }
+                false
+            });
+        } else {
+            self.children.clear();
+        }
         Ok((self, found))
     }
 
     fn observe(&mut self, at: u64, line: &str) -> Option<BackgroundCompletion> {
-        if !line.contains("task_complete") && !line.contains("CommandExecution") {
+        if !line.contains("task_")
+            && !line.contains("turn_aborted")
+            && !line.contains("multi_agent_version")
+            && !line.contains("followup_task")
+            && !line.contains("send_message")
+            && !line.contains("sub_agent_activity")
+            && !line.contains("CommandExecution")
+            && !line.contains("SubAgentActivity")
+        {
             return None;
         }
         let record: serde_json::Value = serde_json::from_str(line).ok()?;
-        let payload = &record["payload"];
-        let turn = tool_id(&payload["turn_id"])?;
-        match (record["type"].as_str()?, payload["type"].as_str()?) {
-            ("event_msg", "task_complete") => {
-                self.closed_turns.insert(turn.to_owned());
-                None
-            }
-            ("event_msg", "item_completed")
-                if at >= self.post_from && self.closed_turns.contains(turn) =>
-            {
-                background_completion(payload, self.completed_since_ms)
-            }
-            _ => None,
+        if (at >= self.post_from
+            || matches!(
+                record["type"].as_str(),
+                Some("session_meta" | "turn_context")
+            ))
+            && let Some(running) = self.delegations.observe(&record)
+        {
+            self.interrupted.extend(running.iter().cloned());
         }
+        let payload = &record["payload"];
+        if record["type"] != "event_msg" {
+            return None;
+        }
+        let turn = tool_id(&payload["turn_id"])?;
+        match payload["type"].as_str()? {
+            "task_complete" => {
+                self.closed_turns.insert(turn.to_owned());
+            }
+            "item_completed"
+                if payload["item"]["type"] == "SubAgentActivity"
+                    && payload["item"]["kind"] == "completed"
+                    && payload["completed_at_ms"].as_i64()? >= self.completed_since_ms =>
+            {
+                let child = tool_id(&payload["item"]["agent_thread_id"])?;
+                if self
+                    .interrupted
+                    .remove(&(turn.to_owned(), child.to_owned()))
+                {
+                    self.children.push((None, payload.clone()));
+                }
+            }
+            "item_completed" if at >= self.post_from && self.closed_turns.contains(turn) => {
+                return background_completion(payload, self.completed_since_ms);
+            }
+            _ => {}
+        }
+        None
     }
+}
+
+fn child_answer(
+    root: &Path,
+    parent: &str,
+    activity: &Value,
+) -> std::io::Result<Option<BackgroundCompletion>> {
+    use crate::services::codex_tui::rollout_tail::find_rollout_by_session_id_under;
+    use std::io::ErrorKind;
+
+    let item = &activity["item"];
+    let (Some(child), Some(task), Some(turn)) = (
+        tool_id(&item["agent_thread_id"]),
+        tool_id(&item["id"])
+            .and_then(|id| id.strip_prefix("subagent-completed-"))
+            .filter(|id| !id.is_empty()),
+        tool_id(&activity["turn_id"]),
+    ) else {
+        return Ok(None);
+    };
+    if parent.is_empty() || child == parent || activity["thread_id"] != parent {
+        return Ok(None);
+    }
+    let path = find_rollout_by_session_id_under(root, child).ok_or(ErrorKind::NotFound)?;
+    if !path.canonicalize()?.starts_with(root.canonicalize()?) {
+        return Ok(None);
+    }
+    let (mut verified, mut active, mut finished) = (false, false, false);
+    let mut answer = String::new();
+    let end = read_complete_lines(std::fs::File::open(path)?, 0, u64::MAX, |at, line| {
+        if finished
+            || at != 0
+                && (!verified || !line.contains("event_msg") && !line.contains("final_answer"))
+        {
+            return;
+        }
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let p = &row["payload"];
+        if at == 0 {
+            verified = row["type"] == "session_meta"
+                && p["id"] == child
+                && p["source"]["subagent"]["thread_spawn"]["parent_thread_id"] == parent;
+        } else if row["type"] == "event_msg" {
+            if p["type"] == "error" && (p["turn_id"].is_null() || p["turn_id"] == task) {
+                active = false;
+            } else if p["type"] == "task_started" {
+                active = p["turn_id"] == task;
+            } else if p["turn_id"] == task
+                && (p["type"] == "task_complete" || p["type"] == "turn_aborted")
+            {
+                finished = true;
+                if !active || p["type"] == "turn_aborted" || !p["error"].is_null() {
+                    answer.clear();
+                }
+            }
+        } else if active
+            && row["type"] == "response_item"
+            && p["type"] == "message"
+            && p["role"] == "assistant"
+            && p["phase"] == "final_answer"
+            && let Some(parts) = p["content"].as_array()
+        {
+            answer = parts
+                .iter()
+                .filter(|part| part["type"] == "output_text")
+                .filter_map(|part| part["text"].as_str())
+                .collect();
+        }
+    })?;
+    if end == 0 || verified && !finished {
+        return Err(ErrorKind::UnexpectedEof.into());
+    }
+    answer.retain(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'));
+    if answer.trim().is_empty() {
+        return Ok(None);
+    }
+    let id = format!("codex-child:{parent}:{turn}:{child}:{task}");
+    let answer = mask_prose(answer.trim()).replace('@', "@\u{200b}");
+    Ok(Some(BackgroundCompletion::Subagent { id, answer }))
 }
 
 fn background_completion(
@@ -113,9 +251,9 @@ fn background_completion(
         escape_entities(&command_label(item)),
         escape_entities(&tail),
     );
-    Some(BackgroundCompletion {
-        item_id: item_id.to_owned(),
-        notification,
+    Some(BackgroundCompletion::Command {
+        id: item_id.to_owned(),
+        notice: notification,
     })
 }
 

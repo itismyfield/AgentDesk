@@ -117,7 +117,7 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
         }
 
         let (status, Json(stop)) =
-            super::stop_agent_turn(State(state.clone()), Path(agent.clone())).await;
+            super::stop_agent_turn(State(state.clone()), Path(agent.clone()), None).await;
         let what = format!("other_host={other_host}");
         let cancelled = || token.cancelled.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(status, StatusCode::CONFLICT, "{what}: {stop}");

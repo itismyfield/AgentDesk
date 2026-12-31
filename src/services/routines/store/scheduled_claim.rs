@@ -104,6 +104,13 @@ impl RoutineStore {
         }
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
+            if self
+                .rest_deadline(&mut tx, &candidate.routine_id)
+                .await?
+                .is_some()
+            {
+                continue;
+            }
             claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);
         }
         for (run, agent, mode, provider) in screens {

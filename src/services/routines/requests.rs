@@ -249,6 +249,9 @@ struct PublicRoutineRecord {
     script_description: Option<String>,
     is_test: bool,
     schedule_timezone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    user_stopped_until: Option<DateTime<Utc>>,
     status: String,
     schedule: Option<String>,
     next_due_at: Option<DateTime<Utc>>,
@@ -390,6 +393,9 @@ impl<'a> Routines<'a> {
             schedule_timezone: self.config.default_timezone.clone(),
             script_ref: routine.script_ref,
             name: routine.name,
+            user_stopped_until: routine
+                .user_stopped_until
+                .filter(|_| routine.status == "enabled"),
             status: routine.status,
             schedule: routine.schedule,
             next_due_at: routine.next_due_at,
@@ -832,12 +838,21 @@ impl<'a> Routines<'a> {
             .run_placement(routine_id, None)
             .await?
             .ok_or_else(|| missing_routine("", routine_id))?;
-        if placement.wake_on_check {
+        Ok(placement)
+    }
+
+    pub async fn restart_watch(&self, id: &str, placement: &RunPlacement) -> RequestResult<()> {
+        if !self
+            .store
+            .restart_watch(id, &placement.request)
+            .await
+            .map_err(Self::claim_error)?
+        {
             return Err(RoutineRequestError::Conflict(
                 "wake_on_check runs only on its scheduled execution node".into(),
             ));
         }
-        Ok(placement)
+        Ok(())
     }
 
     pub async fn hook_placement(
@@ -846,6 +861,14 @@ impl<'a> Routines<'a> {
         token: &str,
     ) -> RequestResult<Option<RunPlacement>> {
         Ok(self.store.run_placement(routine_id, Some(token)).await?)
+    }
+
+    fn claim_error(error: anyhow::Error) -> RoutineRequestError {
+        if error.is::<super::store::UserStopped>() {
+            RoutineRequestError::Conflict(error.to_string())
+        } else {
+            error.into()
+        }
     }
 
     pub async fn run_now(
@@ -858,7 +881,8 @@ impl<'a> Routines<'a> {
         let claimed = self
             .store
             .claim_placed_run_now(routine_id, placement, Some(caller))
-            .await?
+            .await
+            .map_err(Self::claim_error)?
             .ok_or_else(|| {
                 RoutineRequestError::Conflict(format!(
                     "routine {routine_id} is not enabled or already running"
@@ -879,7 +903,8 @@ impl<'a> Routines<'a> {
         let claimed = match self
             .store
             .claim_hook_run(routine_id, token, key, placement)
-            .await?
+            .await
+            .map_err(Self::claim_error)?
         {
             HookClaim::NotFound => return Ok(HookRun::NotFound),
             HookClaim::Duplicate => return Ok(HookRun::Duplicate),

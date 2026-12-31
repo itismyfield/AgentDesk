@@ -206,16 +206,20 @@ pub async fn begin_user_stop(
     provider: &ProviderKind,
     channel: ChannelId,
     reason: &str,
+    actor: u64,
 ) -> CommandStop {
-    begin_local_stop(shared, provider, channel, reason).await.0
+    begin_local_stop(shared, provider, channel, reason, actor)
+        .await
+        .0
 }
 
 pub async fn begin_slash_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
+    actor: u64,
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
-    begin_local_stop(shared, provider, channel, "/stop").await
+    begin_local_stop(shared, provider, channel, "/stop", actor).await
 }
 
 impl ChannelStop {
@@ -259,7 +263,7 @@ impl ChannelStop {
         let until = until.filter(|_| *provider == ProviderKind::Codex);
         match command_target(shared, provider, channel, command, until).await {
             Err(answer) => answer,
-            Ok((stop, owns_front)) if owns_front || stop.hosted() => {
+            Ok((stop, owns_front, _)) if owns_front || stop.hosted() => {
                 Some(stop_current(stop, "/stop", until).await.0)
             }
             Ok(_) => None,
@@ -300,7 +304,7 @@ async fn command_target(
     channel: ChannelId,
     command: Option<&str>,
     until: Option<Instant>,
-) -> Result<(ChannelStop, bool), Option<CommandStop>> {
+) -> Result<(ChannelStop, bool, Option<MessageId>), Option<CommandStop>> {
     let observe = || ChannelStop::observe(shared.mailbox_peek(channel), channel);
     let unobserved = |_| command.map(|_| CommandStop::HostRefused);
     let mut view = observe().await.map_err(unobserved)?;
@@ -367,7 +371,11 @@ async fn command_target(
                 let owns_front = view.v2_front.is_some_and(|front| {
                     view.active_user_message_id.map(MessageId::get) == Some(front.source.0)
                 });
-                return Ok((active(mailbox, token), owns_front));
+                return Ok((
+                    active(mailbox, token),
+                    owns_front,
+                    view.active_user_message_id,
+                ));
             }
             cleanup = Some(active(mailbox, token));
         } else if matches!(command, Some("!stop" | "/stop")) {
@@ -378,7 +386,7 @@ async fn command_target(
         return Err(Some(CommandStop::ContinuationWithdrawn));
     }
     if let Some(stop) = cleanup {
-        return Ok((stop, false));
+        return Ok((stop, false, None));
     }
     let answer = restarted_stop(shared, provider, channel, None, until).await;
     if let Some((mailbox, source)) = waiting {
@@ -394,14 +402,14 @@ async fn command_target(
                     && now.active_user_message_id.map(MessageId::get) == Some(source.0)
                     && let Some(token) = now.cancel_token
                 {
-                    return Ok((active(mailbox, token), true));
+                    return Ok((active(mailbox, token), true, Some(MessageId::new(source.0))));
                 }
                 return Err(answer);
             }
             _ => return Err(answer),
         };
         if let Some(token) = token {
-            return Ok((active(mailbox, token), true));
+            return Ok((active(mailbox, token), true, Some(MessageId::new(source.0))));
         }
         if !events.is_empty() {
             let mut error = None;
@@ -504,12 +512,60 @@ async fn begin_local_stop(
     provider: &ProviderKind,
     channel: ChannelId,
     reason: &str,
+    actor: u64,
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
     let until = command_deadline(provider).filter(|_| user_command(reason));
-    match command_target(shared, provider, channel, Some(reason), until).await {
-        Err(answer) => (answer.unwrap_or(CommandStop::NoActiveTurn), None),
-        Ok((stop, _)) => stop_current(stop, reason, until).await,
+    let origins = shared.pg_pool.as_ref().map(|_| {
+        crate::services::chat::status::waiting_inputs::input_origins(
+            provider.as_str(),
+            channel.get(),
+        )
+    });
+    let (result, message) =
+        match command_target(shared, provider, channel, Some(reason), until).await {
+            Err(answer) => {
+                let message = match &answer {
+                    Some(CommandStop::StoppedBeforeStart(events)) => {
+                        events.first().map(|e| e.intervention.message_id)
+                    }
+                    _ => origins
+                        .as_ref()
+                        .and_then(|items| items.as_ref().ok()?.running)
+                        .map(MessageId::new),
+                };
+                ((answer.unwrap_or(CommandStop::NoActiveTurn), None), message)
+            }
+            Ok((stop, _, message)) => (stop_current(stop, reason, until).await, message),
+        };
+    let confirmed = match &result.0 {
+        CommandStop::Stop(_) | CommandStop::Observed(true) | CommandStop::StoppedBeforeStart(_) => {
+            true
+        }
+        #[cfg(unix)]
+        CommandStop::Hosted(stop) => stop.observation().delivery == "sent",
+        _ => false,
+    };
+    if confirmed && let (Some(pool), Some(origins)) = (shared.pg_pool.as_ref(), origins) {
+        match origins {
+            Ok(items) => {
+                let Some(message) = message else {
+                    return result;
+                };
+                let origins: Vec<_> = items
+                    .items
+                    .into_iter()
+                    .filter_map(|(id, origin)| (id == message.get()).then_some(origin))
+                    .collect();
+                if let Err(error) =
+                    crate::services::automation::stop::user_stopped(pool, actor, &origins).await
+                {
+                    tracing::warn!(%channel,%error,"automation stop was not saved");
+                }
+            }
+            Err(error) => tracing::warn!(%channel,%error,"stopped input origin unavailable"),
+        }
     }
+    result
 }
 
 async fn stop_current(

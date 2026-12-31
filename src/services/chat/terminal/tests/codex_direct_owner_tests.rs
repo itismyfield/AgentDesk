@@ -105,7 +105,9 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
         turn("task_complete"),
         command("call_prior", "cargo doc", now, 0, "PRIOR_DONE\n"),
     ];
-    let rollout = root.path().join("rollout.jsonl");
+    let sessions = root.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let rollout = sessions.join("rollout.jsonl");
     let write = |rows: &[serde_json::Value]| {
         let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
         std::fs::write(&rollout, lines).unwrap();
@@ -182,6 +184,158 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
     cards.relay(&shared).await;
     BackgroundCards::new().relay(&shared).await;
     assert_eq!(posts(), Vec::<String>::new());
+
+    for case in [
+        "normal", "stopped", "failed", "draft", "foreign", "old", "unknown", "early", "late",
+        "followup", "message", "carried",
+    ] {
+        let completed = if case == "old" {
+            now - 660_000
+        } else {
+            chrono::Utc::now().timestamp_millis()
+        };
+        let parent = if case == "foreign" {
+            "other"
+        } else {
+            "codex-10907"
+        };
+        let child = format!("worker-{case}");
+        let task = format!("work-{case}");
+        let activity = |kind: &str, id: &str| {
+            json!({"type":"event_msg","payload":{
+            "type":"item_completed","thread_id":"codex-10907","turn_id":case,
+            "completed_at_ms":completed,"item":{"type":"SubAgentActivity",
+            "agent_thread_id":child,"agent_path":"/root/worker","kind":kind,"id":id}}})
+        };
+        if matches!(case, "followup" | "message") {
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"before"}}),
+            );
+            for kind in ["started", "completed"] {
+                let mut prior = activity(kind, "before-call");
+                prior["payload"]["turn_id"] = json!("before");
+                rows.push(prior);
+            }
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"before"}}),
+            );
+        }
+        rows.push(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":case}}));
+        if case == "late" {
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"sub_agent_activity",
+                "agent_thread_id":child,"agent_path":"/root/worker","kind":"started"}}),
+            );
+        } else if matches!(case, "followup" | "message") {
+            let name = if case == "followup" {
+                "followup_task"
+            } else {
+                "send_message"
+            };
+            rows.push(
+                json!({"type":"response_item","payload":{"type":"function_call",
+                "name":name,"call_id":"next","arguments":"{}"}}),
+            );
+            rows.push(activity("interacted", "next"));
+        } else if case != "unknown" {
+            rows.push(activity("started", "spawn"));
+        }
+        if case == "early" {
+            rows.push(activity("completed", &format!("subagent-completed-{task}")));
+        }
+        let stop = if case == "normal" {
+            json!({"type":"task_complete","turn_id":case})
+        } else if case == "carried" {
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":case}}),
+            );
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"later"}}),
+            );
+            json!({"type":"turn_aborted","turn_id":"later","reason":"interrupted"})
+        } else {
+            json!({"type":"turn_aborted","turn_id":case,"reason":"interrupted"})
+        };
+        rows.push(json!({"type":"event_msg","payload":stop}));
+        write(&rows);
+        cards.relay(&shared).await;
+        assert!(posts().is_empty());
+        if case == "late" {
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"new"}}),
+            );
+        }
+        let mut worker = vec![
+            json!({"type":"session_meta","payload":{"id":child,
+                "source":{"subagent":{"thread_spawn":{"parent_thread_id":parent,"depth":1}}}}}),
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":task}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+                "phase":"commentary","content":[{"type":"output_text","text":"PRIVATE_DRAFT"}]}}),
+        ];
+        let answer = if case == "late" {
+            "FINAL_late `users` 표에 primary key를 추가했습니다. @everyone\ntoken=fixture0001abc"
+                .to_owned()
+        } else {
+            format!("FINAL_{case}")
+        };
+        let terminal = match case {
+            "stopped" => json!({"type":"turn_aborted","turn_id":task,"reason":"interrupted"}),
+            "draft" => {
+                json!({"type":"task_complete","turn_id":task,"last_agent_message":"PRIVATE_DRAFT"})
+            }
+            _ => {
+                worker.push(
+                    json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+                    "phase":"final_answer","content":[{"type":"output_text","text":answer}]}}),
+                );
+                let mut complete =
+                    json!({"type":"task_complete","turn_id":task,"last_agent_message":answer});
+                if case == "failed" {
+                    complete["error"] = json!({"message":"failed"});
+                }
+                complete
+            }
+        };
+        worker.push(json!({"type":"event_msg","payload":terminal}));
+        worker
+            .push(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"other"}}));
+        worker.push(
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+            "phase":"final_answer","content":[{"type":"output_text","text":"OTHER_TURN"}]}}),
+        );
+        worker.push(
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"other",
+            "last_agent_message":"OTHER_TURN"}}),
+        );
+        std::fs::write(
+            sessions.join(format!("rollout-now-{child}.jsonl")),
+            worker
+                .iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let end = activity("completed", &format!("subagent-completed-{task}"));
+        rows.extend([end.clone(), end]);
+        write(&rows);
+        cards.relay(&shared).await;
+        let sent = posts();
+        if matches!(case, "late" | "followup" | "carried") {
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].starts_with(&format!("POST /api/v10/channels/{CHANNEL}/messages ")));
+            assert!(sent[0].contains(&format!("FINAL_{case}")));
+            if case == "late" {
+                assert!(sent[0].contains("`users` 표에 primary key를 추가했습니다."));
+                assert!(sent[0].contains("***") && !sent[0].contains("fixture0001abc"));
+                assert!(sent[0].contains("@\u{200b}everyone"));
+            }
+            assert!(!sent[0].contains("PRIVATE_DRAFT") && !sent[0].contains("OTHER_TURN"));
+        } else {
+            assert!(sent.is_empty(), "{sent:?}");
+        }
+    }
+    BackgroundCards::new().relay(&shared).await;
+    assert!(posts().is_empty());
 }
 
 async fn reserve_busy_input(shared: &Arc<SharedData>, channel: ChannelId, pane: &str, frame: &str) {
