@@ -107,18 +107,18 @@ and [ACP requests](../src/services/agy_acp/relay/recorded_turn.rs). **Terminal**
 need to open the session on the computer running it if that prompt appears. A provider
 can display a menu without reporting its options or even a `blocked` state.
 
-On Herdr Core, AgentDesk checks the visible question once per reported stop and offers
-buttons only for a matching [menu layout](../src/services/chat/watch/activity/choice_window.rs).
-
+On Herdr Core, AgentDesk offers buttons only for a matching
+[menu layout](../src/services/chat/watch/activity/choice_window.rs) at the bottom of the screen.
 The session must be bound and internally managed, with no permission hook open.
-An unchanged report reuses the result, even when there was no match. A menu opened
-later without a new report can require a terminal answer. A screen card never holds
+AgentDesk reads a Claude `dialog open` prompt once per report, even if the layout
+does not match. A model menu can open while the session stays idle, so AgentDesk
+checks for menus on each idle or done observation. A screen card never holds
 ordinary chat messages or extends a wait. The provider's status can still delay delivery.
 Only an authorized person can choose. AgentDesk never selects a default or grants blanket permission.
 
 The agy menu has a search field and no numbers, so the card adds numbers in screen order.
-A click moves the
-cursor from its current row to the chosen row and presses Enter. AgentDesk reads the menu and
+A click moves the cursor from its current row to the chosen row and presses Enter.
+AgentDesk reads the menu and
 cursor again just before sending those keys. The choice keeps the effort or Orchestrator roles
 that agy shows for that row. In agy, Enter also saves the model to its settings file.
 
@@ -126,9 +126,9 @@ When you click a button, AgentDesk checks the question and options again before 
 If the question changed, the card says so and no keys are sent. An incomplete read at
 this step preserves the pending click.
 The host checks the screen and sends keys in separate operations, so avoid using the
-keyboard at the same time. After delivery, AgentDesk checks the host status for up to
-five seconds. A model selection can lead to a new menu under the same status, so
-AgentDesk checks once for that next screen. A closed menu alone cannot confirm which model is active.
+keyboard at the same time. After delivery, AgentDesk checks for a change every 200 ms
+for up to five seconds. It uses the host status for Claude dialogs and checks the
+menu again while the session stays idle. A closed menu alone cannot confirm which model is active.
 When Codex replaces the model list with the five numbered reasoning options, the old
 buttons expire and a separate card opens, even if the host timestamp stayed the same.
 For Claude and Codex the card sends the number alone. Provider defaults may change. Use the terminal for

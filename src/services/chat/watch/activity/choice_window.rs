@@ -71,6 +71,10 @@ pub(in crate::services::chat) fn screen_question(
     {
         return Ok(None);
     }
+    let read = || visible_menu(provider, core, status).map(|menu| menu.map(|(q, _)| q));
+    if !blocked {
+        return read();
+    }
     let mut question = Arc::<OnceLock<ScreenQuestion>>::default();
     CHOICE_WINDOWS.send_if_modified(|windows| {
         if let Some(report) = windows.reports.get(&channel)
@@ -95,12 +99,12 @@ pub(in crate::services::chat) fn screen_question(
     });
     question
         .get_or_init(|| {
-            let result = visible_menu(provider, core, status).map(|menu| menu.map(|(q, _)| q));
+            let result = read();
             match result {
-                Ok(None) if blocked => {
+                Ok(None) => {
                     tracing::warn!("Claude dialog layout did not match, no choice card")
                 }
-                Err(_) if blocked => {
+                Err(_) => {
                     tracing::warn!("Claude dialog unavailable, no choice card");
                     return Ok(None);
                 }
@@ -152,7 +156,7 @@ fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, u
     });
     static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"\A\s*(What do you want to do\?) *\n\s*?",
+            r"(?m)^ *(What do you want to do\?) *\n\s*?",
             r"((?: *(?:❯ )?[1-9]\. +\S[^\n]*\n(?: {5,}\S[^\n]*\n)*){1,9})",
             r"\s*enter to confirm · esc to cancel\s*\z"
         ))
@@ -160,7 +164,7 @@ fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, u
     });
     static PAUSED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"\A\s*(Session paused *\n\s*\S[^\n]*safeguards flagged this (?:message|session)\.[^\n]*\n",
+            r"(?m)^ *(Session paused *\n\s*\S[^\n]*safeguards flagged this (?:message|session)\.[^\n]*\n",
             r"(?: *\n| +[^\s❯0-9][^\n]*\n){0,12}?)",
             r"( *(?:❯ )?1\. Switch to \S[^\n]*\n *(?:❯ )?2\. Edit prompt and retry[^\n]*\n)",
             r"\s*enter to confirm · esc to cancel\s*\z"
@@ -331,7 +335,7 @@ impl ChoiceWindow {
         self.answers_with(QuestionInput::Number) || self.answers_with(QuestionInput::CursorAndEnter)
     }
 
-    fn recheck_menu(
+    pub(in crate::services::chat) fn recheck_menu(
         &self,
         core: &CoreExecution,
     ) -> Result<Option<(WindowQuestion, usize)>, HostError> {
@@ -339,23 +343,7 @@ impl ChoiceWindow {
             return Ok(None);
         };
         let seen = visible_menu(&self.owner.provider, core, record)?;
-        if seen.as_ref().map(|(q, _)| q) == self.question.as_ref() {
-            return Ok(seen);
-        }
-        if !self.claude_dialog()
-            && let Ok(channel) = self.owner.channel_id.parse::<u64>()
-        {
-            CHOICE_WINDOWS.send_if_modified(|windows| {
-                if let Some(report) = windows.reports.get_mut(&channel)
-                    && report.nonce == self.nonce
-                    && matches!(report.question.get(), Some(Ok(q)) if q == &self.question)
-                {
-                    report.question = Arc::new(OnceLock::from(Ok(seen.map(|(q, _)| q))));
-                }
-                false
-            });
-        }
-        Ok(None)
+        Ok(seen.filter(|(question, _)| self.question.as_ref() == Some(question)))
     }
 
     pub fn menu_keys(
@@ -377,10 +365,6 @@ impl ChoiceWindow {
             keys.push(HostKey::Enter);
             Some(keys)
         }))
-    }
-
-    pub fn next_menu(&self, core: &CoreExecution) -> bool {
-        !self.claude_dialog() && matches!(self.recheck_menu(core), Ok(None))
     }
 
     pub fn current_question(&self, channel: u64) -> Option<bool> {

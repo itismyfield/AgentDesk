@@ -1266,16 +1266,14 @@ fn send<W: FnOnce()>(
     }
     let deadline = std::time::Instant::now() + CONFIRM_WITHIN;
     let mut released = false;
-    let mut check_next = menu;
     loop {
         if !released {
             let seen = core.host().observe_status(core.session());
             use HostStatusObservation::{Exited, Reported};
             let same = same_report(&seen);
             released = !same && matches!(seen, Reported(_) | Exited);
-            if check_next && same {
-                released = window.next_menu(&core);
-                check_next = false;
+            if same && menu && !window.claude_dialog() {
+                released = matches!(window.recheck_menu(&core), Ok(None));
             }
         }
         if menu {
