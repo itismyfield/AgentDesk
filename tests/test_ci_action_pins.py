@@ -1,11 +1,14 @@
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
+from fnmatch import fnmatch
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -136,6 +139,110 @@ class MainBuildReuseTests(unittest.TestCase):
         self.assertEqual(self.archive(runs), {42})
         self.assertEqual(self.elapsed, 0)
         self.assertEqual(self.archive(runs, attempt="2"), {None})
+
+
+class ChangedTestRetryTests(unittest.TestCase):
+    def test_flaky_test_the_pr_adds_or_edits_cannot_pass_on_retry(self):
+        def inline(code, body):
+            return f"pub fn code() {{{code}}}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn works() {{{body}}}\n}}\n"
+
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                   "-c", "core.hooksPath=/dev/null", *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        def commit(files):
+            for name, text in files.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_text(text)
+            git("add", "-A")
+            git("commit", "-qm", "x")
+            return git("rev-parse", "HEAD")
+
+        source = "#[test]\nfn works() {}\n#[test]\nfn stays() {}\n"
+        modules = ('#[cfg(test)]\nmod {};\n#[cfg(test)]\n#[path = "odd/place.rs"]\nmod linked;\n'
+                   "mod code_only;\nmod inline;\n")
+        own = ["added::works", "inline::tests::works", "linked::works"]
+        rest = ["code_only::tests::works", "generated::case", "moved::works"]
+        policy = Path(".config/nextest.toml").resolve()
+        with TemporaryDirectory() as directory, chdir(directory), redirect_stdout(io.StringIO()) as output:
+            git("init", "-qb", "main")
+            commit({"Cargo.toml": '[package]\nname = "agentdesk"\n', "src/lib.rs": modules.format("before"),
+                    "src/before.rs": source, "src/odd/place.rs": source,
+                    "src/code_only.rs": inline("", ""), "src/inline.rs": inline("", "")})
+            git("checkout", "-qb", "pr")
+            git("mv", "src/before.rs", "src/moved.rs")
+            head = commit({"src/lib.rs": modules.format("moved") + "#[cfg(test)]\nmod added;\n", "src/added.rs": source.replace("{}", "{ code() }"),
+                           "src/odd/place.rs": source.replace("{}", "{ assert!(true); }", 1),
+                           "src/code_only.rs": inline(" work() ", ""), "src/inline.rs": inline("", " code() ")})
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "m", "pr")
+            sha = git("rev-parse", "HEAD")
+            Path("out").mkdir()
+            Path("out/lib-tests.tar.zst").write_text("archive")
+            Path("policy.toml").write_text("version = 1\n")
+            Path("universe.json").write_text(json.dumps({"rust-suites": {"agentdesk": {
+                "binary-id": "agentdesk", "testcases": {name: {"ignored": False} for name in own + rest}}}}))
+            env = {"PR_HEAD_SHA": head, "GITHUB_HEAD_REF": "land/batch-x", "PATH": os.environ["PATH"]}
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(nextest_ci.main([
+                    "plan", "--universe", "universe.json", "--archive", "out/lib-tests.tar.zst", "--workers", "1",
+                    "--sha", sha, "--scope", "linux-lib", "--rust-version", "1", "--nextest-version", "1", "--target", "t",
+                    "--base-config", str(policy), "--retry-policy", "policy.toml", "--retry-mode", "all-once",
+                    "--pr-scope", "matrix", "--output", "out/plan"]), 0)
+                self.assertEqual(nextest_ci.main([
+                    "verify-archive", "--plan", "out/plan/plan.json", "--worker", "0", "--archive", "out/lib-tests.tar.zst",
+                    "--config", "out/plan/worker-0.toml", "--sha", sha, "--record", "results/worker-0"]), 0)
+            profile = tomllib.loads(Path("out/plan/worker-0.toml").read_text())["profile"]["ci"]
+            once = [o["filter"] for o in profile["overrides"] if o.get("retries") == 0]
+            self.assertEqual((profile["retries"], re.findall(r"test\(=([\w:]+)\)", " ".join(once))), (1, own))
+            Path("results/worker-0/exit-code").write_text("100\n")
+            Path("results/worker-0/junit.xml").write_text("<testsuites><testsuite name='agentdesk'>" + "".join(
+                f"<testcase name='{name}' time='1'><{'failure' if name in own else 'flakyFailure time=%s1%s' % (chr(39), chr(39))}/></testcase>"
+                for name in own + rest) + "</testsuite></testsuites>")
+            self.assertEqual(nextest_ci.main(["audit", "--plan", "out/plan/plan.json", "--results", "results",
+                                              "--json-out", "verdict.json", "--summary-out", "summary.md"]), 1)
+            problems = json.loads(Path("verdict.json").read_text())["problems"]
+            refused = [p["id"] for p in problems if "재시도 통과를 주지 않는다" in p["detail"]]
+            self.assertEqual(refused, [f"agentdesk {name}" for name in own])
+            self.assertEqual(len(problems), len(own) + 1)
+            self.assertIn("1 tests have no known source file", output.getvalue())
+
+
+class MainHistoryTests(unittest.TestCase):
+    def test_failed_test_links_main_runs_that_ran_or_reused_the_sweep(self):
+        def report(path, child):
+            path.parent.mkdir(parents=True)
+            path.write_text(f"<testsuites><testsuite name='agentdesk'><testcase name='a::works' time='1'>{child}"
+                            "</testcase></testsuite></testsuites>")
+
+        flaky, failure = "<flakyFailure time='1'/>", "<failure/>"
+        artifacts = {1: {"nextest-worker-0-attempt-1/junit.xml": failure},
+                     2: {"nextest-reused/nextest-worker-0-attempt-1/junit.xml": flaky},
+                     3: {"nextest-reused/nextest-worker-0-attempt-1/junit.xml": ""}}
+
+        def gh(args, **kwargs):
+            if args[:2] == ["gh", "api"]:
+                return subprocess.CompletedProcess(args, 0, json.dumps({"workflow_runs": [
+                    {"id": rid, "created_at": f"day-{rid}", "html_url": f"https://runs/{rid}"} for rid in artifacts]}))
+            options = list(zip(args[4::2], args[5::2]))
+            wanted = [value for flag, value in options if flag in ("--name", "--pattern")]
+            found = {name: child for name, child in artifacts[int(args[3])].items()
+                     if any(fnmatch(name.split("/")[0], value) for value in wanted)}
+            for name, child in found.items():
+                inner = name if "--pattern" in args or len(wanted) > 1 else name.split("/", 1)[1]
+                report(Path(dict(options)["--dir"]) / inner, child)
+            return subprocess.CompletedProcess(args, 0 if found else 1)
+
+        with TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            summary = Path(directory) / "summary.md"
+            report(Path(directory) / "record/junit.xml", failure)
+            env = {"GITHUB_REPOSITORY": "org/repo", "RUNNER_TEMP": directory, "GITHUB_STEP_SUMMARY": str(summary)}
+            with patch.dict(os.environ, env, clear=True), patch("subprocess.run", gh):
+                self.assertEqual(nextest_ci.main(["main-history", "--record", str(Path(directory) / "record")]), 0)
+            self.assertEqual(summary.read_text().splitlines(), [
+                "- main 에서도 실패: `agentdesk a::works` · [day-1](https://runs/1)",
+                "- main 에서도 재시도 통과: `agentdesk a::works` · [day-2](https://runs/2)"])
 
 
 class CiActionPinsTests(unittest.TestCase):
