@@ -67,12 +67,19 @@ pub(super) trait CaptureBackend: Send + Sync {
     fn macos(&self) -> bool {
         cfg!(target_os = "macos")
     }
-    fn mirrored(&self) -> bool {
-        false
+    fn screens(&self) -> Value {
+        Value::Null
     }
-    async fn display_thumbnail(&self, _id: &str) -> Option<Vec<u8>> {
+    fn remirror(&self, _screens: &Value) -> bool {
+        true
+    }
+    fn placement(&self, _window: u64, _pid: i64) -> Option<Value> {
         None
     }
+    fn pin(&self, _window: u64) -> bool {
+        false
+    }
+    fn unpin(&self, _before: &Value) {}
     fn layout(&self, _id: Option<&str>, _window: u64) -> Result<Value, HandoffError> {
         #[cfg(target_os = "macos")]
         return window_list(false, false, _id, _window).ok_or(HandoffError::Unavailable);
@@ -134,28 +141,81 @@ impl CaptureBackend for ScreenCaptureKit {
     }
 
     #[cfg(windows)]
-    async fn display_thumbnail(&self, id: &str) -> Option<Vec<u8>> {
-        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
-        let mut cmd = tokio::process::Command::new(
-            system.join("System32/WindowsPowerShell/v1.0/powershell.exe"),
-        );
-        cmd.creation_flags(0x08000000)
-            .kill_on_drop(true)
-            .env("ADK_HANDOFF_DISPLAY", format!(r"\\.\{id}"))
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                include_str!("../../../../native/windows/display_thumbnail.ps1"),
-            ]);
-        let output = timeout(Duration::from_secs(3), cmd.output())
-            .await
-            .ok()?
-            .ok()?;
-        (output.status.success()
-            && output.stdout.starts_with(&[0xff, 0xd8])
-            && output.stdout.ends_with(&[0xff, 0xd9]))
-        .then_some(output.stdout)
+    fn placement(&self, window: u64, pid: i64) -> Option<Value> {
+        win::placement(window, pid)
+    }
+
+    #[cfg(windows)]
+    fn pin(&self, window: u64) -> bool {
+        win::pin(window)
+    }
+
+    #[cfg(windows)]
+    fn unpin(&self, before: &Value) {
+        win::unpin(before);
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use serde_json::{Value, json};
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    fn handle(window: u64) -> HWND {
+        window as usize as HWND
+    }
+
+    fn set_top(window: HWND, top: bool) -> bool {
+        let order = if top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        unsafe { SetWindowPos(window, order, 0, 0, 0, 0, keep) != 0 }
+    }
+
+    fn read(window: HWND, pid: i64) -> Option<WINDOWPLACEMENT> {
+        let mut owner = 0;
+        let mut place: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+        place.length = size_of::<WINDOWPLACEMENT>() as u32;
+        let read = unsafe {
+            GetWindowThreadProcessId(window, &mut owner) != 0
+                && GetWindowPlacement(window, &mut place) != 0
+        };
+        (read && i64::from(owner) == pid).then_some(place)
+    }
+
+    pub fn placement(window: u64, pid: i64) -> Option<Value> {
+        let place = read(handle(window), pid)?;
+        let style = unsafe { GetWindowLongPtrW(handle(window), GWL_EXSTYLE) };
+        let rect = place.rcNormalPosition;
+        Some(json!({"window_id":window,"pid":pid,"show":place.showCmd,
+            "rect":[rect.left, rect.top, rect.right, rect.bottom],
+            "top":style & WS_EX_TOPMOST as isize != 0}))
+    }
+
+    pub fn pin(window: u64) -> bool {
+        let window = handle(window);
+        unsafe { ShowWindow(window, SW_MAXIMIZE) };
+        set_top(window, true) && unsafe { GetForegroundWindow() == window }
+    }
+
+    pub fn unpin(before: &Value) {
+        let restore = || {
+            let window = handle(before["window_id"].as_u64()?);
+            let mut place = read(window, before["pid"].as_i64()?)?;
+            let edge = |at: usize| i32::try_from(before["rect"][at].as_i64()?).ok();
+            place.rcNormalPosition = RECT {
+                left: edge(0)?,
+                top: edge(1)?,
+                right: edge(2)?,
+                bottom: edge(3)?,
+            };
+            place.showCmd = u32::try_from(before["show"].as_u64()?).ok()?;
+            set_top(window, before["top"] == true);
+            (unsafe { SetWindowPlacement(window, &place) } != 0).then_some(())
+        };
+        if restore().is_none() {
+            tracing::warn!("could not restore the handoff window placement");
+        }
     }
 }
 
@@ -242,17 +302,70 @@ mod mac {
 
     type Sender = watch::Sender<Latest>;
     unsafe extern "C" {
-        fn adk_display_mirrored() -> bool;
-        fn adk_capture_start(
-            pid: i32,
-            window: u32,
-            display: *const libc::c_char,
-            sender: *mut c_void,
-        ) -> *mut c_void;
+        fn adk_capture_start(pid: i32, window: u32, sender: *mut c_void) -> *mut c_void;
         fn adk_capture_tap(handle: *mut c_void);
         fn adk_capture_stop(handle: *mut c_void);
         fn adk_app_name(pid: i32, name: *mut u8, cap: usize);
         fn adk_thumbnail(src: *const u8, len: usize, dst: *mut u8, cap: usize) -> usize;
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGGetOnlineDisplayList(max: u32, ids: *mut u32, count: *mut u32) -> i32;
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayPixelsWide(id: u32) -> usize;
+        fn CGDisplayPixelsHigh(id: u32) -> usize;
+        fn CGDisplayMirrorsDisplay(id: u32) -> u32;
+        fn CGBeginDisplayConfiguration(config: *mut *mut c_void) -> i32;
+        fn CGConfigureDisplayMirrorOfDisplay(config: *mut c_void, id: u32, main: u32) -> i32;
+        fn CGCompleteDisplayConfiguration(config: *mut c_void, option: u32) -> i32;
+        fn CGCancelDisplayConfiguration(config: *mut c_void) -> i32;
+    }
+    const CONFIGURE_FOR_SESSION: u32 = 1;
+
+    fn online() -> Vec<u32> {
+        let (mut ids, mut count) = ([0; 32], 0);
+        let failed = unsafe { CGGetOnlineDisplayList(32, ids.as_mut_ptr(), &mut count) } != 0;
+        ids[..if failed { 0 } else { count as usize }].to_vec()
+    }
+
+    fn screens() -> Value {
+        let mirrors: Vec<_> = online()
+            .into_iter()
+            .map(|id| (id, unsafe { CGDisplayMirrorsDisplay(id) }))
+            .filter(|(_, main)| *main != 0)
+            .collect();
+        let main = unsafe { CGMainDisplayID() };
+        let size = unsafe { (CGDisplayPixelsWide(main), CGDisplayPixelsHigh(main)) };
+        serde_json::json!({"main":main,"size":size,"mirrors":mirrors})
+    }
+
+    fn remirror(saved: &Value) -> bool {
+        let pairs: Vec<(u32, u32)> =
+            serde_json::from_value(saved["mirrors"].clone()).unwrap_or_default();
+        let online = online();
+        let broken: Vec<_> = pairs
+            .into_iter()
+            .filter(|(id, main)| online.contains(id) && online.contains(main))
+            .filter(|(id, main)| unsafe { CGDisplayMirrorsDisplay(*id) } != *main)
+            .collect();
+        if broken.is_empty() {
+            return true;
+        }
+        let mut config = std::ptr::null_mut();
+        unsafe {
+            if CGBeginDisplayConfiguration(&mut config) != 0 {
+                return false;
+            }
+            if broken
+                .iter()
+                .any(|(id, main)| CGConfigureDisplayMirrorOfDisplay(config, *id, *main) != 0)
+            {
+                CGCancelDisplayConfiguration(config);
+                return false;
+            }
+            CGCompleteDisplayConfiguration(config, CONFIGURE_FOR_SESSION) == 0
+        }
     }
 
     impl Capture {
@@ -314,16 +427,12 @@ mod mac {
             Ok(name.ok().flatten().unwrap_or_else(|| "앱".into()))
         }
 
-        fn mirrored(&self) -> bool {
-            unsafe { adk_display_mirrored() }
+        fn screens(&self) -> Value {
+            screens()
         }
 
-        async fn display_thumbnail(&self, id: &str) -> Option<Vec<u8>> {
-            uuid::Uuid::parse_str(id).ok()?;
-            let display = std::ffi::CString::new(id).ok()?;
-            let capture = Capture::start(0, 0, Some(&display)).await.ok()?;
-            let frame = capture.frames.borrow().clone().ok()?;
-            self.thumbnail(frame)
+        fn remirror(&self, saved: &Value) -> bool {
+            remirror(saved)
         }
 
         fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
@@ -338,27 +447,16 @@ mod mac {
 
         async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError> {
             let window = u32::try_from(window).map_err(|_| HandoffError::BadRequest)?;
-            Capture::start(pid, window, None).await
+            Capture::start(pid, window).await
         }
     }
 
     impl Capture {
-        async fn start(
-            pid: i32,
-            window: u32,
-            display: Option<&std::ffi::CStr>,
-        ) -> Result<Self, HandoffError> {
+        async fn start(pid: i32, window: u32) -> Result<Self, HandoffError> {
             let mut capture = Capture::new();
             let mut ready = capture.frames.subscribe();
             let sender = Box::into_raw(Box::new(capture.frames.clone()));
-            let handle = unsafe {
-                adk_capture_start(
-                    pid,
-                    window,
-                    display.map_or(std::ptr::null(), |id| id.as_ptr()),
-                    sender.cast(),
-                )
-            } as usize;
+            let handle = unsafe { adk_capture_start(pid, window, sender.cast()) } as usize;
             if handle == 0 {
                 return Err(HandoffError::Unavailable);
             }

@@ -1,7 +1,9 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use serde_json::{Value, json};
+
+pub(super) type Reply = (StatusCode, Json<Value>);
 
 const CLOSED_MESSAGE: &str =
     "이 링크는 닫혔어요. 일을 마쳤다면 아이메시지로 \"했어\"라고 답해 주세요";
@@ -29,13 +31,19 @@ impl From<sqlx::Error> for HandoffError {
     }
 }
 
-pub(super) fn remote_error(message: &str) -> Response {
+pub(super) fn remote_error(message: &str) -> Reply {
     let body = json!({"error":"remote_unavailable", "message":message});
-    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
+    (StatusCode::SERVICE_UNAVAILABLE, Json(body))
 }
 
 impl IntoResponse for HandoffError {
     fn into_response(self) -> Response {
+        self.reply().into_response()
+    }
+}
+
+impl HandoffError {
+    pub fn reply(self) -> Reply {
         let (status, error) = match self {
             Self::Forbidden => (StatusCode::FORBIDDEN, "handoff_peer_forbidden"),
             Self::Reason(_) => (StatusCode::BAD_REQUEST, "handoff_reason_required"),
@@ -56,6 +64,6 @@ impl IntoResponse for HandoffError {
             Self::Restarting => Some("배포나 재시작이 끝난 뒤 다시 요청해 주세요."),
             _ => None,
         };
-        (status, Json(json!({"error": error, "message": message}))).into_response()
+        (status, Json(json!({"error": error, "message": message})))
     }
 }

@@ -294,6 +294,17 @@ pub async fn remember_handoff_device(
     save.execute(pool).await.map(drop)
 }
 
+pub async fn remote_handoff(pool: &PgPool, hash: &str) -> sqlx::Result<Option<Value>> {
+    let find = sqlx::query_scalar(
+        "SELECT value::jsonb FROM kv_meta
+         WHERE CASE WHEN setting_name='handoff_device' AND starts_with(scope_key, $1)
+                    THEN jsonb_array_length(value::jsonb)=4
+                         AND COALESCE((value::jsonb->>2)::timestamptz,'-infinity')<=now()
+                    ELSE FALSE END",
+    );
+    find.bind(format!("{hash}:")).fetch_optional(pool).await
+}
+
 pub async fn claim_handoff_device(pool: &PgPool, key: &str) -> sqlx::Result<Option<String>> {
     let claim = sqlx::query_scalar(
         "UPDATE kv_meta SET value=jsonb_set(value::jsonb, '{2}', to_jsonb(clock_timestamp()+interval '15 seconds'))::text
