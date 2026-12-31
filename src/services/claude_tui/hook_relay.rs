@@ -138,13 +138,19 @@ where
             );
         }
     };
-    if provider == "claude"
-        && event == "PermissionRequest"
+    let waits_for_answer = || match provider {
+        "claude" => {
+            std::env::var(crate::services::agent_protocol::choice::CLAUDE_RM_WAIT).as_deref()
+                == Ok("1")
+        }
+        "codex" => std::env::var_os("AGENTDESK_BINDING_CONTEXT").is_some(),
+        _ => false,
+    };
+    if event == "PermissionRequest"
         && (payload["tool_name"] != "AskUserQuestion" || multiple(&payload).is_some())
-        && std::env::var(crate::services::agent_protocol::choice::CLAUDE_RM_WAIT).as_deref()
-            == Ok("1")
+        && waits_for_answer()
     {
-        let body = live_permission(endpoint, id, payload).unwrap_or_else(|| json!({}));
+        let body = live_permission(endpoint, provider, id, payload).unwrap_or_else(|| json!({}));
         return write_hook_stdout(output, &body.to_string());
     }
     let guide = super::hook_bundle::guide_event(provider, event, &payload);
@@ -260,6 +266,22 @@ fn worker_relay_timeout() -> Duration {
     RELAY_TIMEOUT
 }
 
+#[cfg(any(test, feature = "test-support"))]
+static PERMISSION_LIFETIME_FOR_TESTS: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_permission_lifetime_for_tests(lifetime: Duration) {
+    PERMISSION_LIFETIME_FOR_TESTS.set(lifetime).unwrap();
+}
+
+fn permission_lifetime() -> Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(lifetime) = PERMISSION_LIFETIME_FOR_TESTS.get() {
+        return *lifetime;
+    }
+    Duration::from_secs(LIFETIME)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct OrderedHookRelayRequest {
     request_id: String,
@@ -282,14 +304,15 @@ struct OrderedHookRelayResponseTarget {
     timeout_millis: u64,
 }
 
-fn live_permission(endpoint: &str, session: &str, payload: Value) -> Option<Value> {
+fn live_permission(endpoint: &str, provider: &str, session: &str, payload: Value) -> Option<Value> {
     use std::time::Instant;
     let start = Instant::now();
-    let end = start + Duration::from_secs(LIFETIME);
+    let end = start + permission_lifetime();
+    let expired = || (provider == "codex").then(|| decision(false));
     let started = Utc::now();
     let uuid = uuid::Uuid::new_v4();
     let wire = format!("{uuid}/{}", started.to_rfc3339());
-    let binding = HookBindingEnvelope::capture("claude");
+    let binding = HookBindingEnvelope::capture(provider);
     let id = identity(&wire, session, &binding.encode().ok()?, &payload);
     let path = PathBuf::from(std::env::var_os("AGENTDESK_BINDING_CONTEXT")?)
         .with_extension(format!("{uuid}.key"));
@@ -303,7 +326,7 @@ fn live_permission(endpoint: &str, session: &str, payload: Value) -> Option<Valu
         published_at: started,
         delivery_deadline: started,
         endpoint: endpoint.into(),
-        provider: "claude".into(),
+        provider: provider.into(),
         event: "PermissionRequest".into(),
         session_id: session.into(),
         payload,
@@ -315,7 +338,9 @@ fn live_permission(endpoint: &str, session: &str, payload: Value) -> Option<Valu
     let mut refusals = 0;
     loop {
         let sent = Instant::now();
-        let timeout = end.checked_duration_since(sent)?;
+        let Some(timeout) = end.checked_duration_since(sent) else {
+            return expired();
+        };
         request.request_id = uuid::Uuid::new_v4().to_string();
         request.published_at = Utc::now();
         request.delivery_deadline = request.published_at
@@ -354,7 +379,7 @@ fn live_permission(endpoint: &str, session: &str, payload: Value) -> Option<Valu
         refusals += 1;
         let delay = too_early::delay(refusals);
         if Instant::now() + delay >= end.min(lost + Duration::from_secs(90)) {
-            return None;
+            return expired();
         }
         std::thread::sleep(delay);
     }

@@ -2535,18 +2535,169 @@ fn permission_hook_rejects_unverified_gateway_pg() {
 }
 
 #[cfg(unix)]
-fn permission_reconnect(forged: bool) {
-    use crate::services::claude_tui::{hook_relay, hook_server};
-    use crate::services::session_host::HostKind;
+const PERMISSION_ENDPOINT: &str = "ADK_TEST_PERMISSION_ENDPOINT";
+#[cfg(unix)]
+const PERMISSION_PROVIDER: &str = "ADK_TEST_PERMISSION_PROVIDER";
+#[cfg(unix)]
+const PERMISSION_LIFETIME: &str = "ADK_TEST_PERMISSION_LIFETIME";
+
+#[cfg(unix)]
+fn relayed_permission() -> bool {
+    use crate::services::claude_tui::hook_relay;
+    let Ok(endpoint) = std::env::var(PERMISSION_ENDPOINT) else {
+        return false;
+    };
+    let provider = std::env::var(PERMISSION_PROVIDER).unwrap();
+    if let Ok(seconds) = std::env::var(PERMISSION_LIFETIME) {
+        let lifetime = std::time::Duration::from_secs(seconds.parse().unwrap());
+        hook_relay::set_permission_lifetime_for_tests(lifetime);
+    }
+    hook_relay::run_cli(&endpoint, &provider, "PermissionRequest", "parent").unwrap();
+    true
+}
+
+#[cfg(unix)]
+async fn permission_hook(
+    desk: &Desk<'_>,
+    endpoint: String,
+    request: &Value,
+    lifetime: Option<u64>,
+) -> tokio::process::Child {
     use crate::services::tui_prompt_dedupe::binding_context::context_path;
-    use axum::response::IntoResponse;
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
+    const RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT";
+    let provider = desk.owner.provider.as_str();
+    let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            std::thread::current().name().unwrap(),
+            "--nocapture",
+        ])
+        .env(PERMISSION_ENDPOINT, endpoint)
+        .env(PERMISSION_PROVIDER, provider)
+        .env(
+            "AGENTDESK_BINDING_CONTEXT",
+            context_path(provider, &desk.nonce).unwrap(),
+        )
+        .env_remove(RM_WAIT)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    if provider == "claude" {
+        command.env(RM_WAIT, "1");
+    }
+    if let Some(seconds) = lifetime {
+        command.env(PERMISSION_LIFETIME, seconds.to_string());
+    }
+    let mut hook = command.spawn().unwrap();
+    let mut stdin = hook.stdin.take().unwrap();
+    stdin
+        .write_all(request.to_string().as_bytes())
+        .await
+        .unwrap();
+    hook
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_permission_buttons_answer_the_waiting_hook_once_pg() {
+    use crate::services::claude_tui::hook_server;
+    use crate::services::session_host::HostKind;
+    if relayed_permission() {
+        return;
+    }
+    for (kind, id, parent, outcome) in [
+        (HostKind::HerdrCore, 86_030_094, Some(86_030_095), "allow"),
+        (HostKind::Rex, 86_030_096, None, "deny"),
+        (HostKind::Rex, 86_030_097, None, "cancel"),
+        (HostKind::HerdrCore, 86_030_098, None, "expire"),
+    ] {
+        let codex = Some(ProviderKind::Codex);
+        provider_desk(codex, kind, (id, parent), false, async |desk| {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let app =
+                hook_server::hook_receiver_router_with_state(hook_server::HookServerState::new());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            crate::services::tui_prompt_dedupe::register_tmux_channel(&desk.owner.logical_key, id);
+            let session = uuid::Uuid::new_v4().to_string();
+            let cwd = desk.rig.root.path().canonicalize().unwrap();
+            let rollout = cwd.join(format!("rollout-2026-12-31T00-00-00-{session}.jsonl"));
+            let meta = json!({"type":"session_meta","payload":{"id":session,"source":"cli",
+                "originator":"codex-tui","cwd":cwd,"timestamp":chrono::Utc::now()}});
+            std::fs::write(&rollout, format!("{meta}\n")).unwrap();
+            let request = json!({"session_id":session,"turn_id":"turn",
+                "transcript_path":rollout,"cwd":cwd,"hook_event_name":"PermissionRequest","model":"m",
+                "permission_mode":"default","tool_name":"Bash",
+                "tool_input":{"command":"touch note","description":"메모 만들기"}});
+            let earlier = (outcome == "deny").then(|| desk.claude_permission("touch earlier"));
+            let lifetime = (outcome == "expire").then_some(15);
+            let mut hook = permission_hook(desk, endpoint, &request, lifetime).await;
+            let card = tokio::select! {
+                card = desk.shown(1) => card,
+                _ = hook.wait() => panic!("hook exited without waiting for a button"),
+            };
+            assert!(card.to_string().contains("Codex 권한 요청"), "{card}");
+            assert!(card.to_string().contains("touch note"), "{card}");
+            assert_eq!(
+                buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+                ["이번 한 번 허용", "거절"]
+            );
+            for presser in [(78, false), (77, true)] {
+                assert!(!desk.press_as(presser, 1, &card, 0).await, "{presser:?}");
+                assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
+                assert!(hook.try_wait().unwrap().is_none(), "{presser:?}");
+            }
+            if outcome == "cancel" {
+                hook.kill().await.unwrap();
+                desk.closed_with(1, "카드 대기가 끝났어요.").await;
+                assert!(!desk.press(1, &card, 0).await);
+            } else {
+                let expires = outcome == "expire";
+                let answer = if expires { "deny" } else { outcome };
+                let at = usize::from(answer == "deny");
+                if !expires {
+                    assert!(desk.press(1, &card, at).await);
+                    assert!(!desk.press(1, &card, 1 - at).await);
+                }
+                let output = await_within(hook.wait_with_output(), WAIT_CAP)
+                    .await
+                    .unwrap();
+                let reply = json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest",
+                    "decision":{"behavior":answer}}})
+                .to_string();
+                let stdout = String::from_utf8(output.stdout).unwrap();
+                assert_eq!(stdout.matches(&reply).count(), 1, "{stdout}");
+                let closed = if expires {
+                    "카드 대기가 끝났어요."
+                } else {
+                    "접수"
+                };
+                desk.closed_with(1, closed).await;
+                assert!(!desk.press(1, &card, 0).await);
+            }
+            if let Some(earlier) = earlier {
+                assert!(!earlier.is_finished());
+                earlier.abort();
+            }
+            assert_eq!(desk.posts(), 1);
+            assert!(desk.keys().is_empty());
+            server.abort();
+        });
+    }
+}
+
+#[cfg(unix)]
+fn permission_reconnect(forged: bool) {
+    use crate::services::claude_tui::hook_server;
+    use crate::services::session_host::HostKind;
+    use axum::response::IntoResponse;
     use tower::ServiceExt;
 
-    const ENDPOINT: &str = "ADK_TEST_PERMISSION_ENDPOINT";
-    if let Ok(endpoint) = std::env::var(ENDPOINT) {
-        return hook_relay::run_cli(&endpoint, "claude", "PermissionRequest", "parent").unwrap();
+    if relayed_permission() {
+        return;
     }
     use Reconnect::*;
     #[derive(Clone, Copy)]
@@ -2603,23 +2754,6 @@ fn permission_reconnect(forged: bool) {
                 }
             });
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let mut hook = tokio::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    std::thread::current().name().unwrap(),
-                    "--nocapture",
-                ])
-                .env(ENDPOINT, endpoint)
-                .env(
-                    "AGENTDESK_BINDING_CONTEXT",
-                    context_path("claude", &desk.nonce).unwrap(),
-                )
-                .env("CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT", "1")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
             let command = if matches!(trial, AnswerAfter) {
                 format!("printf {}", "x".repeat(4100))
             } else {
@@ -2627,12 +2761,7 @@ fn permission_reconnect(forged: bool) {
             };
             let request =
                 json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":command}});
-            hook.stdin
-                .take()
-                .unwrap()
-                .write_all(request.to_string().as_bytes())
-                .await
-                .unwrap();
+            let mut hook = permission_hook(desk, endpoint, &request, None).await;
             let old = desk.shown(1).await;
             desk.stop().await;
             if clicked {
