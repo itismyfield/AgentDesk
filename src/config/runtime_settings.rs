@@ -156,6 +156,42 @@ pub(crate) fn effective_tui_request(
         .unwrap_or_else(|| config.provider_tui_hosting_enabled(provider_id))
 }
 
+pub(crate) fn channel_bindings(
+    config: &Config,
+) -> impl Iterator<Item = (String, u64, &AgentChannelConfig)> {
+    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
+    bindings.filter_map(|(channel_kind, channel)| {
+        let channel_id = channel.channel_id()?.parse::<u64>().ok()?;
+        let provider_id = channel
+            .provider()
+            .unwrap_or_else(|| channel_kind.to_string());
+        Some((provider_id.trim().to_ascii_lowercase(), channel_id, channel))
+    })
+}
+
+pub(crate) fn hosting_requests(config: &Config) -> BTreeMap<String, BTreeMap<Option<u64>, bool>> {
+    let mut requests = BTreeMap::<String, BTreeMap<Option<u64>, bool>>::new();
+    for key in config.providers.keys() {
+        let provider = key.trim().to_ascii_lowercase();
+        let default = effective_tui_request(config, &provider, None, None);
+        requests.entry(provider).or_default().insert(None, default);
+    }
+    let mut bindings = BTreeMap::new();
+    for (provider, channel, binding) in channel_bindings(config) {
+        let (runtime, hosting) = bindings.entry((provider, channel)).or_insert((None, None));
+        *runtime = channel_runtime_mode_explicit(binding).or(*runtime);
+        *hosting = binding.tui_hosting().or(*hosting);
+    }
+    for ((provider, channel), (runtime, hosting)) in bindings {
+        let enabled = effective_tui_request(config, &provider, runtime, hosting);
+        requests
+            .entry(provider)
+            .or_default()
+            .insert(Some(channel), enabled);
+    }
+    requests
+}
+
 pub(crate) fn tui_binding_ids(
     config: &Config,
     acp: bool,
@@ -310,8 +346,6 @@ pub enum Site {
 
 #[derive(Clone, Copy)]
 pub struct BootWriter {
-    pub selected: &'static std::collections::BTreeSet<u64>,
-    pub dormant: &'static std::collections::BTreeSet<u64>,
     pub late_adopt: bool,
 }
 
