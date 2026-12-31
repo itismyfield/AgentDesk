@@ -398,6 +398,13 @@ async fn announce(shared: &Arc<SharedData>, channel: u64) {
         if known != Some(revision) {
             if let (Some(pool), Some((answer, typed))) = (shared.pg_pool.as_ref(), answer) {
                 let ctx = &turn.turn;
+                crate::services::agents::delegation::observe_request_stage(
+                    pool,
+                    &ctx.input_origin_ids,
+                    ctx.thread_id.unwrap_or(ctx.channel_id),
+                    crate::services::agents::delegation::RequestStage::Read,
+                )
+                .await;
                 crate::services::agents::delegation::progress(
                     pool,
                     &ctx.input_origin_ids,

@@ -1406,7 +1406,7 @@ async fn remote_delegation(stop: bool) {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(ch, text)| *ch == 7_340_829 && text.contains("**접수**"))
+            .filter(|(ch, text)| *ch == 7_340_829 && text.contains("**줄 섬**"))
             .count(),
         1
     );
@@ -2411,9 +2411,9 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
 async fn thread_worker_live_origin_lookup_and_stop_pg() {
     use crate::domain::provider::ProviderKind::{Claude, Codex};
     use crate::services::agents::delegation::{
-        DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, WakeOutcome,
-        handoff_origin, keep_accept_card, record_target, require_superseded_stopped,
-        wake_overdue_delegations,
+        DelegationOrigin, DelegationTerms, RequestStage, RequesterWake, RequesterWaker,
+        WakeOutcome, handoff_origin, keep_accept_card, observe_request_stage, record_target,
+        request_stage_label, require_superseded_stopped, wake_overdue_delegations,
     };
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -2480,9 +2480,11 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let (status, body) = local_get(&app, &uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["channel_id"], retried.to_string(), "{body}");
+    assert_eq!(body["progress"]["stage"], "queued");
     let uri = format!("/agents/threaded/input-result?origin_id={origin}");
-    let (status, _) = local_get(&app, &uri).await;
+    let (status, body) = local_get(&app, &uri).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["progress"]["stage"], "posted");
     let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
     assert_eq!(gate, Err((409, "superseded_stop_unconfirmed")));
 
@@ -2494,6 +2496,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["execution_id"], execution, "{body}");
     assert_eq!(body["channel_id"], thread.to_string(), "{body}");
+    assert_eq!(body["progress"]["stage"], "queued");
     let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
     assert_eq!(gate, Err((409, "superseded_delegation_not_stopped")));
     let gate = require_superseded_stopped(&pool, "threaded", Some(&origin)).await;
@@ -2508,8 +2511,43 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         assert_eq!((*asked, *worker), (7_340_920, thread));
         assert_eq!(card["card"]["id"], "121");
         assert_eq!(card["hold"], true);
+        assert_eq!(
+            Some(request_stage_label(card)),
+            body["progress"]["label"].as_str()
+        );
         assert!(surface.replies.lock().unwrap().is_empty());
     }
+    let inputs = std::slice::from_ref(&origin);
+    observe_request_stage(&pool, inputs, bound, RequestStage::Read).await;
+    assert_eq!(local_get(&app, &uri).await.1["progress"]["stage"], "queued");
+    for (index, proof, expected) in [
+        (2, RequestStage::Received, "received"),
+        (3, RequestStage::Read, "read"),
+    ] {
+        observe_request_stage(&pool, inputs, thread, proof).await;
+        observe_request_stage(&pool, inputs, thread, RequestStage::Queued).await;
+        let (status, body) = local_get(&app, &uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["progress"]["stage"], expected);
+        sqlx::query(
+            "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',0)
+            WHERE entity_type='delegation_target' AND entity_id=$1",
+        )
+        .bind(&origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+        wake_overdue_delegations(&pool, Some(&surface))
+            .await
+            .unwrap();
+        let edits = surface.edits.lock().unwrap();
+        assert_eq!(edits.len(), index);
+        assert_eq!(
+            Some(request_stage_label(&edits[index - 1].2)),
+            body["progress"]["label"].as_str()
+        );
+    }
+    assert!(surface.replies.lock().unwrap().is_empty());
 
     let stop = |channel: u64, fence: Value| {
         let app = app.clone();
@@ -2603,9 +2641,10 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         .unwrap();
     {
         let edits = surface.edits.lock().unwrap();
-        assert_eq!(edits.len(), 2);
-        assert_eq!(edits[1].2["phase"], "cancelled");
-        assert_eq!(edits[1].2["card"]["id"], "121");
+        assert_eq!(edits.len(), 4);
+        assert_eq!(edits[3].2["phase"], "cancelled");
+        assert_eq!(edits[3].2["card"]["id"], "121");
+        assert_eq!(request_stage_label(&edits[3].2), "읽음");
     }
     {
         let replies = surface.replies.lock().unwrap();
