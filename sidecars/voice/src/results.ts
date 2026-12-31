@@ -150,6 +150,10 @@ export const label = (agents: Agent[], id: string) => {
   return agent?.name_ko || agent?.name || id
 }
 const letters = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+const loose = (text: string) => [...letters(text)].join('[^\\p{L}\\p{N}]*')
+const adverb = '(?:그럼|그러면|그런데|근데|그래서|그리고|그래|자|야|음|어|아|응|저기|혹시|일단|다시|아까|방금|지금|현재|이제|오늘|어제|최근|마지막|내가|제가|우리가|\\S*비서야?)(?:에|부터|까지)?'
+const entrusted = '(?:\\S*(?:긴|킨|던|된|낸|는|은|나온|끝난|중인)|(?:부탁|요청|지시|의뢰|말|얘기|이야기|시작)?한)'
+const everything = new RegExp(`^(?:${adverb}(?:\\s+|$))*(?:(?:(?:(?:${adverb}|\\S*(?:한테|에게|까지|부터|에서|에|랑|라고|하고|돌고|진행))\\s+)*${entrusted}|그|이|내)?\\s*(?:거|것|일|작업|조사|결과)들?(?:이?랑|[은는을를이가도의과])?)?$`, 'u')
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const declined = /말고|(?:하지|보내지|맡기지)\s*(?:마|말)|아니(?:야|고|라)|취소|됐어|[?？]\s*$/
 
@@ -224,7 +228,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
 
   const named = () => jobs.filter(job => job.request)
   const subjectWords = (job: Job) => (job.name ?? '').split(' ').filter(word => word.length >= 2 && !/^(확인|검색|조사|작업|비교|생성|정리|\d+번)$/.test(word))
-  function matching(text: string) {
+  function matching(text: string, plural = false) {
     const candidates = named()
     const query = letters(text)
     const exact = candidates.filter(job => job.name && query.includes(letters(job.name)))
@@ -236,7 +240,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const ordinal = query.match(/(?<!\d)(\d+)번/)
     if (ordinal) return candidates.slice(Number(ordinal[1]) - 1, Number(ordinal[1]))
     if (/첫째|첫번째|첫번/.test(query)) return candidates.slice(0, 1)
-    if (/방금|마지막|최근/.test(query)) return candidates.slice(-1)
+    if (!plural && /방금|마지막|최근/.test(query)) return candidates.slice(-1)
     if (candidates.length === 1 && /맡긴일|그일|그작업|그조사/.test(query)) return candidates
     const bySubject = candidates.filter(job => subjectWords(job).some(word => query.includes(letters(word))))
     if (bySubject.length) return bySubject
@@ -250,14 +254,17 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const groupQuery = /(?:둘다|모두|전부|두(?:일|작업|조사|가지|개)(?:다|모두))(?:의)?(?:(?:어떻게됐|어디까지됐|끝났)(?:어|니|나요)?|(?:결과(?:를)?|진행상황(?:을)?)(?:알려|말해|보여)(?:줘|줄래|주세요)?)$/.exec(query)
     const group = !!groupQuery
     const current = /^(?:지금|현재)(?:은)?(?:뭐|무엇)(?:를)?하고있(?:어|니|나요)?$/.test(query)
-    const subject = groupQuery ? query.slice(0, groupQuery.index) : ''
-    const matches = current ? undefined : matching(group ? subject.replace(/방금|마지막|최근/g, '') : text)
-    const keys = (matches ?? []).flatMap(job => [job.name ?? '', job.to === self ? '' : job.to, ...subjectWords(job)]).map(letters).filter(Boolean)
-    const listed = group ? text.split(/(?<=\S)(?:(?<!결)과|와|이?랑|하고(?!\s*있))\s+|\s(?:그리고|및)\s/).map(letters) : []
+    const spoken = text.normalize('NFKC').toLowerCase()
+    const subject = groupQuery ? spoken.slice(0, spoken.search(new RegExp(loose(groupQuery[0]) + '[^\\p{L}\\p{N}]*$', 'u'))) : ''
+    const matches = current ? undefined : group ? matching(subject, true) : matching(text)
+    const keys = (matches ?? []).flatMap(job => [job.name ?? '', job.to === self ? '' : job.to, ...subjectWords(job)])
+      .map(loose).filter(Boolean).sort((a, b) => b.length - a.length)
+    const rest = keys.length ? subject.split(new RegExp(`(?:${keys.join('|')})(?:\\s*(?:이?랑|과|와|하고|그리고|및)|[은는도의이가])?`, 'u')) : [subject]
+    const unknown = group && rest.map(part => part.replace(/[^\p{L}\p{N}]+/gu, ' ').trim())
+      .some((part, index) => !everything.test(part) && (index === rest.length - 1 || !everything.test(part + ' 일')))
     const multiple = collective || /다른일|몇개|어떤일들/.test(query)
     const selected = matches ?? named()
-    const ambiguous = listed.length > 1 && listed.some(part => !keys.some(key => part.includes(key)))
-      || (both ? selected.length !== 2 : !multiple && selected.length > 1)
+    const ambiguous = unknown || (both ? selected.length !== 2 : !multiple && selected.length > 1)
     return { selected, matches, current, group, ambiguous }
   }
   function receipts(failed: () => void, text: string) {
