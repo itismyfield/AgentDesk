@@ -72,9 +72,15 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
         .as_str()
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.timestamp() + 86400)
-        .filter(|_| state["user_released_at"].is_null());
+        .filter(|_| {
+            state["user_released_at"].is_null()
+                && (done.is_none()
+                    || matches!(state["phase"].as_str(), Some("cancelled" | "retained")))
+        });
     if let Some(until) = until {
-        text.push_str(&format!("\n사용자가 멈춰 <t:{until}:F>까지 쉬어요."));
+        text.push_str(&format!(
+            "\n사용자가 멈췄어요. 자동 위임을 다시 받을 수 있는 시각: <t:{until}:F>."
+        ));
     }
     let room = BODY_UNITS.saturating_sub(units(&text) + units(preview) + 8);
     let visible =
@@ -284,6 +290,9 @@ pub(super) async fn component(
                     &actor.with_restart_permission(allowed),
                 )
                 .await
+            }
+            Err(reason) if reason == "delegation route missing" => {
+                "위임 기록이 없어 이 카드로 다시 시작하거나 멈출 수 없어요.".into()
             }
             Err(_) => "위임 대상을 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요.".into(),
         }
