@@ -120,17 +120,6 @@ pub(in crate::services::chat) async fn note_intake_queue_marker_removed(
         .await
 }
 
-pub async fn note_intake_turn_started_current(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_started_current_with_attempt(shared, channel_id, message_id, source)
-        .await
-        .delivered()
-}
-
 pub async fn note_intake_turn_started_current_with_attempt(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

@@ -178,7 +178,7 @@ fn capability_false_or_unknown_has_zero_save_stop() {
 #[test]
 fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier() {
     use crate::services::chat::actions::fast_mode::fast_save_notice;
-    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+    use crate::services::codex::{CodexLaunchOptions, tui_option_args};
 
     fixture(ProviderKind::Codex, |shared, channel, home| {
         let _hosted = on_hosted(channel);
@@ -244,7 +244,7 @@ fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier
                 .clone()
                 .with_resume_session_id(Some("fixture-session"));
             for (options, resume) in [(options, false), (resumed, true)] {
-                let args = build_codex_tui_args(&options);
+                let args = tui_option_args(&options, false);
                 assert_eq!(args.first().map(String::as_str) == Some("resume"), resume);
                 let found = args
                     .windows(2)
@@ -274,7 +274,7 @@ fn codex_channel(channel: ChannelId, model: &str, effort: &str) {
 
 #[test]
 fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
-    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+    use crate::services::codex::{CodexLaunchOptions, tui_option_args};
 
     fixture(ProviderKind::Codex, |shared, channel, _| {
         codex_channel(channel, LUNA, "low");
@@ -304,7 +304,7 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
             let options = CodexLaunchOptions::new("hello")
                 .with_model(model.as_deref())
                 .with_reasoning_effort(effort.as_deref());
-            let args = build_codex_tui_args(&options);
+            let args = tui_option_args(&options, false);
             assert!(args.windows(2).any(|pair| pair == ["-m", LUNA]), "{args:?}");
             assert!(
                 args.windows(2)

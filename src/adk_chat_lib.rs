@@ -575,8 +575,6 @@ pub mod services {
         use std::time::{Duration, Instant};
         #[cfg(any(test, feature = "test-support"))]
         pub use synthetic_id::INTERNAL_MESSAGE_ID_START;
-        #[cfg(any(test, feature = "test-support"))]
-        pub use synthetic_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;
     }
 }
 

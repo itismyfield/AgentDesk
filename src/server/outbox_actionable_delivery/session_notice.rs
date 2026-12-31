@@ -1,4 +1,6 @@
 use crate::domain::ids::ChannelId;
+use crate::domain::outbound::alert_origin;
+use crate::services::message_outbox::is_non_turn_operational_alert;
 use sqlx::PgPool;
 
 use super::super::PendingMessageOutboxRow;
@@ -79,8 +81,8 @@ async fn deliver_marked(
 }
 
 pub(super) fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> String {
-    if crate::services::message_outbox::is_non_turn_operational_alert(source, reason_code) {
-        crate::domain::outbound::alert_origin::prepend_operational_alert_origin(content)
+    if is_non_turn_operational_alert(source, reason_code) {
+        alert_origin::prepend_operational_alert_origin(content)
     } else {
         content.to_string()
     }
@@ -119,9 +121,8 @@ pub(super) async fn deliver_with_bot(
     let mut options =
         delivery_options(row).map_err(|error| ("400 Bad Request", error.to_owned()))?;
     let (correlation_id, semantic_event_id) = row.delivery_ids();
-    let title = super::routing_notice::notice_title(row);
+    let (title, body) = super::routing_notice::notice(row).unzip();
     let title = title.as_deref();
-
     let session = marked.is_some();
     let display = marked.and_then(|(owner, text)| {
         options.channel_owner_provider = Some(owner);
@@ -129,14 +130,9 @@ pub(super) async fn deliver_with_bot(
     });
     let reason = row.reason_code.as_deref();
     let content = match display {
-        None => delivery_content(&row.content, &row.source, reason),
-        Some(text)
-            if crate::services::message_outbox::is_non_turn_operational_alert(
-                &row.source,
-                reason,
-            ) =>
-        {
-            crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin(text)
+        None => delivery_content(body.unwrap_or(&row.content), &row.source, reason),
+        Some(text) if is_non_turn_operational_alert(&row.source, reason) => {
+            alert_origin::prepend_inline_operational_alert_origin(text)
         }
         Some(text) => text.into(),
     };

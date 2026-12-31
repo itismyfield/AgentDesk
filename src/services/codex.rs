@@ -8,16 +8,14 @@ pub mod source_io;
 #[cfg(test)]
 mod startup_update_tests;
 pub mod tui_session_launch;
-use tui_session_launch::launch_policy::codex_tui_option_args;
+#[cfg(any(test, feature = "test-support"))]
+pub use tui_session_launch::launch_policy::tui_option_args;
 #[cfg(unix)]
 pub use tui_session_launch::validate_hosted_fresh_argv;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use tui_session_launch::{
     CodexHostedLaunchable,
-    launch_policy::{
-        codex_tui_option_args_for_test, prepare_codex_hosted_launch_for_test,
-        resolve_codex_binary_for_test,
-    },
+    launch_policy::{prepare_codex_hosted_launch_for_test, resolve_codex_binary_for_test},
 };
 
 use crate::services::provider::session_prompt;
@@ -282,12 +280,6 @@ fn append_codex_sandbox_args(args: &mut Vec<String>, readonly_mode: bool) {
     }
 }
 
-pub fn build_codex_tui_args(options: &CodexLaunchOptions) -> Vec<String> {
-    let mut args = codex_tui_option_args(options);
-    args.extend(["--".to_string(), options.prompt.to_string()]);
-    args
-}
-
 pub fn build_codex_exec_args(options: &CodexLaunchOptions) -> Vec<String> {
     let mut args = Vec::new();
     append_codex_common_launch_args(&mut args, options);
@@ -382,7 +374,9 @@ mod simple_timeout_2387_tests {
                     "execute_command_simple_with_timeout timed out; cancelling and killing child"
                 );
                 cancel_token.cancel_with_tmux_cleanup();
-                let child_pid = cancel_token.child_pid_value();
+                let child_pid = cancel_token
+                    .captured_child_process()
+                    .map(|process| process.pid);
                 let child_pid_was_none = child_pid.is_none();
                 snapshot.send(()).unwrap();
                 if let Some(pid) = child_pid {
@@ -565,8 +559,8 @@ mod tui_hosting_tests {
     }
 
     use super::{
-        CodexLaunchOptions, append_codex_config_overrides, build_codex_tui_args,
-        codex_resume_help_mentions_hook_trust_bypass,
+        CodexLaunchOptions, append_codex_config_overrides,
+        codex_resume_help_mentions_hook_trust_bypass, tui_option_args,
     };
 
     fn base_tui_args(
@@ -583,7 +577,9 @@ mod tui_hosting_tests {
             .with_reasoning_effort(model_reasoning_effort)
             .with_readonly_mode(readonly_mode)
             .with_fast_mode_enabled(fast_mode_enabled);
-        build_codex_tui_args(&options)
+        let mut args = tui_option_args(&options, false);
+        args.extend(["--".to_string(), prompt.to_string()]);
+        args
     }
 
     #[test]

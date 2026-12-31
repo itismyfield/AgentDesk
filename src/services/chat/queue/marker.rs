@@ -3,7 +3,9 @@ use std::sync::Arc;
 use crate::domain::ids::{ChannelId, MessageId};
 
 use super::{SharedData, marks, queue_reactions};
-use crate::services::turn_orchestrator::{QueueExitEvent, SourceMessageQueuedGeneration};
+use crate::services::turn_orchestrator::QueueExitEvent;
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
 fn effective_queued_generation(shared: &SharedData, generation: u64) -> u64 {
     if generation == 0 {
@@ -83,13 +85,14 @@ pub(in crate::services::chat) async fn drain_queue_exit_markers(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn start_and_drain_kickoff_markers(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     head_message_id: MessageId,
     sources: &[SourceMessageQueuedGeneration],
 ) {
-    marks::note_intake_turn_started_current(
+    marks::note_intake_turn_started_current_with_attempt(
         shared,
         channel_id,
         head_message_id,

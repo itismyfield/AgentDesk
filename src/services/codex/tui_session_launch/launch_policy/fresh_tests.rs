@@ -59,7 +59,7 @@ fn hosted_fresh_argv_rejects_resume_without_rejecting_option_values() {
         ..Default::default()
     };
     assert_eq!(
-        validate_hosted_fresh_argv("fresh", None, &codex_tui_option_args(&options)),
+        validate_hosted_fresh_argv("fresh", None, &tui_option_args(&options, false)),
         Ok(())
     );
 }

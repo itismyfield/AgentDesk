@@ -3851,9 +3851,9 @@ E
             assert!(shown.contains(description) && !shown.contains("묻는 이유"));
             let count = expected.matches("***").count();
             if count == 0 {
-                assert!(shown.contains("가린 내용 없음"));
+                assert!(!shown.contains("가린 내용"));
             } else {
-                assert!(shown.contains(&format!("비밀값 {count}곳")));
+                assert!(shown.contains(&format!("가린 내용 · 비밀값 {count}곳")));
             }
             assert_eq!(
                 buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),

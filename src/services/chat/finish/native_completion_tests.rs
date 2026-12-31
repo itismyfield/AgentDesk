@@ -34,7 +34,7 @@ mod work_dispatch {
         use crate::services::turn_orchestrator::native_settlement::{self as owner, EffectReason};
 
         use crate::services::chat::marks::{
-            TurnViewDelivery, TurnViewReconciler, note_intake_turn_started_current,
+            TurnViewDelivery, TurnViewReconciler, note_intake_turn_started_current_with_attempt,
         };
         let observe = case == "observe";
         let reboot = matches!(case, "reboot" | "successor" | "same-generation-successor");
@@ -81,7 +81,14 @@ mod work_dispatch {
         let target = if reboot {
             let message = MessageId::new(key.user_msg_id);
             assert!(
-                note_intake_turn_started_current(&shared, key.channel_id, message, "fixture").await
+                note_intake_turn_started_current_with_attempt(
+                    &shared,
+                    key.channel_id,
+                    message,
+                    "fixture"
+                )
+                .await
+                .delivered()
             );
             TurnViewTarget::intake_user_message(key.channel_id, message)
         } else {
@@ -232,13 +239,14 @@ mod work_dispatch {
                 .unwrap();
             if case != "reboot" {
                 assert!(
-                    note_intake_turn_started_current(
+                    note_intake_turn_started_current_with_attempt(
                         &after,
                         key.channel_id,
                         MessageId::new(key.user_msg_id),
                         "successor"
                     )
                     .await
+                    .delivered()
                 );
             }
             let before = after.turn_view_reconciler.ops().len();
@@ -895,13 +903,14 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
     let _owned = force_channels(&[(run.channel_id, ClaudeTui)]);
     let target = queued_view(&shared, run.channel_id, run.user_msg_id, generation).await;
     assert!(
-        crate::services::chat::marks::note_intake_turn_started_current(
+        crate::services::chat::marks::note_intake_turn_started_current_with_attempt(
             &shared,
             target.channel_id,
             target.message_id,
             "fixture",
         )
         .await
+        .delivered()
     );
     use crate::services::chat::safety_refusal_card::refused;
     let api = MockDiscord::start().await;

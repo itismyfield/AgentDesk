@@ -2588,13 +2588,14 @@ async fn steer_inputs(
         "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":hosted::EXECUTION});
     if seed_markers {
         assert!(
-            crate::services::chat::marks::note_intake_turn_started_current(
+            crate::services::chat::marks::note_intake_turn_started_current_with_attempt(
                 &node.shared,
                 channel(),
                 MessageId::new(CHANNEL + 3),
                 "restart_fixture",
             )
             .await
+            .delivered()
         );
         assert_eq!(applied_marker(CHANNEL + 3).as_deref(), Some("pending"));
     }

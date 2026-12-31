@@ -658,6 +658,7 @@ impl ChannelStore {
         segments.map(|segment| segment.bytes).sum()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn attach_source(&mut self, source: &SourceId) -> Result<Cursor, StoreError> {
         if let Some(cursor) = self.cursor(source) {
             return Ok(cursor.clone());

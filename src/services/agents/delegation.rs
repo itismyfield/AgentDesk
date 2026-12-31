@@ -1985,6 +1985,7 @@ async fn check_delegations(
     Ok((count, pending))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn wake_overdue_delegations(
     pool: &PgPool,
     waker: Option<&dyn RequesterWaker>,

@@ -29,8 +29,8 @@ use crate::utils::secret_file::ConfigLock;
 pub use authorization::{author_authorized, check_auth, check_owner, user_is_authorized};
 pub(super) use content::render_secretary_delegation;
 pub use content::{
-    channel_upload_dir, cleanup_channel_uploads, cleanup_old_uploads, load_role_prompt,
-    load_shared_prompt_for_profile, read_canon_prompt, render_peer_agent_guidance,
+    channel_upload_dir, cleanup_channel_uploads, cleanup_old_uploads,
+    load_shared_prompt_for_profile, read_canon_prompt,
 };
 pub(in crate::services::chat) use content::{
     load_role_prompt_with_status, load_shared_prompt_with_bindings, matching_profile_sections,
