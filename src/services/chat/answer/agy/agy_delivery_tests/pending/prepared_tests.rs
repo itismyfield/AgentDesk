@@ -748,6 +748,7 @@ impl Rig {
             .await
             .unwrap();
         assert!(wake(mailbox.clone(), channel).await.is_none());
+        assert_eq!(contents(&self.wire), posts);
         mailbox
             .v2_admit_ticket(
                 queue_item(channel, message + 1, 7, 2, "next"),
