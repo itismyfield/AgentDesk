@@ -766,6 +766,16 @@ mod tool_call_tests {
         )) {
             return;
         }
+        let _live = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        crate::config_live_reload::install(
+            serde_json::from_value(json!({
+                "server": {},
+                "tui_o": {"tool_cards": {"default_level": "off", "default_thinking": false}}
+            }))
+            .unwrap(),
+        );
         let root = crate::config::runtime_root().unwrap();
         let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
         for (parent, provider, kind) in [
@@ -792,6 +802,12 @@ mod tool_call_tests {
                 thread, parent,
             ));
             data.shared.settings.write().await.owner_user_id = Some(42);
+            for name in ["tool-call", "thinking"] {
+                let status = invoke(&transport, &data, thread, name, "status")
+                    .await
+                    .unwrap();
+                assert!(status.contains("꺼짐 · 근거: 기본값"), "{name} {status}");
+            }
             for channel in [parent, thread] {
                 let call = async |action| {
                     invoke(&transport, &data, channel, "tool-call", action)

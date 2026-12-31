@@ -29,7 +29,7 @@ use crate::services::tui_o::store::agy_delivery::{
     Attempt, Card, CardImage, CardWrite, Hash, Journal, Receipt, SPEECH_PIECE, Seal, Stage, State,
     Terminal, TranscriptSource, TurnKey, TurnLease,
 };
-use crate::services::tui_o::store::tool_card_switch::{self, Level, ToolCardSwitch as Display};
+use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch as Display};
 use crate::services::tui_o::store::{StoreError, damage};
 use crate::services::tui_o::writer::translate::warn_failure;
 use crate::services::tui_o::writer::{confirm::bounded, deliver::POST_TIMEOUT};
@@ -1268,9 +1268,7 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let level = |display: Display| {
-        tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
-    };
+    let level = |display: Display| display.policy().effective(&display.status(root, channel));
     let tool_level = level(Display::Tool);
     let tools = tool_level != Level::Off;
     let thoughts = level(Display::Thinking) != Level::Off;
