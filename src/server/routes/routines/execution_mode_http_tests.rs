@@ -851,8 +851,8 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             run_now("prompt-agent").await.unwrap().status(),
             StatusCode::CONFLICT
         );
-        let now = chrono::Utc::now().timestamp_millis();
-        let snowflake = ((now - 1_420_070_400_000) as u64) << 22;
+        let after_stop = (until - chrono::Duration::hours(24)).timestamp_millis() + 1;
+        let snowflake = ((after_stop - 1_420_070_400_000) as u64) << 22;
         assert!(
             adk_chat::services::chat::mailbox_try_start_turn_kinded(
                 &shared,

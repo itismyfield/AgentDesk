@@ -1295,8 +1295,17 @@ async fn remote_delegation(stop: bool) {
         )
         .await;
         assert!(stopped.contains("쉬어요"), "{stopped}");
-        let now = chrono::Utc::now().timestamp_millis();
-        let snowflake = ((now - 1_420_070_400_000) as u64) << 22;
+        let until = crate::services::agents::delegation::delegation_rows(
+            &pool,
+            Some(again["origin_id"].as_str().unwrap()),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .find_map(|row| row.user_stopped_until)
+        .unwrap();
+        let after_stop = (until - chrono::Duration::hours(24)).timestamp_millis() + 1;
+        let snowflake = ((after_stop - 1_420_070_400_000) as u64) << 22;
         assert!(
             adk_chat::services::chat::mailbox_try_start_turn_kinded(
                 &codex,
