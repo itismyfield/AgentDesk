@@ -4983,7 +4983,8 @@ mod pending {
         let sequence = signal_path.as_ref().map(|path| {
             let server = tokio::net::UnixListener::bind(path).unwrap();
             let script = r#"
-import json, socket, sys
+import json, socket, sys, time
+time.sleep(3)
 session = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 def reply(frame, **result):
     print(json.dumps(dict(jsonrpc="2.0", id=frame["id"], result=result)), flush=True)
@@ -5219,19 +5220,19 @@ IFS= read -r stop
                     messages[0].id
                 };
                 drop(tool);
-                card_id
+                Ok::<_, ProduceFailure>(card_id)
             };
-            let (result, card_id) = await_within(
+            let (plan, card_id) = await_within(
                 async {
-                    tokio::join!(
+                    tokio::try_join!(
                         deliver(launch.clone(), first, None, false, budget),
                         progress
                     )
                 },
                 WAIT_CAP,
             )
-            .await;
-            let plan = result.unwrap();
+            .await
+            .unwrap();
             assert_eq!(plan.done_body(), Some("after-budget-answer"));
             assert!(
                 finish_recorded(
