@@ -1,5 +1,10 @@
 use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::services::session_host;
+use crate::services::tui_o::turn_mode::TestConfirmation;
+use adk_chat::services::chat::watch::supervisor::{
+    Supervisor,
+    tests::{BUSY, Fake, IDLE, tick_settled},
+};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -254,12 +259,6 @@ const THREAD: &str = "remote-i8489:AgentDesk-claude-adk-cc-t1489000000000000001"
 
 #[tokio::test(flavor = "current_thread")]
 async fn turn_status_follows_bound_presence_when_session_has_no_channel_pg() {
-    use crate::services::tui_o::turn_mode::TestConfirmation;
-    use adk_chat::services::chat::watch::supervisor::{
-        Supervisor,
-        tests::{BUSY, Fake, IDLE, tick_settled},
-    };
-
     const CHANNEL: u64 = 9_307_611;
     let _confirmed = TestConfirmation::new(CHANNEL);
     let source = Fake::new(&[CHANNEL], BUSY);
@@ -274,15 +273,69 @@ async fn turn_status_follows_bound_presence_when_session_has_no_channel_pg() {
             body["turn_presence"]["activity"],
             body["status"],
             body["started_at"],
+            body["active_sessions"][0]["session_key"],
         ]));
     }
     assert_eq!(
         replies,
         [
-            serde_json::json!(["busy", "turn_active", null]),
-            serde_json::json!(["idle", "idle", null]),
+            serde_json::json!(["busy", "turn_active", null, MAIN]),
+            serde_json::json!(["idle", "idle", null, null]),
         ]
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn turn_status_keeps_a_running_thread_when_the_bound_channel_is_idle_pg() {
+    const CHANNEL: u64 = 9_307_612;
+    let _confirmed = TestConfirmation::new(CHANNEL);
+    let mut supervisor = Supervisor::new(Fake::new(&[CHANNEL], IDLE));
+    supervisor.presence(CHANNEL);
+    tick_settled(&supervisor, CHANNEL).await;
+    let body = turn_status(
+        CHANNEL,
+        &[
+            (MAIN, "idle", None, 5),
+            (THREAD, "turn_active", Some(THREAD_ID), 10),
+        ],
+    )
+    .await;
+    assert_eq!(body["turn_presence"]["activity"], "idle");
+    assert_eq!(body["active_sessions"][0]["session_key"], THREAD);
+    assert_eq!(body["session_key"], THREAD);
+    assert_eq!(body["thread_channel_id"], THREAD_ID);
+    assert_eq!(body["status"], "turn_active");
+    assert_eq!(body.get("started_at"), Some(&serde_json::Value::Null));
+    assert_eq!(body.get("tool_count"), Some(&serde_json::Value::Null));
+
+    let background = turn_status(CHANNEL, &[(MAIN, "awaiting_bg", None, 5)]).await;
+    assert_eq!(background["turn_presence"]["activity"], "idle");
+    assert_eq!(background["status"], "awaiting_bg");
+    assert_eq!(background["active_sessions"][0]["session_key"], MAIN);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn turn_status_uses_the_busy_channel_session_despite_a_stale_heartbeat_pg() {
+    const CHANNEL: u64 = 9_307_613;
+    let _confirmed = TestConfirmation::new(CHANNEL);
+    let mut supervisor = Supervisor::new(Fake::new(&[CHANNEL], BUSY));
+    supervisor.presence(CHANNEL);
+    tick_settled(&supervisor, CHANNEL).await;
+    let body = turn_status(
+        CHANNEL,
+        &[
+            (THREAD, "idle", Some(THREAD_ID), 5),
+            (MAIN, "turn_active", None, 180),
+            ("remote-history:old", "turn_active", None, 600),
+        ],
+    )
+    .await;
+    assert_eq!(body["turn_presence"]["activity"], "busy");
+    assert_eq!(body["status"], "turn_active");
+    assert_eq!(body["session_key"], MAIN);
+    assert!(body["thread_channel_id"].is_null());
+    assert_eq!(body["active_sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(body["active_sessions"][0]["session_key"], MAIN);
 }
 
 #[tokio::test(flavor = "current_thread")]
