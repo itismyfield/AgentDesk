@@ -341,7 +341,7 @@ pub(super) async fn forward_run(
 }
 
 pub async fn run_routine_now(
-    dashboard: Option<axum::Extension<crate::server::routes::auth::DashboardAction>>,
+    dashboard: Option<axum::Extension<crate::api_caller_observability::DashboardAction>>,
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
     headers: HeaderMap,

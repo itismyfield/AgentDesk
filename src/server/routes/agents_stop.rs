@@ -17,7 +17,7 @@ pub(crate) struct AgentTurnStopResponse {
 pub async fn stop_agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    dashboard: Option<axum::Extension<crate::server::routes::auth::DashboardAction>>,
+    dashboard: Option<axum::Extension<crate::api_caller_observability::DashboardAction>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pool) = state.pg_pool_ref() else {
         return respond::pool_unavailable();

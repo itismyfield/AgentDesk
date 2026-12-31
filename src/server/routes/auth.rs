@@ -186,9 +186,6 @@ async fn run_with_request_principal(
     next.run(req).await
 }
 
-#[derive(Clone, Copy)]
-pub struct DashboardAction;
-
 pub async fn auth_middleware(
     State(state): State<AppState>,
     req: axum::extract::Request,
@@ -255,7 +252,8 @@ pub async fn auth_middleware(
             })
     };
     if operator && !headers.contains_key("x-agent-id") && !headers.contains_key("x-channel-id") {
-        req.extensions_mut().insert(DashboardAction);
+        req.extensions_mut()
+            .insert(crate::api_caller_observability::DashboardAction);
     }
     run_with_request_principal(req, next, strength).await
 }
