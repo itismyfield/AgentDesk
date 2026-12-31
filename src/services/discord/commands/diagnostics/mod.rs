@@ -116,7 +116,9 @@ mod report_tests {
             assert_eq!(snapshot.queue_depth(), 1);
 
             let health = build_health_report(&shared, &provider).await;
-            let (_, status) = build_status_report(&shared, &provider, channel).await;
+            let (summary, status) = build_status_report(&shared, &provider, channel).await;
+            assert!(summary.environment.starts_with("AI "));
+            assert!(!summary.environment.contains("오토"));
             assert!(
                 health.contains("대기 중인 글 1개") && !health.contains("interventions"),
                 "{health}"

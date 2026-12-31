@@ -29,6 +29,17 @@ pub fn is_deferring(provider: &str, danger_pct: Option<u64>, now: i64) -> bool {
     with_pressure(|map| is_deferring_snapshot(map.get(provider), danger_pct, now))
 }
 
+pub fn profile_has_capacity(provider: &str, profile: &str, danger: u64, now: i64) -> bool {
+    let key = super::pressure::account_key(provider, profile);
+    let stale = super::policy::stale_sec();
+    with_pressure(|map| {
+        map.get(&key)
+            .filter(|quota| quota.fetched_at <= now.saturating_add(30))
+            .and_then(|quota| quota.utilization(stale, now))
+            .is_some_and(|used| used < danger)
+    })
+}
+
 pub fn project_reset(
     provider: &str,
     routed: bool,

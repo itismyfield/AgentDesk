@@ -481,6 +481,14 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             }
             continue;
         }
+        if let Some(pool) = &shared.pg_pool {
+            let planned = target.as_ref().map_or(provider, |target| &target.provider);
+            let assigned = crate::db::agents::auto_channel_assignment(pool, channel_id.get()).await;
+            if !assigned.is_ok_and(|saved| saved.is_none_or(|a| &a.provider == planned)) {
+                pass.defer(context, channel_id, mid, &history, Block::Deferred);
+                break;
+            }
+        }
         if floor.is_none_or(|f| mid <= f)
             && let Some(pool) = &shared.pg_pool
         {

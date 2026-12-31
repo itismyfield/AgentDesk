@@ -124,6 +124,54 @@ pub struct StatusSummary {
     pub environment: String,
 }
 
+fn status_ai_lines(
+    (enabled, choice): (bool, Option<crate::db::agents::ChannelAssignment>),
+    provider: &ProviderKind,
+    display: &str,
+    model: &str,
+    effort: &str,
+) -> (String, String) {
+    let Some(choice) = choice else {
+        let pending = if enabled {
+            " · 다음 새 대화부터 오토"
+        } else {
+            ""
+        };
+        let display = truncate_chars(display, 50);
+        return (
+            format!("AI {} {display}{effort}{pending}", provider.display_name()),
+            format!("AI: {model}{effort}{pending}"),
+        );
+    };
+    let reason = match choice.reason.as_str() {
+        "selected:하" => "난이도 하",
+        "selected:중" => "난이도 중",
+        "selected:상" => "난이도 상",
+        "selected:극상" => "난이도 극상",
+        "selected" => "난이도와 가용 모델 기준",
+        "unavailable" => "판정 불가로 평소 모델 사용",
+        "deadline" | "expired" => "시간 초과로 평소 모델 사용",
+        "no_candidates" => "사용 가능한 후보가 없어 평소 모델 사용",
+        "no_decision" => "판정 응답이 없어 평소 모델 사용",
+        "no_assignment" => "배정 응답이 없어 평소 모델 사용",
+        _ => "선택 이유 확인 불가",
+    };
+    let display = |value: &str| {
+        if value.trim().is_empty() || value.eq_ignore_ascii_case("default") {
+            "기본값".to_owned()
+        } else {
+            truncate_chars(&value.replace(['\n', '\r'], " "), 50)
+        }
+    };
+    let line = format!(
+        "오토 · {} · {} · 추론 강도 {} · {reason}",
+        choice.provider.display_name(),
+        display(&choice.model),
+        display(&choice.effort)
+    );
+    (line.clone(), line)
+}
+
 pub async fn build_status_report(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -244,12 +292,18 @@ pub async fn build_status_report(
     } else {
         missing.into()
     };
-    let environment = format!(
-        "AI {} {}\n작업 폴더 {}",
-        provider.display_name(),
-        truncate_chars(&format!("{display}{effort}"), 50),
-        truncate_chars(folder, 36)
-    );
+    let selection = match shared.pg_pool.as_ref() {
+        Some(pool) => {
+            let parent = crate::services::chat::session_runtime::known_thread_parent(channel_id)
+                .unwrap_or(channel_id.get());
+            crate::db::agents::auto_channel_status(pool, channel_id.get(), parent)
+                .await
+                .unwrap_or_default()
+        }
+        None => (false, None),
+    };
+    let (summary_ai, detail_ai) = status_ai_lines(selection, provider, display, &model, &effort);
+    let environment = format!("{summary_ai}\n작업 폴더 {}", truncate_chars(folder, 36));
     let details = super::session_details::build_session_details(
         tmux_name,
         cwd.as_deref(),
@@ -279,7 +333,7 @@ pub async fn build_status_report(
         .then(|| format!("\n- pane: `{pane}`"))
         .unwrap_or_default();
     let full = format!(
-        "**채널 상태 상세**\n- AI: {model}{effort}\n- 실행 컴퓨터: {computer}{duration}
+        "**채널 상태 상세**\n- {detail_ai}\n- 실행 컴퓨터: {computer}{duration}
 - provider: `{provider_id}`
 - 실행 노드: `{node}`
 - namespace: `{provider_id}/{}`
@@ -407,4 +461,63 @@ fn restored(items: Vec<crate::services::turn_orchestrator::PendingQueueItem>) ->
         .into_iter()
         .map(|item| pending_queue_item_to_intervention(item, wall, now))
         .collect()
+}
+
+#[cfg(test)]
+mod auto_status_tests {
+    use super::*;
+
+    fn lines(
+        enabled: bool,
+        choice: Option<crate::db::agents::ChannelAssignment>,
+    ) -> (String, String) {
+        status_ai_lines(
+            (enabled, choice),
+            &ProviderKind::Claude,
+            "Opus",
+            "opus",
+            " · high",
+        )
+    }
+
+    #[test]
+    fn pending_auto_keeps_current_model_and_effort_in_both_status_views() {
+        let (summary, detail) = lines(false, None);
+        assert_eq!(
+            summary,
+            format!("AI {} Opus · high", ProviderKind::Claude.display_name())
+        );
+        assert_eq!(detail, "AI: opus · high");
+        assert_eq!(
+            lines(true, None),
+            (
+                format!("{summary} · 다음 새 대화부터 오토"),
+                format!("{detail} · 다음 새 대화부터 오토"),
+            )
+        );
+    }
+
+    #[test]
+    fn selection_and_reason_share_one_line() {
+        let mut choice = crate::db::agents::ChannelAssignment {
+            provider: ProviderKind::Claude,
+            model: "sonnet".into(),
+            effort: "low".into(),
+            reason: "selected:중".into(),
+        };
+        let (summary, detail) = lines(true, Some(choice.clone()));
+        assert_eq!(summary, detail);
+        assert_eq!(
+            summary,
+            format!(
+                "오토 · {} · sonnet · 추론 강도 low · 난이도 중",
+                choice.provider.display_name()
+            )
+        );
+        choice.reason = "deadline".into();
+        choice.effort = "default".into();
+        let (fallback, _) = lines(true, Some(choice));
+        assert_eq!(fallback.lines().count(), 1);
+        assert!(fallback.contains("추론 강도 기본값 · 시간 초과로 평소 모델 사용"));
+    }
 }

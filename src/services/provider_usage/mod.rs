@@ -155,6 +155,11 @@ mod tests {
         {
             let _gate = live_gate(true, Some(90), 60);
             assert_eq!(select(9_203_101, [100, 95, 10], now), "c");
+            assert!(profile_has_capacity("codex", "c", 90, now));
+            assert!(!profile_has_capacity("codex", "a", 90, now));
+            assert!(!profile_has_capacity("codex", "b", 90, now));
+            assert!(!profile_has_capacity("codex", "default", 90, now));
+            assert!(!profile_has_capacity("codex", "c", 90, now + 61));
             assert_eq!(select(9_203_102, [100, 20, 10], now), "b");
             assert_eq!(select(9_203_102, [20, 95, 10], now), "a");
             assert_eq!(select(9_203_103, [95, 94, 10], now - 300), "a");
