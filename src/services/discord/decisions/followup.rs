@@ -549,9 +549,10 @@ async fn notice(
             return Ok(None);
         }
         if meta.archived
-            && !crate::services::chat::thread_api::reopen_thread(
+            && !crate::services::chat::thread_api::set_archived(
                 http,
                 ChannelId::new(channel),
+                false,
                 false,
             )
             .await?

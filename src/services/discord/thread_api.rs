@@ -15,14 +15,15 @@ pub async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<G
     }
 }
 
-pub async fn reopen_thread(
+pub async fn set_archived(
     http: &serenity::Http,
     thread: ChannelId,
-    unlock: bool,
+    archived: bool,
+    lock: bool,
 ) -> anyhow::Result<bool> {
-    let awake = serenity::EditThread::new().archived(false);
-    let awake = if unlock { awake.locked(false) } else { awake };
-    match admitted(sdk_channel(thread).edit_thread(http, awake)).await {
+    let edit = serenity::EditThread::new().archived(archived);
+    let edit = if lock { edit.locked(archived) } else { edit };
+    match admitted(sdk_channel(thread).edit_thread(http, edit)).await {
         Ok(_) => Ok(true),
         Err(serenity::Error::Http(gone))
             if gone.status_code() == Some(serenity::StatusCode::NOT_FOUND) =>

@@ -441,7 +441,7 @@ impl Projection for Effects {
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
         *self.delivered_events.borrow_mut() = source
-            .and_then(|_| metadata.events(outcome, body))
+            .and_then(|_| metadata.events("antigravity", outcome, body))
             .unwrap_or_default();
         *self.transcript.borrow_mut() = body.map(str::to_owned);
         std::future::ready(Ok(()))
