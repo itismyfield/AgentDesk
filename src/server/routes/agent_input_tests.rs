@@ -1258,8 +1258,15 @@ esac
             assert_eq!(preview.status(), StatusCode::GONE);
             assert!(!root.path().join("foreground").exists());
             assert!(!root.path().join("added").exists());
-            for peer in [TAILNET, TAILNET, OTHER_DEVICE] {
+            for peer in [TAILNET, OTHER_DEVICE, TAILNET] {
                 let response = send(&app, "POST", &screen, peer, &[], Value::Null).await;
+                if peer == OTHER_DEVICE {
+                    assert_eq!(response.status(), StatusCode::GONE, "{case}");
+                    let refused = json_body(response).await;
+                    assert_eq!(refused["error"], "handoff_other_device", "{case}");
+                    assert!(refused["url"].is_null(), "{case}");
+                    continue;
+                }
                 assert_eq!(response.status(), StatusCode::OK, "{case}");
                 let opened = json_body(response).await;
                 let url = format!("https://node-a.tail1234.ts.net:7443/display/{display}");
