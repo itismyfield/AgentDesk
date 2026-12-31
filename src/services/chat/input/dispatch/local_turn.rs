@@ -45,7 +45,7 @@ pub async fn finish_admitted_local(
     }
     if !matches!(submission.origin, IntakeOrigin::QueuedDrain(_)) {
         crate::services::chat::button_cards::auto::received(
-            deps.shared,
+            deps.shared.pg_pool.as_ref(),
             permit.channel_id,
             submission.request.user_msg_id,
         )
