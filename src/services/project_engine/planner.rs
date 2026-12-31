@@ -598,6 +598,21 @@ impl Engine {
             .iter()
             .filter(|o| o.project.live() || o.item.eval.is_some())
         {
+            let initial = (&open.project, None, None);
+            for run in &open.case.runs {
+                let Some(by) = run.agent() else { continue };
+                let failed = run.provider_wait() == Some(W::ProviderLogin);
+                let at = match (failed, run.started_at) {
+                    (true, _) => run.settled_at.unwrap_or(run.reserved_at),
+                    (false, Some(started)) => started,
+                    _ => continue,
+                };
+                let key = (&open.project.id, &by.provider);
+                let (_, _, latest) = logins.entry(key).or_insert(initial);
+                if latest.is_none_or(|(seen, _)| at > seen) {
+                    *latest = Some((at, failed.then_some(by)));
+                }
+            }
             let pipeline = &open.case.definition;
             for (role, candidates) in &pipeline.roles {
                 let makes = pipeline
@@ -611,15 +626,15 @@ impl Engine {
                         Ok(true) | Err(W::ProviderLimited) => None,
                         _ => continue,
                     };
-                    let (_, candidate) = logins.entry(key).or_insert((&open.project, None));
+                    let (_, candidate, _) = logins.entry(key).or_insert(initial);
                     *candidate = candidate.or(missing);
                 }
             }
         }
         let mut recovered = Vec::new();
-        for ((id, provider), (project, candidate)) in logins {
+        for ((id, provider), (project, candidate, latest)) in logins {
             let key = format!("project:{id}:login:{provider}");
-            if let Some(by) = candidate {
+            if let Some(by) = candidate.or(latest.and_then(|(_, failed)| failed)) {
                 if let Err(error) = self.tell_login(project, by, &key).await {
                     tracing::warn!(%error, "project login notice failed");
                 }
