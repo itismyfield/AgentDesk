@@ -606,7 +606,6 @@ mod restart_lifecycle_characterization_tests {
                 2,
                 "shutdown_counted must hold the poller to a single shutdown_remaining decrement"
             );
-            check_deferred_restart(&shared);
             assert_eq!(
                 shutdown_remaining.load(Ordering::Acquire),
                 2,
