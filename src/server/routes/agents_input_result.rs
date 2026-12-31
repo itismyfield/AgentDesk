@@ -13,7 +13,7 @@ use super::auth::{HumanInputCaller, InputResultCaller};
 use super::respond::{Reply, fail, turn_pool};
 use crate::config::session_hosts::local_node;
 use crate::domain::provider::ProviderKind;
-use crate::services::agents::delegation::delegated_channel;
+use crate::services::agents::delegation::{delegated_channel, request_progress};
 use crate::services::agents::input_result::{
     InputResult, MAX_ORIGIN_ID_LEN, lookup, origin_channels, terminal_details,
 };
@@ -72,16 +72,23 @@ pub async fn input_result(
         let body = result_body(pool, &id, origin, result).await;
         return body.map(Json).map_err(failed);
     }
-    let missing = (
+    let progress = request_progress(pool, &id, origin).await.ok().flatten();
+    let mut missing = (
         StatusCode::NOT_FOUND,
         Json(json!({"ok": false, "contract": CONTRACT, "error": "origin_not_found"})),
     );
+    if let Some(progress) = &progress {
+        missing.1.0["progress"] = progress.clone();
+    }
     if forward::is_forwarded_request(&headers) {
         return Err(missing);
     }
     let unknown = |reason: &str| {
         let (status, Json(mut body)) = unavailable();
         body["reason"] = json!(reason);
+        if let Some(progress) = &progress {
+            body["progress"] = progress.clone();
+        }
         (status, Json(body))
     };
     let mut owners = std::collections::BTreeSet::new();
@@ -185,7 +192,7 @@ async fn result_body(
             "turn_id": id.and_then(message_turn_id), "terminal": null,
         })
     };
-    Ok(match result {
+    let mut body = match result {
         InputResult::Accepted { channel_id } => reply(channel_id.to_string(), "accepted", None),
         InputResult::Running {
             channel_id,
@@ -217,7 +224,11 @@ async fn result_body(
             });
             body
         }
-    })
+    };
+    if let Ok(Some(progress)) = request_progress(pool, agent_id, origin_id).await {
+        body["progress"] = progress;
+    }
+    Ok(body)
 }
 
 #[cfg(test)]

@@ -129,7 +129,7 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     let mut terms = DelegationTerms::default();
     terms.set_request(&request, None);
     let result = await_within(
-        post_accept_card(&registry, &delegation, 103, &terms, None),
+        post_accept_card(&registry, &delegation, 103, serde_json::json!(terms), None),
         WAIT_CAP,
     )
     .await;
