@@ -22,6 +22,7 @@ pub(super) const CREDENTIALS: &[&str] = &[
 pub struct Environment {
     api: String,
     claude_permission_channel: Option<u64>,
+    codex_permission_channel: Option<u64>,
     claude_login: Option<ClaudeLogin>,
     codex_login: Option<CodexLogin>,
     pub(super) required: BTreeMap<String, String>,
@@ -152,13 +153,15 @@ impl Environment {
             return Err(rejected("environment.flags"));
         }
         let profile = &manifest["profile"];
-        let claude_permission_channel = (profile["features"]["claude_agent"]["ask_permission"]
-            == true)
-            .then(|| profile["channels"][0].as_str()?.parse().ok())
-            .flatten();
+        let permission_channel = |agent: &str, index: usize| {
+            (profile["features"][agent]["ask_permission"] == true)
+                .then(|| profile["channels"][index].as_str()?.parse().ok())
+                .flatten()
+        };
         Ok(Self {
             api,
-            claude_permission_channel,
+            claude_permission_channel: permission_channel("claude_agent", 0),
+            codex_permission_channel: permission_channel("codex_agent", 1),
             claude_login,
             codex_login,
             required,
@@ -576,6 +579,12 @@ pub(crate) fn claude_permission_check(channel: Option<u64>) -> Result<bool, Stri
         && scope()?.is_some_and(|env| {
             env.claude_login.is_some() && env.claude_permission_channel == channel
         }))
+}
+
+pub(crate) fn codex_permission_channel() -> Result<Option<u64>, String> {
+    Ok(scope()?
+        .filter(|env| env.codex_login.is_some())
+        .and_then(|env| env.codex_permission_channel))
 }
 
 pub(crate) fn claude_launch_args() -> Vec<String> {

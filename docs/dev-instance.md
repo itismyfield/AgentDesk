@@ -58,7 +58,7 @@ u64 문자열이다. 아래 자리표시자를 시험용 ID로 바꾸고 운영 
 풀어 쓴다. `tui_writer`와 `tui_turn`도 같은 채널 목록에 적용한다. 본 채널과
 그 아래의 스레드는 같은 선언을 쓴다.
 
-외부 `features`는 생략할 수 있다. 남아 있으면 실행마다 바꾸는 `claude_agent`,
+외부 `features`는 생략할 수 있다. 남아 있으면 실행마다 바꾸는 `claude_agent`, `codex_agent`,
 `peer_agents`, `project_goals`, `config_hot_reload`, [`routines`](routines/runtime-reliability.md#isolated-verification)만
 덮어쓰고 옛 `env` 등 나머지 칸은 무시한다. 예를 들어 비서와 일반 에이전트를
 비교할 때는 외부 프로필의 `features`에 다음 객체를 넣는다.
@@ -175,6 +175,12 @@ Claude 화면 방식에서 권한 물음을 시험할 때는 시험 프로필의
 첫 번째 등록 채널에서만 권한 생략 인자를 빼고 `printf adk-card-check`에
 권한을 묻도록 지정한다. 스레드와 다른 채널은 이 설정을 물려받지 않는다.
 시험 드라이버는 물음을 띄우고 카드 상태만 관측한다.
+
+Codex에서 명령 권한을 시험하려면 시험 프로필의 `features`에
+`"codex_agent": {"ask_permission": true}`를 넣고 `--codex-login`으로 준비한다.
+두 번째 등록 채널과 그 아래 스레드에서만 Codex가 `--sandbox read-only --ask-for-approval on-request`로
+시작한다. Codex가 쓰기 권한 등 추가 권한을 요청할 때 물음이 뜬다.
+`ask_permission`을 생략하거나 `false`로 두면 기존 실행 방식을 쓴다.
 
 ## Linux/WSL의 Codex 시험 로그인
 

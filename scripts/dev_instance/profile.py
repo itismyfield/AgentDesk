@@ -15,7 +15,7 @@ ENV_FLAGS = {
 }
 CHANNEL_FLAG = "ADK_BUSY_INJECT_DISCORD_CHANNELS"
 FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}
-RUN_FEATURE_KEYS = {"routines", "claude_agent", "peer_agents", "project_goals", "move_phase", "config_hot_reload"}
+RUN_FEATURE_KEYS = {"routines", "claude_agent", "codex_agent", "peer_agents", "project_goals", "move_phase", "config_hot_reload"}
 
 
 class Unevaluable(InstanceError):
@@ -90,6 +90,10 @@ def validate_profile(profile):
     if "role_file" in agent and (not isinstance(agent["role_file"], str) or not re.fullmatch(
             r"tests/fixtures/dev_instance_roles/[a-z][a-z0-9_-]{0,63}\.md", agent["role_file"])):
         raise InstanceError("role file must be a named dev-instance test fixture")
+    codex = features.get("codex_agent", {})
+    if (not isinstance(codex, dict) or codex.keys() - {"ask_permission"}
+            or type(codex.get("ask_permission", False)) is not bool):
+        raise InstanceError("invalid Codex test agent declaration")
     flags = features["env"]
     if not isinstance(flags, dict) or set(flags) - (ENV_FLAGS.keys() | {CHANNEL_FLAG}):
         raise InstanceError("feature environment key is not allowed")

@@ -109,7 +109,7 @@ static PRESERVED_WARN: Mutex<(Option<Instant>, u64)> = Mutex::new((None, 0));
 pub fn record_idle_cleanup_preserved(
     session_key: &str,
     channel: &str,
-    preserved_reason: &str,
+    preserved_reason: (&str, Option<&str>),
     unobserved_minutes: Option<u64>,
 ) {
     let now = Instant::now();
@@ -122,7 +122,7 @@ fn record_idle_cleanup_preserved_with(
     now: Instant,
     session_key: &str,
     channel: &str,
-    preserved_reason: &str,
+    (preserved_reason, detail): (&str, Option<&str>),
     unobserved_minutes: Option<u64>,
 ) {
     let suppressed = {
@@ -145,6 +145,7 @@ fn record_idle_cleanup_preserved_with(
             session_key,
             channel,
             preserved_reason,
+            detail,
             unobserved_minutes,
             suppressed_since_last_warn = suppressed,
             "[relay-signal] {summary}"
@@ -236,13 +237,12 @@ mod tests {
         let (last_warn, t0) = (Mutex::new((None, 0)), Instant::now());
         let session_key = format!("host:AgentDesk-claude-{}", uuid::Uuid::new_v4().simple());
         let record = |now| {
-            let reason = "transcript_unresolved";
             record_idle_cleanup_preserved_with(
                 &last_warn,
                 now,
                 &session_key,
                 "adk-cc",
-                reason,
+                ("idle_terminate_refused", Some("idle_threshold_not_met")),
                 Some(435),
             );
         };
@@ -255,7 +255,8 @@ mod tests {
         for part in [
             "idle 자동 정리 보류",
             "adk-cc",
-            "transcript_unresolved",
+            "idle_terminate_refused",
+            "idle_threshold_not_met",
             "7시간 15분",
         ] {
             assert!(warns[0].contains(part), "{warns:?}");
@@ -274,7 +275,7 @@ mod tests {
             .iter()
             .find(|event| event.payload["session_key"] == session_key.as_str());
         let payload = &event.expect("preservation event").payload;
-        assert_eq!(payload["status"], "transcript_unresolved");
+        assert_eq!(payload["status"], "idle_terminate_refused");
         assert_eq!(payload["channel"], "adk-cc");
         assert_eq!(payload["unobserved_minutes"], 435);
     }
