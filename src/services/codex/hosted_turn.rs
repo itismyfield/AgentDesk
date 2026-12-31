@@ -819,7 +819,7 @@ fn followup_write<T: CodexSeat>(
     })?;
     let epoch = checked_epoch()?;
     let target = target.as_ref();
-    let written = write_guarded(at, cancel, epoch, target, plan, Some(start), &waits)?;
+    let written = write_guarded(at, cancel, epoch, target, plan, Some(start), Some(&waits))?;
     Ok(written.then_some(before))
 }
 
@@ -830,7 +830,7 @@ fn write_guarded(
     target: &impl CodexSeat,
     plan: &[TuiInputAction],
     start: Option<HostedTurnStart>,
-    waits: &dyn Fn() -> SubmissionError,
+    waits: Option<&dyn Fn() -> SubmissionError>,
 ) -> Result<bool, SubmissionError> {
     let (logical, _, nonce) = at;
     let mut denied = None;
@@ -875,8 +875,8 @@ fn write_guarded(
     }
     if crate::services::claude_tui::owner_input::active() && run.composer_untouched() {
         crate::services::claude_tui::owner_input::first_key_held("hosted_input_untouched");
-        return Err(match run.run {
-            InputRun::Refused(InputRefusal::Waits(WaitCause::Dialog)) => waits(),
+        return Err(match (waits, &run.run) {
+            (Some(waits), InputRun::Refused(InputRefusal::Waits(WaitCause::Dialog))) => waits(),
             _ => owned_hold("gate_refused"),
         });
     }
