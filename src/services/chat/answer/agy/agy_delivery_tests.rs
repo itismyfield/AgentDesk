@@ -4983,8 +4983,9 @@ mod pending {
         let sequence = signal_path.as_ref().map(|path| {
             let server = tokio::net::UnixListener::bind(path).unwrap();
             let script = r#"
-import json, socket, sys, time
-time.sleep(3)
+import json, socket, sys
+gate = socket.socket(socket.AF_UNIX)
+gate.connect(sys.argv[1])
 session = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 def reply(frame, **result):
     print(json.dumps(dict(jsonrpc="2.0", id=frame["id"], result=result)), flush=True)
@@ -4995,9 +4996,8 @@ reply(json.loads(input()), protocolVersion=1, agentCapabilities={})
 reply(json.loads(input()), sessionId=session)
 prompt = json.loads(input())
 update("tool_call", toolCallId="long", title="long-tool", kind="execute", status="in_progress")
-with socket.socket(socket.AF_UNIX) as gate:
-    gate.connect(sys.argv[1])
-    gate.recv(1)
+gate.sendall(b"1")
+gate.recv(1)
 update("tool_call_update", toolCallId="long", status="completed", rawOutput=dict(combinedOutput="fixture-tool-result", exitCode=0))
 update("agent_message_chunk", content=dict(type="text", text="after-budget-answer"))
 reply(prompt, stopReason="end_turn")
@@ -5188,8 +5188,9 @@ IFS= read -r stop
             let (launch, running) = start(prepare());
             let budget = Duration::from_secs(2);
             record_custody_scan(root, [channel]);
+            let (mut tool, _) = await_within(server.accept(), WAIT_CAP).await.unwrap();
             let progress = async {
-                let (tool, _) = server.accept().await.unwrap();
+                tokio::io::AsyncReadExt::read_u8(&mut tool).await.unwrap();
                 let status = || async {
                     sqlx::query_as::<_, (String, chrono::DateTime<chrono::Utc>)>(
                         "SELECT status, last_heartbeat FROM sessions WHERE channel_id=$1",
