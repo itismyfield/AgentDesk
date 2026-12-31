@@ -116,12 +116,14 @@ pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
 }
 
 type HomeLookup = fn(u64) -> Option<(String, bool)>;
+type KnownChannels = fn() -> Option<std::collections::BTreeMap<u64, &'static str>>;
 
 pub(crate) static RELATION: OnceLock<fn(u64) -> Relation> = OnceLock::new();
 pub(crate) static PROJECT: OnceLock<fn(u64) -> Option<bool>> = OnceLock::new();
 pub(crate) static AGY: OnceLock<fn(u64) -> bool> = OnceLock::new();
 pub(crate) static EXECUTOR: OnceLock<fn(u64) -> Option<String>> = OnceLock::new();
 pub(crate) static HOME: OnceLock<HomeLookup> = OnceLock::new();
+pub(crate) static KNOWN_CHANNELS: OnceLock<KnownChannels> = OnceLock::new();
 
 pub(crate) fn selected_home(id: u64) -> Option<String> {
     choices().homes.get(&id)?.1.clone()

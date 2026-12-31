@@ -314,7 +314,9 @@ fn project_status(id: u64) -> Option<bool> {
 }
 
 pub(crate) fn install_relation() {
-    use crate::services::session_host::surface_policy::{AGY, EXECUTOR, HOME, PROJECT, RELATION};
+    use crate::services::session_host::surface_policy::{
+        AGY, EXECUTOR, HOME, KNOWN_CHANNELS, PROJECT, RELATION,
+    };
     let _ = EXECUTOR.set(intake_route::current_executor);
     let _ = PROJECT.set(project_status);
     let _ = AGY.set(|id| with_boot_channels(|b| b.is_some_and(|b| b.agy_target(id).is_some())));
@@ -324,6 +326,21 @@ pub(crate) fn install_relation() {
             let (_, home, routed) = boot.configured_home(id)?;
             let remote = routed && boot.configured_id() != Some(home.as_str());
             Some((home, remote))
+        })
+    });
+    let _ = KNOWN_CHANNELS.set(|| {
+        with_boot_channels(|boot| {
+            let boot = boot?;
+            let agy = boot.agy_channels().iter().map(|&id| (id, "antigravity"));
+            let tui = boot
+                .selected()
+                .iter()
+                .filter_map(|&id| match boot.kind(id)? {
+                    RuntimeHandoffKind::ClaudeTui => Some((id, "claude")),
+                    RuntimeHandoffKind::CodexTui => Some((id, "codex")),
+                    _ => None,
+                });
+            Some(tui.chain(agy).collect())
         })
     });
     let _ = RELATION.set(relation);

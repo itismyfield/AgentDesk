@@ -64,6 +64,9 @@ fn blocked(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_> {
             unevaluated("nonportable_attachment_routed_target").to(target_instance_id)
         }
         StreamRequired => unevaluated("stream_required"),
+        ChannelUnknown { target_instance_id } => {
+            unevaluated("channel_unknown").to(target_instance_id)
+        }
         ExternalSessionUnbound => unevaluated("external_session_unbound"),
         WriterStartupFailed => unevaluated("startup_failed"),
         AttachmentUnavailable { .. } => unevaluated("attachment_unavailable"),

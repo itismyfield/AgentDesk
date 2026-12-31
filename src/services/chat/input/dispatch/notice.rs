@@ -82,6 +82,14 @@ pub(super) async fn notify_blocked_intake(
         IntakeBlockedReason::StreamRequired => {
             crate::services::chat::actions::node::choice::STREAM_REQUIRED.to_owned()
         }
+        IntakeBlockedReason::ChannelUnknown { target_instance_id } => {
+            use crate::services::chat::actions::node::choice::{computer_name, registry_nodes};
+            let nodes = registry_nodes(deps.shared.pg_pool.as_ref()).await.ok();
+            let computer = computer_name(target_instance_id, nodes.as_deref());
+            format!(
+                "{computer}에는 이 채널 설정이 없어서 답할 수 없어요. 다른 컴퓨터를 고르거나 그 컴퓨터에 채널을 추가해 주세요."
+            )
+        }
         IntakeBlockedReason::ExternalSessionUnbound => UNBOUND.1.to_owned(),
         IntakeBlockedReason::WriterStartupFailed => match submission.origin {
             super::IntakeOrigin::QueuedDrain(_) => START_FAILED.1.to_owned(),
