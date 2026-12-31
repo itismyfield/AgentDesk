@@ -4,9 +4,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::input_result::{
-    AnswerAbsenceReason, DelegatedChannel, InputResult, awaits_record, details_from_events, lookup,
-    origin_channels, resolve_channel, start_metadata_with_delegation, start_metadata_with_origin,
-    transcript_events,
+    AnswerAbsenceReason, DelegatedChannel, InputResult, OriginChannel, awaits_record,
+    details_from_events, lookup, origin_channels, overdue_reason, resolve_channel,
+    start_metadata_with_delegation, start_metadata_with_origin, transcript_events,
 };
 use super::origin_metadata::{
     ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
@@ -322,14 +322,19 @@ impl RecordedDelegation {
         }
     }
 
+    async fn channels(&self, pool: &PgPool) -> Result<Vec<OriginChannel>, String> {
+        let bindings =
+            crate::db::agents::load_agent_channel_bindings_pg(pool, &self.origin.worker_agent)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or("delegation worker is not registered")?;
+        Ok(origin_channels(&bindings, self.channel))
+    }
+
     async fn state(&self, pool: &PgPool) -> Result<Option<InputResult>, String> {
-        let worker = &self.origin.worker_agent;
-        let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, worker)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or("delegation worker is not registered")?;
-        let channels = origin_channels(&bindings, self.channel);
-        lookup(pool, worker, &self.origin.id(), &channels).await
+        let origin = &self.origin;
+        let channels = self.channels(pool).await?;
+        lookup(pool, &origin.worker_agent, &origin.id(), &channels).await
     }
 }
 
@@ -743,6 +748,13 @@ pub async fn forget_refused(pool: &PgPool, origin: &DelegationOrigin) -> Result<
         .await
         .map(|_| ())
         .map_err(|error| format!("forget refused delegation failed: {error}"))
+}
+
+pub async fn link_turn(db: &PgPool, ids: &[String], turn: &str, nonce: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE audit_logs SET detail=detail || jsonb_build_object('worker_turn',$2::text,'worker_nonce',$3::text)
+        WHERE entity_type='delegation_target' AND entity_id=ANY($1) AND detail->>'original'=ANY($1)
+          AND action='channel=' || split_part($2,':',2) AND detail ? 'next_check_at_ms' AND NOT detail ? 'done'")
+        .bind(ids).bind(turn).bind(nonce).execute(db).await.map(drop)
 }
 
 pub async fn forget_next_check(pool: &PgPool, origin_id: &str) -> Result<(), String> {
@@ -1661,25 +1673,14 @@ pub async fn observe_request_stage(
         };
         let key = d.origin.reference();
         let Some(target) = d.channel else { continue };
-        if !inputs.contains(&key) {
+        if !inputs.contains(&key)
+            || channel != target.id
+                && !d
+                    .channels(pool)
+                    .await
+                    .is_ok_and(|cs| cs.iter().any(|c| c.channel_id == channel))
+        {
             continue;
-        }
-        if channel != target.id {
-            if target.own_thread {
-                continue;
-            }
-            let bindings =
-                crate::db::agents::load_agent_channel_bindings_pg(pool, &d.origin.worker_agent)
-                    .await;
-            if !bindings.is_ok_and(|b| {
-                b.is_some_and(|b| {
-                    b.all_channels()
-                        .iter()
-                        .any(|c| resolve_channel(c) == Some(channel))
-                })
-            }) {
-                continue;
-            }
         }
         if let Err(error) = advance_stage(pool, &key, target.id, stage).await {
             tracing::warn!(%error,"delegation stage unavailable");
@@ -1694,13 +1695,7 @@ async fn observe_queued_stage(
     let Some(target) = d.channel else {
         return Ok(None);
     };
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, &d.origin.worker_agent)
-        .await
-        .map_err(|error| error.to_string())?;
-    let Some(bindings) = bindings else {
-        return Ok(None);
-    };
-    let channels = origin_channels(&bindings, Some(target));
+    let channels = d.channels(pool).await?;
     let key = d.origin.reference();
     let result = lookup(pool, &d.origin.worker_agent, &key, &channels).await?;
     let Some(stage) = super::input_result::observed_request_stage(result.as_ref()) else {
@@ -1837,15 +1832,10 @@ async fn check_delegations(
                         && let Some(sent @ 0..=2) = sent
                         && state["overdue_after_ms"].as_i64().unwrap_or(at) <= now
                     {
-                        let reason = super::input_result::overdue_reason(
-                            pool,
-                            &origin,
-                            target,
-                            state["thread_parent"].as_u64(),
-                            root.as_ref(),
-                            state["missing"] == true || update["missing"] == true,
-                        )
-                        .await?;
+                        let missing = state["missing"] == true || update["missing"] == true;
+                        let reason =
+                            overdue_reason(pool, &origin, target, &state, root.as_ref(), missing)
+                                .await?;
                         update["overdue_reason"] = json!(reason);
                         if reason.is_some() {
                             update["overdue_count"] = json!(sent + 1);

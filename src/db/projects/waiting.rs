@@ -378,7 +378,7 @@ pub(super) async fn apply(
     Ok(())
 }
 
-pub const TURN_HAS_BLOCKING_QUESTION: &str = concat!(
+pub const TURN_WAIT_STATE: &str = concat!(
     "SELECT EXISTS (SELECT FROM (",
     super::phases::open_choice!("s.active_turn_nonce=$4 AND s.channel_id=$1 AND s.provider=$2"),
     ") choice WHERE card->>'provider'=$2 AND card#>>'{prompt,nonblocking}' IS DISTINCT FROM 'true'
@@ -389,7 +389,9 @@ pub const TURN_HAS_BLOCKING_QUESTION: &str = concat!(
        AND (EXISTS (SELECT FROM stage_runs r WHERE r.id=d.stage_run_id AND r.evidence->>'turn_id'=$3
                AND r.state<>'settled' AND r.revoked_at IS NULL)
          OR EXISTS (SELECT FROM routine_runs rr WHERE rr.decision_request_id=d.request_id
-               AND rr.turn_id=$3 AND rr.status='paused')))"
+               AND rr.turn_id=$3 AND rr.status='paused'))),
+     EXISTS (SELECT FROM sessions WHERE channel_id=$1 AND provider=$2 AND active_turn_nonce=$4
+             AND instance_id=$5 AND closed_at IS NULL AND status IN ('turn_active','working'))"
 );
 
 pub(super) async fn has_open_choice(conn: &mut PgConnection, run: Uuid) -> Result<bool> {

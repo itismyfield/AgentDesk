@@ -585,6 +585,72 @@ impl RequesterWaker for FakeWaker {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn only_the_delegated_turn_on_a_live_peer_silences_its_deadline_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as seed;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed(&pool, "requester", Some("7000001"), None).await;
+    seed(&pool, "worker-a", Some("7340901"), None).await;
+    let terms = DelegationTerms {
+        requester_channel: 7000001,
+        requester_provider: "claude".into(),
+        next_check_at_ms: Some(chrono::Utc::now().timestamp_millis() - 1),
+        ..Default::default()
+    };
+    let current = delegated(&pool, &terms).await;
+    let previous = delegated(&pool, &terms).await;
+    sqlx::raw_sql(r#"
+        INSERT INTO worker_nodes (instance_id,status,capabilities,last_heartbeat_at)
+        VALUES ('live-peer','online','{"intake_worker":{"enabled":true,"providers":["claude"]}}',now());
+        INSERT INTO sessions (session_key,agent_id,provider,channel_id,instance_id,status,last_heartbeat,active_turn_nonce,hosted_execution)
+        VALUES ('peer-session','worker-a','claude','7340901','live-peer','turn_active',now(),'current',
+                '{"state":"bound","execution_nonce":"peer-execution"}');
+    "#).execute(&pool).await.unwrap();
+    for (raw, turn, nonce) in [
+        (&previous, "discord:7340901:592", "previous"),
+        (&current, "discord:7340901:593", "current"),
+    ] {
+        link_turn(&pool, std::slice::from_ref(raw), turn, nonce)
+            .await
+            .unwrap();
+    }
+    let choice = crate::db::postgres::shared_config::Setting("session_choice", "peer-execution");
+    let mut card = json!({"state":"open","channel":"7340901","provider":"claude","message":"123",
+                          "prompt":{"nonblocking":true}});
+    choice.put(&pool, &card.to_string(), false).await.unwrap();
+    wake_overdue_delegations(&pool, None).await.unwrap();
+    for (raw, count) in [(&current, 0), (&previous, 1)] {
+        let origin = DelegationOrigin::parse(raw).unwrap();
+        let state = recorded_request(&pool, &origin, 7340901).await.unwrap();
+        assert_eq!(state["overdue"], true);
+        assert_eq!(state["overdue_count"], count);
+    }
+    let posts: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].contains("확인 못 함"));
+    card["prompt"]["nonblocking"] = json!(false);
+    choice.put(&pool, &card.to_string(), false).await.unwrap();
+    wake_overdue_delegations(&pool, None).await.unwrap();
+    let request = DelegationOrigin::parse(&current).unwrap();
+    let state = recorded_request(&pool, &request, 7340901).await.unwrap();
+    assert_eq!(state["overdue_count"], 1);
+    assert_eq!(state["overdue_reason"], "물음이 방치됨");
+    let questions: Vec<String> = sqlx::query_scalar(
+        "SELECT content FROM message_outbox WHERE content LIKE '%물음이 방치됨%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(questions.len(), 1);
+    assert!(questions[0].contains("(1/3)"));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_deadline_does_not_hide_a_finished_turn_without_an_answer_pg() {
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -1158,7 +1224,13 @@ async fn background_delegation_waits_for_its_own_last_tool_and_reply_pg() {
     seed(&pool, "requester", Some("7000001"), None).await;
     seed(&pool, "worker-a", Some("7340901"), None).await;
     let waker = FakeWaker::default();
-    let origin = delegated(&pool, &DelegationTerms::default()).await;
+    let terms = DelegationTerms {
+        requester_channel: 7000001,
+        requester_provider: "claude".into(),
+        next_check_at_ms: Some(chrono::Utc::now().timestamp_millis() - 1),
+        ..Default::default()
+    };
+    let origin = delegated(&pool, &terms).await;
     let inputs = [origin.clone()];
     let turn = "discord:7340901:501";
     let save = async |id: &str, events: Value| {
@@ -1192,9 +1264,59 @@ async fn background_delegation_waits_for_its_own_last_tool_and_reply_pg() {
         confirmed_at: chrono::Utc::now(),
     };
     record_turn_receipt(&pool, &receipt).await.unwrap();
+    let parent = delegated(&pool, &terms).await;
+    let parent_turn = "discord:7340901:591";
+    let (child, _) = admit_origin(&pool, "worker-a", "worker-b", true, None, None)
+        .await
+        .unwrap();
+    record_target(
+        &pool,
+        child.as_ref(),
+        7340902,
+        &DelegationTerms {
+            requester_agent: Some("worker-a".into()),
+            requester_channel: 7340901,
+            requester_provider: "claude".into(),
+            parent_turn_id: Some(parent_turn.into()),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    save(
+        parent_turn,
+        json!([{"kind":"assistant","content":"delegated","status":"success"}]),
+    )
+    .await;
+    record_turn_receipt(
+        &pool,
+        &TurnReceipt {
+            turn_id: parent_turn,
+            consumed_origin_ids: std::slice::from_ref(&parent),
+            ..receipt
+        },
+    )
+    .await
+    .unwrap();
     for id in ["unrelated", "A", "B"] {
         wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
         assert!(waker.wakes.lock().unwrap().is_empty());
+        for raw in [&origin, &parent] {
+            let request = DelegationOrigin::parse(raw).unwrap();
+            let state = recorded_request(&pool, &request, 7340901).await.unwrap();
+            assert_eq!(state["phase"], "waiting");
+            assert_eq!(state["overdue"], true);
+            assert_eq!(state["overdue_count"], 0);
+            assert!(state["overdue_reason"].is_null());
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM message_outbox")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
         save(&format!("claude-run:7340901:{id}"),json!([{"kind":"assistant","status":"success","content":format!("reply {id}")},{"kind":"task","status":"completed","span_id":id}])).await;
     }
     wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();

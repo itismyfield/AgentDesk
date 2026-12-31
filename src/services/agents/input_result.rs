@@ -208,23 +208,25 @@ pub(super) async fn overdue_reason(
     pool: &PgPool,
     origin: &DelegationOrigin,
     target: DelegatedChannel,
-    parent: Option<u64>,
+    state: &Value,
     receipt: Option<&OriginReceipt>,
     missing: bool,
 ) -> anyhow::Result<Option<&'static str>> {
-    use crate::services::cluster::intake_router_hook as router;
+    use crate::services::cluster::intake_router_hook::{
+        self as router, SessionOwnerResolution as Owner,
+    };
     use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
-    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     if receipt.is_some_and(|r| r.terminal_outcome != "completed" || r.retained_reason.is_some()) {
         return Ok(None);
     }
     let mut provider = receipt.and_then(|r| r.provider.clone()).unwrap_or_default();
     let mut running = None;
     let mut worker = target.id;
-    let mut idle = receipt.is_some();
+    let mut queued = false;
     if receipt.is_none()
         && let Some(bindings) = load_agent_channel_bindings_pg(pool, &origin.worker_agent).await?
     {
+        let parent = state["thread_parent"].as_u64();
         provider = bindings
             .provider_for_channel(|c| resolve_channel(c) == Some(parent.unwrap_or(worker)))
             .map(|p| p.as_str().to_owned())
@@ -238,7 +240,7 @@ pub(super) async fn overdue_reason(
                     break;
                 }
                 Ok(Some(InputResult::Retained(_) | InputResult::Terminal(_))) => return Ok(None),
-                Ok(Some(InputResult::Accepted { .. })) => idle = true,
+                Ok(Some(InputResult::Accepted { .. })) => queued = true,
                 _ => {}
             }
         }
@@ -249,35 +251,34 @@ pub(super) async fn overdue_reason(
     let owner = router::resolve_session_owner(pool, &provider, &channel, &local, ttl, false)
         .await
         .map_err(anyhow::Error::msg)?;
-    if matches!(owner, router::SessionOwnerResolution::StaleOwners { .. }) {
-        return Ok(Some("다른 컴퓨터가 소식 없음"));
-    }
-    let mut nonce = None;
-    if let Some(turn) = &running
-        && let Some(handle) =
-            ChannelMailboxRegistry::global_handle(crate::domain::ids::ChannelId::new(worker))
-        && let Ok(active) = handle.try_snapshot().await
-        && let Some(message) = active.active_user_message_id
-        && *turn == format!("discord:{worker}:{}", message.get())
-    {
-        nonce = active.active_turn_nonce;
-    }
+    let foreign = match owner {
+        Owner::StaleOwners { .. } => return Ok(Some("다른 컴퓨터가 소식 없음")),
+        Owner::LiveForeign { instance_id, .. } => Some(instance_id),
+        _ => None,
+    };
+    let linked = state["worker_turn"].as_str();
     let turn = running.as_deref().or(receipt.map(|r| r.turn_id.as_str()));
-    if let Some(turn) = turn
-        && sqlx::query_scalar::<_, bool>(crate::db::projects::waiting::TURN_HAS_BLOCKING_QUESTION)
-            .bind(channel)
-            .bind(provider)
-            .bind(turn)
-            .bind(nonce)
-            .fetch_one(pool)
-            .await?
-    {
-        return Ok(Some("물음이 방치됨"));
+    if let Some(turn) = turn.or(linked) {
+        let nonce = state["worker_nonce"]
+            .as_str()
+            .filter(|_| linked == Some(turn) && receipt.is_none());
+        let (asking, active): (bool, bool) =
+            sqlx::query_as(crate::db::projects::waiting::TURN_WAIT_STATE)
+                .bind(channel)
+                .bind(provider)
+                .bind(turn)
+                .bind(nonce)
+                .bind(foreign)
+                .fetch_one(pool)
+                .await?;
+        if asking || active {
+            return Ok(asking.then_some("물음이 방치됨"));
+        }
     }
-    Ok(match (missing, running) {
+    Ok(match (missing, running.is_some() || receipt.is_some()) {
         (true, _) => Some("끝났는데 결과가 안 옴"),
-        (_, Some(_)) => None,
-        _ if idle => Some("진행 없음"),
+        (_, true) => None,
+        _ if queued => Some("진행 없음"),
         _ => Some("확인 못 함"),
     })
 }
