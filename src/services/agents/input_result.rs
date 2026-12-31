@@ -270,13 +270,10 @@ pub(super) async fn overdue_reason(
     {
         nonce = active.active_turn_nonce;
     }
-    let turn = running
-        .as_deref()
-        .or_else(|| receipt.map(|r| r.turn_id.as_str()));
-    if let Some(turn) = turn && sqlx::query_scalar::<_, bool>(concat!(
-        "SELECT EXISTS (SELECT FROM (",
-            crate::db::projects::phases::open_choice!("s.active_turn_nonce=$4 AND s.channel_id=$1 AND s.provider=$2"),
-            ") choice WHERE card->>'provider'=$2 AND card#>>'{prompt,nonblocking}' IS DISTINCT FROM 'true'
+    let turn = running.as_deref().or(receipt.map(|r| r.turn_id.as_str()));
+    if let Some(turn) = turn && sqlx::query_scalar::<_, bool>(&format!(
+        "SELECT EXISTS (SELECT FROM ({}) choice
+            WHERE card->>'provider'=$2 AND card#>>'{{prompt,nonblocking}}' IS DISTINCT FROM 'true'
             UNION ALL
             SELECT FROM decision_requests d WHERE d.closed_at IS NULL
               AND (d.expires_at IS NULL OR d.expires_at>now())
@@ -284,7 +281,8 @@ pub(super) async fn overdue_reason(
               AND (EXISTS (SELECT FROM stage_runs r WHERE r.id=d.stage_run_id AND r.evidence->>'turn_id'=$3
                       AND r.state<>'settled' AND r.revoked_at IS NULL)
                 OR EXISTS (SELECT FROM routine_runs rr WHERE rr.decision_request_id=d.request_id
-                      AND rr.turn_id=$3 AND rr.status='paused')))"
+                      AND rr.turn_id=$3 AND rr.status='paused')))",
+        crate::db::projects::waiting::OPEN_TURN_CHOICE
     )).bind(channel).bind(provider).bind(turn).bind(nonce).fetch_one(pool).await? {
         return Ok(Some("물음이 방치됨"));
     }

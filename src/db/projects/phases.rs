@@ -29,7 +29,7 @@ macro_rules! open_choice {
          LIMIT 1")
     };
 }
-pub(crate) use open_choice;
+pub(super) use open_choice;
 
 macro_rules! latest_stop {
     () => {

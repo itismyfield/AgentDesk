@@ -378,6 +378,9 @@ pub(super) async fn apply(
     Ok(())
 }
 
+pub const OPEN_TURN_CHOICE: &str =
+    super::phases::open_choice!("s.active_turn_nonce=$4 AND s.channel_id=$1 AND s.provider=$2");
+
 pub(super) async fn has_open_choice(conn: &mut PgConnection, run: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT 1 FROM stage_runs r WHERE r.id=$1 AND r.state <> 'settled'
