@@ -994,7 +994,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let (proxy, gateway, server) = discord_mock::start(mock).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     chat::ready_gateway_for_test(&shared, ctx);
-    let (writer, entered, target, registration) = receipt_pane(&shared, &pool, rig, dir).await;
+    let (writer, mut entered, target, registration) = receipt_pane(&shared, &pool, rig, dir).await;
     let mut transcript = File::create(root.join("kickoff.jsonl")).unwrap();
     let (dev, ino) =
         crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
@@ -1103,6 +1103,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
         admission::admit(&mailbox, &original, admitted.clone()).await,
         admission::Admission::Accepted(admitted.clone())
     );
+    assert_eq!(entered.try_recv(), Err(oneshot::error::TryRecvError::Empty));
     assert_eq!(probe::owner_wakes(channel), baseline);
     assert!(rig.core.world().sessions[0].typed.is_empty());
     let mut events = chat::turn_completion_events::subscribe_turn_completion_events(&shared);
@@ -1254,6 +1255,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
             .settled()
     );
     assert_eq!(rig.core.world().sessions[0].typed, sent);
+    assert_eq!(rig.keys().iter().filter(|k| *k == "enter").count(), 1);
     let posts = posts.lock().unwrap().clone();
     assert!(posts.iter().all(|(_, post)| !post.contains(STOP_NOTE)));
     let stored: Vec<String> = sqlx::query_scalar("SELECT user_message FROM session_transcripts")
