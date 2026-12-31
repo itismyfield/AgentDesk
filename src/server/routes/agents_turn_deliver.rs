@@ -187,7 +187,9 @@ async fn deliver(
         match card::route(&context, pool, Some(&headers), id, &payload).await {
             Ok(parent) => {
                 let local = context.cluster_instance_id.as_deref().unwrap_or_default();
-                let claimed = payload["auto_continue"].is_string();
+                let question = |id: &str| id.starts_with("a2ui:a1157e12a1157e12");
+                let claimed = payload["auto_continue"].is_string()
+                    || payload["origin_id"].as_str().is_some_and(question);
                 let card = claimed.then_some((local, &payload));
                 Some(card::Approval { parent, card })
             }
@@ -292,12 +294,12 @@ async fn deliver(
             .await
     } else {
         let identity = format!("request:{}", uuid::Uuid::new_v4());
+        let asked_at = chrono::Utc::now();
+        let delivered = deliver_without_origin(registry, thread.as_ref(), request).await;
+        imsg_reply::admission::withdraw_question(pool, &source, channel_id, asked_at, &delivered)
+            .await;
         let (result, entry) = audit
-            .delivered(
-                &identity,
-                notice.as_deref(),
-                deliver_without_origin(registry, thread.as_ref(), request).await,
-            )
+            .delivered(&identity, notice.as_deref(), delivered)
             .await;
         if let Some(entry) = entry {
             imsg_reply::audit_receipts::record_originless(pool, entry).await;

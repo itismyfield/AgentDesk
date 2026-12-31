@@ -69,7 +69,7 @@ agentdesk decision close <ref|id> "결론"
 서버는 요청을 받은 뒤 내부 `decision_gate`로 선택지별 추천 %(합계 100)를 계산한다. 일시 오류는 재시도한다. 게시 시점에 판정을 받지 못하면 "추천 확인 불가"로 먼저 게시하고, 후속 판정이 도착하면 같은 글을 갱신한다. 요청자는 %를 계산하거나 지어내지 않는다. 여러 개 고르는 글에서는 %를 조회하지 않는다.
 
 - 보통 결정은 포럼에만 올린다. 기억 정리·가족·메일·건강·계정처럼 공개하기 어려운 내용은 `"recipient":{"dm_only":"owner"}` 또는 `"recipient":{"dm_only":"등록된 Discord 사용자 ID"}`를 넣어 DM으로만 보낸다. DM에서는 버튼과 여러 개 고르기로 답한다. DM 발송이 거절돼도 포럼에 옮기지 않는다.
-- HTTP 201은 한 곳 이상 게시를 확인했다는 뜻이다. 202이면 같은 요청을 다시 올리지 않는다. `decision get`으로 `forum_state`, `dm_state`를 읽는다. DM 발송이 거절되면 `dm_error`가 나온다. DM 전용 결정을 다른 곳에 옮기지 않는다.
+- HTTP 201은 한 곳 이상 게시를 확인했다는 뜻이다. 202이면 같은 요청을 다시 올리지 않는다. `decision get`으로 `forum_state`, `dm_state`를 읽는다. 게시 상태(`publication`, `dm_state`, `forum_state`)는 `pending`(올리기 전), `posting`(올리는 중이거나 결과 확인 중), `published`(올라가서 답할 수 있음), `post_failed`(Discord가 거절함)다. DM 발송이 거절되면 `dm_error`가 나온다. DM 전용 결정을 다른 곳에 옮기지 않는다.
 - 선택과 의견은 요청한 세션에 `[사용자 결정 ref=… · 이름 (ID: …)]`, `[사용자 의견 ref=… · 이름 (ID: …)]` 입력으로 들어온다. 이름과 ID는 실제로 고르거나 쓴 사람이다. 폴링하거나 포럼 글을 따로 읽지 않는다.
 - 세션이 없는 스크립트 요청자(코디네이터 등)는 `"record_only": true`를 넣는다. 선택·의견은 어떤 세션에도 들어가지 않고 기록만 된다. 선택하면 글이 닫히며 `agentdesk decision get`의 `selected_option`과 `opinions`(의견 원문 `text` 포함)로 읽는다. 이때 `target`은 생략할 수 있고, 이때도 같은 발송 설정을 따른다.
 

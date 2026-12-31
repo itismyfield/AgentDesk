@@ -110,7 +110,6 @@ mod framework_setup {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = shared.http.gateway.set(bot_http::connection(ctx.clone()));
         let health_registry_for_setup = reconcile.registry();
-        super::super::button_cards::recover(&shared, health_registry_for_setup);
         super::super::decisions::worker::spawn(
             &shared,
             health_registry_for_setup.clone(),
@@ -431,6 +430,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     let pg_gateway = gateway_lease.is_some();
     answer_host::spawn(&shared, &provider, Some(tui_o), pg_gateway);
     run_bot_spawn_sigterm_handler(&shared, provider.clone());
+    super::button_cards::recover(&shared, health_registry);
 
     run_bot_start_gateway_runtime(
         token,

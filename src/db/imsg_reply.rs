@@ -87,11 +87,20 @@ pub async fn reserve_admission_for_source(
     identity: &AdmissionIdentity<'_>,
     source: &str,
 ) -> Result<bool, sqlx::Error> {
+    reserve(pool, identity, source, None).await
+}
+
+async fn reserve(
+    db: impl PgExecutor<'_>,
+    identity: &AdmissionIdentity<'_>,
+    source: &str,
+    execution: Option<&str>,
+) -> Result<bool, sqlx::Error> {
     let inserted: Option<String> = sqlx::query_scalar(
         "INSERT INTO imsg_reply_obligations (
              origin_id, source, agent_id, channel_id,
-             person_id, request_hash, opened_at, expires_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW() + INTERVAL '24 hours')
+             person_id, request_hash, opened_at, expires_at, execution
+         ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW() + INTERVAL '24 hours', $7)
          ON CONFLICT (origin_id) DO NOTHING RETURNING origin_id",
     )
     .bind(identity.origin_id)
@@ -100,9 +109,34 @@ pub async fn reserve_admission_for_source(
     .bind(identity.channel_id)
     .bind(identity.person_id)
     .bind(identity.request_hash)
-    .fetch_optional(pool)
+    .bind(execution)
+    .fetch_optional(db)
     .await?;
     Ok(inserted.is_some())
+}
+
+pub enum CardAdmission {
+    Reserved,
+    Existing,
+    Unclaimed,
+}
+
+pub async fn reserve_card_admission(
+    pool: &PgPool,
+    identity: &AdmissionIdentity<'_>,
+    claim: Option<(&str, &Value)>,
+) -> Result<CardAdmission, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    if !reserve(&mut *tx, identity, "external", Some("started")).await? {
+        return Ok(CardAdmission::Existing);
+    }
+    if let Some((local, body)) = claim
+        && !super::chat_cards::claim_pending(&mut *tx, local, body).await
+    {
+        return Ok(CardAdmission::Unclaimed);
+    }
+    tx.commit().await?;
+    Ok(CardAdmission::Reserved)
 }
 
 pub async fn settle_admission(
@@ -313,6 +347,10 @@ mod external_admission_tests {
         .execute(&pool)
         .await
         .unwrap();
+        sqlx::query("ALTER TABLE imsg_reply_obligations ADD COLUMN execution TEXT")
+            .execute(&pool)
+            .await
+            .unwrap();
         (db, pool)
     }
 
