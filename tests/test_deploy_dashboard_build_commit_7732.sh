@@ -128,6 +128,16 @@ run_dashboard_load_gate() (
     # shellcheck disable=SC2034 # Consumed by the extracted build block.
     SCRIPT_DIR="$(dirname "$(dirname "$BUILD_LIB")")" BINARY_PHASE_STARTED="$SECONDS"
     refuse_load=1
+    mkdir -p "$WORK/received"
+    python3 - "$WORK/received" <<'PYZIP'
+import hashlib, json, sys, zipfile
+from pathlib import Path
+root = Path(sys.argv[1])
+archive = root / "dashboard.zip"
+with zipfile.ZipFile(archive, "w") as dist:
+    dist.writestr("index.html", "received")
+(root / "manifest.json").write_text(json.dumps({"dashboard_sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}))
+PYZIP
     # The fallback retains its transfer path, but only an accepted binary skips cargo.
     # shellcheck disable=SC2034 # Binary origin is passed to the extracted build block.
     while IFS='|' read -r scenario PEER_BINARY_ACCEPTED AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR AGENTDESK_DEPLOY_BINARY expected_rc expected_trace; do
@@ -139,16 +149,20 @@ run_dashboard_load_gate() (
         (
             set -e
             _stage_release_dashboard
+            _swap_release_dashboard
         ) >"$ADK_REL/build.log" 2>&1
         rc=$?
         set -e
+        if [ "$scenario" = peer-accepted ]; then
+            grep -qx received "$ADK_REL/dashboard/dist/index.html" || fail 'received dashboard not installed'
+        fi
         actual_trace="$(paste -sd, "$TRACE")"
         if [ "$rc" != "$expected_rc" ] || [ "$actual_trace" != "$expected_trace" ]; then
             fail "$scenario expected rc=$expected_rc trace=$expected_trace, got rc=$rc trace=$actual_trace"
         fi
-    done <<'CASES'
+    done <<CASES
 source-after-peer-fallback|0|/fixture/peer-artifact||0|lint,build
-peer-accepted|1|/fixture/peer-artifact||1|gate
+peer-accepted|1|$WORK/received||0|
 external-binary|0||/fixture/agentdesk|1|gate
 CASES
     echo 'PASS release-load-gate'

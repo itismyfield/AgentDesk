@@ -1,5 +1,29 @@
 #!/usr/bin/env bash
 
+_receive_peer_dashboard() {
+    python3 - "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" "$1" <<'PY'
+import hashlib
+import io
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+root = Path(sys.argv[1])
+try:
+    manifest = json.loads((root / "manifest.json").read_text())
+    data = (root / "dashboard.zip").read_bytes()
+    if hashlib.sha256(data).hexdigest() != manifest["dashboard_sha256"]:
+        raise ValueError("SHA256 mismatch")
+    with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+        bundle.getinfo("index.html")
+        if sys.argv[2]:
+            bundle.extractall(sys.argv[2])
+except (OSError, KeyError, ValueError, TypeError, zipfile.BadZipFile) as error:
+    sys.exit(f"DEPLOY_FAILED_PEER: dashboard verification failed: {error}")
+PY
+}
+
 _stage_release_dashboard() {
     echo "▸ [timing] phase=release-binary seconds=$((SECONDS - BINARY_PHASE_STARTED)) transferred=$PEER_BINARY_ACCEPTED"
     DASHBOARD_PHASE_STARTED="$SECONDS"
@@ -7,27 +31,33 @@ _stage_release_dashboard() {
     KEEP_DEPLOYED_DASHBOARD=0
     if _dashboard_build_commit keep "$REPO" "$ADK_REL/dashboard/dist"; then
         KEEP_DEPLOYED_DASHBOARD=1
+        DASHBOARD_SOURCE="$ADK_REL/dashboard/dist"
         STAGING_PHASE_STARTED="$SECONDS"
-    else
-        if [ "$PEER_BINARY_ACCEPTED" = 1 ] || [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then _preflight_resource_contention || exit 1; fi
+        if [ "$PEER_BINARY_ACCEPTED" = 1 ]; then _receive_peer_dashboard "" || exit 1; fi
+        return 0
+    fi
+    if [ "$PEER_BINARY_ACCEPTED" != 1 ]; then
+        if [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then _preflight_resource_contention || exit 1; fi
         _ensure_dashboard_dependencies
         echo "▸ Building dashboard..."
         DASHBOARD_BUILD_COMMIT="$(_dashboard_build_commit capture "$REPO")" || DASHBOARD_BUILD_COMMIT=""
         (cd "$REPO/dashboard" && npm run lint --silent && npm run build --silent)
         _dashboard_build_commit write "$DASHBOARD_BUILD_COMMIT" "$REPO/dashboard/dist" 2>/dev/null || echo "⚠ dashboard build commit not recorded"
         echo "▸ [timing] phase=dashboard-build seconds=$((SECONDS - DASHBOARD_PHASE_STARTED))"
-        # shellcheck disable=SC2034
-        STAGING_PHASE_STARTED="$SECONDS"
-
         if ! DASHBOARD_SOURCE=$(_resolve_dashboard_source); then
             echo "✗ Dashboard build succeeded but dist not found — aborting"
             exit 1
         fi
-
-        echo "▸ Staging dashboard..."
-        mkdir -p "$ADK_REL/dashboard"
-        DIST_STAGED="$ADK_REL/dashboard/dist.new"
-        rm -rf "$DIST_STAGED"
+    fi
+    # shellcheck disable=SC2034
+    STAGING_PHASE_STARTED="$SECONDS"
+    echo "▸ Staging dashboard..."
+    mkdir -p "$ADK_REL/dashboard"
+    DIST_STAGED="$ADK_REL/dashboard/dist.new"
+    rm -rf "$DIST_STAGED"
+    if [ "$PEER_BINARY_ACCEPTED" = 1 ]; then
+        _receive_peer_dashboard "$DIST_STAGED" || exit 1
+    else
         cp -r "$DASHBOARD_SOURCE" "$DIST_STAGED"
     fi
 }
@@ -131,6 +161,10 @@ _stage_release_assets() {
 _swap_release_dashboard() {
     if [ "$KEEP_DEPLOYED_DASHBOARD" != 1 ]; then
         if [ ! -d "$DIST_STAGED" ]; then
+            if [ "$PEER_BINARY_ACCEPTED" = 1 ]; then
+                echo "✗ Verified dashboard staging directory missing: $DIST_STAGED" >&2
+                exit 1
+            fi
             echo "⚠ Dashboard staging dir missing ($DIST_STAGED) — re-staging from source"
             cp -r "$DASHBOARD_SOURCE" "$DIST_STAGED"
         fi
