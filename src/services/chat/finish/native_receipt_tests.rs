@@ -2744,9 +2744,12 @@ async fn switch_notices(case: NoticeCase) {
                 .filter(|r| r.starts_with("POST ") && r.contains(body));
             let posts: Vec<_> = notices.collect();
             assert_eq!(posts.len(), 1, "{sent:?}");
+            assert!(
+                posts[0].contains("a2c:") && posts[0].contains("다시 보내기"),
+                "{sent:?}"
+            );
             if inflight {
                 assert!(!posts[0].contains("message_reference"), "{sent:?}");
-                assert!(posts[0].contains("다시 보내기"), "{sent:?}");
             }
         }
         assert!(
