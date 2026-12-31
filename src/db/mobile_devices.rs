@@ -2,8 +2,10 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::dashboard_users::{OWNER, seat_owner};
-use super::user_sessions::{DmState, PAIRING_LIMIT, Pairing, PairingState, pairing_columns};
+use super::dashboard_users::OWNER;
+use super::user_sessions::{
+    HeldPairing, OpenResult, Pairing, PairingBinding, PairingState, pairing_columns,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -68,13 +70,6 @@ pub enum Claim {
     Unknown,
 }
 
-#[derive(sqlx::FromRow)]
-struct HeldPairing {
-    #[sqlx(flatten)]
-    pairing: Pairing,
-    same: bool,
-}
-
 pub async fn first_use(
     pool: &PgPool,
     key_thumbprint: &str,
@@ -100,21 +95,11 @@ pub async fn open_pairing(
     asked: &PairingRequest<'_>,
 ) -> Result<Opened, sqlx::Error> {
     let owner = owner.to_string();
-    let mut tx = pool.begin().await?;
-    seat_owner(&mut tx, &owner).await?;
-    sqlx::query(
-        "DELETE FROM mobile_pairings
-         WHERE expires_at <= NOW() AND created_at <= NOW() - INTERVAL '10 minutes'",
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "UPDATE mobile_pairings SET state = 'expired'
-         WHERE state IN ('pending', 'approved') AND (expires_at <= NOW() OR discord_user_id <> $1)",
-    )
-    .bind(&owner)
-    .execute(&mut *tx)
-    .await?;
+    let binding = PairingBinding::Mobile {
+        key: asked.key_thumbprint,
+        linked: asked.linked_thumbprint,
+    };
+    let mut tx = binding.begin(pool, &owner).await?;
     let keys: Vec<&str> = [Some(asked.key_thumbprint), asked.linked_thumbprint]
         .into_iter()
         .flatten()
@@ -145,69 +130,17 @@ pub async fn open_pairing(
         tx.commit().await?;
         return Ok(refused);
     }
-    let held: Option<HeldPairing> = sqlx::query_as(concat!(
-        "SELECT device_name = $2 AND linked_thumbprint IS NOT DISTINCT FROM $3 AS same, ",
-        pairing_columns!(),
-        " FROM mobile_pairings
-         WHERE key_thumbprint = $1 AND state IN ('pending', 'approved') FOR UPDATE"
-    ))
-    .bind(asked.key_thumbprint)
-    .bind(asked.device_name)
-    .bind(asked.linked_thumbprint)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some(HeldPairing { pairing, same }) = held {
-        if pairing.state == PairingState::Approved || pairing.dm_state != DmState::Failed {
-            tx.commit().await?;
-            return Ok(if same {
-                Opened::Waiting(pairing)
-            } else {
-                Opened::Conflict
-            });
-        }
-        sqlx::query("UPDATE mobile_pairings SET state = 'expired' WHERE pairing_id = $1")
-            .bind(pairing.pairing_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    let (recent, retry_after): (i64, Option<i64>) = sqlx::query_as(
-        "SELECT COUNT(*),
-                CEIL(EXTRACT(EPOCH FROM MIN(created_at) + INTERVAL '10 minutes' - NOW()))::BIGINT
-         FROM (SELECT created_at FROM mobile_pairings
-               WHERE created_at > NOW() - INTERVAL '10 minutes'
-               ORDER BY created_at DESC LIMIT $1) recent",
-    )
-    .bind(PAIRING_LIMIT)
-    .fetch_one(&mut *tx)
-    .await?;
-    if recent >= PAIRING_LIMIT {
-        tx.commit().await?;
-        let retry_after = retry_after.unwrap_or(1).max(1);
-        return Ok(Opened::Limited { retry_after });
-    }
-    let created: Pairing = sqlx::query_as(concat!(
-        "INSERT INTO mobile_pairings (pairing_id, key_thumbprint, linked_thumbprint, device_name,
-                                      display_code, user_id, discord_user_id, expires_at)
-         SELECT $1, $2, $3, $4, code, $5, $6, NOW() + INTERVAL '5 minutes'
-         FROM generate_series(10, 99) code
-         WHERE NOT EXISTS (SELECT 1 FROM mobile_pairings other
-                           WHERE other.state = 'pending' AND other.display_code = code)
-         ORDER BY RANDOM() LIMIT 1 RETURNING ",
-        pairing_columns!()
-    ))
-    .bind(Uuid::new_v4())
-    .bind(asked.key_thumbprint)
-    .bind(asked.linked_thumbprint)
-    .bind(asked.device_name)
-    .bind(OWNER)
-    .bind(&owner)
-    .fetch_one(&mut *tx)
-    .await?;
-    sqlx::query("SELECT pg_notify('adk_user_pairing', '')")
-        .execute(&mut *tx)
-        .await?;
+    let opened = match binding
+        .open(&mut tx, OWNER, &owner, asked.device_name)
+        .await?
+    {
+        OpenResult::Created(pairing) => Opened::Created(pairing),
+        OpenResult::Waiting(held) if held.same => Opened::Waiting(held.pairing),
+        OpenResult::Waiting(_) => Opened::Conflict,
+        OpenResult::Limited(retry_after) => Opened::Limited { retry_after },
+    };
     tx.commit().await?;
-    Ok(Opened::Created(created))
+    Ok(opened)
 }
 
 pub async fn claim(
