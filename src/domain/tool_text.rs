@@ -66,16 +66,20 @@ pub(super) static BEARER_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)(\b|{ESCAPE_END}){BEARER}")).expect("valid bearer prefix")
 });
 
+pub fn redact_bearer_tokens(input: &str) -> String {
+    static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(r"{}(?:{BEARER}|\S)+", BEARER_PREFIX.as_str()))
+            .expect("valid bearer token regex")
+    });
+    BEARER_RE.replace_all(input, "${1}Bearer ***").into_owned()
+}
+
 pub fn redact_sensitive_for_placeholder(input: &str) -> String {
     static OPENAI_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
             r"(^|[^A-Za-z0-9_-]|{ESCAPE_END})sk-[A-Za-z0-9][A-Za-z0-9_-]{{8,}}"
         ))
         .expect("valid key regex")
-    });
-    static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"{}(?:{BEARER}|\S)+", BEARER_PREFIX.as_str()))
-            .expect("valid bearer token regex")
     });
     static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b").expect("valid email regex")
@@ -84,7 +88,7 @@ pub fn redact_sensitive_for_placeholder(input: &str) -> String {
     let redacted = crate::utils::redact::redact_cookie_headers(input, "***");
     let redacted = OPENAI_KEY_RE.replace_all(&redacted, "${1}***");
     let redacted = crate::utils::redact::redact_assignments(&redacted);
-    let redacted = BEARER_RE.replace_all(&redacted, "${1}Bearer ***");
+    let redacted = redact_bearer_tokens(&redacted);
     EMAIL_RE.replace_all(&redacted, "***@***").into_owned()
 }
 
