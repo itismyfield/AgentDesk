@@ -543,7 +543,7 @@ pub(super) mod desktop_handoff {
     const BEARER: &str = "Bearer desktop-handoff-fixture";
     const SERVING: &str = "http://100.64.0.11:8791";
     const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
-import json, socket, sys
+import json, socket, struct, sys, zlib
 from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
@@ -573,15 +573,24 @@ if tool == "bring_to_front":
     print(json.dumps({"activated": activated}))
     sys.exit()
 if tool == "list_windows":
-    if context.with_name("permission").exists() and not context.with_name("foreground").exists():
-        print(json.dumps({"windows":[
-            {"pid":41,"window_id":93,"title":"Workspace","is_on_screen":True,"layer":0,"z_index":1},
-            {"pid":41,"window_id":97,"title":"Camera permission","is_on_screen":True,"layer":8,"z_index":3},
-            {"pid":41,"window_id":98,"title":"Hidden","is_on_screen":False,"z_index":4},
-            {"pid":42,"window_id":99,"title":"Other app","is_on_screen":True,"z_index":5},
-            {"pid":41,"window_id":100,"title":"Menu icon","is_on_screen":True,"layer":25,"z_index":6}]}))
-        sys.exit()
     print(json.dumps({"windows":[{"pid":41,"window_id":93,"title":"Workspace","bounds":{"x":1300,"y":10,"width":500,"height":300}}]}))
+    sys.exit()
+space = context.with_name("space")
+if tool == "get_window_state" and args.get("screenshot_out_file"):
+    left, top, width, height = {"other":(0,0,0,0), "list":(60,20,20,17), "open":(20,20,70,50)}[space.read_text()]
+    plate = lambda x, y: left <= x < left + width and top <= y < top + height
+    rows = b"".join(b"\0" + b"".join(b"\xea\x33\xc3" if plate(x, y) else b"\xff\xff\xff" for x in range(100)) for y in range(100))
+    chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    Path(args["screenshot_out_file"]).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 100, 100, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    print(json.dumps({"elements":[{"role":"AXButton","label":"Open Space list","screenshot_frame":{"x":0,"y":0,"w":10,"h":10}}]}))
+    sys.exit()
+if tool == "click" and space.exists():
+    state, x, y = space.read_text(), args["x"], args["y"]
+    if (x, y) == (5, 5):
+        space.write_text("list" if state == "other" else "other")
+    elif state == "list" and abs(x - 70) < 1 and abs(y - 28) < 1:
+        space.write_text("open")
+    print(json.dumps({"effect":"unverifiable"}))
     sys.exit()
 if tool == "get_window_state":
     if args.get("include_accessibility_tree") and args.get("tree_format") == "elements":
@@ -1112,12 +1121,11 @@ esac
             assert!(queue_texts(&runtime, channel).await.is_empty(), "{case}");
             let busy = hold_busy_channel(&runtime, channel).await;
             let serve = |path: &std::path::Path, owner: &Arc<HealthRegistry>| {
-                let mut capture = if case == "mac" && path == root.path() {
+                let capture = if case == "mac" && path == root.path() {
                     Fake::mac(path)
                 } else {
                     Fake::windows()
                 };
-                capture.no_picture = case == "remote";
                 handoff_app(
                     path,
                     Some(pool.clone()),
@@ -1288,7 +1296,12 @@ esac
         let mut body = card_request(false);
         body["task"] = json!("첫 요청");
         let first = json_body(post_card(&app, body.clone()).await).await;
+        let ego = dir.join("ego-browser");
+        std::fs::write(&ego, "#!/bin/sh\necho 'adk:{\"id\":7,\"fault\":null}'\n").unwrap();
+        std::fs::set_permissions(ego, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.join("space"), "other").unwrap();
         body["task"] = json!("둘째 요청");
+        body["space"] = json!({"name":"Trip","tab":"p1"});
         let second = json_body(post_card(&app, body).await).await;
         let ids = [first, second].map(|card| card["close_id"].as_str().unwrap().to_owned());
 
@@ -1312,6 +1325,7 @@ esac
         let before = read();
         assert_eq!(open_card(&app, &ids[1]).await.0, StatusCode::OK);
         let after = read();
+        assert_eq!(std::fs::read_to_string(dir.join("space")).unwrap(), "open");
         assert_ne!(before["owner"], after["owner"]);
         assert_eq!(before["frame"], after["frame"]);
         assert_eq!(std::fs::read_to_string(dir.join("added")).unwrap(), "add\n");

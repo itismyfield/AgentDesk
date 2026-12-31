@@ -464,7 +464,7 @@ async fn create(
             } else {
                 let base = named_host(base.ok_or(NodeNotServing)?, desktop).await;
                 if let Some(space) = &mut space {
-                    desktop.show_space(&args, space).await?;
+                    tokio::time::sleep_until(desktop.show_space(&args, space).await?).await;
                 }
                 let app = desktop.backend.app_name(pid).await?;
                 session.capture = Some(desktop.backend.check_window(pid, window_id).await?);

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::watch;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::capture::CaptureBackend;
 use super::error::HandoffError::{self, Remote, Unavailable};
@@ -28,6 +28,8 @@ pub(super) struct Desktop {
 pub const CARDS: &str = "runtime/handoff-cards";
 const DISPLAY: &str = "handoff-display";
 const REPAINT_WINDOW: Duration = Duration::from_millis(150);
+const PLATE_LIFE: Duration = Duration::from_secs(12);
+const SECOND: Duration = Duration::from_secs(1);
 
 const FAILED: &str = "screen_failed";
 
@@ -116,7 +118,9 @@ impl Desktop {
             )
         };
         let name = format!("ego-browser{}", std::env::consts::EXE_SUFFIX);
-        let script = format!("const want = {}, open = {open};\n{SPACE_JS}", json!(space));
+        let life = PLATE_LIFE.as_millis();
+        let want = json!(space);
+        let script = format!("const want = {want}, open = {open}, life = {life};\n{SPACE_JS}");
         let mut command = Command::new(self.driver_bin.with_file_name(name));
         command.args(["nodejs", "-e", &script]).kill_on_drop(true);
         let output = timeout(Duration::from_secs(8), command.output()).await;
@@ -142,16 +146,59 @@ impl Desktop {
         }
     }
 
-    pub async fn show_space(&self, args: &Value, space: &mut Space) -> Result<(), Reply> {
+    pub async fn show_space(&self, args: &Value, space: &mut Space) -> Result<Instant, Reply> {
         self.space(space, true).await?;
-        self.enlarge_space(args).await
+        let plate_gone = Instant::now() + PLATE_LIFE + SECOND;
+        self.enlarge_space(args, plate_gone - 2 * SECOND).await?;
+        Ok(plate_gone)
     }
 
-    async fn enlarge_space(&self, _args: &Value) -> Result<(), Reply> {
+    async fn enlarge_space(&self, args: &Value, until: Instant) -> Result<(), Reply> {
+        let mut tapped = false;
+        let mut last_click: Option<Instant> = None;
+        while Instant::now() < until {
+            if let Some((view, seen)) = self.plate_view(args).await {
+                if seen.share >= 0.25 {
+                    return Ok(());
+                }
+                let target = if seen.share >= 0.003 {
+                    (!std::mem::replace(&mut tapped, true)).then_some(seen.center)
+                } else if last_click.is_none_or(|at| at.elapsed() >= 3 * SECOND) {
+                    space_list_button(&view)
+                } else {
+                    None
+                };
+                if let Some((x, y)) = target {
+                    let mut click = args.clone();
+                    click["x"] = json!(x);
+                    click["y"] = json!(y);
+                    click["delivery_mode"] = json!("background");
+                    let _ = call(&self.driver_bin, "click", click).await;
+                    last_click = Some(Instant::now());
+                }
+            }
+            sleep(SECOND).await;
+        }
         Err(failed(
             "작업 공간을 크게 열지 못했어요.",
             "Could not open the task space at full size.",
         ))
+    }
+
+    async fn plate_view(&self, args: &Value) -> Option<(Value, Plate)> {
+        let dir = tempfile::tempdir().ok()?;
+        let picture = dir.path().join("window.png");
+        let mut args = args.clone();
+        args["include_accessibility_tree"] = json!(true);
+        args["tree_format"] = json!("elements");
+        args["query"] = json!(SPACE_LIST_BUTTON);
+        args["max_image_dimension"] = json!(1200);
+        args["screenshot_out_file"] = json!(picture);
+        let view = call(&self.driver_bin, "get_window_state", args)
+            .await
+            .ok()?;
+        let plate = find_plate(&fs::read(picture).ok()?)?;
+        Some((view, plate))
     }
 
     async fn front(&self, args: &Value) -> Result<(), Reply> {
@@ -206,9 +253,10 @@ impl Desktop {
             return Err(window_missing());
         }
         self.front(args).await?;
-        if let Some(space) = space {
-            self.show_space(args, space).await?;
-        }
+        let plate_gone = match space {
+            Some(space) => Some(self.show_space(args, space).await?),
+            None => None,
+        };
         let mac = self.backend.macos();
         let own = if mac {
             self.isolate(hash, &url, &displays, args).await
@@ -240,6 +288,9 @@ impl Desktop {
                 "Could not find the display showing the window.",
             )
         })?;
+        if let Some(at) = plate_gone {
+            sleep_until(at).await;
+        }
         Ok(json!({"url":format!("{url}/display/{id}"), "shared":shared}))
     }
 
@@ -553,11 +604,67 @@ else {
       await task.page(want.tab).cdp("Page.bringToFront");
       if (!(await labelled())[0]?.active) fault = "tab";
     }
+    if (open && !fault) {
+      await task.page(want.tab).evaluate((life) => {
+        const plate = document.createElement("div");
+        plate.popover = "manual";
+        plate.style.cssText = "all:initial;display:block;position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;background:#ff00c8;forced-color-adjust:none";
+        document.documentElement.append(plate);
+        plate.showPopover();
+        setTimeout(() => plate.remove(), life);
+      }, life);
+    }
     if (open) await task.handOff();
   }
 }
 console.log("adk:" + JSON.stringify({ id: rows[0]?.id ?? null, fault }));
 "#;
+
+const SPACE_LIST_BUTTON: &str = "Open Space";
+
+fn space_list_button(view: &Value) -> Option<(f64, f64)> {
+    let rows = view["elements"].as_array()?;
+    let button = rows.iter().find(|row| {
+        row["role"] == "AXButton"
+            && ["label", "title", "description"].iter().any(|key| {
+                row[*key]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(SPACE_LIST_BUTTON))
+            })
+    })?;
+    let [x, y, w, h] = ["x", "y", "w", "h"].map(|key| button["screenshot_frame"][key].as_f64());
+    Some((x? + w? / 2., y? + h? / 2.))
+}
+
+struct Plate {
+    share: f64,
+    center: (f64, f64),
+}
+
+fn find_plate(picture: &[u8]) -> Option<Plate> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(picture));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut pixels).ok()?;
+    let step = info.color_type.samples();
+    let (mut count, mut across, mut down) = (0_u64, 0_u64, 0_u64);
+    for (y, row) in pixels.chunks_exact(info.line_size).enumerate() {
+        for (x, pixel) in row.chunks_exact(step).enumerate() {
+            if matches!(pixel, [200..=255, 0..=90, 150..=230, ..]) {
+                count += 1;
+                across += x as u64;
+                down += y as u64;
+            }
+        }
+    }
+    let total = f64::from(info.width) * f64::from(info.height);
+    let seen = count.max(1) as f64;
+    Some(Plate {
+        share: count as f64 / total,
+        center: (across as f64 / seen, down as f64 / seen),
+    })
+}
 
 fn window_missing() -> Reply {
     failed(
@@ -598,7 +705,10 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, H
             .stderr(Stdio::null())
             .kill_on_drop(true);
         let dir;
-        if tool == "get_window_state" && args["include_screenshot"] != false {
+        if tool == "get_window_state"
+            && args["include_screenshot"] != false
+            && args["screenshot_out_file"].is_null()
+        {
             dir = tempfile::tempdir().map_err(|_| Unavailable)?;
             command
                 .arg("--screenshot-out-file")
