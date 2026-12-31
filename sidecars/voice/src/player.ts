@@ -36,7 +36,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   let paused: Clip | undefined
   let partial: Clip | undefined
   let base = 0
-  let held: { clip: Clip; startMs: number; stopMs: number; pausedMs: number; decision?: SpeechDecision } | undefined
+  let held: { id: number; clip: Clip; startMs: number; stopMs: number; pausedMs: number; decision?: SpeechDecision } | undefined
 
   const current = () => active ?? paused ?? (speaking === undefined ? undefined : last)
 
@@ -71,6 +71,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     const stop = active || paused || speaking !== undefined
     active = paused = speaking = undefined
     if (stop) call.stopPlayback()
+    if (held?.decision) settlePause(null)
   }
 
   function drop(reply: number) {
@@ -98,16 +99,13 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     publish('finished')
   }
 
-  const position = (clip: Clip) => Math.round(((clip.start ?? 0) + clip.offset) * 1000 / (ttsSampleRate * 2))
+  const position = (clip: Clip, offset = clip.offset) => Math.round(((clip.start ?? 0) + offset) * 1000 / (ttsSampleRate * 2))
 
-  function settlePause(decision?: SpeechDecision) {
+  function settlePause(resumedMs: number | null) {
     if (!held) return
-    held.decision ??= decision
-    const { clip, startMs, stopMs, pausedMs } = held, resumed = active === clip
-    if (paused === clip) return
-    const cause = resumed ? held.decision : decision
+    const { startMs, stopMs, pausedMs, decision } = held
     held = undefined
-    events.settled?.({ startMs, stopMs, reason: cause ? reasons[cause] : null, pausedMs, resumedMs: resumed ? position(clip) : null })
+    events.settled?.({ startMs, stopMs, reason: decision ? reasons[decision] : null, pausedMs, resumedMs })
   }
 
   function pump() {
@@ -139,17 +137,17 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     if (generation === undefined || generation !== event.generation) return
     if (event.type === 'left' || event.type === 'reconnecting' || (event.type === 'error' && event.fatal)) {
       discard(); pending.clear()
-      settlePause()
+      settlePause(null)
       generation = undefined
     } else if (event.type === 'speechStart') {
       const id = ++serial
       pending.add(id)
       if (active && active.offset === active.pcm16.length) finish(active)
       else paused = active ?? paused
-      const cut = active === paused && active?.offset ? active : undefined
+      const cut = active === paused && active && position(active) ? active : undefined
       active = undefined
       call.stopPlayback()
-      if (cut) held = { clip: cut, startMs, stopMs: Date.now() - startMs, pausedMs: position(cut) }
+      if (cut) held ??= { id, clip: cut, startMs, stopMs: Date.now() - startMs, pausedMs: position(cut) }
       publish('paused')
       return id
     } else if (event.type === 'playbackProgress' && active?.userId === event.userId) {
@@ -159,6 +157,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
           active.onFirstFrame?.()
           if (!active.filler) first?.(active.kind ?? 'reply', active.refs ?? [], active.purpose ?? 'notice', active.answerRefs ?? active.refs ?? [])
         }
+        if (event.acceptedBytes && held?.clip === active) settlePause(position(active, base))
         active.offset = base + event.acceptedBytes
         if (active.offset) partial = active
         if (active.offset && !active.filler) audible = active.reply
@@ -218,13 +217,14 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     idle: () => !pending.size && !current() && !queue.length,
     speechDecision(source: number, id: number, decision: SpeechDecision) {
       if (source !== generation || !pending.delete(id)) return
+      if (held?.id === id) held.decision = decision
       if (decision === 'stop') discard()
       else if (decision === 'continued') {
         stopFiller()
         if (audible !== undefined) drop(audible)
       }
       pump()
-      settlePause(decision)
+      if (held?.decision && held.clip !== active && held.clip !== paused) settlePause(null)
     },
     echoCandidate(text: string) {
       const clip = current()

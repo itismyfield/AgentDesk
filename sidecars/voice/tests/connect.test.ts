@@ -1462,6 +1462,8 @@ test('voice_every_pause_leaves_its_stop_time_cause_and_resumed_place_without_wor
       paused_ms: paused, resumed_ms: resumes ? paused : null, created: r.pauses[0]?.created }], text)
     if (resumes) assert.equal(second.done, true)
   }
+  const r = await talk([{ ...question, reply: () => long }, { id: 'M', at: 9, length: 0.4, text: '', intent: 'not_for_me' }], 22, { detect: 60, window: 1024 })
+  assert.deepEqual(r.pauses.map(row => [row.start_ms, row.stop_ms, row.reason]), [[began, 80, 'sound']])
 })
 
 test('voice_answer_is_heard_within_three_seconds_even_when_the_ending_is_unsure', async () => {
