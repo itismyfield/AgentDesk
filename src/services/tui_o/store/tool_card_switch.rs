@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::durable;
-pub use super::tool_card_level::Level;
+pub use crate::config::runtime_settings::ToolCardLevel as Level;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 
 const DIR_NAME: &str = "o_tool_card_switch";

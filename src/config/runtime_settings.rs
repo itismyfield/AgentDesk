@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::tui_o::store::tool_card_level::Level as ToolCardLevel;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -199,6 +198,20 @@ impl TuiOConfig {
         resolved.writer.late_adopt = Some(self.writer.late_adopt());
         resolved.turn.all_owned = Some(self.turn.all_owned());
         resolved
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolCardLevel {
+    Detail,
+    Minimal,
+    Off,
+}
+
+impl From<bool> for ToolCardLevel {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::Detail } else { Self::Off }
     }
 }
 
