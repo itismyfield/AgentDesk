@@ -151,6 +151,9 @@ describe("Slice 4 — Stats: one-click Claude account switch, account labels, Br
 describe("Slice 4 — Routines: timetable + one-click POST /api/routines/{id}/run-now", () => {
   it("runs a routine from its row and from the drawer and reports completed and failed outcomes", async () => {
     let nextOutcome = "completed";
+    let restartable = true;
+    let offline = true;
+    const restartKey = "2026-11-24T00:00:00Z";
     serve({
       "GET /api/routines": () => ({
         body: {
@@ -173,9 +176,21 @@ describe("Slice 4 — Routines: timetable + one-click POST /api/routines/{id}/ru
               created_at: "2026-11-01T00:00:00Z",
               updated_at: "2026-11-24T00:00:00Z",
             },
+            {
+              id: "stopped-watch", name: "stopped-watch", status: "enabled", schedule: "0 9 * * *", wake_on_check: true,
+              created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-24T00:00:00Z",
+              last_run: { id: "held", routine_id: "stopped-watch", status: "succeeded", action: "agent",
+                started_at: "2026-11-24T00:00:00Z", result_json: restartable ? { restart_key: restartKey } : {} },
+            },
           ],
         },
       }),
+      "POST /api/routines/stopped-watch/run-now": (init) => {
+        expect(new Headers(init.headers).get("x-agentdesk-restart-key")).toBe(restartKey);
+        if (offline) return { status: 503, body: { code: "worker_node_stale" } };
+        restartable = false;
+        return { body: { outcome: { status: "queued", action: "check" } } };
+      },
       "GET /api/routines/rt-briefing/runs?limit=8": () => ({ body: { runs: [] } }),
       "POST /api/routines/rt-briefing/run-now": () => ({ body: { outcome: { status: nextOutcome, error: nextOutcome === "failed" ? "script exit 1" : null } } }),
     });
@@ -187,6 +202,17 @@ describe("Slice 4 — Routines: timetable + one-click POST /api/routines/{id}/ru
     );
 
     expect(view.querySelector("[data-timeline-row='rt-briefing']")).not.toBeNull();
+    const watch = () => view.querySelector<HTMLButtonElement>("[data-testid='routine-run-now-stopped-watch']")!;
+    expect(watch().getAttribute("aria-label")).toBe("지금 다시 시작");
+    await act(async () => watch().click());
+    await settle();
+    expect(watch().disabled).toBe(false);
+    expect(document.body.textContent).toContain("맡은 컴퓨터가 연결되지 않았어요");
+    offline = false;
+    await act(async () => watch().click());
+    await settle();
+    expect(watch().disabled).toBe(true);
+    expect(calls.filter((c) => c.key === "POST /api/routines/stopped-watch/run-now")).toHaveLength(2);
     const rowRunBtn = view.querySelector<HTMLButtonElement>("[data-testid='routine-run-now-rt-briefing']")!;
     await act(async () => rowRunBtn.click());
     await settle();
