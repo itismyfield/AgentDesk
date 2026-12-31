@@ -1,6 +1,18 @@
 use super::redact_token_prefixes;
 
 #[test]
+fn prose_keeps_usage_and_field_names_but_masks_assigned_values_and_query_keys() {
+    let public = "토큰은 3만 개를 썼고\n암호는 저장하지 않습니다\n- key: channel_id 를 씁니다\nauth: 실패한 이유";
+    let shown = super::mask_prose(&format!(
+        "{public}\n토큰=vQ8tmzR\n암호: sP5kdgB\nhttps://example.org/?key=Uq72Kp9"
+    ));
+    assert!(shown.starts_with(public));
+    for private in ["vQ8tmzR", "sP5kdgB", "Uq72Kp9"] {
+        assert!(!shown.contains(private));
+    }
+}
+
+#[test]
 fn known_token_prefixes_respect_word_boundary() {
     for word in [
         "task-notification",

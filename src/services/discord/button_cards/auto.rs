@@ -7,7 +7,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 use tokio::time::{Duration, timeout};
 
-fn work(agent: &str) -> bool {
+pub(in crate::services::chat) fn work(agent: &str) -> bool {
     matches!(
         agent,
         "adk-dashboard" | "project-agentdesk" | "project-agentmanager" | "mobile-dive" | "wtfw"
