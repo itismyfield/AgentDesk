@@ -119,7 +119,7 @@ pub(super) async fn classify(
             _ if DANGER.is_match(text) => ("rule_skip", "danger", None),
             _ if multiple => ("rule_skip", "many_questions", None),
             None => ("not_question", "no_question", None),
-            Some(q) if PICK.is_match(q) || OPEN.is_match(text) => list(),
+            Some(q) if PICK.is_match(q) || OPEN.is_match(q) => list(),
             Some(_) if SINGLE.is_match(plain.trim()) => yes_no(),
             Some(_) if closing => ("rule_skip", "not_single", None),
             _ => ("not_question", "not_closing", None),
