@@ -543,7 +543,12 @@ impl TurnDisplay {
                         (allow.as_deref()?, Some(notify))
                     }
                     Some((_, notify)) => (deny.as_deref()?, Some(notify)),
-                    None if dialect == Dialect::Codex => (deny.as_deref()?, None),
+                    None if dialect == Dialect::Codex => {
+                        let id = deny
+                            .as_deref()
+                            .filter(|id| matches!(*id, "decline" | "reject_permissions"))?;
+                        (id, None)
+                    }
                     None => return None,
                 };
                 return Some(Some((wire::permission_outcome(Some(id)), notify)));
@@ -3349,6 +3354,11 @@ done"#,
             ("execute", &["cancel", "decline"][..], Some("decline")),
             ("execute", &["decline"], Some("decline")),
             ("edit", &["cancel"], None),
+            (
+                "execute",
+                &["reject_permissions"],
+                Some("reject_permissions"),
+            ),
             ("execute", &["decline", "decline"], None),
         ] {
             let mut request = ask.clone();
