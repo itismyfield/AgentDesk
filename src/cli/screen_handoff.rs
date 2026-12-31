@@ -264,10 +264,13 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[derive(Parser)]
-    struct Cli(Args);
+    struct Cli {
+        #[command(flatten)]
+        args: Args,
+    }
 
     fn select_title(driver: &Path, title: &str) -> Result<(i32, u64), String> {
-        let Cli(args) =
+        let Cli { args } =
             Cli::try_parse_from(["screen-handoff", "--agent", "test", "--title", title]).unwrap();
         select(&args, Some(driver), || {
             std::process::Command::new(driver)
