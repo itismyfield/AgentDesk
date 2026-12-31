@@ -661,7 +661,7 @@ mod tests {
             .lock(ChannelId::new(channel))
             .lock_owned()
             .await;
-        spawn(shared, &ProviderKind::Claude);
+        spawn(shared, &ProviderKind::Claude, TICK, || true);
         tokio::time::sleep(Duration::from_secs(15)).await;
         let busy = fx.row().await;
         assert!(matches!(
@@ -747,7 +747,7 @@ mod tests {
             crate::services::chat::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
         let row = fx.row().await;
         sqlx::query("UPDATE intake_session_owners SET routing_cleanup_deadline=NOW()-INTERVAL '1 second' WHERE id=$1").bind(row.id).execute(&fx.pool).await.unwrap();
-        spawn(&shared, &ProviderKind::Claude);
+        spawn(&shared, &ProviderKind::Claude, TICK, || true);
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if cutover::boot_snapshot()
