@@ -25,7 +25,7 @@ pub enum Completion {
     WriteUncertain(String),
 }
 
-pub const MODAL: &str = "Modal";
+pub const MODAL: &str = crate::services::claude_tui::input::PreparationHold::MODAL;
 
 fn refused(reason: NoKey, wait: Wait, pre_key_hold: bool) -> Completion {
     owner_input::vetoed(reason.as_str());
@@ -131,7 +131,7 @@ pub(super) async fn run_with_owner(
             || (pre_key_hold
                 && match &completion {
                     Completion::Refused(_) => true,
-                    Completion::Held(_) => false,
+                    Completion::Held(reason) => reason.cause == Cause::Modal,
                     _ => !crate::services::turn_orchestrator::queued_head::v2::permanent_no_key(
                         proof.reason(),
                     ),
@@ -242,10 +242,10 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(value: serde_json::Value) ->
 fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completion {
     use crate::services::claude_tui::{input::PreparationHold, readiness::Unproven};
     let cold = hold.reason == PreparationHold::COLD_PANE_UNOBSERVED;
-    let cause = if cold {
-        Cause::PaneUnavailable
-    } else {
-        Cause::ComposerUnread
+    let cause = match hold.reason {
+        PreparationHold::COLD_PANE_UNOBSERVED => Cause::PaneUnavailable,
+        MODAL => Cause::Modal,
+        _ => Cause::ComposerUnread,
     };
     let evidence = |prefix| NoKey::new(cause, format!("{prefix}: {hold:?}"));
     match hold.unproven {
@@ -283,4 +283,4 @@ pub use codex::{BusyCodex, CodexInput};
 
 #[cfg(test)]
 #[path = "effect_tests.rs"]
-mod tests;
+pub(in crate::services::chat) mod tests;

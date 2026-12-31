@@ -703,7 +703,9 @@ impl Seat for CoreExecution {
             InputRun::Indeterminate { .. } => Err(SubmissionError::Guarded(run)),
             _ => {
                 if !first {
+                    let kind = submitted.attached.target.session().kind;
                     watch_retry(logical, submitted.attached);
+                    check_dialog(kind, logical, &run)?;
                 }
                 let detail = format!("session took no key: {run:?}");
                 let unproven = match run {
@@ -714,6 +716,24 @@ impl Seat for CoreExecution {
             }
         }
     }
+}
+
+fn check_dialog(kind: HostKind, logical: &str, run: &InputRun) -> Result<(), SubmissionError> {
+    use crate::services::claude_tui::{input::PreparationHold, readiness::WaitCause};
+    if kind == HostKind::HerdrCore
+        && matches!(
+            run,
+            InputRun::Refused(InputRefusal::Waits(WaitCause::Dialog))
+        )
+    {
+        first_key_held(PreparationHold::MODAL);
+        return Err(SubmissionError::Held(PreparationHold::before(
+            logical,
+            PreparationHold::MODAL,
+            "waiting for a choice".into(),
+        )));
+    }
+    Ok(())
 }
 
 impl CodexSeat for CoreExecution {
@@ -741,6 +761,7 @@ impl CodexSeat for CoreExecution {
         } else {
             typed(self.submit(&prompt))
         };
+        check_dialog(self.session().kind, logical, &run)?;
         if matches!(run, InputRun::Refused(_) | InputRun::Cancelled { .. }) {
             return Ok(PlanRun::untouched(run));
         }

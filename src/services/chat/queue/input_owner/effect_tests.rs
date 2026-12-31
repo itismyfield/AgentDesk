@@ -133,7 +133,7 @@ fn an_error_description_cannot_grant_or_change_send_proof() {
     assert_eq!(Hold::from_refusal(opaque.proof()), None);
 }
 
-fn owned_launch(
+pub(in crate::services::chat) fn owned_launch(
     queue: &ChannelMailboxHandle,
     claim: super::super::drive::FrontClaim,
     (provider, channel): (String, u64),

@@ -317,10 +317,9 @@ impl Owner {
             return Ok(false);
         };
         if !uncapped(item)
-            || !self.person_at(0)
             || hold.cold_pane.is_some()
             || hold.started_at_ms > now
-            || abandoned && self.snapshot.head_injection.is_some()
+            || abandoned && (!self.person_at(0) || self.snapshot.head_injection.is_some())
         {
             return Ok(false);
         }

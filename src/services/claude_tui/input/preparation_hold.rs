@@ -14,10 +14,10 @@ pub struct PreparationHold {
 }
 
 impl PreparationHold {
+    pub const MODAL: &str = "Modal";
     pub const IDLE_EVIDENCE_PENDING: &str = "idle_evidence_pending";
     pub const COLD_PANE_UNOBSERVED: &str = "cold_pane_unobserved";
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn before_for_test(session: &str, reason: &'static str, detail: String) -> Self {
+    pub fn before(session: &str, reason: &'static str, detail: String) -> Self {
         Self {
             target: session.into(),
             reason,

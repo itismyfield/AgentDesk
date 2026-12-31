@@ -21,6 +21,7 @@ pub mod hosted_run;
 pub mod hosted_turn_launch;
 pub mod idle_cleanup;
 pub mod model;
+pub mod model_menu;
 pub mod operation_policy;
 mod pane_state;
 #[cfg(unix)]

@@ -137,6 +137,8 @@ pub enum Hold {
 pub const TRANSIENT_HELD: &str = "NotSent(\"intake_transient_held\")";
 
 const MODAL_NOTICE: &str = "글을 보관했어요. 작업 창에서 질문에 답하면 글을 자동으로 전달해요.";
+pub(crate) const MENU_NOTICE: &str =
+    "터미널에서 모델 또는 추론 메뉴를 선택하거나 닫아 주세요. 닫으면 글을 자동으로 전달해요.";
 const QUEUE_NOTICE: &str = "글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요.";
 
 impl Hold {
@@ -155,7 +157,7 @@ impl Hold {
         if self.waits_for_person() {
             MODAL_NOTICE
         } else {
-            QUEUE_NOTICE
+            QUEUE_NOTICE | MENU_NOTICE
         }
         .into()
     }

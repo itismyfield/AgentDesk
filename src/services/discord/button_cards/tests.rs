@@ -3703,6 +3703,217 @@ const CURRENT_EFFORT: &str = r#"Select Reasoning Level for GPT-6.2 Sol
   enter default · s session · esc back"#;
 
 #[cfg(unix)]
+const ADVANCED_REASONING: &str = "  Advanced Reasoning
+  ⚠ Consumes usage limits faster
+
+› 1. Max    For difficult problems when quality matters more than speed · higher usage
+  2. Ultra  For demanding work using multiple agents · highest usage
+
+  enter default · s session · esc back";
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_message_survives_model_and_reasoning_menus_once_pg() {
+    use crate::services::chat::queue::input_owner::{drive, effect::tests::owned_launch};
+    use crate::services::claude_tui::owner_input;
+    use crate::services::session_host::{HostKind::HerdrCore, hosted_turn_launch::tests::Rig};
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, pending_queue_file_path};
+    use ProviderKind::Codex;
+
+    let channel = 86_126_320;
+    let message = channel + 100;
+    let mut rig = Rig::start(HerdrCore, Codex, channel).await;
+    rig.answers();
+    rig.turn().unwrap();
+    let (texts, keys) = {
+        let world = rig.core(HerdrCore).world();
+        (world.sessions[0].typed.len(), world.sessions[0].keys.len())
+    };
+    let _policy = owner_input::force_pre_key_hold_for_test(channel);
+    let registry = ChannelMailboxRegistry::default();
+    let id = crate::domain::ids::ChannelId::new(channel);
+    let mailbox = registry.handle(id);
+    let path = pending_queue_file_path(&Codex, "fixture", id).unwrap();
+    mailbox
+        .v2_adopt(path, "codex/fixture".into())
+        .await
+        .unwrap();
+    let original = serde_json::from_value(serde_json::json!({
+        "author_id":7,"channel_id":channel,"message_id":message,
+        "source_message_ids":[message],"queued_generation":1,"text":"메뉴 뒤의 원문"
+    }))
+    .unwrap();
+    mailbox
+        .v2_admit_ticket(original, "original".into())
+        .await
+        .unwrap();
+    rig.prompt = "메뉴 뒤의 원문";
+    let scrolled = CODEX_MODELS
+        .replace(
+            "  1. GPT-6.3 Astra          Our most capable and intuitive model.",
+            "↑",
+        )
+        .replace('↓', "  9. GPT-5.6 Luna");
+    let closed = format!("{ADVANCED_REASONING}\n› Ask anything");
+    let more = EFFORT
+        .replace("› 1.", "  1.")
+        .replace("  5.", "› 5.")
+        .replace("enter default · s session", "enter select");
+    let ultra = ADVANCED_REASONING
+        .replace("› 1.", "  1.")
+        .replace("  2.", "› 2.")
+        .replace("enter default", "enter apply");
+    for (i, screen) in [
+        CODEX_MODELS,
+        &scrolled,
+        EFFORT,
+        &more,
+        ADVANCED_REASONING,
+        &ultra,
+        "",
+        &closed,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        {
+            let mut world = rig.core(HerdrCore).world();
+            world.incomplete_screen = screen.is_empty();
+            world.sessions[0].screen = screen.to_owned();
+        }
+        let front = drive::grant_stalled_for_tests(mailbox.clone(), channel)
+            .await
+            .unwrap();
+        let claim = drive::claim_turn(&mailbox, message, &front)
+            .await
+            .unwrap()
+            .unwrap();
+        let hook = owned_launch(
+            &mailbox,
+            claim,
+            ("codex".into(), channel),
+            format!("menu-{i}"),
+            || {},
+        );
+        let guard = owner_input::install_launch(hook);
+        let result = guard.finish(rig.turn(), || "missing owner".into());
+        if screen == closed {
+            result.unwrap();
+        } else {
+            let world = rig.core(HerdrCore).world();
+            assert_eq!(world.sessions.len(), 1);
+            assert_eq!(world.sessions[0].typed.len(), texts, "{i} {result:?}");
+            assert_eq!(world.sessions[0].keys.len(), keys, "{i} {result:?}");
+        }
+    }
+    assert!(
+        drive::grant_stalled_for_tests(mailbox, channel)
+            .await
+            .is_none()
+    );
+    let world = rig.core(HerdrCore).world();
+    assert_eq!(world.sessions.len(), 1);
+    let pane = &world.sessions[0];
+    assert_eq!(
+        pane.typed[texts..]
+            .iter()
+            .map(|s| s.trim_end())
+            .collect::<Vec<_>>(),
+        [rig.prompt]
+    );
+    assert_eq!(&pane.keys[keys..], &["enter"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_message_waits_out_the_visible_model_menu_pg() {
+    use crate::services::chat::watch::activity::choice_window::screen_question;
+    use crate::services::session_host::{
+        HostKind::HerdrCore, hosted_turn_launch::tests::Rig, model::HostStatusObservation,
+        registry::CoreExecution,
+    };
+    use ProviderKind::{Claude, Codex};
+
+    let expanded = format!(
+        "{}❯ ▾ More models
+    6.  Opus 5.5
+    7.  Sonnet 5.5
+    8.  Fable 5.1
+    9.  Haiku 4.5
+    10. Sonnet 5
+    11. Opus 5
+    12. Fable 5
+    13. Opus 4.8
+    14. Opus 4.7
+    15. Opus 4.6
+  ↑/↓ to navigate · enter to collapse · esc to cancel",
+        CLAUDE_DEFAULT
+            .split('▸')
+            .next()
+            .unwrap()
+            .replace("❯ ", "  ")
+    );
+    let mut measurements = Vec::new();
+    let mut failures = Vec::new();
+    for (i, (provider, label, screen)) in [
+        (Claude, "closed", ""),
+        (Claude, "model", CLAUDE_DEFAULT),
+        (Claude, "expanded", expanded.as_str()),
+        (Codex, "closed", ""),
+        (Codex, "model", CODEX_MODELS),
+        (Codex, "effort", EFFORT),
+        (Codex, "advanced", ADVANCED_REASONING),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut rig = Rig::start(HerdrCore, provider.clone(), 86_126_310 + i as u64).await;
+        rig.answers();
+        rig.turn().unwrap();
+        rig.prompt = "다음 글";
+        let record = rig.record();
+        let core = CoreExecution::of(&record).unwrap();
+        let (texts, keys) = {
+            let mut world = rig.core(HerdrCore).world();
+            let pane = &mut world.sessions[0];
+            pane.screen = screen.to_owned();
+            (pane.typed.len(), pane.keys.len())
+        };
+        let HostStatusObservation::Reported(status) = core.host().observe_status(core.session())
+        else {
+            panic!("missing status");
+        };
+        let read = screen_question(&record, Some(&core), Some(&status))
+            .unwrap()
+            .is_some();
+        let sent = rig.turn();
+        let world = rig.core(HerdrCore).world();
+        let pane = &world.sessions[0];
+        let typed = &pane.typed[texts..];
+        let pressed = &pane.keys[keys..];
+        measurements.push(format!(
+            "{provider:?} {label} {:?} read={read} typed={typed:?} keys={pressed:?} result={sent:?} sessions={}",
+            status.state, world.sessions.len()
+        ));
+        let ok = if screen.is_empty() {
+            typed.len() == 1
+                && typed[0].trim_end() == rig.prompt
+                && pressed.iter().filter(|k| *k == "enter").count() == 1
+        } else {
+            typed.is_empty() && pressed.is_empty()
+        };
+        if !ok || world.sessions.len() != 1 {
+            failures.push((provider, label));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{failures:?}\n{}",
+        measurements.join("\n")
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn codex_effort_replaces_the_model_card_even_after_a_lost_reply_pg() {
     use crate::services::session_host::HostKind::HerdrCore;
@@ -3750,10 +3961,11 @@ fn codex_effort_replaces_the_model_card_even_after_a_lost_reply_pg() {
                 let effort = desk.shown(2).await;
                 assert!(!desk.press(1, &model, 1).await);
                 assert_eq!(desk.keys(), ["3"]);
-                assert_eq!(
-                    super::super::session_choice::waiting(&desk.rig.shared, id).await,
-                    Ok(None)
-                );
+                let waiting = super::super::session_choice::waiting(&desk.rig.shared, id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(waiting.contains(&format!("/{id}/2)")), "{waiting}");
                 let labels: Vec<_> = buttons(&effort).into_iter().map(|b| b.0).collect();
                 assert_eq!(
                     labels,
@@ -3981,7 +4193,12 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                     desk.tick().await;
                     let card = desk.shown(1).await;
                     let held = super::super::session_choice::waiting(&desk.rig.shared, id).await;
-                    assert_eq!(held, Ok(None));
+                    if matches!(screen, CLAUDE_MODELS | CODEX_MODELS) {
+                        let waiting = held.unwrap().unwrap();
+                        assert!(waiting.contains(&format!("/{id}/1)")), "{waiting}");
+                    } else {
+                        assert_eq!(held, Ok(None));
+                    }
                     let displayed = buttons(&card);
                     assert_eq!(
                         displayed.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(),
