@@ -248,8 +248,11 @@ impl RoutineBotHttpPort for PromptInputProbe {
         Box::pin(async move {
             let mut notices = self.notices.lock().unwrap();
             notices.push(channel);
-            if let RoutineNotice::Text(text) = notice {
-                self.texts.lock().unwrap().push(text);
+            match notice {
+                RoutineNotice::Text(text) | RoutineNotice::Detection(text) => {
+                    self.texts.lock().unwrap().push(text)
+                }
+                RoutineNotice::Card(card) => self.texts.lock().unwrap().push(card.name),
             }
             Ok(8484080 + notices.len() as u64)
         })

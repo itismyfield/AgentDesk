@@ -977,6 +977,9 @@ pub trait RequesterWaker: Send + Sync {
         details: &Value,
     ) -> Result<(), String>;
     async fn wake(&self, pool: &PgPool, wake: RequesterWake) -> Result<WakeOutcome, String>;
+    async fn refresh_routine_cards(&self, _pool: &PgPool) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 fn recorded_target(action: &str) -> Option<u64> {
@@ -2020,7 +2023,11 @@ pub async fn result_card_loop_with_wakeup(
                 (0, true)
             })
             .1;
-        let next = if pending || !active.is_empty() {
+        let routine_pending = match waker.as_deref() {
+            Some(waker) => waker.refresh_routine_cards(&pool).await.unwrap_or(true),
+            None => false,
+        };
+        let next = if pending || routine_pending || !active.is_empty() {
             RECHECK_DELAY.min(fallback)
         } else {
             fallback

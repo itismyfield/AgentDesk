@@ -46,9 +46,11 @@ impl RoutineDiscordLogger {
         let run_id = &outcome.run_id;
         let routine =
             &load_logged_routine(store, &outcome.routine_id, &format!("run {run_id}")).await?;
-        let (status, mode, retry): (String, Option<String>, Option<bool>) = sqlx::query_as(
+        let (status, mode, retry, has_card): (String, Option<String>, Option<bool>, bool) = sqlx::query_as(
             "SELECT status, run_spec ->> 'execution_mode',
-                    action = 'agent' AND result_json -> 'thread_lookup_retry' = 'true'::jsonb
+                    action = 'agent' AND result_json -> 'thread_lookup_retry' = 'true'::jsonb,
+                    EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='routine_card'
+                           AND (a.detail->>'run_id' = routine_runs.id OR a.entity_id = routine_runs.run_spec->>'input_origin'))
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
         .bind(run_id)
@@ -56,6 +58,9 @@ impl RoutineDiscordLogger {
         .fetch_one(&*self.pool)
         .await
         .map_err(|error| error.to_string())?;
+        if has_card {
+            return Ok(false);
+        }
         let attention = attention_target(mode.as_deref(), routine.requester_thread_id.is_some());
         if attention == AttentionTarget::None {
             return Ok(false);

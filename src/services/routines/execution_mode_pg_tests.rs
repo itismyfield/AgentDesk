@@ -658,7 +658,7 @@ const PARENT: u64 = 6551001;
 const FIRST_THREAD: u64 = 6552001;
 const OWNER: u64 = 410;
 const TURN_ID: &str = "test-admitted-turn";
-const HEAD: &str = "SECRET_PROMPT_BODY <@410> https://example.invalid/test 시작😀";
+const HEAD: &str = r#"SECRET_PROMPT_BODY <@410> https://example.invalid/test decision ask recipient={"dm_only":"owner"} PRIVATE_DECISION_FIXTURE 시작😀"#;
 const FENCE_HEAD: &str = "코드앞";
 const FENCE_TAIL: &str = "코드뒤";
 const TAIL: &str = "본문끝🚀";
@@ -826,6 +826,21 @@ async fn input_discord_at(
     let threads = AtomicUsize::new(0);
     let posts = AtomicUsize::new(0);
     MockDiscord::start_with(Arc::new(move |method, path| {
+        if *method == Method::GET {
+            if path == "/api/v10/users/@me" {
+                return Some((200, message_json(1,parent,OWNER,"","2026-10-02T00:00:00Z")["author"].clone()));
+            }
+            if path.ends_with("/messages") {
+                return Some((200,json!([])));
+            }
+            let channel: u64 = path.strip_prefix("/api/v10/channels/")?.parse().ok()?;
+            return Some((200,json!({"id":channel.to_string(),"type":if channel==parent {0}else{11},
+                "name":"fixture","guild_id":"1234","parent_id":(channel!=parent).then(||parent.to_string())})));
+        }
+        if *method == Method::PATCH {
+            let (channel, message) = path.strip_prefix("/api/v10/channels/")?.split_once("/messages/")?;
+            return Some((200,message_json(message.parse().ok()?,channel.parse().ok()?,OWNER,"","2026-10-02T00:00:00Z")));
+        }
         if *method != Method::POST {
             return None;
         }
@@ -929,7 +944,13 @@ fn posted_messages(mock: &MockDiscord, channel: u64) -> Vec<Value> {
 fn posted_bodies(mock: &MockDiscord, channel: u64) -> Vec<String> {
     posted_messages(mock, channel)
         .into_iter()
-        .map(|body| body["content"].as_str().unwrap().to_owned())
+        .map(|body| {
+            body["content"]
+                .as_str()
+                .or_else(|| body["components"][0]["components"][0]["content"].as_str())
+                .unwrap()
+                .to_owned()
+        })
         .collect()
 }
 
@@ -967,11 +988,8 @@ pub(crate) async fn assert_source_handoff(
     let channel = if thread { FIRST_THREAD } else { PARENT };
     let posts = posted_bodies(&mock, channel);
     assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].contains("점검 본문"), thread);
-    assert_eq!(
-        posts[0].matches("https://discord.com/channels/").count(),
-        usize::from(thread && source.is_some())
-    );
+    assert!(!posts[0].contains("점검 본문"));
+    assert!(!posts[0].contains("https://discord.com/channels/"));
     if thread {
         assert!(posted_bodies(&mock, PARENT).is_empty());
     }
@@ -1033,8 +1051,6 @@ async fn assert_success_post(
 }
 
 async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
-    use crate::domain::outbound::alert_origin::strip_operational_alert_origin;
-
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     insert_boot_agent(&pool).await;
@@ -1053,6 +1069,12 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
         let mock = input_discord(None).await;
         let bot = InputBotHttp::new(mock.http.clone());
         let id = attach_input(&store, &script_ref, mode, post_prompt).await;
+        sqlx::query("UPDATE routines SET description=$2 WHERE id=$1")
+            .bind(&id)
+            .bind("Stored routine description\nsecond line")
+            .execute(&pool)
+            .await
+            .unwrap();
         for (index, &channel) in channels.iter().enumerate() {
             let claimed = store.claim_run_now(&id).await.unwrap().unwrap();
             let run_id = &claimed.run_id;
@@ -1088,40 +1110,84 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
             for post in &posts {
                 assert_non_turn(post);
             }
-            if full {
-                assert!(posts.len() >= 2);
-                let joined = posts
-                    .iter()
-                    .map(|post| {
-                        let (body, _) = strip_operational_alert_origin(post);
-                        let body = body.split_once('\n').unwrap().1;
-                        assert_eq!(body.matches("```").count() % 2, 0, "{body}");
-                        body.to_owned()
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                for marker in [HEAD, FENCE_HEAD, FENCE_TAIL, TAIL] {
-                    assert!(joined.contains(marker), "{marker} vanished");
-                }
-                for ch in ['한', '😀'] {
-                    assert_eq!(joined.matches(ch).count(), prompt.matches(ch).count());
-                }
-            } else {
-                assert_eq!(posts.len(), 1);
-                assert_eq!(
-                    strip_operational_alert_origin(&posts[0]).0,
-                    "-# ⏰ 예약 작업 input 실행 시작"
+            assert_eq!(posts.len(), 1);
+            let payload = posted_messages(&mock, channel);
+            assert_eq!(payload[0]["allowed_mentions"]["parse"], json!([]));
+            assert_eq!(payload[0]["enforce_nonce"], true);
+            for marker in [
+                HEAD,
+                FENCE_HEAD,
+                FENCE_TAIL,
+                TAIL,
+                "SECRET_PROMPT_BODY",
+                "PRIVATE_DECISION_FIXTURE",
+                "dm_only",
+            ] {
+                assert!(
+                    !payload[0].to_string().contains(marker),
+                    "prompt marker leaked"
                 );
-                assert!(!posts[0].contains("SECRET_PROMPT_BODY"));
             }
-            assert_success_post(
-                &store,
-                &id,
-                run_id,
-                if full { "full" } else { "summary_line" },
-                posts.len(),
-            )
-            .await;
+            assert!(posts[0].contains("실행 중") && posts[0].contains("input"));
+            assert!(posts[0].contains("Stored routine description / second line"));
+            assert_success_post(&store, &id, run_id, "card", 1).await;
+            if channel == PARENT {
+                let origin = format!("routine:{id}:run:{run_id}");
+                let saved: Value = sqlx::query_scalar("SELECT detail FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1")
+                    .bind(&origin).fetch_one(&pool).await.unwrap();
+                assert_eq!(saved["post"], "posted");
+                assert_eq!(saved["message_id"], 900001);
+                let registry = crate::services::chat::outbound::registry::new_registry();
+                let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(
+                    pool.clone(),
+                ));
+                registry.register("claude".into(), shared).await;
+                let _rest = crate::services::chat::outbound::test_rest::install(mock.http.clone());
+                crate::services::chat::delegation_card::refresh_routine_cards(&registry, &pool)
+                    .await
+                    .unwrap();
+                assert!(
+                    !mock
+                        .every_write()
+                        .iter()
+                        .any(|call| call.starts_with("PATCH"))
+                );
+                let terminal = format!("routine-card-fixture-{run_id}");
+                sqlx::query("INSERT INTO turns(turn_id,session_key,channel_id,agent_id,provider,session_id,
+                    started_at,finished_at,duration_ms,input_tokens,consumed_origin_ids,terminal_outcome,terminal_confirmed_at)
+                    VALUES($1,$1,$2,'boot-agent','claude',$1,NOW()-INTERVAL '1 second',NOW(),1000,0,ARRAY[$3]::text[],$4,NOW())")
+                    .bind(&terminal).bind(channel.to_string()).bind(&origin)
+                    .bind(if full {"completed"} else {"failed"}).execute(&pool).await.unwrap();
+                crate::services::chat::delegation_card::refresh_routine_cards(&registry, &pool)
+                    .await
+                    .unwrap();
+                crate::services::chat::delegation_card::refresh_routine_cards(&registry, &pool)
+                    .await
+                    .unwrap();
+                let edits: Vec<_> = mock
+                    .requests_for(channel)
+                    .into_iter()
+                    .filter(|line| {
+                        line.starts_with(&format!(
+                            "PATCH /api/v10/channels/{channel}/messages/900001 "
+                        ))
+                    })
+                    .collect();
+                assert_eq!(edits.len(), 1, "{edits:?}");
+                if full {
+                    assert!(edits[0].contains("끝남"));
+                } else {
+                    assert!(
+                        edits[0].contains("실패")
+                            && edits[0].contains("AI 실행을 마치지 못했어요.")
+                    );
+                }
+                assert!(!edits[0].contains("SECRET_PROMPT_BODY"));
+                assert_eq!(posted_messages(&mock, channel).len(), 1);
+                let post: String = sqlx::query_scalar("SELECT detail->>'post' FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1")
+                    .bind(&origin).fetch_one(&pool).await.unwrap();
+                assert_eq!(post, "done");
+            }
             assert!(
                 store
                     .get_routine(&id)
@@ -1249,12 +1315,12 @@ async fn routine_thread_uses_saved_non_primary_provider_channel() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn post_prompt_on_splits_over_2000_chars_with_non_turn_marker_and_starts_intact_turn_pg() {
+async fn post_prompt_on_shows_one_card_without_long_prompt_and_starts_intact_turn_pg() {
     check_prompt_posts_pg(None).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn post_prompt_off_posts_only_non_turn_start_line_while_delivering_full_prompt_pg() {
+async fn post_prompt_off_shows_one_card_while_delivering_full_prompt_pg() {
     check_prompt_posts_pg(Some(false)).await;
 }
 
@@ -1352,10 +1418,10 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
     assert_eq!(posts.len(), 2);
     for post in posts {
         assert!(post.get("content").is_none(), "{post}");
-        assert_eq!(
-            post["components"][0]["components"],
-            json!([{"type":10,"content":"**window**\nfirst\nsecond"}])
-        );
+        let body = post.to_string();
+        assert!(body.contains("window") && body.contains("first") && body.contains("second"));
+        assert!(body.contains("감지 내용"));
+        assert!(!body.contains("brief"));
     }
     assert_no_outbox(&pool).await;
     pool.close().await;
@@ -1406,7 +1472,7 @@ async fn tick_keeps_unselected_check_lines_out_of_discord_pg() {
     let sent = posts[0].to_string();
     pool.close().await;
     db.drop().await;
-    assert!(sent.contains("first"));
+    assert!(!sent.contains("first"));
     assert!(!sent.contains("internal-only"), "{sent}");
 }
 
@@ -1455,7 +1521,7 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
     let temp = tempfile::tempdir().unwrap();
     let prompt = long_prompt();
     let (loader, script_ref) = input_script(temp.path(), &prompt);
-    for (full, attempt, code) in [(true, 1_usize, 500), (true, 2, 403), (false, 1, 500)] {
+    for (full, attempt, code) in [(true, 1_usize, 500), (true, 1, 403), (false, 1, 500)] {
         let mock = input_discord(Some((attempt, code))).await;
         let bot = InputBotHttp::new(mock.http.clone());
         let id = attach_input(
@@ -1482,13 +1548,7 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
         assert_eq!(outcomes[0].run_id, run_id);
         bot.assert_start(PARENT, &prompt, &id, &run_id, attempt);
         assert_eq!(posted_bodies(&mock, PARENT).len(), attempt);
-        assert_post_failure(
-            &store,
-            &id,
-            attempt - 1,
-            if full { "full" } else { "summary_line" },
-        )
-        .await;
+        assert_post_failure(&store, &id, attempt - 1, "card").await;
     }
     assert_no_outbox(&pool).await;
     pool.close().await;
@@ -1510,27 +1570,35 @@ async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg(
     let (loader, script_ref) = input_script(temp.path(), &prompt);
     let received = Arc::new(AtomicUsize::new(0));
     let counter = received.clone();
-    let app = axum::Router::new().route(
-        &format!("/api/v10/channels/{PARENT}/messages"),
-        axum::routing::post(move || {
-            let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
-            async move {
-                if first {
+    let app = axum::Router::new()
+        .route(
+            "/api/v10/users/@me",
+            axum::routing::get(async {
+                axum::Json(
+                    message_json(1, PARENT, OWNER, "", "2026-10-02T00:00:00Z")["author"].clone(),
+                )
+            }),
+        )
+        .route(
+            &format!("/api/v10/channels/{PARENT}"),
+            axum::routing::get(async {
+                axum::Json(
+                    json!({"id":PARENT.to_string(),"type":0,"name":"fixture","guild_id":"1234"}),
+                )
+            }),
+        )
+        .route(
+            &format!("/api/v10/channels/{PARENT}/messages"),
+            axum::routing::post(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async move {
                     time::pause();
-                    time::advance(StdDuration::from_secs(6)).await;
+                    time::advance(StdDuration::from_secs(11)).await;
                     time::resume();
-                    return axum::Json(message_json(
-                        900_001,
-                        PARENT,
-                        OWNER,
-                        "",
-                        "2026-10-02T00:00:00Z",
-                    ));
+                    std::future::pending::<axum::Json<Value>>().await
                 }
-                std::future::pending::<axum::Json<Value>>().await
-            }
-        }),
-    );
+            }),
+        );
     let (base, server) = serve_recording_rest(app).await;
     let bot = InputBotHttp::new(Arc::new(
         HttpBuilder::new("test-token")
@@ -1555,10 +1623,10 @@ async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg(
     .unwrap();
     server.abort();
     assert!(started.elapsed() >= StdDuration::from_secs(10));
-    assert_eq!(received.load(Ordering::SeqCst), 2);
+    assert_eq!(received.load(Ordering::SeqCst), 1);
     assert_eq!(outcomes.len(), 1);
-    bot.assert_start(PARENT, &prompt, &id, &outcomes[0].run_id, 1);
-    assert_post_failure(&store, &id, 1, "full").await;
+    bot.assert_start(PARENT, &prompt, &id, &outcomes[0].run_id, 0);
+    assert_post_failure(&store, &id, 0, "card").await;
     assert_no_outbox(&pool).await;
     pool.close().await;
     db.drop().await;
@@ -1842,25 +1910,22 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
     );
     assert_eq!(
         completed[0].result_json.as_ref().unwrap()["prompt_post"]["status"],
-        "failed"
+        "ok"
     );
     let posts = posted_messages(&mock, PARENT);
-    assert_eq!(
-        posts.len(),
-        2,
-        "refused and accepted turns each have one notice"
-    );
+    assert_eq!(posts.len(), 1, "one-shot retry keeps its first card");
     for post in &posts {
         assert!(post.get("content").is_none());
         assert_eq!(post["allowed_mentions"]["parse"], json!([]));
         let suppress = poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS.bits();
         assert_ne!(post["flags"].as_u64().unwrap() & suppress, 0);
-        assert_eq!(
-            post["components"],
-            json!([{"type":17,"components":[
-                {"type":10,"content":format!("**watch**\n{detected}")}
-            ]}])
+        let body = post.to_string();
+        assert!(
+            body.contains("watch")
+                && body.contains("new result")
+                && body.contains("second https://example.invalid")
         );
+        assert!(!body.contains("Inspect the result."));
     }
     {
         let starts = bot.starts.lock().unwrap();
