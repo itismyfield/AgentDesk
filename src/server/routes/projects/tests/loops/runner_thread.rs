@@ -366,14 +366,15 @@ fn run_thread(name: &'static str, fault: Option<StartFault>) {
     }
 }
 
-#[tokio::test]
-async fn repeated_project_thread_activation_failure_stops_with_a_reason_pg() {
-    if cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::repeated_project_thread_activation_failure_stops_with_a_reason_pg"
-    )) {
-        resume_thread(Some(StartFault::Activation)).await;
-    }
+#[test]
+fn repeated_project_thread_activation_failure_stops_with_a_reason_pg() {
+    run_thread(
+        concat!(
+            module_path!(),
+            "::repeated_project_thread_activation_failure_stops_with_a_reason_pg"
+        ),
+        Some(StartFault::Activation),
+    );
 }
 
 fn claude_fixture(root: &Path, adapter: bool) -> crate::config::TestEnvVarGuard {
