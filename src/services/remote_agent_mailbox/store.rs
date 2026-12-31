@@ -8,7 +8,7 @@ const MAX_QUESTION_UTF16: usize = 32_768;
 const MAX_REGISTRATION_BYTES: usize = 65_536;
 pub(super) const MAX_REPLY_UTF16: usize = 8000;
 const CALL_FIELDS: &str = "request_id,service,reply_text AS reply,deadline_at,
-    CASE WHEN service='pickle' AND state='registered' THEN 'waiting_for_pickup'
+    CASE WHEN service=ANY($3::text[]) AND state='registered' THEN 'waiting_for_pickup'
          WHEN service='grokbot' AND state='registered' AND wake_accepted
               AND wake_started_at<=statement_timestamp()-INTERVAL '2 minutes' THEN 'not_started'
          WHEN service='grokbot' AND state='registration_failed'
@@ -168,7 +168,7 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
          (request_id,caller_agent_id,service,home_node,mailbox,request_text,input_digest,
           accepted_at,deadline_at,state,settled_at,terminal_digest)
          SELECT $1,$2,$3,$4,$5,$6,$7,statement_timestamp(),
-                statement_timestamp()+CASE WHEN $3='pickle' THEN INTERVAL '40 minutes' ELSE INTERVAL '600 seconds' END,
+                statement_timestamp()+CASE WHEN $10 THEN INTERVAL '40 minutes' ELSE INTERVAL '600 seconds' END,
                 CASE WHEN $9 THEN 'registration_failed' ELSE 'registered' END,
                 CASE WHEN $9 THEN statement_timestamp() END, CASE WHEN $9 THEN 'node_offline' END
          WHERE NOT $9 OR NOT EXISTS (SELECT 1 FROM remote_agent_requests
@@ -185,18 +185,20 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
     .bind(&input_digest)
     .bind(WAKE_TARGET)
     .bind(offline)
+    .bind(remote_agents::is_pull(question.service))
     .execute(pool)
     .await?;
     let asked: Asked = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {CALL_FIELDS},
                 caller_agent_id IS NOT DISTINCT FROM $2 AS own_caller,
-                (service=$3 AND input_digest=$4) AS same_question
+                (service=$4 AND input_digest=$5) AS same_question
          FROM remote_agent_requests
-         WHERE request_id=$1 OR (caller_agent_id=$2 AND service=$3 AND settled_at IS NULL)
+         WHERE request_id=$1 OR (caller_agent_id=$2 AND service=$4 AND settled_at IS NULL)
          ORDER BY request_id=$1 DESC LIMIT 1",
     )))
     .bind(question.request_id)
     .bind(question.caller_agent_id)
+    .bind(remote_agents::pull_services())
     .bind(question.service)
     .bind(&input_digest)
     .fetch_optional(pool)
@@ -218,6 +220,7 @@ pub async fn answer(pool: &PgPool, caller: &str, request_id: Uuid) -> Result<Cal
     )))
     .bind(request_id)
     .bind(caller)
+    .bind(remote_agents::pull_services())
     .fetch_optional(pool)
     .await?
     .ok_or(Error::Denied)
@@ -238,7 +241,7 @@ pub(super) async fn begin_wake(
         "WITH due AS (
            SELECT request_id FROM remote_agent_requests
            WHERE work_owner IS NULL AND home_node=$1 AND mailbox=$2 AND settled_at IS NULL
-             AND (wake_started_at IS NULL OR (service IN ('pickle','pickle-b','muse') AND NOT wake_accepted
+             AND (wake_started_at IS NULL OR (service=ANY($5::text[]) AND NOT wake_accepted
                AND wake_started_at<=statement_timestamp()-INTERVAL '30 seconds'))
              AND deadline_at>statement_timestamp()
              AND CASE WHEN $4::text IS NULL THEN service<>'grokbot'
@@ -260,6 +263,7 @@ pub(super) async fn begin_wake(
     .bind(endpoint(mailbox))
     .bind(WAKE_TARGET)
     .bind(agent)
+    .bind(remote_agents::pull_services())
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -594,9 +598,9 @@ async fn progress_notice(
 const WAIT_NOTICE: &str =
     "질문을 받은 지 10분이 지났어요. 답을 기다리고 있어요. 접수 후 40분이 되면 요청을 마쳐요.";
 const NEXT_DUE: &str = "LEAST(deadline_at,
-    CASE WHEN NOT wake_accepted AND service NOT IN ('grokbot','pickle','pickle-b','muse')
+    CASE WHEN NOT wake_accepted AND service<>'grokbot' AND service<>ALL($2::text[])
         THEN wake_started_at+INTERVAL '30 seconds' END,
-    CASE WHEN origin_channel_id IS NOT NULL AND service IN ('grokbot','pickle','pickle-b','muse')
+    CASE WHEN origin_channel_id IS NOT NULL AND (service='grokbot' OR service=ANY($2::text[]))
          AND $1 <> ALL(progress_digests) THEN accepted_at+INTERVAL '10 minutes' END)";
 
 pub(super) async fn next_expiry(pool: &PgPool) -> Result<Option<Duration>, Error> {
@@ -605,6 +609,7 @@ pub(super) async fn next_expiry(pool: &PgPool) -> Result<Option<Duration>, Error
          FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL",
     )))
     .bind(digest(WAIT_NOTICE))
+    .bind(remote_agents::pull_services())
     .fetch_one(pool)
     .await?;
     Ok(seconds.map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or_default()))
@@ -622,10 +627,10 @@ async fn expire_at(pool: &PgPool, now: DateTime<Utc>) -> Result<(), Error> {
     let rows: Vec<Locked> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT request_id,origin_channel_id,reply_bot_identity,wake_started_at,wake_accepted,
                 deadline_at,state,progress_digests,terminal_digest,service,FALSE AS late_reply
-         FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL AND {NEXT_DUE}<=$2
+         FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL AND {NEXT_DUE}<=$3
          ORDER BY deadline_at,request_id LIMIT 16 FOR UPDATE SKIP LOCKED",
     )))
-    .bind(digest(WAIT_NOTICE)).bind(now)
+    .bind(digest(WAIT_NOTICE)).bind(remote_agents::pull_services()).bind(now)
     .fetch_all(&mut *tx)
     .await?;
     for row in &rows {

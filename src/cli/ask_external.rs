@@ -18,7 +18,7 @@ pub(crate) struct AskExternalArgs {
     #[arg(
         long,
         default_value = "dot",
-        help = "dot, grokbot or pickle (Grok Bot and Pickle only search and read)"
+        help = "Service allowed for this caller (Grok Bot and pickup accounts only search and read)"
     )]
     service: String,
     #[arg(
