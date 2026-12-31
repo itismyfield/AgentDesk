@@ -174,6 +174,54 @@ async fn relay(server: &Router, method: &str, path: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mobile_pairing_dm_is_claimed_after_a_concurrent_reader_releases_it_pg() {
+    use crate::db::user_sessions::{PairingFor, Secret, claim_dm};
+
+    let rig = Rig::new().await;
+    let (app, _) = rig.servers(false);
+    let opened = Phone::new().open(&app).await;
+    assert_eq!(opened.status, 201);
+    let id: Uuid = serde_json::from_value(opened.body["pairing"]["pairing_id"].clone()).unwrap();
+    let mut reader = rig.pool.begin().await.unwrap();
+    sqlx::query("SELECT pairing_id FROM mobile_pairings WHERE pairing_id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    let button = Secret::generate();
+    let pool = rig.pool.clone();
+    let claim = claim_dm(&pool, PairingFor::Mobile, OWNER, &button.hash);
+    tokio::pin!(claim);
+    let waiting = poll_within(
+        async || {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+                 AND transactionid IN (SELECT transactionid FROM pg_locks WHERE pid = pg_backend_pid()))",
+            )
+            .fetch_one(&mut *reader)
+            .await
+            .unwrap();
+            blocked
+                .then_some(())
+                .ok_or_else(|| "no waiting sender".to_owned())
+        },
+        WAIT_CAP,
+        "mobile pairing row lock",
+    );
+    tokio::select! {
+        result = waiting => result.unwrap(),
+        result = &mut claim => {
+            result.unwrap();
+            panic!("DM claim skipped the locked pairing");
+        }
+    }
+    reader.commit().await.unwrap();
+    let claimed = await_within(claim, WAIT_CAP).await.unwrap().unwrap();
+    assert_eq!(claimed.pairing_id, id);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mobile_device_connects_once_by_dm_and_only_its_own_fresh_signature_is_accepted_pg() {
     let rig = Rig::new().await;
     let (app, server) = rig.servers(false);

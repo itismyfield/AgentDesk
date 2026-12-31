@@ -14,7 +14,7 @@ export type Phone = z.infer<typeof phoneSchema>;
 const QUIET = { suppressErrorToast: true, cache: "no-store" } as const;
 
 export async function listPhones(signal?: AbortSignal): Promise<Phone[]> {
-  return (await request("/api/mobile/v2/devices", { ...QUIET, signal }, phonesSchema)).devices;
+  return (await request("/api/mobile/v2/devices", { ...QUIET, maxRetries: 0, signal }, phonesSchema)).devices;
 }
 
 export const revokePhone = (id: string) =>
