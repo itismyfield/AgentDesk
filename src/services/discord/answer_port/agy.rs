@@ -1096,7 +1096,7 @@ mod tests {
                     })
                     .await
                     .unwrap();
-                let joined = crate::services::turn_orchestrator::joined_intervention(
+                let joined = crate::services::chat::input::dispatch::joined_intervention(
                     front,
                     &followers,
                     (std::time::SystemTime::now(), std::time::Instant::now()),

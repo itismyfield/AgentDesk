@@ -444,49 +444,6 @@ pub fn pending_queue_item_to_intervention(
     }
 }
 
-pub fn joined_intervention(
-    front: PendingQueueItem,
-    followers: &[PendingQueueItem],
-    (wall, instant): (SystemTime, Instant),
-) -> Intervention {
-    let resumed = front.resumed_from.is_some() && !followers.is_empty();
-    let attribute = |input: &mut Intervention| {
-        if !resumed {
-            return;
-        }
-        let author = input.author_id.get();
-        let reply =
-            super::retry_prompt_codec::RetryPromptContext::restore(input.reply_context.take());
-        let body = &input.text;
-        input.text = match reply.raw {
-            Some(quote) => format!("[작성자 {author}]\n{quote}\n{body}"),
-            None => format!("[작성자 {author}]\n{body}"),
-        };
-    };
-    let mut joined = pending_queue_item_to_intervention(front, wall, instant);
-    if !followers.is_empty() {
-        joined.source_text_segments = joined.source_text_segments();
-        attribute(&mut joined);
-    }
-    for item in followers {
-        let mut item = pending_queue_item_to_intervention(item.clone(), wall, instant);
-        joined
-            .source_text_segments
-            .extend(item.source_text_segments());
-        joined.text.push('\n');
-        attribute(&mut item);
-        joined.text.push_str(&item.text);
-        joined.pending_uploads.extend(item.pending_uploads);
-        for owner in item.source_message_queued_generations {
-            if !joined.source_message_ids.contains(&owner.message_id) {
-                joined.source_message_ids.push(owner.message_id);
-                joined.source_message_queued_generations.push(owner);
-            }
-        }
-    }
-    joined
-}
-
 pub fn warn_legacy_pending_queue_files(provider: &ProviderKind) {
     let Some(root) = pending_queue_root() else {
         return;
