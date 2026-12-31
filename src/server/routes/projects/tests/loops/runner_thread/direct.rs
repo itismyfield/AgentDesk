@@ -13,8 +13,9 @@ async fn stop_before_first_prompt_releases_pending_direct_pg() {
 
 #[tokio::test]
 async fn stop_after_direct_agy_exit_unlocks_project_pg() {
-    stop_direct(true, false).await;
-    stop_direct(true, true).await;
+    for interrupted in [false, true] {
+        Box::pin(stop_direct(true, interrupted)).await;
+    }
 }
 
 async fn stop_direct(bound: bool, interrupted: bool) {
