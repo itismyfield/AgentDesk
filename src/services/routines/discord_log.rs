@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::domain::bot_role::UtilityBotRole;
 
 use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
-use super::execution_mode::{AttentionTarget, attention_target};
+use super::execution_mode::{AttentionTarget, attention_target, shown_name};
 use super::provider_choice::{AgentProviderChannels, routine_thread_route};
 use super::runtime::RoutineRunOutcome;
 use super::store::{RoutineRecord, RoutineStore};
@@ -17,6 +17,7 @@ use super::text::compact;
 pub mod bot_http_tests;
 mod failure_alert;
 mod presentation;
+pub use failure_alert::failure_reason;
 mod thread_owner;
 use thread_owner::thread_owner_bot;
 pub use thread_owner::{ThreadOwnerUnread, routine_thread_delivery_bot};
@@ -521,7 +522,7 @@ fn routine_log_bot_candidates(provider_bot: Option<&str>, agent_id: Option<&str>
 }
 
 fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEvent) -> String {
-    let name = compact(&routine.name, 80);
+    let name = compact(presentation::public_name(routine), 80);
     let summary = match event {
         RoutineLifecycleEvent::Attached => "만들었어요.",
         RoutineLifecycleEvent::Resumed => "다시 시작했어요.",

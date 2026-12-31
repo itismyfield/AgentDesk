@@ -463,9 +463,7 @@ async fn routine_card_terminal(
     pool: &sqlx::PgPool,
     state: &Value,
 ) -> anyhow::Result<Option<Value>> {
-    use chrono::{DateTime, Utc};
-
-    type RoutineRunRow = (String, bool, Option<DateTime<Utc>>, DateTime<Utc>);
+    type RoutineRunRow = (String, bool, Option<i64>, i64, Option<String>);
 
     let Some(channel) = state["channel"].as_u64() else {
         return Ok(None);
@@ -503,8 +501,8 @@ async fn routine_card_terminal(
             COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false)
             AND r.status='enabled' AND r.next_due_at IS NOT NULL
           ELSE rr.next_retry_at IS NOT NULL END,
-          CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN r.updated_at END,
-          COALESCE(rr.finished_at, rr.updated_at)
+          CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN FLOOR(EXTRACT(EPOCH FROM r.updated_at))::bigint END,
+          FLOOR(EXTRACT(EPOCH FROM COALESCE(rr.finished_at, rr.updated_at)))::bigint, rr.error
          FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
          WHERE rr.id=$1 OR (rr.routine_id=(SELECT routine_id FROM routine_runs WHERE id=$1)
             AND rr.run_spec->>'input_origin'=$2) ORDER BY rr.started_at DESC LIMIT 1",
@@ -514,30 +512,30 @@ async fn routine_card_terminal(
     .fetch_optional(pool)
     .await?;
     Ok(match run {
-        Some((status, false, _, done)) if status == "cancelled" => {
-            Some(cancelled(done.timestamp()))
-        }
-        Some((status, false, paused_at, done))
+        Some((status, false, _, done, _)) if status == "cancelled" => Some(cancelled(done)),
+        Some((status, false, paused_at, done, error))
             if matches!(status.as_str(), "failed" | "interrupted" | "skipped") =>
         {
+            let failure = crate::services::routines::discord_log::failure_reason(error.as_deref());
             let reason = if let Some(paused_at) = paused_at {
                 let seconds = crate::config::snapshot()
                     .map_or(0, |config| config.routines.failure_pause_auto_resume_secs);
-                if seconds > 0 {
-                    let resume = paused_at.timestamp().saturating_add_unsigned(seconds);
-                    format!("예약 작업이 멈췄어요. <t:{resume}:F> 이후 자동으로 다시 시작해요.")
+                let next = if seconds > 0 {
+                    let resume = paused_at.saturating_add_unsigned(seconds);
+                    format!("<t:{resume}:F> 이후 자동으로 다시 시작해요.")
                 } else {
-                    "예약 작업이 멈췄어요. 이 채널에 다시 켜 달라고 쓰면 돼요.".to_owned()
-                }
+                    "이 채널에 다시 켜 달라고 쓰면 돼요.".to_owned()
+                };
+                format!("{failure}\n예약 작업이 멈췄어요. {next}")
             } else if status == "interrupted" {
                 "중간에 끊김".to_owned()
             } else {
-                "예약 실행을 시작하거나 마치지 못했어요.".to_owned()
+                failure.to_owned()
             };
-            Some(json!({"phase":"failed","done":done.timestamp(),"failure_reason":reason}))
+            Some(json!({"phase":"failed","done":done,"failure_reason":reason}))
         }
         None => Some(
-            json!({"phase":"failed","done":Utc::now().timestamp(),"failure_reason":"예약 실행 기록을 확인하지 못했어요."}),
+            json!({"phase":"failed","done":chrono::Utc::now().timestamp(),"failure_reason":"예약 실행 기록을 확인하지 못했어요."}),
         ),
         _ => None,
     })

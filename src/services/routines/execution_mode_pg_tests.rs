@@ -1712,6 +1712,7 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
         if interrupt {
             assert!(edit.contains("중간에 끊김"));
         } else {
+            assert!(edit.contains("예약 실행을 시작하거나 마치지 못했어요."));
             assert!(edit.contains("예약 작업이 멈췄어요. 이 채널에 다시 켜 달라고 쓰면 돼요."));
         }
     }

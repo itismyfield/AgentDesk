@@ -344,6 +344,20 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     };
     let loader = RoutineScriptLoader::new().unwrap();
     register(&PROMPT_CLAUDE.to_string()).await;
+    for _ in 0..3 {
+        let (_, runs) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
+            .await
+            .unwrap();
+        assert_eq!(runs[0].status, "failed");
+        logger.alert_consecutive_failures(&store, &runs[0], 3).await;
+    }
+    let cards: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE source='routine-runtime'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert!(cards[0].contains("‘알림’") && !cards[0].contains("stretch now"));
     let port = PromptInputProbe::new(
         Arc::new(Http::new("test")),
         ("claude", PROMPT_CLAUDE, false),
@@ -392,7 +406,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
         .await
         .0;
     let logs: Vec<(String, String)> = sqlx::query_as(
-        "SELECT target,reason_code FROM message_outbox WHERE source='routine-runtime' ORDER BY id",
+        "SELECT target,reason_code FROM message_outbox WHERE source='routine-runtime' ORDER BY id OFFSET 1",
     )
     .fetch_all(&pool)
     .await
@@ -1074,7 +1088,10 @@ async fn thread_prompt_lands(
             .fetch_all(&pool)
             .await
             .unwrap();
-    let name = created["routine"]["name"].as_str().unwrap();
+    let name = match schedule {
+        Some(_) => created["routine"]["name"].as_str().unwrap(),
+        None => "알림",
+    };
     let made = format!("‘{name}’ 예약 작업을 만들었어요.");
     assert_eq!(posted, [(format!("channel:{thread}"), made)]);
     let mock = MockDiscord::start_with(Arc::new(move |_, path| {
@@ -1095,7 +1112,7 @@ async fn thread_prompt_lands(
                 .await
                 .unwrap();
         let outcome = runs.pop().unwrap();
-        logger.alert_consecutive_failures(&store, &outcome, 2).await;
+        logger.alert_consecutive_failures(&store, &outcome, 1).await;
         outcome
     };
     let outcome = tick().await;
@@ -1130,6 +1147,13 @@ async fn thread_prompt_lands(
         } else if auto_pause {
             assert_eq!(after.pause_reason.as_deref(), Some("failure"));
             assert!(after.next_due_at.is_none());
+            let card: String = sqlx::query_scalar(
+                "SELECT content FROM message_outbox WHERE reason_code='routine_run_attention'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(card.contains("새 시각과 함께 다시 켜"), schedule.is_none());
         } else if schedule.is_some() {
             assert_eq!(after.status, "enabled");
             assert!(
@@ -1194,7 +1218,7 @@ async fn prompt_follows_the_registered_channel_when_the_thread_has_another_paren
 async fn thread_permission_denial_ends_the_attempt_without_parent_delivery_pg() {
     let route = ("claude", PROMPT_CLAUDE, false);
     let daily = Some("@every 1d");
-    for (schedule, pause) in [(daily, false), (daily, true), (None, false)] {
+    for (schedule, pause) in [(daily, false), (daily, true), (None, false), (None, true)] {
         let landed = thread_prompt_lands(route, 8484176, None, 403, None, schedule, pause).await;
         assert_eq!(landed, None);
     }

@@ -83,11 +83,8 @@ pub(super) async fn deliver(
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),
             _ => prompt,
         };
-        let name = if !post_prompt && one_shot && claimed.script_ref == super::execution_mode::PROMPT {
-            "알림"
-        } else {
-            &claimed.display_name
-        };
+        let (name, script) = (&claimed.display_name, &claimed.script_ref);
+        let name = super::execution_mode::shown_name(name, script, one_shot, post_prompt);
         result["prompt_post"] = post_routine_card(
             store,
             bot_http,

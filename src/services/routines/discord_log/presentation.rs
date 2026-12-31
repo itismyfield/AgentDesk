@@ -4,17 +4,24 @@ use super::*;
 
 const RUN_ATTENTION_REASON: &str = "routine_run_attention";
 
+pub(super) fn public_name(routine: &RoutineRecord) -> &str {
+    let script = routine.script_ref.as_deref().unwrap_or_default();
+    shown_name(&routine.name, script, routine.one_shot, routine.post_prompt)
+}
+
 pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> String {
-    let resumable = routine.status == "paused"
-        && routine.pause_reason.as_deref() != Some(PAUSE_REASON_DECISION);
-    let resume = if resumable {
-        "이 채널에 다시 켜 달라고 쓰면 돼요.\n"
-    } else {
+    let resume = if routine.status != "paused"
+        || routine.pause_reason.as_deref() == Some(PAUSE_REASON_DECISION)
+    {
         ""
+    } else if routine.schedule.is_none() && routine.next_due_at.is_none() {
+        "이 채널에 새 시각과 함께 다시 켜 달라고 쓰면 돼요.\n"
+    } else {
+        "이 채널에 다시 켜 달라고 쓰면 돼요.\n"
     };
     format!(
         "‘{}’ {summary}\n{resume}{ROUTINE_HISTORY_GUIDANCE}",
-        compact(&routine.name, 80)
+        compact(public_name(routine), 80)
     )
 }
 
@@ -54,15 +61,12 @@ impl RoutineDiscordLogger {
         let run_id = &outcome.run_id;
         let routine =
             &load_logged_routine(store, &outcome.routine_id, &format!("run {run_id}")).await?;
-        let (status, mode, retry, has_card, repeats): (String, Option<String>, Option<bool>, bool, bool) = sqlx::query_as(
+        let (status, mode, has_card): (String, Option<String>, bool) = sqlx::query_as(
             "SELECT status, run_spec ->> 'execution_mode',
-                    action = 'agent' AND result_json -> 'thread_lookup_retry' = 'true'::jsonb,
                     EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='routine_card'
                            AND a.detail->>'post' IN ('posted','done')
                            AND a.detail->>'message_id' IS NOT NULL
-                           AND (a.detail->>'run_id' = routine_runs.id OR a.entity_id = routine_runs.run_spec->>'input_origin')),
-                    (SELECT r.schedule IS NOT NULL OR r.runner #>> '{$adk,hook,tokenSha256}' IS NOT NULL
-                     FROM routines r WHERE r.id = routine_runs.routine_id)
+                           AND (a.detail->>'run_id' = routine_runs.id OR a.entity_id = routine_runs.run_spec->>'input_origin'))
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
         .bind(run_id)
@@ -80,8 +84,8 @@ impl RoutineDiscordLogger {
         let thread = attention == AttentionTarget::Thread;
         let failure_paused = routine.status == "paused"
             && (thread || routine.pause_reason.as_deref() == Some(PAUSE_REASON_FAILURE));
+        let mut event = format!("run:{run_id}");
         let message = match status.as_str() {
-            "failed" if retry == Some(true) => return Ok(false),
             "failed" => {
                 let (streak, error) = consecutive_failed_runs(
                     &self.pool,
@@ -89,11 +93,15 @@ impl RoutineDiscordLogger {
                     run_id,
                     2,
                     !thread && !failure_paused,
+                    true,
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-                if streak == 0 || repeats && streak > 1 {
+                if streak != 1 {
                     return Ok(false);
+                }
+                if let Some(due) = routine.next_due_at.filter(|due| *due <= chrono::Utc::now()) {
+                    event = format!("due:{}", due.timestamp_micros());
                 }
                 let error = error.as_deref().or(outcome.error.as_deref());
                 failure_message(routine, "실행에 실패했어요.\n실패 이유: ", error)
@@ -105,7 +113,7 @@ impl RoutineDiscordLogger {
             self.run_log_subject(store, routine, run_id, attention)
                 .await?,
             RUN_ATTENTION_REASON,
-            &format!("routine:{}:run:{run_id}:attention", routine.id),
+            &format!("routine:{}:{event}:attention", routine.id),
             &message,
             LogDedupe::Persistent,
         )
