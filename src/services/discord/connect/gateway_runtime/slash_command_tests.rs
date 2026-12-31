@@ -2376,6 +2376,79 @@ fn recorded_reply_switch_wakes_the_next_ai_without_blocking_ownership_pg() {
 }
 
 #[test]
+fn late_switch_wakes_transferred_messages_before_the_unmovable_head_pg() {
+    isolated(async {
+        use crate::db::agents::channel_selection;
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        use crate::services::chat::queue::{
+            cancel_backstop_test_support::{owner_wakes, set_owner_wake_for_tests},
+            waiting_inputs::list_waiting_inputs,
+        };
+        use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+        use crate::services::turn_orchestrator::test_support::queue_item;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (data, registry) = receiver_with_codex(&pool).await;
+        let _ = data.shared.http.cached_bot_token.set(data.token.clone());
+        registry
+            .register("claude".into(), data.shared.clone())
+            .await;
+        let channel = ChannelId::new(COMMAND_CHANNEL);
+        let gate = crate::services::tui_o::ownership::gate("claude");
+        gate.acquired();
+        let target = data.shared.channel_runtime(channel, &Codex).await.unwrap();
+        target.shared.settings.write().await.owner_user_id = Some(7);
+        let old = data.shared.mailbox(channel);
+        old.v2_ensure_channel(&data.shared.queue_persistence_context(&Claude), channel)
+            .await
+            .unwrap();
+        let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+        data.choose(channel, &Codex, std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        assert_eq!(
+            channel_selection(&pool, COMMAND_CHANNEL).await.unwrap(),
+            Some((Codex, None))
+        );
+        let first = COMMAND_CHANNEL + 21;
+        let api = SYNTHETIC_KEY_BASE + 2;
+        for id in [first, first + 1] {
+            old.v2_admit_ticket(
+                queue_item(COMMAND_CHANNEL, id, 7, 1, "late"),
+                id.to_string(),
+            )
+            .await
+            .unwrap();
+        }
+        old.v2_admit_ticket_with_context(
+            queue_item(COMMAND_CHANNEL, api, 7, 1, "api"),
+            "api".into(),
+            json!({"origin":"headless","source":"api","request_owner":7,"is_dm":false}),
+        )
+        .await
+        .unwrap();
+        let before = owner_wakes(channel);
+        data.shared.transfer_waiting(channel).await.unwrap();
+        let moved = list_waiting_inputs(&target.shared.mailbox(channel))
+            .await
+            .unwrap();
+        assert_eq!(
+            moved.iter().rev().map(|m| m.message_id).collect::<Vec<_>>(),
+            [first, first + 1]
+        );
+        let left = list_waiting_inputs(&old).await.unwrap();
+        assert_eq!(left.iter().map(|m| m.message_id).collect::<Vec<_>>(), [api]);
+        assert_eq!(owner_wakes(channel), before + 1);
+        data.shared.transfer_waiting(channel).await.unwrap();
+        assert_eq!(owner_wakes(channel), before + 1);
+        set_owner_wake_for_tests(channel, previous);
+        gate.lost();
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
 fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
     isolated(async {
         use crate::db::agents::{channel_selection, finish_switch};

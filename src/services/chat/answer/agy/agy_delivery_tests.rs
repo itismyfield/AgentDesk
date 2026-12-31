@@ -486,6 +486,73 @@ impl Projection for Effects {
     }
 }
 
+#[tokio::test]
+async fn empty_recorded_reply_runs_owner_settlement_once_pg() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::services::chat::{
+        increment_global_active, input::start::provider_dispatch::OwnerTurn,
+        mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
+        queue::cancel_backstop_test_support::owner_wakes,
+    };
+    use crate::services::provider::CancelToken;
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(940_487_400_013_091);
+    let message = channel.get() + 1;
+    shared
+        .mailbox(channel)
+        .v2_ensure_channel(&shared.queue_persistence_context(&shared.provider), channel)
+        .await
+        .unwrap();
+    let token = Arc::new(CancelToken::new());
+    assert!(
+        mailbox_try_start_turn(
+            &shared,
+            channel,
+            token.clone(),
+            UserId::new(7),
+            MessageId::new(message)
+        )
+        .await
+    );
+    increment_global_active(&shared, "empty recorded reply");
+    let gate = Arc::new(OwnershipGate::default());
+    gate.acquired();
+    let settlements = || {
+        OwnerTurn::drive_results(channel.get())
+            .iter()
+            .filter(|s| *s == "loop-settled")
+            .count()
+    };
+    let before = settlements();
+    let wakes = owner_wakes(channel);
+    finish_switch_reply(
+        shared.clone(),
+        gate,
+        message,
+        channel.get(),
+        token.turn_nonce().unwrap(),
+    )
+    .await;
+    crate::test_support::wait::poll_within(
+        async || {
+            (settlements() > before)
+                .then_some(())
+                .ok_or_else(|| "no owner settlement".into())
+        },
+        std::time::Duration::from_secs(3),
+        "empty agy_done",
+    )
+    .await
+    .unwrap();
+    assert_eq!(settlements(), before + 1);
+    assert_eq!(owner_wakes(channel), wakes + 1);
+    pool.close().await;
+    db.drop().await;
+}
+
 pub(crate) async fn finish_switch_reply(
     shared: Arc<crate::services::chat::SharedData>,
     gate: Arc<OwnershipGate>,

@@ -748,6 +748,60 @@ mod tests {
     use crate::services::dashboard_response::AgentIdentityResponse;
 
     #[test]
+    fn mismatched_profiles_reject_writes_but_isolate_runtime_launch_errors() {
+        use crate::services::org_catalog::{
+            RegistrationDocument, load_runtime_document_at, read_auth_catalog_at,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("org.yaml");
+        let doc = r#"
+version: 1
+provider_auth_profiles:
+  foreign: {provider: claude, cswap_account: fixture}
+agents:
+  good: {display_name: Good, provider: codex}
+  bad: {display_name: Bad, provider: codex, auth_profile: foreign}
+channels:
+  by_id:
+    '61018514': {agent: good}
+    '61018515': {agent: good, auth_profile: foreign}
+    '61018516': {agent: bad}
+"#;
+        for raw in [
+            doc.replacen(", auth_profile: foreign", "", 1),
+            doc.replace("{agent: good, auth_profile: foreign}", "{agent: good}"),
+        ] {
+            assert!(parse_org_schema(&raw).is_err());
+            assert!(
+                RegistrationDocument::decode(&raw)
+                    .unwrap()
+                    .validated_channels()
+                    .is_err()
+            );
+        }
+        std::fs::write(&path, doc).unwrap();
+        let runtime = load_runtime_document_at(Some(&path)).unwrap();
+        assert_eq!(
+            runtime.channels.unwrap().by_id.unwrap()["61018514"].agent,
+            "good"
+        );
+        let catalog = read_auth_catalog_at(&path).unwrap().unwrap();
+        let launch = |id, agent| {
+            launch_overlay_parts(
+                Some(&catalog),
+                &ProviderKind::Codex,
+                Some(id),
+                Some(agent),
+                &catalog.profiles,
+            )
+        };
+        assert_eq!(launch(61018514, "good").unwrap().0.profile_id, "default");
+        for (id, agent) in [(61018515, "good"), (61018516, "bad")] {
+            assert!(launch(id, agent).unwrap_err().contains("foreign"));
+        }
+    }
+
+    #[test]
     fn cswap_profiles_require_exclusive_claude_aliases() {
         let org = "version: 1\nagents: {}\nprovider_auth_profiles:\n  p: {provider: claude, cswap_account: fixture}\nprovider_auth_fallbacks:\n  claude: {project_profiles: [p]}\n";
         parse_org_schema(org).unwrap();
