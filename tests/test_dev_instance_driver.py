@@ -53,6 +53,21 @@ def lifecycle_fixture(channel, mid, provider, ids, prompt):
 
 
 class SwitchTests(unittest.TestCase):
+    def test_screen_tracks_only_the_original_terminal_in_both_directions(self):
+        from tests import dev_instance_switch as switch
+        for source, target in ((switch.C, switch.X), (switch.X, switch.C)):
+            self.assertEqual(switch.SCENARIOS[f"screen-{source}-{target}"], (source, target))
+            labels = dict(adk_channel="22", adk_provider=source, adk_op="a"*32)
+            probe = mock.Mock(channel="22")
+            record = {}
+            with mock.patch.object(switch.driver, "live_terminals", side_effect=[[{"labels": labels}], [], []]) as live:
+                self.assertFalse(switch.Switch.observe_terminal(probe, source, record))
+                self.assertTrue(switch.Switch.observe_terminal(probe, source, record))
+                self.assertEqual(live.call_args.args[1], labels)
+                self.assertLessEqual(record["last_present"], record["first_absent"])
+                with self.assertRaisesRegex(switch.Failure, "missing-source-terminal"):
+                    switch.Switch.observe_terminal(probe, source, {})
+
     def test_structured_switch_only_changes_screen_mode_and_checks_the_result(self):
         from tests import dev_instance_switch as switch
         stream = "지금 모드: 공식 통신 방식 (부모 채널을 따름)."
@@ -67,6 +82,7 @@ class SwitchTests(unittest.TestCase):
                 switch.require(valid(body), "command-refused")
                 probe.rows["reply"] = {"content": body}
                 return "reply"
+            probe.connection.side_effect = lambda provider: switch.Switch.connection(probe, provider)
             probe.command.side_effect = respond
             if last == screen:
                 with self.assertRaises(switch.Failure):
@@ -121,9 +137,12 @@ class SwitchTests(unittest.TestCase):
             probe.send = mock.Mock(return_value='12')
             probe.proof = mock.Mock()
             probe.wait_answer = mock.Mock(return_value='13')
+            probe.connection = mock.Mock(return_value='stream')
             probe.rows = {'13': {}}
             probe.answer_body = lambda row: next(iter(probe.expected)) + ' answers'
             probe.move_recall(switch.MOVE_READ, report)
+            mode = json.loads((report / 'connection.json').read_text())
+            self.assertEqual((mode['channel'], mode['mode']), ('22', 'stream'))
             graded = (report / 'blind.json').read_text()
             self.assertEqual(len(json.loads(graded)['questions'].splitlines()), 10)
             self.assertNotIn(state['number'], graded)
