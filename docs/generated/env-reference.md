@@ -103,7 +103,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `MISE_DATA_DIR` | `src/services/platform/binary_resolver.rs` |  |
 | `N_PREFIX` | `src/services/platform/binary_resolver.rs` |  |
 | `OPENAI_API_KEY` | `src/server/rate_limit_sync.rs` | --- Codex: ~/.codex/auth.json (CLI subscription), else OPENAI_API_KEY --- |
-| `PATH` | `src/cli/doctor/orchestrator/runtime_checks.rs`, `src/cli/init.rs`, `src/config/test_instance.rs`, `src/services/platform/binary_resolver.rs`, `src/services/platform/binary_resolver/runtime_path.rs` | Build a `Command` for `program` that runs with the merged runtime PATH. |
+| `PATH` | `src/cli/doctor/orchestrator/runtime_checks.rs`, `src/cli/init.rs`, `src/config/test_instance.rs`, `src/services/platform/binary_resolver.rs`, `src/services/platform/binary_resolver/runtime_path.rs`, `src/services/project_engine/planner.rs` | Build a `Command` for `program` that runs with the merged runtime PATH. |
 | `PNPM_HOME` | `src/services/platform/binary_resolver.rs` |  |
 | `REX_RUNTIME_DIR` | `src/services/session_host/rex/mod.rs` |  |
 | `REX_SERVER` | `src/services/session_host/rex/mod.rs` |  |
