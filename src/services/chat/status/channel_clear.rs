@@ -81,7 +81,10 @@ impl HealthRegistry {
             && let Some(kind) = provider.and_then(ProviderKind::from_str)
         {
             let workers = self.all_shared_for_provider(&kind).await;
-            Self::discover_thread(workers, channel_id, bot).await?;
+            let workers = workers
+                .into_iter()
+                .filter(|w| bot.is_none_or(|id| id == w.token_hash));
+            Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io())).await?;
         }
         let (io, shared) = self.channel_runtime(channel_id, provider).await?;
         if bot.is_some_and(|token| token != shared.token_hash) {
@@ -91,16 +94,11 @@ impl HealthRegistry {
     }
 
     async fn discover_thread(
-        workers: Vec<Arc<SharedData>>,
         channel: ChannelId,
-        bot: Option<&str>,
+        clients: impl Iterator<Item = TurnIo>,
     ) -> Result<(), ChannelClearError> {
         let mut checked = Ok(());
-        for io in workers
-            .iter()
-            .filter(|w| bot.is_none_or(|id| id == w.token_hash))
-            .filter_map(|w| w.turn_io())
-        {
+        for io in clients {
             checked = ingress::command_thread(&io, channel).await;
             if checked.is_ok() {
                 break;
@@ -119,7 +117,8 @@ impl HealthRegistry {
         };
         let mut kind = provider.map_or_else(binding, ProviderKind::from_str);
         if provider.is_none() && kind.is_none() {
-            Self::discover_thread(self.provider_runtimes().await, channel_id, None).await?;
+            let workers = self.provider_runtimes().await.into_iter();
+            Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io())).await?;
             kind = binding();
         }
         let provider = kind.ok_or(ChannelClearError::ProviderUnknown)?;
