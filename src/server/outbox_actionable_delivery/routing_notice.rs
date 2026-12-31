@@ -133,7 +133,7 @@ async fn pull_line(
     display: &adk_runtime::services::remote_agent_mailbox::PullDisplay,
     http: std::sync::Arc<poise::serenity_prelude::Http>,
 ) -> Result<(), (&'static str, String)> {
-    use crate::services::chat::{http as discord, outbound::send_gate};
+    use crate::services::chat::outbound::{ports, send_gate};
     use adk_runtime::services::remote_agent_mailbox::{
         PICKED_UP, PULL_RECEIPT, destination, remember_pull_receipt,
     };
@@ -208,9 +208,9 @@ async fn pull_line(
     let (channel, message) = (display.channel.into(), message.into());
     if display.state == "progress" {
         let changed = crate::domain::outbound::alert_origin::mailbox_content(PICKED_UP, &nonce);
-        let _ = discord::edit_channel_message(&http, channel, message, &changed).await;
+        let _ = ports::revise_post(http, channel, message, &changed).await;
     } else {
-        let _ = discord::delete_channel_message(&http, channel, message).await;
+        let _ = ports::discard_post(http, channel, message).await;
     }
     Ok(())
 }
