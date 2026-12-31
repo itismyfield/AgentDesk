@@ -9,6 +9,7 @@ import { Modal } from "./common/overlay/Modal";
 import { connectionItems, connectionStatusRows } from "./settings/SettingsConnectionsModel";
 import { SETTINGS_CATEGORIES } from "./settings/SettingsCopy";
 import { SettingsMachinePanel } from "./settings/SettingsMachinePanel";
+import { SettingsPhones } from "./settings/SettingsPhones";
 import {
 SETTINGS_CATEGORY_QUERY_KEY,
 appItems,
@@ -300,12 +301,15 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
       </CardBoundary>
     ),
     connections: (
-      <div className="flex min-w-0 items-center gap-6">
-        <div className="min-w-0 flex-1">
-          <div className="text-[13.5px] leading-5 font-medium text-[var(--fg)]">{tr("처음 설정", "First-time setup")}</div>
-          <Cap className="mt-0.5 block break-keep">{tr("봇, AI 서비스, 에이전트, 채널을 차례로 다시 정해요.", "Go through bots, providers, agents, and channels again.")}</Cap>
+      <div className="flex min-w-0 flex-col gap-4">
+        <div className="flex min-w-0 items-center gap-6">
+          <div className="min-w-0 flex-1">
+            <div className="text-[13.5px] leading-5 font-medium text-[var(--fg)]">{tr("처음 설정", "First-time setup")}</div>
+            <Cap className="mt-0.5 block break-keep">{tr("봇, AI 서비스, 에이전트, 채널을 차례로 다시 정해요.", "Go through bots, providers, agents, and channels again.")}</Cap>
+          </div>
+          <SettingsAction onClick={() => setShowOnboarding(true)}>{tr("다시 하기", "Run again")}</SettingsAction>
         </div>
-        <SettingsAction onClick={() => setShowOnboarding(true)}>{tr("다시 하기", "Run again")}</SettingsAction>
+        <SettingsPhones isKo={isKo} tr={tr} />
       </div>
     ),
   };

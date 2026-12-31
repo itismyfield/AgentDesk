@@ -50,6 +50,7 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
         }
     }
     config.decision_gate.validate()?;
+    config.mobile.validate()?;
     validate_writer(config)?.validate_remote_agents(config)
 }
 
