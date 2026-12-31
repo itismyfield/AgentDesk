@@ -14,6 +14,20 @@ impl LedgerState {
         self.apply(at, entry);
     }
 
+    pub(in crate::services::tui_o) fn card_tool_keys(
+        &self,
+    ) -> std::collections::BTreeSet<super::UnitKey> {
+        self.card_snapshot()
+            .iter()
+            .flat_map(|(&scope, calls)| {
+                calls
+                    .iter()
+                    .filter(|(key, excluded)| *excluded && key.is_tool_name())
+                    .map(move |(key, _)| key.unit(scope))
+            })
+            .collect()
+    }
+
     pub fn excluded_count_for_test(&self) -> usize {
         self.excluded.keys().count()
     }

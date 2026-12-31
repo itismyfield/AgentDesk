@@ -405,7 +405,10 @@ async fn postgres_outage_keeps_the_writer_and_posts_the_card_once_pg() {
     let due = local_retry::pending(writer.store().ledger())
         .expect("the unsent card stays owed")
         .due;
-    assert_eq!(writer.retry_local_for_test(due).await, Step::Done);
+    assert_eq!(
+        writer.retry_local_with_boot_hold(due, false).await,
+        Step::Done
+    );
     assert_eq!(writer.deliver(&item("outage")).await, Step::Done);
     let ledger = writer.store().ledger();
     let latest = ledger.next_serial() - 1;
@@ -576,7 +579,10 @@ async fn moved_channel_never_posts_what_an_earlier_execution_left_undelivered_pg
     drop(crashed);
     let mut back = open(&home, "executor", 2);
     let later = chrono::Utc::now() + chrono::Duration::hours(2);
-    assert_eq!(back.retry_local_for_test(later).await, Step::Done);
+    assert_eq!(
+        back.retry_local_with_boot_hold(later, false).await,
+        Step::Done
+    );
     assert_eq!(back.deliver(&answer("returned")).await, Step::Done);
     confirm(&mut back).await;
     let sent: Vec<_> = (posts.lock().unwrap().iter())

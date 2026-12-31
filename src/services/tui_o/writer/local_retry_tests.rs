@@ -32,7 +32,7 @@ async fn local_retry_real_deliver_consumes_once_and_children_never_receive_a_bud
         let when = due(&mut writer);
         assert_eq!(
             writer
-                .retry_local_for_test(when - chrono::Duration::nanoseconds(1))
+                .retry_local_with_boot_hold(when - chrono::Duration::nanoseconds(1), false)
                 .await,
             Step::LeaseBusy
         );
@@ -41,7 +41,10 @@ async fn local_retry_real_deliver_consumes_once_and_children_never_receive_a_bud
             writer.deliver(&piece("later", "later")).await,
             Step::LeaseBusy
         );
-        assert_eq!(writer.retry_local_for_test(when).await, Step::Done);
+        assert_eq!(
+            writer.retry_local_with_boot_hold(when, false).await,
+            Step::Done
+        );
         let expected = match child {
             Reply::Created => PieceOutcome::Posted(1001),
             Reply::Unsent => PieceOutcome::NotFound,
@@ -56,7 +59,7 @@ async fn local_retry_real_deliver_consumes_once_and_children_never_receive_a_bud
             writer = harness.writer();
             assert_eq!(
                 writer
-                    .retry_local_for_test(when + chrono::Duration::days(1))
+                    .retry_local_with_boot_hold(when + chrono::Duration::days(1), false)
                     .await,
                 Step::Done
             );
@@ -128,7 +131,10 @@ async fn a_retry_debt_below_the_migration_floor_is_excluded_and_never_posted() {
 
     let mut writer = harness.writer();
     let pending = local_retry::pending(writer.store().ledger()).expect("saved retry debt");
-    assert_eq!(writer.retry_local_for_test(pending.due).await, Step::Done);
+    assert_eq!(
+        writer.retry_local_with_boot_hold(pending.due, false).await,
+        Step::Done
+    );
     assert!(
         harness.port.posts().is_empty(),
         "the past input is never posted"
@@ -152,7 +158,10 @@ async fn a_retry_debt_below_the_migration_floor_is_excluded_and_never_posted() {
     drop(writer);
     let mut writer = harness.writer();
     assert!(local_retry::pending(writer.store().ledger()).is_none());
-    assert_eq!(writer.retry_local_for_test(Utc::now()).await, Step::Done);
+    assert_eq!(
+        writer.retry_local_with_boot_hold(Utc::now(), false).await,
+        Step::Done
+    );
     assert_eq!(harness.port.posts(), [fresh.payload]);
 }
 
@@ -256,7 +265,10 @@ async fn an_unsent_local_retry_keeps_the_single_counted_retry_across_restarts() 
         for _ in 0..4 {
             let mut writer = harness.writer();
             let later = Utc::now() + chrono::Duration::days(1);
-            assert_eq!(writer.retry_local_for_test(later).await, Step::Done);
+            assert_eq!(
+                writer.retry_local_with_boot_hold(later, false).await,
+                Step::Done
+            );
             assert!(!writer.is_stopped());
             assert_eq!(writer.store().ledger().violation(), None);
         }

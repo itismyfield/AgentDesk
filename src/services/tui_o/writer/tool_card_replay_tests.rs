@@ -47,11 +47,13 @@ fn card_key(id: &str) -> UnitKey {
 
 fn deriver(writer: &mut Writer, enabled: Arc<AtomicBool>) -> UnitDeriver {
     let ledger = writer.store().ledger();
-    UnitDeriver::new(CHANNEL, ShadowProvider::Claude).with_tool_cards(pieces::ToolCardInputs {
-        known: ledger.non_card_tool_keys(),
-        recorded_cards: ledger.card_tool_keys(),
-        switch: Arc::new(move || enabled.load(Ordering::SeqCst).into()),
-    })
+    UnitDeriver::new(CHANNEL, ShadowProvider::Claude)
+        .with_tool_cards(pieces::ToolCardInputs {
+            known: ledger.non_card_tool_keys(),
+            recorded_cards: Default::default(),
+            switch: Arc::new(move || enabled.load(Ordering::SeqCst).into()),
+        })
+        .restore_tool_cards(ledger)
 }
 
 fn card(items: &[Derived]) -> PieceWork {
@@ -755,7 +757,7 @@ fn repl_stream(writer: &mut Writer, level: Level) -> UnitDeriver {
     UnitDeriver::new(CHANNEL, ShadowProvider::Claude)
         .with_tool_cards(pieces::ToolCardInputs {
             known: ledger.non_card_tool_keys(),
-            recorded_cards: ledger.card_tool_keys(),
+            recorded_cards: Default::default(),
             switch: Arc::new(move || level),
         })
         .restore_tool_cards(ledger)

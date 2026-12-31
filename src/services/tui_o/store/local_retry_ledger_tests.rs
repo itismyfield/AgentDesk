@@ -537,7 +537,20 @@ fn exclusion_key_storage_preserves_replay() {
             hash.finish()
         })
         .collect::<BTreeSet<_>>();
-    assert_eq!(replay.summary_disposed_unit_hashes(), legacy_disposed);
+    let disposed = |ledger: &LedgerState| {
+        use crate::services::tui_o::shadow::UnitKeyRef;
+        let calls = ledger.card_snapshot();
+        ledger
+            .summary_text_and_piece_hashes()
+            .chain(calls.iter().flat_map(|(&scope, entries)| {
+                entries
+                    .iter()
+                    .filter(|(_, excluded)| *excluded)
+                    .map(move |(key, _)| UnitKeyRef::from(&key.unit(scope)).unit_hash())
+            }))
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(disposed(&replay), legacy_disposed);
     assert_eq!(replay.anchor(), 101);
     assert_eq!(
         replay.disposition(&posted_key, 0),
@@ -649,7 +662,7 @@ fn exclusion_key_storage_preserves_replay() {
     let reopened = recover(&path, 100).unwrap();
     assert_eq!(reopened.violation(), None);
     assert_eq!(reopened, replay);
-    let disposed = reopened.summary_disposed_unit_hashes();
+    let disposed = disposed(&reopened);
     for call in calls.iter().chain(&left).chain(&right) {
         assert_eq!(reopened.excluded(call), Some("tool_call_card"));
         let mut hash = DefaultHasher::new();

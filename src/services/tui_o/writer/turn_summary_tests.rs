@@ -464,7 +464,7 @@ mod public_translations {
             provider,
             SummaryInputs {
                 turn_marks: run.summary_turn_marks(),
-                disposed: run.summary_disposed_unit_hashes(),
+                disposed: run.summary_text_and_piece_hashes().collect(),
                 context_window: None,
             },
         );

@@ -337,7 +337,7 @@ async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt
         assert_eq!(
             actor
                 .writer_mut_for_test()
-                .retry_local_for_test(pending.due)
+                .retry_local_with_boot_hold(pending.due, false)
                 .await,
             crate::services::tui_o::writer::deliver::Step::Done
         );

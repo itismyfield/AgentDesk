@@ -166,7 +166,7 @@ fn a_finished_reply_stays_idle_past_its_recap_but_not_past_a_scheduled_task() {
         let state = observe_claude_jsonl_turn_state(file.path());
         assert_eq!(state == TuiTurnState::Idle, idle, "{tail:?}");
         assert!(
-            idle || observe_running(file.path()) != TuiTurnState::Idle,
+            idle || observe_tail(file.path(), true) != TuiTurnState::Idle,
             "{tail:?}"
         );
     }
@@ -235,7 +235,7 @@ fn a_busy_writer_reads_only_an_owed_reply_past_session_metadata() {
         .chain(other.map(|r| (r, TuiTurnState::Unknown)))
     {
         let file = transcript(&[records, &META]);
-        assert_eq!(observe_running(file.path()), expected, "{records:?}");
+        assert_eq!(observe_tail(file.path(), true), expected, "{records:?}");
     }
 }
 
@@ -245,7 +245,7 @@ fn filler(kind: &str, bytes: usize) -> String {
 
 fn read_both(records: &[&str]) -> (TuiTurnState, TuiTurnState) {
     let file = transcript(&[records]);
-    (observe(file.path()), observe_running(file.path()))
+    (observe(file.path()), observe_tail(file.path(), true))
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn a_completed_reply_survives_metadata_across_the_deciding_window() {
         [PERMISSION_MODE, &snapshot, &mode, last_mode]
     );
     assert!(decides(&deciding));
-    assert_eq!(observe_running(file.path()), TuiTurnState::Unknown);
+    assert_eq!(observe_tail(file.path(), true), TuiTurnState::Unknown);
     assert_eq!(observe(file.path()), TuiTurnState::Idle);
 }
 
@@ -342,7 +342,7 @@ fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
     ];
     for (name, records, running) in cases {
         let file = transcript(&[records, &META]);
-        assert_eq!(observe_running(file.path()), running, "{name}");
+        assert_eq!(observe_tail(file.path(), true), running, "{name}");
         let expected = if name == "finished" {
             TuiTurnState::Idle
         } else {
@@ -364,7 +364,7 @@ fn a_decisive_record_in_the_first_window_is_answered_from_those_bytes() {
         assert_eq!(tail.len(), 64 * 1024);
         let file = transcript(&[]);
         std::fs::write(file.path(), [&b"\n\xff"[..], tail.as_bytes()].concat()).unwrap();
-        let read = (observe(file.path()), observe_running(file.path()));
+        let read = (observe(file.path()), observe_tail(file.path(), true));
         assert_eq!(read, (expected, expected), "{record}");
     }
 }
@@ -412,19 +412,19 @@ fn classified_records_keep_user_tool_and_terminal_evidence_separate() {
 
 #[test]
 fn prompt_extractors_keep_role_checks_and_scheduled_meta_exception() {
-    use crate::services::tui_prompt_dedupe::{
-        extract_claude_transcript_user_prompt_with_entry_id,
-        extract_claude_writer_input_with_entry_id,
-    };
+    use crate::services::tui_prompt_dedupe::extract_claude_writer_input_with_entry_id;
     use serde_json::json;
 
+    let unscheduled = |row: &Value| {
+        extract_claude_writer_input_with_entry_id(row).filter(|input| !input.scheduled)
+    };
     let mut row: Value = serde_json::from_str(PROMPT).unwrap();
     row["message"]["role"] = json!("assistant");
-    assert!(extract_claude_transcript_user_prompt_with_entry_id(&row).is_none());
+    assert!(unscheduled(&row).is_none());
     assert!(extract_claude_writer_input_with_entry_id(&row).is_none());
 
     row["message"]["role"] = Value::Null;
-    assert!(extract_claude_transcript_user_prompt_with_entry_id(&row).is_some());
+    assert!(unscheduled(&row).is_some());
     assert!(
         !extract_claude_writer_input_with_entry_id(&row)
             .unwrap()
@@ -432,7 +432,7 @@ fn prompt_extractors_keep_role_checks_and_scheduled_meta_exception() {
     );
     row["isMeta"] = json!(true);
     row["scheduledTaskId"] = json!("fixture");
-    assert!(extract_claude_transcript_user_prompt_with_entry_id(&row).is_none());
+    assert!(unscheduled(&row).is_none());
     assert!(
         extract_claude_writer_input_with_entry_id(&row)
             .unwrap()

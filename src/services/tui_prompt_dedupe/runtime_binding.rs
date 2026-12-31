@@ -19,9 +19,11 @@ pub use binding_access::{
 };
 #[cfg(unix)]
 pub use codex_hook::codex_delivery_start;
+#[cfg(any(test, feature = "test-support"))]
+pub use codex_hook::register_launched_tmux_runtime_binding;
 pub use codex_hook::{
     codex_tui_binding_is_subagent, observe_codex_hook, observe_codex_hosted_hook,
-    register_codex_hosted_placeholder, register_launched_tmux_runtime_binding,
+    register_codex_hosted_placeholder,
     register_launched_tmux_runtime_binding_under_source_authority, resolve_pending_codex_sources,
     restore_pending_codex_hosted_source,
 };
