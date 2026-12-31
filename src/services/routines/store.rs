@@ -17,13 +17,22 @@ macro_rules! requester_scope {
     };
 }
 
+macro_rules! rest_until {
+    () => {
+        "(SELECT max((rest.result_json->>'user_stopped_at')::timestamptz) + interval '24 hours'
+          FROM routine_runs rest WHERE rest.routine_id=r.id AND rest.action='agent'
+          AND rest.result_json ? 'user_stopped_at' AND NOT rest.result_json ? 'user_released_at'
+          AND (rest.result_json->>'user_stopped_at')::timestamptz + interval '24 hours' > clock_timestamp())"
+    };
+}
+
 macro_rules! routine_select {
     () => {
         concat!(
             "SELECT id, agent_id, script_ref, ", display_name!(),
             " AS name, d.value::jsonb->>'description' AS description,
              COALESCE(d.value::jsonb->'is_test' = 'true'::jsonb, false) AS is_test,
-             status, execution_strategy, execution_mode, schedule, next_due_at,
+             status, execution_strategy, execution_mode, schedule, next_due_at, ", rest_until!(), " AS user_stopped_until,
              CASE WHEN requester_channel_id = runner #>> '{$adk,input_thread_id}'
                        OR runner #>> '{$adk,requested_in_thread}' = 'true'
                   THEN requester_channel_id END AS requester_thread_id,
@@ -51,7 +60,9 @@ mod scheduled_claim;
 mod screen_wait;
 pub use screen_wait::ScreenWaitRef;
 mod terminal_outcomes;
+mod user_stop;
 use anyhow::{Result, anyhow};
+pub use user_stop::{RunRequest, UserStopped};
 mod automation_inventory;
 
 mod definition_writes;
@@ -306,7 +317,11 @@ impl RoutineStore {
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
 
         let claimed = match candidate {
-            Some(candidate) => Some(Self::insert_running_run(&mut tx, candidate, false).await?),
+            Some(candidate) => {
+                self.admit_request(&mut tx, routine_id, &placement.request)
+                    .await?;
+                Some(Self::insert_running_run(&mut tx, candidate, false).await?)
+            }
             None => None,
         };
 
@@ -476,19 +491,19 @@ impl RoutineStore {
         &self,
         run_id: &str,
     ) -> Result<bool> {
-        Ok(sqlx::query_scalar(
+        Ok(sqlx::query_scalar(concat!(
             "SELECT EXISTS(SELECT 1 FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
              WHERE rr.id = $1 AND rr.status = 'running' AND rr.action = 'agent'
              AND r.status = 'enabled' AND r.in_flight_run_id = rr.id AND rr.lease_expires_at > clock_timestamp()
-             AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()))",
-        )
+             AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()) AND ", rest_until!(), " IS NULL)"
+        ))
         .bind(run_id)
         .fetch_one(self.pool())
         .await?)
     }
 
     async fn extend_run_lease(&self, run_id: &str, claim_input: bool) -> Result<bool> {
-        let result = sqlx::query(
+        let result = sqlx::query(concat!(
             r#"
             UPDATE routine_runs
             SET lease_expires_at = NOW() + ($2::bigint * INTERVAL '1 second'),
@@ -501,10 +516,9 @@ impl RoutineStore {
               AND EXISTS (
                   SELECT 1 FROM routines r WHERE r.id = routine_runs.routine_id
                   AND r.in_flight_run_id = routine_runs.id
-                  AND (NOT $3 OR (r.status = 'enabled' AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())))
-              )
-            "#,
-        )
+                  AND (NOT $3 OR (r.status = 'enabled' AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+                       AND "#, rest_until!(), " IS NULL)))"
+        ))
         .bind(run_id)
         .bind(RUN_LEASE_SECS)
         .bind(claim_input)

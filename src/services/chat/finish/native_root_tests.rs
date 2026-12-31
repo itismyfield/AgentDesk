@@ -2546,7 +2546,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 };
                 let stop = || {
                     runtime
-                        .block_on(begin_slash_stop(&before, provider, case.channel))
+                        .block_on(begin_slash_stop(&before, provider, case.channel, 7))
                         .0
                 };
                 if matches!(reply, Reply::Retry | Reply::Late) {
@@ -2757,7 +2757,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 "content":[{"type":"tool_use","id":"asked","name":name,"input":input}]}}));
             }
             let (logs, _capture) = capture_stop_events();
-            let (stop, _) = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
+            let (stop, _) = runtime.block_on(begin_slash_stop(&shared, provider, case.channel, 7));
             let sent = matches!(
                 stop,
                 CommandStop::Hosted(HostedStop::Requested(HostedDelivery::Sent))
@@ -2765,7 +2765,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
             let codex_prompt = asked.is_some() && *provider == Codex;
             if (compact || codex_prompt) && sent {
                 assert_eq!(core.world().sessions[0].keys.len(), 1);
-                let again = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
+                let again = runtime.block_on(begin_slash_stop(&shared, provider, case.channel, 7));
                 assert!(matches!(
                     again.0,
                     CommandStop::Hosted(HostedStop::AlreadyRequested)
@@ -2779,7 +2779,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 for row in codex_input("direct", "from the terminal") {
                     case.append_claude_row(row);
                 }
-                let direct = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
+                let direct = runtime.block_on(begin_slash_stop(&shared, provider, case.channel, 7));
                 assert!(matches!(direct.0, CommandStop::HostRefused));
             }
             let events = logs.lock().unwrap();

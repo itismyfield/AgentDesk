@@ -189,6 +189,14 @@ async fn a_sent_input_reads_running_until_its_attempt_settles() {
     let key = reserved.await.unwrap();
     assert_eq!(waiting(channel, "o-41"), Some(Waiting::Accepted));
 
+    let sent_inputs = || {
+        live_origins("claude", channel)
+            .unwrap()
+            .into_iter()
+            .filter_map(|(id, origin, sent)| sent.then_some((id, origin)))
+            .collect::<Vec<_>>()
+    };
+    assert!(sent_inputs().is_empty());
     let running = Some(Waiting::Running { message_id: 41 });
     let sent = key.clone();
     let armed = handle.v2_request(move |slot| {
@@ -197,6 +205,7 @@ async fn a_sent_input_reads_running_until_its_attempt_settles() {
     });
     armed.await.unwrap();
     assert_eq!(waiting(channel, "o-41"), running);
+    assert_eq!(sent_inputs(), [(41, "o-41".into())]);
 
     let held = key.clone();
     let retained = handle.v2_request(move |slot| {
@@ -205,6 +214,7 @@ async fn a_sent_input_reads_running_until_its_attempt_settles() {
     });
     retained.await.unwrap();
     assert_eq!(waiting(channel, "o-41"), running);
+    assert_eq!(sent_inputs(), [(41, "o-41".into())]);
 
     let settled = handle.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("no owner")?;
@@ -212,6 +222,7 @@ async fn a_sent_input_reads_running_until_its_attempt_settles() {
     });
     settled.await.unwrap();
     assert_eq!(waiting(channel, "o-41"), None);
+    assert!(sent_inputs().is_empty());
     assert_eq!(waiting(channel, "o-42"), Some(Waiting::Accepted));
 }
 

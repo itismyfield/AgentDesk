@@ -46,6 +46,7 @@ pub struct AgentHandoffBody {
 pub enum AgentHandoffRequest {
     Direct(Box<AgentHandoffBody>),
     Forwarded(Box<HandoffWork>),
+    Restart { restart_ticket: String },
 }
 
 #[derive(Deserialize, Serialize)]

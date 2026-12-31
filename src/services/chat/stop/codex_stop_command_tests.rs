@@ -158,7 +158,12 @@ fn codex_user_stop_submits_one_command_even_after_a_second_press_or_lost_ack() {
             core.world().lose_reply = lost_ack;
             on_escape(&core, case, &[("turn_aborted", "turn-a")]);
             for _ in 0..2 {
-                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+                runtime.block_on(run_slash_stop(
+                    &case.shared,
+                    &case.provider,
+                    case.channel,
+                    101,
+                ));
             }
             let world = core.world();
             let pane = &world.sessions[0];

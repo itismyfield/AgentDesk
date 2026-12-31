@@ -494,6 +494,46 @@ fn agent(name: &str) -> Recording {
 }
 
 #[test]
+fn official_cancellation_reports_only_live_delegations() {
+    use crate::services::turn_summary_line::Outcome;
+    let footer =
+        |turn: &TurnOutput| turn.summary_footer(Outcome::Cancelled, None, None, None, None);
+    for adapter in ["claude-agent-acp", "codex-acp"] {
+        let mut log = agent(adapter);
+        let claude = adapter == "claude-agent-acp";
+        let start = if claude {
+            json!({"sessionUpdate":"tool_call","toolCallId":"worker","status":"in_progress",
+                "_meta":{"claudeCode":{"toolName":"Agent"}}})
+        } else {
+            json!({"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"running"}})
+        };
+        let end = if claude {
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"worker","status":"completed"})
+        } else {
+            json!({"sessionUpdate":"subagent_update","sessionId":"worker",
+                "state":{"state":"idle","stopReason":"end_turn"}})
+        };
+        let turn = log.append(&[
+            prompt(1),
+            update(json!({"sessionUpdate":"tool_call",
+            "toolCallId":"shell","title":"Bash","status":"in_progress"})),
+        ]);
+        assert!(!footer(turn).contains("맡긴 일"));
+        let turn = log.append(&[update(start)]);
+        assert!(
+            footer(turn).contains("맡긴 일도 함께 멈췄어요."),
+            "{adapter}"
+        );
+        assert!(
+            !turn
+                .summary_footer(Outcome::Completed, None, None, None, None)
+                .contains("맡긴 일")
+        );
+        assert!(!footer(log.append(&[update(end)])).contains("맡긴 일"));
+    }
+}
+
+#[test]
 fn footer_reads_the_advertised_effort_for_its_own_provider() {
     use crate::services::turn_summary_line::Outcome;
     let config = |model: &str, key: &str, current: &str| {

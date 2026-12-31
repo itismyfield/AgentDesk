@@ -234,14 +234,14 @@ fn kept_files(provider: &str, channel: u64) -> Result<Vec<std::path::PathBuf>, S
         .collect())
 }
 
-pub fn live_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, String> {
+pub fn live_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String, bool)>, String> {
     let mut found = Vec::new();
     for path in kept_files(provider, channel)? {
         match read(&path)? {
             Some(snapshot) => {
                 for (at, item) in snapshot.items.iter().enumerate() {
                     let origins = snapshot.queued_binds(at).flat_map(origins_of);
-                    found.extend(origins.map(|origin| (item.message_id, origin)));
+                    found.extend(origins.map(|origin| (item.message_id, origin, false)));
                 }
                 for bind in &snapshot.admission_binds {
                     let BindAt::Attempt { attempt, .. } = &bind.at else {
@@ -250,8 +250,11 @@ pub fn live_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, 
                     let head = (snapshot.head_injection.iter())
                         .find(|head| head.attempt.as_ref() == Some(attempt))
                         .map(|head| head.original.message_id);
-                    if let Some(message) = head.or_else(|| snapshot.sent_message(attempt)) {
-                        found.extend(origins_of(bind).map(|origin| (message, origin)));
+                    let sent = snapshot.sent_message(attempt);
+                    if let Some(message) = head.or(sent) {
+                        found.extend(
+                            origins_of(bind).map(|origin| (message, origin, sent.is_some())),
+                        );
                     }
                 }
             }

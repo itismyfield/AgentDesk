@@ -1156,7 +1156,7 @@ async fn remote_delegation(stop: bool) {
     let delegate = async |from: &str, origin: Option<&str>, prompt: &str| {
         let body = serde_json::from_value(json!({
             "from_agent_id":"work", "requester_channel_id":from, "delegation":origin.is_some(),
-            "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin,
+            "parent_turn_id":origin.map(|_| format!("discord:{from}:123")), "prompt":prompt, "origin_id":origin,
             "requester_key":origin.map(|_| "caller key"), "routing_prompt":"choose a worker"
         }))
         .unwrap();
@@ -1192,6 +1192,10 @@ async fn remote_delegation(stop: bool) {
         Arc::make_mut(&mut caller.config).cluster.enabled = true;
         let api = Router::new()
             .route(
+                "/api/agents/{id}/handoff",
+                axum::routing::post(super::super::agents::agent_handoff),
+            )
+            .route(
                 "/api/automations/control",
                 axum::routing::post(control_automations),
             )
@@ -1202,7 +1206,8 @@ async fn remote_delegation(stop: bool) {
         let origin = DelegationOrigin::parse(direct["origin_id"].as_str().unwrap()).unwrap();
         let (click, route) = parse_click(&Click::Stop.custom_id(&origin)).unwrap();
         let target = route.resolve(Some(&pool)).await.unwrap();
-        let owner = Actor::for_card_click(None, Some(7), 7, 7_340_822, None);
+        let owner =
+            Actor::for_card_click(None, Some(7), 7, 7_340_822, None).with_restart_permission(true);
         let press = || {
             with_scoped_for_tests(
                 port,
@@ -1227,6 +1232,102 @@ async fn remote_delegation(stop: bool) {
             .filter(|s| !s.contains("another request"))
             .collect();
         assert_eq!(queue_texts(&shared, channel).await, kept);
+        let (status, axum::Json(reason)) = Box::pin(super::super::agents::agent_handoff(
+            axum::extract::State(gateway.clone()),
+            axum::extract::Path("ask".into()),
+            Default::default(),
+            axum::Json(
+                serde_json::from_value(json!({
+                    "from_agent_id":"work","requester_channel_id":"7340822",
+                    "prompt":"  another request\r\n", "delegation":true
+                }))
+                .unwrap(),
+            ),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{reason}");
+        assert!(reason.to_string().contains("사용자가 멈춘 일"), "{reason}");
+        assert_eq!(queue_texts(&shared, channel).await, kept);
+        let retained = |key: String| async {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT snapshot ? 'handoff' FROM discord_chat_cards WHERE card_token=$1",
+            )
+            .bind(key)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        crate::db::chat_cards::clear_finished_handoffs(&pool, None)
+            .await
+            .unwrap();
+        assert!(retained(origin.reference()).await);
+        let restart = || {
+            with_scoped_for_tests(
+                port,
+                Some(pool.clone()),
+                click_reply(&Loopback, Click::Restart, &target, &owner),
+            )
+        };
+        let (first, second) = tokio::join!(restart(), restart());
+        assert_eq!(
+            [&first, &second]
+                .iter()
+                .filter(|r| r.contains("다시 맡겼어요"))
+                .count(),
+            1,
+            "{first} / {second}"
+        );
+        assert_eq!(
+            queue_texts(&shared, channel)
+                .await
+                .iter()
+                .filter(|s| s.contains("another request"))
+                .count(),
+            1
+        );
+        assert!(!retained(origin.reference()).await);
+        let again = delegate("7340822", None, "next assignment").await;
+        let newer = DelegationOrigin::parse(again["origin_id"].as_str().unwrap()).unwrap();
+        let stopped = with_scoped_for_tests(
+            port,
+            Some(pool.clone()),
+            click_reply(&Loopback, Click::Stop, &newer, &owner),
+        )
+        .await;
+        assert!(stopped.contains("쉬어요"), "{stopped}");
+        let until = crate::services::agents::delegation::delegation_rows(
+            &pool,
+            Some(again["origin_id"].as_str().unwrap()),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .find_map(|row| row.user_stopped_until)
+        .unwrap();
+        let after_stop = (until - chrono::Duration::hours(24)).timestamp_millis() + 1;
+        let snowflake = ((after_stop - 1_420_070_400_000) as u64) << 22;
+        assert!(
+            adk_chat::services::chat::mailbox_try_start_turn_kinded(
+                &codex,
+                ChannelId::new(7_340_822),
+                Arc::new(crate::services::provider::CancelToken::new()),
+                crate::domain::ids::UserId::new(7),
+                crate::domain::ids::MessageId::new(snowflake),
+                ActiveTurnKind::UserOrAgent
+            )
+            .await
+        );
+        let resumed = delegate("7340822", None, "next assignment").await;
+        assert_ne!(resumed["origin_id"], again["origin_id"]);
+        assert!(!retained(newer.reference()).await);
+        assert_eq!(
+            queue_texts(&shared, channel)
+                .await
+                .iter()
+                .filter(|s| s.contains("next assignment"))
+                .count(),
+            1
+        );
         control.abort();
     }
     server.abort();

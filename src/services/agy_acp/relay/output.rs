@@ -655,7 +655,22 @@ impl TurnOutput {
         });
         let effort = model.and_then(|model| model.effort.as_deref());
         let usage = self.usage.as_ref().map(|u| (u.used.into(), u.size));
+        let delegated = outcome == Outcome::Cancelled
+            && self.tools.iter().any(|(id, tool)| {
+                let child = match self.dialect {
+                    Dialect::Claude => matches!(tool.name.as_deref(), Some("Task" | "Agent")),
+                    Dialect::Codex => {
+                        id.starts_with("subagent:") && tool.name.as_deref() == Some("spawn_agent")
+                    }
+                    _ => false,
+                };
+                child
+                    && (tool.status.as_deref() == Some("in_progress")
+                        || tool.ended.as_ref().is_some_and(|end| end.after_stop))
+            });
+        let notice = delegated.then(|| turn_summary_line::cancelled_with_delegation(None, true));
         Footer {
+            cancelled_notice: notice.as_deref(),
             elapsed_ms,
             started,
             ended,

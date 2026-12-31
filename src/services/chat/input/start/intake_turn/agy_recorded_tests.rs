@@ -4411,7 +4411,7 @@ async fn failed_start(
     );
     if stopped {
         use crate::services::chat::stop::{CommandStop, begin_user_stop};
-        let stop = begin_user_stop(&shared, &shared.provider, channel, "!stop").await;
+        let stop = begin_user_stop(&shared, &shared.provider, channel, "!stop", 7).await;
         assert!(matches!(stop, CommandStop::Stop(_)));
     }
     let actor = shared.clone();

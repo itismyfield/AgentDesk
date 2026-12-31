@@ -651,6 +651,9 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                         let running = read_row().await.unwrap();
                         assert!(witness_step("command end", child.wait()).await.unwrap().success());
                         assert_eq!(running, preserved());
+                        crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                        assert_eq!(read_row().await.unwrap(), preserved());
+                        append(&[json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t2","root_turn_id":"t2"}})]);
                     } else {
                         let token = test_turn::start(&shared, channel, 82, "followup").await;
                         crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
