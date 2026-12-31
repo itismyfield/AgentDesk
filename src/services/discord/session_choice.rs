@@ -144,7 +144,7 @@ impl Prompt {
 
     fn show_permission(&mut self, intro: String, detail: String) {
         let result = released_answer(&format!("<@{}>", u64::MAX), "이번 한 번 허용");
-        let reserved = format!("### {}\n{intro}\n```\n\n```\n{result}", self.title);
+        let reserved = format!("### {}\n{intro}```\n\n```\n{result}", self.title);
         let room = super::a2ui::TEXT_LIMIT.saturating_sub(discord_message_units(&reserved));
         let display = if discord_message_units(&detail) > room {
             let preview = preview(&detail, room.saturating_sub(64).min(900));
@@ -153,7 +153,7 @@ impl Prompt {
         } else {
             detail
         };
-        self.text = format!("{intro}\n```\n{display}\n```");
+        self.text = format!("{intro}```\n{display}\n```");
     }
 }
 
@@ -317,7 +317,7 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
         String::new()
     };
     prompt.text = format!(
-        "{TRUST} 폴더 설정과 훅이 명령을 실행할 수 있어요.\n컴퓨터 {node}\n```\n{path}\n```\n{scope}{}\n터미널 목록에서 직접 확인할 수도 있어요.",
+        "{TRUST} 폴더 설정과 훅이 명령을 실행할 수 있어요.\n컴퓨터 {node}\n```\n{path}\n```\n{scope}{}터미널 목록에서 직접 확인할 수도 있어요.",
         changes.summary()
     );
     if !changes.unchanged_except_home() || discord_message_units(&prompt.text) > 3800 {
@@ -452,7 +452,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             format!("\n```\n{}\n```", preview(&shown, 2400))
         };
         prompt.text = format!(
-            "{kind_name} 단계에서 멈췄어요. {why}{detail}\n{}\n{terminal} {action}",
+            "{kind_name} 단계에서 멈췄어요. {why}{detail}\n{}{terminal} {action}",
             changes.summary()
         );
         prompt.waiting = project.then(|| prompt.text.clone());
@@ -569,7 +569,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 prompt.choices.clear();
             }
             prompt.text = format!(
-                "{}\n{}\n{instruction}",
+                "{}\n{}{instruction}",
                 preview(&shown, 2400),
                 changes.summary()
             );
