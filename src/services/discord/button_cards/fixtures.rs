@@ -351,11 +351,13 @@ mod desk {
             } else {
                 hosted_listing(&name).unwrap().0
             };
+            let provider_root = (provider == ProviderKind::Codex)
+                .then(|| rig.root.path().canonicalize().unwrap());
             let context = serde_json::from_value(json!({
                 "schema":1,"provider":provider.as_str(),"created_at":chrono::Utc::now(),
                 "execution_nonce":nonce,"tmux_session":name,"channel_id":id,
                 "owner_runtime_root":"fixture","host":"desk","expected_native_session_id":"parent",
-                "launch_mode":"fresh","provider_root":null
+                "launch_mode":"fresh","provider_root":provider_root
             }));
             binding_context::PreparedIncarnation::create(context.unwrap()).unwrap();
             let owner = HostedOwner {
@@ -723,6 +725,16 @@ mod desk {
         }
 
         pub async fn press(&self, id: u64, card: &Value, index: usize) -> bool {
+            self.press_as((77, false), id, card, index).await
+        }
+
+        pub async fn press_as(
+            &self,
+            (user, bot): (u64, bool),
+            id: u64,
+            card: &Value,
+            index: usize,
+        ) -> bool {
             assert!(!buttons(card)[index].2);
             let mut shown = message();
             shown["id"] = json!(id.to_string());
@@ -738,7 +750,7 @@ mod desk {
             let click: ComponentInteraction = serde_json::from_value(json!({
                 "id":"9001","application_id":"99","type":3,"guild_id":"12",
                 "data":{"custom_id":buttons(card)[index].1,"component_type":2},
-                "channel_id":channel,"user":{"id":"77","username":"anyone","discriminator":null},
+                "channel_id":channel,"user":{"id":user.to_string(),"username":"anyone","discriminator":null,"bot":bot},
                 "token":"t","version":1,"locale":"ko","entitlements":[],
                 "authorizing_integration_owners":{},"attachment_size_limit":1,"message":shown
             }))

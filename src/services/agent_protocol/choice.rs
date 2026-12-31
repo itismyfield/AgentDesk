@@ -13,6 +13,7 @@ pub struct Requests {
 }
 
 pub(crate) struct Pending {
+    pub(crate) provider: String,
     pub(crate) channel: u64,
     pub(crate) nonce: String,
     pub(crate) id: String,

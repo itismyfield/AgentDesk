@@ -277,11 +277,12 @@ impl Drop for Open {
     }
 }
 
-pub fn permission_channels() -> Vec<u64> {
+pub fn permission_channels(provider: &str) -> Vec<u64> {
     CHOICE_REQUESTS
         .borrow()
         .live
         .values()
+        .filter(|p| p.provider == provider)
         .map(|p| p.channel)
         .collect()
 }
@@ -353,7 +354,7 @@ impl Permission {
         {
             return None;
         }
-        let path = context_path("claude", &ctx.execution_nonce)
+        let path = context_path(&ctx.provider, &ctx.execution_nonce)
             .ok()?
             .with_extension(format!("{uuid}.key"));
         let mut key = [0; 32];
@@ -386,13 +387,14 @@ impl Permission {
 }
 
 pub(super) async fn ask(
-    nonce: &str,
+    ctx: &BindingContext,
     channel: u64,
     p: Value,
     live: Permission,
     current: impl Fn() -> bool,
 ) -> Option<Value> {
     use serde_json::json;
+    let nonce = &ctx.execution_nonce;
     let Some(name) = p["tool_name"].as_str().filter(|n| !n.is_empty()) else {
         return Some(json!({}));
     };
@@ -432,6 +434,7 @@ pub(super) async fn ask(
         requests.live.insert(
             open.0,
             Pending {
+                provider: ctx.provider.clone(),
                 channel,
                 id: live.id.clone(),
                 started: live.started,

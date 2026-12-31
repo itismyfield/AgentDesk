@@ -1496,9 +1496,8 @@ impl Worker {
             }),
         };
         let channel = self.channel.into();
-        if self.provider == ProviderKind::Claude
-            && let Some((nonce, request)) =
-                hook_server::permission(self.channel, self.preferred.as_deref())
+        if let Some((nonce, request)) =
+            hook_server::permission(self.channel, self.preferred.as_deref())
             && let Some(run) = admitted_execution(&self.shared, &self.provider, channel, None).await
             && run.execution_nonce == nonce
             && run.location.is_some()
@@ -1529,7 +1528,7 @@ impl Worker {
         let window = seen.clone().flatten();
         let nonce = self.nonce.as_ref().or(window.as_ref().map(|w| &w.nonce));
         let Some(nonce) = nonce else {
-            return Ok(hook_server::permission_channels()
+            return Ok(hook_server::permission_channels(self.provider.as_str())
                 .contains(&self.channel)
                 .then_some(RETRY));
         };
@@ -2135,10 +2134,8 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
         let Some(pool) = &data.pg_pool else { return };
         requests.borrow_and_update();
         let active = |w: &ChoiceWindow| w.belongs(&data, &provider);
-        if provider == ProviderKind::Claude {
-            for channel in hook_server::permission_channels() {
-                pending.entry(channel).or_insert(None);
-            }
+        for channel in hook_server::permission_channels(provider.as_str()) {
+            pending.entry(channel).or_insert(None);
         }
         {
             for channel in recorded_channels() {
