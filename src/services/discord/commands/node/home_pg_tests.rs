@@ -984,6 +984,7 @@ mod movement_tests {
                 use crate::services::session_forwarding::loopback_seam;
                 use axum::{Json, Router};
                 let idle = IdleClear(&turn_io(&http), &shared);
+                let mut cleared = false;
                 let slow = matches!(mode, Handback::SlowLogin);
                 let attempt = async |reply: serde_json::Value, cleared: &mut bool| {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -992,19 +993,17 @@ mod movement_tests {
                     let mut sender = config.clone();
                     peer(&mut sender, &pool, B, &format!("http://{address}")).await;
                     crate::config_live_reload::install(sender);
-
-                    let app = Router::new().fallback(
-                        async move |Json(request): Json<serde_json::Value>| {
-                            assert_eq!(request["provider"], "antigravity");
-                            assert_eq!(request["idle_family"], json!([]));
-                            if slow {
-                                tokio::time::pause();
-                                tokio::time::advance(Duration::from_secs(8)).await;
-                                tokio::time::resume();
-                            }
-                            Json(reply)
-                        },
-                    );
+                    let respond = async move |Json(request): Json<serde_json::Value>| {
+                        assert_eq!(request["provider"], "antigravity");
+                        assert_eq!(request["idle_family"], json!([]));
+                        if slow {
+                            tokio::time::pause();
+                            tokio::time::advance(Duration::from_secs(8)).await;
+                            tokio::time::resume();
+                        }
+                        Json(reply)
+                    };
+                    let app = Router::new().fallback(respond);
                     tokio::select! {
                         done = movement::apply(idle, &pick, next, false, cleared) => done,
                         error = axum::serve(listener, app) => panic!("{error:?}"),
@@ -1845,6 +1844,8 @@ mod movement_tests {
         assert_eq!(spawn(pool, "mac-b", "claude").await.id, delivery);
 
         let mut config = boot_config(("mac-a", &parent.to_string(), &Claude), HerdrCore, &[]);
+        config.cluster.enabled = true;
+        config.cluster.gateway_preferred_instance_id = config.cluster.instance_id.clone();
         config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
         let _hosts = force_config_for_test(&config);
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
@@ -1902,11 +1903,10 @@ mod movement_tests {
         let unowned = detached_rows(pool, [ambiguous, ended]).await;
         let before = detached_rows(pool, [foreign, ended]).await;
         assert_eq!(before.len(), 2);
-        let worker = sqlx::query(
-            "INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities)
-             SELECT $1,status,now(),capabilities FROM worker_nodes WHERE instance_id='mac-b'",
-        );
-        worker.bind(NODE).execute(pool).await.unwrap();
+        let worker = "INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities)
+             SELECT $1,status,now(),capabilities FROM worker_nodes WHERE instance_id='mac-b'";
+        let register = sqlx::query(worker).bind(NODE);
+        register.execute(pool).await.unwrap();
         let mailbox = shared.mailbox(foreign.into());
         let cancel = Arc::new(chat::CancelToken::new());
         assert!(mailbox.try_start_turn(cancel, pick.owner, 89.into()).await);
