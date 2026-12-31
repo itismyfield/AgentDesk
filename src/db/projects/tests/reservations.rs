@@ -707,15 +707,21 @@ async fn connect_device(lab: &Lab, member: Option<&str>, presser: u64, session_h
     .unwrap() else {
         panic!("fixture pairing was not opened");
     };
-    let claimed = device::claim_dm(&lab.pool, OWNER, &button.hash)
+    let claimed = device::claim_dm(&lab.pool, device::PairingFor::Browser, OWNER, &button.hash)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(claimed.pairing_id, pair.pairing_id);
     assert_eq!(
-        device::may_press(&lab.pool, &button.hash, OWNER, presser)
-            .await
-            .unwrap(),
+        device::may_press(
+            &lab.pool,
+            device::PairingFor::Browser,
+            &button.hash,
+            OWNER,
+            presser
+        )
+        .await
+        .unwrap(),
         Some(true)
     );
     assert!(matches!(

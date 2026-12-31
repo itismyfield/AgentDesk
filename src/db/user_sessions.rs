@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::dashboard_users::{OWNER, seat_owner};
 
-const PAIRING_LIMIT: i64 = 3;
+pub(super) const PAIRING_LIMIT: i64 = 3;
 
 pub struct Secret {
     pub token: String,
@@ -64,6 +64,22 @@ macro_rules! pairing_columns {
          CASE WHEN dm_state = 'pending' AND dm_claimed_at <= NOW() - INTERVAL '30 seconds'
               THEN 'failed' ELSE dm_state END AS dm_state,
          expires_at"
+    };
+}
+pub(super) use pairing_columns;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingFor {
+    Browser,
+    Mobile,
+}
+
+macro_rules! for_pairing {
+    ($kind:expr, $sql:ident) => {
+        match $kind {
+            PairingFor::Browser => $sql!("user_session_pairings", "browser"),
+            PairingFor::Mobile => $sql!("mobile_pairings", "device_name"),
+        }
     };
 }
 
@@ -187,35 +203,59 @@ pub async fn pairing(
 pub struct ClaimedPairing {
     pub pairing_id: Uuid,
     pub display_code: String,
-    pub browser: String,
+    pub device: String,
     pub created_at: DateTime<Utc>,
     pub discord_user_id: String,
 }
 
 pub async fn claim_dm(
     pool: &PgPool,
+    kind: PairingFor,
     owner: u64,
     button_hash: &str,
 ) -> Result<Option<ClaimedPairing>, sqlx::Error> {
-    sqlx::query_as(
-        "UPDATE user_session_pairings SET button_hash = $2, dm_claimed_at = NOW()
-         WHERE pairing_id = (
-             SELECT pairing_id FROM user_session_pairings
-             WHERE (user_id <> $3 OR discord_user_id = $1) AND state = 'pending' AND dm_claimed_at IS NULL
-               AND expires_at > NOW()
-             ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-         RETURNING pairing_id, display_code::TEXT AS display_code, browser, created_at,
-                   discord_user_id",
-    )
-    .bind(owner.to_string())
-    .bind(button_hash)
-    .bind(OWNER)
-    .fetch_optional(pool)
-    .await
+    macro_rules! sql {
+        ($table:literal, $device:literal) => {
+            concat!(
+                "UPDATE ",
+                $table,
+                " SET button_hash = $2, dm_claimed_at = NOW()
+                 WHERE pairing_id = (
+                     SELECT pairing_id FROM ",
+                $table,
+                "    WHERE (user_id <> $3 OR discord_user_id = $1) AND state = 'pending'
+                       AND dm_claimed_at IS NULL AND expires_at > NOW()
+                     ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+                 RETURNING pairing_id, display_code::TEXT AS display_code, ",
+                $device,
+                " AS device, created_at, discord_user_id"
+            )
+        };
+    }
+    sqlx::query_as(for_pairing!(kind, sql))
+        .bind(owner.to_string())
+        .bind(button_hash)
+        .bind(OWNER)
+        .fetch_optional(pool)
+        .await
 }
 
-pub async fn settle_dm(pool: &PgPool, pairing_id: Uuid, sent: bool) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE user_session_pairings SET dm_state = $2 WHERE pairing_id = $1")
+pub async fn settle_dm(
+    pool: &PgPool,
+    kind: PairingFor,
+    pairing_id: Uuid,
+    sent: bool,
+) -> Result<(), sqlx::Error> {
+    macro_rules! sql {
+        ($table:literal, $device:literal) => {
+            concat!(
+                "UPDATE ",
+                $table,
+                " SET dm_state = $2 WHERE pairing_id = $1"
+            )
+        };
+    }
+    sqlx::query(for_pairing!(kind, sql))
         .bind(pairing_id)
         .bind(if sent { DmState::Sent } else { DmState::Failed })
         .execute(pool)
@@ -225,20 +265,27 @@ pub async fn settle_dm(pool: &PgPool, pairing_id: Uuid, sent: bool) -> Result<()
 
 pub async fn may_press(
     pool: &PgPool,
+    kind: PairingFor,
     button_hash: &str,
     owner: u64,
     presser: u64,
 ) -> Result<Option<bool>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT discord_user_id = $2 AND (user_id <> $3 OR discord_user_id = $4)
-         FROM user_session_pairings WHERE button_hash = $1",
-    )
-    .bind(button_hash)
-    .bind(presser.to_string())
-    .bind(OWNER)
-    .bind(owner.to_string())
-    .fetch_optional(pool)
-    .await
+    macro_rules! sql {
+        ($table:literal, $device:literal) => {
+            concat!(
+                "SELECT discord_user_id = $2 AND (user_id <> $3 OR discord_user_id = $4) FROM ",
+                $table,
+                " WHERE button_hash = $1"
+            )
+        };
+    }
+    sqlx::query_scalar(for_pairing!(kind, sql))
+        .bind(button_hash)
+        .bind(presser.to_string())
+        .bind(OWNER)
+        .bind(owner.to_string())
+        .fetch_optional(pool)
+        .await
 }
 
 pub enum Press {
@@ -249,35 +296,49 @@ pub enum Press {
 
 pub async fn press(
     pool: &PgPool,
+    kind: PairingFor,
     button_hash: &str,
     presser: u64,
     approve: bool,
 ) -> Result<Press, sqlx::Error> {
+    macro_rules! decide {
+        ($table:literal, $device:literal) => {
+            concat!(
+                "UPDATE ",
+                $table,
+                " SET state = CASE WHEN $3 THEN 'approved' ELSE 'rejected' END, decided_at = NOW(),
+                     expires_at = CASE WHEN $3 THEN NOW() + INTERVAL '5 minutes' ELSE expires_at END
+                 WHERE button_hash = $1 AND discord_user_id = $2 AND state = 'pending'
+                   AND expires_at > NOW()"
+            )
+        };
+    }
+    macro_rules! read {
+        ($table:literal, $device:literal) => {
+            concat!(
+                "SELECT ",
+                pairing_columns!(),
+                " FROM ",
+                $table,
+                " WHERE button_hash = $1 AND discord_user_id = $2"
+            )
+        };
+    }
     let presser = presser.to_string();
-    let decided = sqlx::query(
-        "UPDATE user_session_pairings
-         SET state = CASE WHEN $3 THEN 'approved' ELSE 'rejected' END, decided_at = NOW(),
-             expires_at = CASE WHEN $3 THEN NOW() + INTERVAL '5 minutes' ELSE expires_at END
-         WHERE button_hash = $1 AND discord_user_id = $2 AND state = 'pending'
-           AND expires_at > NOW()",
-    )
-    .bind(button_hash)
-    .bind(&presser)
-    .bind(approve)
-    .execute(pool)
-    .await?;
+    let decided = sqlx::query(for_pairing!(kind, decide))
+        .bind(button_hash)
+        .bind(&presser)
+        .bind(approve)
+        .execute(pool)
+        .await?;
     if decided.rows_affected() == 1 {
         return Ok(Press::Decided);
     }
-    let late: Option<Pairing> = sqlx::query_as(concat!(
-        "SELECT ",
-        pairing_columns!(),
-        " FROM user_session_pairings WHERE button_hash = $1 AND discord_user_id = $2"
-    ))
-    .bind(button_hash)
-    .bind(&presser)
-    .fetch_optional(pool)
-    .await?;
+    let late: Option<Pairing> = sqlx::query_as(for_pairing!(kind, read))
+        .bind(button_hash)
+        .bind(&presser)
+        .fetch_optional(pool)
+        .await?;
     Ok(late.map_or(Press::Unknown, |pairing| Press::Late(pairing.state)))
 }
 
