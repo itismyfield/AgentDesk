@@ -380,7 +380,12 @@ pub(super) async fn update_agent(
         agent.name = body.name.unwrap_or_else(|| std::mem::take(&mut agent.name));
         agent.name_ko = body.name_ko.or_else(|| agent.name_ko.take());
         agent.avatar_emoji = body.avatar_emoji.or_else(|| agent.avatar_emoji.take());
-        save_definition(tx, edit, agents::DefinitionWrite::Refresh).await?;
+        let write = if provider.is_some() {
+            agents::DefinitionWrite::SetProvider
+        } else {
+            agents::DefinitionWrite::Refresh
+        };
+        save_definition(tx, edit, write).await?;
     } else {
         tx.commit().await.map_err(database_error)?;
     }

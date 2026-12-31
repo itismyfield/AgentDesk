@@ -579,6 +579,22 @@ async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
         channel_selection(&agents.pool, id).await.unwrap(),
         Some((Claude, None))
     );
+    agents
+        .patch(AGENT, json!({"name":"Renamed"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        channel_selection(&agents.pool, id).await.unwrap(),
+        Some((Claude, None))
+    );
+    agents
+        .patch(AGENT, json!({"cli_provider":"codex"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        channel_selection(&agents.pool, id).await.unwrap(),
+        Some((Codex, Some(Claude)))
+    );
     agents.close().await;
 }
 

@@ -745,6 +745,20 @@ pub(in crate::services::chat) async fn enqueue_ordered(
     })
 }
 
+fn bot_removed(provider: &ProviderKind) -> bool {
+    crate::config_live_reload::current().is_some_and(|config| {
+        let names = crate::services::chat::agentdesk_config::agent_bot_names(&config);
+        !config.discord.bots.iter().any(|(name, bot)| {
+            let configured = bot
+                .provider
+                .as_deref()
+                .and_then(ProviderKind::from_str)
+                .unwrap_or(ProviderKind::Claude);
+            names.contains(name) && configured == *provider
+        })
+    })
+}
+
 impl SharedData {
     pub(in crate::services::chat) async fn accepts_input(&self, input: &Intervention) -> bool {
         self.accepts_author(input.author_id.get(), input.author_is_bot)
@@ -874,8 +888,18 @@ impl SharedData {
                 }
             }
             use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-            let source = self.channel_runtime(channel, &previous).await?.shared;
             let target = self.channel_runtime(channel, &next).await?.shared;
+            let source = match self.channel_runtime(channel, &previous).await {
+                Ok(runtime) => runtime.shared,
+                Err(_) if prior.is_some() && !remote && owned() && bot_removed(&previous) => {
+                    crate::db::agents::finish_switch(pool, channel.get(), &previous, &next).await?;
+                    if refresh().await? {
+                        wake = Some(target);
+                    }
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            };
             let lock = source.session_transition_locks.lock(channel);
             let _serial = lock.lock().await;
             if channel_selection(pool, channel.get()).await? != Some((next.clone(), prior.clone()))

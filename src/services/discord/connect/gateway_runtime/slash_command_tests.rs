@@ -2261,6 +2261,101 @@ async fn receiver_with_codex(pool: &sqlx::PgPool) -> (Data, Arc<status::HealthRe
     (receiver, registry)
 }
 
+async fn change_command_default(pool: &sqlx::PgPool, switching: bool) {
+    use crate::db::agents::channel_ai;
+    use crate::domain::provider::ProviderKind::Claude;
+    use crate::services::settings::startup::sync_agents_from_config_pg;
+    let id = COMMAND_CHANNEL;
+    bind_command_channel(json!({"id": id.to_string()}));
+    let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+    config.agents[0].provider = "claude".into();
+    sync_agents_from_config_pg(pool, &config.agents)
+        .await
+        .unwrap();
+    for channel in [id, id + 1] {
+        channel_ai(pool, channel, id, &Claude, None).await.unwrap();
+    }
+    config.agents = serde_json::from_value(json!([{
+        "id":"commands", "name":"commands", "provider":"codex",
+        "channels":{"codex":{"id":id.to_string()}}
+    }]))
+    .unwrap();
+    config.discord.channel_ai_switch = switching;
+    config.discord.bots = serde_json::from_value(json!({
+        "provider":{"provider":"codex"}, "provider_2":{"provider":"claude"}
+    }))
+    .unwrap();
+    crate::config_live_reload::install(config.clone());
+    sync_agents_from_config_pg(pool, &config.agents)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn default_change_finishes_when_the_previous_bot_is_gone_pg() {
+    isolated(async {
+        use crate::db::agents::channel_selection;
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        use crate::services::chat::queue::cancel_backstop_test_support::{
+            owner_wakes, set_owner_wake_for_tests,
+        };
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        change_command_default(&pool, false).await;
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let codex = command_runtime_with_registry(pool.clone(), &registry, Codex);
+        registry.register("codex".into(), codex.clone()).await;
+        let gate = crate::services::tui_o::ownership::gate("codex");
+        gate.acquired();
+        let channel = ChannelId::new(COMMAND_CHANNEL);
+        let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+        let before = owner_wakes(channel);
+        assert!(codex.transfer_waiting(channel).await.is_err());
+        assert_eq!(
+            channel_selection(&pool, COMMAND_CHANNEL).await.unwrap(),
+            Some((Codex, Some(Claude)))
+        );
+        assert_eq!(owner_wakes(channel), before);
+        let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+        config.discord.bots.remove("provider_2");
+        crate::config_live_reload::install(config);
+        assert!(codex.transfer_waiting(channel).await.unwrap());
+        assert_eq!(
+            channel_selection(&pool, COMMAND_CHANNEL).await.unwrap(),
+            Some((Codex, None))
+        );
+        assert_eq!(owner_wakes(channel), before + 1);
+        set_owner_wake_for_tests(channel, previous);
+        gate.lost();
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
+fn default_change_keeps_existing_thread_choice_only_when_switching_is_enabled_pg() {
+    isolated(async {
+        use crate::db::agents::channel_selection;
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        for switching in [true, false] {
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            change_command_default(&pool, switching).await;
+            let thread = channel_selection(&pool, COMMAND_CHANNEL + 1).await.unwrap();
+            pool.close().await;
+            db.drop().await;
+            assert_eq!(
+                thread,
+                if switching {
+                    Some((Claude, None))
+                } else {
+                    Some((Codex, Some(Claude)))
+                }
+            );
+        }
+    });
+}
+
 #[test]
 fn recorded_reply_switch_wakes_the_next_ai_without_blocking_ownership_pg() {
     isolated(async {

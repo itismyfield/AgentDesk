@@ -308,6 +308,7 @@ pub async fn begin_definition_edit_pg(
 pub enum DefinitionWrite<'a> {
     Create,
     Refresh,
+    SetProvider,
     Onboard {
         description: Option<&'a str>,
         system_prompt: Option<&'a str>,
@@ -383,7 +384,7 @@ pub async fn upsert_agent_from_config_pg(
             .filter(ProviderKind::is_supported)
         && let Some(target) =
             ProviderKind::from_str(agent.provider).filter(ProviderKind::is_supported)
-        && old != target
+        && (old != target || matches!(write, DefinitionWrite::SetProvider))
         && let Some(channel) = before.sole_channel()
         && let Ok(id) = channel.parse::<u64>()
         && id > 0
@@ -405,13 +406,55 @@ async fn change_channel_default(
     old: ProviderKind,
     target: ProviderKind,
 ) -> Result<()> {
+    set_default_selection(db, id, None, &old, &target).await?;
+    if old != target
+        && !crate::config_live_reload::current()
+            .is_some_and(|config| config.discord.channel_ai_switch)
+    {
+        let threads: Vec<String> = sqlx::query_scalar(
+            "SELECT scope_key FROM kv_meta WHERE setting_name='channel_ai'
+             AND (CASE WHEN setting_name='channel_ai' THEN value::jsonb END)->>'parent' = $1
+             ORDER BY scope_key",
+        )
+        .bind(id.to_string())
+        .fetch_all(&mut *db)
+        .await?;
+        for thread in threads {
+            if let Ok(child) = thread.parse::<u64>()
+                && child != id
+                && child != 0
+            {
+                set_default_selection(db, child, Some(id), &old, &target).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn set_default_selection(
+    db: &mut PgConnection,
+    id: u64,
+    parent: Option<u64>,
+    old: &ProviderKind,
+    target: &ProviderKind,
+) -> Result<()> {
     let key = id.to_string();
     let address = Setting("channel_ai", &key);
     let saved = address.lock_preference(db).await?;
     let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
-    let current = selection_from(&state)?.map_or(old, |s| s.0);
+    if let Some(parent) = parent
+        && (state["parent"].as_u64() != Some(parent)
+            || crate::db::dispatched_sessions::hosted_execution::external::thread_is_external_pg(
+                &mut *db, &key,
+            )
+            .await?)
+    {
+        return Ok(());
+    }
+    let selected = selection_from(&state)?;
+    let current = selected.as_ref().map_or(old, |s| &s.0);
     if current != target {
-        choose_channel_ai(&mut state, &current, &target);
+        choose_channel_ai(&mut state, current, target);
         address.put(&mut *db, &state.to_string(), true).await?;
         wake_switch_receiver(db, id).await?;
     }
