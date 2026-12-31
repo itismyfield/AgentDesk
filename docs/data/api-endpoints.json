@@ -5316,7 +5316,7 @@
         "type": "string"
       },
       "expect_text": {
-        "description": "With channel_id, require this nonblank phrase in the selected window's accessibility text before posting. In ego lite, first bring the workspace forward with task.handOff().",
+        "description": "With channel_id, require this nonblank phrase in the selected window's accessibility text before posting. Not allowed with space.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -5347,6 +5347,12 @@
       },
       "routine_wait": {
         "description": "Pending screen wait with run_id, generation and handoff_ref. Requires the server bearer token.",
+        "location": "body",
+        "required": false,
+        "type": "object"
+      },
+      "space": {
+        "description": "With channel_id, the ego lite task space to open when the user presses the button: name is the exact space name and tab is the page label, such as p1. Do not call task.handOff() first.",
         "location": "body",
         "required": false,
         "type": "object"
@@ -5402,6 +5408,21 @@
     "params": {
       "id": {
         "description": "Private handoff ID from the link returned by POST /api/handoffs.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/handoff/{id}/screen",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Prepare the handoff screen, then return where to view it. For a TailRemote card, this moves the window to the front on the node that posted the card and returns its url, with shared set when other windows are visible too. A 503 screen_failed means the screen could not be prepared. The card stays usable and agent_notified says whether the agent was asked to prepare it again. A 409 screen_in_use means another card's screen is still being viewed. For a one-window share, the response is the same JPEG as GET. Requires a direct tailnet connection. GET never moves a window.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Private handoff ID from the link on the card.",
         "location": "path",
         "required": true,
         "type": "string"
