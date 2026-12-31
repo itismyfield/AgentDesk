@@ -565,6 +565,20 @@ mod desk {
             self.request("PermissionRequest", tool, None, more, true)
         }
 
+        pub fn claude_permission(&mut self, command: &str) -> tokio::task::JoinHandle<Value> {
+            use crate::services::tui_prompt_dedupe::binding_context::{
+                PreparedIncarnation, execution_context,
+            };
+            let mut context = execution_context(self.owner.provider.as_str(), &self.nonce).unwrap();
+            context.provider = "claude".into();
+            context.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
+            let nonce = std::mem::replace(&mut self.nonce, context.execution_nonce.clone());
+            PreparedIncarnation::create(context).unwrap();
+            let asked = self.permission("Bash", json!({"tool_input":{"command":command}}));
+            self.nonce = nonce;
+            asked
+        }
+
         fn request(
             &self,
             kind: &str,

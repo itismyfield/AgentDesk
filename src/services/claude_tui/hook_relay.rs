@@ -266,6 +266,22 @@ fn worker_relay_timeout() -> Duration {
     RELAY_TIMEOUT
 }
 
+#[cfg(any(test, feature = "test-support"))]
+static PERMISSION_LIFETIME_FOR_TESTS: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_permission_lifetime_for_tests(lifetime: Duration) {
+    PERMISSION_LIFETIME_FOR_TESTS.set(lifetime).unwrap();
+}
+
+fn permission_lifetime() -> Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(lifetime) = PERMISSION_LIFETIME_FOR_TESTS.get() {
+        return *lifetime;
+    }
+    Duration::from_secs(LIFETIME)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct OrderedHookRelayRequest {
     request_id: String,
@@ -291,7 +307,8 @@ struct OrderedHookRelayResponseTarget {
 fn live_permission(endpoint: &str, provider: &str, session: &str, payload: Value) -> Option<Value> {
     use std::time::Instant;
     let start = Instant::now();
-    let end = start + Duration::from_secs(LIFETIME);
+    let end = start + permission_lifetime();
+    let expired = || (provider == "codex").then(|| decision(false));
     let started = Utc::now();
     let uuid = uuid::Uuid::new_v4();
     let wire = format!("{uuid}/{}", started.to_rfc3339());
@@ -321,7 +338,9 @@ fn live_permission(endpoint: &str, provider: &str, session: &str, payload: Value
     let mut refusals = 0;
     loop {
         let sent = Instant::now();
-        let timeout = end.checked_duration_since(sent)?;
+        let Some(timeout) = end.checked_duration_since(sent) else {
+            return expired();
+        };
         request.request_id = uuid::Uuid::new_v4().to_string();
         request.published_at = Utc::now();
         request.delivery_deadline = request.published_at
@@ -360,7 +379,7 @@ fn live_permission(endpoint: &str, provider: &str, session: &str, payload: Value
         refusals += 1;
         let delay = too_early::delay(refusals);
         if Instant::now() + delay >= end.min(lost + Duration::from_secs(90)) {
-            return None;
+            return expired();
         }
         std::thread::sleep(delay);
     }

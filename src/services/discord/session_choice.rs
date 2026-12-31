@@ -1496,9 +1496,12 @@ impl Worker {
             }),
         };
         let channel = self.channel.into();
-        if let Some((nonce, request)) =
-            hook_server::permission(self.channel, self.preferred.as_deref())
-            && let Some(run) = admitted_execution(&self.shared, &self.provider, channel, None).await
+        if let Some((nonce, request)) = hook_server::permission(
+            self.provider.as_str(),
+            self.channel,
+            self.preferred.as_deref(),
+        ) && let Some(run) =
+            admitted_execution(&self.shared, &self.provider, channel, None).await
             && run.execution_nonce == nonce
             && run.location.is_some()
             && run.external().is_none()

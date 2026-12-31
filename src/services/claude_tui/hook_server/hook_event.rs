@@ -288,6 +288,7 @@ pub fn permission_channels(provider: &str) -> Vec<u64> {
 }
 
 pub fn permission(
+    provider: &str,
     channel: u64,
     preferred: Option<&str>,
 ) -> Option<(String, (u64, String, ChoiceRequest))> {
@@ -295,7 +296,7 @@ pub fn permission(
     let (&seq, p) = requests
         .live
         .iter()
-        .filter(|(_, p)| p.channel == channel)
+        .filter(|(_, p)| p.provider == provider && p.channel == channel)
         .min_by_key(|(_, p)| Some(p.id.as_str()) != preferred)?;
     Some((p.nonce.clone(), (seq, p.id.clone(), p.question.clone())))
 }

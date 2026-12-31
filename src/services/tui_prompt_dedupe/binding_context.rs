@@ -1,4 +1,5 @@
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
+use crate::services::claude_tui::hook_server::relay_receipts::LIFETIME as PERMISSION_LIFETIME;
 use crate::services::session_host;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
@@ -399,9 +400,20 @@ fn sweep(provider: &str, now: DateTime<Utc>, budget: usize) {
     let Ok(entries) = fs::read_dir(parent) else {
         return;
     };
-    let mut paths: Vec<_> = entries
-        .flatten()
-        .map(|e| e.path())
+    let expired_key = |p: &PathBuf| {
+        let lifetime = chrono::Duration::seconds(PERMISSION_LIFETIME as i64);
+        p.extension().is_some_and(|e| e == "key")
+            && fs::metadata(p)
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| now.signed_duration_since(DateTime::<Utc>::from(at)) > lifetime)
+    };
+    let (keys, files): (Vec<_>, Vec<_>) =
+        entries.flatten().map(|e| e.path()).partition(expired_key);
+    for key in keys {
+        let _ = fs::remove_file(key);
+    }
+    let mut paths: Vec<_> = files
+        .into_iter()
         .filter(|p| p.extension().is_some_and(|e| e == "json") || context_temp(p))
         .collect();
     paths.sort();
@@ -529,6 +541,12 @@ pub mod tests {
     fn binding_context_tmp_sweep_preserves_live_writers_and_uncertain_evidence() {
         let (_root, _env) = fixture();
         let p = prepared();
+        let key = p.path.with_extension("request.key");
+        fs::write(&key, [0; 32]).unwrap();
+        sweep("claude", Utc::now(), 128);
+        assert!(key.exists(), "a waiting permission still needs its key");
+        sweep("claude", Utc::now() + chrono::Duration::days(2), 128);
+        assert!(!key.exists() && p.path.exists());
         let temp = p
             .path
             .with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
