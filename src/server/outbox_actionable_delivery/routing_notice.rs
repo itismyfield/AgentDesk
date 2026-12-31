@@ -7,7 +7,9 @@ use crate::services::turn_summary_line::{INTERRUPTED_TITLE, NEW_CHAT_TITLE, UNCO
 
 pub(super) const UNRESOLVED: &str = "409 Conflict";
 
-pub(super) fn notice_title(row: &PendingMessageOutboxRow) -> Option<String> {
+pub(super) fn notice(row: &PendingMessageOutboxRow) -> Option<(String, &str)> {
+    let body = row.content.as_str();
+    let routine = |name: &str| format!("{name} · <t:{}:t>", row.claimed_at.timestamp());
     let session = row.session_key.as_deref().unwrap_or_default();
     let origin = session
         .strip_prefix("tui_o:")
@@ -34,18 +36,18 @@ pub(super) fn notice_title(row: &PendingMessageOutboxRow) -> Option<String> {
             }
         }
         ("system", "project_done") => "프로젝트 완료",
-        ("routine-runtime", "routine_paused" | "routine_paused_stale") => "예약 작업 멈춤",
+        ("routine-runtime", "routine_paused" | "routine_paused_stale") => {
+            return Some((routine("예약 작업 멈춤"), body));
+        }
         ("routine-runtime", "routine_run_attention" | "routine_consecutive_failures") => {
-            "예약 작업 확인"
+            let header = body.strip_prefix("### ").and_then(|s| s.split_once('\n'));
+            let (name, body) = header.unwrap_or(("예약 작업 확인", body));
+            return Some((routine(name), body));
         }
         ("lifecycle_notifier", "effort.restart_interrupted") => "설정 적용 중",
         _ => return None,
     };
-    Some(if row.source == "routine-runtime" {
-        format!("{title} · <t:{}:t>", row.claimed_at.timestamp())
-    } else {
-        title.to_owned()
-    })
+    Some((title.to_owned(), body))
 }
 
 pub(super) async fn deliver(
@@ -85,7 +87,7 @@ pub(super) async fn deliver(
     let content =
         crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&event.content);
     use crate::services::chat::outbound::send_gate::post_routing_notice;
-    let title = notice_title(row);
+    let (title, _) = notice(row).unzip();
     let title = title.as_deref();
     let message_id =
         match post_routing_notice(registry, channel, &content, &event.bot, &nonce, title).await {
@@ -339,7 +341,7 @@ pub(super) async fn deliver_owned(
         }
     }
     let parts = crate::domain::message_split::mailbox_parts(&row.content);
-    let title = notice_title(row);
+    let (title, _) = notice(row).unzip();
     let title = title.as_deref().filter(|_| parts.len() == 1);
     for (index, part) in parts.into_iter().enumerate().skip(owner.confirmed.len()) {
         let http =

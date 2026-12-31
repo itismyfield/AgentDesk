@@ -358,7 +358,9 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
             .await
             .unwrap();
     assert_eq!(cards.len(), 1, "{cards:?}");
-    assert!(cards[0].contains("‘알림’") && !cards[0].contains("stretch now"));
+    assert!(
+        cards[0].starts_with("### 알림\n실행에 실패했어요.\n") && !cards[0].contains("stretch now")
+    );
     let port = PromptInputProbe::new(
         Arc::new(Http::new("test")),
         ("claude", PROMPT_CLAUDE, false),
@@ -1192,7 +1194,11 @@ async fn thread_prompt_lands(
             let [card] = cards.as_slice() else {
                 panic!("expected one failure card: {cards:?}");
             };
-            assert!(card.contains("‘알림’") && !card.contains("Check the weather"));
+            assert!(
+                card.starts_with("### 알림\n실행에 실패했어요.\n")
+                    && !card.contains("Check the weather")
+                    && (original.name == "알림" || !card.contains(original.name.as_str()))
+            );
             assert_eq!(
                 card.contains("이 채널에 다시 켜 달라고 쓰면 돼요."),
                 auto_pause
