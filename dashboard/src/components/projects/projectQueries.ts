@@ -106,7 +106,7 @@ export const boardOptions = (client: QueryClient, id: string) => queryOptions({
   queryKey: boardKey(id),
   queryFn: ({ signal }) => readBoard(client, id, signal),
   ...LIVE,
-  refetchInterval: whileMoving<Board>(({ items }) => items),
+  refetchInterval: (query) => afterFailure(query) || (query.state.data?.items.some(isMoving) || client.getQueryData<Project>(projectKey(id))?.control === "stopping" ? MOVING_RECHECK_MS : false),
 });
 
 export async function readMoreFinished(client: QueryClient, id: string): Promise<void> {

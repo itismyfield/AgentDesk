@@ -14,7 +14,7 @@ mod direct;
 
 const PARENT: u64 = 4242;
 
-async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
+pub(super) async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
     use crate::services::cluster::node_registry::force_kill::Authority;
 
     let now = Utc::now().timestamp_millis();
