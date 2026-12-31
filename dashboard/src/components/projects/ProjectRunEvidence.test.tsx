@@ -111,6 +111,17 @@ it("opens only the selected stage and reads its commit and public events without
   expect(calls.filter((call) => call.includes("project-runs"))).toEqual(["GET /api/project-runs/make"]);
 });
 
+it("shows the saved assignment reason only for the selected run", async () => {
+  const why = "배정 규칙이 Codex를 골랐어요";
+  respond = (id) => ({ ...run(id), evidence: id === "make" ? { assignment_reason: why } : {} });
+  await show("make");
+  await expand();
+  expect(container.textContent).toContain(why);
+  await show("verify");
+  await expand();
+  expect(container.textContent).not.toContain(why);
+});
+
 it("keeps the retry verdict, observed model and log when an earlier verifier replies late", async () => {
   let release!: () => void;
   const hold = new Promise<void>((resolve) => { release = resolve; });

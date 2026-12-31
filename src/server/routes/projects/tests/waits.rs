@@ -2817,6 +2817,7 @@ async fn project_wait_owner_keeps_time_across_full_seats_and_reports_only_action
             let slot = runs::Seat {
                 only: None,
                 seat,
+                pick: None,
                 load: &|_, _, by| {
                     if i == 0 && by.provider == "claude" {
                         Err(WaitReason::AgentRunsFull)
