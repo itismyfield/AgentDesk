@@ -89,7 +89,10 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
     };
     let (label, color, default_action) = card_status(state);
     let stage = request_stage_label(state);
-    let label = if stage == label || label.ends_with("대기") || !state["done"].is_null() {
+    let label = if stage == label
+        || label.ends_with("대기")
+        || request_stage(state) == Some(RequestStage::Processed)
+    {
         label.to_owned()
     } else {
         format!("{stage} · {label}")
@@ -742,5 +745,28 @@ impl DelegationControl for Loopback {
             return Ok(Value::Null);
         }
         Ok(result.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_card_preserves_last_request_stage() {
+        let origin = DelegationOrigin::parse("dlg:7340920:0123456789abcdef:worker").unwrap();
+        let render = |stage: RequestStage| {
+            let state = json!({
+                "title":"위임 · 점검", "start":10, "done":75, "phase":"cancelled",
+                "card":{"id":"121","guild":999}, "progress_step":stage as i64
+            });
+            let payload = card(Some(&origin), 103, &state);
+            let text = &payload["components"][0]["components"][0]["content"];
+            text.as_str().unwrap().to_owned()
+        };
+        let waiting = render(RequestStage::Queued);
+        let started = render(RequestStage::Read);
+        assert!(waiting.contains("중단") && started.contains("중단"));
+        assert_ne!(waiting, started);
     }
 }

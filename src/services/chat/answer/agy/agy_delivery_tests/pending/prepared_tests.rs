@@ -89,6 +89,11 @@ while IFS= read -r line; do
           done
           printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
           continue ;;
+        *runs-silently*)
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call","toolCallId":"call","title":"pwd","kind":"execute","status":"in_progress"}}}\n' "$sid"
+          while [ -s "${0%/*}/hold" ]; do sleep 0.01; done
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call_update","toolCallId":"call","status":"completed"}}}\n' "$sid"
+          say 'after the command' ;;
         *pauses*)
           say 'before the pause'
           while [ -s "${0%/*}/hold" ]; do sleep 0.01; done
@@ -131,6 +136,12 @@ def say(text, kind="agent_message_chunk"):
 def answer(text):
     if text.startswith("recall"):
         say("previous: " + (order(session) or "empty"))
+    elif text == "runs-silently":
+        update("tool_call", toolCallId="call", title="pwd", kind="execute", status="in_progress")
+        while order("hold"):
+            time.sleep(0.01)
+        update("tool_call_update", toolCallId="call", status="completed")
+        say("after the command")
     elif text.startswith("pauses"):
         if text == "pauses until hangup":
             import signal
@@ -1009,7 +1020,7 @@ fn a_running_delegation_reads_as_started_before_its_turn_ends_pg() {
         assert_eq!(stage().await, "queued");
         let hold = rig.root.join("hold");
         std::fs::write(&hold, "silence").unwrap();
-        let request = rig.request("pauses");
+        let request = rig.request("runs-silently");
         let placement = rig.prepare(&request).await.unwrap();
         let started = async {
             while stage().await != "read" {
