@@ -212,7 +212,32 @@ pub(super) struct Notice {
     pub(super) agent: String,
     pub(super) id: String,
     pub(super) timestamp_ms: i64,
-    pub(super) text: String,
+    #[serde(flatten)]
+    pub(super) body: Body,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Body {
+    Text(String),
+    Form(Form),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Form {
+    Widget,
+    UserForm,
+}
+
+impl Body {
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Form(Form::Widget) => "선택·확인 양식: 개인 정보가 있어 앱에만 남겼어요",
+            Self::Form(Form::UserForm) => "입력 양식: 개인 정보가 있어 앱에만 남겼어요",
+        }
+    }
 }
 
 pub(super) struct Feed {
@@ -245,15 +270,16 @@ pub(super) async fn publish_notices(
 ) -> Result<(), Error> {
     for (feed, start) in feeds.iter().zip(starts) {
         for notice in notices.iter().filter(|notice| notice.agent == feed.agent) {
+            let text = notice.body.text();
             let key = format!("{}:{}", feed.scope, notice.id);
             let id = Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes());
             if notice.timestamp_ms < start.timestamp_millis()
-                || matches!(notice.text.trim(), "204" | "새 일 없음")
+                || matches!(text.trim(), "204" | "새 일 없음")
                 || handled.contains(&id)
             {
                 continue;
             }
-            match store::publish(pool, &feed.scope, &feed.target, id, &notice.text).await {
+            match store::publish(pool, &feed.scope, &feed.target, id, text).await {
                 Ok(()) => (),
                 Err(Error::Busy) => break,
                 Err(Error::Storage) => return Err(Error::Storage),

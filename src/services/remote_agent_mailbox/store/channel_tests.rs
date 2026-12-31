@@ -295,7 +295,7 @@ async fn scoped_publication_once_pg() {
 
 #[tokio::test]
 async fn grok_notices_start_at_enable_and_survive_restart_once_pg() {
-    use crate::services::remote_agent_mailbox::grokbot::{Feed, Notice, publish_notices};
+    use crate::services::remote_agent_mailbox::grokbot::{Body, Feed, Notice, publish_notices};
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let feed = |agent: &str, channel_id| Feed {
@@ -315,12 +315,14 @@ async fn grok_notices_start_at_enable_and_survive_restart_once_pg() {
         agent: agent.into(),
         id: id.into(),
         timestamp_ms,
-        text: text.into(),
+        body: Body::Text(text.into()),
     };
+    let form = serde_json::json!({"agent":"first","id":"form:x","timestampMs":start + 2,"form":"user-form"});
     let mut notices = vec![
         notice("first", "a", start - 1, "before enabling"),
         notice("first", "b", start + 1, "one"),
         notice("first", "c", start + 1, "two"),
+        serde_json::from_value(form).unwrap(),
         notice("first", "d", start + 2, "204"),
         notice("first", "e", start + 2, "새 일 없음"),
         notice(
@@ -341,6 +343,7 @@ async fn grok_notices_start_at_enable_and_survive_restart_once_pg() {
     let expected = [
         (21, "one"),
         (21, "two"),
+        (21, "입력 양식: 개인 정보가 있어 앱에만 남겼어요"),
         (22, "204 found"),
         (21, "while down"),
     ]
