@@ -118,12 +118,13 @@ def changed_tests(ci, head, tests):
 
 def _main_run_lines(ci, repo, failed, run):
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
-        if subprocess.run(["gh", "run", "download", str(run["id"]), "--repo", repo, "--pattern", "nextest-worker-*",
-                           "--dir", directory], capture_output=True, timeout=60).returncode:
+        if subprocess.run(["gh", "run", "download", str(run["id"]), "--repo", repo, "--dir", directory,
+                           "--pattern", "nextest-worker-*", "--pattern", "nextest-reused"],
+                          capture_output=True, timeout=60).returncode:
             return []
         return [f"- main 에서도 {'실패' if outcome == 'failed' else '재시도 통과'}: `{' '.join(test)}` · "
                 f"[{run['created_at']}]({run['html_url']})"
-                for report in sorted(Path(directory).glob("*/junit.xml"))
+                for report in sorted(Path(directory).glob("**/junit.xml"))
                 for test, outcome, attempts, *_ in ci._reported_cases(report)
                 if test in failed and (outcome == "failed" or attempts > 1)]
 
