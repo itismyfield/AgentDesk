@@ -424,12 +424,19 @@ async fn publish_card(
                 }
                 dispatch_channel_files(http, id, json!(rendered.message), files).await?
             };
-            if controls || resend.is_some() {
+            let required = controls || resend.is_some();
+            if required || !surface.tables().is_empty() {
                 let parent = (parent != id).then_some(parent.get());
                 let at = (id.get(), parent, message.id.get());
-                let inserted =
-                    cards::publish(pool, token, at, (agent, provider), surface.snapshot());
-                if !matches!(inserted.await, Ok(true)) {
+                let inserted = cards::record_publication(
+                    pool,
+                    token,
+                    at,
+                    (agent, provider),
+                    surface.snapshot(),
+                    required,
+                );
+                if !matches!(inserted.await, Ok(true)) && required {
                     if resend.is_none()
                         && let Ok(closed) = surface.card(token, 0, Phase::Disabled)
                     {

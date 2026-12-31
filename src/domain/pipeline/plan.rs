@@ -160,6 +160,7 @@ impl Plan {
 
 impl Case {
     pub fn plan(&mut self, desk: &Desk) -> Plan {
+        self.adopt_merge();
         let mut board = self.apply();
         let stopped = |run: &Run| run.ended(Outcome::Stopped) && run.revoked_at.is_none();
         let failed = self.runs.iter().any(stopped);

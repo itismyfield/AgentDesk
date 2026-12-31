@@ -153,7 +153,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return Ok(ledger.reply_to(serial));
         }
         let (coord, can_reply) = match &piece.reply {
-            Some(ReplyRef::At(coord) | ReplyRef::Progress(Some(coord))) => (coord, true),
+            Some(
+                ReplyRef::At(coord)
+                | ReplyRef::Progress(Some(coord))
+                | ReplyRef::Answer(Some(coord), _),
+            ) => (coord, true),
             Some(ReplyRef::Thinking(Some(coord), _)) => (coord, false),
             Some(ReplyRef::Fixed(anchor)) => return Ok(Some(*anchor)),
             _ => return Ok(None),
