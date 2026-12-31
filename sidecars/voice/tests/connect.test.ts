@@ -1976,6 +1976,12 @@ test('voice_plural_receipts_and_current_job_are_answered_without_restarting_work
   await f.poll()
   await f.drain()
   assert.doesNotMatch(f.played.slice(before).join(' '), /회의록은 두 개야|일정은 세 개야/)
+  for (const question of ['맡긴 거 전부 어떻게 됐어?', '그럼 둘 다 어떻게 됐어?', '방금 맡긴 거 모두 어떻게 됐어?', '지금까지 나온 결과 전부 어떻게 됐어?', '그럼 회의록 검색이랑 일정 검색 둘 다 어떻게 됐어?']) {
+    before = f.played.length
+    await f.say(question)
+    await f.drain()
+    assert.match(f.played.slice(before).join(' '), /회의록은 두 개야.*일정은 세 개야/s, question)
+  }
   Object.assign(f.state, { answer: 'chat' })
   before = f.played.length
   await f.say('모두 결과 알려 줘')
