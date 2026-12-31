@@ -85,7 +85,7 @@ mod scenario {
         instance_id: &'static str,
         channel: u64,
         first_sent: std::sync::OnceLock<chrono::DateTime<chrono::Utc>>,
-        database: SmokeDatabase,
+        pub(super) database: SmokeDatabase,
         pub(crate) mock: DiscordMockState,
         origin: String,
         health_url: String,
