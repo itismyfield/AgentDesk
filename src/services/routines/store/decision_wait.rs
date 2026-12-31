@@ -4,7 +4,7 @@ use sqlx::PgExecutor;
 use super::*;
 use crate::db::decisions::discussion::{Ending, end_if_decided};
 use crate::db::decisions::requests::{NewRequest, Scope};
-use crate::domain::decision_options;
+use crate::domain::decision_options::{self, Recipient};
 use crate::services::routines::action::DecisionAsk;
 
 const REJECT: &str = "reject";
@@ -14,11 +14,18 @@ pub(super) async fn decision_answer<'e>(
     run_id: &str,
 ) -> Result<Option<Value>> {
     let answer = sqlx::query_scalar(
-        "SELECT asked.result_json -> 'decision' FROM routine_runs me
+        "SELECT jsonb_build_object('option_key', o.option_key, 'label',
+                   CASE WHEN e.request_id IS NOT NULL THEN COALESCE(o.label, '모두 제외') END)
+                || (asked.result_json -> 'decision')
+         FROM routine_runs me
          JOIN routine_runs asked ON asked.routine_id = me.routine_id
           AND asked.started_at < me.started_at
           AND asked.decision_request_id IS NOT NULL
           AND asked.status IN ('succeeded', 'skipped')
+         LEFT JOIN decision_input_events e
+           ON e.request_id = asked.decision_request_id AND e.kind = 'selection'
+         LEFT JOIN decision_options o
+           ON o.request_id = e.request_id AND o.ordinal = ANY(e.option_ordinals)
          WHERE me.id = $1
            AND NOT EXISTS (
                SELECT 1 FROM routine_runs used
@@ -58,21 +65,33 @@ impl RoutineStore {
             return Err(anyhow!("decision_post_too_long"));
         }
         let digest = |text: String| hex::encode(Sha256::digest(text));
-        let payload = json!([
-            agent_id,
-            channel_id,
-            request_ref,
-            title,
-            ask.context,
-            options
-        ]);
+        let mut payload = vec![
+            json!(agent_id),
+            json!(channel_id),
+            json!(request_ref),
+            json!(title),
+            json!(ask.context),
+            json!(options),
+        ];
+        let recipient = ask
+            .recipient
+            .as_ref()
+            .and_then(Recipient::specified)
+            .map(Recipient::value);
+        let direct = matches!(ask.recipient, Some(Recipient::Direct { .. }));
+        if let Some(recipient) = recipient {
+            payload.push(json!({ "recipient": recipient }));
+            if direct {
+                payload.push(json!({ "dm_only": true }));
+            }
+        }
         let decision = NewRequest {
             agent_id,
             logical_channel_id: channel_id,
             target_channel_id: channel_id,
             request_ref: &request_ref,
             idempotency_key: run_id,
-            payload_sha256: &digest(payload.to_string()),
+            payload_sha256: &digest(Value::Array(payload).to_string()),
             capability_sha256: &digest(Uuid::new_v4().to_string()),
             title,
             context: &ask.context,
@@ -83,9 +102,9 @@ impl RoutineStore {
             record_only: true,
             expires_at: Some(ask.expires_at),
             campaign_wait: None,
-            recipient: None,
+            recipient,
             stage_run_id: None,
-            scope: Scope::Forum,
+            scope: if direct { Scope::Dm } else { Scope::Forum },
         };
         self.pause_run(run_id, saved, last_result, Some(&decision))
             .await
@@ -126,19 +145,17 @@ impl RoutineStore {
         let Some(ending) = end_if_decided(&mut tx, id).await? else {
             return Ok(false);
         };
-        let (outcome, key, label) = match ending {
-            Ending::Chosen { key, label } if key.as_deref() == Some(REJECT) => {
-                ("rejected", key, Some(label))
-            }
-            Ending::Chosen { key, label } => ("selected", key, Some(label)),
-            Ending::PostFailed => ("post_failed", None, None),
-            Ending::Expired => ("expired", None, None),
-            Ending::Closed => ("rejected", None, None),
+        let outcome = match ending {
+            Ending::Chosen { key, .. } if key.as_deref() == Some(REJECT) => "rejected",
+            Ending::Chosen { .. } => "selected",
+            Ending::PostFailed => "post_failed",
+            Ending::Expired => "expired",
+            Ending::Closed => "rejected",
         };
         let selected = outcome == "selected";
         let reason = (!selected).then(|| format!("decision_{outcome}"));
         let mut result = json!({"decision": {
-            "source": "decision", "outcome": outcome, "option_key": key, "label": label,
+            "source": "decision", "outcome": outcome,
             "request_id": id,
         }});
         if let Some(reason) = &reason {
