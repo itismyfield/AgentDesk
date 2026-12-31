@@ -482,15 +482,9 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             continue;
         }
         if let Some(pool) = &shared.pg_pool {
-            let ready = async {
-                let state = channel_snapshot(pool, channel_id.get()).await?;
-                let planned = target.as_ref().map_or(provider, |target| &target.provider);
-                Ok::<_, anyhow::Error>(
-                    selection_from(&state)?.is_none_or(|(current, _)| &current == planned),
-                )
-            }
-            .await;
-            if !ready.is_ok_and(|ready| ready) {
+            let planned = target.as_ref().map_or(provider, |target| &target.provider);
+            let assigned = crate::db::agents::auto_channel_assignment(pool, channel_id.get()).await;
+            if !assigned.is_ok_and(|saved| saved.is_none_or(|a| &a.provider == planned)) {
                 pass.defer(context, channel_id, mid, &history, Block::Deferred);
                 break;
             }

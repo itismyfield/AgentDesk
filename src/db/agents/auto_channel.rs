@@ -94,6 +94,9 @@ pub async fn auto_channel_status(
 }
 
 pub async fn auto_channel_mode(pool: &PgPool, id: u64, parent: u64) -> Result<bool> {
+    if id == parent {
+        return Ok(channel_snapshot(pool, id).await?["auto_mode"].is_string());
+    }
     Ok(auto_channel_status(pool, id, parent).await?.0)
 }
 
@@ -124,6 +127,9 @@ pub async fn set_auto_channel_mode(
     let mut tx = pool.begin().await?;
     let (mut state, mode, _) = locked(&mut tx, id, parent).await?;
     let changed = mode.is_string() != enabled || !enabled && !state["auto_reason"].is_null();
+    if id == parent && !enabled && !changed {
+        return Ok(false);
+    }
     if enabled {
         anyhow::ensure!(
             owner(&mut tx, parent).await?.is_some(),

@@ -559,6 +559,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disabled_switch_keeps_the_configured_ai_with_and_without_auto_pg() -> Result<()> {
+        use ProviderKind::{Claude, Codex};
+        let _guard = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        crate::config_live_reload::install(crate::config::Config::default());
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        insert_agent_channels_for_tests(&pool, "fixed-solo", Some("103"), None).await;
+        update_channel(&pool, 103, |state| {
+            state["provider"] = Codex.as_str().into();
+            state["previous"] = Claude.as_str().into();
+        })
+        .await?;
+        assert!(!auto_channel_mode(&pool, 103, 103).await?);
+        assert_eq!(channel_ai(&pool, 103, 103, &Codex, None).await?, Claude);
+        assert!(!set_auto_channel_mode(&pool, 103, 103, false).await?);
+        let state = channel_snapshot(&pool, 103).await?;
+        assert_eq!(selection_from(&state)?, Some((Claude, None)));
+        assert!(state.get("auto_mode").is_none());
+        assert!(state.get("auto_reason").is_none());
+        set_auto_channel_mode(&pool, 103, 103, true).await?;
+        let AutoPlan::Pick(pick) = prepare_auto_channel(&pool, 103, 103, &Codex, None).await?
+        else {
+            panic!("expected a model choice within the configured AI")
+        };
+        assert!(pick.fixed);
+        assert_eq!(pick.provider, Claude);
+        let other = ChannelAssignment {
+            provider: Codex,
+            model: "other-model".into(),
+            effort: "high".into(),
+            reason: "selected".into(),
+        };
+        assert_eq!(pick.finish(&pool, other).await?, ConversationRoute::Stale);
+        assert_eq!(channel_ai(&pool, 103, 103, &Codex, None).await?, Claude);
+        assert!(auto_channel_assignment(&pool, 103).await?.is_none());
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn fixed_channels_can_choose_models_but_cannot_change_company_automatically_pg()
     -> Result<()> {
         use ProviderKind::{Claude, Codex};
