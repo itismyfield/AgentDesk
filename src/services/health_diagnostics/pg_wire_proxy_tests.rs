@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use tokio::sync::watch;
 #[derive(Default)]
 struct Shared {
     delay: Mutex<Duration>,
+    interrupt_commit: AtomicBool,
     stalls: Mutex<Vec<String>>,
     executions: Mutex<Vec<String>>,
     accepted: AtomicUsize,
@@ -36,6 +37,13 @@ impl PgWireProxy {
     pub async fn start(database_url: &str, delay: Duration) -> Self {
         let upstream_options: sqlx::postgres::PgConnectOptions =
             database_url.parse().expect("test database url parses");
+        Self::with_options(upstream_options, delay).await
+    }
+
+    pub async fn with_options(
+        upstream_options: sqlx::postgres::PgConnectOptions,
+        delay: Duration,
+    ) -> Self {
         let upstream = (
             upstream_options.get_host().to_owned(),
             upstream_options.get_port(),
@@ -105,6 +113,10 @@ impl PgWireProxy {
 
     pub fn set_delay(&self, delay: Duration) {
         *self.shared.delay.lock().unwrap() = delay;
+    }
+
+    pub fn interrupt_next_commit(&self) {
+        self.shared.interrupt_commit.store(true, Ordering::SeqCst);
     }
 
     pub fn stall(&self, needle: &str) {
@@ -217,6 +229,14 @@ async fn write_server(
     while let Some((due, frame, executed)) = queued.recv().await {
         tokio::time::sleep_until(due).await;
         if let Some(sql) = executed {
+            if sql
+                .trim()
+                .trim_end_matches(';')
+                .eq_ignore_ascii_case("COMMIT")
+                && shared.interrupt_commit.swap(false, Ordering::SeqCst)
+            {
+                return Err(std::io::ErrorKind::ConnectionAborted.into());
+            }
             let held = stalled(&shared, &sql);
             if held {
                 shared.held.fetch_add(1, Ordering::SeqCst);

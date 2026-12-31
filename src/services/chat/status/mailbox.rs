@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::domain::ids::ChannelId;
 
@@ -14,10 +14,24 @@ use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 use super::HealthRegistry;
 use super::recovery::ProviderMailboxState;
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MailboxExecution {
+    Alive,
+    #[default]
+    Unconfirmed,
+    Ended {
+        nonce: String,
+        revision: String,
+        token_generation: Option<String>,
+    },
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct MailboxHealthSnapshot {
     pub(super) provider: String,
     pub(super) channel_id: u64,
+    pub(super) execution: MailboxExecution,
     pub(super) has_cancel_token: bool,
     pub(super) queue_depth: usize,
     #[serde(skip)]
@@ -34,7 +48,8 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) relay_health: RelayHealthSnapshot,
 }
 
-pub(super) type PersistedQueues = BTreeMap<String, Option<BTreeMap<u64, Option<bool>>>>;
+pub(super) type HeldInputs = Option<BTreeMap<u64, Option<bool>>>;
+pub(super) type PersistedQueues = BTreeMap<String, HeldInputs>;
 
 pub(super) fn queue_holds_input(
     held: Option<&BTreeMap<u64, Option<bool>>>,

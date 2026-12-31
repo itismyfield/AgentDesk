@@ -692,7 +692,6 @@ mod profile_filter_tests {
         Check, CheckGroup, DoctorOptions, DoctorProfile, HealthSnapshot, RunContext,
         check_mailbox_consistency, doctor_profile_includes_check,
     };
-    use serde_json::json;
 
     #[test]
     fn doctor_uses_shared_program_readiness() {
@@ -918,17 +917,7 @@ mod profile_filter_tests {
     fn mailbox_consistency_findings_use_provider_runtime_group() {
         let snapshot = HealthSnapshot {
             base: "http://localhost:8787".to_string(),
-            body: Some(json!({
-                "global_active": 0,
-                "mailboxes": [{
-                    "channel_id": 42,
-                    "has_cancel_token": true,
-                    "queue_depth": 0,
-                    "watcher_attached": false,
-                    "tmux_present": false,
-                    "process_present": false
-                }]
-            })),
+            body: Some(super::observation_tests::fixture()),
             error: None,
             failure: None,
         };
