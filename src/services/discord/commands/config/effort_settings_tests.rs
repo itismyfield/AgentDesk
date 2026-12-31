@@ -130,10 +130,10 @@ fn fixture(provider: ProviderKind, check: impl FnOnce(&Arc<SharedData>, ChannelI
 
 fn on_hosted(channel: ChannelId) -> impl Sized {
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    (crate::config::session_hosts::force_for_test(
-        Some(&local),
-        &[(channel.get(), &local)],
-    ),)
+    (
+        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)])
+            .with_screen(),
+    )
 }
 
 #[test]
@@ -449,7 +449,8 @@ fn hosted_claude_offers_and_saves_ultra_for_a_supported_model() {
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
         let _hosts =
-            crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]);
+            crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)])
+                .with_screen();
         let command = tempfile::tempdir().unwrap();
         let cli = stand_in(command.path(), &answer(true, true, true));
         let _bin =

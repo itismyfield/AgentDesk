@@ -341,6 +341,7 @@ pub(super) async fn bind(
     }
     let moved = TerminalMove {
         provider: provider.as_str().into(),
+        was_screen: false,
         host: host.as_str().into(),
         resume: Some(intent),
         mode: None,

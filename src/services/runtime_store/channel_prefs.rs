@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
 use crate::db::postgres::shared_config::{self, Setting};
-use crate::domain::host_observation::EffortResume;
 use crate::services::session_host::terminal_choice::{
     Mode, Range, Restored, changes, end_switch, install_ranges, restored, switch_mode,
 };
@@ -120,16 +119,7 @@ pub(crate) async fn restore_surfaces<F: Future<Output = Result<Restored, String>
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TerminalMove {
-    #[serde(default)]
-    pub provider: String,
-    pub host: String,
-    pub resume: Option<EffortResume>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<Mode>,
-}
-
+pub type TerminalMove = crate::services::session_host::terminal_choice::Moving<String>;
 pub type SavedMove = Result<TerminalMove, String>;
 
 pub async fn terminal_moves(pool: &PgPool) -> Result<Vec<(u64, SavedMove)>, String> {

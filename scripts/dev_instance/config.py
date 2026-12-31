@@ -364,7 +364,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "id": channel,
             "provider": provider,
             "auth_profile": f"test-{provider}",
-            "runtime": "tui",
             "peer_agents": peers,
             "workspace": str(root / "home/workspaces" / provider),
             **CHANNEL_MODELS[provider],
@@ -423,7 +422,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         "agents": list(agents.values()),
         "workspaces": workspaces,
         "providers": {
-            provider: {"runtime": "tui", "transcript_homes": []}
+            provider: {"transcript_homes": []}
             for provider in PROVIDERS
         },
         "data": {"dir": str(root / "data")},

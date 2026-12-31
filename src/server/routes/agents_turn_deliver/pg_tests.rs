@@ -1212,6 +1212,10 @@ async fn target_and_author_gates_run_at_the_route_boundary_pg() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let (cc, cdx) = (6_245_101_u64, 6_245_102_u64);
+    let _screen = crate::config::session_hosts::screen_test_support::Screen::new([
+        (cc, "claude"),
+        (cdx, "codex"),
+    ]);
     let (cc_id, cdx_id) = (cc.to_string(), cdx.to_string());
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "deliver-agent", Some(&cc_id), Some(&cdx_id)).await;

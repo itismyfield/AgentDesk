@@ -61,6 +61,7 @@ pub fn begin_for(
         resume,
         mode,
         provider,
+        was_screen: false,
     };
     changing().switching.insert(channel, moving);
 }

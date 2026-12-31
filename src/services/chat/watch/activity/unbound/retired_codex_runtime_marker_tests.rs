@@ -54,7 +54,7 @@ impl RetiredCodex {
         agent.provider = "codex".into();
         let channel = agent.channels.get("claude").unwrap().clone();
         agent.channels = crate::config::AgentChannels::new().with("codex", channel);
-        let hosts = crate::config::session_hosts::force_config_for_test(&rig.config);
+        let hosts = crate::config::session_hosts::force_config_for_test(&rig.config).with_screen();
         crate::config_live_reload::install(rig.config.clone());
         std::fs::write(
             crate::runtime_layout::config_file_path(rig.root.path()),
@@ -138,7 +138,7 @@ impl RetiredCodex {
             self.core.kind(),
             cores,
         );
-        crate::config::session_hosts::force_config_for_test(&config)
+        crate::config::session_hosts::force_config_for_test(&config).with_screen()
     }
 
     async fn current(&self) -> HostedRecord {
@@ -338,7 +338,7 @@ async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker
         HerdrCore,
         &[&fixture.core],
     );
-    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config).with_screen();
     let rig = &mut fixture.rig;
     let _relation = force_relation_for_test(id, Relation::Child { parent });
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);

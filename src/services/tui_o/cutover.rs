@@ -463,8 +463,30 @@ pub mod test_override {
         BootChannels::validate(&config).unwrap()
     }
 
+    use crate::config::session_hosts::screen_test_support::Screen;
+
     pub struct ChannelsGuard {
         previous: Option<BootChannels>,
+        screen: Option<Screen>,
+    }
+
+    impl ChannelsGuard {
+        pub fn with_screen(mut self) -> Self {
+            self.screen = CHANNELS.with(|cell| {
+                let channels = cell.borrow();
+                let boot = channels.as_ref()?;
+                let bindings = boot.output_channels().into_iter().filter_map(|id| {
+                    let provider = match boot.kind(id)? {
+                        RuntimeHandoffKind::ClaudeTui => "claude",
+                        RuntimeHandoffKind::CodexTui => "codex",
+                        _ => return None,
+                    };
+                    Some((id, provider))
+                });
+                Some(Screen::new(bindings))
+            });
+            self
+        }
     }
 
     pub fn force_channels(channels: &[(u64, RuntimeHandoffKind)]) -> ChannelsGuard {
@@ -506,6 +528,7 @@ pub mod test_override {
         super::install_relation();
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
+            screen: None,
         }
     }
 

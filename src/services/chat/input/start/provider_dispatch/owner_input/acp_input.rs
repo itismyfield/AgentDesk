@@ -250,10 +250,26 @@ impl OwnerTurn {
                 return self.finish_claim(QueueOwner::cancel_claimed_locally).await;
             }
             OwnedEnd::SetupFailed(reason) => {
+                use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED};
+                let problem = match reason.as_str() {
+                    MISSING_ADAPTER | "고정 버전 통신 프로그램을 설치하고 초기화를 확인하세요." => {
+                        Some("adapter_missing")
+                    }
+                    crate::services::agy_acp::RESTRICTED_TOOLS => Some("restricted_tools"),
+                    NODE_REQUIRED | "Node.js 22 이상이 필요해요." => Some("node_required"),
+                    "agy recorded placement has another provider"
+                    | "this provider has no recorded ACP launch"
+                    | "no official protocol" => Some("unsupported_provider"),
+                    why if why.contains("CLI not found") => Some("cli_missing"),
+                    why if why.contains(" CLI ") && why.contains("이상이 필요해요") => {
+                        Some("cli_version")
+                    }
+                    _ => None,
+                };
                 let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
                 let entered = self.mailbox.v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    owner.enter_retry_wait_claimed((&front, number), RetryCause::AcpSetup, now)
+                    owner.retry_claimed((&front, number), RetryCause::AcpSetup, now, problem)
                 });
                 if let Err(error) = entered.await {
                     tracing::warn!(message_id = self.claim.front().1.message_id, %error, "agy setup retry not recorded");
