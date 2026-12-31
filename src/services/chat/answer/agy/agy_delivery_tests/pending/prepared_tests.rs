@@ -120,7 +120,11 @@ def at(name):
     return os.path.join(root, name)
 
 def order(name):
-    return open(at(name)).read() if os.path.exists(at(name)) else ""
+    try:
+        with open(at(name)) as kept:
+            return kept.read()
+    except FileNotFoundError:
+        return ""
 
 def send(**frame):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **frame}) + "\n")
