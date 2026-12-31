@@ -12,10 +12,10 @@ code=0
 env -u GH_TOKEN python3 scripts/ci/nextest_ci.py run-worker --plan "$nextest_dir/plan/plan.json" \
   --config "$nextest_dir/plan/worker-$worker.toml" --record "$result_dir" \
   --extract-to "$RUNNER_TEMP/nextest-extract" || code=$?
-if [ "$code" = 100 ] && python3 scripts/ci/nextest_base_rerun.py "$worker"; then
-  code=0
-fi
 end="$(date +%s)"
+if [ "$code" = 100 ]; then
+  python3 scripts/ci/nextest_ci.py main-history --record "$result_dir" || true
+fi
 printf 'Nextest worker %s on %s (%s) took %ss\n' \
   "$worker" "${RUNNER_NAME:-local}" "${RUNNER_ENVIRONMENT:-local}" "$((end - start))"
 if [ "$phase" = scope ]; then
