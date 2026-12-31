@@ -3,6 +3,18 @@ use axum::{Json, Router, routing::post};
 use serde_json::Value;
 
 const MESSAGES: &[(&str, bool)] = &[
+    ("key=a2bC", false),
+    ("Key: 1234", false),
+    ("Key: ab_4", false),
+    ("key: A!@b", false),
+    ("key는 a2bC 야", false),
+    ("계정: demo / a2bC", false),
+    ("ID/PW: demo / abcd", false),
+    ("admin / a2bC 로 로그인해줘", false),
+    ("비번은 a2bC", false),
+    ("패스워드 : a2bC", false),
+    ("Pw를 a2bC 로 바꿔줘", false),
+    ("Pw 를 a2bC 로 바꿔줘", false),
     ("비밀번호가 abcd 야", false),
     ("비밀번호를 1234 로 바꿔줘", false),
     ("비밀 번호는 abcd", false),
@@ -82,6 +94,9 @@ const MESSAGES: &[(&str, bool)] = &[
     ("토큰 갱신 방법 알려 줘", true),
     ("비밀번호 저장 위치 알려 줘", true),
     ("- key: channel_id 를 씁니다", true),
+    ("key 단어의 뜻 알려줘", true),
+    ("로그인 화면 / 회원 가입 화면 비교", true),
+    ("alpha / beta 선택", true),
     ("auth: 실패한 이유", true),
     ("bypass 변경 abc123 의 author 확인", true),
     ("토큰 사용량 보여 줘", true),
@@ -114,7 +129,7 @@ async fn answer(Json(body): Json<Value>) -> Json<Value> {
                 MESSAGES
                     .iter()
                     .any(|&(input, send)| send && message == input),
-                "{message}"
+                "unexpected first message"
             );
             "하"
         } else {
@@ -162,12 +177,13 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
         .map(|&(input, send)| ("ch-work", input, send));
     for (agent, input, send) in cases.chain([
         ("family", "private-marker", false),
+        ("life", "private-marker", false),
         ("ch-work", long.as_str(), false),
         ("ch-work", distant.as_str(), false),
     ]) {
         let (level, task) = difficulty(&gate, agent, input).await.unwrap();
-        assert_eq!(level, if send { "하" } else { "중" }, "{input}");
-        assert_eq!(task.as_deref(), send.then_some(input), "{input}");
+        assert_eq!(level, if send { "하" } else { "중" });
+        assert!(task.as_deref() == send.then_some(input));
     }
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("models");
@@ -190,23 +206,29 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
     );
     #[cfg(unix)]
     {
+        let path = dir.path().join("chat.py");
         let script = r#"import json, sys
-assert sys.argv[1:] == ["chat", "중"]
+assert sys.argv[1:] in (["chat", "중"], ["chat", "하"])
 request = json.load(sys.stdin)
 assert set(request) == {"task", "candidates"}
-assert request["task"] is None
-assert "private" + "-marker" not in json.dumps(request)
+assert request["task"] == ("간단한 요약" if sys.argv[2] == "하" else None)
+assert "private-marker" not in json.dumps(request)
 assert request["candidates"]
 print(json.dumps(request["candidates"][0]))"#;
-        let command = ["python3", "-c", script].map(str::to_owned);
-        for (agent, input) in [
-            ("family", "private-marker"),
-            ("ch-work", "private-marker 비밀번호가 abcd 야"),
-            ("ch-work", "private-marker 패스워드가 1234 야"),
+        std::fs::write(&path, script).unwrap();
+        let command = ["python3", path.to_str().unwrap()].map(str::to_owned);
+        for (agent, input, send) in [
+            ("family", "private-marker", false),
+            ("life", "private-marker", false),
+            ("ch-work", "private-marker 비밀번호가 abcd 야", false),
+            ("ch-work", "private-marker 패스워드가 1234 야", false),
+            ("ch-work", "private-marker key=a2bC", false),
+            ("ch-work", "private-marker 계정: demo / a2bC", false),
+            ("ch-work", "간단한 요약", true),
         ] {
             let (level, task) = difficulty(&gate, agent, input).await.unwrap();
-            assert_eq!(level, "중");
-            assert!(task.is_none());
+            assert_eq!(level, if send { "하" } else { "중" });
+            assert!(task.as_deref() == send.then_some(input));
             let result = assign(
                 &gate,
                 &command,
@@ -243,6 +265,72 @@ print(json.dumps(request["candidates"][0]))"#;
     .await
     .unwrap();
     assert_eq!(result, ["claude", "sonnet", "low"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn missing_invalid_or_late_decision_keeps_usual_model_within_five_seconds() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route(
+            "/empty",
+            post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/invalid",
+            post(|| async {
+                Json(json!({"answers":{"q":{"type":"choice","choice":"unknown","confidence":1.0}}}))
+            }),
+        )
+        .route(
+            "/late",
+            post(|body: Json<Value>| async {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                answer(body).await
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let usual = ChannelAssignment {
+        provider: ProviderKind::Claude,
+        model: "sonnet".into(),
+        effort: "low".into(),
+        reason: String::new(),
+    };
+    for (mode, expected) in [
+        ("empty", "no_decision"),
+        ("invalid", "no_decision"),
+        ("late", "deadline"),
+    ] {
+        let gate = DecisionGate::for_test(
+            Default::default(),
+            [Some("model-routing-test"), None],
+            format!("http://{addr}/{mode}"),
+        );
+        let start = Instant::now();
+        let selected = select_or_usual(
+            std::future::ready(usual.clone()),
+            async {
+                let (difficulty, _) = difficulty(&gate, "ch-work", "간단한 요약").await?;
+                Ok(Selection {
+                    provider: ProviderKind::Claude,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                    difficulty,
+                })
+            },
+            start + CHOICE_BUDGET,
+        )
+        .await;
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            selected,
+            ChannelAssignment {
+                reason: expected.into(),
+                ..usual.clone()
+            }
+        );
+    }
     server.abort();
 }
 

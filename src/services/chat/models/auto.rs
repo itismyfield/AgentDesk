@@ -37,6 +37,7 @@ pub struct Selection {
 const API: Scope = Scope {
     feature: Feature::Api,
 };
+const CHOICE_BUDGET: Duration = Duration::from_millis(3900);
 
 pub fn available() -> bool {
     gate().is_some()
@@ -63,7 +64,7 @@ fn sensitive_message(text: &str) -> bool {
         Regex::new(concat!(
             r"(?i)(?:비밀[\s_-]*번호|비번|암호|패스워드|",
             r"(?:^|[^a-z0-9])(?:pw|pwd|pass|password|passwd|passphrase))",
-            r#"(?:(?:은|는|이|가|을|를)\s*[:=]?\s*|\s*['"`]?\s*[:=]\s*|\s+)"#,
+            r#"(?:\s*[은는이가을를]\s*[:=]?\s*|\s*['"`]?\s*[:=]\s*|\s+)"#,
             r#"['"`]?[!-~]{4,}"#,
         ))
         .unwrap()
@@ -78,6 +79,17 @@ fn sensitive_message(text: &str) -> bool {
         ))
         .unwrap()
     });
+    static KEY_OR_LOGIN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r#"(?i)(?:^|[^a-z0-9_-])key['"]?\s*(?:"#,
+            r#"(?:[은는이가을를]\s*[:=]?|=)\s*['"]?[!-~]{4,}|"#,
+            r#":\s*(?:['"][!-~]{4,}|[!-~]*[0-9][!-~]*|[!-~&&[^_]]{4,}(?:\s|$)))|"#,
+            r"(?:계정|아이디|\b(?:account|user(?:name)?|id)\b)\s*[:=]?\s*",
+            r"[\w.@-]+\s*[/：:]\s*[!-~]{4,}|",
+            r"[\w.@-]+\s*/\s*[!-~]{4,}\s*(?:로\s*)?(?:로그인|접속|log\s*in\b)",
+        ))
+        .unwrap()
+    });
     static WEBHOOK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)https?://(?:hooks\.slack\.com/services/[^/\s]+/[^/\s]+|",
@@ -89,6 +101,7 @@ fn sensitive_message(text: &str) -> bool {
         || WEBHOOK.is_match(text)
         || PASSWORD_VALUE.is_match(text)
         || ASSIGNED_VALUE.is_match(text)
+        || KEY_OR_LOGIN.is_match(text)
         || LABEL.is_match(text)
             && text.split(|c: char| !c.is_ascii_graphic()).any(|part| {
                 part.len() >= 6
@@ -576,6 +589,26 @@ async fn eligible_providers(
     .collect()
 }
 
+async fn select_or_usual(
+    usual: impl Future<Output = ChannelAssignment>,
+    choice: impl Future<Output = Result<Selection, Fallback>>,
+    deadline: Instant,
+) -> ChannelAssignment {
+    let (mut assignment, selected) = tokio::join!(usual, timeout_at(deadline, choice));
+    match selected.unwrap_or(Err(Fallback::Deadline)) {
+        Ok(selected) => ChannelAssignment {
+            provider: selected.provider,
+            model: selected.model,
+            effort: selected.effort,
+            reason: format!("selected:{}", selected.difficulty),
+        },
+        Err(failure) => {
+            assignment.reason = reason(failure).into();
+            assignment
+        }
+    }
+}
+
 pub async fn resolve_conversation(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
@@ -586,7 +619,7 @@ pub async fn resolve_conversation(
     }
     let now = Instant::now();
     let deadline = now + Duration::from_secs(5);
-    let choice_deadline = now + Duration::from_millis(3900);
+    let choice_deadline = now + CHOICE_BUDGET;
     let retry_at = now + Duration::from_millis(4625);
     let channel = input.channel.get();
     let parent = input.parent.get();
@@ -715,25 +748,12 @@ pub async fn resolve_conversation(
         }
         Ok(selected)
     };
-    let (mut assignment, selected) = tokio::join!(
+    let assignment = select_or_usual(
         usual_assignment(registry, &input, &provider, fallback_deadline),
-        async {
-            timeout_at(choice_deadline, try_choice)
-                .await
-                .unwrap_or(Err(Fallback::Deadline))
-        }
-    );
-    match selected {
-        Ok(selected) => {
-            assignment = ChannelAssignment {
-                provider: selected.provider,
-                model: selected.model,
-                effort: selected.effort,
-                reason: format!("selected:{}", selected.difficulty),
-            }
-        }
-        Err(failure) => assignment.reason = reason(failure).into(),
-    }
+        try_choice,
+        choice_deadline,
+    )
+    .await;
     if !receiver_owned(&input) {
         if !matches!(
             timeout_at(
