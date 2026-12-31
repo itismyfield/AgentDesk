@@ -501,9 +501,8 @@ pub(super) async fn auto_continue(
         interaction: None,
         automatic: Some((input, turn.session, notice)),
     };
-    let enabled = bound(&ProviderKind::Claude);
     let pool = shared.pg_pool.clone()?;
-    let token = accept(&pool, t, "claude", None, enabled)
+    let token = accept(&pool, t, "claude", None, bound)
         .await
         .inspect_err(|error| tracing::warn!(%error, "automatic continuation unavailable"))
         .ok()??;
@@ -1173,8 +1172,7 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
         return Ok(press(id.to_owned(), source).await.map_err(Refusal)?);
     }
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    let enabled = bound;
-    let Some(token) = accept(pool, i, data.provider.as_str(), Some((http, data)), enabled).await?
+    let Some(token) = accept(pool, i, data.provider.as_str(), Some((http, data)), bound).await?
     else {
         return Ok(false);
     };
