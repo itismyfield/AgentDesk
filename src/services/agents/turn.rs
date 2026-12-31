@@ -1,7 +1,9 @@
 use super::query::{AgentQueryLookupError, pg_timestamp_to_rfc3339};
 use serde::Serialize;
+use serde_json::Value;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
+use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
@@ -10,6 +12,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedState,
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
+use crate::db::session_status::{IDLE, TURN_ACTIVE};
 use crate::services::session_activity::SessionActivityResolver;
 
 #[derive(Debug, Clone)]
@@ -120,7 +123,7 @@ impl AgentTurnSessionRow {
     ) -> AgentTurnSession {
         let mut effective =
             resolver.resolve(self.raw_status.as_deref(), self.last_heartbeat.as_deref());
-        effective.apply_presence(self.raw_status.as_deref(), busy);
+        effective.apply_current_presence(busy);
         AgentTurnSession {
             session_key: self.session_key,
             provider: self.provider,
@@ -201,34 +204,52 @@ pub async fn load_agent_turn_status_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
     turn_busy: fn(Option<&str>) -> Option<bool>,
-) -> Result<(AgentTurnStatus, AgentChannelBindings), AgentQueryLookupError> {
+    turn_presence: fn(&AgentChannelBindings, &str) -> (Option<u64>, Value),
+) -> Result<(AgentTurnStatus, Value), AgentQueryLookupError> {
     let started = Instant::now();
     let bindings = load_agent_channel_bindings_pg(pool, agent_id)
         .await?
         .ok_or(AgentQueryLookupError::AgentNotFound)?;
     let raw = load_agent_turn_rows_pg(pool, agent_id).await?;
+    let (primary, presence) = turn_presence(&bindings, agent_id);
+    let primary_busy = match presence["activity"].as_str() {
+        Some("busy") => Some(true),
+        Some("idle") => Some(false),
+        _ => None,
+    };
+    let mut channel_activity = HashMap::from([(primary, primary_busy)]);
     let mut resolver = SessionActivityResolver::new();
     let sessions = raw
         .iter()
         .map(|raw| {
             let row = AgentTurnSessionRow::from_pg(raw, agent_id)?;
-            let busy = turn_busy(
-                row.thread_channel_id
-                    .as_deref()
-                    .or(raw.try_get("channel_id").ok()),
-            );
-            Ok(row.resolve(&mut resolver, busy))
+            let channel = [row.thread_channel_id.as_deref(), raw.try_get("channel_id")?]
+                .into_iter()
+                .flatten()
+                .map(|id| id.trim())
+                .find(|id| !id.is_empty());
+            let id = match channel {
+                Some(id) => id.parse::<u64>().ok(),
+                None => primary,
+            };
+            let busy = channel_activity
+                .entry(id)
+                .or_insert_with(|| turn_busy(channel));
+            let session = row.resolve(&mut resolver, *busy);
+            if session.effective_status == TURN_ACTIVE {
+                *busy = None;
+            }
+            Ok(session)
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
-    let session = select_agent_turn_session(&sessions);
-    let status = build_agent_turn_status(agent_id, session, &sessions);
+    let status = build_agent_turn_status(agent_id, &sessions, primary_busy == Some(true));
     tracing::debug!(
         agent_id,
         session_rows = raw.len(),
         total_ms = started.elapsed().as_millis() as u64,
         "agent turn status lookup"
     );
-    Ok((status, bindings))
+    Ok((status, presence))
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -246,7 +267,7 @@ pub struct AgentTurnStatus {
     current_tool_line: Option<String>,
     prev_tool_status: Option<String>,
     tool_events: Vec<TurnToolEvent>,
-    tool_count: usize,
+    tool_count: Option<usize>,
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     host_unsupported: Option<String>,
@@ -267,12 +288,23 @@ struct ActiveAgentSession {
 
 fn build_agent_turn_status(
     agent_id: &str,
-    session: Option<AgentTurnSession>,
     sessions: &[AgentTurnSession],
+    primary_busy: bool,
 ) -> AgentTurnStatus {
+    let active = sessions.iter().find(|s| s.effective_status == TURN_ACTIVE);
+    let (status, session) = if primary_busy || active.is_some() {
+        (TURN_ACTIVE, active.cloned())
+    } else {
+        let session = select_agent_turn_session(sessions);
+        let status = session
+            .as_ref()
+            .filter(|s| s.is_working)
+            .map_or(IDLE, |s| s.effective_status);
+        (status, session)
+    };
     let mut payload = AgentTurnStatus {
         agent_id: agent_id.to_string(),
-        status: "idle",
+        status,
         started_at: None,
         updated_at: None,
         session_key: None,
@@ -283,7 +315,7 @@ fn build_agent_turn_status(
         current_tool_line: None,
         prev_tool_status: None,
         tool_events: Vec::new(),
-        tool_count: 0,
+        tool_count: None,
         host_unsupported: None,
         active_sessions: sessions
             .iter()
@@ -308,12 +340,6 @@ fn build_agent_turn_status(
     payload.thread_channel_id = session.thread_channel_id;
     payload.last_heartbeat = session.last_heartbeat;
     payload.host_unsupported = session.host_unsupported;
-    if !session.is_working {
-        return payload;
-    }
-
-    payload.status = session.effective_status;
-    payload.started_at = session.created_at;
     payload
 }
 
