@@ -27,7 +27,7 @@ pub(super) async fn unmet(
         "WITH same AS (
              SELECT uid, COALESCE(pinned_spec->'acceptance', acceptance) AS acceptance
              FROM project_items
-             WHERE eval IS NULL AND (uid = $1 OR repo = $2 AND issue_number = $3)),
+             WHERE uid = $1 OR (eval IS NULL AND repo = $2 AND issue_number = $3)),
          matched AS (
              SELECT r.item_uid, r.id, r.stage_id, r.input, r.executor, r.reserved_at,
                     r.settled_at, v.definition, want.criterion, r.outcome,
