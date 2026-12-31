@@ -847,7 +847,6 @@ pub async fn resolve_channel_ai(
         );
         let key = parent.to_string();
         let provider = match owners.as_slice() {
-            // A generic channel ID alone cannot override the validated Discord receiver.
             [owner] => owner.provider_for_binding(|id| id == key, || None),
             _ => None,
         }

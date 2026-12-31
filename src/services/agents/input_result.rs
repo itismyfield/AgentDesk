@@ -85,7 +85,6 @@ pub fn origin_channels(
 ) -> Vec<OriginChannel> {
     use ProviderKind::{Antigravity, Claude, Codex};
     let mut seen = std::collections::HashSet::new();
-    // A previously accepted input can still be in another provider's queue.
     let channels = bindings.all_channels();
     let fixed = (channels.len() > 1).then_some(bindings);
     let bound = match delegated {
