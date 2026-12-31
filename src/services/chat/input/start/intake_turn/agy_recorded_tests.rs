@@ -439,7 +439,6 @@ async fn unlaunched_front(state: Front, bound: bool) {
         input::replay_admission::discord_input,
         make_shared_data_for_tests_with_storage,
         queue::input_owner::drive,
-        status::HealthRegistry,
     };
     use crate::services::cluster::intake_router_hook::owner_record::{
         custody, input_start::admit_source,
@@ -726,7 +725,7 @@ fn received_by_acp(root: &std::path::Path, text: &str) -> usize {
 
 fn acp_launch(
     channel: ChannelId,
-    root: std::path::PathBuf,
+    root: PathBuf,
 ) -> Box<dyn FnOnce(super::super::OwnerTurn, &str) -> Result<(), String>> {
     Box::new(move |owner, text| {
         let next = acp_launch(channel, root.clone());
