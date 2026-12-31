@@ -202,6 +202,7 @@ pub(crate) async fn hold_while_schema_ahead<P, S, SFut>(
         "  ✖ schema ahead of binary: {detail}; holding without exit until {} is replaced ({SCHEMA_AHEAD_HOLD_ENV}=0 in the launchd environment exits instead after a restart)",
         watch.path.display()
     );
+    super::dcserver::follow_held_binary(&watch.path);
     let mut polls: u64 = 0;
     loop {
         sleep(SCHEMA_AHEAD_POLL).await;

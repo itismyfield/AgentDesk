@@ -165,6 +165,14 @@ fn request_wsl_follow() -> Result<(), String> {
     }
 }
 
+pub(super) fn follow_held_binary(path: &Path) {
+    if wsl_follow_root().is_some_and(|root| root.join("bin/agentdesk") == path)
+        && let Err(error) = request_wsl_follow()
+    {
+        eprintln!("  ⚠ {error}");
+    }
+}
+
 pub(super) fn check_wsl_restart() -> Result<(), String> {
     let Some(root) = wsl_follow_root() else {
         return Ok(());
@@ -628,11 +636,6 @@ pub fn handle_dcserver(token: Option<String>) {
                 }
                 Err(failure) => {
                     if let (true, Some(watch)) = (failure.schema_ahead, exe_watch.as_ref()) {
-                        if wsl_follow_root().is_some()
-                            && let Err(error) = request_wsl_follow()
-                        {
-                            eprintln!("  ⚠ {error}");
-                        }
                         crate::cli::dcserver_pg_bootstrap::hold_while_schema_ahead(
                             watch,
                             &failure.last_error,
