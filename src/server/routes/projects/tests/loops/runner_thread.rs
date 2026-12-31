@@ -534,6 +534,7 @@ async fn resume_thread(fault: Option<StartFault>) {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[1]["evidence"]["thread_id"], thread);
         assert_eq!(runs[1]["outcome"], "errored");
+        assert!(runs[1]["evidence"]["turn_id"].is_null());
         assert_eq!(
             runs[1]["evidence"]["error"],
             "스레드의 답변 게시 기록을 초기화하지 못해 세 번 시도한 뒤 멈췄습니다."
@@ -593,15 +594,24 @@ async fn resume_thread(fault: Option<StartFault>) {
     );
     let received = poll_within(
         async || {
-            let line = std::fs::read_to_string(root.join("claude.started"))
-                .map_err(|e| format!("{e}: {}", runs[1]["evidence"]["error"]))?;
+            let line =
+                std::fs::read_to_string(root.join("claude.started")).map_err(|e| e.to_string())?;
             serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
         },
         WAIT_CAP,
         "Claude process start",
     )
-    .await
-    .unwrap();
+    .await;
+    let received = match received {
+        Ok(request) => request,
+        Err(error) => {
+            let run = &world.runs(&item).await[1];
+            panic!(
+                "{error}, state={}, outcome={}, reason={}",
+                run["state"], run["outcome"], run["evidence"]["error"]
+            )
+        }
+    };
     assert_eq!(received["method"], "initialize");
     if matches!(fault, Some(StartFault::Login)) {
         poll_within(

@@ -2036,9 +2036,11 @@ async fn project_session_failure_rechecks_login_and_starts_the_live_account_pg()
         let runs = item_runs(&world, "code", "fix").await;
         assert_eq!(runs.len(), 1 + usize::from(cached));
         if cached {
+            assert_eq!(runs[0]["executor"]["provider"], "claude");
             assert_eq!(runs[0]["outcome"], "not_started");
             assert!(runs[0]["started_at"].is_null());
         }
+        assert_eq!(runs.last().unwrap()["executor"]["provider"], turn.provider);
         for run in &runs {
             let thread = run["evidence"]["thread_id"]
                 .as_str()
