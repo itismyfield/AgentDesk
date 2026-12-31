@@ -7960,7 +7960,7 @@
         "type": "string"
       },
       "input": {
-        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository whose paths overlap do not start making stages together.",
+        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository whose paths overlap do not start making stages together. When a deployed fix for the same issue left the same criterion open, `input.repeat_reason` must say why it failed before a new item starts, including its first design stage. After two such deployments, implementation requires a new design reviewed by another AI.",
         "location": "body",
         "required": false,
         "type": "object"

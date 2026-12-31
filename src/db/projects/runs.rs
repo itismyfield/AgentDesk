@@ -11,6 +11,7 @@ use super::error::{ProjectError, Result};
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::phases::PhaseClock;
+use super::repeats;
 use super::waiting;
 use super::{
     Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
@@ -269,7 +270,11 @@ impl Open {
             .remove(0);
         fresh.before.clone_from(&self.item);
         fresh.pin();
-        let pinned = json!({"revision": self.project.pipeline_revision, "reason": reason});
+        let mut pinned = json!({"revision": self.project.pipeline_revision, "reason": reason});
+        let old = self.item.pinned_spec.as_ref().map(|spec| &spec.acceptance);
+        if let Some(old) = old.filter(|old| **old != fresh.case.spec.acceptance) {
+            pinned["acceptance"] = json!(old);
+        }
         fresh.notes.push(("item_repinned", pinned));
         Ok(fresh)
     }
@@ -293,7 +298,11 @@ impl Open {
         };
         let open = fresh.as_mut().unwrap_or(self);
         let free = !startable || files_available(conn, open).await?;
-        let plan = open.replan_with_files(seat, free, false);
+        let repeat = match startable {
+            true => repeats::unmet(conn, &open.item, &open.case).await?,
+            false => None,
+        };
+        let plan = open.replan_with((free, repeat), seat, false);
         if let Some(fresh) = fresh {
             if plan.reserved.is_empty() {
                 self.item.status_reason = fresh.item.status_reason;
@@ -305,10 +314,15 @@ impl Open {
     }
 
     pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
-        self.replan_with_files(seat, true, true)
+        self.replan_with((true, None), seat, true)
     }
 
-    fn replan_with_files(&mut self, seat: Seat<'_>, files_available: bool, partial: bool) -> Plan {
+    fn replan_with(
+        &mut self,
+        (files_available, repeat): (bool, Option<W>),
+        seat: Seat<'_>,
+        partial: bool,
+    ) -> Plan {
         if let Some(condition) = &self.item.hold_condition {
             let until = match condition {
                 Condition::After {
@@ -333,11 +347,15 @@ impl Open {
         if self.workspace.is_none() {
             return self.wait_on_item(W::WorkspaceMissing, None, false);
         }
+        if let Some(W::RepeatReason) = repeat {
+            return self.wait_on_item(W::RepeatReason, None, partial);
+        }
         let plan = self.case.plan(&Desk {
             only: seat.only,
             seat: seat.seat && !self.blocked,
             tools_allowed: !partial && !self.blocked,
             files_available,
+            repeat,
             released: self.item.released_at.is_some(),
             load: seat.load,
             pick: seat.pick,

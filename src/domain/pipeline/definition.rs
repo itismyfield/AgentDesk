@@ -472,6 +472,10 @@ impl Stage {
         kinds.any(|kind| *kind == OutputKind::Commit)
     }
 
+    pub fn implements(&self) -> bool {
+        matches!(self.run, Work::Agent { .. }) && self.commits()
+    }
+
     pub(super) fn takes_best(&self) -> bool {
         let maker = self.maker();
         maker.is_some_and(|maker| matches!(maker.on_limit, OnLimit::Best))
