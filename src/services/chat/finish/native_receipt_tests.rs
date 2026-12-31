@@ -2636,13 +2636,19 @@ fn stopped_turn_returns_only_unread_joined_posts_in_order_pg() {
             .build()
             .unwrap()
             .block_on(async {
-                let db = TestPostgresDb::create().await;
-                let pool = db.connect_and_migrate().await;
-                for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-                    stopped_joined(&pool, &root, &rig, provider).await;
+                for restart in [false, true] {
+                    for (provider, unknown) in [
+                        (ProviderKind::Claude, false),
+                        (ProviderKind::Claude, true),
+                        (ProviderKind::Codex, false),
+                    ] {
+                        let db = TestPostgresDb::create().await;
+                        let pool = db.connect_and_migrate().await;
+                        stopped_joined(&pool, &root, &rig, provider, restart, unknown).await;
+                        pool.close().await;
+                        db.drop().await;
+                    }
                 }
-                pool.close().await;
-                db.drop().await;
             });
     });
 }
@@ -2662,6 +2668,8 @@ async fn stopped_joined(
     root: &Path,
     rig: &SessionFixture,
     provider: ProviderKind,
+    restart: bool,
+    generation_unknown: bool,
 ) {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     use crate::services::turn_orchestrator::{
@@ -2671,7 +2679,7 @@ async fn stopped_joined(
     let codex = provider == ProviderKind::Codex;
     let channel = crate::test_support::synthetic_channel_id() * 10;
     bind_channel(channel, &provider);
-    let shared = receipt_boot(pool, root, provider, 1, channel).await;
+    let mut shared = receipt_boot(pool, root, provider.clone(), 1, channel).await;
     let discord = MockDiscord::channel_with_first_post_error(channel, false).await;
     let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
     shared
@@ -2683,7 +2691,7 @@ async fn stopped_joined(
         let (target, _hosts) = running_fixture(pool, &shared, rig, channel, "fixture", None).await;
         effect_fixture_with_context(
             &shared,
-            &root.join("runtime/stop.json"),
+            &root.join(format!("runtime/stop-{channel}.json")),
             channel,
             channel + 1,
             true,
@@ -2701,7 +2709,12 @@ async fn stopped_joined(
         primary_rows(&f, false)
     };
     source.offset = file.metadata().unwrap().len();
-    for (n, body) in [(2, "already read"), (3, "first unread"), (4, "last unread")] {
+    let first = if generation_unknown {
+        "generation unknown"
+    } else {
+        "already read"
+    };
+    for (n, body) in [(2, first), (3, "first unread"), (4, "last unread")] {
         if !codex && n > 2 {
             break;
         }
@@ -2716,6 +2729,8 @@ async fn stopped_joined(
                 let row = json!({"type":"response_item","payload":{"type":"function_call","call_id":"old","name":"exec_command"}});
                 writeln!(file, "{row}").unwrap();
             }
+        } else if generation_unknown {
+            absorbed_command(&mut file, body);
         } else {
             busy_rows(&mut file, false, n, body);
         }
@@ -2731,6 +2746,29 @@ async fn stopped_joined(
         user("interrupt", "[Request interrupted by user]")
     };
     writeln!(file, "{interrupt}").unwrap();
+    if restart {
+        drop(capture);
+        drop(owner);
+        stop_shared(shared).await;
+        shared = receipt_boot(pool, root, provider, 2, channel).await;
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
+        let restored = active_owner(&shared, channel).await;
+        let mailbox = shared.mailbox(turn.channel_id);
+        let persistence = shared.queue_persistence_context(&shared.provider);
+        mailbox
+            .v2_ensure_channel(&persistence, turn.channel_id)
+            .await
+            .unwrap();
+        restored
+            .lock()
+            .await
+            .recover_no_first_keys(&mailbox)
+            .await
+            .unwrap();
+        capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}-2")), true);
+    }
     let mailbox = shared.mailbox(turn.channel_id);
     let expected = if codex {
         vec![
@@ -2745,12 +2783,10 @@ async fn stopped_joined(
             native_poll(&mut capture, &shared).await;
             let waiting = queue(&mailbox).await;
             let sent = discord.successful_requests_for(channel);
-            (waiting == expected
-                && sent
-                    .iter()
-                    .any(|r| r.contains("already read") && r.contains("다시 보내기")))
-            .then_some(())
-            .ok_or_else(|| format!("waiting {waiting:?}, notices {sent:?}"))
+            let notified = sent.iter().any(|r| r.contains(first) && r.contains("다시 보내기"));
+            (waiting == expected && notified).then_some(()).ok_or_else(|| {
+                format!("restart={restart}, input={first}, expected {expected:?}, waiting {waiting:?}, notices {sent:?}")
+            })
         },
         WAIT_CAP,
         "only unread inputs return on stop",
@@ -2759,6 +2795,18 @@ async fn stopped_joined(
     .unwrap();
     native_poll(&mut capture, &shared).await;
     assert_eq!(queue(&mailbox).await, expected);
+    let notices = discord.successful_requests_for(channel);
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|r| r.starts_with("POST ")
+                && r.contains(first)
+                && r.contains("a2c:")
+                && r.contains("다시 보내기"))
+            .count(),
+        1,
+        "{notices:?}"
+    );
     if codex {
         let (front, followers) = mailbox
             .v2_request(|slot| {
