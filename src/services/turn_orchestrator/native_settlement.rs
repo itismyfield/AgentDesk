@@ -414,7 +414,10 @@ impl ChannelSettlement {
                         Err(Refusal::OutcomeFixed)
                     };
                 }
-                let restart = debt == phase::NoKeyQueueDebt::Restart;
+                let restart = matches!(
+                    debt,
+                    phase::NoKeyQueueDebt::Restart | phase::NoKeyQueueDebt::Resumed(_)
+                );
                 let changed = if let AttemptPhase::Keyed { frame, .. }
                 | AttemptPhase::Receipted { frame, .. } = &current.phase
                 {

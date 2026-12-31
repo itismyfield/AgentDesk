@@ -69,7 +69,7 @@ use lease_release::release_active_turn_anchor;
 pub use pending_queue_persistence::v2_channels;
 pub use pending_queue_persistence::{
     PendingQueueItem, channel_queue_files_present,
-    cleanup_stale_pending_queue_tmp_files_all_tokens, joined_intervention, pending_queue_file_path,
+    cleanup_stale_pending_queue_tmp_files_all_tokens, pending_queue_file_path,
     pending_queue_item_to_intervention,
 };
 pub use pending_queue_persistence::{

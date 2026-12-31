@@ -548,6 +548,19 @@ mod tests {
         );
         let projection = AgyProjection(shared);
         let channel = ChannelId::new(8_339);
+        let mut config = crate::config::Config::default();
+        config.agents = serde_yaml::from_str(
+            "[{id: relay, name: Relay, provider: antigravity, channels: {antigravity: '8339'}}]",
+        )
+        .unwrap();
+        crate::config_live_reload::install(config);
+        let discord =
+            chat::test_fixtures::discord_http::MockDiscord::channel_with_first_post_error(
+                channel.get(),
+                false,
+            )
+            .await;
+        let _http = chat::outbound::test_rest::install(discord.http.clone());
         let stopped = 940_000_000_007_651;
         let steered = stopped + 1;
         let steered_members = [steered];
@@ -575,6 +588,10 @@ mod tests {
             .unwrap();
         };
         let source = TranscriptSource {
+            resumed: vec![(
+                stopped,
+                crate::services::tui_input::human_frame::idle("user", "7", "resumed question"),
+            )],
             typing_bot: Some("fixture".into()),
             session_key: "acp-projection".into(),
             logical_channel: channel.get(),
@@ -694,6 +711,22 @@ mod tests {
                 projection.apply(lease, Effect::ReleaseLease).await.unwrap();
                 shows_stopped(stopped).await;
                 shows_stopped(steered).await;
+                let sent = discord.successful_requests_for(channel.get());
+                assert_eq!(
+                    sent.iter()
+                        .filter(|r| r.starts_with("POST ")
+                            && r.contains("resumed question")
+                            && r.contains("다시 보내기"))
+                        .count(),
+                    1,
+                    "{sent:?}"
+                );
+                assert!(
+                    chat::mailbox_ops::mailbox_queue_snapshots(&projection.0)
+                        .await
+                        .get(&channel)
+                        .is_none_or(Vec::is_empty)
+                );
             }
         }
         pool.close().await;
@@ -710,6 +743,14 @@ mod tests {
     #[tokio::test]
     async fn codex_steers_are_judged_only_by_their_own_turn_pg() {
         codex_steers_pg("joined").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopped_codex_returns_only_the_steer_after_the_partial_reply_pg() {
+        for case in ["stopped", "streamed", "grouped"] {
+            codex_steers_pg(case).await;
+        }
     }
 
     #[cfg(unix)]
@@ -740,9 +781,11 @@ mod tests {
             case "$line" in
                 *'"initialize"'*) reply='{"agentInfo":{"name":"@agentclientprotocol/codex-acp"}}';;
                 *fixture/inject*) id=$steer; steer=; reply='{"outcome":"injected"}';;
-                *_session/steering*) [ "$1" != joined ] && { steer=$id; continue; }
+                *fixture/text*) printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"019b0a2c-7a3e-7c11-8b52-3f1e0d9c4a77","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial"}}}}'; continue;;
+                *_session/steering*) if [ "$1" = late ] || [ "$1" = retry ]; then steer=$id; continue; fi
                     reply='{"outcome":"injected"}';;
                 *session/prompt*) prompt=$id; continue;;
+                *session/cancel*) id=$prompt; reply='{"stopReason":"cancelled"}';;
                 *) [ -n "$steer" ] && printf '{"jsonrpc":"2.0","id":%s,"result":{"outcome":"promptRequired"}}\n' "$steer"
                     id=$prompt; reply='{"stopReason":"end_turn"}';;
             esac
@@ -834,7 +877,15 @@ mod tests {
         .await
         .unwrap();
         let same = human_frame::idle("lane-user", "200", "same words");
+        let grouped = answer == "grouped";
+        let stopped = matches!(answer, "stopped" | "streamed" | "grouped");
+        let other = human_frame::idle("second-user", "201", "follow-up");
         let turn = |id: &str| {
+            let end = if stopped && id == "t1" {
+                "turn_aborted"
+            } else {
+                "task_complete"
+            };
             let at = chrono::Utc::now().to_rfc3339();
             let event = |payload: Value| {
                 json!({"timestamp":at,"type":"event_msg","payload":payload}).to_string() + "\n"
@@ -847,7 +898,19 @@ mod tests {
                 event(json!({"type":"task_started","turn_id":id,"root_turn_id":id})),
                 heard("opening words"),
                 heard(&same),
-                event(json!({"type":"task_complete","turn_id":id})),
+                if stopped && !grouped {
+                    event(json!({"type":"agent_message","message":"partial reply","turn_id":id}))
+                } else {
+                    String::new()
+                },
+                if grouped {
+                    heard(&other)
+                } else if stopped {
+                    heard(&same)
+                } else {
+                    String::new()
+                },
+                event(json!({"type":end,"turn_id":id})),
             ]
             .concat()
         };
@@ -870,12 +933,38 @@ mod tests {
         };
         for &message in sent {
             let seat = active(channel.get()).unwrap();
+            let follow = grouped && message == second;
+            let same = if follow { &other } else { &same };
+            let saved = stopped.then(|| {
+                use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
+                let quote = if follow {
+                    "second quote"
+                } else {
+                    "quoted reply"
+                };
+                let reply = Some(quote.to_owned());
+                let mut input = chat::mailbox_ops::soft_input(
+                    message.into(),
+                    UserId::new(if follow { 201 } else { 200 }),
+                    if follow { "follow-up" } else { "same words" }.into(),
+                    Some(&json!({"human_input":{"origin_id":"original"}})),
+                    Some("discord"),
+                    if grouped {
+                        RetryPromptContext::raw(reply).encode()
+                    } else {
+                        reply
+                    },
+                );
+                input.has_reply_boundary = true;
+                input.pending_uploads.push("attachment".into());
+                chat::agy_delivery::projection::save_steering(channel, same, &input).unwrap()
+            });
             let offer = |id| {
                 seat.offer(
                     &pool,
                     &shared.token_hash,
                     id,
-                    same.clone(),
+                    (same.clone(), saved.clone()),
                     |act| {
                         act();
                         true
@@ -926,8 +1015,31 @@ mod tests {
                 assert_eq!(offer(message).await, expected);
             }
         }
-        let finish = (json!("finish"), "finish".to_owned());
-        send(&mut controller, finish, None, ("fixture/finish", json!({}))).await;
+        if answer == "streamed" {
+            send(
+                &mut controller,
+                (json!("text"), "text".into()),
+                None,
+                ("fixture/text", json!({})),
+            )
+            .await;
+        }
+        if stopped {
+            let cancel = (
+                json!({"kind":"recorded_cancel","prompt":2,"explicit":true}),
+                format!("cancel:{}", output::prompt_action(key)),
+            );
+            send(
+                &mut controller,
+                cancel,
+                None,
+                ("session/cancel", json!({"sessionId":THREAD})),
+            )
+            .await;
+        } else {
+            let finish = (json!("finish"), "finish".to_owned());
+            send(&mut controller, finish, None, ("fixture/finish", json!({}))).await;
+        }
         let prompt = poll_within(
             async || {
                 output::recorded_prompt(&dir, &header, key)
@@ -981,10 +1093,56 @@ mod tests {
 
         std::fs::write(path, [before, turn("t1")].concat()).unwrap();
         for _ in 0..2 {
-            assert_eq!(settled().await, ([first].into(), false, false));
+            if grouped {
+                assert_eq!(settled().await, ([].into(), false, false));
+                assert_eq!(queue(&mailbox).await.len(), 2);
+                let (front, followers) = mailbox
+                    .v2_request(|slot| {
+                        let queue = slot.as_ref().unwrap();
+                        Ok((queue.front().unwrap().1, queue.followers()))
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(front.resumed_from, Some(key.id.get()));
+                let joined = crate::services::chat::input::dispatch::joined_intervention(
+                    front,
+                    &followers,
+                    (std::time::SystemTime::now(), std::time::Instant::now()),
+                );
+                assert!(!joined.text.contains("agentdesk.retry-prompt"));
+                crate::services::codex_tui::input::plan_prompt_submit(&joined.text).unwrap();
+                let mut text = joined.text.as_str();
+                for part in [
+                    "200",
+                    "quoted reply",
+                    "same words",
+                    "201",
+                    "second quote",
+                    "follow-up",
+                ] {
+                    text = text.split_once(part).unwrap().1;
+                }
+                continue;
+            }
+            if answer == "streamed" {
+                assert_eq!(settled().await, ([first, second].into(), false, true));
+                assert!(queue(&mailbox).await.is_empty());
+                continue;
+            }
+            assert_eq!(settled().await, ([first].into(), false, stopped));
             assert!(joined(first) && !joined(second));
             let waiting = [(second, "same words".to_owned())];
             assert_eq!(queue(&mailbox).await, waiting);
+        }
+        if answer == "stopped" {
+            let queues = chat::mailbox_ops::mailbox_queue_snapshots(&shared).await;
+            let item = &queues[&channel][0];
+            assert!(item.has_reply_boundary);
+            assert_eq!(item.reply_context.as_deref(), Some("quoted reply"));
+            assert_eq!(item.pending_uploads, ["attachment"]);
+            let source = &item.source_message_queued_generations[0];
+            assert_eq!(source.origin.as_deref(), Some("discord"));
+            assert_eq!(source.origin_id.as_deref(), Some("original"));
         }
         pool.close().await;
         db.drop().await;
@@ -1122,6 +1280,7 @@ mod tests {
         let provider = ProviderKind::Antigravity;
         let channel = 8_340;
         let source = TranscriptSource {
+            resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "acp-cut".into(),
             logical_channel: channel,

@@ -81,7 +81,7 @@ pub(super) async fn wait_for_turn(
             .await?
             .ok_or("front changed")?;
         let target = (channel, seat.as_ref());
-        let offer = acp_steer::submit(shared, target, pool, item.message_id, input).await;
+        let offer = acp_steer::submit(shared, target, pool, item.message_id, (input, None)).await;
         if offer == SteeringOffer::Joined {
             mailbox
                 .v2_request(move |slot| {

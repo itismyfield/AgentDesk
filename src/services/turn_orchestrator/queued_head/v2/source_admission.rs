@@ -77,6 +77,7 @@ pub(super) fn canonical(original: &PendingQueueItem) -> serde_json::Value {
             "created_at_wall_time_ms",
             "channel_name",
             "queue_notice_claimed",
+            "resumed_from",
         ] {
             map.remove(field);
         }

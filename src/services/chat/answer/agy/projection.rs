@@ -17,16 +17,35 @@ use crate::services::chat::{
     saturating_decrement_global_active, schedule_deferred_idle_queue_kickoff,
 };
 use crate::services::tui_o::cutover::with_boot_channels;
-use crate::services::turn_orchestrator::QueuePersistenceContext;
+use crate::services::turn_orchestrator::{
+    PendingQueueItem, QueuePersistenceContext, pending_queue_item_to_intervention,
+};
 
 pub struct AgyProjection(pub Arc<SharedData>);
 
+pub fn save_steering(
+    channel: ChannelId,
+    frame: &str,
+    input: &crate::services::turn_orchestrator::Intervention,
+) -> Option<String> {
+    let item = input.pending_queue_item(channel, None, false);
+    serde_json::to_string(&(frame, item)).ok()
+}
+
+fn original(saved: String) -> (String, Option<PendingQueueItem>) {
+    match serde_json::from_str::<(String, PendingQueueItem)>(&saved) {
+        Ok((frame, input)) => (frame, Some(input)),
+        Err(_) => (saved, None),
+    }
+}
+
 impl AgyProjection {
-    async fn landed(
+    async fn returnable_inputs(
         &self,
         prompt: &RecordedPrompt,
         sent: &BTreeMap<u64, String>,
     ) -> Option<BTreeSet<u64>> {
+        let stopped = prompt.user_stopped();
         let accepted_ms = prompt.accepted_ms?;
         let (provider, id) = (self.0.provider.clone(), prompt.conversation.to_string());
         let channel = prompt.ownership().0.destination.get();
@@ -35,43 +54,9 @@ impl AgyProjection {
             let find = previous_provider_session::channel_transcript;
             let path = find(&provider, channel, &id, None)?;
             let turn = (accepted_ms, opening.as_str());
-            crate::services::codex_tui::busy_inject::landed(&path, turn, &sent)
+            crate::services::codex_tui::busy_inject::returnable_inputs(&path, turn, &sent, stopped)
         });
         read.await.ok()?
-    }
-
-    async fn requeue(
-        &self,
-        channel: impl Into<ChannelId>,
-        message: u64,
-        framed: &str,
-    ) -> Result<bool, String> {
-        use crate::services::chat::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
-        use crate::services::chat::runtime_store::dispatched;
-        use crate::services::turn_orchestrator::EnqueueRefusalReason::{
-            ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
-        };
-        let shared = &self.0;
-        let Some((author, body)) = crate::services::tui_input::human_frame::author_and_body(framed)
-        else {
-            return Ok(false);
-        };
-        let (id, author_id) = (message.into(), author.into());
-        let mut input = soft_input(id, author_id, body.into(), None, None, None);
-        let settings = shared.settings.read().await;
-        input.author_is_bot = settings.allowed_bot_ids.contains(&author.get());
-        drop(settings);
-        let (provider, channel) = (&shared.provider, channel.into());
-        dispatched::return_to_queue(provider, channel, id)?;
-        let outcome = mailbox_enqueue_intervention(shared, provider, channel, input).await;
-        if let Some(error) = outcome.persistence_error {
-            return Err(error);
-        }
-        match outcome.refusal_reason {
-            None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => Ok(true),
-            Some(SupersededByClear) => Ok(false),
-            Some(refused) => Err(refused.as_str().into()),
-        }
     }
 
     async fn give_back(
@@ -79,11 +64,55 @@ impl AgyProjection {
         pool: &sqlx::PgPool,
         prompt: &RecordedPrompt,
         message: u64,
-        framed: &str,
+        saved: String,
     ) -> Result<bool, String> {
+        use crate::services::chat::queue::input_owner::ingress::{Arrival, enqueue_ordered};
         let (key, execution) = prompt.ownership();
-        if !self.requeue(key.destination, message, framed).await? {
-            return Ok(false);
+        let (framed, saved) = original(saved);
+        use crate::services::chat::mailbox_ops::soft_input;
+        use crate::services::chat::runtime_store::dispatched;
+        use crate::services::turn_orchestrator::EnqueueRefusalReason::{
+            ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
+        };
+        let shared = &self.0;
+        let (provider, channel) = (&shared.provider, ChannelId::from(key.destination));
+        let id = message.into();
+        let input = if let Some(item) = saved {
+            if item.message_id != message || item.channel_id != Some(channel.get()) {
+                return Ok(false);
+            }
+            pending_queue_item_to_intervention(item, std::time::SystemTime::now(), Instant::now())
+        } else {
+            let Some((author, body)) =
+                crate::services::tui_input::human_frame::author_and_body(&framed)
+            else {
+                return Ok(false);
+            };
+            let mut input = soft_input(id, author.into(), body.into(), None, Some("discord"), None);
+            input.author_is_bot = shared
+                .settings
+                .read()
+                .await
+                .allowed_bot_ids
+                .contains(&author.get());
+            input
+        };
+        dispatched::return_to_queue(provider, channel, id)?;
+        let arrival = if !prompt.user_stopped() || prompt.declined.contains_key(&message) {
+            Arrival::Queued
+        } else {
+            Arrival::Returned(key.id.get())
+        };
+        let outcome = enqueue_ordered(shared, provider, channel, &input, arrival, &mut None)
+            .await
+            .ok_or("input owner unavailable")?;
+        if let Some(error) = outcome.persistence_error {
+            return Err(error);
+        }
+        match outcome.refusal_reason {
+            None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => (),
+            Some(SupersededByClear) => return Ok(false),
+            Some(refused) => return Err(refused.as_str().into()),
         }
         let retracted = steering::retract(pool, key, execution, message).await;
         retracted.map(|_| true).map_err(|error| error.to_string())
@@ -216,38 +245,42 @@ impl Projection for AgyProjection {
         let ((key, execution), completed) = (prompt.ownership(), prompt.completed());
         let pool = self.0.pg_pool.as_ref();
         let pool = pool.ok_or("agy steering pool is missing")?;
-        let members = steering::members(pool, key, execution).await;
-        let mut members = members.map_err(|error| error.to_string())?;
-        for (message, text) in &prompt.declined {
-            if members.contains(&message.to_string())
-                && self.give_back(pool, prompt, *message, text).await?
-            {
-                members.retain(|id| *id != message.to_string());
-            }
-        }
-        let member = |id: &u64| members.contains(&id.to_string());
-        let mut joined: BTreeSet<u64> = prompt.steered.iter().copied().filter(member).collect();
-        let streams = self.0.provider != ProviderKind::Antigravity;
-        let mut unread = streams && !completed && !joined.is_empty();
-        let mut sent = prompt.unproven.clone();
-        sent.retain(|id, _| member(id));
-        joined.extend(sent.keys());
-        let refused = joined.len() < members.len();
-        let landed = match sent.is_empty() {
-            true => None,
-            false => self.landed(prompt, &sent).await,
+        let members: BTreeMap<_, _> = steering::screen_inputs(pool, key, execution)
+            .await
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .collect();
+        let stopped = prompt.user_stopped();
+        let candidates = if (completed || stopped) && !prompt.unproven.is_empty() {
+            self.returnable_inputs(prompt, &prompt.unproven).await
+        } else {
+            None
         };
-        for (message, text) in &sent {
-            if landed.as_ref().is_some_and(|ids| ids.contains(message)) {
+        let mut unread = false;
+        let mut joined = BTreeSet::new();
+        let mut refused = false;
+        for (message, saved) in members {
+            let codex = prompt.unproven.contains_key(&message);
+            let eligible = !codex
+                || candidates
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(&message));
+            let resume = stopped && prompt.stopped_inputs.contains(&message);
+            let missing = completed && codex && eligible;
+            if (prompt.declined.contains_key(&message)
+                || message != key.id.get() && eligible && (missing || resume))
+                && self.give_back(pool, prompt, message, saved).await?
+            {
                 continue;
             }
-            if completed && landed.is_some() && self.give_back(pool, prompt, *message, text).await?
-            {
-                joined.remove(message);
+            unread |= completed && codex && (candidates.is_none() || missing);
+            if codex || prompt.steered.contains(&message) {
+                joined.insert(message);
             } else {
-                unread = true;
+                refused = true;
             }
         }
+        unread |= !completed && !joined.is_empty() && self.0.provider != ProviderKind::Antigravity;
         Ok(SteeredInputs {
             joined,
             refused,
@@ -381,7 +414,12 @@ impl Projection for AgyProjection {
                 return Err("agy completion transcript was not stored".into());
             }
         }
-        if !steered.is_empty() && (stopped || outcome == crate::db::turns::TerminalOutcome::Failed)
+        let resumed = source
+            .filter(|_| stopped)
+            .map_or(&[][..], |s| s.resumed.as_slice());
+        if !resumed.is_empty()
+            || !steered.is_empty()
+                && (stopped || outcome == crate::db::turns::TerminalOutcome::Failed)
         {
             use crate::services::chat::queue::retained_notice::{ResendInput, excerpt};
             use crate::services::tui_input::human_frame::author_and_body;
@@ -389,10 +427,11 @@ impl Projection for AgyProjection {
                 .await
                 .map_err(|error| error.to_string())?;
             let mut failure = None;
-            for (message, original) in originals {
-                if !steered.contains(&message) {
-                    continue;
-                }
+            let joined = originals
+                .into_iter()
+                .filter(|(message, _)| steered.contains(message));
+            for (message, saved) in joined.chain(resumed.iter().cloned()) {
+                let (original, _) = original(saved);
                 let (body, input) = if let Some((author, text)) = author_and_body(&original) {
                     let bot = self
                         .0

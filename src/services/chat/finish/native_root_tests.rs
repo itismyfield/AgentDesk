@@ -720,6 +720,7 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
 const CHANNEL: u64 = 9_054_401;
 const LABEL: &str = "receipt-kickoff";
 const ORIGINAL: &str = "C 원문 그대로 전달";
+const STOP_NOTE: &str = "앞의 일은 사용자가 멈췄습니다.";
 
 struct HostedExecutionGuard(String, String);
 
@@ -989,6 +990,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     mock.allow_channel(CHANNEL);
     mock.allow_channel(CHANNEL + 10);
     mock.name_channel(CHANNEL, LABEL);
+    let posts = mock.channel_posts.clone();
     let (proxy, gateway, server) = discord_mock::start(mock).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     chat::ready_gateway_for_test(&shared, ctx);
@@ -1094,7 +1096,8 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
             .phase,
         AttemptPhase::Receipted { .. }
     ));
-    let original = queue_item(CHANNEL, message + 1, 7, 2, ORIGINAL);
+    let mut original = queue_item(CHANNEL, message + 1, 7, 2, ORIGINAL);
+    original.resumed_from = refused.then_some(message);
     let admitted = admission::AdmissionTicket::new();
     assert_eq!(
         admission::admit(&mailbox, &original, admitted.clone()).await,
@@ -1151,6 +1154,8 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let sent = rig.core.world().sessions[0].typed.clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].matches(ORIGINAL).count(), 1);
+    let (before, _) = sent[0].split_once(ORIGINAL).unwrap();
+    assert_eq!(before.matches(STOP_NOTE).count(), usize::from(refused));
     assert_eq!(rig.keys().iter().filter(|k| *k == "enter").count(), 1);
     let (c_id, c_ticket) = poll_within(
         async || {
@@ -1249,6 +1254,13 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
             .settled()
     );
     assert_eq!(rig.core.world().sessions[0].typed, sent);
+    let posts = posts.lock().unwrap().clone();
+    assert!(posts.iter().all(|(_, post)| !post.contains(STOP_NOTE)));
+    let stored: Vec<String> = sqlx::query_scalar("SELECT user_message FROM session_transcripts")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(stored.iter().all(|input| !input.contains(STOP_NOTE)));
     assert_eq!(checks(&shared, message), usize::from(!refused));
     while let Ok(event) = events.try_recv() {
         assert_ne!(event.turn_id, Some(message));
