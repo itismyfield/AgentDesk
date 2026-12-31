@@ -327,13 +327,7 @@ impl Candidate {
                 compact_percent,
             ),
             input.cwd.to_owned(),
-            match (
-                self.lane_review,
-                ToolPolicy::from_legacy_allowed_tools(input.allowed_tools),
-            ) {
-                (Some(review), ToolPolicy::ProviderDefault) => ToolPolicy::Lane { review },
-                (_, policy) => policy,
-            },
+            ToolPolicy::from_legacy_allowed_tools(input.allowed_tools),
         );
         let (kind, compact_token_limit) = (provider.clone(), input.compact_token_limit);
         let request = tokio::task::spawn_blocking(move || {
@@ -397,7 +391,7 @@ impl Candidate {
                 &self.channel.root,
                 pool,
                 (channel, self.channel.target.logical_channel()),
-                (session, &shared.token_hash),
+                (session, &shared.token_hash, self.lane_review),
                 (&request, self.planned_resume, input.resident),
                 context.clone(),
                 (&transition, gateway),

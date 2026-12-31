@@ -124,9 +124,17 @@ impl Lab {
     async fn report(&self, run: &Run, report: Value) -> (bool, Plan) {
         let token = run.evidence["token"].as_str();
         let (pool, spaces) = (&self.pool, &self.workspaces);
-        submit(pool, spaces, run.id, token, &report, ME, clean_review)
-            .await
-            .unwrap()
+        submit(
+            pool,
+            spaces,
+            run.id,
+            runs::Submission::Token(token),
+            &report,
+            ME,
+            clean_review,
+        )
+        .await
+        .unwrap()
     }
 
     async fn start(&self, uid: Uuid, stage: &str, key: &str) -> Run {

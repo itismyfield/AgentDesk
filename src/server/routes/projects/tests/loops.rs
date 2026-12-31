@@ -22,6 +22,92 @@ const MISSED: [&str; 4] = [
 ];
 
 #[tokio::test]
+async fn lane_uses_the_completed_turn_and_finishes_archiving_a_deleted_thread_pg() {
+    use crate::db::projects::events;
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+
+    let mut world = World::open().await;
+    let _repo = world.repository();
+    let head = world::git(world.tools.path().join("repo"), "rev-parse HEAD");
+    world
+        .shaped("code", thread(), |body| {
+            body["pipeline"]["stages"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(1);
+        })
+        .await;
+    let server = world.serve(SOON);
+    let item = json!({"id":"audit","title":"검토","priority":"1","body":"변경된 조건을 확인하세요.",
+        "input":{"lane":{"key":"audit","role":"review","provider":"claude","head":head}},
+        "acceptance":[{"id":"done","text":"검토 결과를 받는다."}]});
+    world.site.done("POST", "/projects/code/items", item).await;
+    let first = world.turn().await;
+    assert!(first.prompt.contains("변경된 조건을 확인하세요."));
+    assert!(!first.prompt.contains("agentdesk project"));
+    let id = first.origin.strip_prefix("project-run:").unwrap();
+    let path = format!("/project-runs/{id}");
+    let run = world.until(&path, "run", |r| r["state"] == "started").await;
+    let early = json!({"token":run["evidence"]["token"],"report":{"status":"ok"}});
+    world
+        .site
+        .send("POST", &format!("{path}/result"), early)
+        .await
+        .refused(409, "lane_turn");
+    let more = json!({"run":id,"turn":first.origin,"seq":1,"lane":"send","text":"누락된 항목도 확인하세요."});
+    world
+        .site
+        .done("POST", "/projects/code/items/audit/actions", more)
+        .await;
+    let db = world.site.pool.clone();
+    let pool = &db;
+    let finish = async |turn: &world::Turn| {
+        let receipt = TurnReceipt {
+            turn_id: &turn.origin,
+            channel_id: &turn.channel.to_string(),
+            agent_id: Some("lab-agent"),
+            provider: &turn.provider,
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &[turn.origin.clone()],
+            outcome: TerminalOutcome::Completed,
+            confirmed_at: Utc::now(),
+        };
+        record_turn_receipt(pool, &receipt).await.unwrap();
+    };
+    finish(&first).await;
+    let turn = world.turn().await;
+    assert_eq!(turn.channel, first.channel);
+    assert!(turn.prompt.contains("누락된 항목도 확인하세요."));
+    assert!(!turn.prompt.contains("agentdesk project"));
+    world.deleted.store(turn.channel, Ordering::SeqCst);
+    let output = "REVIEW_DONE\n조건을 확인했습니다.";
+    let result = json!([{"kind":"result","status":"success","content":output}]);
+    sqlx::query("INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json) VALUES ($1,$2,$3,$4)")
+        .bind(&turn.origin).bind(turn.channel.to_string()).bind(&turn.provider).bind(result)
+        .execute(pool).await.unwrap();
+    let archived = async || {
+        events::list(pool, "code", Some("lane_archived"), 0)
+            .await
+            .unwrap()
+    };
+    assert!(archived().await.is_empty());
+    finish(&turn).await;
+    let done = world.until(&path, "run", |r| r["state"] == "settled").await;
+    assert_eq!(done["verdict"]["report"]["measures"]["lane_output"], output);
+    assert_eq!(done["verdict"]["report"]["outputs"]["doc"], "REVIEW_DONE");
+    let once = async || match archived().await.len() {
+        1 => Ok(()),
+        n => Err(n.to_string()),
+    };
+    poll_within(once, WAIT_CAP, "deleted lane thread")
+        .await
+        .unwrap();
+    assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
     let mut world = World::open().await;
     let server = world.serve(FALLBACK);

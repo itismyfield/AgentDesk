@@ -544,7 +544,7 @@ impl TurnDisplay {
             picked.insert(key, label);
             if let Some(next) = questions.get(at + 1) {
                 turn.answers = Some((cause, picked));
-                turn.ask(cause, next, dialect, header.lane_review.is_some());
+                turn.ask(cause, next, dialect);
                 let _ = notify.try_send(true);
                 return Some(None);
             }
@@ -566,7 +566,7 @@ impl TurnDisplay {
         let answered = turn.answers_to(cause);
         let next = questions.iter().find(|q| !answered.contains_key(&q.key))?;
         turn.since.get_or_insert_with(chrono::Utc::now);
-        turn.ask(cause, next, dialect, header.lane_review.is_some());
+        turn.ask(cause, next, dialect);
         Some(None)
     }
 
@@ -578,9 +578,9 @@ impl TurnDisplay {
             .unwrap_or_default()
     }
 
-    fn ask(&mut self, cause: u64, asked: &Asked, dialect: Dialect, lane: bool) {
-        self.card_deadline =
-            (lane || dialect == Dialect::Claude).then(|| Instant::now() + QUESTION_SHOW_WITHIN);
+    fn ask(&mut self, cause: u64, asked: &Asked, dialect: Dialect) {
+        self.card_deadline = (self.lane_shown.is_some() || dialect == Dialect::Claude)
+            .then(|| Instant::now() + QUESTION_SHOW_WITHIN);
         self.question = Some((cause, asked.key.clone(), asked.request.clone()));
         CHOICE_REQUESTS.send_modify(|_| {});
     }

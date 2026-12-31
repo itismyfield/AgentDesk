@@ -336,16 +336,16 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
 }
 
 pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
+    let say = run.evidence["say"].as_str();
+    if let Some(role) = open.case.spec.input["lane"]["role"].as_str() {
+        let task = say.unwrap_or(&open.case.spec.body);
+        return format!(
+            "{role} 레인입니다. 사용자를 추가하거나 멘션하지 마세요.\n\n{task}\n\n결과는 파일 경로 대신 첫 줄 표지를 포함한 전문을 최종 답변으로 보내세요."
+        );
+    }
     let (id, token) = (run.id, run.evidence["token"].as_str().unwrap_or_default());
     let round = open.case.round(run);
-    let lane = open.case.spec.input.get("lane").map(|lane| format!(
-        "{} 레인입니다. 일감 본문의 지시서를 수행하고, 결과 첫 줄 표지를 포함한 전문을 제출 JSON의 measures.lane_output 문자열에 넣으세요. 사용자를 추가하거나 멘션하지 마세요.",
-        lane["role"].as_str().unwrap_or_default()
-    ));
-    let head = run.evidence["say"]
-        .as_str()
-        .or(lane.as_deref())
-        .unwrap_or("프로젝트 엔진이 맡긴 일입니다.");
+    let head = say.unwrap_or("프로젝트 엔진이 맡긴 일입니다.");
     format!(
         "{head}\n\n{} ({round}회차)\n\n\
          1. `agentdesk project run show {id}`로 할 일, 완료 기준, 입력, 떨어진 이유, 제출 형식을 읽으세요.\n\

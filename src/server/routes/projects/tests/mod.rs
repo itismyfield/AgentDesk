@@ -385,7 +385,7 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
         pool,
         &config.workspaces,
         design,
-        token,
+        runs::Submission::Token(token),
         &json!({"status":"ok","outputs":{"doc":{"text":"초안"}}}),
         "fixture",
         crate::services::git::worktree_resolver::clean_review,

@@ -927,11 +927,16 @@ async fn item_of(pool: &PgPool, run: Uuid) -> Result<Uuid> {
     uid.ok_or_else(|| missing("run", run))
 }
 
+pub enum Submission<'a> {
+    Token(Option<&'a str>),
+    Engine(&'a Run),
+}
+
 pub async fn submit(
     pool: &PgPool,
     workspaces: &Workspaces,
     id: Uuid,
-    token: Option<&str>,
+    source: Submission<'_>,
     report: &Value,
     actor: &str,
     clean_review: fn(&str, &str) -> bool,
@@ -941,8 +946,15 @@ pub async fn submit(
     let mut open = open(&mut tx, uid, false, workspaces).await?;
     let run = open.case.runs.iter().find(|run| run.id == id);
     let run = run.ok_or_else(|| missing("run", id))?;
-    let held = run.evidence[TOKEN].as_str();
-    if held.is_none() || held != token {
+    let lane = open.case.spec.input.get("lane").is_some();
+    let token = match source {
+        Submission::Engine(previous) if !lane || previous == run => {
+            previous.evidence[TOKEN].as_str()
+        }
+        Submission::Token(token) if !lane => token,
+        _ => return Err(conflict("lane_turn", "레인은 해당 턴이 끝나야 종결합니다.")),
+    };
+    if token.is_none() || run.evidence[TOKEN].as_str() != token {
         let rule = "이 실행을 맡은 쪽만 결과를 낼 수 있습니다.";
         return Err(conflict("token_mismatch", rule));
     }

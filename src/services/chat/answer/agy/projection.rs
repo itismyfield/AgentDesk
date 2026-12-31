@@ -267,14 +267,23 @@ impl Projection for AgyProjection {
                     .is_some_and(|ids| ids.contains(&message));
             let resume = stopped && prompt.stopped_inputs.contains(&message);
             let missing = completed && codex && eligible;
-            if (prompt.declined.contains_key(&message)
-                || message != key.id.get() && eligible && (missing || resume))
-                && self.give_back(pool, prompt, message, saved).await?
+            let returned = prompt.declined.contains_key(&message)
+                || message != key.id.get() && eligible && (missing || resume);
+            let seen = codex || prompt.steered.contains(&message);
+            if saved == steering::LANE_INPUT
+                && message >= crate::domain::human_input::SYNTHETIC_KEY_BASE
+                && (!seen || returned)
             {
+                steering::retract(pool, key, execution, message)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                continue;
+            }
+            if returned && self.give_back(pool, prompt, message, saved).await? {
                 continue;
             }
             unread |= completed && codex && (candidates.is_none() || missing);
-            if codex || prompt.steered.contains(&message) {
+            if seen {
                 joined.insert(message);
             } else {
                 refused = true;

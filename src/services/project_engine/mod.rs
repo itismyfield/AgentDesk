@@ -116,12 +116,14 @@ async fn submit(
     run: &Run,
     report: &Value,
 ) -> Result<Option<String>> {
-    let token = run.evidence["token"].as_str();
+    let source = runs::Submission::Engine(run);
     use crate::services::git::worktree_resolver::clean_review;
     let ws = &config.workspaces;
-    match runs::submit(pool, ws, run.id, token, report, ACTOR, clean_review).await {
+    match runs::submit(pool, ws, run.id, source, report, ACTOR, clean_review).await {
         Ok(_) => Ok(None),
-        Err(error) if error.cause == Cause::Database => Err(error.into()),
+        Err(error) if error.cause == Cause::Database || error.context["reason"] == "lane_turn" => {
+            Err(error.into())
+        }
         Err(error) => {
             let code = error.context.get("reason").and_then(Value::as_str);
             let why = format!("{}: {error}", code.unwrap_or("refused"));

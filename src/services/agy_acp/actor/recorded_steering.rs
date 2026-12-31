@@ -230,6 +230,12 @@ async fn persist(
 }
 
 impl Active {
+    pub fn lane_turn(&self, turn: &str) -> bool {
+        self.header.lane_review.is_some()
+            && crate::db::turns::discord_turn_id(self.key.destination.get(), self.primary_message())
+                == turn
+    }
+
     pub fn primary_message(&self) -> u64 {
         self.key.id.get()
     }
@@ -326,50 +332,6 @@ impl Active {
         original: String,
         admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
     ) -> SteeringOffer {
-        let result = self.send_to_turn(message, original, admit).await;
-        match result {
-            Ok(true) if self.dialect.streams() => self.judge(pool, message, STEERING_REPLY).await,
-            Ok(true) => SteeringOffer::Joined,
-            Ok(false) => self.withdraw(pool, message).await,
-            Err(error) => {
-                tracing::warn!(channel = self.key.destination.get(), %error, "agy steering prefix held");
-                SteeringOffer::Held
-            }
-        }
-    }
-
-    pub fn lane_turn(&self, turn: &str) -> bool {
-        self.header.lane_review.is_some()
-            && crate::db::turns::discord_turn_id(self.key.destination.get(), self.primary_message())
-                == turn
-    }
-
-    pub async fn steer_lane(&self, turn: &str, seq: u64, text: String) -> std::io::Result<bool> {
-        let Target::Relay(dir, _) = &self.target else {
-            return Ok(false);
-        };
-        let open = self.open.lock().await;
-        if !*open || !self.lane_turn(turn) {
-            return Ok(false);
-        }
-        let message = u64::MAX - seq;
-        let source = (dir.as_path(), &self.header, self.key);
-        if steering_outcome(source, message, std::time::Duration::ZERO).await? == Steered::Absent {
-            self.send_to_turn(message, text, |send| {
-                send();
-                true
-            })
-            .await?;
-        }
-        Ok(steering_outcome(source, message, STEERING_REPLY).await? == Steered::Joined)
-    }
-
-    async fn send_to_turn(
-        &self,
-        message: u64,
-        original: String,
-        admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
-    ) -> std::io::Result<bool> {
         let (gate, key) = (&self.gate, self.key);
         let started = AtomicBool::new(false);
         let mut submit = std::pin::pin!(async {
@@ -431,7 +393,7 @@ impl Active {
             }
         })
         .await;
-        match result {
+        let result = match result {
             Err(_) if started.load(Ordering::Relaxed) => {
                 let Target::Relay(dir, epoch) = &self.target else {
                     unreachable!()
@@ -446,6 +408,15 @@ impl Active {
             }
             Err(_) => Ok(false),
             result => result,
+        };
+        match result {
+            Ok(true) if self.dialect.streams() => self.judge(pool, message, STEERING_REPLY).await,
+            Ok(true) => SteeringOffer::Joined,
+            Ok(false) => self.withdraw(pool, message).await,
+            Err(error) => {
+                tracing::warn!(channel = self.key.destination.get(), %error, "agy steering prefix held");
+                SteeringOffer::Held
+            }
         }
     }
 }
