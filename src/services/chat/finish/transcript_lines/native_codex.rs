@@ -1,11 +1,11 @@
 use super::*;
-use crate::domain::tool_summary::{safe_section, safe_tool_summary};
+use crate::domain::tool_summary::{mask_prose, safe_section, safe_tool_summary};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::chat::subagent_events::read_complete_lines;
 use crate::services::provider_stream::codex_error_result;
 use adk_runtime::services::tui_task_card::{BACKGROUND_COMMAND, BACKGROUND_COMMAND_LABEL};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -23,9 +23,8 @@ pub struct BackgroundCommandTail {
     post_from: u64,
     completed_since_ms: i64,
     closed_turns: HashSet<String>,
-    active: Option<String>,
-    live: BTreeSet<String>,
-    interrupted: HashMap<String, BTreeSet<String>>,
+    delegations: crate::services::tui_turn_state::CodexChildren,
+    interrupted: HashSet<(String, String)>,
     children: Vec<(Option<Instant>, Value)>,
 }
 
@@ -80,6 +79,9 @@ impl BackgroundCommandTail {
     fn observe(&mut self, at: u64, line: &str) -> Option<BackgroundCompletion> {
         if !line.contains("task_")
             && !line.contains("turn_aborted")
+            && !line.contains("multi_agent_version")
+            && !line.contains("followup_task")
+            && !line.contains("send_message")
             && !line.contains("sub_agent_activity")
             && !line.contains("CommandExecution")
             && !line.contains("SubAgentActivity")
@@ -87,31 +89,23 @@ impl BackgroundCommandTail {
             return None;
         }
         let record: serde_json::Value = serde_json::from_str(line).ok()?;
+        if (at >= self.post_from
+            || matches!(
+                record["type"].as_str(),
+                Some("session_meta" | "turn_context")
+            ))
+            && let Some(running) = self.delegations.observe(&record)
+        {
+            self.interrupted.extend(running.iter().cloned());
+        }
         let payload = &record["payload"];
         if record["type"] != "event_msg" {
             return None;
         }
-        if let Some(id) = &self.active {
-            crate::services::tui_turn_state::observe_codex_children(id, &mut self.live, payload);
-        }
         let turn = tool_id(&payload["turn_id"])?;
         match payload["type"].as_str()? {
-            "task_started" => {
-                self.active = Some(turn.to_owned());
-                self.live.clear();
-            }
             "task_complete" => {
-                let _ = self.active.take_if(|id| id.as_str() == turn);
                 self.closed_turns.insert(turn.to_owned());
-            }
-            "turn_aborted"
-                if at >= self.post_from
-                    && payload["reason"] == "interrupted"
-                    && self.active.as_deref() == Some(turn)
-                    && !self.live.is_empty() =>
-            {
-                self.interrupted
-                    .insert(turn.to_owned(), std::mem::take(&mut self.live));
             }
             "item_completed"
                 if payload["item"]["type"] == "SubAgentActivity"
@@ -119,7 +113,10 @@ impl BackgroundCommandTail {
                     && payload["completed_at_ms"].as_i64()? >= self.completed_since_ms =>
             {
                 let child = tool_id(&payload["item"]["agent_thread_id"])?;
-                if self.interrupted.get_mut(turn)?.remove(child) {
+                if self
+                    .interrupted
+                    .remove(&(turn.to_owned(), child.to_owned()))
+                {
                     self.children.push((None, payload.clone()));
                 }
             }
@@ -204,11 +201,13 @@ fn child_answer(
     if end == 0 || verified && !finished {
         return Err(ErrorKind::UnexpectedEof.into());
     }
+    answer.retain(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'));
     if answer.trim().is_empty() {
         return Ok(None);
     }
     let id = format!("codex-child:{parent}:{turn}:{child}:{task}");
-    Ok(safe_section(answer.trim()).map(|answer| BackgroundCompletion::Subagent { id, answer }))
+    let answer = mask_prose(answer.trim()).replace('@', "@\u{200b}");
+    Ok(Some(BackgroundCompletion::Subagent { id, answer }))
 }
 
 fn background_completion(

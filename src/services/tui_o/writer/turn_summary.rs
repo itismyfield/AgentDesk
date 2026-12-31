@@ -18,7 +18,7 @@ use crate::services::tui_o::store::ledger::exclusion_reason::TURN_SUMMARY_REPLAC
 use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
-use crate::services::tui_turn_state::observe_codex_children;
+use crate::services::tui_turn_state::CodexChildren;
 use crate::services::turn_summary_line::{
     Footer, Model, Outcome, cancelled_with_delegation, claude_model_name, codex_terminal_notice,
     model_name, quota, recovery, reset_notice,
@@ -45,13 +45,14 @@ pub(super) struct TurnSummaryRun {
     open: Option<Turn>,
     parked: HashMap<PathBuf, Turn>,
     current_source: Option<SourceId>,
+    codex_children: CodexChildren,
     pending_codex_model: Option<(String, summary_context::CodexModel)>,
 }
 
 #[derive(Default)]
 struct Turn {
     claude_children: crate::services::claude_tui::activity::Children,
-    codex_children: BTreeSet<String>,
+    stopped_with_children: bool,
     thoughts: Thoughts,
     info: TurnInfo,
     id: Option<String>,
@@ -125,6 +126,7 @@ impl TurnSummaryRun {
             open: None,
             parked: HashMap::new(),
             current_source: None,
+            codex_children: CodexChildren::default(),
             pending_codex_model: None,
         }
     }
@@ -134,6 +136,7 @@ impl TurnSummaryRun {
             return;
         }
         self.pending_codex_model = None;
+        self.codex_children = CodexChildren::default();
         let previous = self.current_source.replace(source.clone());
         if self.provider == ShadowProvider::Claude
             && let Some(previous) = previous
@@ -324,6 +327,7 @@ impl TurnSummaryRun {
             }
             return;
         }
+        let stopped_with_children = self.codex_children.observe(value).is_some();
         if let Some((id, model, effort)) = summary_context::context(value)
             && (model.is_some() || effort.is_some())
         {
@@ -345,11 +349,11 @@ impl TurnSummaryRun {
             return;
         };
         let payload = &value["payload"];
-        if value["type"] == "event_msg"
+        if stopped_with_children
             && turn.info.source == self.current_source
-            && let Some(turn_id) = turn.id.as_deref().filter(|id| !id.is_empty())
+            && turn.id.as_deref() == payload["turn_id"].as_str()
         {
-            observe_codex_children(turn_id, &mut turn.codex_children, payload);
+            turn.stopped_with_children = true;
         }
         match payload["type"].as_str() {
             Some("error") => turn.failure = Some(FailureEvidence::Diagnostic(FailureCause::Other)),
@@ -535,9 +539,7 @@ impl TurnSummaryRun {
         if cancelled && self.provider == ShadowProvider::Codex {
             info.cancelled_notice = id.and_then(|id| stop_notice(self.channel, id));
         }
-        if cancelled
-            && (turn.claude_children.has_running_subagent()
-                || !turn.codex_children.is_empty() && value["payload"]["reason"] == "interrupted")
+        if cancelled && (turn.claude_children.has_running_subagent() || turn.stopped_with_children)
         {
             let notice = info.cancelled_notice.as_deref();
             info.cancelled_notice = Some(cancelled_with_delegation(notice, false));

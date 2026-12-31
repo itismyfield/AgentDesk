@@ -18,7 +18,7 @@ pub(crate) fn cancelled_with_delegation(notice: Option<&str>, official: bool) ->
     let detail = if official {
         "맡긴 일도 함께 멈췄어요."
     } else {
-        "맡긴 일은 계속 돌고, 끝나면 답이 와요."
+        "맡긴 일은 계속 돌고, 성공하면 답이 와요."
     };
     format!("{} {detail}", notice.unwrap_or(CANCELLED_MARK))
 }
