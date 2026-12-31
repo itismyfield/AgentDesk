@@ -481,9 +481,12 @@ async fn routine_card_terminal(
             _ => json!({"phase":"failed","failure_reason":"AI 실행을 마치지 못했어요."}),
         }));
     }
-    let run: Option<(String, bool)> = sqlx::query_as(
-        "SELECT rr.status, rr.next_retry_at IS NOT NULL OR
-          (rr.status='interrupted' AND r.status='enabled' AND r.next_due_at IS NOT NULL)
+    let run: Option<(String, bool, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT rr.status, CASE WHEN rr.status='interrupted' THEN
+            COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false)
+            AND r.status='enabled' AND r.next_due_at IS NOT NULL
+          ELSE rr.next_retry_at IS NOT NULL END,
+          CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN r.updated_at END
          FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
          WHERE rr.id=$1 OR (rr.routine_id=(SELECT routine_id FROM routine_runs WHERE id=$1)
             AND rr.run_spec->>'input_origin'=$2) ORDER BY rr.started_at DESC LIMIT 1",
@@ -493,13 +496,22 @@ async fn routine_card_terminal(
     .fetch_optional(pool)
     .await?;
     Ok(match run {
-        Some((status, false))
+        Some((status, false, paused_at))
             if matches!(status.as_str(), "failed" | "interrupted" | "skipped") =>
         {
-            let reason = if status == "interrupted" {
-                "서버가 실행을 확인하지 못했어요."
+            let reason = if let Some(paused_at) = paused_at {
+                let seconds = crate::config::snapshot()
+                    .map_or(0, |config| config.routines.failure_pause_auto_resume_secs);
+                if seconds > 0 {
+                    let resume = paused_at.timestamp().saturating_add_unsigned(seconds);
+                    format!("예약 작업이 멈췄어요. <t:{resume}:F> 이후 자동으로 다시 시작해요.")
+                } else {
+                    "예약 작업이 멈췄어요. 확인한 뒤 다시 시작해 주세요.".to_owned()
+                }
+            } else if status == "interrupted" {
+                "중간에 끊김".to_owned()
             } else {
-                "예약 실행을 시작하거나 마치지 못했어요."
+                "예약 실행을 시작하거나 마치지 못했어요.".to_owned()
             };
             Some(json!({"phase":"failed","failure_reason":reason}))
         }
@@ -539,9 +551,9 @@ pub async fn refresh_routine_cards(
             .await?;
             let result = async {
                 let post = state["post"].as_str().unwrap_or_default();
-                if !matches!(post, "prepared"|"posting"|"posted") { return Ok(false); }
+                if !matches!(post, "prepared"|"posting"|"posted") { return Ok(()); }
                 let terminal = routine_card_terminal(pool, &state).await?;
-                if post == "posted" && terminal.is_none() { return Ok(true); }
+                if post == "posted" && terminal.is_none() { return Ok(()); }
                 let field = |key: &str| state[key].as_u64().ok_or_else(|| anyhow::anyhow!("routine card address unavailable"));
                 let channel = field("channel")?;
                 let http = send_gate::original_with_parent(registry, (channel, field("guild")?, field("bot")?), false,
@@ -560,11 +572,11 @@ pub async fn refresh_routine_cards(
                     let current = adk_runtime::services::discord_http::admitted(selected.get_current_user()).await?;
                     if !bound || current.id.get() != field("bot")? {
                         save_routine_card(pool,id,json!({"post":"unknown"})).await?;
-                        return Ok(false);
+                        return Ok(());
                     }
                 }
-                let Some(message) = routine_card_post(pool, &http, id, &state).await? else { return Ok(false); };
-                let Some(terminal) = terminal else { return Ok(true); };
+                let Some(message) = routine_card_post(pool, &http, id, &state).await? else { return Ok(()); };
+                let Some(terminal) = terminal else { return Ok(()); };
                 let mut updated = state.clone();
                 for (key,value) in terminal.as_object().ok_or_else(|| anyhow::anyhow!("invalid routine terminal"))? {
                     updated[key] = value.clone();
@@ -575,15 +587,15 @@ pub async fn refresh_routine_cards(
                     Err(error) => return Err(error.into()),
                 }
                 save_routine_card(pool,id,json!({"post":"done","phase":updated["phase"],"failure_reason":updated["failure_reason"]})).await?;
-                Ok::<_,anyhow::Error>(false)
+                Ok::<_,anyhow::Error>(())
             }.await;
             lock.unlock().await?;
             result
         };
-        pending |= match tokio::time::timeout(std::time::Duration::from_secs(15), checked).await {
-            Ok(Ok(pending)) => pending,
-            _ => true,
-        };
+        pending |= !matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(15), checked).await,
+            Ok(Ok(()))
+        );
     }
     Ok(pending)
 }

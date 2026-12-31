@@ -50,6 +50,8 @@ impl RoutineDiscordLogger {
             "SELECT status, run_spec ->> 'execution_mode',
                     action = 'agent' AND result_json -> 'thread_lookup_retry' = 'true'::jsonb,
                     EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='routine_card'
+                           AND a.detail->>'post' IN ('posted','done')
+                           AND a.detail->>'message_id' IS NOT NULL
                            AND (a.detail->>'run_id' = routine_runs.id OR a.entity_id = routine_runs.run_spec->>'input_origin'))
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
