@@ -24,6 +24,7 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
         .await?;
     let current = selected.as_ref().unwrap_or(ctx.data());
     let provider = &current.provider;
+    let can_switch = current.can_switch_ai(channel_id).await.unwrap_or(false);
 
     log_command_received!(
         channel_id.get(),
@@ -39,12 +40,14 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
         provider,
         override_model.as_deref(),
         None,
+        can_switch,
     );
     let components = build_model_picker_components_from_snapshot(
         snapshot,
         channel_id,
         provider.clone(),
         override_model,
+        can_switch,
     )
     .await?;
     let posted = ctx

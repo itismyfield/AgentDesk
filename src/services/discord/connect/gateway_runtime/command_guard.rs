@@ -544,6 +544,22 @@ impl Data {
         Ok(selected)
     }
 
+    pub(in crate::services::chat) async fn can_switch_ai(
+        &self,
+        channel: ChannelId,
+    ) -> Result<bool, Error> {
+        let Some(pool) = &self.shared.pg_pool else {
+            return Ok(false);
+        };
+        let parent = session_runtime::known_thread_parent(channel).unwrap_or(channel.get());
+        Ok(crate::db::agents::channel_owner_on(pool, parent)
+            .await?
+            .map_or_else(
+                || settings::single_channel(ChannelId::new(parent)),
+                |binding| binding.all_channels().len() == 1,
+            ))
+    }
+
     pub(in crate::services::chat) async fn choose<T>(
         &self,
         channel: ChannelId,
@@ -572,13 +588,7 @@ impl Data {
         if target == &current {
             return prepare.await;
         }
-        if !crate::db::agents::channel_owner_on(pool, parent)
-            .await?
-            .map_or_else(
-                || settings::single_channel(ChannelId::new(parent)),
-                |binding| binding.all_channels().len() == 1,
-            )
-        {
+        if !self.can_switch_ai(channel).await? {
             return Err("채널 하나만 쓰는 에이전트에서 AI를 바꿀 수 있어요.".into());
         }
         let source = if current == self.provider {

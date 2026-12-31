@@ -269,11 +269,16 @@ pub(in crate::services::chat) fn build_model_picker_embed_from_snapshot(
     provider: &ProviderKind,
     pending_model: Option<&str>,
     notice: Option<&str>,
+    can_switch: bool,
 ) -> serenity::CreateEmbed {
     let lines =
         build_model_picker_summary_lines(provider, &snapshot.effective, pending_model, notice);
     serenity::CreateEmbed::new()
-        .title("AI와 모델 선택")
+        .title(if can_switch {
+            "AI와 모델 선택"
+        } else {
+            "모델 선택"
+        })
         .description(lines.join("\n"))
         .color(provider_card_color(provider))
 }
@@ -283,9 +288,10 @@ fn build_model_picker_action_rows(
     provider: &ProviderKind,
     pending_model: Option<&str>,
     snapshot: &EffectiveModelSnapshot,
+    can_switch: bool,
 ) -> Vec<serenity::CreateActionRow> {
     let mut rows = Vec::new();
-    for p in super::session::PROVIDERS {
+    for p in super::session::selectable_providers(provider, can_switch) {
         let active = &p == provider;
         let selected = pending_model.and_then(|raw| match raw.split_once('|') {
             Some((id, value)) => (id == p.as_str()).then_some(value),
@@ -354,6 +360,10 @@ fn picker_menu_ids_identify_the_provider_and_keep_the_target_channel() {
     let channel = ChannelId::new(42);
     let mut ids = std::collections::HashSet::new();
     for provider in super::session::PROVIDERS {
+        assert!(super::session::selectable_providers(&provider, false).eq([provider.clone()]));
+        assert!(
+            super::session::selectable_providers(&provider, true).eq(super::session::PROVIDERS)
+        );
         let action = ModelPickerAction::Select(Some(provider));
         let id = action.clone().custom_id(channel);
         assert!(ids.insert(id.clone()));
@@ -375,6 +385,7 @@ pub(in crate::services::chat) async fn build_model_picker_components_from_snapsh
     target_channel_id: ChannelId,
     provider: ProviderKind,
     pending_model: Option<String>,
+    can_switch: bool,
 ) -> Result<Vec<serenity::CreateActionRow>, tokio::task::JoinError> {
     tokio::task::spawn_blocking(move || {
         build_model_picker_action_rows(
@@ -382,6 +393,7 @@ pub(in crate::services::chat) async fn build_model_picker_components_from_snapsh
             &provider,
             pending_model.as_deref(),
             &snapshot,
+            can_switch,
         )
     })
     .await

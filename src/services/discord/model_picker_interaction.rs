@@ -127,7 +127,7 @@ pub(super) async fn handle_model_picker_interaction(
     if action != ModelPickerAction::Cancel && provider != state_snapshot.provider {
         return private_followup(ctx, component, EXPIRED).await;
     }
-    let notice = match action {
+    let (notice, can_switch) = match action {
         ModelPickerAction::Select(menu) => {
             let Some(selected) = selected_string_value(&component.data.kind) else {
                 return private_followup(ctx, component, UNSUPPORTED).await;
@@ -145,6 +145,13 @@ pub(super) async fn handle_model_picker_interaction(
                 };
                 (target, value)
             };
+            let can_switch = current
+                .can_switch_ai(target_channel_id)
+                .await
+                .unwrap_or(false);
+            if !can_switch && target != provider {
+                return private_followup(ctx, component, EXPIRED).await;
+            }
             let value = if is_default_picker_value(value) {
                 value.to_owned()
             } else {
@@ -163,7 +170,10 @@ pub(super) async fn handle_model_picker_interaction(
                 state.pending_model = Some(pending_model);
                 state.updated_at = Instant::now();
             }
-            "선택을 임시로 저장했어요. 적용하려면 `저장`을 눌러 주세요."
+            (
+                "선택을 임시로 저장했어요. 적용하려면 `저장`을 눌러 주세요.",
+                can_switch,
+            )
         }
         ModelPickerAction::Submit | ModelPickerAction::Reset => {
             let reset = action == ModelPickerAction::Reset;
@@ -248,12 +258,14 @@ pub(super) async fn handle_model_picker_interaction(
         &provider,
         pending_model.as_deref(),
         Some(notice),
+        can_switch,
     );
     let components = super::actions::config::build_model_picker_components_from_snapshot(
         snapshot,
         target_channel_id,
         provider,
         pending_model,
+        can_switch,
     )
     .await?;
     component

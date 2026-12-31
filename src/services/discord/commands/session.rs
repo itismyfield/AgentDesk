@@ -16,6 +16,15 @@ use super::super::{Error, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
 pub(super) use autocomplete::PROVIDERS;
 
+pub(super) fn selectable_providers(
+    current: &ProviderKind,
+    can_switch: bool,
+) -> impl Iterator<Item = ProviderKind> + '_ {
+    PROVIDERS
+        .into_iter()
+        .filter(move |p| can_switch || p == current)
+}
+
 const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에서 이름·별칭을 확인하거나 일반 글로 세션을 연 뒤 다시 시도해 주세요.";
 
 #[doc = "이 채널에서 이전 대화를 이어갑니다"]

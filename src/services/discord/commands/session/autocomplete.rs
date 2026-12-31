@@ -37,6 +37,7 @@ pub(super) async fn autocomplete_session(
         }
         let data = ctx.data();
         let channel = ids::channel_id(ctx.channel_id());
+        let can_switch = data.can_switch_ai(channel).await.unwrap_or(false);
         let query = async |p: ProviderKind| {
             let target = data
                 .authorized_target(
@@ -53,19 +54,25 @@ pub(super) async fn autocomplete_session(
                     .into_iter()
                     .map(move |(label, id)| {
                         (
-                            format!("{} · {label}", p.display_name()),
+                            if can_switch {
+                                format!("{} · {label}", p.display_name())
+                            } else {
+                                label
+                            },
                             format!("{}|{id}", p.as_str()),
                         )
                     })
                     .enumerate(),
             )
         };
-        let mut choices: Vec<_> = futures::future::join_all(PROVIDERS.map(query))
-            .await
-            .into_iter()
-            .flatten()
-            .flatten()
-            .collect();
+        let mut choices: Vec<_> = futures::future::join_all(
+            super::selectable_providers(&data.provider, can_switch).map(query),
+        )
+        .await
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
         choices.sort_by_key(|(rank, _)| *rank);
         choices.into_iter().map(|(_, choice)| choice).collect()
     })

@@ -2332,6 +2332,8 @@ fn data_choose_before_first_message_inherits_parent_pg() {
         let parent = ChannelId::new(COMMAND_CHANNEL);
         let child = ChannelId::new(COMMAND_CHANNEL + 131);
         let prepare = || std::future::ready(Ok(()));
+        assert!(data.can_switch_ai(parent).await.unwrap());
+        assert!(!data.can_switch_ai(child).await.unwrap());
         data.choose(parent, &Codex, prepare())
             .await
             .expect("first channel choice");
@@ -2343,6 +2345,7 @@ fn data_choose_before_first_message_inherits_parent_pg() {
             .await
             .unwrap();
         remember_thread_parent(child, parent);
+        assert!(data.can_switch_ai(child).await.unwrap());
         data.choose(child, &Antigravity, prepare())
             .await
             .expect("first thread choice");
