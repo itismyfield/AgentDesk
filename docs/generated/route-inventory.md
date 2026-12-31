@@ -24,7 +24,7 @@
 | `GET` | `/api/agents/{id}/input-result` | `agents_input_result::input_result` | `src/server/routes/agents_input_result.rs:30` | `src/server/routes/domains/runtime.rs:139` |
 | `POST` | `/api/agents/{id}/message` | `agents::agent_message` | `src/server/routes/agents.rs:467` | `src/server/routes/domains/agents.rs:35` |
 | `GET` | `/api/agents/{id}/prompt-audit` | `prompt_audit::prompt` | `src/server/routes/prompt_audit.rs:87` | `src/server/routes/domains/runtime.rs:149` |
-| `POST` | `/api/agents/{id}/remote-requests` | `agents_input_result::remote_request` | `src/server/routes/agents_input_result.rs:156` | `src/server/routes/domains/runtime.rs:143` |
+| `POST` | `/api/agents/{id}/remote-requests` | `agents_input_result::remote_request` | `src/server/routes/agents_input_result.rs:163` | `src/server/routes/domains/runtime.rs:143` |
 | `GET` | `/api/agents/{id}/session-evidence` | `super::super::session_evidence::get` | `src/server/routes/session_evidence.rs:10` | `src/server/routes/domains/agents.rs:26` |
 | `GET` | `/api/agents/{id}/skills` | `agents::agent_skills` | `src/server/routes/agents.rs:138` | `src/server/routes/domains/agents.rs:37` |
 | `GET` | `/api/agents/{id}/time-split` | `telemetry_latency::time_split` | `src/server/routes/telemetry_latency.rs:187` | `src/server/routes/domains/analytics.rs:31` |
@@ -40,9 +40,9 @@
 | `GET` | `/api/audit-logs` | `analytics::audit_logs` | `src/server/routes/analytics.rs:125` | `src/server/routes/domains/analytics.rs:19` |
 | `GET` | `/api/auth/session` | `auth::get_session` | `src/server/routes/auth.rs:32` | `src/server/routes/domains/access.rs:14` |
 | `POST` | `/api/auth/ws-ticket` | `auth::issue_ws_ticket` | `src/server/routes/auth.rs:54` | `src/server/routes/domains/access.rs:17` |
-| `GET` | `/api/automations` | `queued_inputs_api::list_automations` | `src/server/routes/queued_inputs_api.rs:218` | `src/server/routes/domains/runtime.rs:96` |
-| `POST` | `/api/automations/control` | `queued_inputs_api::control_automations` | `src/server/routes/queued_inputs_api.rs:275` | `src/server/routes/domains/runtime.rs:98` |
-| `GET` | `/api/automations/inputs` | `queued_inputs_api::node_inputs` | `src/server/routes/queued_inputs_api.rs:252` | `src/server/routes/domains/runtime.rs:97` |
+| `GET` | `/api/automations` | `queued_inputs_api::list_automations` | `src/server/routes/queued_inputs_api.rs:219` | `src/server/routes/domains/runtime.rs:96` |
+| `POST` | `/api/automations/control` | `queued_inputs_api::control_automations` | `src/server/routes/queued_inputs_api.rs:276` | `src/server/routes/domains/runtime.rs:98` |
+| `GET` | `/api/automations/inputs` | `queued_inputs_api::node_inputs` | `src/server/routes/queued_inputs_api.rs:253` | `src/server/routes/domains/runtime.rs:97` |
 | `GET` | `/api/calendar/entries` | `calendar::list` | `src/server/routes/calendar.rs:88` | `src/server/routes/domains/runtime.rs:178` |
 | `POST` | `/api/calendar/entries` | `calendar::create` | `src/server/routes/calendar.rs:394` | `src/server/routes/domains/runtime.rs:178` |
 | `DELETE` | `/api/calendar/entries/{id}` | `calendar::delete` | `src/server/routes/calendar.rs:468` | `src/server/routes/domains/runtime.rs:184` |
@@ -56,8 +56,8 @@
 | `GET` | `/api/campaigns/{id}/history` | `campaigns::history` | `src/server/routes/campaigns.rs:175` | `src/server/routes/domains/admin.rs:28` |
 | `PATCH` | `/api/campaigns/{id}/nodes/{node_id}` | `campaigns::patch_node` | `src/server/routes/campaigns.rs:231` | `src/server/routes/domains/admin.rs:29` |
 | `POST` | `/api/channels/{id}/clear` | `channel_clear_api::clear_channel` | `src/server/routes/channel_clear_api.rs:20` | `src/server/routes/domains/runtime.rs:102` |
-| `GET` | `/api/channels/{id}/queued-inputs` | `queued_inputs_api::list_queued_inputs` | `src/server/routes/queued_inputs_api.rs:60` | `src/server/routes/domains/runtime.rs:87` |
-| `POST` | `/api/channels/{id}/queued-inputs/cancel` | `queued_inputs_api::cancel_queued_inputs` | `src/server/routes/queued_inputs_api.rs:78` | `src/server/routes/domains/runtime.rs:91` |
+| `GET` | `/api/channels/{id}/queued-inputs` | `queued_inputs_api::list_queued_inputs` | `src/server/routes/queued_inputs_api.rs:61` | `src/server/routes/domains/runtime.rs:87` |
+| `POST` | `/api/channels/{id}/queued-inputs/cancel` | `queued_inputs_api::cancel_queued_inputs` | `src/server/routes/queued_inputs_api.rs:79` | `src/server/routes/domains/runtime.rs:91` |
 | `POST` | `/api/channels/{id}/settings` | `channel_clear_api::channel_settings` | `src/server/routes/channel_clear_api.rs:95` | `src/server/routes/domains/runtime.rs:106` |
 | `GET` | `/api/channels/{id}/watcher-state` | `queue_api::get_watcher_state` | `src/server/routes/queue_api.rs:211` | `src/server/routes/domains/runtime.rs:110` |
 | `GET` | `/api/claude-accounts` | `claude_accounts_api::get_claude_accounts` | `src/server/routes/claude_accounts_api.rs:22` | `src/server/routes/domains/integrations.rs:14` |
@@ -72,10 +72,10 @@
 | `POST` | `/api/decision-inbox/{request_id}/opinions` | `decision_inbox::opine` | `src/server/routes/decision_inbox.rs:305` | `src/server/routes/domains/runtime.rs:247` |
 | `POST` | `/api/decision-inbox/{request_id}/selection` | `decision_inbox::select` | `src/server/routes/decision_inbox.rs:234` | `src/server/routes/domains/runtime.rs:243` |
 | `POST` | `/api/decisions` | `decisions::ask` | `src/server/routes/decisions.rs:36` | `src/server/routes/domains/runtime.rs:222` |
-| `GET` | `/api/decisions/{id}` | `decisions::show` | `src/server/routes/decisions.rs:143` | `src/server/routes/domains/runtime.rs:226` |
-| `POST` | `/api/decisions/{id}/close` | `decisions::close` | `src/server/routes/decisions.rs:203` | `src/server/routes/domains/runtime.rs:228` |
-| `POST` | `/api/decisions/{id}/reply` | `decisions::reply` | `src/server/routes/decisions.rs:191` | `src/server/routes/domains/runtime.rs:227` |
-| `POST` | `/api/decisions/{id}/result` | `decisions::result` | `src/server/routes/decisions.rs:220` | `src/server/routes/domains/runtime.rs:229` |
+| `GET` | `/api/decisions/{id}` | `decisions::show` | `src/server/routes/decisions.rs:139` | `src/server/routes/domains/runtime.rs:226` |
+| `POST` | `/api/decisions/{id}/close` | `decisions::close` | `src/server/routes/decisions.rs:199` | `src/server/routes/domains/runtime.rs:228` |
+| `POST` | `/api/decisions/{id}/reply` | `decisions::reply` | `src/server/routes/decisions.rs:187` | `src/server/routes/domains/runtime.rs:227` |
+| `POST` | `/api/decisions/{id}/result` | `decisions::result` | `src/server/routes/decisions.rs:216` | `src/server/routes/domains/runtime.rs:229` |
 | `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:87` | `src/server/routes/domains/integrations.rs:44` |
 | `POST` | `/api/discord/card` | `health_api::card_handler` | `src/server/routes/health_api.rs:642` | `src/server/routes/domains/ops.rs:18` |
 | `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:499` | `src/server/routes/domains/integrations.rs:49` |
