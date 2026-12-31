@@ -38,7 +38,7 @@ export class VoiceScope {
 
 export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'think' | 'approval' | 'not_for_me' | 'repeat' | 'stop_speaking'
 type Choice = Intent | 'side_talk' | 'backchannel'
-export type Classified = { intent: Intent; route: 'direct' | 'conversation' | 'none'; uncertain?: Intent | 'unknown'; mixed?: true }
+export type Classified = { intent: Intent; route: 'direct' | 'conversation' | 'none'; uncertain?: Intent | 'unknown'; mixed?: true; silence?: 'backchannel' | 'notForMe' }
 export type Said = { role: 'user' | 'assistant'; text: string }
 export type Scene = { opening?: boolean; recent: Said[]; speaking: boolean; assistant_asked: boolean; waiting_decision: boolean; agents?: string[] }
 const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말'], ['research', '저장소·이슈·파일·서버를 새로 읽거나 조사하거나 초안을 쓰라는 요청. 에이전트 이름을 부르며 조사나 확인, 창작을 맡기거나 물어보라는 말도 포함한다. 다른 사람이 부탁했다는 이야기는 대화다'], ['stop', '방금 맡긴 일이나 도는 작업을 멈추거나 취소하라는 요청'],
@@ -80,7 +80,7 @@ export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTr
       return { intent: action ? intent : 'research', route: 'direct', mixed: true }
     const entrusted = action && p && p.work + p.research >= minimum[choice]
     if (confidence < minimum[choice] && !quiet && !entrusted) return fallback(intent)
-    return { intent, route: routes[intent] ?? 'direct', ...(entrusted && confidence < minimum[choice] ? { mixed: true } : {}) }
+    return { intent, route: routes[intent] ?? 'direct', ...(intent === 'not_for_me' ? { silence: value.answer === 'backchannel' ? 'backchannel' : 'notForMe' } : {}), ...(entrusted && confidence < minimum[choice] ? { mixed: true } : {}) }
   } catch { return fallback() }
 }
 
