@@ -3319,7 +3319,13 @@ async fn recorded_start_in_the_same_second_keeps_buttons() {
         let plan = live.seal(&prompt, None, steering, None).unwrap();
         drop(live);
         let plan = if recover {
-            Plan::restore(&survey(root, 7).unwrap()[0]).unwrap()
+            let state = &survey(root, 7).unwrap()[0];
+            assert!(
+                serde_json::to_value(state).unwrap()["recorded"]
+                    .get("accepted_ms")
+                    .is_none()
+            );
+            Plan::restore(state).unwrap()
         } else {
             plan
         };

@@ -1108,7 +1108,8 @@ impl Segments {
         self.ended = true;
     }
 
-    fn start(&mut self, at: u64) {
+    fn start(&mut self, entry: &Entry) {
+        let at = entry.span.start;
         self.session.begin_autonomous();
         let conversation = Uuid::parse_str(self.session()).unwrap_or_default();
         let key = TurnKey::autonomous(self.destination, self.execution, at);
@@ -1117,6 +1118,7 @@ impl Segments {
             (conversation, self.session().to_owned()),
             (at, 0),
         );
+        segment.accepted_ms = entry.observed_ms;
         segment.output.dialect = self.session.turn.dialect;
         self.current = Some(segment);
     }
@@ -1173,7 +1175,7 @@ impl Segments {
                         && self.foreground.is_some()
                     {
                         if self.current.is_none() {
-                            self.start(entry.span.start);
+                            self.start(entry);
                             over = true;
                         }
                         self.session.turn.body.push_str(&notice);
@@ -1217,7 +1219,7 @@ impl Segments {
                             || params["sessionId"] == self.session()) =>
                 {
                     if self.opens(&params) {
-                        self.start(entry.span.start);
+                        self.start(entry);
                     }
                     let (dialect, update) = (self.session.turn.dialect, &params["update"]);
                     over = match dialect.turn_task(update) {

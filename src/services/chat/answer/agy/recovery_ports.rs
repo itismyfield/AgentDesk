@@ -57,9 +57,7 @@ mod recorded {
             let activity = port.clone();
             let answer = port.clone();
             Self {
-                answer: Arc::new(move |ch, start, posted| {
-                    answer.recorded_answer(ch, start, posted)
-                }),
+                answer: Arc::new(move |ch, at, post| answer.recorded_answer(ch, at, post)),
                 bot: port.bot(),
                 alarms: Arc::new(move || alarms.alarm_router()),
                 publish: Arc::new(move |channel, piece| {

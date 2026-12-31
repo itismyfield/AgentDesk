@@ -258,17 +258,14 @@ impl TurnSummaryRun {
         let execution_nonce = execution();
         let mut work = Vec::new();
         if let Some(turn) = &mut self.open
-            && execution_nonce.is_some()
-            && turn.execution_nonce == execution_nonce
-        {
-            turn.through_ms = timestamp(value).map(|t| t.timestamp_millis());
-            turn.answer = None;
-            return work;
-        }
-        if let Some(turn) = &self.open
             && let Some(first) = &turn.first
         {
             if turn.execution_nonce.is_none() || execution_nonce.is_none() {
+                return work;
+            }
+            if turn.execution_nonce == execution_nonce {
+                turn.through_ms = timestamp(value).map(|t| t.timestamp_millis());
+                turn.answer = None;
                 return work;
             }
             let mut unit_key = first.clone();
@@ -355,6 +352,13 @@ impl TurnSummaryRun {
                 && let Some(turn) = &mut self.open
                 && turn.info.source == self.current_source
             {
+                if value["type"] == "attachment"
+                    && value["isMeta"] != true
+                    && super::input_facts::native::queued_prompt(value)
+                {
+                    turn.through_ms = timestamp(value).map(|t| t.timestamp_millis());
+                    turn.answer = None;
+                }
                 turn.claude_children.observe_in_turn(value);
             }
             return;

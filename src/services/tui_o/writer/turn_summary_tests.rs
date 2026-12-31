@@ -52,7 +52,11 @@ fn summaries(work: &[Derived]) -> Vec<&PieceWork> {
 #[test]
 fn only_joined_prompts_extend_the_answer_window() {
     use crate::services::tui_o::shadow::{UnitKey, UnitKind, identity::UnitContent};
-    for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+    for (provider, queued) in [
+        (ShadowProvider::Claude, false),
+        (ShadowProvider::Claude, true),
+        (ShadowProvider::Codex, false),
+    ] {
         let mut derive = enabled(provider, inputs(None));
         let summary = derive.summary.as_mut().unwrap();
         let key = UnitKey {
@@ -66,15 +70,25 @@ fn only_joined_prompts_extend_the_answer_window() {
         let end = json!({"timestamp":"2026-01-01T00:00:02Z","type":"result","payload":{"type":"task_complete","turn_id":"turn"}});
         match provider {
             ShadowProvider::Claude => {
-                summary.prompt(&open, 0, || Some("turn".to_owned()));
+                let command = json!({"type":"user","isMeta":false,"timestamp":"2025-12-31T21:00:00Z",
+                    "message":{"content":"<command-name>/compact</command-name>"}});
+                summary.prompt(&command, 0, || Some("process".into()));
+                summary.prompt(&open, 1, || Some("process".into()));
             }
             ShadowProvider::Codex => summary.start(&open, Some("turn".into()), 0),
         }
         summary.first(&key);
         summary.body(&key, &UnitContent::Payload("before".into()), 1);
         match provider {
+            ShadowProvider::Claude if !queued => {
+                summary.prompt(&prompt, 2, || Some("process".into()));
+            }
             ShadowProvider::Claude => {
-                summary.prompt(&prompt, 1, || Some("turn".to_owned()));
+                for (kind, at) in [("human", "00.750"), ("agent", "01.000")] {
+                    let queued = json!({"type":"attachment","uuid":kind,"attachment":{"type":"queued_command",
+                        "commandMode":"prompt","prompt":"추가", "origin":{"kind":kind}}});
+                    derive.derive(&timed(queued, Some(&format!("2026-01-01T00:00:{at}Z"))));
+                }
             }
             ShadowProvider::Codex => {
                 summary.observe(&prompt);
@@ -84,6 +98,7 @@ fn only_joined_prompts_extend_the_answer_window() {
                 summary.observe(&foreign);
             }
         }
+        let summary = derive.summary.as_mut().unwrap();
         summary.body(&key, &UnitContent::Payload("after".into()), 1);
         summary.close(&end, Some("turn"), (None, 16), (|| None, || None));
         let (start, joined, (_, _, text)) = summary.finished.take().unwrap();

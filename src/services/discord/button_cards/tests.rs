@@ -4888,13 +4888,21 @@ async fn private_and_reserved_questions() {
     ] {
         for (text, allowed) in [
             ("이 순서가 맞나요?", true),
+            (
+                "제가 골라 봤어요.\n1. 바다 산책\n2. 시장 구경\n이 순서로 할까요?",
+                true,
+            ),
             ("파일을 지울 예정입니다. 이대로 할까요?", false),
             ("결제합니다. 이대로 할까요?", false),
             ("밖으로 보냅니다. 이대로 할까요?", false),
             ("외부 공개입니다. 이대로 할까요?", false),
         ] {
             let answer = auto::classify(agent, text, async |_| panic!("private decision")).await;
-            assert_eq!(answer.is_some(), allowed, "{agent} {text}");
+            assert_eq!(
+                answer,
+                allowed.then(|| vec!["네".to_owned(), "아니요".to_owned()]),
+                "{agent} {text}"
+            );
         }
     }
     let local = auto::classify(

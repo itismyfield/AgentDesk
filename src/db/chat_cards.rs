@@ -4,25 +4,18 @@ use sqlx::{Error, PgPool, Postgres, Transaction};
 use crate::db::postgres::shared_config::{Setting, advance_kv_meta_time};
 use chrono::{DateTime, Utc};
 
-pub async fn advance_answer(
-    pool: &PgPool,
-    channel: u64,
-    start: DateTime<Utc>,
-) -> Result<(), sqlx::Error> {
+pub async fn advance_answer(pool: &PgPool, id: u64, at: DateTime<Utc>) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    let key = channel.to_string();
+    let key = id.to_string();
     let cutoff = Setting("answer_cutoff", &key);
-    if advance_kv_meta_time(&mut *tx, cutoff, &start.to_rfc3339()).await? {
-        sqlx::query(
+    if advance_kv_meta_time(&mut *tx, cutoff, &at.to_rfc3339()).await? {
+        let close = sqlx::query(
             "UPDATE discord_chat_cards SET status='closed',revision=revision+(revision>0)::int,
             delivery_state=CASE WHEN delivery_state='pending' THEN 'idle' ELSE delivery_state END
             WHERE channel_id=$1 AND card_token LIKE 'a1157e12a1157e12%' AND status='active'
             AND (snapshot#>>'{createSurface,dataModel,start}')::timestamptz<$2",
-        )
-        .bind(channel as i64)
-        .bind(start)
-        .execute(&mut *tx)
-        .await?;
+        );
+        close.bind(id as i64).bind(at).execute(&mut *tx).await?;
     }
     tx.commit().await
 }
@@ -37,16 +30,13 @@ pub async fn show_answer(pool: &PgPool, token: &str, card: Value) -> Result<bool
 }
 
 pub async fn expire_answers(pool: &PgPool, provider: &str) -> Result<(), Error> {
-    sqlx::query(
+    let expire = sqlx::query(
         "UPDATE discord_chat_cards SET status='closed',
                 expires_at=now()+interval '24 hours',revision=revision+(revision>0)::int,delivery_state='idle'
                 WHERE provider=$1 AND status='active' AND card_token LIKE 'a1157e12a1157e12%'
                 AND (expires_at<=now() OR (revision=0 AND created_at<now()-interval '1 minute'))",
-    )
-    .bind(provider)
-    .execute(pool)
-    .await
-    .map(drop)
+    );
+    expire.bind(provider).execute(pool).await.map(drop)
 }
 
 pub async fn publish(

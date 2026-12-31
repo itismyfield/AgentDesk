@@ -88,8 +88,6 @@ fn is_zero(bytes: &usize) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recorded {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accepted_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steered: Vec<u64>,
     pub terminal: Terminal,
@@ -107,6 +105,7 @@ pub struct Recorded {
 }
 
 pub struct PlanStamp<'a> {
+    accepted: Option<chrono::DateTime<chrono::Utc>>,
     pub key: TurnKey,
     pub fingerprint: Hash,
     pub legacy_fingerprint: Hash,
@@ -679,6 +678,14 @@ impl<'a> Journal<'a> {
         self.commit(|state| {
             if let Some(live) = &mut state.live {
                 live.screen_inputs = inputs.to_vec();
+                use crate::services::turn_summary_line::quota::legacy_started;
+                if let Some(source) = &mut live.transcript
+                    && let Some(at) = plan.accepted
+                    && let Some(start) = legacy_started(&source.started_at)
+                    && start.timestamp() == at.timestamp()
+                {
+                    source.started_at = at.to_rfc3339();
+                }
             }
             state.version = plan.version;
             state.last_seq = plan.last_seq;

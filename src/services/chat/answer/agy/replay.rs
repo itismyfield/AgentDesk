@@ -471,7 +471,7 @@ impl<'a> Replay<'a> {
                 let transcript = state.live.as_ref().and_then(|live| live.transcript.clone());
                 let input_ms = |id| MessageId::new(id).created_at().timestamp_millis();
                 let recorded = plan.stamp().recorded;
-                let start = recorded.accepted_ms.or_else(|| {
+                let start = plan.accepted_ms.or_else(|| {
                     transcript
                         .as_ref()
                         .and_then(transcript_start)

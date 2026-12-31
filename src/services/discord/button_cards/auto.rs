@@ -29,14 +29,17 @@ pub(super) fn candidate(text: &str) -> bool {
     {
         return false;
     }
-    let plain = MARKUP.replace_all(text, "");
+    question(&MARKUP.replace_all(text, "")).is_some()
+}
+
+fn question(plain: &str) -> Option<&str> {
     plain
         .lines()
         .rev()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !ITEM.is_match(s))
         .take(2)
-        .any(|s| ASK.is_match(s))
+        .find(|s| ASK.is_match(s))
 }
 
 fn numbered(text: &str) -> Option<Vec<String>> {
@@ -80,11 +83,14 @@ pub(super) async fn classify(
         if DANGER.is_match(text) || text.matches(['?', '？']).count() > 1 {
             return None;
         }
-        if text.contains("골라") || text.contains("선택해") || text.contains("번호로 알려")
-        {
+        static PICK: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?:(?:골라|선택해)\s*주세요|번호로 알려(?:\s*주세요)?)[.!?？]?$").unwrap()
+        });
+        let plain = MARKUP.replace_all(text, "");
+        if PICK.is_match(question(&plain)?) {
             return numbered(text);
         }
-        return (SINGLE.is_match(text.trim()) && numbered(text).is_none()).then(yes_no);
+        return SINGLE.is_match(plain.trim()).then(yes_no);
     }
     let body = json!({"format":"choice","state":text,
     "question":"이 답을 받은 사용자가 지금 어떻게 답하면 되는가?","options":[
