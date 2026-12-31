@@ -82,6 +82,24 @@ pub(crate) async fn home_rows(
     .fetch_one(&mut **tx).await
 }
 
+async fn ai_is_fixed(
+    tx: &mut Transaction<'_, Postgres>,
+    policy_channel: &str,
+) -> Result<bool, sqlx::Error> {
+    use crate::db::agents::{channel_owners_on, channel_switchable};
+    let Ok(parent) = policy_channel.parse() else {
+        return Ok(true);
+    };
+    let owners = channel_owners_on(&mut **tx, parent)
+        .await
+        .map_err(|error| {
+            error
+                .downcast()
+                .unwrap_or_else(|error| sqlx::Error::Protocol(error.to_string()))
+        })?;
+    Ok(channel_switchable(&owners, None) == Some(false))
+}
+
 fn worker_ready(node: &Value, provider: &str) -> Option<bool> {
     if !crate::services::cluster::node_registry::node_supports_intake_request(node, provider, true)
     {
@@ -168,12 +186,14 @@ pub(crate) async fn read_observed(
             .and_then(|nodes| nodes.iter().find(|n| n["instance_id"] == *instance));
         let Some(node) = node else { continue };
         let known = &node["capabilities"]["intake_worker"]["known_channels"];
+        let listed = &known[context.policy_channel.as_str()];
         let unknown = context.fixed
             && index == 0
             && context.gateway.as_ref() != Some(instance)
             && node["status"] == "online"
             && known.is_object()
-            && known[context.policy_channel.as_str()] != id.provider();
+            && listed != id.provider()
+            && (listed.is_null() || ai_is_fixed(tx, &context.policy_channel).await?);
         let unavailable = if unknown {
             refusal = Some(IntakeBlockedReason::ChannelUnknown {
                 target_instance_id: instance.clone(),
