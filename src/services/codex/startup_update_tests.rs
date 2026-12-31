@@ -145,18 +145,11 @@ fn managed_project_trust_roundtrips_through_launch_script_without_config_writes(
 }
 
 #[cfg(unix)]
-#[test]
-fn project_trust_requires_registered_roots_or_their_git_worktrees() {
-    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let repo = root.path().join("workspaces/registered");
-    let nested = repo.join("foreign");
-    let other = root.path().join("workspaces/other");
-    let linked = root.path().join("alias");
-    let worktree = root.path().join("linked worktree");
+fn init_linked_repo(root: &std::path::Path, repo: &std::path::Path, worktree: &std::path::Path) {
     let git = |args: &[&str]| {
         assert!(
             crate::services::git::git_command()
-                .current_dir(root.path())
+                .current_dir(root)
                 .args(args)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .output()
@@ -186,8 +179,29 @@ fn project_trust_requires_registered_roots_or_their_git_worktrees() {
         "--detach",
         worktree.to_str().unwrap(),
     ]);
-    git(&["init", nested.to_str().unwrap()]);
-    git(&["init", other.to_str().unwrap()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn project_trust_requires_registered_roots_or_their_git_worktrees() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let repo = root.path().join("workspaces/registered");
+    let nested = repo.join("foreign");
+    let other = root.path().join("workspaces/other");
+    let linked = root.path().join("alias");
+    let worktree = root.path().join("linked worktree");
+    init_linked_repo(root.path(), &repo, &worktree);
+    for path in [&nested, &other] {
+        assert!(
+            crate::services::git::git_command()
+                .arg("init")
+                .arg(path)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
     std::os::unix::fs::symlink(&repo, &linked).unwrap();
     let _config = registered(&repo);
     for (cwd, expected) in [
@@ -231,4 +245,43 @@ fn project_trust_requires_registered_roots_or_their_git_worktrees() {
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_lane_grants_only_its_git_directories_for_commits() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let repo = root.path().join("repo");
+    let worktree = root.path().join("linked tree");
+    init_linked_repo(root.path(), &repo, &worktree);
+    let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
+        ProviderKind::Codex,
+    );
+    let settings = |lane: Option<(&std::path::Path, bool)>, limit| {
+        let env = tui_session_launch::official_env(&overlay, 1, limit, lane).unwrap();
+        env.iter()
+            .find(|(key, _)| key == "CODEX_CONFIG")
+            .map(|(_, value)| serde_json::from_str::<serde_json::Value>(value).unwrap())
+            .unwrap_or_default()
+    };
+    let common = repo.canonicalize().unwrap().join(".git");
+    let local = common.join("worktrees/linked-tree");
+    assert_eq!(
+        settings(Some((&worktree, false)), Some(8000)),
+        serde_json::json!({
+            "model_auto_compact_token_limit":8000,
+            "sandbox_workspace_write":{"writable_roots":[local, common]}
+        })
+    );
+    assert_eq!(
+        settings(Some((&repo, false)), None)["sandbox_workspace_write"]["writable_roots"],
+        serde_json::json!([common])
+    );
+    assert!(settings(Some((&worktree, true)), None).is_null());
+    assert!(settings(Some((root.path(), false)), None).is_null());
+    assert!(settings(None, None).is_null());
+    let foreign = root.path().join("foreign");
+    std::fs::create_dir(&foreign).unwrap();
+    std::fs::copy(worktree.join(".git"), foreign.join(".git")).unwrap();
+    assert!(settings(Some((&foreign, false)), None).is_null());
 }
