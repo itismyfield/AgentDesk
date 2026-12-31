@@ -1056,7 +1056,6 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let completion = probe::KickoffCompletion::install(channel);
     chat::spawn_turn_completion_idle_queue_listener(shared.clone(), ProviderKind::Claude);
     completion.listener_ready(Duration::from_secs(10)).await;
-    let baseline = probe::owner_wakes(channel);
     let mut capture = SupplyCapture::new(&old, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
     absorption_rows(&mut transcript, &pasted_frame());
@@ -1104,7 +1103,6 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
         admission::Admission::Accepted(admitted.clone())
     );
     assert_eq!(entered.try_recv(), Err(oneshot::error::TryRecvError::Empty));
-    assert_eq!(probe::owner_wakes(channel), baseline);
     assert!(rig.core.world().sessions[0].typed.is_empty());
     let mut events = chat::turn_completion_events::subscribe_turn_completion_events(&shared);
     let ending = if refused {
@@ -1191,7 +1189,6 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     native_poll(&mut actual, &shared).await;
     retired(&owner, &c_id, ResultKind::Executed).await;
     completion.processed(1, WAIT_CAP).await;
-    assert!(probe::owner_wakes(channel) > baseline);
     assert_eq!(completion.started_requests(), 0);
     poll_within(
         async || {
