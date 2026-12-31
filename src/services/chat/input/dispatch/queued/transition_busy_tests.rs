@@ -1040,7 +1040,9 @@ async fn held_thread_input_starts_once_when_returned_after_catch_up_pg() {
     let _ = settled.await.unwrap();
     assert!(starts.try_recv().is_err());
 
+    assert_eq!(f.items().await.len(), 1);
     move_thread_back(&f, parent, local).await;
+    assert_eq!(f.items().await.len(), 1);
     assert!(
         cleanup::advance_pending(&pool, f.provider.as_str())
             .await
@@ -1057,9 +1059,8 @@ async fn held_thread_input_starts_once_when_returned_after_catch_up_pg() {
             .unwrap()
     );
     assert_eq!(receive_pending(&f, local).await.id, id);
-    if !f.items().await.is_empty() {
-        drain_one(&f).await;
-    }
+    assert_eq!(f.items().await.len(), 1);
+    drain_one(&f).await;
     assert_eq!(
         starts.try_recv().ok(),
         Some((f.channel.get(), raw.message_id.get(), true))

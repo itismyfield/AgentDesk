@@ -96,8 +96,9 @@ async fn admit_on(
            (owned AND NOT writer_ready AND status IN ('spawned','done') AND
              (replay_disposition='registered_not_started' OR replay_disposition='started_unclassified' AND replay_preserved #> '{projection,binding}'=binding)) IS TRUE AS writer_waiting,
            (replay_disposition='registered_not_started' AND
-             (routing_state='held' OR (routing_state='admitted' AND status IN ('pending','claimed')) OR
-              (owned AND status='accepted'))) IS TRUE AS waiting,
+             (routing_state='held' OR routing_state='admitted' AND
+               (status IN ('pending','claimed','accepted','spawned') OR status='done' AND
+                replay_preserved->'queued'=(binding || jsonb_build_object('front',NULL))))) IS TRUE AS waiting,
            EXISTS(SELECT 1 FROM started) OR EXISTS(SELECT 1 FROM eligible WHERE ($10 AND replay_disposition='registered_not_started')
              OR ($6 IS NOT NULL AND replay_disposition='started_unclassified' AND replay_preserved #> '{projection,binding}'=binding)) AS local
          FROM delivery")

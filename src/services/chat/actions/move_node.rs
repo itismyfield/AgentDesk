@@ -274,7 +274,11 @@ impl IdleTargets {
         };
         #[cfg(not(all(unix, any(test, feature = "test-support"))))]
         let ended = clear_idle(runtime, &clear, actor, routed).await?;
-        let ordered = self.ordered(clear, ended)?;
+        self.ordered(clear, ended).await
+    }
+
+    async fn ordered(&mut self, ids: Vec<u64>, proofs: Vec<IdleOutcome>) -> IdleResult {
+        let ordered = self.order_proofs(ids, proofs)?;
         for (&channel, (mailbox, expected)) in &self.queued {
             let proof = mailbox
                 .v2_request(|slot| slot.as_ref().ok_or("no queue")?.routed_items().map(|p| p.0));
@@ -288,7 +292,7 @@ impl IdleTargets {
         Ok(ordered)
     }
 
-    fn ordered(&mut self, ids: Vec<u64>, proofs: Vec<IdleOutcome>) -> IdleResult {
+    fn order_proofs(&mut self, ids: Vec<u64>, proofs: Vec<IdleOutcome>) -> IdleResult {
         if ids.len() != proofs.len() {
             return Err(true.into());
         }
@@ -343,7 +347,9 @@ async fn routed_queue(
              AND (d.routing_state='held' AND d.status='unknown' AND d.claim_owner IS NULL
                OR d.routing_state='admitted' AND d.target_instance_id=$4 AND d.owner_instance_id=$4
                  AND o.status='active' AND o.routing_cleanup IS NULL
-                 AND (d.status IN ('pending','claimed','accepted') OR $7 AND d.status IN ('done','spawned'))) LIMIT 2")
+                 AND (d.status IN ('pending','claimed','accepted','spawned') OR d.status='done' AND
+                   ($7 OR r.replay_preserved->'queued'=jsonb_build_object(
+                     'delivery',d.id,'owner',d.owner_instance_id,'generation',d.owner_generation,'front',NULL)))) LIMIT 2")
             .bind(input.request_key).bind(input.original_text).bind(input.sources).bind(old)
             .bind(provider).bind(input.channel).bind(local_relay).fetch_all(&mut *db).await?;
         ensure!(found.len() == 1 && !deliveries.contains(&found[0]));
@@ -547,7 +553,7 @@ async fn clear(
             }
         }
     }
-    targets.ordered(ids, proofs)
+    targets.ordered(ids, proofs).await
 }
 
 pub async fn apply(
