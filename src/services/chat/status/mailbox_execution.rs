@@ -4,9 +4,9 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use crate::services::session_host::{HostLiveness, registry::recorded_liveness};
+use crate::services::session_host::{HostLiveness, registry::recorded_liveness_reader};
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
-use futures::future::join_all;
+use futures::{StreamExt, stream};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::time::{Instant, timeout_at};
@@ -18,7 +18,7 @@ async fn observations(
     channels: &[u64],
     deadline: Instant,
 ) -> HashMap<u64, (HostedLookup, String)> {
-    if !cfg!(unix) || channels.is_empty() || Instant::now() >= deadline {
+    if channels.is_empty() || Instant::now() >= deadline {
         return HashMap::new();
     }
     timeout_at(
@@ -43,36 +43,50 @@ async fn observe(
     let HostedRecord::Known(record) = found.record else {
         return Unconfirmed;
     };
-    let token = snapshot.cancel_token.as_ref();
     let owner = &record.owner;
-    if record.direct
-        || record.external().is_some()
+    if record.external().is_some()
         || record.state == HostedState::Pending
         || crate::config::session_hosts::local_node().as_deref() != Some(owner.owner_node.as_str())
-        || token.is_some_and(|token| {
-            token.tmux_session_name().as_deref() != Some(owner.logical_key.as_str())
-        })
         || Instant::now() >= deadline
     {
         return Unconfirmed;
     }
-    let nonce = record.execution_nonce.clone();
-    let ended = || Ended {
-        nonce,
-        revision,
-        token_generation: token.map(|token| {
-            let boot = adk_runtime::services::process_boot::initialize();
-            format!("{}/{}", boot.id, token.claude_interrupt_generation())
-        }),
-    };
-    if record.state == HostedState::Retired && record.on_retired_host() {
-        return ended();
+    if !(record.state == HostedState::Retired && record.on_retired_host()) {
+        let Some(read) = recorded_liveness_reader(&record) else {
+            return Unconfirmed;
+        };
+        match timeout_at(deadline, tokio::task::spawn_blocking(read)).await {
+            Ok(Ok(HostLiveness::Live)) => return Alive,
+            Ok(Ok(HostLiveness::DeadOrAbsent)) => {}
+            _ => return Unconfirmed,
+        }
     }
-    let probe = tokio::task::spawn_blocking(move || recorded_liveness(&record));
-    match timeout_at(deadline, probe).await {
-        Ok(Ok(HostLiveness::DeadOrAbsent)) => ended(),
-        Ok(Ok(HostLiveness::Live)) => Alive,
-        _ => Unconfirmed,
+    let token_generation = if let Some(token) = &snapshot.cancel_token {
+        let Some(state) = token.hosted_interrupt_state() else {
+            return Unconfirmed;
+        };
+        if state.owner != record.owner
+            || token.turn_nonce().is_none()
+            || token.tmux_session_name().as_deref() != Some(record.owner.logical_key.as_str())
+            || !state.submission.try_lock().is_ok_and(|input| {
+                state.execution_nonce(&input) == Some(record.execution_nonce.as_str())
+            })
+        {
+            return Unconfirmed;
+        }
+        let boot = adk_runtime::services::process_boot::initialize();
+        Some(format!(
+            "{}/{}",
+            boot.id,
+            token.claude_interrupt_generation()
+        ))
+    } else {
+        None
+    };
+    Ended {
+        nonce: record.execution_nonce,
+        revision,
+        token_generation,
     }
 }
 
@@ -88,16 +102,18 @@ pub(super) async fn observe_all(
     };
     let ids: Vec<_> = mailboxes.iter().map(|(channel, _)| channel.get()).collect();
     let mut rows = observations(pool, provider, token_hash, &ids, deadline).await;
-    let mut results = HashMap::new();
-    for chunk in mailboxes.chunks(12) {
-        let mut work = Vec::new();
-        for &(channel, snapshot) in chunk {
-            let row = rows.remove(&channel.get());
-            work.push(async move { (*channel, observe(snapshot, row, deadline).await) });
-        }
-        results.extend(join_all(work).await);
+    let mut work = Vec::with_capacity(mailboxes.len());
+    for &(channel, snapshot) in mailboxes {
+        let row = rows.remove(&channel.get());
+        work.push(async move { (*channel, observe(snapshot, row, deadline).await) });
     }
-    results
+    stream::iter(work).buffer_unordered(12).collect().await
+}
+
+#[derive(Debug)]
+pub enum MailboxRepairError {
+    BeforeRelease(sqlx::Error),
+    AfterRelease(sqlx::Error),
 }
 
 pub async fn repair_ended_mailbox(
@@ -107,9 +123,10 @@ pub async fn repair_ended_mailbox(
     expected: &MailboxExecution,
     message: Option<u64>,
     has_token: bool,
-) -> Result<Option<u64>, sqlx::Error> {
+) -> Result<Option<u64>, MailboxRepairError> {
     use crate::db::dispatched_sessions::termination::prepare_mailbox_disconnect_pg;
     use crate::services::chat::relay_health::RelayActiveTurn;
+    use MailboxRepairError::{AfterRelease, BeforeRelease};
     use std::time::Duration;
 
     let MailboxExecution::Ended { revision, .. } = expected else {
@@ -180,9 +197,11 @@ pub async fn repair_ended_mailbox(
     if pending.holds_input || pending.recovery_started {
         return Ok(None);
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin().await.map_err(BeforeRelease)?;
     let Some(changed) =
-        prepare_mailbox_disconnect_pg(&mut tx, &channel.to_string(), revision, has_token).await?
+        prepare_mailbox_disconnect_pg(&mut tx, &channel.to_string(), revision, has_token)
+            .await
+            .map_err(BeforeRelease)?
     else {
         return Ok(None);
     };
@@ -216,6 +235,12 @@ pub async fn repair_ended_mailbox(
             return Ok(None);
         }
     }
-    tx.commit().await?;
+    tx.commit().await.map_err(|error| {
+        if has_token {
+            AfterRelease(error)
+        } else {
+            BeforeRelease(error)
+        }
+    })?;
     Ok(Some(changed))
 }

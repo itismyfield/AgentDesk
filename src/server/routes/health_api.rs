@@ -497,7 +497,11 @@ pub async fn stale_mailbox_repair_handler(
                     {
                         Ok(Some(count)) => (has_token, count as usize, None),
                         Ok(None) => return refused(),
-                        Err(error) => {
+                        Err(status::MailboxRepairError::AfterRelease(error)) => {
+                            tracing::warn!(%error, channel, "session commit unconfirmed after mailbox release");
+                            (true, 0, Some("session change could not be confirmed".to_owned()))
+                        }
+                        Err(status::MailboxRepairError::BeforeRelease(error)) => {
                             tracing::warn!(%error, channel, "mailbox repair could not commit");
                             return (
                                 StatusCode::SERVICE_UNAVAILABLE,

@@ -24,7 +24,7 @@ pub use consumer_ports::resume_ports;
 mod headless_turn;
 pub(in crate::services::chat) mod mailbox;
 mod mailbox_execution;
-pub use mailbox_execution::repair_ended_mailbox;
+pub use mailbox_execution::{MailboxRepairError, repair_ended_mailbox};
 mod provider_probe;
 pub mod provider_reasons;
 pub use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};

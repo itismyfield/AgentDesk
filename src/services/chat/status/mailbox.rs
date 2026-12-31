@@ -48,7 +48,8 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) relay_health: RelayHealthSnapshot,
 }
 
-pub(super) type PersistedQueues = BTreeMap<String, Option<BTreeMap<u64, Option<bool>>>>;
+pub(super) type HeldInputs = Option<BTreeMap<u64, Option<bool>>>;
+pub(super) type PersistedQueues = BTreeMap<String, HeldInputs>;
 
 pub(super) fn queue_holds_input(
     held: Option<&BTreeMap<u64, Option<bool>>>,

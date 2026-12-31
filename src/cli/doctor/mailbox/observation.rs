@@ -56,14 +56,12 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
     } else {
         return Ok(None);
     };
-    let unconfirmed = || {
-        let mut issue = FieldIssue::new(
+    let execution_issue = || {
+        FieldIssue::new(
             "execution",
             snapshot.get("execution"),
             "confirmed end for this mailbox",
-        );
-        issue.code = "unconfirmed";
-        issue
+        )
     };
     let MailboxExecution::Ended {
         nonce,
@@ -71,11 +69,13 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         token_generation,
     } = &execution
     else {
-        return Err(unconfirmed());
+        let mut issue = execution_issue();
+        issue.code = "unconfirmed";
+        return Err(issue);
     };
     if nonce.trim().is_empty() || revision.trim().is_empty() || token_generation.is_some() != cancel
     {
-        return Err(unconfirmed());
+        return Err(execution_issue());
     }
     let provider = read(snapshot, "provider", "provider name", |value| {
         value.as_str().filter(|name| !name.trim().is_empty())
@@ -135,11 +135,13 @@ pub(crate) fn classify_mailbox_snapshot(snapshot: &Value) -> Option<MailboxFindi
     match measured_snapshot(snapshot) {
         Ok(finding) => finding,
         Err(issue) => {
-            let not_started = issue.code == "not_started";
+            let code = issue.code;
             let mut finding = unavailable(snapshot, issue);
-            if not_started {
-                finding.id = "mailbox_session_lookup_not_started";
-            }
+            finding.id = match code {
+                "not_started" => "mailbox_session_lookup_not_started",
+                "unconfirmed" => "mailbox_observation_unavailable",
+                _ => finding.id,
+            };
             Some(finding)
         }
     }

@@ -456,10 +456,80 @@ fn manual_repairs(body: Value) -> (usize, Vec<FixAction>) {
     (posts, actions)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_accepts_live_direct_turn_without_a_core_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::chat::{self, host_teardown_gate::test_support::busy_turn};
+    use std::sync::Arc;
+
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let channel = 93_070_001u64;
+    let owner = test_support::owner(&channel.to_string());
+    let _hosts = crate::config::session_hosts::force_for_test(Some(&owner.owner_node), &[]);
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut record = test_support::record(&owner, "direct", HostedState::Bound);
+    record.direct = true;
+    record.location = None;
+    record.source_ref.initial_source = Some("stream".into());
+    record.expected.as_mut().unwrap().root =
+        crate::services::session_host::test_support::current_process_stamp();
+    test_support::insert_session(&pool, &record).await;
+    let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .set_token_hash_for_test(&owner.discord_token_hash);
+    let registry = Arc::new(chat::outbound::registry::new_registry());
+    registry
+        .register(owner.provider.clone(), shared.clone())
+        .await;
+    busy_turn(&shared, channel.into(), &owner.logical_key).await;
+    let body = health_detail(registry, &pool).await;
+    assert_eq!(
+        body["mailboxes"][0]["execution"]["state"], "alive",
+        "{body}"
+    );
+    assert!(
+        check_mailbox_consistency(&snapshot(body.clone())).is_empty(),
+        "{body}"
+    );
+    assert_eq!(manual_repairs(body).0, 0);
+
+    let slow =
+        crate::db::pg_wire_proxy::PgWireProxy::start(&db.database_url, std::time::Duration::ZERO)
+            .await;
+    slow.stall("AS revision");
+    let mut other = chat::make_shared_data_for_tests_with_storage(Some(slow.pool(8)));
+    Arc::get_mut(&mut other)
+        .unwrap()
+        .set_token_hash_for_test(&owner.discord_token_hash);
+    let both = Arc::new(chat::outbound::registry::new_registry());
+    both.register("codex".into(), other.clone()).await;
+    both.register(owner.provider.clone(), shared).await;
+    busy_turn(&other, (channel + 1).into(), "other").await;
+    let body = health_detail(both, &pool).await;
+    slow.release();
+    let live = body["mailboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["channel_id"] == channel)
+        .unwrap();
+    assert_eq!(live["execution"]["state"], "alive", "{body}");
+    assert_eq!(
+        outcomes(&check_mailbox_consistency(&snapshot(body.clone()))),
+        [(Warn, "mailbox_observation_unavailable")],
+        "{body}"
+    );
+    assert_eq!(manual_repairs(body).0, 0);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
     use crate::services::chat::{self, host_teardown_gate::test_support::busy_turn};
+    use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
     use crate::services::session_host::{
         HostKind,
         hosted_turn_launch::tests::{NODE, Rig},
@@ -483,7 +553,12 @@ async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
         rig.answers();
         rig.turn().unwrap();
         let record = rig.record();
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+        let proxy = crate::db::pg_wire_proxy::PgWireProxy::with_options(
+            (*rig.pool.connect_options()).clone(),
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(proxy.pool(8)));
         Arc::get_mut(&mut shared)
             .unwrap()
             .set_token_hash_for_test(&record.owner.discord_token_hash);
@@ -503,11 +578,20 @@ async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
             let (status, body) = doctor_api(registry.clone(), &rig.pool, request).await;
             assert!(status.is_success(), "{status} {body}");
         };
+        let bind_turn = |token: &crate::services::provider::CancelToken| {
+            let state = token.prepare_hosted_interrupt(rig.provider.clone(), &record.owner);
+            assert!(state.record_turn_start(HostedTurnStart::at_end_of(
+                &record.execution_nonce,
+                &std::path::Path::new(&record.owner.runtime_root).join("session"),
+                None,
+            )));
+        };
         if let Some(parent) = parent {
             chat::session_runtime::remember_thread_parent_for_tests(channel.into(), parent.into());
             record_working(parent).await;
         } else {
-            busy_turn(&shared, channel.into(), &record.owner.logical_key).await;
+            let token = busy_turn(&shared, channel.into(), &record.owner.logical_key).await;
+            bind_turn(&token);
         }
 
         let live = health_detail(registry.clone(), &rig.pool).await;
@@ -522,6 +606,11 @@ async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
         rig.core(kind).reachable(true);
         assert_eq!(
             unknown["mailboxes"][0]["execution"]["state"], "unconfirmed",
+            "{unknown}"
+        );
+        assert_eq!(
+            outcomes(&check_mailbox_consistency(&snapshot(unknown.clone()))),
+            [(Warn, "mailbox_observation_unavailable")],
             "{unknown}"
         );
         assert_eq!(manual_repairs(unknown).0, 0);
@@ -584,6 +673,15 @@ async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
                 .finish_turn_if_token(Some(old), shared.queue_persistence_context(&rig.provider))
                 .await;
             let replacement = busy_turn(&shared, channel.into(), &record.owner.logical_key).await;
+            replacement.prepare_hosted_interrupt(rig.provider.clone(), &record.owner);
+            let starting = health_detail(registry.clone(), &rig.pool).await;
+            assert_eq!(
+                outcomes(&check_mailbox_consistency(&snapshot(starting.clone()))),
+                [(Warn, "mailbox_observation_unavailable")],
+                "{starting}"
+            );
+            assert_eq!(manual_repairs(starting).0, 0);
+            bind_turn(&replacement);
             assert_eq!(post(&request).await.0, axum::http::StatusCode::CONFLICT);
             assert!(Arc::ptr_eq(
                 &replacement,
@@ -607,7 +705,19 @@ async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
         assert_eq!(manual_repairs(after).0, 0);
         if parent.is_none() {
             use crate::services::turn_orchestrator::test_support::queue_item;
+            let interrupted = busy_turn(&shared, channel.into(), &record.owner.logical_key).await;
+            bind_turn(&interrupted);
+            let request = repair(health_detail(registry.clone(), &rig.pool).await);
+            proxy.interrupt_next_commit();
+            let (status, partial) = post(&request).await;
+            assert!(status.is_success(), "{status} {partial}");
+            assert_eq!(partial["status"], "partial_repair", "{partial}");
+            assert_eq!(partial["applied"], true);
+            assert_eq!(partial["skipped"], false);
+            assert_eq!(partial["post_repair_mailbox"]["has_cancel_token"], false);
+            assert!(partial["session_disconnect_error"].is_string());
             let token = busy_turn(&shared, channel.into(), &record.owner.logical_key).await;
+            bind_turn(&token);
             let stale = repair(health_detail(registry.clone(), &rig.pool).await);
             let ctx = shared.queue_persistence_context(&rig.provider);
             mailbox
