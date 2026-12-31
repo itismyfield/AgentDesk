@@ -196,8 +196,8 @@ async fn prepare(
     };
     let shared = snapshot::read_observed(&mut tx, id, &context, proof, owner).await?;
     tx.commit().await?;
-    if shared.screen_unavailable {
-        return Ok(Placement::Blocked(IntakeBlockedReason::StreamRequired));
+    if let Some(reason) = &shared.refusal {
+        return Ok(Placement::Blocked(reason.clone()));
     }
     Ok(Placement::Planned(Box::new(Prepared {
         shared,
