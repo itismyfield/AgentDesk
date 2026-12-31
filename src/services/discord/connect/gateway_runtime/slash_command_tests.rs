@@ -2272,8 +2272,6 @@ fn recorded_reply_switch_wakes_the_next_ai_without_blocking_ownership_pg() {
         use crate::services::turn_orchestrator::test_support::queue_item;
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
-        // A recursive std::sync::Mutex acquisition blocks even Tokio's timer.
-        // Keep the timeout and the database owner outside the runtime under test.
         const CHILD: &str = "ADK_TEST_REPLY_SWITCH_DB";
         let Ok(url) = std::env::var(CHILD) else {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

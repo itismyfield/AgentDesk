@@ -510,7 +510,6 @@ pub(crate) async fn finish_switch_reply(
     }
     drop(replay);
     drop(store);
-    // Restart at the durable boundary between releasing the turn and waking its queue.
     let mut store = fixture.open_store();
     let mut replay = Replay::recover(&mut store, &gate, epoch, &plan).unwrap();
     let reader = gate.clone();

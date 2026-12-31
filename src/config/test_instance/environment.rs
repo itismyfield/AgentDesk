@@ -123,8 +123,6 @@ impl Environment {
                 return Err(rejected("environment.org_profile"));
             }
         }
-        // New instances inherit both named primaries. Older declarations may
-        // still pin the original AI, never a different or ambient account.
         for binding in [&org["agents"], &org["channels"]["by_id"]]
             .into_iter()
             .filter_map(Value::as_object)

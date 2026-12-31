@@ -71,8 +71,6 @@ pub fn configured_auth_profile<'a>(
     profiles: Option<&HashMap<String, ProviderAuthProfileDef>>,
 ) -> Option<&'a str> {
     let input = crate::domain::provider_auth_profile::ProfileOverrides::new(channel, agent);
-    // A channel pin still takes precedence when switching. Only a known foreign
-    // profile yields to the turn provider's primary. Unknown IDs must fail resolution.
     input
         .channel
         .or(input.agent)

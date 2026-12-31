@@ -649,8 +649,6 @@ async fn admit_raw(
         if let Some(generation) = queued.filter(|_| shown && super::early_pending::eligible(raw)) {
             super::early_pending::note(shared, channel, raw.message_id, generation, next).await;
         }
-        // A switch wakes the receiver once, after retiring the source and
-        // confirming the new selection. A transferred ticket is not that point.
         if arrival != Arrival::Transfer
             && (idle_head
                 || queued.is_none()

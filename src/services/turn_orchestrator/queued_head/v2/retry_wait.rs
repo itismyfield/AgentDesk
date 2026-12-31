@@ -173,8 +173,6 @@ impl Owner {
         self.retry_claimed(claim, cause, now, None)
     }
 
-    /// Report the first committed setup wait for this input. A timer wake
-    /// disarms the wait but does not start another notification episode.
     pub fn retry_setup_claimed(
         &mut self,
         claim: (&Front, u64),
