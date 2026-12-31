@@ -21,6 +21,8 @@ pub struct RunPlacement {
     #[sqlx(flatten)]
     pub choice: ProviderChoice,
     pub wake_on_check: bool,
+    #[sqlx(skip)]
+    pub request: RunRequest,
     token_hash: Option<String>,
 }
 
@@ -73,6 +75,8 @@ impl RoutineStore {
         {
             return Ok(HookClaim::NotFound);
         }
+        self.admit_request(&mut tx, id, &RunRequest::Automatic)
+            .await?;
         let seen = hook["seen"]
             .as_array_mut()
             .ok_or_else(|| anyhow!("invalid routine hook state"))?;

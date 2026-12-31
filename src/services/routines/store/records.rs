@@ -16,6 +16,7 @@ pub struct RoutineRecord {
     pub status: String,
     pub execution_strategy: String,
     pub schedule: Option<String>,
+    pub user_stopped_until: Option<DateTime<Utc>>,
     pub next_due_at: Option<DateTime<Utc>>,
     pub last_run_at: Option<DateTime<Utc>>,
     pub last_result: Option<String>,

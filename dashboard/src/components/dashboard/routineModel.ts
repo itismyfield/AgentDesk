@@ -196,6 +196,7 @@ export type RoutineTone = "info" | "success" | "warn" | "neutral" | "danger";
 export const DOT_TONE: Record<RoutineTone, DotTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
 
 export function statusTone(routine: RoutineRecord): RoutineTone {
+  if (routine.user_stopped_until) return "warn";
   if (isRoutineRunning(routine)) return "info";
   if (routine.status === "enabled") return "success";
   if (routine.status === "paused" || routine.status === "detached") return "neutral";
@@ -208,6 +209,10 @@ export function canChangeRoutine(routine: RoutineRecord): boolean {
 }
 
 export function statusLabel(routine: RoutineRecord, t: TFunction): string {
+  if (routine.user_stopped_until) {
+    const until = new Date(routine.user_stopped_until).toLocaleString();
+    return t({ ko: `사용자가 멈춰 ${until}까지 쉬어요`, en: `Stopped by user until ${until}`, ja: `ユーザーの操作で${until}まで休止`, zh: `用户已暂停至 ${until}` });
+  }
   if (isRoutineRunning(routine)) {
     return t({ ko: "실행 중", en: "Running", ja: "実行中", zh: "运行中" });
   }

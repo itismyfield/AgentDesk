@@ -760,6 +760,133 @@ async fn script_without_a_schedule_consumes_its_due_time_only_on_success_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg() {
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("resume.js");
+    std::fs::write(&script, r#"agentdesk.routines.register({name:"resume",metadata:{hook:true},tick(ctx){
+        return ctx.routine.name==="done" ? {action:"complete"} : {action:"agent",prompt:"Review notes"};
+    }});"#).unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_script(dir.path(), &script).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let mut state = conditional_state(pool.clone(), dir.path());
+    Arc::make_mut(&mut state.config).cluster.enabled = false;
+    let registry = crate::services::chat::outbound::registry::new_registry();
+    let shared = crate::services::chat::make_shared_data_for_tests();
+    registry.register("claude".into(), shared.clone()).await;
+    let mock = MockDiscord::start().await;
+    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    state.health_registry = Some(Arc::new(registry));
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let mut body = json!({"name":"hook","agent_id":"prompt-agent","script_ref":"resume.js","hook":true,"execution_mode":"channel"});
+    for scheduled in [false, true] {
+        if scheduled {
+            body["schedule"] = json!("@every 5m");
+            body["name"] = json!("daily");
+        }
+        let (status, created) = prompt_request(&app, &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["routine"]["id"].as_str().unwrap();
+        let run = store.claim_run_now(id).await.unwrap().unwrap();
+        crate::services::routines::execute_claimed_script_run(
+            &store,
+            &loader,
+            Some(&port),
+            run,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let origin = port.starts.lock().unwrap().pop().unwrap().origin_id;
+        let until = RoutineStore::stopped_input(&pool, "Asia/Seoul", &origin, 7)
+            .await
+            .unwrap()
+            .unwrap();
+        let hook = created["hook"]["path"].as_str().unwrap();
+        let (status, _, rejected) =
+            conditional_request(&app, "POST", hook, "100.64.0.1:1", "{}").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{rejected}");
+        assert!(
+            rejected.to_string().contains("사용자가 멈춘 일"),
+            "{rejected}"
+        );
+        if !scheduled {
+            continue;
+        }
+        let path = format!("/api/routines/{id}");
+        let (status, _, updated) = conditional_request(
+            &app,
+            "PATCH",
+            &path,
+            "100.64.0.1:1",
+            r#"{"name":"done","schedule":"@every 7m"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+        let due = store
+            .get_routine(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_due_at
+            .unwrap();
+        assert!(due >= until && due < until + chrono::Duration::minutes(7));
+        let run_now = |agent: &'static str| {
+            app.clone().oneshot(
+                Request::post(format!(
+                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={PROMPT_CLAUDE}"
+                ))
+                .header("x-agent-id", agent)
+                .body(Body::from("{}"))
+                .unwrap(),
+            )
+        };
+        assert_eq!(
+            run_now("prompt-agent").await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        let after_stop = (until - chrono::Duration::hours(24)).timestamp_millis() + 1;
+        let snowflake = ((after_stop - 1_420_070_400_000) as u64) << 22;
+        assert!(
+            adk_chat::services::chat::mailbox_try_start_turn_kinded(
+                &shared,
+                PROMPT_CLAUDE.into(),
+                Arc::new(crate::services::provider::CancelToken::new()),
+                crate::domain::ids::UserId::new(7),
+                crate::domain::ids::MessageId::new(snowflake),
+                crate::services::turn_orchestrator::ActiveTurnKind::UserOrAgent
+            )
+            .await
+        );
+        assert_eq!(
+            run_now("other").await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            run_now("prompt-agent").await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert!(
+            store
+                .get_routine(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .user_stopped_until
+                .is_none()
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn prompt_rescheduled_during_a_run_is_delivered_at_the_new_time_pg() {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let dir = tempfile::tempdir().unwrap();
