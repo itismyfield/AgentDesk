@@ -159,6 +159,12 @@ pub(super) async fn load(
             text.clone_into(brief);
         }
         let mine = needs.iter().filter(|(uid, ..)| *uid == item.uid);
+        let merged = item.pr_from_stage && item.pr_state.as_deref() == Some("merged");
+        let merged = runs.iter().filter(|run| {
+            let made = landed(run, item.repo.as_deref()).map(|(url, _)| url);
+            merged && made.is_some() && made == item.pr_url
+        });
+        let merged = merged.map(|run| run.id).collect();
         Ok(Open {
             case: Case {
                 definition,
@@ -174,6 +180,7 @@ pub(super) async fn load(
                 cap_usd: item.cap_usd,
                 paid_cap_usd: project.paid_cap_usd,
                 runs: runs.clone(),
+                merged,
                 now,
             },
             project: project.clone(),
@@ -481,6 +488,7 @@ impl Open {
             });
             record(conn, at, "run_changed", actor, changed).await?;
             if was.is_none_or(|(state, _)| state != State::Settled)
+                && run.ended(Outcome::Passed)
                 && let Some((url, number)) = landed(run, self.item.repo.as_deref())
             {
                 items::land(conn, self.item.uid, (&url, number)).await?;
@@ -516,7 +524,7 @@ impl Open {
 fn landed(run: &Run, repo: Option<&str>) -> Option<(String, i64)> {
     let mut drafts = run.outputs.iter().flatten();
     let url = drafts.find_map(|draft| draft.outputs.get("pr")?.value.as_ref()?["url"].as_str())?;
-    pull_request(url, repo?).filter(|_| run.ended(Outcome::Passed))
+    pull_request(url, repo?)
 }
 
 fn row(run: &&Run) -> Value {

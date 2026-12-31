@@ -5,6 +5,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::definition::{Definition, Stage, Tool, digest, elements, same_level};
+use super::merged::Merged;
 use super::run::{Draft, Executor, Input, Outcome, Ref, Run, Spec, State};
 
 #[derive(Clone, Debug)]
@@ -19,6 +20,7 @@ pub struct Case {
     pub cap_usd: Option<f64>,
     pub paid_cap_usd: Option<f64>,
     pub runs: Vec<Run>,
+    pub merged: Vec<Uuid>,
     pub now: DateTime<Utc>,
 }
 
@@ -79,6 +81,10 @@ impl Case {
     }
 
     pub fn board(&self) -> Board {
+        self.board_after(&self.merged_outside())
+    }
+
+    pub(super) fn board_after(&self, merged: &Merged<'_>) -> Board {
         let mut board = Board::default();
         for index in &self.definition.order {
             let stage = &self.definition.stages[*index];
@@ -87,7 +93,17 @@ impl Case {
             }
             let instances = self.instances(&board, stage).map(|instances| {
                 let slots = instances.into_iter().map(|(key, element)| {
-                    let slot = self.examine(&board, stage, &key, element);
+                    let slot = if merged.stages.contains(&*stage.id) {
+                        let mut runs = merged.runs.iter().rev().copied();
+                        Slot {
+                            element: element.cloned(),
+                            made: runs.find(|run| self.runs[*run].at(&stage.id, &key)),
+                            exempt: true,
+                            ..Slot::default()
+                        }
+                    } else {
+                        self.examine(&board, stage, &key, element)
+                    };
                     (key, slot)
                 });
                 slots.collect()
@@ -220,9 +236,10 @@ impl Case {
         let Some(slot) = board.slot(&stage.id, key) else {
             return false;
         };
-        let Some(made) = slot.made.map(|made| &self.runs[made]) else {
+        let Some(made) = slot.made.filter(|_| !slot.exempt) else {
             return slot.exempt;
         };
+        let made = &self.runs[made];
         let definition = &self.definition;
         let judges = definition.judges_of(stage).filter(|_| !made.accepted());
         let early = definition

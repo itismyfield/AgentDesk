@@ -2,6 +2,7 @@ mod blame;
 mod board;
 mod budget;
 mod definition;
+mod merged;
 mod plan;
 mod rehearsal;
 mod run;

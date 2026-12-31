@@ -646,3 +646,19 @@ fn a_cancelled_dead_hold_leaves_an_appealed_stage_to_its_appeal() {
     flow.plan();
     assert_eq!(flow.run(flow.only("compose")).kind, Kind::Limit);
 }
+
+#[test]
+fn a_rebuild_ordered_after_a_merge_is_never_skipped() {
+    let mut merged_here = until(Flow::new("code", 0), "verify");
+    merged_here.case.merged = vec![merged_here.at("land", "")[0].id];
+    merged_here.miss("verify", "default", &[]);
+    merged_here.only("implement");
+
+    let mut asked_by_person = ready_to_review(|_, _, _| Ok(0));
+    asked_by_person.pass("land");
+    asked_by_person.case.merged = vec![asked_by_person.at("land", "")[0].id];
+    asked_by_person.case.redo("implement", "", "다시").unwrap();
+    asked_by_person.plan();
+    asked_by_person.only("implement");
+    assert_eq!(asked_by_person.works("merge"), 0);
+}
