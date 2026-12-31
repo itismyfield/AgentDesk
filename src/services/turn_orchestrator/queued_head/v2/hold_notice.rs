@@ -18,6 +18,7 @@ pub struct HoldNoticeRequest {
     pub edit: Option<u64>,
     pub reply_to: Option<u64>,
     pub delivered: bool,
+    pub start_nonce: Option<String>,
 }
 
 pub enum HoldNoticeAnswer {
@@ -169,6 +170,7 @@ impl Owner {
             edit: notice.message_id,
             reply_to: notice.reply_to,
             delivered: true,
+            start_nonce: None,
         };
         self.commit(next)?;
         Ok(Some(request))
@@ -211,6 +213,12 @@ impl Owner {
                 owed
             }
         };
+        use retry_wait::RetryCause::{OwnLaunchTimeout, PendingUnstarted};
+        let wait = next.retry_wait().filter(|wait| wait.front == target.member);
+        let start_nonce = match wait.map(|wait| &wait.cause) {
+            Some(OwnLaunchTimeout { nonce } | PendingUnstarted { nonce }) => Some(nonce.clone()),
+            _ => None,
+        };
         let request = HoldNoticeRequest {
             member: target.member,
             started_at_ms: target.started,
@@ -218,6 +226,7 @@ impl Owner {
             edit: notice.message_id,
             reply_to: target.reply_to,
             delivered: false,
+            start_nonce,
         };
         match at {
             Some(at) => next.hold_notices[at] = notice,

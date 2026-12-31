@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAuthSnapshot, resolveAuthentication } from "../api/authState";
-import { OverlayProvider } from "../components/common/overlay";
+import { ToastProvider } from "../components/common/overlay/ToastProvider";
 import { SettingsProvider, useSettings } from "../contexts/SettingsContext";
 import { WorkspaceProvider } from "../contexts/WorkspaceContext";
 import { DEFAULT_SETTINGS } from "../types";
@@ -244,7 +244,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       root.render(
         <QueryClientProvider client={client}>
           <MemoryRouter initialEntries={["/logs"]}>
-            <OverlayProvider>
+            <ToastProvider>
               <WorkspaceProvider
                 initialAgents={[]}
                 initialSessions={[]}
@@ -260,7 +260,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
                     />
                 </SettingsProvider>
               </WorkspaceProvider>
-            </OverlayProvider>
+            </ToastProvider>
           </MemoryRouter>
         </QueryClientProvider>,
       );
@@ -297,16 +297,19 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     });
     expect(container.querySelector('[data-testid="tweaks-panel"]')).not.toBeNull();
 
+    tweaksTrigger.focus();
+    expect(document.activeElement).toBe(tweaksTrigger);
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
+      tweaksTrigger.blur();
     });
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(container.querySelector('[data-testid="tweaks-panel"]')).toBeNull();
     expect(document.body.textContent).toContain("키보드 단축키");
-    const focusReturned = new Promise<Event>((resolve) => document.body.addEventListener("focus", resolve, { once: true }));
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
     });
-    await focusReturned;
+    await vi.waitFor(() => expect(document.activeElement).toBe(tweaksTrigger));
   });
 
   it("focuses the active or first route item via [data-autofocus] instead of the close button when opening mobile More", async () => {
@@ -334,7 +337,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
         root.render(
           <QueryClientProvider client={client}>
             <MemoryRouter initialEntries={["/routines"]}>
-              <OverlayProvider>
+              <ToastProvider>
                 <WorkspaceProvider
                   initialAgents={[]}
                   initialSessions={[]}
@@ -349,7 +352,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
                       />
                   </SettingsProvider>
                 </WorkspaceProvider>
-              </OverlayProvider>
+              </ToastProvider>
             </MemoryRouter>
           </QueryClientProvider>,
         );
