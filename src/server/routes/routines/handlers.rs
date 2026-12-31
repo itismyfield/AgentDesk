@@ -396,6 +396,17 @@ pub async fn run_routine_now(
     {
         placement.request = RunRequest::Message(at);
     }
+    if placement.wake_on_check {
+        routines
+            .restart_watch(&routine_id, &placement)
+            .await
+            .map_err(request_error)?;
+        return Ok((
+            axum::http::StatusCode::ACCEPTED,
+            Json(json!({"outcome":{"routine_id":routine_id,"action":"check","status":"queued"}})),
+        )
+            .into_response());
+    }
     let outcome = routines
         .run_now(&routine_id, &placement, caller)
         .await

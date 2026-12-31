@@ -107,14 +107,33 @@ impl RoutineStore {
         .await?)
     }
 
+    pub async fn restart_watch(&self, id: &str, request: &RunRequest) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let target: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM routines WHERE id=$1 AND wake_on_check AND status='enabled'
+               AND in_flight_run_id IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp())
+               FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if target.is_none() || !self.admit_request(&mut tx, id, request).await? {
+            return Ok(false);
+        }
+        sqlx::query("UPDATE routines SET next_due_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1")
+            .bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     pub(super) async fn admit_request(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         id: &str,
         request: &RunRequest,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let until = self.rest_deadline(tx, id).await?;
-        let Some(until) = until else { return Ok(()) };
+        let Some(until) = until else { return Ok(false) };
         let authorized = match request {
             RunRequest::Direct => true,
             RunRequest::Message(at) => *at > until - chrono::Duration::hours(24),
@@ -141,6 +160,6 @@ impl RoutineStore {
                 .execute(&mut **tx)
                 .await?;
         }
-        Ok(())
+        Ok(true)
     }
 }

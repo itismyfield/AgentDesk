@@ -1869,7 +1869,7 @@ async fn attach_command_watch(
     store: &RoutineStore,
     dir: &std::path::Path,
     mode: RoutineExecutionMode,
-    post_prompt: bool,
+    one_shot: bool,
 ) -> (RoutineScriptLoader, String) {
     use std::os::unix::fs::PermissionsExt;
     let manifest = dir.join("watch.js");
@@ -1890,7 +1890,7 @@ async fn attach_command_watch(
         runner: RunnerSpec::quickjs(&script_ref),
     };
     let mut scheduled = routine(&script_ref, "fresh", None);
-    scheduled.post_prompt = Some(post_prompt);
+    scheduled.post_prompt = Some(true);
     scheduled.schedule = Some("@every 60s".into());
     let attached = store
         .attach_routine_with_choice(
@@ -1901,14 +1901,55 @@ async fn attach_command_watch(
             None,
             crate::services::routines::store::RoutineLifecycle {
                 wake_on_check: true,
-                one_shot: true,
-                expires_at: Some(Utc::now() + Duration::hours(1)),
+                one_shot,
+                expires_at: Some(Utc::now() + Duration::hours(if one_shot { 1 } else { 48 })),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
     (loader, attached.id)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn stopped_watch_restarts_only_as_a_scheduled_check_pg() {
+    use crate::services::routines::store::{RunRequest, UserStopped};
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let dir = tempfile::tempdir().unwrap();
+    let (loader, id) =
+        attach_command_watch(&store, dir.path(), RoutineExecutionMode::Channel, false).await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    std::fs::write(dir.path().join("detected"), "new result").unwrap();
+    run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    let origin = bot.starts.lock().unwrap().pop().unwrap().0.origin_id;
+    let until = RoutineStore::stopped_input(&pool, "Asia/Seoul", &origin, 7)
+        .await
+        .unwrap()
+        .unwrap();
+    let row = store.get_routine(&id).await.unwrap().unwrap();
+    assert!(row.next_due_at.unwrap() >= until);
+    assert!(store.claim_due_runs(1).await.unwrap().is_empty());
+    let error = store
+        .restart_watch(&id, &RunRequest::Automatic)
+        .await
+        .unwrap_err();
+    assert!(error.is::<UserStopped>());
+    assert!(store.restart_watch(&id, &RunRequest::Direct).await.unwrap());
+    assert!(!store.restart_watch(&id, &RunRequest::Direct).await.unwrap());
+    assert!(store.claim_run_now(&id).await.unwrap().is_none());
+    let (count, _) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    pool.close().await;
+    db.drop().await;
 }
 
 #[cfg(unix)]

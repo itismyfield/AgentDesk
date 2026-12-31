@@ -844,12 +844,21 @@ impl<'a> Routines<'a> {
             .run_placement(routine_id, None)
             .await?
             .ok_or_else(|| missing_routine("", routine_id))?;
-        if placement.wake_on_check {
+        Ok(placement)
+    }
+
+    pub async fn restart_watch(&self, id: &str, placement: &RunPlacement) -> RequestResult<()> {
+        if !self
+            .store
+            .restart_watch(id, &placement.request)
+            .await
+            .map_err(Self::claim_error)?
+        {
             return Err(RoutineRequestError::Conflict(
                 "wake_on_check runs only on its scheduled execution node".into(),
             ));
         }
-        Ok(placement)
+        Ok(())
     }
 
     pub async fn hook_placement(

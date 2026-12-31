@@ -229,13 +229,13 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   };
 
   const runNow = async (routine: RoutineRecord) => {
-    if (routine.wake_on_check || runningIds.has(routine.id) || routine.status !== "enabled" || Boolean(routine.in_flight_run_id)) return;
+    if ((routine.wake_on_check && !routine.user_stopped_until) || runningIds.has(routine.id) || routine.status !== "enabled" || Boolean(routine.in_flight_run_id)) return;
     const { title } = routineDisplay(routine, t);
     setRunningIds((cur) => new Set(cur).add(routine.id));
     try {
       const res = await request(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, { method: "POST", body: "{}", timeoutMs: 60_000, maxRetries: 0, suppressErrorToast: true }, runNowResponse);
       const failed = runStatusTone(res.outcome.status) === "danger";
-      toast.show({ variant: failed ? "warning" : "success", message: `${title} · ${runSummaryLabel(res.outcome, t)}` });
+      toast.show({ variant: failed ? "warning" : "success", message: `${title} · ${res.outcome.status === "queued" ? m("조건 검사를 예약했어요", "Check queued", "条件の確認を予約しました", "已安排条件检查") : runSummaryLabel(res.outcome, t)}` });
       setReloadKey((v) => v + 1);
     } catch {
       toast.show({ variant: "error", message: m(`${title} 즉시 실행에 실패했어요.`, `Could not run ${title}.`) });
@@ -255,7 +255,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
           action={<>
             {canEdit && <Button size="sm" variant="secondary" onClick={() => setEditing(selectedRoutine.id)}>{m("루틴 수정", "Edit routine")}</Button>}
             {!archive && (
-            <Button size="sm" variant="primary" icon={<Play size={14} aria-hidden />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id) || selectedRoutine.wake_on_check} className="min-h-11 min-[900px]:min-h-0" data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
+            <Button size="sm" variant="primary" icon={<Play size={14} aria-hidden />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id) || (selectedRoutine.wake_on_check && !selectedRoutine.user_stopped_until)} className="min-h-11 min-[900px]:min-h-0" data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
               {selectedRoutine.user_stopped_until ? m("지금 다시 시작", "Restart now", "今すぐ再開", "立即重启") : m("지금 실행", "Run now", "今すぐ実行", "立即运行")}
             </Button>
           )}</>} />
@@ -367,7 +367,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                           </span>
                         </div>
                         <div className="ml-auto flex shrink-0 items-center">
-                          <Button size="sm" variant="ghost" icon={<Play size={14} aria-hidden />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow || routine.wake_on_check} className="min-h-11! min-w-11! shrink-0" data-testid={`routine-run-now-${routine.id}`} title={restart ?? m("지금 실행", "Run now", "今すぐ実行", "立即运行")} aria-label={restart ?? m(`${title} 지금 실행`, `Run ${title} now`)} onClick={() => void runNow(routine)}>{restart}</Button>
+                          <Button size="sm" variant="ghost" icon={<Play size={14} aria-hidden />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow || (routine.wake_on_check && !routine.user_stopped_until)} className="min-h-11! min-w-11! shrink-0" data-testid={`routine-run-now-${routine.id}`} title={restart ?? m("지금 실행", "Run now", "今すぐ実行", "立即运行")} aria-label={restart ?? m(`${title} 지금 실행`, `Run ${title} now`)} onClick={() => void runNow(routine)}>{restart}</Button>
                           {threadUrl ? <a href={threadUrl} target="_blank" rel="noreferrer" data-testid={`routine-thread-${routine.id}`} aria-label={m(`${title} 디스코드 스레드 열기`, `Open ${title} Discord thread`)} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><MessageSquare size={16} aria-hidden /></a> : null}
                           {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer" data-testid={`routine-source-${routine.id}`} aria-label={m(`${title} 디스코드 원본 메시지 열기`, `Open ${title} original Discord message`, `${title} の Discord 元メッセージを開く`, `打开 ${title} 的 Discord 原始消息`)} title={m("디스코드 원본 메시지", "Original Discord message", "Discord 元メッセージ", "Discord 原始消息")} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><FileText size={16} aria-hidden /></a> : null}
                           <span className="inline-flex size-11 shrink-0 items-center justify-center">

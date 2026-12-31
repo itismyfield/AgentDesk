@@ -773,6 +773,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
     let pool = db.connect_and_migrate().await;
     prompt_agent(&pool).await;
     let mut state = conditional_state(pool.clone(), dir.path());
+    Arc::make_mut(&mut state.config).cluster.enabled = false;
     let registry = crate::services::chat::outbound::registry::new_registry();
     let shared = crate::services::chat::make_shared_data_for_tests();
     registry.register("claude".into(), shared.clone()).await;
