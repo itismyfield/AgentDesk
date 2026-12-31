@@ -296,11 +296,23 @@ pub async fn remote_handoff(pool: &PgPool, hash: &str) -> sqlx::Result<Option<Va
     let find = sqlx::query_scalar(
         "SELECT value::jsonb FROM kv_meta
          WHERE CASE WHEN setting_name='handoff_device' AND starts_with(scope_key, $1)
-                    THEN jsonb_array_length(value::jsonb)=4
+                    THEN jsonb_array_length(value::jsonb)>=4
                          AND COALESCE((value::jsonb->>2)::timestamptz,'-infinity')<=now()
                     ELSE FALSE END",
     );
     find.bind(format!("{hash}:")).fetch_optional(pool).await
+}
+
+pub async fn bind_remote_handoff(pool: &PgPool, hash: &str, device: &str) -> sqlx::Result<bool> {
+    let bind = sqlx::query(
+        "UPDATE kv_meta SET value=jsonb_set(value::jsonb, '{4}', to_jsonb($2::text))::text
+         WHERE CASE WHEN setting_name='handoff_device' AND starts_with(scope_key, $1)
+                    THEN jsonb_array_length(value::jsonb)>=4
+                         AND COALESCE((value::jsonb->>2)::timestamptz,'-infinity')<=now()
+                         AND COALESCE(value::jsonb->>4,$2)=$2
+                    ELSE FALSE END",
+    );
+    changed(pool, bind.bind(format!("{hash}:")).bind(device)).await
 }
 
 pub async fn claim_handoff_device(pool: &PgPool, key: &str) -> sqlx::Result<Option<String>> {

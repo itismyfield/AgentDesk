@@ -418,6 +418,19 @@ impl Open {
         self.item.status_reason = (!reason.is_empty()).then_some(Value::Object(reason));
     }
 
+    fn explain_stop(&mut self) {
+        let runs = self.case.runs.iter();
+        let stops = runs.filter(|run| run.ended(Outcome::Stopped) && run.revoked_at.is_none());
+        let last = stops.max_by_key(|run| run.settled_at);
+        let last = last.filter(|_| self.item.status == ItemStatus::Failed);
+        let why = last.and_then(Run::stop_reason);
+        let old = self.item.status_reason.as_ref().and_then(Value::as_object);
+        let mut reason = old.cloned().unwrap_or_default();
+        reason.remove("stopped");
+        reason.extend(why.map(|why| ("stopped".to_owned(), json!(why))));
+        self.item.status_reason = (!reason.is_empty()).then_some(Value::Object(reason));
+    }
+
     fn place(&mut self) {
         if matches!(
             self.item.status,
@@ -431,6 +444,7 @@ impl Open {
     pub(super) async fn save(&mut self, conn: &mut PgConnection, actor: &str) -> Result<()> {
         self.item.cap_usd = self.case.cap_usd;
         self.place();
+        self.explain_stop();
         if self.project.paid_cap_usd != self.case.paid_cap_usd {
             self.project.paid_cap_usd = self.case.paid_cap_usd;
             write(conn, &self.project).await?;

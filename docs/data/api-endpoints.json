@@ -5418,7 +5418,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Prepare the handoff screen, then return where to view it. For a TailRemote card, this moves the window to the front on the node that posted the card and returns its url, with shared set when other windows are visible too. A 503 screen_failed means the screen could not be prepared. The card stays usable and agent_notified says whether the agent was asked to prepare it again. A 409 screen_in_use means another card's screen is still being viewed. For a one-window share, the response is the same JPEG as GET. Requires a direct tailnet connection. GET never moves a window.",
+    "description": "Prepare the handoff screen, then return where to view it. For a TailRemote card, this moves the window to the front on the node that posted the card and returns its url, with shared set when other windows are visible too. A 503 screen_failed means the screen could not be prepared. The card stays usable and agent_notified says whether the agent was asked to prepare it again. A 409 screen_in_use means another card's screen is still being viewed. The first press ties the card to that device's tailnet address, and other devices get 410 handoff_other_device. For a one-window share, the response is the same JPEG as GET. Requires a direct tailnet connection. GET never moves a window.",
     "method": "POST",
     "params": {
       "id": {

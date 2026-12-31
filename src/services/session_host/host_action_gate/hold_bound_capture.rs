@@ -249,6 +249,7 @@ impl HostedIdleGuard {
             )?;
         }
         require(server().as_ref() == Some(&witness), RecheckWitness)?;
+        let observed = latest();
         let current = Evidence::observe(record);
         require(current.marker == evidence.marker, RecheckNonce)?;
         require(
@@ -257,9 +258,10 @@ impl HostedIdleGuard {
                 && current.context == evidence.context,
             RecheckBinding,
         )?;
-        match latest() {
-            Some(observed) if observed == last => Ok(()),
-            Some(observed) if observed > last => Err(RecheckRecordAdvanced),
+        let unchanged = provider != ProviderKind::Claude || current.files == evidence.files;
+        match observed {
+            Some(now) if now == last && unchanged => Ok(()),
+            Some(now) if now >= last => Err(RecheckRecordAdvanced),
             Some(_) => Err(RecheckRecordRegressed),
             None => Err(RecheckRecordUnavailable),
         }

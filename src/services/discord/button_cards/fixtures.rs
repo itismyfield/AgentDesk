@@ -173,7 +173,7 @@ Switch Model
                 low      medium      high       xhigh
             Balanced speed and reasoning quality for most tasks
 
-Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back
+Keyboard: ↑/↓ navigate  ←/→ effort  enter select  esc go back
 
                                                               auto · Gemini Neon · medium"#;
 

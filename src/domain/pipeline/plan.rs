@@ -750,7 +750,15 @@ impl Case {
                 })
                 .flatten()
                 .map(|(_, by)| by.provider.clone());
-            let difficulty = if stage.level.as_deref().or(self.level.as_deref()) == Some("top") {
+            let only = stage
+                .level
+                .as_ref()
+                .filter(|levels| levels.len() == 1)
+                .and_then(BTreeSet::first);
+            let difficulty = if matches!(
+                only.or(self.level.as_ref()).map(String::as_str),
+                Some("top" | "극상")
+            ) {
                 "극상"
             } else {
                 "상"

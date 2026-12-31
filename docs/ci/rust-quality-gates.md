@@ -27,6 +27,9 @@ or `FAILED_CHECKS:` and the failed titles. Register checks once with `run_check`
 in `scripts/ci/checks.d/`. Name fast checks `*.fast.sh` to run them in both CI
 and `TEST_LANE_BASELINE_REF=<base> ./scripts/ci-script-checks.sh --fast`.
 Set `SCRIPT_CHECK_LIST=1` to list the checks for either command.
+Dispatch CI Main on a lane branch with `red_tests=--changed` to run the changed
+lib tests, format check, Clippy diff gate and fast checks on a GitHub runner
+before opening the PR. `red-result.json` reports one verdict for all of them.
 
 ## Targeted Feedback vs. PR Evidence
 

@@ -318,13 +318,13 @@ def changed_spans(path, hunks):
     return changed, module
 
 
-def changed_tests():
+def changed_tests(base):
     import pr_nextest
     import rust_test_sources as src
     from rust_module_scope import TESTISH
 
     repo, head = Path.cwd(), os.environ["GITHUB_SHA"]
-    hunks = pr_nextest._changed_hunks(repo, changed_base(head), head)
+    hunks = pr_nextest._changed_hunks(repo, base, head)
     if not hunks:
         return
     spans = {}
@@ -375,9 +375,49 @@ def failure_detail(lines, name):
     return f"시험 실패 {name} {reason[:240]}"
 
 
+def changed_lint(base):
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+    from check_clippy_warning_count import TRANSPORT_COMMAND, measure_lines
+    from ci.clippy_diff import ClippyDiff
+
+    details = []
+    with subprocess.Popen(["cargo", "fmt", "--all", "--check"]) as fmt:
+        if fmt.wait():
+            details.append("서식 실패 cargo fmt --all --check")
+    with subprocess.Popen(TRANSPORT_COMMAND.split(), stdout=subprocess.PIPE) as clippy:
+        lines = clippy.stdout.read().decode().splitlines()
+    try:
+        diff = ClippyDiff(Path.cwd(), base)
+        measure_lines(lines, diff.add_warning)
+        details.extend(f"CLIPPY_DIFF_WARN {file}:{line} [{lint}]" for file, line, lint in sorted(diff.hits))
+    except ValueError as error:
+        messages = (json.loads(line).get("message") for line in lines)
+        first = next((m["rendered"] for m in messages if isinstance(m, dict) and m["level"] == "error"), str(error))
+        print(first)
+        details.append(f"clippy 실패 {first.strip()[:240]}")
+    return details
+
+
+def changed_checks(base):
+    env = {**os.environ, "GITHUB_ACTIONS": "", "TEST_LANE_BASELINE_REF": base}
+    with subprocess.Popen(["bash", "scripts/ci-script-checks.sh", "--fast"], env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as script:
+        details = changed_lint(base)
+        output = script.communicate()[0].decode(errors="replace")
+    print(output)
+    if script.returncode:
+        failed = [line for line in output.splitlines() if line.startswith("FAILED_CHECKS: ")]
+        details.extend(failed or [f"빠른 검사 rc={script.returncode}"])
+    return details
+
+
 def run_changed(cmd, report):
+    import pr_comparison_history as history
+
     ran, build, details = 0, 0, []
-    for package, names in changed_tests():
+    base = changed_base(os.environ["GITHUB_SHA"])
+    history.prefetch_files([base])
+    for package, names in changed_tests(base):
         expr = nextest_ci.default_filter((package, name) for name in names)
         run, output = nextest_output([*cmd, "--profile", "ci", "-p", package, "--lib"], expr)
         code = run.returncode
@@ -393,9 +433,11 @@ def run_changed(cmd, report):
         details.extend(failure_detail(lines, name) for (_, name), (status, _) in cases.items() if status == "failed")
         if code or not complete:
             details.append(f"nextest rc={code}")
-    if not ran and not details:
+    checks = [] if build else changed_checks(base)
+    if not ran and not details and not checks:
         return dispatch_report(report, "--changed", 0, 0, ["고를 시험 없음"], 0)
-    verdict = "빌드 실패" if build else "시험 실패" if details else "모두 통과"
+    verdict = "빌드 실패" if build else "시험 실패" if details else "검사 실패" if checks else "모두 통과"
+    details += checks
     return dispatch_report(report, "--changed", int(bool(details)), ran, [f"{verdict} · 실행 {ran}개", *details], build)
 
 

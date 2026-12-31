@@ -4212,7 +4212,10 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                     {
                         let mut host = desk.core.world();
                         host.sessions[0].screen = if thread {
-                            screen.replace("\n↓\n", "\n")
+                            screen.replace("\n↓\n", "\n").replace(
+                                "navigate  ←/→ effort  enter select  esc go back",
+                                "Navigate  ←/→ Effort  enter Select  esc Go Back",
+                            )
                         } else {
                             screen.to_owned()
                         };
@@ -4307,6 +4310,18 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
     ][..];
     let limit = &["1. Stop and wait for limit to reset"][..];
     for (id, screen, labels, described) in [
+        (
+            86_032_826,
+            r#"  You've hit your usage limit for the current model.
+  You can continue with the fallback model until the limit resets.
+
+  ❯ 1. Continue with the fallback model
+    2. Wait until reset
+
+  Enter to confirm · Esc to cancel"#,
+            &["1. Continue with the fallback model", "2. Wait until reset"][..],
+            "You've hit your usage limit for the current model.",
+        ),
         (86_032_820, CLAUDE_PAUSED, paused, "Details: `[cyber]`"),
         (
             86_032_822,
