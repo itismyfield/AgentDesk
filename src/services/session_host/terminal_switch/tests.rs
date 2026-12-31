@@ -114,6 +114,42 @@ async fn red_terminal_switch_indeterminate_recovery_and_minimal_failure() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engine_move_keeps_saved_and_default_official_conversations() {
+    let cases = [Some(Mode::Stream), None].map(|saved| PROVIDERS.map(|p| (p, saved)));
+    for ((provider, saved), channel) in cases.into_iter().flatten().zip(8_834_301..) {
+        let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
+        rig.answers();
+        let id = "019e660d-4859-7522-9cee-8ba7c4e7c745";
+        let resume = rig.talks_officially(id).await;
+        if saved.is_none() {
+            crate::services::provider_hosting::install_provider_hosting_config(
+                &crate::config::Config::default(),
+            );
+            change_surface(&rig.pool, channel, |it| it.mode = None)
+                .await
+                .unwrap();
+        }
+        restore_mode(&rig.pool, channel).await.unwrap();
+        assert_eq!(mode(&provider, channel), Ok(Mode::Stream));
+        let at = (Some(&rig.pool), &provider, channel);
+        let switch = Switch::admit(at, "rex", Some(id.into()), false).await;
+        let switch = switch.unwrap_or_else(|why| panic!("{why}"));
+        switch.begin(Some(resume)).await.unwrap().settle(true).await;
+        assert_eq!(
+            mode(&provider, channel),
+            Ok(Mode::Stream),
+            "{provider:?} {saved:?}"
+        );
+        end_switch(channel, false);
+        restore_choices(&rig.pool).await.unwrap();
+        assert_eq!(mode(&provider, channel), Ok(Mode::Stream));
+        assert_eq!(saved_mode(channel), saved);
+        assert_eq!(switch_mode(channel), None);
+        assert_eq!(switch_resume(channel).unwrap().native_session, id);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_moved_conversation_goes_on_whichever_input_opens_the_new_session() {
     for (provider, channel) in PROVIDERS.into_iter().zip(7_583_361..) {
         let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
@@ -124,6 +160,9 @@ async fn a_moved_conversation_goes_on_whichever_input_opens_the_new_session() {
             &crate::config::Config::default(),
         );
         moved(&rig, "rex").await;
+        assert_eq!(mode(&provider, channel), Ok(Mode::Tui));
+        end_switch(channel, false);
+        restore_choices(&rig.pool).await.unwrap();
         assert_eq!(mode(&provider, channel), Ok(Mode::Tui));
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
