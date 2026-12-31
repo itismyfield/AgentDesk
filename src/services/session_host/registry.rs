@@ -742,6 +742,17 @@ pub(crate) fn process_liveness(process: &ProcessStamp) -> HostLiveness {
     }
 }
 
+pub fn recorded_liveness_reader(
+    record: &HostedExecution,
+) -> Option<Box<dyn Fn() -> HostLiveness + Send>> {
+    if !record.direct && !record.on_retired_host() && !record.retired_without_evidence() {
+        record.expected.as_ref()?;
+    }
+    let node = local_node();
+    let record = record.clone();
+    Some(Box::new(move || recorded_on(&record, node.as_deref()).0))
+}
+
 pub fn recorded_liveness(record: &HostedExecution) -> HostLiveness {
     recorded_on(record, local_node().as_deref()).0
 }
@@ -858,14 +869,11 @@ pub async fn wait_ended(record: &HostedExecution) {
 }
 
 pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Send>> {
-    if !record.direct && !record.on_retired_host() && !record.retired_without_evidence() {
-        record.expected.as_ref()?;
-    }
-    let node = local_node();
-    let record = record.clone();
+    let read = recorded_liveness_reader(record)?;
+    let expected = record.expected.clone();
     Some(Box::new(move || {
-        let (live, _) = recorded_on(&record, node.as_deref());
-        let reading = match &record.expected {
+        let live = read();
+        let reading = match &expected {
             Some(expected) => reading(expected, live),
             None if live == HostLiveness::DeadOrAbsent => PaneReading::Missing,
             None => PaneReading::Unreadable("no launch evidence".into()),

@@ -250,17 +250,35 @@ pub async fn load_channel_hosted_executions_pg(
     if channels.is_empty() {
         return HashMap::new();
     }
-    let all_unknown = |detail: String| {
-        let unknown = |channel: &u64| (*channel, HostedLookup::Unknown(detail.clone()));
-        channels.iter().map(unknown).collect()
-    };
+    let mut result: HashMap<_, _> = channels
+        .iter()
+        .map(|id| (*id, HostedLookup::Missing))
+        .collect();
+    match load_mailbox_executions_pg(pool, provider, token_hash, channels).await {
+        Ok(rows) => result.extend(
+            rows.into_iter()
+                .map(|(channel, (lookup, _))| (channel, lookup)),
+        ),
+        Err(error) => result
+            .values_mut()
+            .for_each(|value| *value = HostedLookup::Unknown(error.clone())),
+    }
+    result
+}
+
+pub async fn load_mailbox_executions_pg(
+    pool: &PgPool,
+    provider: &str,
+    token_hash: &str,
+    channels: &[u64],
+) -> Result<HashMap<u64, (HostedLookup, String)>, String> {
     if !filled(&[provider, token_hash]) {
-        return all_unknown("incomplete hosted execution lookup key".to_string());
+        return Err("incomplete hosted execution lookup key".to_string());
     }
     let keys: Vec<String> = channels.iter().map(u64::to_string).collect();
     let rows = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
-                hosted_execution, status
+                hosted_execution, status, id::text || '/' || xmin::text AS revision
          FROM sessions
          WHERE identity_kind = 'discord_channel' AND provider = $1
            AND discord_token_hash = $3 AND channel_id = ANY($2)",
@@ -269,25 +287,19 @@ pub async fn load_channel_hosted_executions_pg(
     .bind(&keys)
     .bind(token_hash)
     .fetch_all(pool)
-    .await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(error) => return all_unknown(format!("load channel hosted executions: {error}")),
-    };
-    let mut result: HashMap<_, _> = channels
-        .iter()
-        .map(|id| (*id, HostedLookup::Missing))
-        .collect();
+    .await
+    .map_err(|error| format!("load channel hosted executions: {error}"))?;
+    let mut result = HashMap::new();
     for row in rows {
-        let channel: String = match row.try_get("channel_id") {
-            Ok(channel) => channel,
-            Err(error) => return all_unknown(format!("decode hosted execution: {error}")),
-        };
+        let (channel, revision): (String, String) = row
+            .try_get("channel_id")
+            .and_then(|id| Ok((id, row.try_get("revision")?)))
+            .map_err(|error| format!("decode hosted execution: {error}"))?;
         if let Ok(id) = channel.parse::<u64>() {
-            result.insert(id, HostedLookup::from_session_row(&row));
+            result.insert(id, (HostedLookup::from_session_row(&row), revision));
         }
     }
-    result
+    Ok(result)
 }
 
 async fn load_hosted_row_pg(pool: &PgPool, session_id: i64) -> HostedLookup {

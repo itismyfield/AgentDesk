@@ -769,7 +769,8 @@ mod desk {
             if self.rig.shared.provider == ProviderKind::Claude {
                 self.hook("Stop", "", None, json!({})).await;
             }
-            CHOICE_WINDOWS.send_modify(|windows| drop(windows.remove(&self.rig.channel.get())));
+            CHOICE_WINDOWS
+                .send_modify(|windows| drop(windows.active.remove(&self.rig.channel.get())));
             meanwhile(&mut self.core.world().sessions[0]);
             self.serving = tokio::spawn(session_choice::follow(
                 Arc::downgrade(&self.rig.shared),

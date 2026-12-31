@@ -1269,22 +1269,28 @@ impl ScreenHost for Hosted {
         #[cfg(unix)]
         if let Ok(channel) = self.2.owner.channel_id.parse() {
             use crate::services::chat::watch::activity::choice_window;
-            let (status, question) = match &observed {
-                HostStatusObservation::Reported(r) => {
-                    let provider = &self.2.owner.provider;
-                    let Ok(menu) = choice_window::screen_question(provider, &self.0, r) else {
-                        return observed;
-                    };
-                    (Some(r), menu.filter(|_| self.2.external().is_none()))
-                }
+            let status = match &observed {
+                HostStatusObservation::Reported(r) => Some(r),
                 HostStatusObservation::Unavailable(_) => return observed,
-                _ => (None, None),
+                _ => None,
             };
-            let epoch = self.1.subscribe().borrow().epoch();
-            if epoch.is_none()
-                || matches!(&self.3, Some((e, open)) if Some(*e) != epoch || !*open.borrow())
-                || crate::services::session_host::execution_closing(&self.2.execution_nonce)
-            {
+            let ownership = self.1.subscribe();
+            let Some(epoch) = ownership.borrow().epoch() else {
+                return observed;
+            };
+            let active = || {
+                ownership.borrow().epoch() == Some(epoch)
+                    && !matches!(&self.3, Some((e, open)) if *e != epoch || !*open.borrow())
+                    && !crate::services::session_host::execution_closing(&self.2.execution_nonce)
+            };
+            if !active() {
+                return observed;
+            }
+            let Ok(question) = choice_window::screen_question(&self.2, Some(&self.0), status)
+            else {
+                return observed;
+            };
+            if !active() {
                 return observed;
             }
             choice_window::observe(

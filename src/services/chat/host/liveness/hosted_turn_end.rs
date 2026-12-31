@@ -21,26 +21,13 @@ pub(in crate::services::chat) async fn confirmed(
     {
         return None;
     }
-    let (execution, submitted) = {
+    let (nonce, submitted_start) = {
         let input = state.submission.lock().ok()?;
         (
-            input.execution.clone(),
-            input.submission == HostedSubmission::Submitted,
+            state.execution_nonce(&input)?.to_owned(),
+            input.submission == HostedSubmission::Submitted && state.turn_start.get().is_some(),
         )
     };
-    let start_nonce = state
-        .turn_start
-        .get()
-        .map(|start| start.execution_nonce.as_str());
-    if start_nonce
-        .zip(execution.as_deref())
-        .is_some_and(|(start, input)| start != input)
-    {
-        return None;
-    }
-    let nonce = start_nonce
-        .or(execution.as_deref())
-        .filter(|nonce| !nonce.is_empty())?;
 
     let pool = shared.pg_pool.as_ref()?;
     let lookup = crate::services::claude::hosted_turn::load(pool, owner).await;
@@ -57,7 +44,7 @@ pub(in crate::services::chat) async fn confirmed(
         return None;
     }
 
-    if submitted && start_nonce.is_some() {
+    if submitted_start {
         let (provider, token, state) = (provider.clone(), token.clone(), state.clone());
         #[cfg(any(test, feature = "test-support"))]
         let root = crate::services::tui_prompt_dedupe::binding_events::test_root();
