@@ -16,7 +16,6 @@ argument, config, and evidence validation logic.
 from __future__ import annotations
 
 import argparse
-import copy
 import datetime as dt
 import json
 import os
@@ -41,77 +40,6 @@ DEFAULT_BASE_URL = "http://127.0.0.1:8791"
 RESTART_CELLS = ("claude-hc", "codex-hc")
 REQUIRED_SCENARIO_IDS = ("E-9", "E-19")
 DEFAULT_FILTER = ",".join(REQUIRED_SCENARIO_IDS)
-IDLE_RELAY_STALL_STATES = {"", "healthy"}
-IDLE_AGENT_STATUSES = {"", "idle", "none"}
-
-
-def _idle_mailbox(channel_id: str = "222", provider: str = "claude") -> dict[str, Any]:
-    return {
-        "provider": provider,
-        "channel_id": channel_id,
-        "agent_turn_status": "idle",
-        "has_cancel_token": False,
-        "queue_depth": 0,
-        "recovery_started": False,
-        "active_user_message_id": None,
-        "relay_stall_state": "healthy",
-        "watcher_attached": True,
-        "relay_health": {
-            "active_turn": "none",
-            "delivery_active": False,
-            "mailbox_has_cancel_token": False,
-            "mailbox_active_user_msg_id": None,
-            "queue_depth": 0,
-            "pending_discord_callback_msg_id": None,
-            "pending_thread_proof": False,
-            "stale_thread_proof": False,
-            "desynced": False,
-        },
-    }
-
-
-_FIXTURE_PASS = {
-    "cell": "claude-hc",
-    "channel_id": "222",
-    "restart_incarnations": [{"before": "boot-1", "after": "boot-2"}],
-    "session_continuity": {"channel_id":"222", "before":{"provider":"claude","session_id":"session-1","address":"hc-1","adk_op":"op-1"},
-                           "after":{"provider":"claude","session_id":"session-1","address":"hc-1","adk_op":"op-1"}},
-    "discord": {
-        "local_output_after_restart_seen": True,
-        "post_restart_marker_seen": True,
-        "post_restart_message_id": "333",
-    },
-    "health_detail": {"mailboxes": [_idle_mailbox()]},
-}
-
-BUILTIN_FIXTURES: dict[str, dict[str, Any]] = {
-    "pass": _FIXTURE_PASS,
-    "relay-missing": {
-        **copy.deepcopy(_FIXTURE_PASS),
-        "discord": {
-            "local_output_after_restart_seen": True,
-            "post_restart_marker_seen": False,
-        },
-    },
-    "bad-state": {
-        **copy.deepcopy(_FIXTURE_PASS),
-        "health_detail": {
-            "mailboxes": [
-                {
-                    **_idle_mailbox(),
-                    "agent_turn_status": "active",
-                    "relay_stall_state": "tmux_alive_relay_dead",
-                    "relay_health": {
-                        **_idle_mailbox()["relay_health"],
-                        "active_turn": "foreground",
-                        "delivery_active": True,
-                        "stale_thread_proof": True,
-                    },
-                }
-            ]
-        },
-    },
-}
 
 
 class SmokeConfigError(ValueError):
@@ -173,16 +101,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--strict-live",
         action="store_true",
         help="In --self-check, require live-run config such as channel id and deploy boundary.",
-    )
-    parser.add_argument(
-        "--fixture",
-        default=None,
-        help="Validate fixture evidence by builtin name or JSON path; no Discord credentials needed.",
-    )
-    parser.add_argument(
-        "--list-fixtures",
-        action="store_true",
-        help="List builtin fixture names and exit.",
     )
     return parser.parse_args(argv)
 
@@ -464,104 +382,6 @@ def run_self_check(
     }
 
 
-def _load_fixture(name_or_path: str) -> dict[str, Any]:
-    if name_or_path in BUILTIN_FIXTURES:
-        return copy.deepcopy(BUILTIN_FIXTURES[name_or_path])
-    path = Path(name_or_path)
-    with path.open("r", encoding="utf-8") as handle:
-        payload = json.load(handle)
-    if not isinstance(payload, dict):
-        raise SmokeConfigError(f"fixture must be a JSON object: {path}")
-    return payload
-
-
-def _truthy_identity(value: Any) -> bool:
-    if value is None or value is False:
-        return False
-    if isinstance(value, (int, float)) and value == 0:
-        return False
-    if isinstance(value, str) and value.strip().lower() in {"", "0", "none", "null"}:
-        return False
-    return True
-
-
-def _as_nonnegative_int(value: Any) -> int:
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return max(value, 0)
-    if isinstance(value, str) and value.isdigit():
-        return int(value)
-    return 0
-
-
-def _mailbox_provider(mailbox: dict[str, Any]) -> str:
-    return str(mailbox.get("provider") or mailbox.get("session_provider") or "").lower()
-
-
-def _mailbox_channel_id(mailbox: dict[str, Any]) -> str:
-    return str(mailbox.get("channel_id") or mailbox.get("channelId") or "")
-
-
-def _mailbox_label(mailbox: dict[str, Any]) -> str:
-    provider = _mailbox_provider(mailbox) or "<provider?>"
-    channel = _mailbox_channel_id(mailbox) or "<channel?>"
-    return f"{provider}:{channel}"
-
-
-def _mailbox_bad_state_reasons(mailbox: dict[str, Any]) -> list[str]:
-    reasons: list[str] = []
-    relay = mailbox.get("relay_health")
-    relay_health = relay if isinstance(relay, dict) else {}
-
-    status = str(mailbox.get("agent_turn_status") or "").lower()
-    if status not in IDLE_AGENT_STATUSES:
-        reasons.append(f"agent_turn_status={status}")
-    if mailbox.get("has_cancel_token") is True:
-        reasons.append("has_cancel_token=true")
-    if _as_nonnegative_int(mailbox.get("queue_depth")) > 0:
-        reasons.append(f"queue_depth={mailbox.get('queue_depth')}")
-    if mailbox.get("recovery_started") is True:
-        reasons.append("recovery_started=true")
-    if _truthy_identity(mailbox.get("active_user_message_id")):
-        reasons.append(f"active_user_message_id={mailbox.get('active_user_message_id')}")
-
-    stall_state = str(mailbox.get("relay_stall_state") or "").lower()
-    if stall_state not in IDLE_RELAY_STALL_STATES:
-        reasons.append(f"relay_stall_state={stall_state}")
-
-    relay_active_turn = str(relay_health.get("active_turn") or "").lower()
-    if relay_active_turn not in {"", "none"}:
-        reasons.append(f"relay_health.active_turn={relay_active_turn}")
-    if relay_health.get("delivery_active") is True:
-        reasons.append("relay_health.delivery_active=true")
-    if relay_health.get("mailbox_has_cancel_token") is True:
-        reasons.append("relay_health.mailbox_has_cancel_token=true")
-    if _truthy_identity(relay_health.get("mailbox_active_user_msg_id")):
-        reasons.append(
-            "relay_health.mailbox_active_user_msg_id="
-            f"{relay_health.get('mailbox_active_user_msg_id')}"
-        )
-    if _as_nonnegative_int(relay_health.get("queue_depth")) > 0:
-        reasons.append(f"relay_health.queue_depth={relay_health.get('queue_depth')}")
-    if _truthy_identity(relay_health.get("pending_discord_callback_msg_id")):
-        reasons.append(
-            "orphaned_target pending_discord_callback_msg_id="
-            f"{relay_health.get('pending_discord_callback_msg_id')}"
-        )
-    if relay_health.get("pending_thread_proof") is True:
-        reasons.append("pending_thread_proof=true")
-    if relay_health.get("stale_thread_proof") is True:
-        reasons.append("stale_thread_proof=true")
-    if relay_health.get("desynced") is True:
-        reasons.append("relay_health.desynced=true")
-    if relay_health.get("stale_status_panel") is True:
-        reasons.append("stale_status_panel=true")
-    if relay_health.get("stale_footer_target") is True:
-        reasons.append("stale_footer_target=true")
-    return reasons
-
-
 def _continuity_violations(scope: dict[str, Any], proof: dict[str, Any]) -> list[str]:
     continuity = proof.get("session_continuity")
     if not isinstance(continuity, dict):
@@ -581,47 +401,6 @@ def _continuity_violations(scope: dict[str, Any], proof: dict[str, Any]) -> list
     if not boots[0].get("before") or not boots[0].get("after") or boots[0]["before"] == boots[0]["after"]:
         return ["dcserver boot incarnation unchanged"]
     return []
-
-
-def validate_fixture_evidence(evidence: dict[str, Any]) -> list[str]:
-    violations: list[str] = []
-
-    violations.extend(_continuity_violations(evidence, evidence))
-
-    discord = evidence.get("discord") if isinstance(evidence.get("discord"), dict) else {}
-    post_marker_seen = discord.get("post_restart_marker_seen") is True
-    local_output_seen = discord.get("local_output_after_restart_seen") is True
-    if not post_marker_seen:
-        if local_output_seen:
-            violations.append(
-                "local output exists after restart but Discord post-restart marker is missing"
-            )
-        else:
-            violations.append("Discord post-restart relay marker missing")
-
-    health_detail = evidence.get("health_detail")
-    mailboxes = health_detail.get("mailboxes") if isinstance(health_detail, dict) else None
-    if not isinstance(mailboxes, list):
-        violations.append("health_detail.mailboxes missing")
-    else:
-        target_channel = str(evidence.get("channel_id") or "")
-        target_provider = _cell_provider(str(evidence.get("cell") or "claude-hc"))
-        target_seen = False
-        for mailbox in mailboxes:
-            if not isinstance(mailbox, dict):
-                continue
-            if target_channel and _mailbox_channel_id(mailbox) != target_channel:
-                continue
-            if target_provider and _mailbox_provider(mailbox) != target_provider:
-                continue
-            target_seen = True
-            for reason in _mailbox_bad_state_reasons(mailbox):
-                violations.append(f"{_mailbox_label(mailbox)} {reason}")
-        if target_channel and not target_seen:
-            violations.append(
-                f"health_detail has no target mailbox provider={target_provider} channel={target_channel}"
-            )
-    return violations
 
 
 def _scenario_by_id(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -680,22 +459,6 @@ def _load_driver_report(output_dir: Path, cell: str) -> dict[str, Any]:
     if not isinstance(report, dict):
         raise SmokeConfigError(f"driver report is not a JSON object: {path}")
     return report
-
-
-def run_fixture_mode(args: argparse.Namespace) -> int:
-    evidence = _load_fixture(str(args.fixture))
-    violations = validate_fixture_evidence(evidence)
-    result = {
-        "mode": "fixture",
-        "agent_mode": "none",
-        "agent_mode_actual": "none",
-        "real_provider_contacted": False,
-        "fixture": args.fixture,
-        "ok": not violations,
-        "violations": violations,
-    }
-    _json_dump(result)
-    return 0 if result["ok"] else 1
 
 
 def run_dry_run(args: argparse.Namespace) -> int:
@@ -831,17 +594,6 @@ def run_live(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        if args.list_fixtures:
-            _json_dump(
-                {
-                    "agent_mode": "none",
-                    "real_provider_contacted": False,
-                    "fixtures": sorted(BUILTIN_FIXTURES),
-                }
-            )
-            return 0
-        if args.fixture:
-            return run_fixture_mode(args)
         if args.self_check:
             result = run_self_check(args, strict_live=bool(args.strict_live))
             _json_dump(result)

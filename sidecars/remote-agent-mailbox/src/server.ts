@@ -339,7 +339,7 @@ const notice = z.object({ publication_id: z.uuid(), text: pickupReply.shape.text
 function pickupRoutes(mail: Mailbox) {
   const routes = {
     pickle: { format: /^Pickle (pickle_[a-f0-9]{64})$/, failures: 0, reset: 0 },
-    muse: { format: /^Muse (muse_[a-f0-9]{64})$/, failures: 0, reset: 0 },
+    muse: { format: /^ *(?:(?:Bearer|Muse) +)?(muse_[a-f0-9]{64}) *$/i, failures: 0, reset: 0 },
   }
   return async (req: IncomingMessage, res: ServerResponse, route: string, action: string) => {
     const rule = route === 'muse' ? routes.muse : routes.pickle

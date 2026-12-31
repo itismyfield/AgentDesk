@@ -1516,6 +1516,16 @@ test('direct questions stay with their pickup account across restart and concurr
   for (let i = 0; i < 6; i++) assert.equal((await accounts[0][2]('pull')).status, 401)
   assert.equal((await accounts[3][2]('pull')).status, 429)
   assert.equal((await accounts[2][2]('pull')).status, 204)
+  const muse = accounts[2][1]
+  const send = (authorization, path = 'pull') => f.post(cfg.mcp.host, '/muse/' + path, {}, { authorization })
+  for (const value of ['Bearer ' + muse, 'bearer ' + muse, muse, '  ' + muse + '  ', 'Muse  ' + muse])
+    assert.equal((await send(value)).status, 204, value.replace(muse, '<key>'))
+  for (const path of ['reply', 'publish']) assert.equal((await send(muse, path)).status, 400)
+  for (const value of ['', 'Bearer', 'Pickle ' + muse, accounts[0][1], 'Bearer muse_' + '0'.repeat(64), 'Bearer x' + muse])
+    assert.equal((await send(value)).status, 401)
+  f.advance(60000)
+  for (const value of ['Bearer ' + accounts[3][1], accounts[3][1]])
+    assert.equal((await f.post(cfg.mcp.host, '/pickle/pull', {}, { authorization: value })).status, 401)
 })
 
 test('a configured pickup can be revoked and disabled without losing a queued answer', async t => {
