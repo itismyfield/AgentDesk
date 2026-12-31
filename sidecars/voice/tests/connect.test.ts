@@ -1653,10 +1653,29 @@ test('voice_call_latency_counts_the_actual_answer_once_after_notices', async t =
   await f.say('그만 말해 줘')
   await f.drain()
   const { answerLatency } = await import('../src/record.ts')
-  assert.deepEqual(answerLatency(readings()), { count: 2, missing: 3,
-    reasons: { cancelled: 1, unanswered: 1, rateLimit: 1, external: 0 },
-    medianMs: (first + second) / 2, p95Ms: first, verdict: 'measured' })
-  assert.equal(answerLatency([]).verdict, '판정 불가')
+  const reasons = { cancelled: 0, unanswered: 1, rateLimit: 1, external: 0 }
+  const excluded = { handoff: 1, backchannel: 0, notForMe: 0, stopSpeaking: 1 }
+  assert.deepEqual(answerLatency(readings()), { count: 1, missing: 2, reasons, excluded,
+    medianMs: null, p95Ms: null, verdict: '판정 불가' })
+  Object.assign(f.state, { answer: 'chat', reply: '그래.' })
+  for (let i = 0; i < 4; i++) {
+    await f.say('또 다른 질문이야')
+    t.mock.timers.tick(100)
+    await f.drain()
+  }
+  const direct = readings().slice(1).flatMap(row => row.sound_ms === null ? [] : [Number(row.sound_ms)]).sort((a, b) => a - b)
+  assert.equal(direct.length, 5)
+  assert.deepEqual(answerLatency(readings()), { count: 5, missing: 2, reasons, excluded,
+    medianMs: direct[3], p95Ms: null, verdict: 'measured' })
+  f.state.agents.push({ id: 'helper-two', name: '오비서' })
+  f.state.answer = 'research'
+  await f.say('오비서한테 회의록 찾아달라고 해 줘')
+  await f.drain()
+  await f.say('helper-two')
+  await f.drain()
+  assert.equal(f.state.handoffs.at(-1)?.to, 'helper-two')
+  assert.deepEqual(answerLatency(readings()).excluded, { ...excluded, handoff: 3 })
+  assert.equal(answerLatency(readings()).missing, 2)
 })
 
 test('voice_question_survives_progress_in_the_shared_record', async t => {
