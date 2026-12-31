@@ -543,16 +543,13 @@ impl TurnDisplay {
                         (allow.as_deref()?, Some(notify))
                     }
                     Some((_, notify)) => (deny.as_deref()?, Some(notify)),
-                    None if dialect == Dialect::Codex => {
-                        if deny.as_deref() == Some("cancel") {
-                            return Some(Some((wire::permission_outcome(None), None)));
-                        }
-                        let id = deny
-                            .as_deref()
-                            .filter(|id| matches!(*id, "decline" | "reject_permissions"))?;
-                        (id, None)
+                    None => {
+                        let id = deny.as_deref().filter(|id| {
+                            dialect == Dialect::Codex
+                                && matches!(*id, "decline" | "reject_permissions")
+                        });
+                        return Some(Some((wire::permission_outcome(id), None)));
                     }
-                    None => return None,
                 };
                 return Some(Some((wire::permission_outcome(Some(id)), notify)));
             }
@@ -1562,7 +1559,8 @@ async fn drive(
     let mut setup_done = Some(setup_done);
     let lane = launch.header().lane_review;
     let mode = match (dialect, lane) {
-        (Dialect::Claude, Some(_)) => Some("default"),
+        (Dialect::Claude, Some(true)) => Some("default"),
+        (Dialect::Claude, Some(false)) => Some("auto"),
         (Dialect::Codex, Some(true)) => Some("read-only"),
         (Dialect::Codex, Some(false)) => Some("workspace-write"),
         _ => dialect.permission_mode(request.cswap_account),
@@ -1572,11 +1570,13 @@ async fn drive(
             && let Some(review) = lane
         {
             let mut tools = vec!["Bash", "Read", "Write", "AskUserQuestion"];
+            let mut sources = vec!["user"];
             if !review {
                 tools.push("Edit");
+                sources.push("project");
             }
             params["_meta"]["claudeCode"]["options"] = json!({
-                "tools": tools, "allowDangerouslySkipPermissions": false, "settingSources": []
+                "tools": tools, "allowDangerouslySkipPermissions": false, "settingSources": sources
             });
         }
         params
@@ -2733,6 +2733,16 @@ impl Driver<'_> {
         self.prompt_reader = Some(reader);
         self.cancelling |= cancelling;
         self.reply_pending(after, &mut pending).await?;
+        if self.header.lane_review.is_some()
+            && !self.cancelling
+            && let Some(prompt) = self.prompt()
+            && prompt.permission_timeout
+            && prompt.terminal.is_none()
+        {
+            let action = output::prompt_action(relay.2);
+            let control = (self.controller).prompt_control(relay.1, prompt.rpc_id, action);
+            send_stop(relay.0, &control, false, false, self.authority).await?;
+        }
         Ok(self.prompt())
     }
 
@@ -3353,7 +3363,8 @@ done"#,
             assert!(matches!(answer(), Some(None)), "{ai:?}");
             tokio::time::advance(Duration::from_secs(2)).await;
             assert!(shown.pick("allow".into(), || {}).is_none(), "{ai:?}");
-            assert!(answer().is_none(), "{ai:?}");
+            let (reply, _) = answer().flatten().unwrap();
+            assert_eq!(reply, wire::permission_outcome(None), "{ai:?}");
         }
         let refused = json!({"outcome":{"outcome":"cancelled"}});
         assert_eq!(wire::permission_outcome(wire::plan_exit(&ask)), refused);
@@ -3388,14 +3399,8 @@ done"#,
             }
             recorded_state(808_121).unwrap().permission_shown();
             tokio::time::advance(Duration::from_secs(91)).await;
-            let reply = answer().map(|selected| selected.unwrap().0);
-            assert_eq!(
-                reply,
-                expected
-                    .map(|id| wire::permission_outcome(Some(id)))
-                    .or_else(|| (kind == "edit").then(|| refused.clone())),
-                "{ids:?}"
-            );
+            let (reply, _) = answer().flatten().unwrap();
+            assert_eq!(reply, wire::permission_outcome(expected), "{ids:?}");
         }
     }
 

@@ -558,10 +558,7 @@ impl Engine {
             );
             let mut pending = lane_pending(&e, &r.consumed_origin_ids);
             let mut resume = false;
-            if !pause
-                && (e["lane_inputs"].is_null()
-                    || by.provider == "codex" && r.terminal_outcome == "failed")
-            {
+            if !pause && (e["lane_inputs"].is_null() || r.terminal_outcome == "failed") {
                 let agent = by.agent.as_deref().context("lane agent")?;
                 let details = terminal_details(&self.pool, &r, agent)
                     .await

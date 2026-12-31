@@ -167,7 +167,7 @@ pub struct RecordedPrompt {
     pub unconfirmed: bool,
     explicit_stop: Option<bool>,
     permission_denied: bool,
-    permission_timeout: bool,
+    pub(in crate::services::agy_acp::relay) permission_timeout: bool,
     pub context_lost: bool,
     pub recovery_pairs: usize,
     key: TurnKey,
@@ -177,8 +177,7 @@ pub struct RecordedPrompt {
 impl RecordedPrompt {
     pub fn permission_timeout(&self) -> bool {
         self.permission_timeout
-            && !self.permission_denied
-            && self.explicit_stop.is_none()
+            && !self.explicit_stop.unwrap_or(self.permission_denied)
             && matches!(
                 self.terminal,
                 Some((_, RecordedTerminal::Stop(StopReason::Cancelled)))
@@ -817,21 +816,15 @@ impl Fold {
                         return Err(invalid("agy recovered reply changed its cause"));
                     }
                     use crate::services::agent_protocol::choice::ChoiceRequest;
-                    let (denied, timed_out) = if method == "session/request_permission"
+                    let denied = if method == "session/request_permission"
                         && params["sessionId"] == prompt.session
                         && let ChoiceRequest::Approval { deny: Some(id), .. } =
                             wire::approval(&params)
                         && let Ok(reply) = serde_json::from_slice::<Value>(&action.raw)
                     {
-                        (
-                            !action.expired()
-                                && reply["result"] == wire::permission_outcome(Some(&id)),
-                            action.expired()
-                                && id == "cancel"
-                                && reply["result"] == wire::permission_outcome(None),
-                        )
+                        !action.expired() && reply["result"] == wire::permission_outcome(Some(&id))
                     } else {
-                        (false, false)
+                        false
                     };
                     if let Some(notice) = reply_notice(&method, &params, action, &prompt.session) {
                         self.session.turn.body.push_str(&notice);
@@ -843,7 +836,7 @@ impl Fold {
                             retry: action.is_choice() && wire::plan_exit(&params).is_none(),
                             question: (id, method, params),
                             denied,
-                            timed_out,
+                            timed_out: action.expired(),
                         },
                     );
                 }

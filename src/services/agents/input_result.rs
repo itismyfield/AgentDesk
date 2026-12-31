@@ -608,8 +608,7 @@ pub(super) fn details_from_events(
         _ => "partial",
     };
     Ok(TerminalDetails {
-        permission_timeout: receipt.provider.as_deref() == Some("codex")
-            && receipt.terminal_outcome == TerminalOutcome::Failed.as_str()
+        permission_timeout: receipt.terminal_outcome == TerminalOutcome::Failed.as_str()
             && events
                 .as_ref()
                 .ok()

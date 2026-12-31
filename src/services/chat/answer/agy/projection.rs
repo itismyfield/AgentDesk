@@ -272,7 +272,9 @@ impl Projection for AgyProjection {
             let seen = codex || prompt.steered.contains(&message);
             if saved == steering::LANE_INPUT
                 && message >= crate::domain::human_input::SYNTHETIC_KEY_BASE
-                && (!seen || returned)
+                && (!seen
+                    || returned
+                    || prompt.permission_timeout() && prompt.stopped_inputs.contains(&message))
             {
                 steering::retract(pool, key, execution, message)
                     .await
