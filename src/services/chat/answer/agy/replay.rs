@@ -142,6 +142,14 @@ pub trait Transport {
     }
     fn bot(&self) -> Option<NonZeroU64>;
 
+    fn answer_display(
+        &self,
+        _channel: u64,
+        _turn: Option<(i64, i64)>,
+        _text: &str,
+    ) -> impl std::future::Future<Output = Option<String>> + Send {
+        std::future::ready(None)
+    }
     fn recorded_answer(&self, _channel: u64, _start_ms: i64, _posted: Option<PostedAnswer>) {}
 
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {

@@ -597,12 +597,63 @@ impl<'a> LiveReplay<'a> {
         })
     }
 
+    pub(super) async fn seal_answer(
+        &mut self,
+        prompt: &RecordedPrompt,
+        times: Option<(DateTime<Utc>, DateTime<Utc>)>,
+        steering: SteeredInputs,
+        quota: Option<Quota>,
+        port: &impl LiveTransport,
+    ) -> Result<Plan, Error> {
+        let full = &prompt.output.body;
+        if self.journal.state().sealed()
+            || prompt.failure.is_some()
+            || !matches!(
+                &prompt.terminal,
+                Some((_, RecordedTerminal::Stop(StopReason::EndTurn)))
+            )
+            || !full.contains(['|', '['])
+        {
+            return self.seal(prompt, times, steering, quota);
+        }
+        let start = self.posted_speech().last().copied().unwrap_or_default();
+        let display = if start < full.len() && full.is_char_boundary(start) {
+            let tail = prompt.output.reply_text(start, full.len());
+            let raw = render_speech(&prompt.output, &tail).0;
+            let turn = times.map(|(start, end)| {
+                (
+                    prompt
+                        .accepted_ms
+                        .unwrap_or_else(|| start.timestamp_millis()),
+                    end.timestamp_millis(),
+                )
+            });
+            port.answer_display(self.lease.key.destination.get(), turn, &raw)
+                .await
+                .map(|display| (raw, display))
+        } else {
+            None
+        };
+        self.seal_with_display(prompt, times, steering, quota, display)
+    }
+
     pub(crate) fn seal(
         &mut self,
         prompt: &RecordedPrompt,
         times: Option<(DateTime<Utc>, DateTime<Utc>)>,
         steering: SteeredInputs,
         quota: Option<Quota>,
+    ) -> Result<Plan, Error> {
+        self.seal_with_display(prompt, times, steering, quota, None)
+    }
+
+    fn seal_with_display(
+        &mut self,
+        prompt: &RecordedPrompt,
+        times: Option<(DateTime<Utc>, DateTime<Utc>)>,
+        steering: SteeredInputs,
+        quota: Option<Quota>,
+        display: Option<(String, String)>,
     ) -> Result<Plan, Error> {
         if prompt.ownership() != (self.lease.key, self.execution) {
             return Err(damage("agy prompt differs from activity custody").into());
@@ -758,6 +809,21 @@ impl<'a> LiveReplay<'a> {
         } else if cancelled && background {
             footer.push_str("\n-# 백그라운드 작업도 끝났어요.");
         }
+        let display = display
+            .filter(|(raw, _)| {
+                !silent
+                    && answered
+                    && outcome == Outcome::Completed
+                    && body.get(posted..) == Some(raw.as_str())
+            })
+            .and_then(|(_, text)| {
+                if text.trim().is_empty() {
+                    posted = body.len();
+                    None
+                } else {
+                    Some(text)
+                }
+            });
         let terminal = if silent || answered {
             Terminal::Done {
                 conversation: prompt.conversation,
@@ -785,6 +851,7 @@ impl<'a> LiveReplay<'a> {
             },
             members.into_iter().collect(),
             Some(prompt),
+            display,
         )?;
         if restored && dialect.streams() {
             recovery::publish(dialect.id(), self.lease.key.destination.get(), 0);
@@ -830,12 +897,12 @@ impl<'a> LiveReplay<'a> {
         if !self.cards().is_empty() {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, footer, Vec::new(), None)
+        self.save_seal(0, Terminal::Failed, footer, Vec::new(), None, None)
     }
 
     pub(super) fn seal_interrupted(&mut self, notice: &str) -> Result<Plan, Error> {
         let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
-        self.save_seal(1, Terminal::Failed, footer, Vec::new(), None)
+        self.save_seal(1, Terminal::Failed, footer, Vec::new(), None, None)
     }
 
     fn save_seal(
@@ -845,9 +912,10 @@ impl<'a> LiveReplay<'a> {
         footer: String,
         steered: Vec<u64>,
         prompt: Option<&RecordedPrompt>,
+        display: Option<String>,
     ) -> Result<Plan, Error> {
         let output = prompt.map(|p| &p.output);
-        let mut plan = Plan::record(
+        let mut plan = Plan::record_with_display(
             Seal {
                 steered,
                 key: self.lease.key,
@@ -857,6 +925,7 @@ impl<'a> LiveReplay<'a> {
             self.origin,
             Some(footer),
             output.and_then(TurnOutput::token_usage),
+            display,
         )
         .and_then(|plan| {
             let (spans, thoughts) = self

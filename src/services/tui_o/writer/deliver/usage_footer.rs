@@ -94,10 +94,30 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     Some(rejected_serial),
                 )
             }
-            PieceDisposition::Fresh => (
-                apply_preference(self.port.usage_footer_pool(), piece).await,
-                None,
-            ),
+            PieceDisposition::Fresh => {
+                let mut piece = apply_preference(self.port.usage_footer_pool(), piece).await;
+                if let Some(super::super::reply_anchor::ReplyRef::Answer(_, answer)) = &piece.reply
+                    && let Some(payload) = answer
+                        .project(
+                            piece.index,
+                            self.port
+                                .answer_display(self.channel, answer.turn, &answer.raw),
+                        )
+                        .await
+                {
+                    if payload.is_empty() {
+                        return self
+                            .record(LedgerEntry::Excluded {
+                                unit_key: piece.unit_key,
+                                reason: "answer_table_posted".into(),
+                                settled_coord,
+                            })
+                            .map_or_else(|step| step, |()| Step::Done);
+                    }
+                    piece.payload = payload;
+                }
+                (piece, None)
+            }
         };
         let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
         let mut retry_owner = OriginalGate::SendLocal;
