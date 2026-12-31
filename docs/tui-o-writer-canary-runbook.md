@@ -77,7 +77,10 @@ If a node logs `[tui_o] committed channel missing from writer selection` and `/a
 1. Put the channel back in the selection (the list, or a TUI binding under `all_tui`) on every
    node, so every node selects the same set again. Do not delete its store.
 2. Wait for each node to reconcile the corrected selection. Do not restart a standby with a list that still leaves its TUI bindings uncovered.
-3. Verify the effective selection and that the health reason is gone; if reconciliation cannot apply the policy, it keeps the previous selection.
+3. Verify the effective selection; if reconciliation cannot apply the policy, it keeps the previous selection.
+4. A `tui_o:selection_missing:<channel>` reason that is already raised stays until that process
+   exits, even after the selection is corrected. Once every node has the corrected selection, do a
+   managed restart of the node that reports it and confirm that the reason is gone.
 
 A startup refused with `o_store: channel <id> is not registered` or `is not TUI` means a committed
 channel lost its TUI binding. Restore the binding; do not delete the store to get past it.
@@ -146,7 +149,7 @@ log. If either fails, stop the expansion; neither may be skipped.
 2. Selection (F5): compare writer and turn selections, channel bindings, channel and agent
    `o_home` values and `cluster.gateway_preferred_instance_id` across nodes. Check each node's local
    `cluster.instance_id` and the home relationship; local IDs need not be identical. Refuse the deploy if any node's list drops a channel
-   another node selects. After reconciliation (and any required restarts), every channel with `<runtime_root>/o_store/<channel>/init`
+   another node selects. After reconciliation, and after a managed restart of any node that already raised the reason, every channel with `<runtime_root>/o_store/<channel>/init`
    on the O home must still be in its selection: the home has no `tui_o:selection_missing` reason.
 
 Confirm as in §3. For historical adoption the channel's `init` lists `delivery_start` at the
