@@ -314,7 +314,8 @@ mod cli {
             let pid = poll_within(
                 async || {
                     token
-                        .child_pid_value()
+                        .captured_child_process()
+                        .map(|process| process.pid)
                         .filter(|pid| process_is_alive(*pid))
                         .ok_or_else(|| "waiting for CLI".into())
                 },

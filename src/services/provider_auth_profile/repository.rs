@@ -86,18 +86,14 @@ pub fn append_provider_auth_profile_at(
 }
 
 pub fn set_agent_auth_profile(role_id: &str, auth_profile: Option<&str>) -> Result<(), WriteError> {
-    bind_agent_at(&org_yaml_path()?, role_id, auth_profile)
+    set_agent_auth_profile_at(&org_yaml_path()?, role_id, auth_profile)
 }
 
 pub fn set_agent_auth_profile_at(
-    org_path: &Path,
+    path: &Path,
     role_id: &str,
     auth_profile: Option<&str>,
-) -> Result<(), String> {
-    bind_agent_at(org_path, role_id, auth_profile).map_err(|e| e.to_string())
-}
-
-fn bind_agent_at(path: &Path, role_id: &str, auth_profile: Option<&str>) -> Result<(), WriteError> {
+) -> Result<(), WriteError> {
     let _guard = ORG_PROFILE_WRITE_LOCK
         .lock()
         .map_err(|_| "org profile writer lock poisoned".to_string())?;

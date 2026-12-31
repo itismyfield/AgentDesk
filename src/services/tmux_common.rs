@@ -17,10 +17,9 @@ pub use session_markers::{
 use std::fs::File;
 use std::path::Path;
 
-use crate::services::session_host::{
-    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, legacy_tmp_session_path,
-    session_temp_path,
-};
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::session_host::{CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, legacy_tmp_session_path};
+use crate::services::session_host::{TmuxSourceAuthority, session_temp_path};
 
 pub const CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT: &str = "claude-tui-settings.json";
 pub const CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT: &str = "claude-tui.sh";
@@ -31,6 +30,7 @@ pub(crate) const TMUX_CHANNEL_TEMP_EXT: &str = "channel";
 const TMUX_AUTH_PROFILE_TEMP_EXT: &str = "auth_profile";
 const CLAUDE_SESSION_AUTH_TEMP_EXT: &str = "auth_session";
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn cleanup_session_temp_files_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     session_name: &str,

@@ -386,7 +386,7 @@ mod ticketless_run {
     use crate::db::test_postgres_db::TestPostgresDb;
     use adk_runtime::services::transcript_view::{
         TranscriptCursor, TranscriptEventsMode, TranscriptListOptions, get_transcript_pg,
-        list_transcripts_page_pg, list_transcripts_pg,
+        list_transcripts_page_pg,
     };
     use chrono::{DateTime, SubsecRound, Utc};
     use serde_json::{Value, json};
@@ -820,7 +820,11 @@ mod ticketless_run {
         let turn = format!("claude-run:{channel}:notice");
         poll_until_stored(&mut capture, &shared, &pool, &turn).await;
 
-        let mut views = list_transcripts_pg(&pool, AGENT, 10, None).await.unwrap();
+        let mut views =
+            list_transcripts_page_pg(&pool, AGENT, TranscriptListOptions::full(10, None))
+                .await
+                .unwrap()
+                .transcripts;
         views.retain(|view| view.turn_id == turn);
         views.extend(get_transcript_pg(&pool, AGENT, &turn).await.unwrap());
         let tokens: Vec<_> = views

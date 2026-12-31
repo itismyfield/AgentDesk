@@ -8,9 +8,7 @@ use super::super::fixtures::new_retry_state;
 use super::*;
 use crate::services::chat::outbound::completed_turn_ledger;
 use crate::services::chat::queue::mailbox_enqueue_observed_intervention as observed_enqueue;
-use crate::services::chat::shared_state::catch_up_retry::{
-    CatchUpRetryState, take_catch_up_retry_checkpoint_after_queue_drain,
-};
+use crate::services::chat::shared_state::catch_up_retry::CatchUpRetryState;
 use crate::services::chat::{self, MailboxEnqueueOutcome, SharedData};
 use crate::services::turn_orchestrator::{ClaimObservation, EnqueueRefusalReason};
 #[path = "frontier_sweep_tests/dispatch_retirement_tests.rs"]
@@ -868,9 +866,6 @@ pub(super) mod exhausted_recovery_tests {
         assert!(
             !super::super::super::collect_catch_up_retry_pending_channels(&fx.shared)
                 .contains(&channel_id)
-        );
-        assert!(
-            take_catch_up_retry_checkpoint_after_queue_drain(&fx.shared, channel_id, 0).is_none()
         );
         assert_eq!(
             fx.pending(channel_id),

@@ -108,12 +108,8 @@ async fn check_required_target(
     })
 }
 
-pub async fn try_route_intake(
-    pool: &PgPool,
-    ctx: &IntakeRouterContext<'_>,
-) -> IntakeRouterDecision {
-    o_input::route(pool, ctx).await
-}
+#[cfg(any(test, feature = "test-support"))]
+pub use o_input::route as try_route_intake;
 
 use admission_policy::AgentLabels;
 #[derive(Default)]

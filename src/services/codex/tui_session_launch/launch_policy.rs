@@ -2,18 +2,11 @@ use super::*;
 use crate::services::session_host::session_temp_path;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use self::{
-    codex_tui_option_args as codex_tui_option_args_for_test,
-    prepare_codex_hosted_launch as prepare_codex_hosted_launch_for_test,
-};
+pub use self::prepare_codex_hosted_launch as prepare_codex_hosted_launch_for_test;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use crate::services::codex::resolve_codex_binary as resolve_codex_binary_for_test;
 
-pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
-    tui_option_args(options, false)
-}
-
-fn tui_option_args(options: &CodexLaunchOptions, ask_permission: bool) -> Vec<String> {
+pub fn tui_option_args(options: &CodexLaunchOptions, ask_permission: bool) -> Vec<String> {
     let mut args = Vec::new();
     if options.resume_session_id.is_some() {
         args.push("resume".to_string());

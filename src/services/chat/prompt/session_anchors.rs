@@ -308,7 +308,7 @@ mod tests {
         let options = crate::services::codex::CodexLaunchOptions::new("user task")
             .with_developer_instructions(Some(&instructions));
         for args in [
-            crate::services::codex::build_codex_tui_args(&options),
+            crate::services::codex::tui_option_args(&options, false),
             crate::services::codex::build_codex_exec_args(&options),
         ] {
             assert!(

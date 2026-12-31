@@ -221,6 +221,7 @@ impl ChildEntries {
         entry.candidate.is_some()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn reserve(&self, channel: u64) {
         let mut entries = self.lock();
         entries.entry(channel).or_insert_with(|| ChildEntry {
@@ -439,6 +440,7 @@ impl BootChannels {
         self.children.resolve(self, channel, parent, surface)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn reserve_boot_children(&self, threads: &[(u64, u64)]) {
         for &(channel, hinted) in threads {
             if !self.configured_binding(channel) && self.channels.contains(&hinted) {

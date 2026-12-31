@@ -539,7 +539,9 @@ async fn told_started_turn_recovers_transient_delete_pg() {
     use crate::services::chat::{
         host_teardown_gate::test_support::ResumeOwnerWakeProbe,
         input::start::test_support::owner_input::recover as owner_recover,
-        marks::{TurnViewDelivery, TurnViewReconciler, note_intake_turn_started_current},
+        marks::{
+            TurnViewDelivery, TurnViewReconciler, note_intake_turn_started_current_with_attempt,
+        },
     };
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -554,7 +556,11 @@ async fn told_started_turn_recovers_transient_delete_pg() {
     let shared = r3_boot(&root, &singleton, &pool, 1);
     let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel.get()).await;
     let message = MessageId::new(turn.user_msg_id);
-    assert!(note_intake_turn_started_current(&shared, channel, message, "fixture").await);
+    assert!(
+        note_intake_turn_started_current_with_attempt(&shared, channel, message, "fixture")
+            .await
+            .delivered()
+    );
     r3_keyed(&shared, channel.get(), &id, &key).await;
     std::fs::write(&fixture.ticket.source.as_ref().unwrap().transcript, []).unwrap();
     stop_shared(shared).await;
@@ -1069,13 +1075,14 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let (turn, actor) = b2b_active(&fixture, &shared).await;
     r3_keyed(&shared, CHANNEL, &next, &next_key).await;
     assert!(
-        chat::marks::note_intake_turn_started_current(
+        chat::marks::note_intake_turn_started_current_with_attempt(
             &shared,
             channel,
             turn.user_msg_id.into(),
             "native_input_turn_started",
         )
         .await
+        .delivered()
     );
     native_poll(&mut capture, &shared).await;
     retired(&owner, &older, ResultKind::Executed).await;

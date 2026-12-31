@@ -146,13 +146,6 @@ impl CancelToken {
         *child = Some(captured);
     }
 
-    pub fn child_pid_value(&self) -> Option<u32> {
-        self.child_pid
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|process| process.pid))
-    }
-
     pub fn captured_child_process(&self) -> Option<CapturedProcess> {
         self.child_pid.lock().ok().and_then(|guard| guard.clone())
     }
@@ -490,7 +483,6 @@ mod cancel_token_tests {
         assert_eq!(token.cancel_source(), None);
 
         register_child_pid(Some(&token), 4242);
-        assert_eq!(token.child_pid_value(), Some(4242));
         assert_eq!(
             token.captured_child_process().map(|process| process.pid),
             Some(4242)
