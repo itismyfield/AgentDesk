@@ -798,13 +798,14 @@ impl RoutineBotHttpPort for InputBotHttp {
 }
 
 async fn input_discord(failure: Option<(usize, u16)>) -> MockDiscord {
-    input_discord_at(PARENT, FIRST_THREAD, failure).await
+    input_discord_at(PARENT, FIRST_THREAD, failure, vec![]).await
 }
 
 async fn input_discord_at(
     parent: u64,
     first_thread: u64,
     failure: Option<(usize, u16)>,
+    history: Vec<Value>,
 ) -> MockDiscord {
     use axum::http::Method;
 
@@ -816,7 +817,7 @@ async fn input_discord_at(
                 return Some((200, message_json(1,parent,OWNER,"","2026-10-02T00:00:00Z")["author"].clone()));
             }
             if path.ends_with("/messages") {
-                return Some((200,json!([])));
+                return Some((200,json!(history)));
             }
             let channel: u64 = path.strip_prefix("/api/v10/channels/")?.parse().ok()?;
             return Some((200,json!({"id":channel.to_string(),"type":if channel==parent {0}else{11},
@@ -1036,6 +1037,63 @@ async fn assert_success_post(
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
+    use crate::domain::outbound::alert_origin::encode_origin_marker;
+    use crate::services::chat::delegation_card::post_routine_card;
+    use crate::services::routines::discord_port::RoutineCardNotice;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for legacy in [true, false] {
+        let started = Utc::now().timestamp();
+        let notice = || RoutineCardNotice {
+            pool: pool.clone(),
+            run_id: format!("run-{legacy}"),
+            origin_id: format!("routine:input:run:{legacy}"),
+            agent_id: "boot-agent".into(),
+            provider: "claude".into(),
+            parent: PARENT,
+            name: "알림".into(),
+            description: None,
+            detection: None,
+            started,
+        };
+        let lost = input_discord(Some((1, 200))).await;
+        assert!(
+            post_routine_card(&lost.http, PARENT, notice())
+                .await
+                .is_err()
+        );
+        let post = &posted_messages(&lost, PARENT)[0];
+        let mut message = message_json(900001, PARENT, OWNER, "", &Utc::now().to_rfc3339());
+        message["components"] = post["components"].clone();
+        if legacy {
+            let origin = encode_origin_marker("[origin=operational_alert]");
+            let nonce = encode_origin_marker(post["nonce"].as_str().unwrap());
+            message["components"][0]["components"][0]["content"] = json!(format!(
+                "{origin}### 알림\n**실행 중** · <t:{started}:f>{nonce}"
+            ));
+        }
+        let retry = input_discord_at(PARENT, FIRST_THREAD, None, vec![message]).await;
+        assert_eq!(
+            post_routine_card(&retry.http, PARENT, notice())
+                .await
+                .unwrap(),
+            900001
+        );
+        assert!(posted_messages(&retry, PARENT).is_empty());
+        assert!(
+            post["components"][0]["components"][0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("### ")
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1111,7 +1169,7 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
             assert!(posts[0].contains("실행 중") && posts[0].contains("input"));
             assert!(posts[0].contains("Stored routine description / second line"));
             assert_success_post(&store, &id, run_id, "card", 1).await;
-            if channel == PARENT {
+            if index == 0 {
                 let origin = format!("routine:{id}:run:{run_id}");
                 let saved: Value = sqlx::query_scalar("SELECT detail FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1")
                     .bind(&origin).fetch_one(&pool).await.unwrap();
@@ -1137,11 +1195,20 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
                         .any(|call| call.starts_with("PATCH"))
                 );
                 let terminal = format!("routine-card-fixture-{run_id}");
+                let start = saved["start"].as_i64().unwrap();
+                let finish = chrono::DateTime::<Utc>::from_timestamp(start + 533, 0).unwrap();
+                let outcome = if channel != PARENT {
+                    "cancelled"
+                } else if full {
+                    "completed"
+                } else {
+                    "failed"
+                };
                 sqlx::query("INSERT INTO turns(turn_id,session_key,channel_id,agent_id,provider,session_id,
                     started_at,finished_at,duration_ms,input_tokens,consumed_origin_ids,terminal_outcome,terminal_confirmed_at)
-                    VALUES($1,$1,$2,'boot-agent','claude',$1,NOW()-INTERVAL '1 second',NOW(),1000,0,ARRAY[$3]::text[],$4,NOW())")
+                    VALUES($1,$1,$2,'boot-agent','claude',$1,$5::timestamptz-INTERVAL '533 seconds',$5,533000,0,ARRAY[$3]::text[],$4,$5)")
                     .bind(&terminal).bind(channel.to_string()).bind(&origin)
-                    .bind(if full {"completed"} else {"failed"}).execute(&pool).await.unwrap();
+                    .bind(outcome).bind(finish).execute(&pool).await.unwrap();
                 crate::services::chat::delegation_card::refresh_routine_cards(&registry, &pool)
                     .await
                     .unwrap();
@@ -1158,7 +1225,17 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
                     })
                     .collect();
                 assert_eq!(edits.len(), 1, "{edits:?}");
-                if full {
+                let edited: Value =
+                    serde_json::from_str(edits[0].splitn(3, ' ').nth(2).unwrap()).unwrap();
+                let container = &edited["components"][0];
+                let body = container["components"][0]["content"].as_str().unwrap();
+                assert!(posts[0].starts_with("### ") && body.starts_with("### "));
+                assert!(posts[0].contains(&format!("<t:{start}:t>")) && !posts[0].contains("분 "));
+                assert!(body.contains(&format!(" · <t:{start}:t> · 8분 53초")));
+                if channel != PARENT {
+                    assert!(body.contains("**중단**") && !body.contains("실패"));
+                    assert_eq!(container["accent_color"], 0x95A5A6);
+                } else if full {
                     assert!(edits[0].contains("끝남"));
                 } else {
                     assert!(
@@ -1249,7 +1326,7 @@ async fn routine_thread_uses_saved_non_primary_provider_channel() {
             .unwrap()
             .unwrap();
         let run = claimed.run_id.clone();
-        let mock = input_discord_at(parent, thread, None).await;
+        let mock = input_discord_at(parent, thread, None, vec![]).await;
         let mut bot = InputBotHttp::new(mock.http.clone());
         bot.route = (expected, parent);
         let outcome = crate::services::routines::execute_claimed_script_run(
@@ -1539,7 +1616,16 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
         Arc::new(pool.clone()),
         None,
     );
-    for (interrupt, refused) in [(true, false), (false, false), (false, true)] {
+    enum Delivery {
+        Stop,
+        Interrupt,
+        Reject,
+        RefusePost,
+    }
+    use Delivery::*;
+    for delivery in [Stop, Interrupt, Reject, RefusePost] {
+        let interrupt = matches!(delivery, Stop | Interrupt);
+        let refused = matches!(delivery, RefusePost);
         let mock = input_discord(refused.then_some((1, 403))).await;
         let bot = InputBotHttp::new(mock.http.clone());
         bot.interrupt_after_accept
@@ -1568,18 +1654,22 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
                 _ = bot.accepted.notified() => {}
                 _ = execute => panic!("expected interrupted delivery"),
             }
-            sqlx::query("UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE id=$1")
-                .bind(&run).execute(&pool).await.unwrap();
-            store.recover_stale_running_runs().await.unwrap();
-            assert!(
-                store
-                    .get_routine(&id)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .next_due_at
-                    .is_some()
-            );
+            if matches!(delivery, Stop) {
+                store.stop_routine(&id).await.unwrap();
+            } else {
+                sqlx::query("UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE id=$1")
+                    .bind(&run).execute(&pool).await.unwrap();
+                store.recover_stale_running_runs().await.unwrap();
+                assert!(
+                    store
+                        .get_routine(&id)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .next_due_at
+                        .is_some()
+                );
+            }
         } else {
             assert_eq!(execute.await.1[0].status, "failed");
         }
@@ -1611,7 +1701,14 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
             .into_iter()
             .find(|line| line.starts_with("PATCH"))
             .unwrap();
-        assert!(edit.contains("실패") && !edit.contains("SECRET_PROMPT_BODY"));
+        assert!(
+            edit.contains("분 ") && edit.contains("초") && !edit.contains("SECRET_PROMPT_BODY")
+        );
+        if matches!(delivery, Stop) {
+            assert!(edit.contains("**중단**") && !edit.contains("실패"));
+            continue;
+        }
+        assert!(edit.contains("실패"));
         if interrupt {
             assert!(edit.contains("중간에 끊김"));
         } else {

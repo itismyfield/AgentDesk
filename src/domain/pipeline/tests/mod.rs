@@ -100,6 +100,7 @@ impl Flow {
             cap_usd: None,
             paid_cap_usd: None,
             runs: Vec::new(),
+            merged: Vec::new(),
             now: DateTime::<Utc>::UNIX_EPOCH,
         };
         Self {

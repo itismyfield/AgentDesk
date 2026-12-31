@@ -104,6 +104,14 @@ pub trait DiscordPort: Send + Sync + 'static {
 
     fn claude_turn_posted(&self, _channel: u64, _refusal: Option<&str>) {}
 
+    fn answer_display(
+        &self,
+        _channel: u64,
+        _turn: Option<(i64, i64)>,
+        _text: &str,
+    ) -> impl std::future::Future<Output = Option<String>> + Send {
+        std::future::ready(None)
+    }
     fn answer_event(&self, _channel: u64, _start_ms: i64, _posted: Option<PostedAnswer>) {}
 
     fn edit_tool_card(
