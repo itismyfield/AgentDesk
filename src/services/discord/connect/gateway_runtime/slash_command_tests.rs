@@ -2715,7 +2715,7 @@ fn data_choose_before_first_message_inherits_parent_pg() {
         use crate::services::channel_roles::config_projection::remember_thread_parent;
         use crate::services::chat::actions::config::{
             ModelPickerAction, build_model_picker_components_from_snapshot,
-            effective_model_snapshot, parse_model_picker_custom_id,
+            effective_model_snapshot, model_picker_auto_mode, parse_model_picker_custom_id,
         };
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -2733,6 +2733,7 @@ fn data_choose_before_first_message_inherits_parent_pg() {
             Claude,
             None,
             data.can_switch_ai(parent).await.unwrap(),
+            model_picker_auto_mode(data.shared.pg_pool.as_ref(), parent).await,
         )
         .await
         .unwrap();

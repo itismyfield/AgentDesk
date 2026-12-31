@@ -3,12 +3,51 @@ use axum::{Json, Router, routing::post};
 use serde_json::Value;
 
 const MESSAGES: &[(&str, bool)] = &[
+    ("key=a2bC", false),
+    ("Key: 1234", false),
+    ("Key: ab_4", false),
+    ("key: A!@b", false),
+    ("key는 a2bC 야", false),
+    ("계정: demo / a2bC", false),
+    ("ID/PW: demo / abcd", false),
+    ("admin / a2bC 로 로그인해줘", false),
+    ("비번은 a2bC", false),
+    ("패스워드 : a2bC", false),
+    ("Pw를 a2bC 로 바꿔줘", false),
+    ("Pw 를 a2bC 로 바꿔줘", false),
+    ("비밀번호가 abcd 야", false),
+    ("비밀번호를 1234 로 바꿔줘", false),
+    ("비밀 번호는 abcd", false),
+    ("비번은 abcd", false),
+    ("비번이 1234", false),
+    ("암호: abcd", false),
+    ("암호를 1234", false),
+    ("패스워드는 abcd", false),
+    ("패스워드가 1234", false),
+    ("pw는 abcd", false),
+    ("pw가 1234", false),
+    ("pw: abcd", false),
+    ("DB_PW = 1234", false),
+    ("비번\n1234", false),
+    ("암호는 'abcd'", false),
+    ("액세스 키: abcd", false),
+    ("인증 키=1234", false),
+    ("token=abcd", false),
+    ("API_KEY = 1234", false),
+    ("private-marker DB_PW=abcd", false),
     ("pw는 hunter2x 야", false),
     ("pw가 hunter2x 인데 접속이 안 돼", false),
     ("DB pw를 hunter2x 로 바꿔줘", false),
     ("DB_PW=hunter2x 로 접속해줘", false),
     ("pw hunter2x 로 접속해줘", false),
     ("DB_PASS=hunter2x", false),
+    ("DBPW=hunter2x", false),
+    ("서비스 키는 9f8e7d6c5b4a", false),
+    ("password policy 확인 후 비밀번호를 1234 로 바꿔줘", false),
+    ("pass rate 확인 후 다음 열쇠를 써 줘\nvQ8tmz", false),
+    ("password policyXYZ", false),
+    ("password: policy", false),
+    ("pass through 확인\nDBPW=abcd", false),
     ("비밀 번호는 hunter2x 야", false),
     ("비밀키는 hunter2x 야", false),
     ("시크릿은 hunter2x 야", false),
@@ -17,6 +56,12 @@ const MESSAGES: &[(&str, bool)] = &[
     ("개인 키는 hunter2x 야", false),
     ("pass는 hunter2x 야", false),
     ("pass: hunter2x", false),
+    ("pass hunter2x", false),
+    ("pass: abcd", false),
+    ("PASS = 1234", false),
+    ("pass를 abcd 로 바꿔줘", false),
+    ("pass test 실패 원인 봐줘\n비번은 abcd", false),
+    ("password policy 변경해줘", false),
     ("auth: hunter2x", false),
     ("pw: vQ8tmzR", false),
     ("DB_PASS=vQ8tmzR", false),
@@ -56,8 +101,21 @@ const MESSAGES: &[(&str, bool)] = &[
     ),
     ("https://discord.com/api/webhooks/12345/samplehook", false),
     ("토큰은 3만 개를 썼고", true),
+    ("unit test pass rate 개선해줘", true),
+    ("pass through 로직 수정해줘", true),
+    ("pass args 구조 리팩터링해줘", true),
+    ("pass flag 추가해줘", true),
+    ("pass test 실패 원인 봐줘", true),
+    ("pass context 전달 방식 변경해줘", true),
     ("암호는 저장하지 않습니다", true),
+    ("암호를 저장하나요?", true),
+    ("암호는 저장되나요?", true),
+    ("토큰 갱신 방법 알려 줘", true),
+    ("비밀번호 저장 위치 알려 줘", true),
     ("- key: channel_id 를 씁니다", true),
+    ("key 단어의 뜻 알려줘", true),
+    ("로그인 화면 / 회원 가입 화면 비교", true),
+    ("alpha / beta 선택", true),
     ("auth: 실패한 이유", true),
     ("bypass 변경 abc123 의 author 확인", true),
     ("토큰 사용량 보여 줘", true),
@@ -74,36 +132,28 @@ async fn answer(Json(body): Json<Value>) -> Json<Value> {
     let options = question["criteria"].as_object().unwrap();
     let text = body["input"][0]["text"].as_str().unwrap();
     assert!(!body.to_string().contains("private-marker"));
-    let key: &str = if options.contains_key("하") {
+    let key = {
         assert_eq!(options.len(), 4);
         let context: Value = serde_json::from_str(text).unwrap();
-        assert!(context["채널"].is_string());
+        assert!(matches!(
+            context["채널"].as_str(),
+            Some("개발·업무" | "개인·생활")
+        ));
+        assert_eq!(
+            context.as_object().unwrap().len(),
+            1 + usize::from(context.get("첫 글").is_some())
+        );
         if let Some(message) = context.get("첫 글") {
             assert!(
                 MESSAGES
                     .iter()
                     .any(|&(input, send)| send && message == input),
-                "{message}"
+                "unexpected first message"
             );
             "하"
         } else {
             "중"
         }
-    } else {
-        assert_eq!(text, "하");
-        assert!(options.values().any(|v| v == "claude standard low"));
-        assert!(options.values().all(|v| {
-            let row = v.as_str().unwrap().to_lowercase();
-            row.starts_with("claude ")
-                && !["haiku", "luna", "helium", "alias"]
-                    .iter()
-                    .any(|s| row.contains(*s))
-        }));
-        options
-            .iter()
-            .find(|(_, v)| *v == "claude sonnet low")
-            .unwrap()
-            .0
     };
     let probabilities: serde_json::Map<String, Value> = options
         .keys()
@@ -129,14 +179,32 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
     let cases = MESSAGES
         .iter()
         .map(|&(input, send)| ("ch-work", input, send));
-    for (agent, input, send) in cases.chain([
+    let private_roles = [
         ("family", "private-marker", false),
+        ("family-abc", "private-marker", false),
+        ("personal-desk", "private-marker", false),
+        ("personal-obiseo", "private-marker", false),
+        ("ch-SECRETARY", "private-marker", false),
+        ("ch-obiseo", "private-marker", false),
+        ("ch-생활", "private-marker", false),
+        ("ch-가족", "private-marker", false),
+        ("ch-비서", "private-marker", false),
+        ("secretary", "private-marker", false),
+        ("ch-reviewer", "private-marker", false),
+        ("ch-demo-reviewer", "private-marker", false),
+        ("ch-family", "private-marker", false),
+        ("ch-assistant", "private-marker", false),
+        ("ch-life", "private-marker", false),
+        ("ch-체험단", "private-marker", false),
+        ("life", "private-marker", false),
+    ];
+    for (agent, input, send) in cases.chain(private_roles).chain([
         ("ch-work", long.as_str(), false),
         ("ch-work", distant.as_str(), false),
     ]) {
         let (level, task) = difficulty(&gate, agent, input).await.unwrap();
-        assert_eq!(level, if send { "하" } else { "중" }, "{input}");
-        assert_eq!(task.as_deref(), send.then_some(input), "{input}");
+        assert_eq!(level, if send { "하" } else { "중" });
+        assert!(task.as_deref() == send.then_some(input));
     }
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("models");
@@ -147,19 +215,187 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
     let choices = super::super::with_test_claude_catalog_sources(
         file,
         dir.path().join("observations"),
-        || candidates(ChannelId::new(1), &[ProviderKind::Claude]),
+        || {
+            candidates(
+                ChannelId::new(1),
+                &[
+                    ProviderKind::Claude,
+                    ProviderKind::Unsupported("dot".into()),
+                ],
+            )
+        },
     );
-    let result = assign(
-        &gate,
-        &[],
-        "하",
-        Some("간단한 요약"),
-        choices,
-        Instant::now() + Duration::from_secs(2),
-    )
-    .await
-    .unwrap();
-    assert_eq!(result, ["claude", "sonnet", "low"]);
+    assert!(
+        choices
+            .iter()
+            .any(|row| row == &["claude", "standard", "low"])
+    );
+    assert!(choices.iter().all(|row| {
+        row[0] == "claude"
+            && !["haiku", "luna", "helium", "alias"]
+                .iter()
+                .any(|s| row[1].to_lowercase().contains(*s))
+    }));
+    assert!(
+        choices
+            .iter()
+            .any(|row| row == &["claude", "sonnet", "low"])
+    );
+    #[cfg(unix)]
+    {
+        let path = dir.path().join("chat.py");
+        let script = r#"import json, sys
+assert sys.argv[1:] in (["chat", "중"], ["chat", "하"])
+request = json.load(sys.stdin)
+assert set(request) == {"task", "candidates"}
+assert request["task"] == ("간단한 요약" if sys.argv[2] == "하" else None)
+assert "private-marker" not in json.dumps(request)
+assert request["candidates"]
+choice = ["claude", "sonnet", "low"]
+assert choice in request["candidates"]
+print(json.dumps(choice))"#;
+        std::fs::write(&path, script).unwrap();
+        let command = ["python3", path.to_str().unwrap()].map(str::to_owned);
+        for (agent, input, send) in private_roles.into_iter().chain([
+            ("ch-work", "private-marker 비밀번호가 abcd 야", false),
+            ("ch-work", "private-marker 패스워드가 1234 야", false),
+            ("ch-work", "private-marker key=a2bC", false),
+            ("ch-work", "private-marker 계정: demo / a2bC", false),
+            ("ch-work", "간단한 요약", true),
+        ]) {
+            let (level, task) = difficulty(&gate, agent, input).await.unwrap();
+            assert_eq!(level, if send { "하" } else { "중" });
+            assert!(task.as_deref() == send.then_some(input));
+            let result = assign(
+                &command,
+                &level,
+                task.as_deref(),
+                &choices,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, ["claude", "sonnet", "low"]);
+        }
+    }
+    assert!(matches!(
+        assign(&[], "하", None, &choices, Instant::now()).await,
+        Err(Fallback::Deadline)
+    ));
+    assert!(matches!(
+        assign(
+            &[],
+            "하",
+            Some("간단한 요약"),
+            &choices,
+            Instant::now() + Duration::from_secs(2)
+        )
+        .await,
+        Err(Fallback::NoAssignment)
+    ));
+    server.abort();
+}
+
+#[test]
+fn auto_requires_both_decision_access_and_a_routing_command() {
+    let gate = |key| DecisionGate::for_test(Default::default(), [key, None], String::new());
+    let ready = gate(Some("model-routing-test"));
+    let command = ["pick".into()];
+    assert!(!can_route(&ready, &[]));
+    assert!(!can_route(&ready, &[" ".into()]));
+    assert!(!can_route(&gate(None), &command));
+    assert!(can_route(&ready, &command));
+}
+
+#[tokio::test]
+async fn live_deadline_uses_current_settings_only_for_the_active_receiver() {
+    use ConversationRoute::{Current, Stale};
+    use std::future::{pending, ready};
+    for (owned, expected) in [(true, Current), (false, Stale)] {
+        let route = live_route(Instant::now(), pending(), || owned)
+            .await
+            .unwrap();
+        assert_eq!(route, expected);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    for (resolved, expected) in [(Stale, Stale), (Current, Current)] {
+        let route = live_route(deadline, ready(Ok(resolved)), || true)
+            .await
+            .unwrap();
+        assert_eq!(route, expected);
+    }
+    assert!(
+        live_route(deadline, ready(Err(anyhow::anyhow!("read failed"))), || {
+            true
+        })
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn missing_invalid_or_late_decision_keeps_usual_model_within_five_seconds() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route(
+            "/empty",
+            post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/invalid",
+            post(|| async {
+                Json(json!({"answers":{"q":{"type":"choice","choice":"unknown","confidence":1.0}}}))
+            }),
+        )
+        .route(
+            "/late",
+            post(|body: Json<Value>| async {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                answer(body).await
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let usual = ChannelAssignment {
+        provider: ProviderKind::Claude,
+        model: "sonnet".into(),
+        effort: "low".into(),
+        reason: String::new(),
+    };
+    for (mode, expected) in [
+        ("empty", "no_decision"),
+        ("invalid", "no_decision"),
+        ("late", "deadline"),
+    ] {
+        let gate = DecisionGate::for_test(
+            Default::default(),
+            [Some("model-routing-test"), None],
+            format!("http://{addr}/{mode}"),
+        );
+        let start = Instant::now();
+        let selected = select_or_usual(
+            std::future::ready(usual.clone()),
+            async {
+                let (difficulty, _) = difficulty(&gate, "ch-work", "간단한 요약").await?;
+                Ok(ChannelAssignment {
+                    provider: ProviderKind::Claude,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                    reason: format!("selected:{difficulty}"),
+                })
+            },
+            start + CHOICE_BUDGET,
+        )
+        .await;
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            selected,
+            ChannelAssignment {
+                reason: expected.into(),
+                ..usual.clone()
+            }
+        );
+    }
     server.abort();
 }
 
@@ -190,4 +426,55 @@ print(json.dumps(choice))"#;
         .await;
         assert_eq!(result, (mode == "offered").then(|| choices[0].clone()));
     }
+}
+
+#[tokio::test]
+async fn http_uses_normal_defaults_without_changing_the_discord_choice() -> anyhow::Result<()> {
+    use crate::services::chat::models::launch::auto_assignment_defaults;
+    use ProviderKind::{Claude, Codex};
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(103);
+    agents::insert_agent_channels_for_tests(&pool, "auto-solo", Some("103"), None).await;
+    assert!(!agents::auto_channel_mode(&pool, 103, 103).await?);
+    agents::set_auto_channel_mode(&pool, 103, 103, true).await?;
+    assert_eq!(
+        auto_assignment_defaults(Some(&pool), channel, &Claude, false).await?,
+        None
+    );
+    assert!(agents::auto_channel_assignment(&pool, 103).await?.is_none());
+
+    let AutoPlan::Pick(pick) =
+        agents::prepare_auto_channel(&pool, 103, 103, &Claude, Some(1)).await?
+    else {
+        panic!("first Discord input should be eligible")
+    };
+    let choice = ChannelAssignment {
+        provider: Claude,
+        model: "sonnet".into(),
+        effort: "low".into(),
+        reason: "selected:중".into(),
+    };
+    assert_eq!(
+        pick.finish(&pool, choice.clone()).await?,
+        ConversationRoute::Assigned(choice.clone())
+    );
+    for provider in [Claude, Codex] {
+        assert_eq!(
+            auto_assignment_defaults(Some(&pool), channel, &provider, false).await?,
+            None
+        );
+    }
+    assert_eq!(
+        agents::auto_channel_assignment(&pool, 103).await?,
+        Some(choice)
+    );
+    assert_eq!(
+        auto_assignment_defaults(Some(&pool), channel, &Claude, true).await?,
+        Some((Some("sonnet".to_string()), Some("low".to_string())))
+    );
+    pool.close().await;
+    db.drop().await;
+    Ok(())
 }

@@ -219,15 +219,36 @@ fn unique_window<'a>(windows: &'a [Value], name: &str) -> Option<&'a Value> {
     matching.next().is_none().then_some(window)
 }
 
-fn bucket_window(buckets: &[Value], name: &str, now: DateTime<Utc>) -> Option<Window> {
+#[derive(Clone, Copy)]
+struct BucketUsage {
+    percent: f64,
+    reset: Option<DateTime<Utc>>,
+}
+
+impl BucketUsage {
+    fn window(self, now: DateTime<Utc>) -> Option<Window> {
+        Window::new(self.percent, self.reset?, now)
+    }
+}
+
+fn bucket_usage(buckets: &[Value], name: &str) -> Option<BucketUsage> {
     let bucket = unique_window(buckets, name)?;
     let limit = bucket.get("limit")?.as_f64()?;
     let used = bucket.get("used")?.as_f64()?;
-    if !limit.is_finite() || limit <= 0.0 {
+    if !limit.is_finite() || limit <= 0.0 || !(0.0..=limit).contains(&used) {
         return None;
     }
-    let reset = DateTime::from_timestamp(bucket.get("reset")?.as_i64()?, 0)?;
-    Window::new(used / limit * 100.0, reset, now)
+    Some(BucketUsage {
+        percent: used * 100.0 / limit,
+        reset: bucket["reset"]
+            .as_i64()
+            .filter(|&at| at > 0)
+            .and_then(|at| DateTime::from_timestamp(at, 0)),
+    })
+}
+
+fn bucket_window(buckets: &[Value], name: &str, now: DateTime<Utc>) -> Option<Window> {
+    bucket_usage(buckets, name)?.window(now)
 }
 
 fn buckets(data: &str, now: DateTime<Utc>, claude: bool) -> Option<Quota> {

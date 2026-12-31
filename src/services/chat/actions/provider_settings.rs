@@ -197,6 +197,18 @@ mod access {
 #[derive(Debug)]
 pub struct ModelChange {
     pub effort_reset: bool,
+    pub auto_disabled: bool,
+}
+
+async fn fence_manual_model(pool: Option<&sqlx::PgPool>, channel: ChannelId) -> io::Result<bool> {
+    let Some(pool) = pool else {
+        return Ok(false);
+    };
+    let parent = crate::services::chat::session_runtime::known_thread_parent(channel)
+        .unwrap_or(channel.get());
+    crate::db::agents::set_auto_channel_mode(pool, channel.get(), parent, false)
+        .await
+        .map_err(|_| io::Error::other("수동 선택을 저장하지 못했어요."))
 }
 
 pub async fn update_channel_model_override(
@@ -219,7 +231,16 @@ pub async fn update_channel_model_override(
     let has_own_effort = settings.channel_effort_levels.contains_key(&key);
     let regraded = replaces_own_effort(provider, next_override.as_deref(), has_own_effort);
     if !regraded && same_model_override(current.as_deref(), next_override.as_deref()) {
-        return Ok(None);
+        let auto_disabled = fence_manual_model(shared.pg_pool.as_ref(), channel_id).await?;
+        if !auto_disabled {
+            return Ok(None);
+        }
+        drop(settings);
+        shared.resume_after_settings(channel_id).await;
+        return Ok(Some(ModelChange {
+            effort_reset: false,
+            auto_disabled,
+        }));
     }
     let model = super::effort::model_for_write(
         shared,
@@ -251,7 +272,17 @@ pub async fn update_channel_model_override(
             candidate.channel_model_overrides.remove(&key);
         }
     }
-    candidate.try_save_bot_settings(token)?;
+    let auto_disabled = fence_manual_model(shared.pg_pool.as_ref(), channel_id).await?;
+    candidate.try_save_bot_settings(token).map_err(|error| {
+        if auto_disabled {
+            io::Error::new(
+                error.kind(),
+                format!("오토를 껐지만 모델은 저장하지 못했어요. {error}"),
+            )
+        } else {
+            error
+        }
+    })?;
     *settings = candidate;
     match next_override {
         Some(model) => {
@@ -269,7 +300,10 @@ pub async fn update_channel_model_override(
     }
     drop(settings);
     shared.resume_after_settings(channel_id).await;
-    Ok(Some(ModelChange { effort_reset }))
+    Ok(Some(ModelChange {
+        effort_reset,
+        auto_disabled,
+    }))
 }
 
 pub async fn update_channel_fast_mode(
