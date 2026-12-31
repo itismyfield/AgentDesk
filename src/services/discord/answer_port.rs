@@ -194,6 +194,18 @@ async fn owner_guarded(
 }
 
 impl DiscordPort for GatewayPort {
+    fn answer_event(&self, channel: u64, start_ms: i64, posted: Option<(u64, &str)>) {
+        if let Some(owner) = self.owner.clone() {
+            super::super::button_cards::auto::observe(
+                owner,
+                self.http.clone(),
+                channel,
+                start_ms,
+                posted,
+            );
+        }
+    }
+
     fn claude_turn_posted(&self, channel: u64, refusal: Option<&str>) {
         use super::super::safety_refusal_card;
         if let Some(key) = refusal {

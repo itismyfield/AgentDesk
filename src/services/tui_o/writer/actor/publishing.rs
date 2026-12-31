@@ -235,6 +235,9 @@ where
             actor.exclude_released_backlog().await;
         }
         actor.refilter_after_open();
+        if can_resume && let Some(run) = &mut actor.deriver.summary {
+            actor.writer.answers(run);
+        }
         let observe_drain = sources_resumed && !actor.owed.is_empty() && !observed_first_drain;
         observed_first_drain |= observe_drain;
         if boot_backlog.is_none() && !actor.writer.has_local_retry() {

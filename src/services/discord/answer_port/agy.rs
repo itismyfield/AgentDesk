@@ -81,6 +81,10 @@ fn post_result(outcome: PostOutcome, action: &str) -> Post {
 }
 
 impl Transport for GatewayPort {
+    fn recorded_answer(&self, channel: u64, start_ms: i64, posted: Option<(u64, &str)>) {
+        self.answer_event(channel, start_ms, posted);
+    }
+
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
         use crate::services::tui_o::{alarm::AlarmRouter, channel_policy::tui_o_of};
         let scope = self.owner.as_ref()?;

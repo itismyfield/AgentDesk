@@ -555,14 +555,40 @@ impl UnitDeriver {
                             Some(without_uploads(bodies, uploads.map(|(_, reads)| reads)))
                         })
                         .flatten();
-                    out.extend(self.unit(
+                    let answer = match &content {
+                        UnitContent::Payload(text)
+                            if kind == UnitKind::Body
+                                && value["payload"]["phase"] != "commentary" =>
+                        {
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    };
+                    let derived = self.unit(
                         unit_key,
                         content,
                         meta,
                         failed,
                         UnitProjection::Record(identity_version),
                         bodies,
-                    ));
+                    );
+                    if matches!(kind, UnitKind::Body | UnitKind::Tool)
+                        && let Some(summary) = &mut self.summary
+                    {
+                        summary.answer(answer.and_then(|text| {
+                            derived
+                                .iter()
+                                .rev()
+                                .find_map(|d| match d {
+                                    Derived::Piece(p) if p.unit_key.kind == UnitKind::Body => {
+                                        Some((p.unit_key.clone(), p.index))
+                                    }
+                                    _ => None,
+                                })
+                                .map(|(key, index)| (key, index, text))
+                        }));
+                    }
+                    out.extend(derived);
                 }
                 RecordFact::Blocked(reason) => out.push(Derived::Blocked { reason }),
                 RecordFact::UnplacedResumeChrome => {

@@ -35,6 +35,7 @@ mod recorded {
 
     #[derive(Clone)]
     pub struct RecordedPort {
+        answer: Arc<dyn Fn(u64, i64, Option<(u64, &str)>) + Send + Sync>,
         bot: Option<NonZeroU64>,
         alarms: Arc<dyn Fn() -> Option<AlarmRouter> + Send + Sync>,
         publish: Arc<Publish>,
@@ -52,7 +53,11 @@ mod recorded {
             let edit = port.clone();
             let history = port.clone();
             let activity = port.clone();
+            let answer = port.clone();
             Self {
+                answer: Arc::new(move |ch, start, posted| {
+                    answer.recorded_answer(ch, start, posted)
+                }),
                 bot: port.bot(),
                 alarms: Arc::new(move || alarms.alarm_router()),
                 publish: Arc::new(move |channel, piece| {
@@ -80,6 +85,10 @@ mod recorded {
     }
 
     impl Transport for RecordedPort {
+        fn recorded_answer(&self, channel: u64, start: i64, posted: Option<(u64, &str)>) {
+            (self.answer)(channel, start, posted);
+        }
+
         fn bot(&self) -> Option<NonZeroU64> {
             self.bot
         }

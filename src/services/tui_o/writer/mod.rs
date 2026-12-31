@@ -97,6 +97,8 @@ pub trait DiscordPort: Send + Sync + 'static {
 
     fn claude_turn_posted(&self, _channel: u64, _refusal: Option<&str>) {}
 
+    fn answer_event(&self, _channel: u64, _start_ms: i64, _posted: Option<(u64, &str)>) {}
+
     fn edit_tool_card(
         &self,
         channel: u64,

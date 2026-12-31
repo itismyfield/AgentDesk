@@ -138,6 +138,8 @@ pub struct Evidence {
 pub trait Transport {
     fn bot(&self) -> Option<NonZeroU64>;
 
+    fn recorded_answer(&self, _channel: u64, _start_ms: i64, _posted: Option<(u64, &str)>) {}
+
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
         None
     }
@@ -466,6 +468,37 @@ impl<'a> Replay<'a> {
             Some(Stage::Settle) => {
                 let plan = self.plan;
                 let transcript = state.live.as_ref().and_then(|live| live.transcript.clone());
+                let start = transcript
+                    .as_ref()
+                    .and_then(transcript_start)
+                    .map(|t| t.timestamp_millis())
+                    .or_else(|| {
+                        lease
+                            .key
+                            .discord_message()
+                            .map(|id| (id >> 22) as i64 + 1420070400000)
+                    });
+                let last = state.receipts.last().or_else(|| {
+                    state
+                        .live
+                        .as_ref()?
+                        .cards
+                        .iter()
+                        .rev()
+                        .find(|c| c.speech())?
+                        .receipt
+                        .as_ref()
+                });
+                if let (Some(start), Some(receipt), Some(body)) = (start, last, plan.done_body())
+                    && receipt.bot == bot
+                    && plan.outcome() == crate::db::turns::TerminalOutcome::Completed
+                {
+                    port.recorded_answer(
+                        lease.key.destination.get(),
+                        start,
+                        Some((receipt.message.get(), body)),
+                    );
+                }
                 let live = state
                     .live
                     .as_ref()

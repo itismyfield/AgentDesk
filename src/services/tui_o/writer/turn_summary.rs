@@ -35,6 +35,8 @@ pub struct SummaryInputs {
 }
 
 pub(super) struct TurnSummaryRun {
+    pub(super) starting: Option<i64>,
+    pub(super) finished: Option<(i64, (UnitKey, u32, String))>,
     turn_marks: Box<[Box<str>]>,
     disposed: Disposed,
     context_window: Option<u64>,
@@ -51,6 +53,7 @@ pub(super) struct TurnSummaryRun {
 
 #[derive(Default)]
 struct Turn {
+    answer: Option<(UnitKey, u32, String)>,
     claude_children: crate::services::claude_tui::activity::Children,
     stopped_with_children: bool,
     thoughts: Thoughts,
@@ -94,6 +97,12 @@ impl TurnSummaryRun {
         Some(self.open.as_ref()?.info.clone())
     }
 
+    pub(super) fn answer(&mut self, answer: Option<(UnitKey, u32, String)>) {
+        if let Some(turn) = &mut self.open {
+            turn.answer = answer;
+        }
+    }
+
     pub(super) fn current_thoughts(&mut self) -> Option<&mut Thoughts> {
         self.open
             .as_mut()
@@ -116,6 +125,8 @@ impl TurnSummaryRun {
         context_window: Option<u64>,
     ) -> Self {
         Self {
+            starting: None,
+            finished: None,
             turn_marks: turn_marks.into_iter().map(String::into_boxed_str).collect(),
             disposed,
             context_window,
@@ -182,6 +193,8 @@ impl TurnSummaryRun {
             .filter(|(candidate, _)| id.as_ref() == Some(candidate))
             .map(|(_, model)| (model.model, model.effort))
             .unwrap_or_default();
+        self.starting = timestamp(value).map(|t| t.timestamp_millis());
+        self.finished = None;
         self.open = Some(Turn {
             info: TurnInfo {
                 cancelled_notice: None,
@@ -522,6 +535,9 @@ impl TurnSummaryRun {
         key.kind = UnitKind::Tool;
         key.native_key.push_str(TURN_SUMMARY_SUFFIX);
         let completed = outcome == Outcome::Completed;
+        if completed && let Some(start) = turn.info.started {
+            self.finished = turn.answer.map(|a| (start.timestamp_millis(), a));
+        }
         let quota = if self.provider == ShadowProvider::Codex
             && completed
             && turn.info.source.as_ref() == source

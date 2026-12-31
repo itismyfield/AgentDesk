@@ -217,7 +217,8 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         m.sent_paths.push(path.to_owned());
                     }
                     (Method::PATCH, path) if path.strip_prefix("/api/v10/channels/42/messages/")
-                        .and_then(|id| id.parse::<usize>().ok()).is_some_and(|id| (8..=11.max(7 + m.sent.len())).contains(&id)) => {
+                        .and_then(|id| id.parse::<usize>().ok()).is_some_and(|id| (8..=11.max(7 + m.sent.len())).contains(&id)
+                            || m.originals.iter().any(|o| o["id"] == id.to_string())) => {
                         m.edits.push(body);
                         status = m.patch.unwrap_or(Code::OK);
                     }
@@ -4807,4 +4808,220 @@ fn codex_permission_without_options_waits_for_terminal_input_pg() {
             assert!(shown.contains("멈췄어요"), "{card}");
         },
     );
+}
+
+#[tokio::test]
+async fn answer_buttons_60() {
+    let rows: Vec<(String, String, String, f64)> =
+        serde_json::from_str(include_str!("fixtures/answers_60.json")).unwrap();
+    assert_eq!(rows.len(), 60);
+    let mut hits = 0;
+    let mut skipped = 0;
+    for (expected, text, label, probability) in rows {
+        let buttons = if auto::candidate(&text) {
+            auto::classify("ch-pd", &text, async |body: &Value| {
+                assert_eq!(body["state"], text);
+                assert_eq!(body["options"].as_array().unwrap().len(), 5);
+                Ok(json!({"answer":label,"probabilities":{(label.clone()):probability}}))
+            })
+            .await
+        } else {
+            None
+        };
+        if expected == "생략" {
+            assert_eq!(buttons, None, "{text}");
+            skipped += 1;
+        } else if let Some(answers) = buttons {
+            if expected == "예아니오" {
+                assert_eq!(answers, ["네", "아니요"]);
+            } else {
+                assert!(answers.len() >= 2 && answers.iter().all(|s| text.contains(s)));
+            }
+            let snapshot = auto::snapshot(&answers, chrono::Utc::now());
+            Surface::publication(&snapshot)
+                .unwrap()
+                .card(&auto::token(8), 1, Phase::Live)
+                .unwrap();
+            hits += 1;
+        }
+    }
+    assert_eq!(skipped, 20);
+    assert!(hits >= 36);
+    for result in [
+        Ok(json!({"answer":"예아니오","probabilities":{"예아니오":0.59}})),
+        Err("offline".to_owned()),
+    ] {
+        assert!(
+            auto::classify("ch-pd", "맞나요?", async |_| result)
+                .await
+                .is_none()
+        );
+    }
+    assert!(
+        auto::classify("ch-pd", "맞나요?", async |_| std::future::pending()
+            .await)
+        .await
+        .is_none()
+    );
+}
+
+fn answer_scope(
+    pool: &PgPool,
+    provider: &str,
+) -> crate::services::cluster::intake_router_hook::owner_record::output::Scope {
+    crate::services::cluster::intake_router_hook::owner_record::output::Scope {
+        pool: pool.clone(),
+        provider: provider.to_owned(),
+        execution: None,
+    }
+}
+
+#[tokio::test]
+async fn private_and_reserved_questions() {
+    for agent in [
+        "family-abc",
+        "personal-desk",
+        "ch-reviewer",
+        "chef-goat",
+        "game-manager",
+        "unknown",
+    ] {
+        for (text, allowed) in [
+            ("이 순서가 맞나요?", true),
+            ("파일을 지울 예정입니다. 이대로 할까요?", false),
+            ("결제합니다. 이대로 할까요?", false),
+            ("밖으로 보냅니다. 이대로 할까요?", false),
+            ("외부 공개입니다. 이대로 할까요?", false),
+        ] {
+            let answer = auto::classify(agent, text, async |_| panic!("private decision")).await;
+            assert_eq!(answer.is_some(), allowed, "{agent} {text}");
+        }
+    }
+    assert!(!auto::candidate("결정 포럼에 올렸습니다. 진행할까요?"));
+    let f = fixture_for(question()).await;
+    let scope = answer_scope(&f.pool, "claude");
+    let start = chrono::Utc::now() - chrono::Duration::minutes(1);
+    assert!(!auto::free(&scope, 42, 41, "relay", start).await.unwrap());
+    assert!(auto::free(&scope, 43, 41, "relay", start).await.unwrap());
+    assert!(auto::free(&scope, 42, 41, "another", start).await.unwrap());
+    crate::db::postgres::shared_config::insert_choice(
+        &f.pool,
+        "pending",
+        r#"{"provider":"claude","channel":43,"state":"open"}"#,
+    )
+    .await
+    .unwrap();
+    assert!(!auto::free(&scope, 43, 41, "relay", start).await.unwrap());
+    assert!(
+        accept(&f.pool, &f.click(0, 1), "claude", None, |_, _| false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    f.finish().await;
+}
+
+async fn answer_fixture() -> Fixture {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (http, port, server, mock) = mock_http().await;
+    let token = auto::token(8);
+    let card = auto::snapshot(
+        &["네".into(), "아니요".into()],
+        chrono::Utc::now() - chrono::Duration::minutes(1),
+    );
+    cards::publish(&pool, &token, (42, Some(41), 8), ("relay", "claude"), card)
+        .await
+        .unwrap();
+    mock.lock().unwrap().originals.push(message());
+    Fixture {
+        db,
+        pool,
+        http: Arc::new(http),
+        port,
+        server,
+        mock,
+        token,
+        cache: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn first_answer_wins() {
+    let f = answer_fixture().await;
+    let mut other = f.click(0, 1);
+    other.user.id = poise::serenity_prelude::UserId::new(10);
+    let (first, second) = tokio::join!(
+        f.press(0, 0),
+        accept(&f.pool, &other, "claude", None, |_, _| true)
+    );
+    assert_ne!(first, second.unwrap().is_some());
+    assert!(!f.press(0, 0).await);
+    f.recover().await.unwrap();
+    f.recover().await.unwrap();
+    f.check("confirmed", 1, "closed").await;
+    {
+        let m = f.mock.lock().unwrap();
+        assert_eq!(m.inputs.len(), 1);
+        assert_eq!(m.inputs[0]["text"], if first { "네" } else { "아니요" });
+        assert_eq!(m.edits.last().unwrap(), &json!({"components":[]}));
+    }
+    f.finish().await;
+    let f = answer_fixture().await;
+    sqlx::query("UPDATE discord_chat_cards SET revision=1,displayed_revision=1")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    auto::advance(&f.pool, 42, chrono::Utc::now())
+        .await
+        .unwrap();
+    assert!(!f.press(1, 0).await);
+    f.recover().await.unwrap();
+    f.check("idle", 2, "closed").await;
+    assert!(f.mock.lock().unwrap().inputs.is_empty());
+    f.finish().await;
+    let f = answer_fixture().await;
+    sqlx::query("UPDATE discord_chat_cards SET expires_at=now()")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(!f.press(0, 1).await);
+    f.finish().await;
+}
+
+#[test]
+fn answer_delivery_smoke() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            for provider in ["claude","codex","antigravity"] {
+                let mut config=crate::config::Config::default();
+                config.agents=serde_yaml::from_str(&format!("[{{id: relay, name: Relay, provider: {provider}, channels: {{{provider}: '41'}}}}]")).unwrap();
+                crate::config_live_reload::install(config);
+                let mut f=fixture().await;
+                for index in 0..2 {
+                    let start=chrono::Utc::now();
+                    let id=(((start.timestamp_millis()-1420070400000) as u64)<<22)+index;
+                    let mut original=message();
+                    original["id"]=json!(id.to_string());
+                    original["content"]=json!("이 순서가 맞나요?");
+                    f.mock.lock().unwrap().originals.push(original);
+                    let text=format!("{}\n이 순서가 맞나요?", "가".repeat(2100));
+                    for _ in 0..2 {
+                        auto::attach(answer_scope(&f.pool,provider),&f.http,42,start,Some((id,text.clone()))).await.unwrap();
+                    }
+                    f.token=auto::token(id);
+                    let mut click=f.click(1,0);
+                    click.message.id=poise::serenity_prelude::MessageId::new(id);
+                    assert!(accept(&f.pool,&click,provider,None,|parent,agent|parent==41 && agent=="relay").await.unwrap().is_some());
+                    f.recover().await.unwrap();
+                    let m=f.mock.lock().unwrap();
+                    assert_eq!(m.inputs.len(),index as usize+1);
+                    assert_eq!(m.inputs.last().unwrap()["text"],"네");
+                    assert!(m.edits.iter().all(|e|e.get("content").is_none()));
+                    assert_eq!(m.edits.last().unwrap()["components"],json!([]));
+                }
+                f.finish().await;
+            }
+        })
+    });
 }

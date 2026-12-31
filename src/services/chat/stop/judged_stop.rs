@@ -310,6 +310,15 @@ async fn command_target(
     let mut view = observe().await.map_err(unobserved)?;
     let (mut withdrawn, admitted) = match &shared.pg_pool {
         Some(pool) => {
+            if let Err(error) = crate::services::chat::button_cards::auto::advance(
+                pool,
+                channel.get(),
+                chrono::Utc::now(),
+            )
+            .await
+            {
+                tracing::warn!(%error, %channel,"answer buttons not withdrawn");
+            }
             let _handoff =
                 crate::services::chat::session_transition::continuation_handoff(channel).await;
             shared.http.claude_turns.remove(&channel);
