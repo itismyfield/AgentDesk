@@ -233,7 +233,19 @@ async fn first_headless_input_reaches_the_live_thread_after_restart_pg() {
             .is_none()
     );
     let handoff = super::start_idle_for_test(shared, thread, front);
-    let first = tokio::time::timeout(std::time::Duration::from_secs(10), Box::pin(handoff)).await;
+    let first = tokio::task::block_in_place(|| {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .on_thread_start(rig.thread_installer())
+            .build()
+            .unwrap();
+        let limit = std::time::Duration::from_secs(10);
+        let first =
+            runtime.block_on(async { tokio::time::timeout(limit, Box::pin(handoff)).await });
+        runtime.shutdown_background();
+        first
+    });
     discord.abort();
     api.abort();
     assert_eq!(
