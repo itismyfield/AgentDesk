@@ -48,7 +48,7 @@ async function render(overrides: Partial<Args> = {}) {
   function Probe() {
     const [agents, setAgents] = useState(args.agents);
     actions = useOnboardingWizardActions({ ...args, agents, setAgents: overrides.setAgents ?? setAgents });
-    return agents.map((agent) => agent.id).join(",");
+    return agents.map((agent) => <span key={agent.id} title={agent.name}>{agent.id}</span>);
   }
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -63,31 +63,27 @@ function payloads(path: string) {
 }
 
 it("keeps a Korean display name and assigns the ASCII custom-agent fallback", async () => {
-  const setAgents = vi.fn();
-  const args = await render({ customName: "요리사", setAgents, setExpandedAgent: vi.fn() });
+  const args = await render({ customName: "요리사", setExpandedAgent: vi.fn() });
   await act(async () => { actions.addCustomAgent(); });
-  const added = setAgents.mock.calls[0][0]([]);
-  expect(added).toHaveLength(1);
-  expect(added[0]).toMatchObject({ id: "agent-1", name: "요리사", custom: true });
+  expect(container.textContent).toBe("agent-1");
+  expect(container.querySelector("span")?.title).toBe("요리사");
   expect(args.setExpandedAgent).toHaveBeenLastCalledWith("agent-1");
 });
 
-it("gives a custom agent an ID no other agent has", async () => {
+it("selects one preset role and replaces it with a custom role for the shared channel", async () => {
   const setExpandedAgent = vi.fn();
   await render({ customName: "요리사", setExpandedAgent });
+  await act(async () => actions.selectTemplate("delivery", "developer"));
+  expect(container.textContent).toBe("developer");
   await act(async () => actions.addCustomAgent());
-  await act(async () => actions.addCustomAgent());
-  await act(async () => actions.removeAgent("agent-1"));
-  await act(async () => actions.addCustomAgent());
-  expect(container.textContent).toBe("agent-2,agent-1");
+  expect(container.textContent).toBe("agent-1");
   expect(setExpandedAgent).toHaveBeenLastCalledWith("agent-1");
 });
 
 it("uses ASCII parts of a mixed-language custom name as its ID", async () => {
-  const setAgents = vi.fn();
-  await render({ customName: "요리 Team 42", setAgents });
+  await render({ customName: "요리 Team 42" });
   await act(async () => { actions.addCustomAgent(); });
-  expect(setAgents.mock.calls[0][0]([])[0].id).toBe("team-42");
+  expect(container.textContent).toBe("team-42");
 });
 
 it("uses the same normalized tokens for validation, channel lookup and completion", async () => {

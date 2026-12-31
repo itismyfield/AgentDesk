@@ -1,6 +1,5 @@
 import type {
   AgentDef,
-  ChannelAssignment,
   ProviderBotEntry,
   OnboardingResumeState,
   ProviderStatus,
@@ -18,7 +17,6 @@ interface BuildOnboardingWizardDerivedArgs {
   agents: AgentDef[];
   agentsReady: boolean;
   commandReady: boolean;
-  channelAssignments: ChannelAssignment[];
   channelAssignmentsReady: boolean;
   providerBots: ProviderBotEntry[];
   providerBotsReady: boolean;
@@ -29,7 +27,7 @@ interface BuildOnboardingWizardDerivedArgs {
   hasExistingSetup: boolean;
   hasSelectedGuild: boolean;
   isKo: boolean;
-  newChannelCount: number;
+  needsChannel: boolean;
   notifyReady: boolean;
   notifyToken: string;
   ownerId: string;
@@ -59,7 +57,6 @@ export function buildOnboardingWizardDerived({
   agents,
   agentsReady,
   commandReady,
-  channelAssignments,
   channelAssignmentsReady,
   providerBots,
   providerBotsReady,
@@ -69,7 +66,7 @@ export function buildOnboardingWizardDerived({
   customAgentsReady,
   hasExistingSetup,
   hasSelectedGuild,
-  newChannelCount,
+  needsChannel,
   notifyReady,
   ownerIdValid,
   overwriteAcknowledged,
@@ -119,17 +116,11 @@ export function buildOnboardingWizardDerived({
   const step3Checklist: ChecklistItem[] = [
     {
       key: "preset",
-      label: tr("에이전트 고르기", "Role preset or custom team selected"),
-      ok: agents.length > 0,
-      detail: selectedTemplateInfo
-        ? tr(
-            `${selectedTemplateInfo.name} 팀으로 에이전트 ${agents.length}개를 골랐어요.`,
-            `${selectedTemplateInfo.nameEn} preset selected with ${agents.length} agents.`,
-          )
-        : tr(
-            `직접 추가한 에이전트 ${agents.length}개예요.`,
-            `${agents.length} custom agents configured manually.`,
-          ),
+      label: tr("에이전트 고르기", "Choose one agent"),
+      ok: agents.length === 1,
+      detail: agents.length === 1 && selectedTemplateInfo
+        ? tr(`${selectedTemplateInfo.name}에서 ${agents[0].name} 역할을 골랐어요.`, `Selected ${agents[0].nameEn} from ${selectedTemplateInfo.nameEn}.`)
+        : tr("이 채널에서 일할 에이전트 하나를 정해 주세요.", "Choose one agent for this channel."),
     },
     {
       key: "prompts",
@@ -157,18 +148,17 @@ export function buildOnboardingWizardDerived({
     },
     {
       key: "assignments",
-      label: tr("에이전트별 채널", "Agent-to-channel mapping ready"),
+      label: tr("공유 채널", "Shared channel"),
       ok: channelAssignmentsReady,
-      detail: tr("모든 에이전트에 채널을 정해 주세요.", "Each agent needs a channel name or existing channel."),
+      detail: tr("모든 AI 봇을 같은 채널에 연결해요.", "All selected AI bots share this channel."),
     },
     {
       key: "new-channels",
-      label: tr("새 채널 만들기", "New channel creation ready"),
-      ok: newChannelCount === 0 || commandReady,
-      detail: tr(
-        `설정을 마칠 때 채널 ${newChannelCount}개를 만들어요. 먼저 커맨드 봇을 확인해 주세요.`,
-        `${newChannelCount} channels will be created automatically on completion.`,
-      ),
+      label: tr("채널 준비", "Channel setup"),
+      ok: !needsChannel || (!hasExistingSetup && commandReady),
+      detail: needsChannel && !hasExistingSetup
+        ? tr("설정을 마치면 커맨드 봇이 채널 하나를 만들어요.", "The command bot will create one channel.")
+        : tr("기존 채널을 사용해요.", "Setup uses an existing channel."),
     },
   ];
 
@@ -220,20 +210,20 @@ export function buildOnboardingWizardDerived({
   const applySummary = [
     {
       key: "channels",
-      label: tr("Discord 채널", "Discord channels"),
+      label: tr("Discord 채널", "Discord channel"),
       detail: hasSelectedGuild
-        ? newChannelCount > 0
+        ? needsChannel && !hasExistingSetup
           ? tr(
-              `에이전트 ${channelAssignments.length}개를 채널에 연결하고 새 채널 ${newChannelCount}개를 만들어요.`,
-              `Agents linked to channels: ${channelAssignments.length}. New channels created: ${newChannelCount}.`,
+              `채널 하나를 만들어 AI 봇 ${providerBots.length}개를 연결해요.`,
+              "Create one channel for all selected AI bots.",
             )
           : tr(
-              `에이전트 ${channelAssignments.length}개를 고른 채널에 연결해요.`,
-              `Agents linked to the channels you chose: ${channelAssignments.length}.`,
+              `선택한 채널에 AI 봇 ${providerBots.length}개를 연결해요.`,
+              "Connect all selected AI bots to the chosen channel.",
             )
         : tr(
             "서버를 고르면 채널을 만들거나 연결할 수 있어요.",
-            "Choose a server to create or link channels.",
+            "Choose a server to create or link a channel.",
           ),
     },
     {
@@ -254,7 +244,7 @@ export function buildOnboardingWizardDerived({
     resumeState === "partial_apply"
       ? tr(
           "같은 내용으로 다시 마치면 이미 만든 Discord 채널을 이어서 써요.",
-          "Finish with the same choices to reuse the Discord channels already created.",
+          "Finish with the same choices to reuse the Discord channel already created.",
         )
       : tr(
           "토큰은 다시 넣어야 할 수 있어요.",

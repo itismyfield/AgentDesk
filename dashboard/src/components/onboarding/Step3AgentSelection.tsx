@@ -40,7 +40,7 @@ interface Step3AgentSelectionProps {
   generatingPrompt: boolean;
   goToStep: (step: number) => void;
   removeAgent: (agentId: string) => void;
-  selectTemplate: (key: string) => void;
+  selectTemplate: (key: string, id: string) => void;
   selectedTemplate: string | null;
   setAgents: Dispatch<SetStateAction<AgentDef[]>>;
   setCustomDesc: Dispatch<SetStateAction<string>>;
@@ -114,26 +114,27 @@ export function Step3AgentSelection({
 
   return (
     <div className={stepBox}>
-      <StepIntro headingRef={stepHeadingRef} title={tr("에이전트 고르기", "Role Presets & Agents")}>
-        {tr("역할이 짜인 팀으로 시작하거나 필요한 에이전트만 직접 추가하세요.", "Start from a role-based preset or add the exact agents you need.")}
+      <StepIntro headingRef={stepHeadingRef} title={tr("에이전트 고르기", "Choose an agent")}>
+        {tr("AI 봇들이 같은 채널에서 맡을 역할 하나를 고르거나 직접 만드세요. 다른 에이전트는 설정을 마친 뒤 추가할 수 있어요.", "Choose or create one role for the bots to share in one channel. You can add more agents after setup.")}
       </StepIntro>
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         {TEMPLATES.map((template) => {
           const Icon = TEMPLATE_ICONS[template.key] ?? Library;
-          const selected = selectedTemplate === template.key;
           return (
-            <button type="button"
-              key={template.key}
-              aria-pressed={selected}
-              onClick={() => selectTemplate(template.key)}
-              className="flex min-w-0 flex-col items-start gap-1.5 rounded-[var(--r-lg)] border border-[var(--line-soft)] bg-transparent p-3.5 text-left hover:border-[var(--line)] aria-pressed:border-[var(--accent)] aria-pressed:shadow-[0_0_0_3px_var(--accent-soft)]"
-            >
-              <Icon size={18} strokeWidth={1.75} aria-hidden className={selected ? "text-[var(--accent-fg)]" : "text-[var(--fg-muted)]"} />
+            <div key={template.key} className="flex min-w-0 flex-col gap-1.5 rounded-[var(--r-lg)] border border-[var(--line-soft)] p-3.5">
+              <Icon size={18} strokeWidth={1.75} aria-hidden className="text-[var(--fg-muted)]" />
               <span className="text-[13.5px] leading-5 font-medium text-[var(--fg)]">{tr(template.name, template.nameEn)}</span>
-              <Cap className="leading-[18px] break-keep">{tr(template.description, template.descriptionEn)}</Cap>
-              <Cap className="leading-[18px] break-keep text-[var(--fg-dim)]">{template.agents.map((agent) => tr(agent.name, agent.nameEn)).join(", ")}</Cap>
-            </button>
+              {template.agents.map((agent) => (
+                <button type="button" key={agent.id}
+                  aria-pressed={selectedTemplate === template.key && agents.length === 1 && agents[0].id === agent.id}
+                  onClick={() => selectTemplate(template.key, agent.id)}
+                  className="min-h-11 rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-transparent p-2 text-left text-[13px] text-[var(--fg)] hover:border-[var(--line)] aria-pressed:border-[var(--accent)] aria-pressed:text-[var(--accent-fg)]">
+                  {tr(agent.name, agent.nameEn)}
+                  <Cap className="block break-keep">{tr(agent.description, agent.descriptionEn)}</Cap>
+                </button>
+              ))}
+            </div>
           );
         })}
       </div>
@@ -157,7 +158,7 @@ export function Step3AgentSelection({
                       {!open && missingPrompt && <Cap className="text-[var(--err-fg)]">{tr("프롬프트 필요", "Prompt required")}</Cap>}
                       <ChevronDown size={15} aria-hidden className={cn("shrink-0 text-[var(--fg-faint)] transition-transform motion-reduce:transition-none", open && "rotate-180")} />
                     </button>
-                    {agent.custom ? <button type="button" onClick={() => removeAgent(agent.id)} className="min-h-11 min-w-11 shrink-0 rounded-[var(--r-sm)] border-0 bg-transparent px-2 text-[13px] text-[var(--err)] hover:underline">{tr("삭제", "Del")}</button> : null}
+                    <button type="button" onClick={() => removeAgent(agent.id)} className="min-h-11 min-w-11 shrink-0 rounded-[var(--r-sm)] border-0 bg-transparent px-2 text-[13px] text-[var(--err)] hover:underline">{tr("선택 해제", "Deselect")}</button>
                   </div>
                   <div className="min-w-0 pb-3">
                     <Select
@@ -239,7 +240,7 @@ export function Step3AgentSelection({
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <button type="button" onClick={addCustomAgent} disabled={!customName.trim() || !customDesc.trim()} className={btnSecondary}>
-            <Plus size={14} aria-hidden />{tr("추가", "Add")}
+            <Plus size={14} aria-hidden />{agents.length ? tr("이 역할로 바꾸기", "Replace selection") : tr("추가", "Add")}
           </button>
           <Cap className="min-w-[14rem] flex-1 leading-[18px] break-keep">
             {tr(
@@ -256,7 +257,7 @@ export function Step3AgentSelection({
         <button type="button" onClick={() => goToStep(2)} className={cn(btnSecondary, "mr-auto")}>
           {tr("이전", "Back")}
         </button>
-        <button type="button" onClick={() => goToStep(4)} disabled={!agents.length || agents.some((agent) => !agent.prompt.trim())} className={btnPrimary}>
+        <button type="button" onClick={() => goToStep(4)} disabled={agents.length !== 1 || !agents[0].prompt.trim()} className={btnPrimary}>
           {tr("다음", "Next")}
         </button>
       </div>

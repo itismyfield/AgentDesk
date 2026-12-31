@@ -1193,13 +1193,6 @@ mod credential_token_permission_tests {
     }
 }
 
-fn representatives(
-    channels: &[ResolvedChannelMapping],
-) -> impl Iterator<Item = &ResolvedChannelMapping> {
-    let mut seen = std::collections::BTreeSet::new();
-    channels.iter().filter(move |c| seen.insert(&c.role_id))
-}
-
 fn validate_unique_roles<'a>(roles: impl Iterator<Item = &'a str>) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for role in roles {
@@ -1224,7 +1217,8 @@ async fn collect_onboarding_conflicts_pg(
     let config = load_onboarding_config(&onboarding_config_path(runtime_root))?;
     use crate::db::agents::AgentChannelBindings;
     use sqlx::Row;
-    let roles: Vec<_> = representatives(resolved_channels)
+    let roles: Vec<_> = resolved_channels
+        .iter()
         .map(|c| c.role_id.as_str())
         .collect();
     let db_agents = sqlx::query(
@@ -1259,6 +1253,10 @@ async fn collect_onboarding_conflicts_pg(
             .any(|c| c.role_id == role && c.channel_id == id)
     };
     for mapping in resolved_channels {
+        if mapping.channel_id.is_empty() && (!config.agents.is_empty() || !db_agents.is_empty()) {
+            conflicts.push("Select an existing Discord channel by ID when rerunning setup".into());
+            continue;
+        }
         if reuse
             && let Some((
                 _,
@@ -1432,7 +1430,7 @@ async fn persist_onboarding_pg(
         .map_err(|error| format!("failed to persist postgres onboarding kv_meta: {error}"))?;
 
     let config = saved_config()?;
-    for mapping in representatives(resolved_channels) {
+    for mapping in resolved_channels {
         let index = onboarding_agent_index(&config, &mapping.role_id, mapping.kind)?
             .ok_or_else(|| format!("agent '{}' is missing from agentdesk.yaml", mapping.role_id))?;
         crate::services::settings::startup::upsert_agent_from_config_pg(
@@ -1556,22 +1554,8 @@ fn validate_complete_request(
             "provider {provider:?} is retired; select a supported provider"
         )));
     }
-    if body.template.as_deref() == Some("solo")
-        && let Some(first) = body.channels.first()
-    {
-        if body.channels.iter().any(|m| {
-            m.role_id != first.role_id
-                || m.kind != first.kind
-                || m.description != first.description
-                || m.system_prompt != first.system_prompt
-                || m.secretary_answers != first.secretary_answers
-        }) {
-            return Err(ctx.bad_request("solo requires a single agent definition".into()));
-        }
-    } else {
-        validate_unique_roles(body.channels.iter().map(|mapping| mapping.role_id.as_str()))
-            .map_err(|error| ctx.bad_request(error))?;
-    }
+    validate_unique_roles(body.channels.iter().map(|mapping| mapping.role_id.as_str()))
+        .map_err(|error| ctx.bad_request(error))?;
     if body.provider_token_2.is_some() != body.provider_provider_2.is_some()
         || body.provider_token_3.is_some() != body.provider_provider_3.is_some()
         || (body.provider_token_3.is_some() && body.provider_token_2.is_none())
@@ -1579,6 +1563,12 @@ fn validate_complete_request(
         return Err(
             ctx.bad_request("Supply each additional provider and its token in order".into())
         );
+    }
+    let mut providers = std::collections::BTreeSet::new();
+    for (kind, _) in body.provider_bots(provider).into_iter().flatten() {
+        if !providers.insert(kind) {
+            return Err(ctx.bad_request("Select a different AI service for each bot".into()));
+        }
     }
     let mut targets = std::collections::BTreeSet::new();
     for mapping in &body.channels {
@@ -1682,7 +1672,7 @@ fn write_agentdesk_config(
     config.discord.guild_id = Some(channel::runtime_guild_id(body).trim().to_string());
     config.discord.owner_id = parse_owner_id(body.owner_id.as_deref())?;
     let mut prompts = Vec::new();
-    for c in representatives(channels) {
+    for c in channels {
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
             config.agy_acp.enabled = true;
         }
@@ -1779,7 +1769,7 @@ fn persist_complete_filesystem_artifacts(
     Ok(json!({
         "config_path": onboarding_config_path(root).display().to_string(),
         "workspace_root": workspaces_dir.display().to_string(),
-        "workspace_count": representatives(resolved_channels).count(),
+        "workspace_count": resolved_channels.len(),
         "command_credential_path": credential_path(UtilityBotRole::Command.alias()),
         "notify_credential_path": credential_path("notify"),
     }))
@@ -1792,6 +1782,19 @@ pub struct CompletionPlan {
 }
 
 pub fn plan_completion(
+    config: &crate::config::Config,
+    body: &CompleteBody,
+) -> Result<CompletionPlan, CompleteReply> {
+    let plan = prepare_plan(config, body)?;
+    if plan.body.channels.len() > 1 {
+        return Err(plan
+            .ctx
+            .bad_request("Choose one agent and one shared Discord channel".into()));
+    }
+    Ok(plan)
+}
+
+fn prepare_plan(
     config: &crate::config::Config,
     body: &CompleteBody,
 ) -> Result<CompletionPlan, CompleteReply> {
@@ -1867,7 +1870,8 @@ async fn save_completion(
         save_onboarding_completion_state(&root, &state).map_err(err)?;
         Ok::<_, CompleteReply>(state)
     };
-    let roles: Vec<_> = representatives(&resolved_channels)
+    let roles: Vec<_> = resolved_channels
+        .iter()
         .map(|c| c.role_id.as_str())
         .collect();
     let existing = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agents WHERE id = ANY($1)")

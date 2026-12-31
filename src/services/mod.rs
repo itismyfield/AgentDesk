@@ -134,12 +134,37 @@ mod onboarding_tests {
             "command_token": "command", "template": "solo",
             "channels": [{"role_id":"assistant", "channel_id":"101", "channel_name":"help"}]
         });
-        let body = serde_json::from_value(request.clone()).unwrap();
+        let body: super::onboarding::CompleteBody =
+            serde_json::from_value(request.clone()).unwrap();
         let load = || load_agent_setup_config(root.path()).unwrap().0;
+        let mut single = body.clone();
+        single.provider_provider_2 = None;
+        single.provider_token_2 = None;
+        single.provider_provider_3 = None;
+        single.provider_token_3 = None;
+        let initial = plan_completion(&load(), &single).unwrap_or_else(|_| panic!("invalid setup"));
+        save_existing_for_test(&pool, initial)
+            .await
+            .unwrap_or_else(|_| panic!("initial save failed"));
+        assert_eq!(
+            super::chat::load_discord_bot_launch_configs(&load()).len(),
+            1
+        );
+        let mut changed = single;
+        changed.rerun_policy = Some("replace_existing".into());
+        changed.channels[0].channel_id.clear();
+        changed.channels[0].channel_name = "another".into();
+        let _local = root.set_value("AGENTDESK_DISCORD_API_BASE_URL", "http://127.0.0.1:0");
+        let rerun = plan_completion(&load(), &changed).unwrap_or_else(|_| panic!("invalid rerun"));
+        assert!(matches!(
+            save_existing_for_test(&pool, rerun).await,
+            Err((status, _)) if status.as_u16() == 409
+        ));
         let plan = plan_completion(&load(), &body).unwrap_or_else(|_| panic!("invalid request"));
-        save_existing_for_test(&pool, plan)
+        let (_, added) = save_existing_for_test(&pool, plan)
             .await
             .unwrap_or_else(|_| panic!("save failed"));
+        assert_eq!(serde_json::json!(added)["channels_created"], 0);
         let config = load();
         let [agent] = config.agents.as_slice() else {
             panic!("expected one agent");

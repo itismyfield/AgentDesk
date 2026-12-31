@@ -132,6 +132,10 @@ export function useOnboardingWizardActions({
     setValidating(true);
     setError("");
     try {
+      if (new Set(providerBots.map((bot) => bot.provider)).size !== providerBots.length) {
+        setError(tr("봇마다 다른 AI 서비스를 골라 주세요.", "Choose a different AI service for each bot."));
+        return;
+      }
       const tokens = [...providerBots.map((bot) => bot.token), commandToken, notifyToken]
         .map((token) => token.trim()).filter(Boolean);
       if (new Set(tokens).size !== tokens.length) {
@@ -245,11 +249,12 @@ export function useOnboardingWizardActions({
     }
   }, [commandToken, providerBots, setError, setGuilds, setSelectedGuild, tr]);
 
-  function selectTemplate(key: string) {
-    const template = TEMPLATES.find((item) => item.key === key);
-    if (!template) return;
+  function selectTemplate(key: string, id: string) {
+    const agent = TEMPLATES.find((item) => item.key === key)?.agents.find((role) => role.id === id);
+    if (!agent) return;
     setSelectedTemplate(key);
-    setAgents(template.agents.map((agent) => ({ ...agent, custom: false })));
+    setAgents([{ ...agent, custom: false }]);
+    setExpandedAgent(null);
   }
 
   function addCustomAgent() {
@@ -259,16 +264,12 @@ export function useOnboardingWizardActions({
     const nameEn = customNameEn.trim() || name;
     const descEn = customDescEn.trim() || desc || nameEn;
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-    const taken = new Set(agents.map((agent) => agent.id));
-    let id = slug || "agent-1";
-    for (let suffix = 2; taken.has(id); suffix++) {
-      id = `${slug || "agent"}-${suffix}`;
-    }
+    const id = slug || "agent-1";
     const prompt = `당신은 ${name}입니다. ${
       desc || `${name}의 역할을 수행합니다`
     }.\n\n## 소통 원칙\n- 한국어로 소통합니다\n- 간결하고 명확하게 답변합니다\n- 필요시 확인 질문을 합니다`;
-    setAgents((prev) => [
-      ...prev,
+    setSelectedTemplate("solo");
+    setAgents([
       { id, name, nameEn, description: desc, descriptionEn: descEn, prompt, custom: true },
     ]);
     setExpandedAgent(id);
@@ -380,7 +381,7 @@ export function useOnboardingWizardActions({
               )
             : tr(
                 "일부만 적용됐어요. 같은 내용으로 다시 마치면 이미 만든 Discord 채널을 이어서 써요.",
-                "Setup was partially applied. Retrying with the same payload will reuse the existing Discord channels.",
+                "Setup was partially applied. Retry with the same choices to reuse the Discord channel.",
               );
         }
         setError([data.error || tr("설정을 저장하지 못했어요.", "Failed to save"), retryHint].filter(Boolean).join(" "));
