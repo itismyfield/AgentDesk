@@ -1,9 +1,9 @@
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
     api_friction, calendar, channel_clear_api, cluster, decision_api, decision_inbox, decisions,
-    dispatched_sessions, health_api, my_tasks, personal_site, projects, prompt_audit,
-    protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
-    request_actor::DashboardState, user_session, users,
+    dispatched_sessions, health_api, local_api_domain, mobile, my_tasks, personal_site, projects,
+    prompt_audit, protected_api_domain, provider_cli_api, public_api_domain, queue_api,
+    queued_inputs_api, request_actor::DashboardState, user_session, users,
 };
 
 use crate::server::dashboard_reads::{
@@ -24,6 +24,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         crate::services::platform::binary_resolver::desktop_driver_path().unwrap_or_default();
     let handoff = super::super::desktop_handoff::router(state.clone(), driver);
     let dashboard = DashboardState::new(state.pg_pool.clone(), state.config.discord.owner_id);
+    let phone = mobile::Mobile::new(dashboard.clone(), state.config.mobile.clone());
     protected_api_domain(
         Router::new()
             .route(
@@ -157,11 +158,17 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .merge(decision_routes())
             .merge(decision_inbox_routes().with_state(dashboard.clone()))
             .merge(user_session_routes().with_state(dashboard.clone()))
-            .merge(user_routes().with_state(dashboard))
+            .merge(user_routes().with_state(dashboard.clone()))
+            .merge(mobile_owner_routes().with_state(dashboard))
+            .merge(local_api_domain(
+                mobile_relay_routes().with_state(phone.clone()),
+                state.clone(),
+            ))
             .merge(hosted_routes()),
         state.clone(),
     )
     .merge(handoff)
+    .merge(public_api_domain(mobile_device_routes().with_state(phone)))
     .merge(personal(state.clone()))
     .merge(project_runs(state))
 }
@@ -280,6 +287,45 @@ fn user_session_routes() -> Router<DashboardState> {
         .route(
             "/user-session/pairings/{pairing_id}",
             get(user_session::pairing),
+        )
+        .route_layer(from_fn(seated))
+}
+
+fn mobile_device_routes() -> Router<mobile::Mobile> {
+    Router::new()
+        .route("/mobile/v2/pairings", post(mobile::open_pairing))
+        .route(
+            "/mobile/v2/pairings/{pairing_id}/claim",
+            post(mobile::claim_pairing),
+        )
+        .route(
+            "/mobile/v2/device",
+            get(mobile::own_device).delete(mobile::revoke_own_device),
+        )
+}
+
+fn mobile_relay_routes() -> Router<mobile::Mobile> {
+    Router::new()
+        .route(
+            "/mobile/v2/bridge/keys/{key_thumbprint}",
+            get(mobile::relay_key),
+        )
+        .route(
+            "/mobile/v2/bridge/keys/{key_thumbprint}/revoke",
+            post(mobile::relay_revoke),
+        )
+        .route(
+            "/mobile/v2/bridge/revocations",
+            get(mobile::relay_revocations),
+        )
+}
+
+fn mobile_owner_routes() -> Router<DashboardState> {
+    Router::new()
+        .route("/mobile/v2/devices", get(mobile::list_devices))
+        .route(
+            "/mobile/v2/devices/{device_id}",
+            delete(mobile::revoke_device),
         )
         .route_layer(from_fn(seated))
 }

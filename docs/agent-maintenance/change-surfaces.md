@@ -462,6 +462,7 @@ Measured giant paths (planning metadata remains manual):
 
 - `src/db/postgres.rs`
 - `src/db/projects/runs.rs`
+- `src/domain/pipeline/plan.rs`
 - `src/domain/tool_summary.rs`
 - `src/receipt.rs`
 - `src/server/routes/desktop_handoff/mod.rs`
@@ -473,6 +474,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/chat/answer/agy/boot_recovery.rs`
 - `src/services/chat/answer/agy/live.rs`
 - `src/services/chat/answer/agy/producer.rs`
+- `src/services/chat/answer/agy/replay.rs`
 - `src/services/chat/finish/active_supply.rs`
 - `src/services/chat/input/start/intake_turn.rs`
 - `src/services/chat/input/start/provider_dispatch/owner_input.rs`
@@ -483,7 +485,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/button_cards.rs`
 - `src/services/discord/session_choice.rs`
 - `src/services/onboarding/mod.rs`
-- `src/services/project_engine/agent.rs`
+- `src/services/project_engine/planner.rs`
 - `src/services/tui_o/store/ledger.rs`
 - `src/services/tui_o/writer/deliver.rs`
 - `src/services/tui_o/writer/input_facts.rs`

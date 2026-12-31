@@ -344,7 +344,8 @@ pub(crate) fn configured_hosts(config: &Config) -> (Vec<String>, HashSet<IpAddr>
             .cluster
             .nodes
             .values()
-            .filter_map(|node| node.trusted_forward_origin.as_ref()),
+            .filter_map(|node| node.trusted_forward_origin.as_ref())
+            .chain(&config.mobile.public_origin),
     );
     for origin in origins {
         if let Ok(url) = url::Url::parse(origin) {
