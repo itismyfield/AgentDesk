@@ -30,7 +30,7 @@ pub trait ProviderRuntimeExt: Sized {
         is_dm: bool,
         explicit_provider: Option<&ProviderKind>,
     ) -> bool;
-    fn resolve_context_window(&self, model: Option<&str>) -> u64;
+    fn resolve_context_window(&self, model: Option<&str>) -> Option<u64>;
 }
 
 impl ProviderRuntimeExt for ProviderKind {
@@ -97,7 +97,7 @@ impl ProviderRuntimeExt for ProviderKind {
                     .is_some_and(|provider| provider == *self))
     }
 
-    fn resolve_context_window(&self, model: Option<&str>) -> u64 {
+    fn resolve_context_window(&self, model: Option<&str>) -> Option<u64> {
         let cached = if let Self::Codex = self {
             codex_model_context_window(model.unwrap_or(""))
         } else {
@@ -107,6 +107,11 @@ impl ProviderRuntimeExt for ProviderKind {
     }
 }
 
-pub(super) fn resolve_context_window_with(provider: &ProviderKind, cached: Option<u64>) -> u64 {
-    cached.unwrap_or_else(|| provider.default_context_window())
+pub(super) fn resolve_context_window_with(
+    provider: &ProviderKind,
+    cached: Option<u64>,
+) -> Option<u64> {
+    cached
+        .filter(|v| *v > 0)
+        .or_else(|| provider.default_context_window())
 }

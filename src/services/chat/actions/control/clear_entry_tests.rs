@@ -596,7 +596,7 @@ async fn discord_clear_audits_verified_actor_once_pg() {
                 serde_json::from_value(serde_json::json!({
                     "server": {},
                     "agents": [{"id": "clear-entry", "name": "Clear", "provider": provider,
-                        "channel":{"id": text_channel.to_string()}}]
+                        "channels": {(provider): {"id": text_channel.to_string()}}}]
                 }))
                 .unwrap(),
             );
@@ -2716,7 +2716,7 @@ async fn direct_first_commands_without_saved_parent_mode_pg() {
         let config = serde_json::from_value(json!({
             "server": {},
             "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
-            "agents":[{"id":"one","name":"One","o_home":home,"provider":provider.as_str(),"channel":channel}],
+            "agents":[{"id":"one","name":"One","o_home":home,"channels":{(provider.as_str()):channel}}],
             "agy_acp":{"enabled":true}, "tui_o":{"writer":{"channels":[parent]}}
         })).unwrap();
         let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());

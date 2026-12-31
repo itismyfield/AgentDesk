@@ -2,6 +2,12 @@ use super::*;
 pub use crate::services::channel_roles::list_registered_channel_bindings;
 use crate::services::provider::runtime::ProviderRuntimeExt;
 
+pub fn receives(channel: ChannelId, name: Option<&str>, provider: &ProviderKind) -> bool {
+    direct_role_binding(channel, name)
+        .and_then(|r| r.provider)
+        .is_none_or(|p| p == *provider)
+}
+
 pub fn channel_supports_provider(
     provider: &ProviderKind,
     channel_name: Option<&str>,

@@ -172,7 +172,8 @@ pub fn worker_required(provider: &str) -> bool {
             if provider == "antigravity" {
                 return boot.configured_id().is_some() && boot.agy_acp_enabled() && boot.agy_home();
             }
-            boot.configured_id().is_some()
+            provider_kind(provider).is_some()
+                && boot.configured_id().is_some()
                 && boot
                     .channels()
                     .iter()

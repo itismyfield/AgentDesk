@@ -727,8 +727,8 @@ mod worktree_reuse_channel_isolation_tests {
         crate::services::chat::agentdesk_config::write_bindings_for_test(
             root.path(),
             serde_json::json!([{"id":"app","name":"App","provider":"codex",
-                "channel":{"id":"123","workspace":repo}},
-                {"id":"main","name":"Main","provider":"claude","channel":{"id":"124","workspace":main}}]),
+                "channels":{"codex":{"id":"123","workspace":repo},
+                            "claude":{"id":"124","workspace":main}}}]),
         );
         let thread = start(repo, "thread", "claude");
         let channel = start(repo, "channel", "codex");

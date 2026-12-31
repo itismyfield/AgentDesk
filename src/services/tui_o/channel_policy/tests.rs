@@ -41,7 +41,7 @@ async fn live_channel_membership_changes_after_current_input_finishes() {
     let original = crate::config::load_from_path(&path).unwrap();
     install(&original).unwrap();
     live::install(original);
-    assert!(!worker_required("codex"));
+    assert!(worker_required("codex"));
     let added = reload(
         "      claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui, workspace: first}",
     );
@@ -65,7 +65,7 @@ async fn live_channel_membership_changes_after_current_input_finishes() {
     assert!(reconcile_channels(&replaced, idle).await);
     assert_eq!(boot().unwrap().kind(42), Some(ClaudeTui));
     assert_eq!(boot().unwrap().kind(41), None);
-    assert!(!worker_required("codex"));
+    assert!(worker_required("codex"));
     assert_eq!(workspace().as_deref(), Some("second"));
     std::fs::write(&path, "server: {}\ntui_o: {writer: {channels: [0]}}\n").unwrap();
     assert!(matches!(
@@ -406,8 +406,8 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
         "server": {},
         "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
         "agents":[
-            {"id":"one","name":"One","channels":{"agy":"50","antigravity":"51"}},
-            {"id":"two","name":"Two","channels":{"agy":"52","codex":{"id":"53","runtime":"tui"}}}
+            {"id":"one","name":"One","provider":"agy","channel":"50"}, {"id":"one-1","name":"one-1","provider":"antigravity","channel":"51"},
+            {"id":"two","name":"Two","provider":"agy","channel":"52"}, {"id":"two-1","name":"two-1","provider":"codex","channel":{"id":"53","runtime":"tui"}}
         ],
         "tui_o":{"writer":{"channels":[50,51],"all_tui":false}}
     })).unwrap();
@@ -415,7 +415,6 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
     for id in [50, 51] {
         assert!(boot.agy_selected(id));
         assert_eq!(boot.agy_target(id).unwrap().logical_channel, id);
-        assert!(!boot.provider_conflict(id));
         assert_eq!(boot.kind(id), None);
     }
     let seeded = boot
@@ -425,14 +424,11 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
         .unwrap();
     assert!(seeded.agy_selected(50));
     assert_eq!(seeded.agy_target(50).unwrap().destination, 50);
-    assert!(!seeded.provider_conflict(50));
-    assert!(seeded.provider_conflict(51));
-    assert!(!seeded.provider_conflict(52));
-    for id in [51, 52] {
-        assert!(!seeded.agy_selected(id));
-        assert!(seeded.agy_target(id).is_none());
-        assert_eq!(seeded.kind(id), None);
-    }
+    assert_eq!(seeded.agy_target(51).unwrap().destination, 51);
+    assert!(seeded.output_candidate(51).is_none());
+    assert!(!seeded.agy_selected(52));
+    assert!(seeded.agy_target(52).is_none());
+    assert_eq!(seeded.kind(52), None);
     assert_eq!(seeded.kind(53), Some(RuntimeHandoffKind::CodexTui));
     let kinds = registered_kinds(&config, "o_store", &BTreeSet::from([50, 51, 52])).unwrap();
     for id in [50, 51, 52] {

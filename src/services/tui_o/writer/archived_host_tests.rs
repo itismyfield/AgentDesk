@@ -188,7 +188,8 @@ async fn rebind(dormant: bool) {
     let config = serde_json::from_value(serde_json::json!({
         "server": {}, "tui_o": {"writer": {"channels": [CHANNEL],
             "dormant_channels": if dormant { vec![CHANNEL] } else { vec![] }}},
-        "agents": [{"id": "archived", "name": "Archived", "provider":"codex","channel":{"id": CHANNEL.to_string(), "runtime": "tui"}}]
+        "agents": [{"id": "archived", "name": "Archived", "channels": {
+            "codex": {"id": CHANNEL.to_string(), "runtime": "tui"}}}]
     }))
     .unwrap();
     channel_policy::install(&config).unwrap();

@@ -423,13 +423,10 @@ fi
                     r#"
 server: {{}}
 agents:
-  - {{id: agentdesk, name: AgentDesk, claude: {{code_mode: {agentdesk}}}, channel: '75231'}}
-  - {{id: launch-omitted, name: Omitted, channel: '75232'}}
-  - {{id: launch-off, name: Other, claude: {{code_mode: {other}}}, channel: '75233'}}
-"#
-                ),
-            )
-            .unwrap();
+  - {{id: agentdesk, name: AgentDesk, claude: {{code_mode: {agentdesk}}}, channels: {{claude: '75231'}}}}
+  - {{id: launch-omitted, name: Omitted, channels: {{claude: '75232'}}}}
+  - {{id: launch-off, name: Other, claude: {{code_mode: {other}}}, channels: {{claude: '75233'}}}}
+"#)).unwrap();
             assert!(matches!(
                 crate::config_live_reload::reload_from_path(&config, crate::services::tui_o::channel_policy::writer_boot),
                 crate::config_live_reload::ReloadOutcome::Applied { restart_required }
@@ -800,7 +797,7 @@ invalid
             .enumerate()
             .map(|(at, path)| {
                 json!({"id": format!("agent-{at}"), "name": "Agent",
-                    "channel":{"id": format!("7600{at}"), "workspace": path}})
+                    "channels": {"claude": {"id": format!("7600{at}"), "workspace": path}}})
             })
             .collect();
         let config = json!({"server": {}, "agents": agents}).to_string();

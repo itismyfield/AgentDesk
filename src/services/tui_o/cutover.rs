@@ -449,7 +449,9 @@ pub mod test_override {
                     RuntimeHandoffKind::CodexTui => "codex",
                     _ => panic!("test writer channel must be TUI"),
                 };
-                serde_json::json!({"id": format!("writer-{id}"), "name": "Writer", "provider":provider,"channel":{"id": id.to_string(), "runtime": "tui"}})
+                serde_json::json!({"id": format!("writer-{id}"), "name": "Writer", "channels": {
+                    provider: {"id": id.to_string(), "runtime": "tui"}
+                }})
             })
             .collect();
         let ids: Vec<_> = channels.iter().map(|(id, _)| *id).collect();

@@ -521,8 +521,8 @@ async fn unlaunched_front(state: Front, bound: bool) {
     let node = owner.owner_node.as_str();
     let _hosts = crate::config::session_hosts::force_for_test(Some(node), &[]);
     let mut config: crate::config::Config = serde_json::from_value(json!({
-        "server": {}, "agents":[{"id":"custody-agent","name":"Fixture","provider":"antigravity",
-            "channel":{"id":channel.to_string(),"runtime":"tui"}}],
+        "server": {}, "agents":[{"id":"custody-agent","name":"Fixture","channels":{
+            "antigravity":{"id":channel.to_string(),"runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[home_id],"all_tui":false}}
     }))
     .unwrap();
@@ -1066,7 +1066,9 @@ async fn recorded_sealed_exit(
         crate::services::turn_host::recorded_endpoint_for_test(channel.get(), logical).unwrap();
     let config = serde_json::from_value(json!({
         "server": {},
-        "agents": [{"id": "fixture", "name": "Fixture", "provider":"antigravity","channel":{"id": logical.to_string(), "runtime":"tui"}}],
+        "agents": [{"id": "fixture", "name": "Fixture", "channels":{
+            "antigravity": {"id": logical.to_string(), "runtime":"tui"}
+        }}],
         "tui_o": {"writer":{"channels":[logical],"all_tui":false}},
     }))
     .unwrap();
@@ -3002,7 +3004,9 @@ async fn unsettled_worker_outbox_input_moves_to_mailbox_retry_and_releases_row_p
 fn agy_target(channel: ChannelId) -> AgyTarget {
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id":"fixture","name":"Fixture","provider":"antigravity","channel":{"id":channel.to_string(),"runtime":"tui"}}],
+        "agents": [{"id":"fixture","name":"Fixture","channels":{
+            "antigravity":{"id":channel.to_string(),"runtime":"tui"}
+        }}],
         "tui_o":{"writer":{"channels":[channel.get()],"all_tui":false}}
     }))
     .unwrap();
@@ -3703,7 +3707,7 @@ async fn clear_active_prompt(
     let name = shared.provider.as_str();
     let mut config = crate::config::Config::default();
     config.agents = serde_yaml::from_str(&format!(
-        "[{{id: relay, name: Relay, provider: {name}, channel: '{channel}'}}]"
+        "[{{id: relay, name: Relay, provider: {name}, channels: {{{name}: '{channel}'}}}}]"
     ))
     .unwrap();
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();

@@ -470,10 +470,12 @@ pub async fn channel_owner_on<'e>(
     db: impl sqlx::PgExecutor<'e>,
     parent: u64,
 ) -> Result<Option<AgentChannelBindings>> {
-    let rows = sqlx::query(&format!("SELECT * FROM {CHANNEL_AGENTS_SQL}"))
-        .bind(parent.to_string())
-        .fetch_all(db)
-        .await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT * FROM {CHANNEL_AGENTS_SQL}"
+    )))
+    .bind(parent.to_string())
+    .fetch_all(db)
+    .await?;
     anyhow::ensure!(rows.len() <= 1, "채널 담당을 확인할 수 없어요.");
     Ok(rows
         .first()

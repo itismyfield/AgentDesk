@@ -1799,7 +1799,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     let epoch = gate.acquired();
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id":"fixture","name":"Fixture","provider":"antigravity","channel":{"id":"7","runtime":"tui"}}],
+        "agents": [{"id":"fixture","name":"Fixture","channels":{"antigravity":{"id":"7","runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[7],"all_tui":false}}
     })).unwrap();
     let _home = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
@@ -2042,7 +2042,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             "server": {},
             "cluster": {"enabled":true,"instance_id":node,"gateway_preferred_instance_id":"gateway"},
             "agents": [
-                {"id":"local","name":"Local","provider":"antigravity","channel":{"id":"50","runtime":"tui"}}
+                {"id":"local","name":"Local","channels":{"antigravity":{"id":"50","runtime":"tui"}}}
             ],
             "tui_o":{"writer":{"channels":[50],"all_tui":false}}
         })).unwrap();
@@ -2107,7 +2107,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
     let epoch = gate.acquired();
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id":"fixture","name":"Fixture","provider":"antigravity","channel":{"id":"7","runtime":"tui"}}],
+        "agents": [{"id":"fixture","name":"Fixture","channels":{"antigravity":{"id":"7","runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[7],"all_tui":false}}
     }))
     .unwrap();
@@ -5351,7 +5351,9 @@ IFS= read -r stop
             use crate::services::tui_o::{channel_policy::BootChannels, cutover};
             let config = serde_json::from_value(serde_json::json!({
                 "server": {},
-                "agents": [{"id": "fixture", "name": "Fixture", "provider":"antigravity","channel":{"id": owner.channel_id, "runtime": "tui"}}],
+                "agents": [{"id": "fixture", "name": "Fixture", "channels": {
+                    "antigravity": {"id": owner.channel_id, "runtime": "tui"}
+                }}],
                 "tui_o": {"writer": {"channels": [channel], "all_tui": false}}
             }))
             .unwrap();

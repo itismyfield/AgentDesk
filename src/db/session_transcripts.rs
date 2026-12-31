@@ -1351,13 +1351,8 @@ pub mod clear_fence_pg_tests {
     pub async fn handover_pool() -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
         let (db, pool) = create_pool().await;
         for (agent, channel) in [("reader", "11"), ("other", "33")] {
-            crate::db::agents::insert_agent_channels_for_tests(
-                &pool,
-                agent,
-                Some(channel),
-                "claude",
-            )
-            .await;
+            crate::db::agents::insert_agent_channels_for_tests(&pool, agent, Some(channel), None)
+                .await;
         }
         (db, pool)
     }
