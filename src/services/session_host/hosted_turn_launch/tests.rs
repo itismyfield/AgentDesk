@@ -52,7 +52,7 @@ use crate::services::session_host::{
 use crate::services::session_transition::{
     SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
 };
-use crate::services::tui_o::cutover::test_override::force_channels;
+use crate::services::tui_o::cutover::test_override::{force_channels, shared_channels};
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::store::spool::{Cursor, source_key};
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -78,6 +78,10 @@ enum TranscriptStart {
     Init,
 }
 
+fn admit_under(root: &Path) -> ForcedAdmission {
+    force_for_test(Admission::new(true, Some(root.join("admission-off"))))
+}
+
 pub struct Rig {
     pub channel: u64,
     parent: Option<(u64, ForcedRelation)>,
@@ -97,6 +101,7 @@ pub struct Rig {
     _endpoint: HookEndpointGuard,
     _hosting: crate::services::provider_hosting::ForcedHosting,
     _forced: (ForcedSessionHosts, ForcedAdmission, Vec<TestEnvVarGuard>),
+    boot: crate::config::Config,
     _db: TestPostgresDb,
     root: TestRuntimeRootGuard,
 }
@@ -167,10 +172,7 @@ impl Rig {
         let hosting = crate::services::provider_hosting::ForcedHosting::install(&boot);
         let forced = (
             force_config_for_test(&boot),
-            force_for_test(Admission::new(
-                true,
-                Some(root.path().join("admission-off")),
-            )),
+            admit_under(root.path()),
             environment,
         );
         let db = TestPostgresDb::create().await;
@@ -204,9 +206,23 @@ impl Rig {
             hooks: broadcast::channel(16).0,
             _endpoint: hook_server::publish_hook_endpoint("http://127.0.0.1:9".into()),
             _forced: forced,
+            boot,
             _hosting: hosting,
             _db: db,
             root,
+        }
+    }
+
+    pub fn thread_installer(&self) -> impl Fn() + Send + Sync + 'static + use<> {
+        let (boot, root) = (self.boot.clone(), self.root.path().to_owned());
+        let (channel, parent) = (self.channel, self.parent.as_ref().map(|(id, _)| *id));
+        let channels = shared_channels();
+        move || {
+            std::mem::forget((force_config_for_test(&boot), admit_under(&root), channels()));
+            std::mem::forget(
+                parent.map(|parent| force_relation_for_test(channel, Relation::Child { parent })),
+            );
+            events::set_test_root(Some(&root));
         }
     }
 
@@ -1838,9 +1854,7 @@ pub mod bind_resume {
     use crate::services::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
     use crate::services::session_host::hosted::external_probe;
     use crate::services::session_host::terminal_switch::{Switch, restore_choices};
-    use crate::services::tui_o::cutover::test_override::{
-        ChannelsGuard, force_candidates, shared_channels,
-    };
+    use crate::services::tui_o::cutover::test_override::{ChannelsGuard, force_candidates};
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::shadow::ShadowProvider;
     use crate::services::tui_o::writer::activation::ActivationFacts;

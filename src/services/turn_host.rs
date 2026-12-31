@@ -377,9 +377,11 @@ async fn resolve(
         _ => read_row(pool, session_key).await,
     };
     let launch = preflight.unwrap_or_else(|| {
-        facts
-            .with_observation(provider, session_key, &row)
-            .judge(provider)
+        let facts = match session_key {
+            Some(_) => facts.with_observation(provider, session_key, &row),
+            None => facts.with_unresolved_key(&row),
+        };
+        facts.judge(provider)
     });
     match launch {
         ThreadLaunch::Hosted { endpoint, kind } => {
