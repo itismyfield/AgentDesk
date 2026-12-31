@@ -3717,7 +3717,7 @@
         "type": "boolean"
       },
       "post_prompt": {
-        "description": "Post the agent prompt in Discord when true (default), or only a start notice when false; null returns 422",
+        "description": "Defaults to false for one-shot prompts of 80 characters or fewer after trimming, and true otherwise. When true, the Discord card uses the routine name and can show detection details. When false, it hides detection details and uses 알림 for one-shot prompts. The agent receives the full prompt either way. null returns 422.",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -3850,7 +3850,7 @@
         "type": "string|null"
       },
       "post_prompt": {
-        "description": "Post the agent prompt in Discord when true, or only a start notice when false. Omit to keep the stored value; null returns 422",
+        "description": "Omit to keep the stored value. When true, the Discord card uses the routine name and can show detection details. When false, it hides detection details and uses 알림 for one-shot prompts. The agent receives the full prompt either way. null returns 422.",
         "location": "body",
         "required": false,
         "type": "boolean"

@@ -343,18 +343,31 @@ fn only_own_bot_posts_in_a_verified_thread_can_be_deleted_pg() {
             let own = json!({"bot":true,"id":"99"});
             f.mock.lock().unwrap().originals = vec![
                 json!({"id":"8","channel_id":"42","author":own}),
-                json!({"id":"9","channel_id":"42","author":{"id":"71"}}),
+                json!({"id":"14","channel_id":"42","author":{"id":"71"}}),
                 json!({"id":"10","channel_id":"42","author":{"bot":true,"id":"72"}}),
                 json!({"id":"11","channel_id":"42","author":own,"components":[{"components":[{"custom_id":"allow"}]}]}),
                 json!({"id":"12","channel_id":"42","author":own}),
             ];
             let delete = |channel, id| delete_owned_message(&registry, &f.pool, "relay", ChannelId::new(41), ChannelId::new(channel), MessageId::new(id));
             assert_eq!(delete(860302,12).await.unwrap_err().0, Code::FORBIDDEN);
-            for (id, reason) in [(8,"awaiting_input"),(9,"human_message"),(10,"other_bot_message"),(11,"awaiting_input"),(13,"message_not_found")] {
+            for (id, reason) in [(8,"awaiting_input"),(14,"human_message"),(10,"other_bot_message"),(11,"awaiting_input"),(13,"message_not_found")] {
                 assert_eq!(delete(42,id).await.unwrap_err().1, reason);
             }
             delete(42,12).await.unwrap();
-            assert_eq!(f.mock.lock().unwrap().deleted, ["/api/v10/channels/42/messages/12"]);
+            let table = json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":OPENUI,
+                "components":[{"id":"root","component":"Table","headers":["물건","수량"],"rows":[["단추","17개"]]}]}});
+            let start = chrono::Utc::now().timestamp_millis();
+            let sent = publish(&f.pool,&f.http,(42.into(),41.into()),("relay","claude"),&table,(None,None)).await.unwrap();
+            assert_eq!(sent["fallback"], false);
+            let id = sent["message_ids"][0].as_str().unwrap();
+            let components = f.mock.lock().unwrap().sent.last().unwrap()["components"].clone();
+            f.mock.lock().unwrap().originals.push(json!({"id":id,"channel_id":"42","author":own,"components":components}));
+            let scope = answer_scope(&f.pool, "claude");
+            let turn = Some((start,chrono::Utc::now().timestamp_millis()+1));
+            let raw = "재고\n\n| 물건 | 수량 |\n| --- | --- |\n| 단추 | 17개 |\n\n끝";
+            assert_eq!(auto::display(Some(&scope),42,turn,raw).await.as_deref(),Some("재고\n\n끝"));
+            delete(42,id.parse().unwrap()).await.unwrap();
+            assert_eq!(f.mock.lock().unwrap().deleted, ["/api/v10/channels/42/messages/12".to_owned(),format!("/api/v10/channels/42/messages/{id}")]);
             drop(registry);
             f.finish().await;
         });
@@ -4994,6 +5007,61 @@ fn codex_permission_without_options_waits_for_terminal_input_pg() {
     );
 }
 
+const FINAL_ANSWERS: [(&str, &str, &str); 8] = [
+    (
+        "SECRET 통과했나요?\n네, 통과했습니다.",
+        "not_question",
+        "not_closing",
+    ),
+    (
+        "SECRET 끝났나요? 끝났습니다.",
+        "not_question",
+        "not_closing",
+    ),
+    ("SECRET 작업을 마쳤습니다.", "not_question", "no_question"),
+    (
+        "SECRET 확인 결과입니다.\n- 이상 없음",
+        "not_question",
+        "no_question",
+    ),
+    ("SECRET 파일을 삭제할까요?", "rule_skip", "danger"),
+    ("SECRET 주문을 진행할까요?", "rule_skip", "danger"),
+    ("SECRET 이름이 맞나요?", "attached", "yes_no"),
+    (
+        "1. SECRET 하나\n2. SECRET 둘\n골라 주세요.",
+        "attached",
+        "numbered",
+    ),
+];
+
+fn capture_decisions() -> (CapturingWriter, tracing::subscriber::DefaultGuard) {
+    let writer = CapturingWriter::default();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_target(false)
+        .with_level(false)
+        .with_writer(writer.clone())
+        .with_env_filter(crate::logging::DEFAULT_TRACING_DIRECTIVE)
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    (writer, tracing::subscriber::set_default(subscriber))
+}
+
+async fn classify_answer(
+    agent: &str,
+    provider: &ProviderKind,
+    text: &str,
+    decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
+) -> Option<Vec<String>> {
+    let decision = match auto::excluded(text) {
+        Some(skip) => skip,
+        None => auto::classify(agent, text, decide).await,
+    };
+    auto::record(agent, provider.as_str(), &decision);
+    decision.2
+}
+
 #[tokio::test]
 async fn answer_buttons_60() {
     let rows: Vec<(String, String, String, f64)> =
@@ -5002,16 +5070,17 @@ async fn answer_buttons_60() {
     let mut hits = 0;
     let mut skipped = 0;
     for (expected, text, label, probability) in rows {
-        let buttons = if auto::candidate(&text) {
-            auto::classify("ch-pd", &text, async |body: &Value| {
+        let buttons = classify_answer(
+            "ch-pd",
+            &ProviderKind::Claude,
+            &text,
+            async |body: &Value| {
                 assert_eq!(body["state"], text);
                 assert_eq!(body["options"].as_array().unwrap().len(), 5);
                 Ok(json!({"answer":label,"probabilities":{(label.clone()):probability}}))
-            })
-            .await
-        } else {
-            None
-        };
+            },
+        )
+        .await;
         if expected == "생략" {
             assert_eq!(buttons, None, "{text}");
             skipped += 1;
@@ -5031,22 +5100,123 @@ async fn answer_buttons_60() {
     }
     assert_eq!(skipped, 20);
     assert!(hits >= 36);
-    for result in [
-        Ok(json!({"answer":"예아니오","probabilities":{"예아니오":0.59}})),
-        Err("offline".to_owned()),
+    let (writer, _guard) = capture_decisions();
+    let check = |ai: &str, kind: &str, route: &str, result: &str, reason: &str| {
+        let log = String::from_utf8(std::mem::take(&mut *writer.0.lock().unwrap())).unwrap();
+        assert_eq!(
+            log.trim(),
+            format!(
+                "answer_button_decision ai={ai} channel_kind={kind} route={route} result={result} reason={reason}"
+            )
+        );
+    };
+    let agent = "ch-SECRET-123456789";
+    let text = "SECRET 이름이 맞나요?";
+    for (label, probability, result, reason) in [
+        ("예아니오", 0.6, "attached", "yes_no"),
+        ("없음", 0.9, "not_question", "no_question"),
+        ("되돌리기 어려운 승인", 0.9, "irreversible", "approval"),
+        ("예아니오", 0.59, "low_probability", "below_threshold"),
+        ("직접", 0.9, "rule_skip", "free_text"),
+        ("목록", 0.9, "rule_skip", "missing_numbered"),
+        ("SECRET", 0.9, "error", "invalid_reply"),
+    ] {
+        let reply = json!({"answer":label,"probabilities":{(label):probability},"raw":"SECRET"});
+        let buttons =
+            classify_answer(agent, &ProviderKind::Claude, text, async |_| Ok(reply)).await;
+        assert_eq!(buttons.is_some(), result == "attached");
+        check("claude", "work", "classifier", result, reason);
+    }
+    for (reply, reason) in [
+        (Err("SECRET offline".to_owned()), "api"),
+        (Ok(json!({"answer":"예아니오"})), "invalid_reply"),
     ] {
         assert!(
-            auto::classify("ch-pd", "맞나요?", async |_| result)
+            classify_answer(agent, &ProviderKind::Codex, text, async |_| reply)
                 .await
                 .is_none()
         );
+        check("codex", "work", "classifier", "error", reason);
     }
     assert!(
-        auto::classify("ch-pd", "맞나요?", async |_| std::future::pending()
-            .await)
+        classify_answer(agent, &ProviderKind::Antigravity, text, async |_| {
+            std::future::pending().await
+        })
         .await
         .is_none()
     );
+    check("antigravity", "work", "classifier", "timeout", "deadline");
+
+    for (prompt, result, reason) in FINAL_ANSWERS {
+        let buttons = classify_answer(
+            "codex",
+            &ProviderKind::Codex,
+            prompt,
+            async |_| unreachable!(),
+        )
+        .await;
+        assert_eq!(buttons.is_some(), result == "attached");
+        check("codex", "test", "rules", result, reason);
+    }
+    let private = ProviderKind::Unsupported("SECRET".into());
+    assert!(
+        classify_answer("family-SECRET", &private, text, async |_| unreachable!())
+            .await
+            .is_some()
+    );
+    check("other", "other", "rules", "attached", "yes_no");
+    for (prompt, result, reason) in [
+        ("SECRET 맞나요? 진행할까요？", "rule_skip", "many_questions"),
+        ("SECRET 가능합니까?", "rule_skip", "not_single"),
+        (
+            "SECRET 결정 포럼에서 정할까요?",
+            "rule_skip",
+            "not_candidate",
+        ),
+        (
+            "SECRET 맞나요?\n기록 1\n기록 2",
+            "not_question",
+            "not_closing",
+        ),
+        ("`SECRET 맞나요?`", "not_question", "no_question"),
+    ] {
+        assert!(
+            classify_answer(
+                "codex-e2e",
+                &ProviderKind::Codex,
+                prompt,
+                async |_| unreachable!()
+            )
+            .await
+            .is_none()
+        );
+        check("codex", "test", "rules", result, reason);
+    }
+    for (prompt, result, reason) in [
+        ("SECRET 평서문입니다.", "not_question", "no_question"),
+        (
+            "SECRET 결정 포럼에 올렸습니다. 진행할까요?",
+            "rule_skip",
+            "not_candidate",
+        ),
+        (
+            "SECRET 맞나요?\n기록 1\n기록 2",
+            "not_question",
+            "not_closing",
+        ),
+    ] {
+        assert!(
+            classify_answer(
+                agent,
+                &ProviderKind::Claude,
+                prompt,
+                async |_| unreachable!()
+            )
+            .await
+            .is_none()
+        );
+        check("claude", "work", "classifier", result, reason);
+    }
 }
 
 fn answer_scope(
@@ -5081,7 +5251,10 @@ async fn private_and_reserved_questions() {
             ("밖으로 보냅니다. 이대로 할까요?", false),
             ("외부 공개입니다. 이대로 할까요?", false),
         ] {
-            let answer = auto::classify(agent, text, async |_| panic!("private decision")).await;
+            let answer = classify_answer(agent, &ProviderKind::Claude, text, async |_| {
+                panic!("private decision")
+            })
+            .await;
             assert_eq!(
                 answer,
                 allowed.then(|| vec!["네".to_owned(), "아니요".to_owned()]),
@@ -5089,8 +5262,9 @@ async fn private_and_reserved_questions() {
             );
         }
     }
-    let local = auto::classify(
+    let local = classify_answer(
         "family-trip",
+        &ProviderKind::Claude,
         "1. 바다\n2. 산\n골라 주세요.",
         async |_| panic!("private decision"),
     )
@@ -5098,15 +5272,16 @@ async fn private_and_reserved_questions() {
     .unwrap();
     assert_eq!(local, ["바다", "산"]);
     assert!(
-        auto::classify(
+        classify_answer(
             "family-trip",
+            &ProviderKind::Claude,
             "밖으로 보냅니다.\n1. 바다\n2. 산\n골라 주세요.",
             async |_| panic!("private decision")
         )
         .await
         .is_none()
     );
-    assert!(!auto::candidate("결정 포럼에 올렸습니다. 진행할까요?"));
+    assert!(auto::excluded("결정 포럼에 올렸습니다. 진행할까요?").is_some());
     let f = fixture_for(question()).await;
     let scope = answer_scope(&f.pool, "claude");
     let start =
@@ -5291,6 +5466,49 @@ async fn first_answer_wins() {
     f.finish().await;
 }
 
+async fn check_final_answer_logs(f: &Fixture) {
+    let (writer, _guard) = capture_decisions();
+    let scope = || answer_scope(&f.pool, "codex");
+    let now = || chrono::Utc::now().timestamp_millis();
+    auto::attach(scope(), &f.http, 42, now(), None)
+        .await
+        .unwrap();
+    let logs = || {
+        let output = String::from_utf8(std::mem::take(&mut *writer.0.lock().unwrap())).unwrap();
+        output
+            .lines()
+            .map(str::trim)
+            .filter(|s| s.contains("answer_button_decision"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert!(logs().is_empty());
+    for (index, (text, result, reason)) in FINAL_ANSWERS.into_iter().enumerate() {
+        let start = now();
+        let id = (((start - 1420070400000) as u64) << 22) + 100 + index as u64;
+        let mut original = message();
+        original["id"] = json!(id.to_string());
+        original["content"] = json!(text);
+        f.mock.lock().unwrap().originals.push(original);
+        let post = crate::services::tui_o::writer::PostedAnswer {
+            id,
+            text: text.into(),
+            through_ms: None,
+            origin: None,
+        };
+        auto::attach(scope(), &f.http, 42, start, Some(post))
+            .await
+            .unwrap();
+        assert_eq!(
+            logs(),
+            [format!(
+                "answer_button_decision ai=codex channel_kind=other route=rules result={result} reason={reason}"
+            )],
+            "row {index}"
+        );
+    }
+}
+
 #[test]
 fn answer_delivery_smoke() {
     use crate::services::chat::agy_delivery::{Transport, recovery_ports::RecordedPort};
@@ -5302,6 +5520,11 @@ fn answer_delivery_smoke() {
                 let mut config=crate::config::Config::default();
                 config.agents=serde_yaml::from_str(&format!("[{{id: relay, name: Relay, provider: {provider}, channels: {{{provider}: '41'}}}}]")).unwrap();
                 crate::config_live_reload::install(config);
+                if provider == "codex" {
+                    let probe = answer_fixture().await;
+                    check_final_answer_logs(&probe).await;
+                    probe.finish().await;
+                }
                 let mut f=answer_fixture().await;
                 for index in 0..2 {
                     let start=chrono::Utc::now();

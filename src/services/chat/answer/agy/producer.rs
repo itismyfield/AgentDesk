@@ -1720,7 +1720,14 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
             .await;
             let plan = self
                 .live
-                .seal(prompt, Some((self.started, ended)), steering, quota)
+                .seal_answer(
+                    prompt,
+                    Some((self.started, ended)),
+                    steering,
+                    quota,
+                    self.port,
+                )
+                .await
                 .map_err(problem)?;
             std::mem::take(&mut self.translations)
                 .park(prompt.ownership(), plan.done_body().is_some());
