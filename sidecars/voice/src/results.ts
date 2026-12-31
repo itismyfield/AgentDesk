@@ -8,18 +8,18 @@ export type Api = (path: string, init: RequestInit, before?: () => void) => Prom
 export type Read = <T>(path: string, body?: object) => Promise<T>
 export type State = 'judging' | 'asking' | 'waiting' | 'held' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
 export interface Agent { id: string; name?: string; name_ko?: string | null }
-interface Input { agent: string; origin: string; channels?: string[] }
+interface Input { agent: string; origin: string; channels?: string[]; confirmedTurn?: string }
 interface Outcome {
-  state: State; turn?: string; result?: string
+  state: State; turn?: string; result?: string; retained?: boolean
   terminal?: { status?: string; answer_absence_reason?: string }
 }
 export type Receipts = Map<Job, Outcome>
 export interface Decision { ok: boolean; publication?: string; forum_thread_id?: string; forum_id?: string; delivery?: string | null; delivery_detail?: string | null }
 export interface Job extends Input, Outcome {
-  ref: string; to: string; request?: string; name?: string; content: string; direct?: boolean; choices?: Agent[]
+  ref: string; to: string; request?: string; name?: string; nameMissing?: boolean; nameFrozen?: boolean; acknowledged?: boolean; started?: boolean; content: string; direct?: boolean; choices?: Agent[]
   message?: string; decision?: (action?: 'close') => Promise<Decision | null>; deferred?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
-export type Task = Pick<Job, 'state' | 'name' | 'result' | 'terminal'> & { to?: string; heard?: boolean }
+export type Task = Pick<Job, 'state' | 'name' | 'result' | 'terminal' | 'retained'> & { to?: string; heard?: boolean; unconfirmed?: boolean }
 export interface Answering { asked: string[]; uncertain?: string; play?: { signal: AbortSignal; cut(): void } }
 type Watcher = { mailbox_active_user_msg_id?: string; relay_health?: { channel_id: string; active_turn: string } }
 type Transcript = { turn_id: string; channel_id: string; dispatch_id?: string; parent_turn_id?: string }
@@ -32,11 +32,6 @@ export const snowflake = (id: unknown): id is string =>
   typeof id === 'string' && /^[1-9]\d{14,18}$/.test(id) && BigInt(id) < 8_000_000_000_000_000_000n
 const agentPath = (id: string) => '/api/agents/' + encodeURIComponent(id)
 export const inputOf = (channel: string, message: string) => `dlg:discord:${channel}:${message}#delivered`
-export const brief = (request = '', to = '') => {
-  const text = request.replace(new RegExp(`^${escaped(to)}(?:한테|에게|께)\\s+`), '').replace(/[\s.!?]+$/, '')
-  return text.length > 60 ? text.slice(0, 60) + '…' : text
-}
-
 export const self = '나'
 export const later = '앞 일이 끝나면 이어서 맡길게.'
 export const dropped = '기다리던 일은 보내지 않고 닫았어.'
@@ -56,7 +51,7 @@ const batchim = (name: string) => {
   return code >= 0 && code < 11172 && code % 28 > 0
 }
 
-const lead = /^(?:(?:내가 맡은|.+?한테 맡긴|맡기려던) [가-힣 ]+ (?:끝났어|실패했어|일부 완료됐어)|일부 완료됐어)\.(?: |$)(?:.+, 하고 부탁한 일이야\.$)?/
+const lead = /^(?:(?:내가 맡은|.+?한테 맡긴|맡기려던) [가-힣0-9 ]+ (?:끝났어|실패했어|일부 완료됐어)|일부 완료됐어)\.(?: |$)(?:.+, 하고 부탁한 일이야\.$)?/
 export const unled = (text: string) => text.replace(lead, '')
 
 const awaitingRecord = (end: Outcome) => end.state === 'sent' && end.terminal?.answer_absence_reason === 'record_missing'
@@ -83,49 +78,68 @@ export function statusText(tasks: Task[]) {
   if (current?.name) return `${current.name}${batchim(current.name) ? '은' : '는'} 아직 하는 중이야.`
   if (tasks.some(task => task.state === 'running')) return running
   if (last.state === 'waiting') return '아직 시작한 건 확인 못 했어. 결정 글을 봐 줘.'
+  if (last.unconfirmed || last.state === 'sending') return '진행 여부는 아직 몰라. 접수를 확인 중이야.'
+  if (last.retained) return '접수됐지만 앞 일이 막혀 기다리고 있어.'
   if (last.state === 'held') return later
+  if (last.state === 'asking') return '아직 담당을 정하지 못했어.'
   if (last.state === 'judging') return '아직 맡기기 전이야. 바로 맡겨도 되는 일인지 보고 있어.'
   if (awaitingRecord(last) || partial(last)) return last.result ?? report(last)
   return last.state === 'done' || last.state === 'failed' ? report(last) : handed
 }
 
-export async function outcome(read: Read, { agent, origin, channels }: Input, resolve?: (id: string) => void): Promise<Outcome | undefined> {
+export async function outcome(read: Read, { agent, origin, channels, confirmedTurn: expected }: Input, resolve?: (id: string) => void): Promise<Outcome | undefined> {
   const r = await read<Result>(agentPath(agent) + '/input-result?origin_id=' + encodeURIComponent(origin))
-  if (!r?.ok || r.contract !== 'input-result-v1' || r.origin_id !== origin || !r.agent_id || r.agent_id === 'auto' ||
+  if (!r?.ok || r.contract !== 'input-result-v1' || r.origin_id !== origin || typeof r.agent_id !== 'string' || !r.agent_id || r.agent_id === 'auto' ||
       (agent !== 'auto' && r.agent_id !== agent) || (channels && !channels.includes(r.channel_id))) return
-  if (agent === 'auto' && (r.consumption === 'accepted' || r.consumption === 'consumed')) resolve?.(r.agent_id)
-  if (r.consumption === 'accepted') return { state: 'sent' }
+  if (r.turn_id && expected && r.turn_id !== expected) return
+  if (agent === 'auto' && ['accepted', 'consumed', 'retained'].includes(r.consumption)) resolve?.(r.agent_id)
+  if (r.consumption === 'accepted' || r.consumption === 'retained') return { state: 'sent', retained: r.consumption === 'retained' }
   if (r.consumption !== 'consumed') return
   const t = r.terminal, turn = r.turn_id
   if (!t) return { state: 'running', turn }
   if (t.answer_absence_reason === 'record_missing' && Date.now() - Date.parse(t.confirmed_at) < 120_000)
     return { state: 'sent', turn, terminal: { answer_absence_reason: t.answer_absence_reason } }
   const terminal = { status: t.status, answer_absence_reason: t.answer_absence_reason }
-  if (t.outcome === 'cancelled' || t.status === 'cancelled') return { state: 'failed', turn, terminal, result: '중간에 멈췄어.' }
+  if (t.outcome === 'cancelled' || t.status === 'cancelled') return { state: 'failed', turn, terminal: { ...terminal, status: 'cancelled' }, result: '중간에 멈췄어.' }
   if (t.outcome !== 'completed' || t.status === 'failed') return { state: 'failed', turn, terminal }
   const text = turn && t.final_answer_boundary?.turn_id === turn ? t.summary?.trim() || t.final_answer_text?.trim() : ''
   return { state: 'done', turn, terminal, result: text?.slice(0, 1200) }
 }
 
-export function pendingRequests(db: DatabaseSync, live = 'none') {
-  return db.prepare(`SELECT ref,room,agent,content,CASE state WHEN 'posted' THEN 'decision:'||decision WHEN 'accepted' THEN ref END AS origin
-    FROM recent_voice_requests WHERE room IS NOT NULL AND state IN ('posted','accepted','held','judging') AND created>voice_now()-86400
-    AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; room: string; agent: string; content: string; origin: string | null }[]
+type RecoveryScope = { owner: string; channel: string }
+export function pendingRequests(db: DatabaseSync, live: string, scope: RecoveryScope) {
+  return db.prepare(`SELECT r.ref,r.room,r.agent,l.title AS name,CASE r.state WHEN 'posted' THEN 'decision:'||r.decision
+    WHEN 'accepted' THEN r.ref WHEN 'sending' THEN r.ref WHEN 'unknown' THEN r.ref END AS origin
+    FROM recent_voice_requests r LEFT JOIN recent_voice_log l ON l.ref=r.ref
+    WHERE r.room IS NOT NULL AND r.state IN ('posted','accepted','sending','unknown','ready','held','judging')
+    AND substr(r.ref,1,length(?))<>? AND r.owner=? AND r.channel=?`
+  ).all(live, live, scope.owner, scope.channel) as
+    { ref: string; room: string; agent: string; name: string | null; origin: string | null }[]
 }
 
-export async function leftover(db: DatabaseSync, read: Read, live: string, bound: string, card: (room: string, ref: string, title: string, text: string) => Promise<void>) {
-  const pending = pendingRequests(db, live)
+export async function leftover(db: DatabaseSync, read: Read, live: string, bound: string, card: (room: string, ref: string, title: string, text: string) => Promise<string>, scope: RecoveryScope) {
+  const pending = pendingRequests(db, live, scope)
   let open = pending.length
-  for (const { ref, room, agent, content, origin } of pending) {
+  const stillPending = db.prepare("SELECT 1 FROM recent_voice_requests WHERE ref=? AND owner=? AND channel=? AND state IN ('posted','accepted','sending','unknown','ready','held','judging')")
+  for (const { ref, room, agent, name, origin } of pending) {
+    if (!snowflake(room)) continue
     try {
-      const end: Outcome | undefined = origin ? await outcome(read, { agent, origin }) : { state: 'failed', result: '통화가 끝나서 보내지 않았어.' }
+      let actual = agent
+      const end: Outcome | undefined = origin ? await outcome(read, { agent, origin }, id => actual = id) : { state: 'failed', result: '통화가 끝나서 보내지 않았어.' }
       if (end?.state !== 'done' && end?.state !== 'failed') continue
       const list = await read<{ agents: Agent[] } | null>('/api/agents')
-      const to = agent === 'auto' ? '' : label(list?.agents ?? [], agent), title = `${held(agent === bound ? self : to)}이 ${verdict(end)}`
-      await card(room, ref, title, brief(content.split('\n').at(-1), to) + '\n\n' + (end.result || noAnswer(end)))
+      const to = actual === 'auto' ? '' : label(list?.agents ?? [], actual), title = `${held(actual === bound ? self : to)}이 ${verdict(end)}`
+      if (!stillPending.get(ref, scope.owner, scope.channel)) { open--; continue }
+      const message = await card(room, ref, title, (name || '이전 음성 요청') + '\n\n' + (end.result || noAnswer(end)))
+      if (!snowflake(message)) continue
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        db.prepare('INSERT OR IGNORE INTO voice_posts(channel,message) VALUES(?,?)').run(room, message)
+        db.prepare("UPDATE voice_requests SET state='carded',message=? WHERE ref=? AND room=?").run(message, ref, room)
+        db.exec('COMMIT')
+      } catch (error) { db.exec('ROLLBACK'); throw error }
+      open--
     } catch { continue }
-    db.prepare("UPDATE voice_requests SET state='carded' WHERE ref=?").run(ref)
-    open--
   }
   return open
 }
@@ -161,7 +175,7 @@ export function namedRequest(text: string, agents: Agent[], action: boolean) {
 }
 
 export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, read: Read, db: DatabaseSync,
-  say: (text: string, kind: Speech, refs?: string[], title?: string) => void, idle: () => boolean, assign: (job: Job, id: string) => void) {
+  say: (text: string, kind: Speech, refs?: string[], title?: string, answerRefs?: string[], missed?: string) => void, idle: () => boolean, assign: (job: Job, id: string) => void, received: (job: Job) => void, missed: (refs: string[], cause: string) => void) {
   const prefix = 'discord:' + channelId + ':'
   const start = BigInt(Date.now() - 1420070400000) << 22n
   const mark = db.prepare('UPDATE voice_requests SET state=?,agent=? WHERE ref=?')
@@ -187,6 +201,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   function fail(job: Job, result: string, state: string) {
     Object.assign(job, { state: 'failed', result, told: 'full' })
     store(job, state)
+    if (state === 'declined') missed([job.ref], 'cancelled')
   }
 
   function told(refs: string[], part: 'part' | 'full') {
@@ -206,11 +221,32 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     return job
   }
 
-  const recent = () => jobs.filter(job => job.request).slice(-20)
-  function receipts(failed: () => void) {
+  const named = () => jobs.filter(job => job.request)
+  function matching(text: string) {
+    const candidates = named()
+    const query = letters(text)
+    const exact = candidates.filter(job => job.name && query.includes(letters(job.name)))
+    if (exact.length) return exact.filter(job => {
+      const name = letters(job.name!)
+      return exact.filter(other => letters(other.name!).length > name.length && letters(other.name!).includes(name))
+        .reduce((remaining, other) => remaining.replaceAll(letters(other.name!), ''), query).includes(name)
+    })
+    const ordinal = query.match(/(?<!\d)(\d+)번/)
+    if (ordinal) return candidates.slice(Number(ordinal[1]) - 1, Number(ordinal[1]))
+    if (/첫째|첫번째|첫번/.test(query)) return candidates.slice(0, 1)
+    if (/방금|마지막|최근/.test(query)) return candidates.slice(-1)
+    if (candidates.length === 1 && /맡긴일|그일|그작업|그조사/.test(query)) return candidates
+    const bySubject = candidates.filter(job => job.name?.split(' ').some(word => word.length >= 2 && !/^(확인|검색|조사|작업|비교|생성|정리|\d+번)$/.test(word) && query.includes(letters(word))))
+    if (bySubject.length) return bySubject
+    const byAgent = candidates.filter(job => job.to && job.to !== self && query.includes(letters(job.to)))
+    return byAgent.length ? byAgent : undefined
+  }
+  const targets = (text: string) => matching(text) ?? named()
+  function receipts(failed: () => void, text: string) {
     const ready: Receipts = new Map()
-    for (const job of recent()) if (job.state === 'sent' || job.state === 'running')
-      void outcome(read, job).then(value => { if (value) ready.set(job, value) }, failed)
+    const selected = targets(text)
+    for (const job of selected.length === 1 || /모두|전부|다른 일|몇 개|어떤 일들/.test(text) ? selected : []) if (live(job))
+      void outcome(read, job, id => assign(job, id)).then(value => { if (value) ready.set(job, value) }, failed)
     return ready
   }
 
@@ -218,23 +254,28 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const { to, name = '', result, told, terminal } = job
     const item: Task = job.request ? { to, name, state } : { state }
     const pending = awaitingRecord(job), incomplete = partial(job)
+    if (job.retained) item.retained = true
     if (pending || incomplete) item.terminal = terminal
     if (pending || incomplete && told !== 'no') item.result = report(job)
-    else if (result && told !== 'no') item.result = result
+    else if (result) item.result = result
     if (item.result && !pending) item.heard = told === 'full'
     return item
   }
 
-  function tasks(active?: string, ready?: Receipts) {
-    const list = recent().map(job => {
+  function tasks(active?: string, ready?: Receipts, text = '') {
+    const matches = matching(text), selected = matches ?? named()
+    const list = selected.map(job => {
       const receipt = ready?.get(job)
       update(job, receipt)
-      return task(job, ready && !receipt && job.state === 'running' ? 'sent' : job.state)
+      const item = task(job, ready && !receipt && job.state === 'running' ? 'sent' : job.state)
+      if (ready && !receipt && live(job) && !awaitingRecord(job) && job.state !== 'held') item.unconfirmed = true
+      if (selected.length > 1) delete item.result
+      return item
     })
     const current = active ? jobs.find(job => job.message === active) : list.length ? undefined : jobs.at(-1)
-    if (current?.message && !current.request && !current.quiet && (awaitingRecord(current) || partial(current)))
+    if (!matches && current?.message && !current.request && !current.quiet && (awaitingRecord(current) || partial(current)))
       list.push(task(current, current.state))
-    else if (active && (!current || !current.request && live(current))) list.push({ state: 'running' })
+    else if (!matches && active && (!current || !current.request && live(current))) list.push({ state: 'running' })
     return list
   }
 
@@ -278,7 +319,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     return ok ? `${name}을 멈춰 달라고 했어.` : `${name}이 멈췄는지 확인 못 했어.`
   }
 
-  async function cancel(foreground: Promise<string | undefined>) {
+  async function cancel(foreground: Promise<string | undefined>, ref?: string) {
     const going = jobs.filter(job => !job.decision && job.halted !== undefined && ['sending', 'waiting'].includes(job.state))
     const kept = jobs.filter(job => !job.decision && !going.includes(job) && ['judging', 'held', 'waiting'].includes(job.state))
     for (const job of [...going, ...kept]) job.halted = true
@@ -294,7 +335,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const replies = await Promise.all(stopping)
     if (kept.length) replies.push(dropped)
     const text = [...new Set(replies.filter(Boolean))].join(' ')
-    if (text || !going.length) say(text || absent, 'reply')
+    if (text || !going.length) say(text || absent, 'reply', ref ? [ref] : [])
   }
 
   async function discover() {
@@ -311,16 +352,17 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   function update(job: Job, end?: Outcome) {
     if (!end || !live(job)) return
     if (job.terminal && !end.terminal) return
+    const confirming = job.state === 'sending' || job.state === 'waiting'
     if (job.state === 'sending') stage(job, 'sent')
-    if (job.decision && !job.turn && end.state === 'running')
-      say(job.to === self ? '시작했어.' : `${job.to}${batchim(job.to) ? '이' : '가'} 시작했어.`, 'progress', [job.ref])
-    if (!job.message || end.terminal) Object.assign(job, end)
+    if (!job.message || end.terminal) Object.assign(job, { retained: false }, end)
+    if (end.turn) job.confirmedTurn = end.turn
+    if ((confirming || job.decision || !job.acknowledged) && job.request) received(job)
   }
 
-  function tell(reply?: Answering) {
+  function tell(reply?: Answering, selected?: Job[]) {
     for (const job of jobs) {
       if (busy() && answering !== reply) return
-      if (reply && !job.request) continue
+      if (reply && (!job.request || selected && !selected.includes(job))) continue
       if (job.told !== 'no' || job.state !== 'done' && job.state !== 'failed') continue
       const repeated = jobs.some(other => other !== job && job.turn &&
         (other.turn === job.turn ? other.told !== 'no' : other.quiet && prefix + other.message === job.turn))
@@ -329,7 +371,9 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
         const from = !job.to || job.to === self ? '비서' : job.to
         const title = `${from} ${partial(job) ? '일부 완료' : job.state === 'done' ? '결과' : '실패'}${job.name ? ' · ' + job.name : ''}`
         job.told = 'queued'
-        say(text, 'result', [job.ref, ...reply?.asked ?? []], title)
+        const refs = [job.ref, ...reply?.asked ?? []]
+        const missing = job.state === 'done' && job.result ? undefined : job.terminal?.status === 'cancelled' ? 'cancelled' : 'unanswered'
+        say(text, 'result', refs, title, missing ? reply?.asked ?? [] : refs, missing)
         if (reply) return true
       } else told([job.ref], 'full')
     }
@@ -367,5 +411,5 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     answering = undefined
     for (const job of jobs) if (job.told === 'queued') job.told = 'no'
   }
-  return { add(job: Job) { jobs.push(job); return job }, find, waiting, store, stage, fail, told, tell, tasks, receipts, snapshot, cancel, stop, poll, speechDecision, busy, begin, end, take, sounded, leave }
+  return { targets, matching, add(job: Job) { jobs.push(job); return job }, find, waiting, store, stage, fail, told, tell, tasks, receipts, snapshot, cancel, stop, poll, speechDecision, busy, begin, end, take, sounded, leave }
 }
