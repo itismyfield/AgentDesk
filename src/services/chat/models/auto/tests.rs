@@ -2,11 +2,55 @@ use super::*;
 use axum::{Json, Router, routing::post};
 use serde_json::Value;
 
-const WORK: &str = concat!(
-    "@dev https://github.com/o/r/pull/1 리뷰해줘. ",
-    "123456789012345의 cookie 처리와 토큰 사용량, 토큰화 버그를 분석해줘. ",
-    "0123456789abcdef0123456789abcdef01234567"
-);
+const MESSAGES: &[(&str, bool)] = &[
+    ("pw: vQ8tmzR", false),
+    ("DB_PASS=vQ8tmzR", false),
+    ("DB_CRED=vQ8tmzR", false),
+    ("passphrase vQ8tmzR", false),
+    ("glpat-vQ8tmzR", false),
+    ("npm_vQ8tmzR", false),
+    ("hf_vQ8tmzR", false),
+    ("mysql -u root -pvQ8tmzR", false),
+    ("서버 비번은 sampleword 야", false),
+    ("cookie=vQ8tmzR", false),
+    ("op://vault/item/field", false),
+    ("https://example.org/?key=vQ8tmzR", false),
+    ("https://example.org/?sig=vQ8tmzR", false),
+    ("비밀번호 hunter2x 로 접속해서 로그 봐줘", false),
+    ("비밀번호가 hunter2x 인데 접속이 안 돼", false),
+    ("비밀번호를 hunter2x 로 바꿔줘", false),
+    ("암호 hunter2x 로 풀어줘", false),
+    ("인증키 9f8e7d6c5b4a 로 호출해줘", false),
+    ("토큰 9f8e7d6c5b4a39281706f5e4d3c2b1a0 으로 호출해줘", false),
+    ("api key 9f8e7d6c5b4a 로 호출해줘", false),
+    ("credential hunter2x 로 로그인", false),
+    ("비번 hunter2x 로 접속해줘", false),
+    ("private-marker 비번이 hunter2x 야", false),
+    ("private-marker 비밀번호 hunter2x 로 접속", false),
+    ("password hunter2x 로 접속해줘", false),
+    ("서버 비번은 hunter2x 야", false),
+    ("vQ8tmz\n다른 문장에 있는 열쇠로 다시 시도해줘", false),
+    ("패스워드가 zx2v8q 라고 했어", false),
+    (
+        "0123456789abcdef0123456789abcdef01234567 변경의 토큰 사용량",
+        false,
+    ),
+    (
+        "https://hooks.slack.com/services/T000/B000/samplehook",
+        false,
+    ),
+    ("https://discord.com/api/webhooks/12345/samplehook", false),
+    ("토큰은 3만 개를 썼고", true),
+    ("암호는 저장하지 않습니다", true),
+    ("- key: channel_id 를 씁니다", true),
+    ("토큰 사용량 보여 줘", true),
+    ("토큰 refresh 버그", true),
+    ("이 코드의 토큰화 버그를 분석해줘", true),
+    ("@dev https://github.com/o/r/pull/1 리뷰해줘", true),
+    ("123456789012345의 cookie 처리 확인", true),
+    ("0123456789abcdef0123456789abcdef01234567 변경 확인", true),
+    ("간단한 요약", true),
+];
 
 async fn answer(Json(body): Json<Value>) -> Json<Value> {
     let question = &body["questions"]["q"];
@@ -18,7 +62,12 @@ async fn answer(Json(body): Json<Value>) -> Json<Value> {
         let context: Value = serde_json::from_str(text).unwrap();
         assert!(context["채널"].is_string());
         if let Some(message) = context.get("첫 글") {
-            assert_eq!(message, WORK);
+            assert!(
+                MESSAGES
+                    .iter()
+                    .any(|&(input, send)| send && message == input),
+                "{message}"
+            );
             "하"
         } else {
             "중"
@@ -57,30 +106,21 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
             .await
             .unwrap();
     });
-    let gate = DecisionGate::for_test(Default::default(), [Some("fixture"), None], url);
-    let secret = format!("private-marker {}토큰=fixture", "가".repeat(1200));
-    for (agent, text) in [
-        ("family", "private-marker"),
-        ("ch-work", secret.as_str()),
-        ("ch-work", "private-marker pw: fixture"),
-        ("ch-work", "private-marker DB_PASS=fixture"),
-        ("ch-work", "private-marker DB_CRED=fixture"),
-        ("ch-work", "private-marker passphrase fixture"),
-        ("ch-work", "private-marker glpat-fixture"),
-        ("ch-work", "private-marker npm_fixture"),
-        ("ch-work", "private-marker hf_fixture"),
-        ("ch-work", "private-marker mysql -u root -pfixture"),
-        ("ch-work", "private-marker 서버 비번은 fixture야"),
-        ("ch-work", "private-marker cookie=fixture"),
-        ("ch-work", "private-marker op://fixture/item/field"),
-        ("ch-work", "private-marker https://example.org/?key=fixture"),
-        ("ch-work", "private-marker https://example.org/?sig=fixture"),
-    ] {
-        let (level, task) = difficulty(&gate, agent, text).await.unwrap();
-        assert_eq!((level.as_str(), task), ("중", None));
+    let gate = DecisionGate::for_test(Default::default(), [Some("model-routing-test"), None], url);
+    let long = format!("{}토큰=vQ8tmzR", "가".repeat(1200));
+    let distant = format!("vQ8tmzR\n{}\n다음 열쇠를 확인해 줘", "가".repeat(1200));
+    let cases = MESSAGES
+        .iter()
+        .map(|&(input, send)| ("ch-work", input, send));
+    for (agent, input, send) in cases.chain([
+        ("family", "private-marker", false),
+        ("ch-work", long.as_str(), false),
+        ("ch-work", distant.as_str(), false),
+    ]) {
+        let (level, task) = difficulty(&gate, agent, input).await.unwrap();
+        assert_eq!(level, if send { "하" } else { "중" }, "{input}");
+        assert_eq!(task.as_deref(), send.then_some(input), "{input}");
     }
-    let (level, task) = difficulty(&gate, "ch-work", WORK).await.unwrap();
-    assert_eq!(task.as_deref(), Some(WORK));
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("models");
     let models = json!({"fetchedAt":chrono::Utc::now().timestamp_millis(),"models":[
@@ -95,8 +135,8 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
     let result = assign(
         &gate,
         &[],
-        &level,
-        task.as_deref(),
+        "하",
+        Some("간단한 요약"),
         choices,
         Instant::now() + Duration::from_secs(2),
     )

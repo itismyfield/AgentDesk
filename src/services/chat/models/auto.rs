@@ -6,7 +6,9 @@ use crate::services::decision_gate::{
     Question, Scope, installed,
 };
 use crate::services::project_engine::planner::pick_chat;
+use regex::Regex;
 use serde_json::json;
+use std::sync::LazyLock;
 use tokio::time::{Duration, Instant, timeout_at};
 
 #[derive(Debug, Eq, PartialEq)]
@@ -39,12 +41,35 @@ fn gate() -> Option<&'static DecisionGate> {
         .filter(|g| g.availability(&API).is_ok())
 }
 
+fn sensitive_message(text: &str) -> bool {
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)비밀번호|비번|암호|패스워드|비밀값|토큰|인증[\s_-]*키|열쇠|",
+            r"(?:api|access|private|auth)[\s_-]*(?:key|키)|credential|",
+            r"password|passwd|passphrase|secret|token|bearer|\bpwd?\b",
+        ))
+        .unwrap()
+    });
+    static WEBHOOK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)https?://(?:hooks\.slack\.com/services/[^/\s]+/[^/\s]+|",
+            r"(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+)/\S+",
+        ))
+        .unwrap()
+    });
+    crate::domain::tool_summary::contains_credentials(text)
+        || WEBHOOK.is_match(text)
+        || LABEL.is_match(text)
+            && text.split(|c: char| !c.is_ascii_graphic()).any(|part| {
+                part.len() >= 6
+                    && part.bytes().any(|b| b.is_ascii_alphabetic())
+                    && part.bytes().any(|b| b.is_ascii_digit())
+            })
+}
+
 fn first_message(agent: &str, text: &str) -> Option<String> {
-    (work(agent)
-        && !text.trim().is_empty()
-        && text.len() <= 32768
-        && !crate::domain::tool_summary::contains_credentials(text))
-    .then(|| text.chars().take(1200).collect())
+    (work(agent) && !text.trim().is_empty() && text.len() <= 32768 && !sensitive_message(text))
+        .then(|| text.chars().take(1200).collect())
 }
 
 type Candidate = [String; 3];
