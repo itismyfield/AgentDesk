@@ -1,8 +1,15 @@
-# AgentDesk v0.1.3
+# AgentDesk v0.1.4
 
 ## English
 
 AgentDesk lets you work with a team of AI coding agents in Discord. Give each agent a role, choose its workspace, and connect it to a channel.
+
+### What’s new
+
+- On Windows, a reply now continues if you restart AgentDesk while the AI is answering. We checked this once each with Claude Code, Codex, and Antigravity.
+- On a new installation, first-time setup opens as soon as you open the dashboard. If you close it partway through, select **Resume setup** on the home page to continue.
+- If you use `!stop` or `/stop` before the AI starts on your message, AgentDesk withdraws that message and confirms it once. Other messages waiting behind it still run.
+- In official mode, tasks that Codex hands to its subagents appear on the tool card in Discord. A finished task shows `✓`. If you stop Codex first, the task shows `?`.
 
 ### What you can do
 
@@ -27,7 +34,7 @@ Follow **Quick Start** in the README. For a manual download, verify the archive 
 
 | System | Installation |
 | --- | --- |
-| macOS | Use the installer in **One-Click Install** with `AGENTDESK_INSTALL_DATABASE_URL` set. It starts the service and opens the dashboard. The Apple Silicon archive is `agentdesk-darwin-aarch64.tar.gz`. |
+| macOS | Use the installer in **One-Click Install** with `AGENTDESK_INSTALL_DATABASE_URL` set. It starts the service and opens the dashboard, where first-time setup appears. The Apple Silicon archive is `agentdesk-darwin-aarch64.tar.gz`. |
 | Linux | Use the installer in **Windows and Linux Native Runtime** with an empty destination, or extract `agentdesk-linux-x86_64.tar.gz`. In the folder with the executable, run `export AGENTDESK_ROOT_DIR="$PWD"` and `./agentdesk guide onboarding`. |
 | Windows | Extract `agentdesk-windows-x86_64.zip`. In PowerShell, open the folder with the executable and run `$env:AGENTDESK_ROOT_DIR = $PWD.Path` and `.\agentdesk.exe guide onboarding`. |
 
@@ -35,6 +42,9 @@ Connect your bots and channels. On Linux and Windows, follow the guide to start 
 
 ### Known limits
 
+- First-time setup accepts bots for up to two AI tools.
+- If several computers share a database, upgrade them all. If you upgrade only one, the others won’t start again.
+- If you stop a message right after sending it, the stop can be processed first and the task may still start. If it does, send `!stop` again.
 - Agent communication requires Discord. Before you connect a bot for an AI tool, the dashboard can open while the health check still reports `unhealthy`.
 - Linux archives are unsigned. The Linux installer checks SHA-256 only.
 - On macOS and Linux, continuing a conversation in the terminal requires a separately configured terminal host and screen mode. If the host process exits, restarting AgentDesk cannot restore that terminal. Windows uses official mode only.
@@ -47,6 +57,13 @@ Connect your bots and channels. On Linux and Windows, follow the guide to start 
 ## 한국어
 
 AgentDesk를 쓰면 Discord에서 여러 AI 코딩 에이전트와 한 팀으로 일할 수 있습니다. 에이전트마다 역할과 작업 폴더를 정하고 대화할 채널을 연결하세요.
+
+### 이번 판에서 달라진 점
+
+- Windows에서 AI가 답하는 도중 AgentDesk를 다시 시작해도 답이 이어집니다. Claude Code, Codex, Antigravity로 한 번씩 확인했습니다.
+- 새로 설치하고 대시보드를 열면 처음 설정이 바로 열립니다. 중간에 닫았다면 홈에서 **이어서 하기**를 눌러 계속할 수 있습니다.
+- AI가 시작하기 전에 `!stop`이나 `/stop`을 쓰면 보낸 글을 거두고 멈췄다고 한 번 알려 줍니다. 뒤에 기다리던 다른 글은 그대로 처리합니다.
+- 공식 통신 방식에서 Codex가 하위 에이전트에게 맡긴 일이 Discord 도구 카드에 표시됩니다. 끝난 일은 `✓`, 끝나기 전에 Codex를 멈춘 일은 `?`로 보입니다.
 
 ### 할 수 있는 일
 
@@ -71,7 +88,7 @@ README의 **Quick Start**를 따르세요. 압축 파일을 직접 받았다면 
 
 | 운영체제 | 설치 방법 |
 | --- | --- |
-| macOS | **One-Click Install** 안내대로 `AGENTDESK_INSTALL_DATABASE_URL`을 지정해 설치기를 실행하세요. 서비스가 시작되고 대시보드가 열립니다. Apple Silicon용 파일은 `agentdesk-darwin-aarch64.tar.gz`입니다. |
+| macOS | **One-Click Install** 안내대로 `AGENTDESK_INSTALL_DATABASE_URL`을 지정해 설치기를 실행하세요. 서비스가 시작되고 대시보드에 처음 설정이 열립니다. Apple Silicon용 파일은 `agentdesk-darwin-aarch64.tar.gz`입니다. |
 | Linux | **Windows and Linux Native Runtime**의 설치기로 빈 폴더에 설치하거나 `agentdesk-linux-x86_64.tar.gz`를 푸세요. 실행 파일이 있는 폴더에서 `export AGENTDESK_ROOT_DIR="$PWD"`와 `./agentdesk guide onboarding`을 차례로 실행하세요. |
 | Windows | `agentdesk-windows-x86_64.zip`을 푸세요. PowerShell에서 실행 파일이 있는 폴더로 이동한 뒤 `$env:AGENTDESK_ROOT_DIR = $PWD.Path`와 `.\agentdesk.exe guide onboarding`을 차례로 실행하세요. |
 
@@ -79,6 +96,9 @@ README의 **Quick Start**를 따르세요. 압축 파일을 직접 받았다면 
 
 ### 알려진 한계
 
+- 처음 설정 화면에서는 AI 도구용 봇을 두 개까지만 연결할 수 있습니다.
+- DB 를 여러 컴퓨터가 함께 쓰면 모두 올린다. 한 대만 올리면 나머지는 다시 켜지지 않는다.
+- 글을 보내자마자 멈추면 중지가 글보다 먼저 처리되어 작업이 시작될 수 있습니다. 그때는 `!stop`을 한 번 더 보내세요.
 - 에이전트와 대화하려면 Discord가 필요합니다. AI 도구용 봇을 연결하기 전에는 대시보드가 열려도 상태 검사 결과가 `unhealthy`로 나올 수 있습니다.
 - Linux 압축 파일에는 전자 서명이 없습니다. Linux 설치기는 SHA-256만 확인합니다.
 - macOS와 Linux에서 터미널로 대화를 이으려면 터미널 호스트를 별도로 설정하고 화면 모드를 써야 합니다. 호스트 프로세스가 종료되면 AgentDesk를 다시 시작해도 그 터미널은 복구되지 않습니다. Windows에서는 공식 통신 방식만 쓸 수 있습니다.
