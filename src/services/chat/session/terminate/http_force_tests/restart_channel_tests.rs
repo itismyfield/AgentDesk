@@ -2853,7 +2853,7 @@ fn a_switched_card_input_is_offered_once_and_the_next_message_starts_pg() {
             .map(|c| (*c).clone())
             .unwrap_or_default();
         config.agents = serde_yaml::from_str(&format!(
-            "[{{id: relay, name: Relay, provider: claude, channels: {{claude: '{CHANNEL}'}}}}]"
+            "[{{id: relay, name: Relay, provider: claude, channel: '{CHANNEL}'}}]"
         ))
         .unwrap();
         crate::config_live_reload::install(config);

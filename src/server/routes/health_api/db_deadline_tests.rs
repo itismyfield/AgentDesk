@@ -197,15 +197,9 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
     db.warm(4).await;
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(json!([
-        {"id": "cell", "name": "Cell", "channels": {
-            "claude": {"id": CELL.to_string(), "e2e_cell": true}
-        }},
-        {"id": "operational", "name": "Operational", "channels": {
-            "claude": {"id": OPERATIONAL.to_string(), "e2e_cell": false}
-        }},
-        {"id": "adk-unmarked-e2e", "name": "Unmarked", "channels": {
-            "claude": {"id": NAME_ONLY.to_string(), "name": "adk-unmarked-e2e"}
-        }}
+        {"id": "cell", "name": "Cell", "channel":{"id": CELL.to_string(), "e2e_cell": true}},
+        {"id": "operational", "name": "Operational", "channel":{"id": OPERATIONAL.to_string(), "e2e_cell": false}},
+        {"id": "adk-unmarked-e2e", "name": "Unmarked", "channel":{"id": NAME_ONLY.to_string(), "name": "adk-unmarked-e2e"}}
     ]))
     .unwrap();
     crate::config_live_reload::install(config.clone());

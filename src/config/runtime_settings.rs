@@ -123,9 +123,12 @@ fn provider_setting<T>(
     matching.filter_map(|(_, provider)| field(provider)).last()
 }
 
-pub(crate) fn channel_runtime_mode_explicit(channel: &AgentChannelConfig) -> Option<bool> {
+pub(crate) fn channel_runtime_mode_explicit(
+    channel: &AgentChannelConfig,
+    provider: &str,
+) -> Option<bool> {
     channel
-        .runtime_mode_raw()
+        .runtime_mode_raw(provider)
         .as_deref()
         .and_then(|raw| RuntimeMode::parse(raw.trim()))
         .and_then(RuntimeMode::tui_request)
@@ -139,8 +142,8 @@ pub fn channel_effective_tui_request(
     effective_tui_request(
         config,
         provider_id,
-        channel_runtime_mode_explicit(channel),
-        channel.tui_hosting(),
+        channel_runtime_mode_explicit(channel, provider_id),
+        channel.tui_hosting(provider_id),
     )
 }
 
@@ -160,20 +163,22 @@ pub(crate) fn tui_binding_ids(
     config: &Config,
     acp: bool,
 ) -> impl Iterator<Item = Option<u64>> + '_ {
-    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
-    bindings
-        .filter(move |(provider, channel)| {
-            let provider = channel.provider().unwrap_or_else(|| (*provider).to_owned());
-            acp && cfg!(unix) && provider.trim().eq_ignore_ascii_case("antigravity")
-                || matches!(
-                    provider.trim().to_ascii_lowercase().as_str(),
-                    "claude" | "codex"
-                ) && channel_effective_tui_request(config, channel, &provider)
+    config
+        .agents
+        .iter()
+        .filter(|a| {
+            crate::domain::provider::ProviderKind::from_str(&a.provider)
+                .is_some_and(|p| p.is_supported())
         })
-        .map(|(_, channel)| {
-            let id = channel.channel_id()?.parse::<std::num::NonZeroU64>().ok()?;
-            Some(id.get())
+        .filter_map(move |agent| {
+            let channel = agent.channel.as_ref()?;
+            let provider = crate::domain::provider::ProviderKind::from_str(&agent.provider)?;
+            (acp && cfg!(unix)
+                || matches!(provider.as_str(), "claude" | "codex")
+                    && channel_effective_tui_request(config, channel, provider.as_str()))
+            .then_some(channel)
         })
+        .map(|c| c.channel_id()?.parse().ok())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

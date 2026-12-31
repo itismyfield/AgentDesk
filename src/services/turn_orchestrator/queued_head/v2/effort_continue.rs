@@ -171,7 +171,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) fn effort_blocks(&self, original: Option<&PendingQueueItem>) -> bool {
+    pub fn effort_blocks(&self, original: Option<&PendingQueueItem>) -> bool {
         self.snapshots().any(|snapshot| {
             snapshot.effort_restart.as_ref().is_some_and(|intent| {
                 intent.pending().is_some_and(|c| {

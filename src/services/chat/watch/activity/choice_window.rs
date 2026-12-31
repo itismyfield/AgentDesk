@@ -263,7 +263,7 @@ pub fn trust_window_text(record: &HostedExecution) -> Option<String> {
     let session = safe(&owner.logical_key).unwrap_or_else(|| "이 채널의 작업".into());
     let open = location
         .and_then(|at| {
-            let route = owner.channel_id.parse().ok().and_then(reattach_route)?;
+            let route = reattach_route_for(owner.channel_id.parse().ok()?, &owner.provider)?;
             (at.execution_node == owner.owner_node
                 && at.is_at(
                     route.endpoint.location_fields(),

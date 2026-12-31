@@ -610,7 +610,7 @@ async fn original_input(
     if original.attachments.is_empty() && original.content.trim().is_empty() {
         return Err(Refusal(super::http::MISSING_ORIGINAL));
     }
-    let context = build_reply_context(http, channel, original).await;
+    let context = build_reply_context(http, data.shared.pg_pool.as_ref(), channel, original).await;
     let prompt = render_input_chunks(&[], context, original.content.clone());
     if original.attachments.is_empty() {
         return Ok(json!({"input":prompt}));

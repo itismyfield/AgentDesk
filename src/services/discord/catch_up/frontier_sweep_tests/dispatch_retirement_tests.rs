@@ -9,6 +9,12 @@ use crate::test_support::wait::{WAIT_CAP, await_within};
 
 #[tokio::test(flavor = "current_thread")]
 async fn shared_delivery_receipts_preserve_catch_up_frontiers_pg() {
+    for preselected in [false, true] {
+        check_shared_delivery_frontier(preselected).await;
+    }
+}
+
+async fn check_shared_delivery_frontier(preselected: bool) {
     let mut fx = Fixture::new().await;
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "catch_up_shared_delivery",
@@ -28,7 +34,7 @@ async fn shared_delivery_receipts_preserve_catch_up_frontiers_pg() {
         settings.owner_user_id = Some(OWNER_ID);
         settings.allow_all_users = true;
     }
-    let channel = ChannelId::new(8_518_041);
+    let channel = ChannelId::new(8_518_041 + u64::from(preselected));
     let checkpoint = id(1, 800);
     let completed = id(2, 700);
     let unproven = id(3, 60);
@@ -54,6 +60,17 @@ async fn shared_delivery_receipts_preserve_catch_up_frontiers_pg() {
     receipt.consumed_origin_ids = &[];
     record_turn_receipt(&pool, &receipt).await.unwrap();
 
+    if preselected {
+        use crate::db::agents::{channel_snapshot, resolve_channel_ai};
+        let ch = channel.get();
+        resolve_channel_ai(&pool, ch, ch, &fx.provider, None, Some(merged.get()))
+            .await
+            .unwrap();
+        assert_eq!(
+            channel_snapshot(&pool, ch).await.unwrap()["floor"],
+            merged.get() - 1
+        );
+    }
     fx.seed_checkpoint(channel, checkpoint);
     let api = StrictApi::new(&fx.shared).with_history(
         channel,
@@ -63,6 +80,10 @@ async fn shared_delivery_receipts_preserve_catch_up_frontiers_pg() {
     );
     fx.sweep(&api).await;
     assert_eq!(api.enqueue_log(), [(unproven.get(), true, None)]);
+    let state = crate::db::agents::channel_snapshot(&pool, channel.get())
+        .await
+        .unwrap();
+    assert_eq!(state["floor"], unproven.get() - 1);
     assert_eq!(
         fx.surfaces(channel),
         (Some(merged.get()), Some(merged.get()))

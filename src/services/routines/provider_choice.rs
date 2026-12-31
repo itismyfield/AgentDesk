@@ -12,7 +12,6 @@ pub enum ProviderRouteError {
     #[error("agent {0} not found")]
     AgentNotFound(String),
     NotConfigured(String),
-    MissingProviderChannel(String),
     UnknownProvider(String),
     Database(String),
 }
@@ -48,71 +47,23 @@ impl AgentProviderChannels {
         parent: u64,
         preferred: Option<&ProviderKind>,
     ) -> Option<(ProviderKind, String)> {
-        let matches = |channel: &str| channel_snowflake(channel) == Some(parent);
-        let mut owners: Vec<(ProviderKind, String)> = Vec::new();
-        let mut own = |provider: ProviderKind, channel: &str| {
-            if !owners.iter().any(|(prior, _)| prior == &provider) {
-                owners.push((provider, channel.trim().to_owned()));
-            }
-        };
-        for (name, channel) in &self.bindings.provider_channels {
-            if matches(channel)
-                && let Ok(provider) = parse_provider(name)
-            {
-                own(provider, channel);
-            }
+        let channel = self.bindings.primary_channel()?;
+        if channel_snowflake(&channel) != Some(parent) {
+            return None;
         }
-        if let Some(channel) = self
-            .bindings
-            .all_channels()
-            .into_iter()
-            .find(|c| matches(c))
-        {
-            match self.bindings.provider_for_channel(matches) {
-                Some(provider) => own(provider, &channel),
-                None => {
-                    let bindings = &self.bindings;
-                    let column = |value: &Option<String>| value.as_deref().is_some_and(&matches);
-                    if column(&bindings.discord_channel_cc) {
-                        own(ProviderKind::Claude, &channel);
-                    }
-                    if column(&bindings.discord_channel_cdx)
-                        || column(&bindings.discord_channel_alt)
-                    {
-                        own(ProviderKind::Codex, &channel);
-                    }
-                }
-            }
-        }
-        match owners.len() {
-            1 => owners.pop(),
-            _ => {
-                let preferred = preferred?;
-                owners
-                    .into_iter()
-                    .find(|(provider, _)| provider == preferred)
-            }
-        }
+        let provider = preferred.cloned().or_else(|| self.primary_provider())?;
+        provider.is_supported().then_some((provider, channel))
     }
 
     pub fn owner_providers(&self) -> Vec<ProviderKind> {
-        let configured = self
-            .bindings
-            .provider_channels
-            .keys()
-            .filter_map(|name| parse_provider(name).ok());
-        let mut owners: Vec<ProviderKind> = self.primary_provider().into_iter().collect();
-        for provider in [ProviderKind::Claude, ProviderKind::Codex]
-            .into_iter()
-            .chain(configured)
-        {
-            if !owners.contains(&provider)
-                && self.bindings.bound_parent_channel(&provider).is_some()
-            {
-                owners.push(provider);
-            }
+        if self.bindings.primary_channel().is_none() {
+            return Vec::new();
         }
-        owners
+        vec![
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+            ProviderKind::Antigravity,
+        ]
     }
 
     pub fn route(
@@ -120,34 +71,18 @@ impl AgentProviderChannels {
         agent_id: &str,
         choice: &ProviderChoice,
     ) -> Result<ProviderRoute, ProviderRouteError> {
-        let primary = self.bindings.resolved_primary_provider_kind();
-        let chosen = match choice.provider.as_deref() {
-            Some(name) => Some(parse_provider(name).map_err(ProviderRouteError::UnknownProvider)?),
-            None => None,
-        };
-        let provider = match chosen {
-            Some(provider) if primary.as_ref() != Some(&provider) => {
-                let channel = self
-                    .bindings
-                    .bound_parent_channel(&provider)
-                    .ok_or_else(|| {
-                        ProviderRouteError::MissingProviderChannel(format!(
-                            "agent {agent_id} has no {} provider channel for this routine",
-                            provider.as_str()
-                        ))
-                    })?;
-                return Ok(ProviderRoute {
-                    provider,
-                    channel,
-                    model: choice.model.clone(),
-                });
-            }
-            _ => primary.ok_or_else(|| {
+        let provider = choice
+            .provider
+            .as_deref()
+            .map(parse_provider)
+            .transpose()
+            .map_err(ProviderRouteError::UnknownProvider)?
+            .or_else(|| self.primary_provider())
+            .ok_or_else(|| {
                 ProviderRouteError::NotConfigured(format!(
                     "agent {agent_id} primary provider is not configured"
                 ))
-            })?,
-        };
+            })?;
         let channel = self.bindings.primary_channel().ok_or_else(|| {
             ProviderRouteError::NotConfigured(format!(
                 "agent {agent_id} primary channel is not configured"

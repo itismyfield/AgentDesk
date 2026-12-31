@@ -5,16 +5,12 @@ fn names_retired(raw: Option<&str>) -> bool {
     raw.and_then(retired_provider_id).is_some()
 }
 
-fn named_provider(key: &str, channel: &AgentChannelConfig) -> String {
-    channel.provider().unwrap_or_else(|| key.to_owned())
-}
-
-pub fn binding_runs(key: &str, channel: &AgentChannelConfig) -> bool {
-    ProviderKind::from_str(&named_provider(key, channel)).is_some()
+pub fn binding_runs(key: &str, _channel: &AgentChannelConfig) -> bool {
+    ProviderKind::from_str(key).is_some_and(|p| p.is_supported())
 }
 
 pub fn channel_binding_stopped(config: &Config, channel: u64) -> bool {
-    let bound = config.agents.iter().flat_map(|agent| agent.channels.iter());
+    let bound = config.agents.iter().flat_map(|agent| agent.binding());
     let mut bound = bound
         .filter(|(_, binding)| binding.channel_id().and_then(|id| id.parse().ok()) == Some(channel))
         .peekable();
@@ -32,9 +28,13 @@ pub fn retired_provider_refs(config: &Config) -> Vec<String> {
         if names_retired(Some(agent.provider.as_str())) {
             refs.push(format!("agents.{}.provider", agent.id));
         }
-        for (key, channel) in agent.channels.iter() {
-            if names_retired(Some(&named_provider(key, channel))) {
-                refs.push(format!("agents.{}.channels.{key}", agent.id));
+        if let Some(channel) = &agent.channel {
+            for key in channel
+                .providers
+                .keys()
+                .filter(|key| names_retired(Some(key)))
+            {
+                refs.push(format!("agents.{}.channel.providers.{key}", agent.id));
             }
         }
     }
@@ -45,11 +45,6 @@ pub fn retired_provider_refs(config: &Config) -> Vec<String> {
     }
     if names_retired(config.onboarding.default_provider.as_deref()) {
         refs.push("onboarding.default_provider".to_string());
-    }
-    for (suffix, provider) in &config.onboarding.provider_suffix_map {
-        if names_retired(provider.as_deref()) {
-            refs.push(format!("onboarding.provider_suffix_map.{suffix}"));
-        }
     }
     let capabilities = &config.cluster.capabilities;
     let worker = capabilities.get("intake_worker");

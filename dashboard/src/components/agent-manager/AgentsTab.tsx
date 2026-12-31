@@ -83,7 +83,7 @@ export default function AgentsTab({
   const listedAgents = useMemo(() => listed.map((entry) => entry.agent), [listed]);
   const attention = useAgentsAttention(listedAgents, tr);
   const routesKey = useMemo(() => entries.filter((entry) => !isStandIn(entry.agent)).map(({ agent }) =>
-    [agent.id, agent.discord_channel_id, agent.discord_channel_alt, agent.discord_channel_cc, agent.discord_channel_cdx].join(":")).sort().join("|"), [entries]);
+    [agent.id, agent.discord_channel_id].join(":")).sort().join("|"), [entries]);
   const shared = useAgentDetailShared(true, selectedAgentId !== null, routesKey);
   const bound = useMemo(() => (shared.bindings ? new Set(shared.bindings.map((binding) => binding.agentId)) : null), [shared.bindings]);
   const turns = useAgentTurns(listed.filter((entry) => entry.state === "working").map((entry) => entry.agent.id));

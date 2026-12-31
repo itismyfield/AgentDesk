@@ -46,7 +46,7 @@ fn match_channel(
         return None;
     }
     channel
-        .aliases()
+        .all_names()
         .iter()
         .any(|alias| alias == channel_name)
         .then_some(1)
@@ -61,36 +61,18 @@ pub fn find_channel_binding<'a>(
     &'static str,
     &'a AgentChannelConfig,
 )> {
-    let mut best: Option<(
-        &crate::config::AgentDef,
-        &'static str,
-        &AgentChannelConfig,
-        u8,
-    )> = None;
-
-    for agent in &config.agents {
-        for (provider_key, channel) in agent.channels.iter() {
-            let Some(provider_key) =
-                crate::services::provider::registry::intern_provider_id(provider_key)
-                    .or_else(|| crate::domain::provider::retired_provider_id(provider_key))
-            else {
-                continue;
-            };
-            let Some(score) = match_channel(channel, channel_id, channel_name) else {
-                continue;
-            };
-
-            if best
-                .as_ref()
-                .map(|(_, _, _, best_score)| score > *best_score)
-                .unwrap_or(true)
-            {
-                best = Some((agent, provider_key, channel, score));
-            }
-        }
-    }
-
-    best.map(|(agent, provider_key, channel, _)| (agent, provider_key, channel))
+    let candidates = config
+        .agents
+        .iter()
+        .flat_map(|agent| agent.binding().map(move |(p, c)| (agent, p, c)));
+    candidates
+        .filter_map(|(a, p, c)| {
+            let p = crate::services::provider::registry::intern_provider_id(p)
+                .or_else(|| crate::domain::provider::retired_provider_id(p))?;
+            Some((match_channel(c, channel_id, channel_name)?, (a, p, c)))
+        })
+        .min_by_key(|(score, _)| std::cmp::Reverse(*score))
+        .map(|(_, binding)| binding)
 }
 
 pub fn channel_owner(
@@ -138,7 +120,7 @@ pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&s
         .or_else(|| crate::config::runtime_config_optional().map(std::sync::Arc::new))
         .is_none_or(|config| {
             find_channel_binding(&config, channel_id, channel_name)
-                .is_none_or(|(_, _, channel)| channel.thread_inherit)
+                .is_none_or(|(_, _, channel)| channel.thread_inherit.unwrap_or(true))
         })
 }
 
@@ -174,14 +156,11 @@ pub fn channel_link_previews_enabled(channel_id: ChannelId) -> bool {
 }
 
 pub fn binding_provider(
-    _agent: &crate::config::AgentDef,
-    provider_key: &str,
-    channel: &AgentChannelConfig,
+    agent: &crate::config::AgentDef,
+    _provider_key: &str,
+    _channel: &AgentChannelConfig,
 ) -> Option<ProviderKind> {
-    channel
-        .provider()
-        .or_else(|| Some(provider_key.to_string()))
-        .and_then(|raw| ProviderKind::from_str_or_retired(&raw))
+    ProviderKind::from_str_or_retired(&agent.provider)
 }
 
 pub fn role_projection_from_channel(
@@ -197,8 +176,8 @@ pub fn role_projection_from_channel(
             .or_else(|| default_prompt_path(&agent.id))
             .unwrap_or_default(),
         provider: binding_provider(agent, provider_key, channel),
-        model: channel.model(),
-        reasoning_effort: channel.reasoning_effort(),
+        model: channel.model(provider_key),
+        reasoning_effort: channel.reasoning_effort(provider_key),
         peer_agents_enabled: channel.peer_agents().unwrap_or(true),
         auth_profile: "default".to_string(),
         memory: resolve_agent_memory_settings(Some(agent)),
@@ -340,14 +319,15 @@ agents:
   - id: preview
     name: Preview
     provider: claude
-    channels:
-      claude: {id: '2401'}
-      codex: {id: '2403'}
+    channel: {id: '2401'}
+  - id: preview-alias-agent
+    name: Preview
+    provider: codex
+    channel: {id: '2403'}
   - id: default
     name: Default
     provider: claude
-    channels:
-      claude: {id: '2402'}
+    channel: {id: '2402'}
 "#;
             let enabled = initial
                 .replace("name: Preview", "name: Preview\n    link_previews: true")

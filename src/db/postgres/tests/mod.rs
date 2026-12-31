@@ -259,10 +259,7 @@ pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Con
         name_ko: Some("피지 에이전트".to_string()),
         provider: "codex".to_string(),
         claude: Default::default(),
-        channels: crate::config::AgentChannels::new().with(
-            "codex",
-            crate::config::AgentChannelConfig::from("pg-agent-cdx"),
-        ),
+        channel: Some(crate::config::AgentChannelConfig::from("pg-agent-cdx")),
         peer_keywords: Vec::new(),
         peer_directory: true,
         link_previews: false,
@@ -433,7 +430,7 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
     assert_eq!(repo_count, 1);
 
     let agent_row = sqlx::query(
-        "SELECT id, provider, discord_channel_cdx
+        "SELECT id, provider, discord_channel_id
              FROM agents
              WHERE id = $1",
     )
@@ -443,7 +440,7 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
     .expect("load seeded postgres agent");
     assert_eq!(agent_row.get::<String, _>("provider"), "codex");
     assert_eq!(
-        agent_row.get::<Option<String>, _>("discord_channel_cdx"),
+        agent_row.get::<Option<String>, _>("discord_channel_id"),
         Some("pg-agent-cdx".to_string())
     );
 
@@ -862,8 +859,8 @@ async fn postgres_startup_reseed_clears_session_fk_for_removed_agent() {
 async fn insert_stale_agent_for_sync(pool: &PgPool, id: &str) {
     sqlx::query(
         "INSERT INTO agents (
-                id, name, provider, status, sprite_number, description, system_prompt, pipeline_config
-             ) VALUES ($1, $1, 'codex', 'idle', 1, '', '', '{}')",
+                id, name, provider, status, sprite_number, description, system_prompt, pipeline_config, discord_channel_id
+             ) VALUES ($1, $1, 'codex', 'idle', 1, '', '', '{}', 'pg-agent-cdx')",
     )
     .bind(id)
     .execute(pool)
@@ -920,6 +917,60 @@ async fn agent_sync_and_worker_listing_do_not_require_retired_tables_pg() {
 }
 
 #[tokio::test]
+async fn agent_sync_reassigns_swapped_and_retired_channels_pg() {
+    let db = TestDatabase::create().await;
+    let config = postgres_test_config(&db);
+    let pool = connect_test_pool_and_migrate_config(&config, "agent rename")
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = |id: &str, channel: &str| crate::config::AgentDef {
+        id: id.into(),
+        channel: Some(crate::config::AgentChannelConfig::from(channel)),
+        ..config.agents[0].clone()
+    };
+    let bindings = || {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT id, discord_channel_id FROM agents ORDER BY id",
+        )
+        .fetch_all(&pool)
+    };
+    sync_agents_from_config_pg(&pool, &[agent("a", "42"), agent("b", "43")])
+        .await
+        .unwrap();
+    sync_agents_from_config_pg(&pool, &[agent("a", "43"), agent("b", "42")])
+        .await
+        .unwrap();
+    assert_eq!(
+        bindings().await.unwrap(),
+        [
+            ("a".into(), Some("43".into())),
+            ("b".into(), Some("42".into()))
+        ]
+    );
+    sqlx::raw_sql(
+        "CREATE TABLE retained_agent (id text REFERENCES agents(id));
+                   INSERT INTO retained_agent VALUES ('a')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sync_agents_from_config_pg(&pool, &[agent("c", "43"), agent("d", "42")])
+        .await
+        .unwrap();
+    assert_eq!(
+        bindings().await.unwrap(),
+        [
+            ("a".into(), None),
+            ("c".into(), Some("43".into())),
+            ("d".into(), Some("42".into()))
+        ]
+    );
+    close_test_pool(pool, "agent rename").await.unwrap();
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn a_failed_agent_sync_leaves_no_partial_roster() {
     let test_db = TestDatabase::create().await;
     let config = postgres_test_config(&test_db);
@@ -943,6 +994,12 @@ async fn a_failed_agent_sync_leaves_no_partial_roster() {
         ["gone-agent"],
         "the configured agent's upsert must roll back with the failed sync"
     );
+    let original: Option<String> =
+        sqlx::query_scalar("SELECT discord_channel_id FROM agents WHERE id = 'gone-agent'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(original.as_deref(), Some("pg-agent-cdx"));
 
     close_test_pool(pool, "db::postgres sync tx test pool")
         .await

@@ -75,7 +75,8 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
         .into_iter()
         .enumerate()
     {
-        let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let channel = ChannelId::new(4_453_004 + index as u64);
         {
             let mut settings = shared.settings.write().await;
@@ -130,6 +131,11 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
             write_checkpoint(root.path(), &provider, channel, at(86_409).get());
             let api = TestCatchUpApi::new(messages.clone());
             run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock)).await;
+            let state = crate::db::agents::channel_snapshot(&pool, channel.get())
+                .await
+                .unwrap();
+            assert_eq!(state["provider"], provider.as_str());
+            assert_eq!(state["floor"], boundary.get() - 1);
             assert_eq!(
                 *api.expired.lock().unwrap(),
                 [(

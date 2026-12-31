@@ -1059,9 +1059,9 @@ fn non_home_thread_resumes_one_reply_after_restart_pg() {
         let config = serde_json::from_value(serde_json::json!({
             "server": {},
             "cluster": {"enabled": true, "instance_id": node, "gateway_preferred_instance_id": "gateway"},
-            "agents": [{"id": "custody-agent", "name": "owner", "channels": {
-                (provider.as_str()): {"id": parent.to_string(), "runtime": "tui"}
-            }}],
+            "agents": [{"id": "custody-agent", "name": "owner", "provider": provider.as_str(),
+                "channel": {"id": parent.to_string(), "runtime": "tui"}
+            }],
             "agy_acp": {"enabled": true},
             "tui_o": {"writer": {"channels": [parent]}}
         })).unwrap();
@@ -1322,7 +1322,13 @@ fn prepare_recorded_passes_an_open_autonomous_journal_pg() {
         let relay = (log.0.clone(), log.1.clone());
         let execution = relay.1.execution_nonce;
         let port = (recovery_tests::share(&rig.wire), Delivery, Settled);
-        autonomous::watch(rig.root.clone(), relay, rig.gate.clone(), port);
+        autonomous::watch(
+            rig.root.clone(),
+            relay,
+            rig.gate.clone(),
+            "antigravity",
+            port,
+        );
         let alone = || {
             let states = survey(&rig.root, CHANNEL).unwrap();
             states.into_iter().find(|state| state.autonomous())
@@ -2056,7 +2062,7 @@ enum TypedCase {
 
 fn typed_boot(channel: u64) -> BootChannels {
     let config = serde_json::from_value(serde_json::json!({
-            "server": {}, "agents": [{"id":"test","name":"Test","channels":{"antigravity":{"id":channel.to_string(),"runtime":"tui"}}}],
+            "server": {}, "agents": [{"id":"test","name":"Test","provider":"antigravity","channel":{"id":channel.to_string(),"runtime":"tui"}}],
             "tui_o":{"writer":{"channels":[channel],"all_tui":false}}
         })).unwrap();
     BootChannels::validate(&config).unwrap()
@@ -2669,7 +2675,7 @@ fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
         }
         rig.gate.lost();
         let config = serde_json::from_value(serde_json::json!({
-            "server": {}, "agents": [{"id":"test","name":"Test","channels":{"antigravity":{"id":CHANNEL.to_string(),"runtime":"tui"}}}],
+            "server": {}, "agents": [{"id":"test","name":"Test","provider":"antigravity","channel":{"id":CHANNEL.to_string(),"runtime":"tui"}}],
             "tui_o":{"writer":{"channels":[CHANNEL],"all_tui":false}}
         })).unwrap();
         let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());

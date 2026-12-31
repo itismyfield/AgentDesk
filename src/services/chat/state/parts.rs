@@ -187,6 +187,12 @@ type ProviderSenderPort = for<'a> fn(
     ChannelId,
 ) -> PortFuture<'a, Option<Result<NoticeSender, String>>>;
 
+#[derive(Clone, Copy, Default)]
+pub struct HistoryFloor {
+    pub human: u64,
+    pub(in crate::services::chat) bot: u64,
+}
+
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 

@@ -1,0 +1,7 @@
+[
+  "index:agents_one_channel",
+  "!column:agents.discord_channel_alt",
+  "!column:agents.discord_channel_cc",
+  "!column:agents.discord_channel_cdx",
+  "!column:agents.provider_channels"
+]

@@ -348,7 +348,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
     chat::agentdesk_config::write_bindings_for_test(
         fx.root.path(),
         serde_json::json!([{"id":"recent-boot", "name":"Recent boot", "provider":"claude",
-            "channels":{"claude":{"id":recent.to_string()}}}]),
+            "channel":{"id":recent.to_string()}}]),
     );
 
     let (_rest_log, _rest) =
@@ -854,7 +854,7 @@ async fn boot_runs_a_new_threads_missed_input_before_reading_unproven_channels()
     chat::agentdesk_config::write_bindings_for_test(
         fx.root.path(),
         serde_json::json!([{"id":"new-thread", "name":"New thread", "provider":"claude",
-            "channels":{"claude":{"id":thread.to_string()}}}]),
+            "channel":{"id":thread.to_string()}}]),
     );
     let mut api = StrictApi::new(&fx.shared).with_history(thread, vec![human(thread, missed)]);
     for &channel in &unproven {

@@ -1,7 +1,7 @@
 use super::{
     Feature, ProviderCapabilities, ProviderCompactionAdapter, ProviderDefaultBehavior,
     ProviderDescriptor, ProviderExecutionAdapter, ProviderInput, ProviderKind,
-    ProviderReadinessAdapter, SessionFeatures, derived_counterpart_ids, provider_catalog,
+    ProviderReadinessAdapter, SessionFeatures, provider_catalog,
 };
 
 impl ProviderKind {
@@ -18,23 +18,6 @@ impl ProviderKind {
         self.catalog_entry()
             .map(|entry| entry.display_name)
             .unwrap_or_else(|| self.as_str())
-    }
-
-    pub fn preferred_counterparts(&self) -> Vec<Self> {
-        if self.catalog_entry().is_none() {
-            return Vec::new();
-        }
-        derived_counterpart_ids(self.as_str())
-            .into_iter()
-            .filter_map(Self::from_str)
-            .collect()
-    }
-
-    pub fn counterpart(&self) -> Self {
-        self.preferred_counterparts()
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| self.clone())
     }
 
     pub fn capabilities(&self) -> Option<ProviderCapabilities> {
@@ -96,10 +79,10 @@ impl ProviderKind {
         Self::from_str(raw).unwrap_or_else(|| Self::Unsupported(raw.trim().to_string()))
     }
 
-    pub fn default_context_window(&self) -> u64 {
+    pub fn default_context_window(&self) -> Option<u64> {
         self.catalog_entry()
+            .filter(|entry| entry.context_window_known && entry.default_context_window > 0)
             .map(|entry| entry.default_context_window)
-            .unwrap_or(200_000)
     }
 
     pub fn compact_cli_config(&self, percent: u64, context_window: u64) -> Vec<(String, String)> {

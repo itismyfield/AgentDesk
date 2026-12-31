@@ -73,7 +73,7 @@ const ADA: Agent = {
   stats_tasks_done: 12,
   stats_tokens: 1000,
   created_at: NOW - DAY,
-  discord_channel_cc: "100",
+  discord_channel_id: "100",
 };
 
 let root: Root;
