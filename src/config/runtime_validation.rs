@@ -314,7 +314,7 @@ pub(crate) fn validate_writer(config: &Config) -> Result<ValidatedWriter> {
 impl ValidatedWriter {
     pub(crate) fn validate_remote_agents(&self, config: &Config) -> Result<()> {
         let remote = &config.remote_agents;
-        remote.validate(config.cluster.enabled)?;
+        remote.validate(config.cluster.enabled, config.discord.owner_id)?;
         for caller in remote
             .callers
             .values()

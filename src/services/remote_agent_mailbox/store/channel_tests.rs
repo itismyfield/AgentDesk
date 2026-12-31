@@ -121,11 +121,34 @@ async fn grok_channels_do_not_block_each_other_pg() {
 
 #[tokio::test]
 async fn channel_wait_and_expiry_pg() {
+    if std::env::var_os("ADK_PICKUP_TEST_CHILD").is_none() {
+        let test = std::thread::current().name().unwrap().to_owned();
+        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env("ADK_PICKUP_TEST_CHILD", "1")
+            .kill_on_drop(true)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let m = mailbox();
+    let service = "field-notes-2";
+    let mut config = crate::config::Config::default();
+    config.discord.owner_id = Some(7);
+    config.remote_agents = serde_json::from_value(serde_json::json!({
+        "mailbox": m,
+        "bindings":[{"service":service,"channel_id":23,"ingress_bot_user_id":6,
+                     "reply_bot":"reader","writer_user_id":7}],
+        "callers": { (service): ["reader"] }
+    }))
+    .unwrap();
+    install(&config, false, true);
     let request = NewRequest {
-        service: "pickle-b",
+        service,
         grok_agent: None,
         ..question(&m, 201, 23, "question")
     };
@@ -139,7 +162,7 @@ async fn channel_wait_and_expiry_pg() {
     let reply = || Reply {
         request_id: id,
         kind: Kind::PickleFinal,
-        service: Some("pickle-b".into()),
+        service: Some(service.into()),
         text: "late".into(),
     };
     receive(
@@ -170,6 +193,39 @@ async fn channel_wait_and_expiry_pg() {
         }
     }
     assert_eq!(receive(&pool, &m, reply()).await, Err(Error::Expired));
+    let start = Utc::now();
+    let call = ask(
+        &pool,
+        Question {
+            request_id: Uuid::new_v4(),
+            caller_agent_id: "reader",
+            service,
+            mailbox: &m,
+            text: "read",
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(call.state, "waiting_for_pickup");
+    assert!((start..=Utc::now()).contains(&(call.deadline_at - chrono::Duration::minutes(40))));
+    let wake = begin_wake(&pool, &m, None).await.unwrap().pop().unwrap();
+    assert!(!wake.direct);
+    assert_eq!(wake.request_id, call.request_id);
+    for _ in 0..2 {
+        receive(
+            &pool,
+            &m,
+            Reply {
+                request_id: call.request_id,
+                text: "found".into(),
+                ..reply()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let done = answer(&pool, "reader", call.request_id).await.unwrap();
+    assert_eq!(done.reply.as_deref(), Some("found"));
     assert_eq!(posted(&pool).await.len(), 2);
     pool.close().await;
     db.drop().await;
@@ -185,7 +241,14 @@ async fn scoped_publication_once_pg() {
         guild_id: 10,
         reply_bot_user_id: 30,
     };
-    for (scope, channel) in [("dot", 20), ("pickle", 21), ("pickle-b", 22), ("muse", 23)] {
+    let targets = [
+        ("dot", 20),
+        ("pickle", 21),
+        ("pickle-b", 22),
+        ("muse", 23),
+        ("field-notes-2", 24),
+    ];
+    for (scope, channel) in targets {
         for _ in 0..2 {
             publish(&pool, scope, &target(channel), id, scope)
                 .await
@@ -196,7 +259,7 @@ async fn scoped_publication_once_pg() {
             Err(Error::Conflict)
         );
     }
-    assert_eq!(posted(&pool).await.len(), 4);
+    assert_eq!(posted(&pool).await.len(), targets.len());
     for _ in 0..10 {
         publish(
             &pool,
@@ -220,7 +283,7 @@ async fn scoped_publication_once_pg() {
     publish(&pool, "pickle-b", &target(22), Uuid::new_v4(), &long)
         .await
         .unwrap();
-    let rows:Vec<(i64,String)>=sqlx::query_as("SELECT id,content FROM message_outbox WHERE reason_code='remote_agent.publish' ORDER BY id LIMIT 4").fetch_all(&pool).await.unwrap();
+    let rows:Vec<(i64,String)>=sqlx::query_as("SELECT id,content FROM message_outbox WHERE reason_code='remote_agent.publish' ORDER BY id LIMIT $1").bind(targets.len() as i64).fetch_all(&pool).await.unwrap();
     for (i, (outbox, body)) in rows.into_iter().enumerate() {
         let dest = destination(&pool, outbox, &body).await.unwrap().unwrap();
         assert_eq!(dest.channel, 20 + i as u64);

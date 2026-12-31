@@ -58,8 +58,8 @@ async fn receive(
             .then_some(())
     };
     let matches = || {
-        ["dot", "pickle", "pickle-b", "muse"]
-            .into_iter()
+        std::iter::once("dot")
+            .chain(remote_agents::pull_services())
             .filter(|service| {
                 let file = if *service == "dot" {
                     "mailbox_publish_token".to_owned()
