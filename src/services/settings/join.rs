@@ -1,8 +1,11 @@
 use crate::config::{self, AgentDef, ClusterRole, Config, WorkspaceConfig};
 use crate::db::postgres::shared_config;
+use crate::domain::provider::ProviderKind;
+use crate::domain::provider_auth_profile::{DEFAULT_PROFILE_ID, FallbackPolicy};
 use crate::domain::tool_text::redact_sensitive_for_placeholder;
 use crate::services::cluster::node_registry;
 use crate::services::cswap::{ClaudeAccount, CswapService};
+use crate::services::provider_auth_profile::extra_account_home;
 use crate::services::{org_catalog, runtime_store};
 use crate::utils::{format::expand_tilde_path, redact, secret_file};
 use serde::Deserialize;
@@ -15,6 +18,8 @@ const KEY: &str = "runner_join_settings";
 #[derive(Debug, Default, Deserialize)]
 pub struct JoinSettings {
     profiles: Vec<(String, String)>,
+    codex_primary: Option<String>,
+    codex_fallback: Option<FallbackPolicy>,
     agents: Vec<AgentDef>,
     workspaces: BTreeMap<String, WorkspaceConfig>,
     resources: BTreeMap<String, u32>,
@@ -49,7 +54,7 @@ fn check(value: &Value, at: &str) -> Result<(), String> {
 pub(super) fn document(config: &Config, org: &Path) -> Result<String, String> {
     let mut profiles = Vec::new();
     let catalog = org_catalog::read_auth_catalog_at(org).map_err(|_| "invalid hub org.yaml")?;
-    if let Some(auth) = catalog
+    if let Some(auth) = &catalog
         && let Some(policy) = auth.fallback_policies.get("claude")
     {
         for id in &policy.project_profiles {
@@ -79,6 +84,8 @@ pub(super) fn document(config: &Config, org: &Path) -> Result<String, String> {
     }
     let data = json!({
         "profiles": profiles, "agents": agents,
+        "codex_primary": catalog.as_ref().and_then(|auth| auth.primary_profiles.get("codex")),
+        "codex_fallback": catalog.as_ref().and_then(|auth| auth.fallback_policies.get("codex")),
         "workspaces": workspaces, "resources": config.projects.resources,
     });
     check(&data, "settings")?;
@@ -128,7 +135,7 @@ impl JoinSettings {
             }
         }
         config::validate_config(config).map_err(|_| "invalid runner execution settings")?;
-        if !self.profiles.is_empty() {
+        if !self.profiles.is_empty() || self.has_codex_accounts() {
             let org = path.with_file_name("org.yaml");
             let edit = |raw: &str| self.fill_org(raw);
             secret_file::update_private_config(&org, Duration::from_secs(1), edit)
@@ -151,9 +158,16 @@ impl JoinSettings {
                     json!({"provider":"claude","cswap_account":alias});
             }
         }
-        let policy = &mut org["provider_auth_fallbacks"]["claude"];
-        if policy.get("project_profiles").is_none() {
+        if !self.profiles.is_empty()
+            && org["provider_auth_fallbacks"]["claude"]
+                .get("project_profiles")
+                .is_none()
+        {
+            let policy = &mut org["provider_auth_fallbacks"]["claude"];
             policy["project_profiles"] = self.profiles.iter().map(|(id, _)| json!(id)).collect();
+        }
+        if self.has_codex_accounts() {
+            self.fill_codex(&mut org)?;
         }
         if original == org {
             return Ok(None);
@@ -161,6 +175,39 @@ impl JoinSettings {
         let rendered = serde_yaml::to_string(&org).map_err(io::Error::other)?;
         org_catalog::parse_org_schema(&rendered).map_err(io::Error::other)?;
         Ok(Some(rendered))
+    }
+
+    fn has_codex_accounts(&self) -> bool {
+        !self.workspaces.is_empty()
+            && (self.codex_primary.is_some() || self.codex_fallback.is_some())
+    }
+
+    fn fill_codex(&self, org: &mut Value) -> io::Result<()> {
+        let primary = self
+            .codex_primary
+            .as_ref()
+            .filter(|_| org["provider_auth_primary_profiles"].get("codex").is_none());
+        let fallback = self
+            .codex_fallback
+            .as_ref()
+            .filter(|_| org["provider_auth_fallbacks"].get("codex").is_none());
+        let extra = fallback
+            .into_iter()
+            .flat_map(|policy| policy.fallback_profile.iter().chain(&policy.priority));
+        for id in primary.into_iter().chain(extra) {
+            if id == DEFAULT_PROFILE_ID || org["provider_auth_profiles"].get(id).is_some() {
+                continue;
+            }
+            let home = extra_account_home(&ProviderKind::Codex, id).map_err(io::Error::other)?;
+            org["provider_auth_profiles"][id] = json!({"provider":"codex","home":home});
+        }
+        if let Some(id) = primary {
+            org["provider_auth_primary_profiles"]["codex"] = json!(id);
+        }
+        if let Some(policy) = fallback {
+            org["provider_auth_fallbacks"]["codex"] = json!(policy);
+        }
+        Ok(())
     }
 
     pub(super) fn missing_dirs(&self) -> impl Iterator<Item = String> {

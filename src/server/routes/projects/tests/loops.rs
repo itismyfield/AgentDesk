@@ -2789,6 +2789,79 @@ async fn a_node_without_the_tool_file_leaves_the_run_unclaimed_pg() {
 }
 
 #[tokio::test]
+async fn joined_runner_finishes_an_item_with_only_the_published_settings_pg() {
+    use crate::config::{ClusterRole, TestEnvVarGuard};
+    use crate::domain::provider::ProviderKind;
+    use crate::services::cluster::node_registry::register_boot_for_tests;
+    use crate::services::settings::join;
+    use adk_runtime::services::{org_catalog, provider_auth_profile, runtime_store};
+
+    let world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!(["here"])).await;
+    let home = world.tools.path().canonicalize().unwrap();
+    let _home = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
+    let org = runtime_store::org_schema_path().unwrap();
+    assert!(org.starts_with(world.tools.path()));
+    std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+    let mut hub = (*world.site.config).clone();
+    hub.cluster.enabled = true;
+    hub.cluster.role = ClusterRole::Hub;
+    let local = |id| provider_auth_profile::extra_account_home(&ProviderKind::Codex, id).unwrap();
+    let schema = json!({
+        "version":1, "agents":{},
+        "provider_auth_profiles":{
+            "main":{"provider":"codex","home":local("main")},
+            "build":{"provider":"codex","home":local("build"),"env":{"OPENAI_API_KEY":"private-fixture"}},
+            "review":{"provider":"claude","cswap_account":"reviewer"}
+        },
+        "provider_auth_primary_profiles":{"codex":"main"},
+        "provider_auth_fallbacks":{
+            "codex":{"priority":["build","default"]},
+            "claude":{"project_profiles":["review"]}
+        }
+    });
+    std::fs::write(org, schema.to_string()).unwrap();
+    let pool = &world.site.pool;
+    join::publish(pool, &hub).await.unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let _runner = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", empty.path());
+    let mut runner = Config::default();
+    runner.cluster.enabled = true;
+    runner.cluster.role = ClusterRole::Runner;
+    runner.cluster.instance_id = Some(world.node.into());
+    let joined = join::read(pool, world.node).await.unwrap();
+    joined
+        .fill(&mut runner, &empty.path().join("agentdesk.yaml"))
+        .unwrap();
+    let raw = std::fs::read_to_string(empty.path().join("org.yaml")).unwrap();
+    assert!(!raw.contains("private-fixture"));
+    let auth = org_catalog::AuthCatalogSnapshot::from(org_catalog::parse_org_schema(&raw).unwrap());
+    assert_eq!(
+        auth.fallback_policies["claude"].project_profiles,
+        ["review"]
+    );
+    assert_eq!(auth.primary_profiles["codex"], "main");
+    assert_eq!(
+        auth.fallback_policies["codex"].priority,
+        ["build", "default"]
+    );
+    assert_eq!(
+        auth.profiles["build"].home.as_deref(),
+        local("build").to_str()
+    );
+    assert!(auth.profiles["build"].env.is_empty());
+    register_boot_for_tests(pool, &runner, ClusterRole::Runner)
+        .await
+        .unwrap();
+    install(runner);
+    let server = world.serve(SOON);
+    world.project("code", headless()).await;
+    world.add("code", "joined", "초안").await;
+    assert_eq!(world.steps("code", "joined").await, PASSED);
+    world.called("write-joined", 1).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn only_a_listed_node_runs_the_tools_of_a_workspace_pg() {
     let split = |source: &mut Value| {
         source["projects"]["resources"] = json!({"write": 1, "far": 1, "land": 1});
