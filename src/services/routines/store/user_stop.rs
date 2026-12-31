@@ -63,15 +63,15 @@ impl RoutineStore {
         id: &str,
         timezone: &str,
     ) -> Result<()> {
-        let target: Option<(String, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> =
-            sqlx::query_as(concat!(
-                "SELECT r.schedule,r.next_due_at,",
-                rest_until!(),
-                " FROM routines r WHERE r.id=$1 AND r.schedule IS NOT NULL"
-            ))
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await?;
+        type ScheduleRow = (String, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+        let target: Option<ScheduleRow> = sqlx::query_as(concat!(
+            "SELECT r.schedule,r.next_due_at,",
+            rest_until!(),
+            " FROM routines r WHERE r.id=$1 AND r.schedule IS NOT NULL"
+        ))
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
         if let Some((schedule, anchor, Some(until))) = target
             && anchor.is_none_or(|at| at < until)
         {
