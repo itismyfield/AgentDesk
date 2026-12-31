@@ -547,6 +547,10 @@ for name in ('claude-agent-acp', 'codex-acp'):
         self.assertEqual(config["tui_o"]["turn"]["channels"], [900004, 900005])
         self.assertFalse(config["tui_o"]["writer"]["all_tui"])
         self.assertFalse(config["tui_o"]["turn"]["all_owned"])
+        for provider in ("claude", "codex"):
+            self.assertNotIn("runtime", config["providers"][provider])
+            agent = next(a for a in config["agents"] if provider in a["channels"])
+            self.assertNotIn("runtime", agent["channels"][provider])
         for key in ("herdr_turn_enabled", "herdr_codex_turn_enabled"):
             with self.subTest(key=key):
                 self.assertNotIn(key, config.get("runtime", {}))

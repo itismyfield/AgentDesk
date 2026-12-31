@@ -23,7 +23,8 @@ async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
         .await
         .unwrap();
     let _hosts =
-        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]);
+        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)])
+            .with_screen();
 
     for _ in 0..3 {
         reset_provider_session_if_pending(

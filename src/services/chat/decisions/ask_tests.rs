@@ -3178,6 +3178,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 for provider in [Claude, Codex, Antigravity] {
                     let registry = ChannelMailboxRegistry::default();
                     let channel = ChannelId::new(CHANNEL);
+                    let _screen =
+                        crate::config::session_hosts::screen_test_support::Screen::both(CHANNEL);
                     let queue = registry.handle(channel);
                     let persistence = QueuePersistenceContext::new(&provider, "work", None);
                     queue

@@ -928,6 +928,8 @@ async fn native_source_owner_change_rechecks_the_original_after_parent_finishes(
     let base = root.path().canonicalize().unwrap();
     let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let channel = crate::test_support::synthetic_channel_id();
+    let _screen =
+        crate::config::session_hosts::screen_test_support::Screen::new([(channel, "claude")]);
     let id = ChannelId::new(channel);
     let persistence =
         QueuePersistenceContext::new(&ProviderKind::Claude, "native-owner-recheck", None);

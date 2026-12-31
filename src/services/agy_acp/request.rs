@@ -235,10 +235,9 @@ mod tests {
         ] {
             req.auth_overlay = ProviderAuthOverlay::default_for(provider.clone());
             req.provider = provider;
-            assert!(
-                super::super::installed(&req, 1)
-                    .unwrap_err()
-                    .contains("UnsupportedToolPolicy")
+            assert_eq!(
+                super::super::installed(&req, 1).unwrap_err(),
+                super::super::RESTRICTED_TOOLS
             );
             #[cfg(unix)]
             if req.provider != ProviderKind::Antigravity {
