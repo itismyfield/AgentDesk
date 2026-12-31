@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::busy_inject::{NativeEnd, read_latest_turn};
 use crate::domain::host_observation::HostLiveness;
+use crate::services::agent_protocol::choice::stop_pending;
 use crate::services::claude_tui::activity::processes::Descendants;
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::tui_prompt_dedupe::binding_context::{self as context, BindingContext};
@@ -91,6 +92,9 @@ pub(crate) fn note_hook(
             .is_ok_and(|canonical| canonical == *ctx)
     {
         return;
+    }
+    if *kind == HookEventKind::Stop {
+        stop_pending(&ctx.execution_nonce, at, Some(&payload["agent_id"]));
     }
     let turn = crate::services::agent_protocol::codex_payload_turn_id(payload);
     let path = payload["transcript_path"].as_str().map(PathBuf::from);

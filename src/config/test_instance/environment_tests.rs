@@ -1457,7 +1457,8 @@ fn codex_approval_is_scoped_to_the_test_channel_and_its_threads() {
         let expected = if mode == "enabled" {
             baseline.replace(
                 bypass,
-                "'--sandbox' 'read-only' '--ask-for-approval' 'on-request'",
+                "'--sandbox' 'read-only' '--ask-for-approval' 'on-request' \
+                 '-c' 'features.code_mode.default_exec_yield_time_ms=86400000'",
             )
         } else {
             baseline

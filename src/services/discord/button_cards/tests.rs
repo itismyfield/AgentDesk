@@ -2613,6 +2613,7 @@ fn codex_permission_buttons_answer_the_waiting_hook_once_pg() {
         (HostKind::Rex, 86_030_096, None, "deny"),
         (HostKind::Rex, 86_030_097, None, "cancel"),
         (HostKind::HerdrCore, 86_030_098, None, "expire"),
+        (HostKind::Rex, 86_030_099, None, "finish"),
     ] {
         let codex = Some(ProviderKind::Codex);
         provider_desk(codex, kind, (id, parent), false, async |desk| {
@@ -2652,10 +2653,15 @@ fn codex_permission_buttons_answer_the_waiting_hook_once_pg() {
             }
             if outcome == "cancel" {
                 hook.kill().await.unwrap();
-                desk.closed_with(1, "카드 대기가 끝났어요.").await;
+                desk.closed_with(1, "실행하지 않았어요.").await;
                 assert!(!desk.press(1, &card, 0).await);
             } else {
-                let expires = outcome == "expire";
+                let expires = matches!(outcome, "expire" | "finish");
+                if outcome == "finish" {
+                    let stop = json!({"session_id":session,"turn_id":"turn","transcript_path":rollout,
+                        "stop_hook_active":false,"last_assistant_message":"아직 응답이 없어요"});
+                    desk.codex_hook("Stop", stop).await;
+                }
                 let answer = if expires { "deny" } else { outcome };
                 let at = usize::from(answer == "deny");
                 if !expires {
@@ -2671,7 +2677,7 @@ fn codex_permission_buttons_answer_the_waiting_hook_once_pg() {
                 let stdout = String::from_utf8(output.stdout).unwrap();
                 assert_eq!(stdout.matches(&reply).count(), 1, "{stdout}");
                 let closed = if expires {
-                    "카드 대기가 끝났어요."
+                    "Codex가 답을 받지 못하고 끝나 실행하지 않았어요."
                 } else {
                     "접수"
                 };

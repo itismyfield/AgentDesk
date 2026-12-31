@@ -60,6 +60,8 @@ const RETRY: Duration = Duration::from_secs(3);
 const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
 
 const DISCONNECTED: &str = "카드 대기가 끝났어요. 창이 남아 있으면 터미널에서 답해 주세요.";
+const CODEX_UNANSWERED: &str =
+    "Codex가 답을 받지 못하고 끝나 실행하지 않았어요. 필요하면 다시 요청해 주세요.";
 const RESTARTED: &str = "서버가 다시 시작돼 닫았어요. 창이 남아 있으면 새 카드를 올려요.";
 const DELIVERY_UNKNOWN: &str = "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
 const MOVED: &str = "물음이 바뀌었어요. 선택한 답은 보내지 않았어요.";
@@ -608,6 +610,8 @@ impl SharedData {
                 .is_some_and(|turn| turn.execution_nonce == nonce)
         {
             crate::services::turn_summary_line::CANCELLED_MARK
+        } else if self.provider == ProviderKind::Codex {
+            CODEX_UNANSWERED
         } else {
             DISCONNECTED
         }
