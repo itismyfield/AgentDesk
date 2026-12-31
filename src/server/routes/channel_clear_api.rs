@@ -124,19 +124,21 @@ pub async fn thread_mode(
 ) -> Result<Reply, Reply> {
     require_full(&state)?;
     let (channel, request) = channel_request(&id, body)?;
-    let registry = super::channel_registry(&state)?;
-    let actor = api_actor(principal);
+    if request.confirm_new && request.tui != Some(true) {
+        return Err(refusal(
+            StatusCode::BAD_REQUEST,
+            "confirm_new requires tui=true",
+        ));
+    }
     #[cfg(not(unix))]
     {
-        let _ = (registry, channel, request.tui, request.confirm_new, actor);
-        Err(refusal(
-            StatusCode::NOT_IMPLEMENTED,
-            "Windows에서는 화면 모드를 쓸 수 없어요.",
-        ))
+        let _ = (channel, principal);
+        Err(refusal(StatusCode::NOT_IMPLEMENTED, "Unix server required"))
     }
     #[cfg(unix)]
     {
-        let (provider, mode, notice) = registry
+        let actor = api_actor(principal);
+        let (provider, mode, notice) = super::channel_registry(&state)?
             .thread_mode(channel, request.tui, request.confirm_new, &actor)
             .await
             .map_err(|error| channel_error(error, "channel has no provider binding"))?;

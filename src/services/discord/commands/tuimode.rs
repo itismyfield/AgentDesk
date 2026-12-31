@@ -75,7 +75,7 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
 #[cfg(unix)]
 use crate::domain::ids::UserId;
 #[cfg(unix)]
-use crate::services::chat::shared_state::TurnIo;
+use crate::services::chat::{mailbox_probe::channel_runs_turn, shared_state::TurnIo};
 
 #[cfg(unix)]
 pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
@@ -104,11 +104,6 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
     if user.is_none() && !matches!(relation(channel.get()), Relation::Child { .. }) {
         return reject("부모 채널은 바꿀 수 없어요. 스레드 번호를 지정해 주세요.".into()).await;
     }
-    if (mode.is_some() || user.is_none())
-        && let Err(why) = native::authorize(data, channel).await
-    {
-        return reject(refused(why)).await;
-    }
     let agy = data.provider == ProviderKind::Antigravity;
     let Some((mode, gate)) = mode.zip(gate) else {
         let old = agy && super::restart::keeps_old(data, channel).await;
@@ -116,6 +111,9 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
         say(native::status(&data.provider, channel.get(), &now)).await?;
         return Ok(now.ok());
     };
+    if let Err(why) = native::authorize(data, channel).await {
+        return reject(refused(why)).await;
+    }
     let wanted = match mode {
         TuiMode::On | TuiMode::OnNew => Mode::Tui,
         TuiMode::Off => Mode::Stream,
@@ -124,7 +122,7 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
         Ok(admission) => admission,
         Err(response) => return reject(response).await,
     };
-    if crate::services::chat::mailbox_probe::channel_runs_turn(&data.shared, channel).await {
+    if user.is_none() && channel_runs_turn(&data.shared, channel).await {
         return reject(
             "답하는 중이라 모드를 바꾸지 않았어요. 답이 끝나면 다시 시도해 주세요.".into(),
         )
@@ -150,11 +148,8 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
             }
         }
         Ok(None) => {
-            let next = match wanted {
-                Mode::Tui => "화면 모드로",
-                Mode::Stream => "공식 통신 방식으로",
-            };
-            let response = format!("다음 글부터 {next} 답해요.");
+            let suffix = if wanted == Mode::Tui { "로" } else { "으로" };
+            let response = format!("다음 글부터 {}{suffix} 답해요.", wanted.label());
             restart_gate::remember(&operation, response.clone());
             say(response).await?;
         }

@@ -4240,7 +4240,7 @@
   },
   {
     "category": "queue",
-    "description": "On a Full Unix server, POST {} to read a bound Discord thread's mode or set tui to true (screen) or false (official stream). Only this thread changes. The owner checks and switch policy match /tuimode. A parent channel, active answer, concurrent switch or missing consent returns 409 with error. For an old agy conversation that cannot continue, send confirm_new=true with tui=true only if starting a new conversation is acceptable. During a switch the notice identifies the target. Mode is tui or stream.",
+    "description": "On a Full Unix server, POST {} to read a bound Discord thread's mode or set tui to true (screen) or false (official stream). Only this thread changes. Changes require the same owner as /tuimode. Parent IDs return 409. HTTP changes also return 409 during an active answer, during a concurrent switch or without required consent. For an old agy conversation that cannot continue, send confirm_new=true with tui=true only if starting a new conversation is acceptable. During a switch the notice identifies the target. Mode is tui or stream.",
     "example": {
       "request": {
         "body": {
@@ -4262,7 +4262,7 @@
     "method": "POST",
     "params": {
       "confirm_new": {
-        "description": "Consent to start a new agy conversation",
+        "description": "Consent to start a new agy conversation. True requires tui=true (otherwise 400).",
         "location": "body",
         "required": false,
         "type": "boolean"

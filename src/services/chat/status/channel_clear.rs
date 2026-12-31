@@ -1,7 +1,6 @@
 use super::runtime_resolve::resolve_direct_channel_runtime;
 use super::{ChannelId, HealthRegistry, ProviderKind};
 use crate::domain::outbound::intent::direct_intent;
-use crate::services::chat::Data;
 use crate::services::chat::actions::{
     ClearCommand,
     channel_settings::{ChannelSetting, SettingResult, Target},
@@ -10,6 +9,7 @@ use crate::services::chat::models::settings::set_model;
 use crate::services::chat::queue::input_owner::ingress;
 use crate::services::chat::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::chat::shared_state::TurnIo;
+use crate::services::chat::{Data, SharedData};
 #[cfg(unix)]
 use crate::services::session_host::terminal_choice::Mode;
 use std::sync::Arc;
@@ -81,18 +81,7 @@ impl HealthRegistry {
             && let Some(kind) = provider.and_then(ProviderKind::from_str)
         {
             let workers = self.all_shared_for_provider(&kind).await;
-            let mut checked = Ok(());
-            for io in workers
-                .iter()
-                .filter(|worker| bot.is_none_or(|token| token == worker.token_hash))
-                .filter_map(|worker| worker.turn_io())
-            {
-                checked = ingress::command_thread(&io, channel_id).await;
-                if checked.is_ok() {
-                    break;
-                }
-            }
-            checked.map_err(|error| ChannelClearError::Runtime(error.to_string()))?;
+            Self::discover_thread(workers, channel_id, bot).await?;
         }
         let (io, shared) = self.channel_runtime(channel_id, provider).await?;
         if bot.is_some_and(|token| token != shared.token_hash) {
@@ -101,17 +90,39 @@ impl HealthRegistry {
         Ok(Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded).await)
     }
 
+    async fn discover_thread(
+        workers: Vec<Arc<SharedData>>,
+        channel: ChannelId,
+        bot: Option<&str>,
+    ) -> Result<(), ChannelClearError> {
+        let mut checked = Ok(());
+        for io in workers
+            .iter()
+            .filter(|w| bot.is_none_or(|id| id == w.token_hash))
+            .filter_map(|w| w.turn_io())
+        {
+            checked = ingress::command_thread(&io, channel).await;
+            if checked.is_ok() {
+                break;
+            }
+        }
+        checked.map_err(|error| ChannelClearError::Runtime(error.to_string()))
+    }
+
     pub async fn channel_runtime(
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,
-    ) -> Result<(TurnIo, Arc<super::SharedData>), ChannelClearError> {
-        let provider = match provider {
-            Some(name) => ProviderKind::from_str(name),
-            None => resolve_role_binding(&SettingsChannel::of(channel_id, None))
-                .and_then(|binding| binding.provider),
+    ) -> Result<(TurnIo, Arc<SharedData>), ChannelClearError> {
+        let binding = || {
+            resolve_role_binding(&SettingsChannel::of(channel_id, None)).and_then(|b| b.provider)
+        };
+        let mut kind = provider.map_or_else(binding, ProviderKind::from_str);
+        if provider.is_none() && kind.is_none() {
+            Self::discover_thread(self.provider_runtimes().await, channel_id, None).await?;
+            kind = binding();
         }
-        .ok_or(ChannelClearError::ProviderUnknown)?;
+        let provider = kind.ok_or(ChannelClearError::ProviderUnknown)?;
         resolve_direct_channel_runtime(self, channel_id, &provider)
             .await
             .map_err(ChannelClearError::Runtime)
@@ -129,18 +140,15 @@ impl HealthRegistry {
             ));
         }
         let token =
-            shared.http.cached_bot_token.get().ok_or_else(|| {
+            shared.http.cached_bot_token.get().cloned().ok_or_else(|| {
                 ChannelClearError::Runtime("channel credentials unavailable".into())
             })?;
-        let token = token.clone();
-        Ok((
-            io,
-            Data {
-                shared,
-                provider,
-                token,
-            },
-        ))
+        let data = Data {
+            shared,
+            provider,
+            token,
+        };
+        Ok((io, data))
     }
 
     #[cfg(unix)]
@@ -180,22 +188,21 @@ impl HealthRegistry {
         setting: ChannelSetting,
     ) -> Result<(ProviderKind, SettingResult), ChannelClearError> {
         let (_, data) = self.settings_runtime(channel).await?;
-        let (shared, token, provider) = (data.shared, data.token, data.provider);
         let target = Target {
-            shared: &shared,
-            token: &token,
+            shared: &data.shared,
+            token: &data.token,
             channel,
         };
         let result = match setting {
             ChannelSetting::Effort(value) => target.set_effort(&value).await,
             ChannelSetting::Model(value) => set_model(target, value).await,
         };
-        Ok((provider, result))
+        Ok((data.provider, result))
     }
 
     pub(super) async fn clear_resolved_target(
         io: &TurnIo,
-        shared: &std::sync::Arc<super::SharedData>,
+        shared: &std::sync::Arc<SharedData>,
         channel_id: ChannelId,
         actor: &str,
         reason: String,
