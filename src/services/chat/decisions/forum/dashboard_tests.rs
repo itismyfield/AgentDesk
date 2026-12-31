@@ -11,6 +11,8 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::{Data, input, user_pairing};
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
+mod mobile_devices;
+
 const PAIRINGS: &str = "/user-session/pairings";
 const SESSION: &str = "/user-session";
 const INBOX: &str = "/decision-inbox";
@@ -83,7 +85,12 @@ struct Opened {
 
 impl Rig {
     fn api(&self, owner: Option<u64>) -> Router {
+        self.api_with(owner, crate::config::MobileConfig::default())
+    }
+
+    fn api_with(&self, owner: Option<u64>, mobile: crate::config::MobileConfig) -> Router {
         let mut config = crate::config::Config::default();
+        config.mobile = mobile;
         config.discord.owner_id = owner;
         config.server.auth_token = Some("dashboard-fixture".into());
         crate::server::routes::api_router_with_pg(
