@@ -89,7 +89,7 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
     };
     let (label, color, default_action) = card_status(state);
     let stage = request_stage_label(state);
-    let label = if stage == label {
+    let label = if stage == label || !state["done"].is_null() {
         label.to_owned()
     } else {
         format!("{stage} · {label}")

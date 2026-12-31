@@ -1632,11 +1632,11 @@ impl RequestStage {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Posted => "올림",
-            Self::Queued => "줄 섬",
+            Self::Posted => "전달 중",
+            Self::Queued => "대기 중",
             Self::Received => "받음",
-            Self::Read => "읽음",
-            Self::Processed => "처리함",
+            Self::Read => "진행 중",
+            Self::Processed => "완료",
         }
     }
 

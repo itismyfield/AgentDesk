@@ -767,7 +767,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .or_else(|| {
                 payload
                     .pointer("/components/0/components/0/content")
-                    .filter(|v| v.as_str().is_some_and(|t| t.contains("**줄 섬**")))
+                    .filter(|v| v.as_str().is_some_and(|t| t.contains("**대기 중**")))
             })
             .and_then(Value::as_str)
             .unwrap_or_default()
@@ -777,7 +777,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .lock()
             .expect("channel posts")
             .push((channel_id, displayed_text(&payload, &content).to_owned()));
-        if content.contains("**줄 섬**") && state.hold_accept.swap(false, Ordering::SeqCst) {
+        if content.contains("**대기 중**") && state.hold_accept.swap(false, Ordering::SeqCst) {
             state.accept_started.notify_one();
             state.release_accept.notified().await;
         }
