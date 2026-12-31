@@ -105,7 +105,9 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
         turn("task_complete"),
         command("call_prior", "cargo doc", now, 0, "PRIOR_DONE\n"),
     ];
-    let rollout = root.path().join("rollout.jsonl");
+    let sessions = root.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let rollout = sessions.join("rollout.jsonl");
     let write = |rows: &[serde_json::Value]| {
         let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
         std::fs::write(&rollout, lines).unwrap();
@@ -182,6 +184,66 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
     cards.relay(&shared).await;
     BackgroundCards::new().relay(&shared).await;
     assert_eq!(posts(), Vec::<String>::new());
+
+    let completed = chrono::Utc::now().timestamp_millis();
+    for (case, aborted, terminal, parent) in [
+        ("normal", false, "task_complete", "codex-10907"),
+        ("stopped", true, "turn_aborted", "codex-10907"),
+        ("foreign", true, "task_complete", "other"),
+        ("late", true, "task_complete", "codex-10907"),
+    ] {
+        let child = format!("worker-{case}");
+        let task = format!("work-{case}");
+        let activity = |kind: &str, id: &str| {
+            json!({"type":"event_msg","payload":{
+            "type":"item_completed","thread_id":"codex-10907","turn_id":case,
+            "completed_at_ms":completed,"item":{"type":"SubAgentActivity",
+            "agent_thread_id":child,"agent_path":"/root/worker","kind":kind,"id":id}}})
+        };
+        rows.push(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":case}}));
+        rows.push(activity("started", "spawn"));
+        rows.push(
+            json!({"type":"event_msg","payload":{"turn_id":case,"reason":"interrupted",
+            "type":if aborted { "turn_aborted" } else { "task_complete" }}}),
+        );
+        write(&rows);
+        cards.relay(&shared).await;
+        assert!(posts().is_empty());
+        let worker = [
+            json!({"type":"session_meta","payload":{"id":child,
+                "source":{"subagent":{"thread_spawn":{"parent_thread_id":parent,"depth":1}}}}}),
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":task}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+                "phase":"commentary","content":[{"type":"output_text","text":"PRIVATE_DRAFT"}]}}),
+            json!({"type":"event_msg","payload":{"type":terminal,"turn_id":task,
+                "last_agent_message":format!("FINAL_{case}")}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"other",
+                "last_agent_message":"OTHER_TURN"}}),
+        ];
+        std::fs::write(
+            sessions.join(format!("rollout-now-{child}.jsonl")),
+            worker
+                .iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let end = activity("completed", &format!("subagent-completed-{task}"));
+        rows.extend([end.clone(), end]);
+        write(&rows);
+        cards.relay(&shared).await;
+        let sent = posts();
+        if case == "late" {
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].starts_with(&format!("POST /api/v10/channels/{CHANNEL}/messages ")));
+            assert!(sent[0].contains("FINAL_late"));
+            assert!(!sent[0].contains("PRIVATE_DRAFT") && !sent[0].contains("OTHER_TURN"));
+        } else {
+            assert!(sent.is_empty(), "{sent:?}");
+        }
+    }
+    BackgroundCards::new().relay(&shared).await;
+    assert!(posts().is_empty());
 }
 
 async fn reserve_busy_input(shared: &Arc<SharedData>, channel: ChannelId, pane: &str, frame: &str) {

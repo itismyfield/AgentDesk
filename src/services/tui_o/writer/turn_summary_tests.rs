@@ -154,6 +154,48 @@ fn bodyless_codex_quota_terminal_yields_its_own_guidance_and_one_footer() {
 }
 
 #[test]
+fn interrupted_turn_reports_only_live_delegations() {
+    for finished in [false, true] {
+        let mut derive = enabled(ShadowProvider::Claude, inputs(None));
+        derive.derive(&record(
+            json!({"type":"assistant","uuid":"first","message":{
+            "id":"first","content":[{"type":"text","text":"working"}]}}),
+        ));
+        derive.derive(&record(json!({"type":"assistant","uuid":"call","message":{
+            "id":"call","content":[{"type":"tool_use","id":"launch","name":"Agent","input":{}}]}})));
+        if finished {
+            derive.derive(&record(json!({"type":"user","uuid":"end","message":{
+                "content":[{"type":"tool_result","tool_use_id":"launch","content":"done"}]}})));
+        }
+        let work = derive.derive(&record(json!({"type":"user","uuid":"abort","message":{
+            "role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}})));
+        let notice = "맡긴 일은 계속 돌고, 끝나면 답이 와요.";
+        assert_eq!(summaries(&work)[0].payload.contains(notice), !finished);
+
+        for legacy in [true, false] {
+            let mut derive = enabled(ShadowProvider::Codex, inputs(None));
+            derive.derive(&event("task_started", Some("ours"), None));
+            let activity = |kind: &str| {
+                let item =
+                    json!({"type":"SubAgentActivity","agent_thread_id":"worker","kind":kind});
+                let payload = if legacy && kind == "started" {
+                    json!({"type":"sub_agent_activity","agent_thread_id":"worker","kind":kind})
+                } else {
+                    json!({"type":"item_completed","turn_id":"ours","item":item})
+                };
+                record(json!({"type":"event_msg","payload":payload}))
+            };
+            derive.derive(&activity("started"));
+            if finished {
+                derive.derive(&activity("completed"));
+            }
+            let work = derive.derive(&event("turn_aborted", Some("ours"), None));
+            assert_eq!(summaries(&work)[0].payload.contains(notice), !finished);
+        }
+    }
+}
+
+#[test]
 fn codex_abort_before_the_first_answer_yields_one_cancelled_line() {
     let start = event("task_started", Some("ours"), Some("2026-12-25T06:00:00Z"));
     let abort = event("turn_aborted", Some("ours"), Some("2026-12-25T06:00:02Z"));
