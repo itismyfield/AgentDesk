@@ -303,7 +303,7 @@ fn select(
         }
         #[cfg(target_os = "macos")]
         let reply = reply.or_else(|error| {
-            if args.channel.is_none() || !matches!(error, DriverError::Missing) {
+            if args.channel.is_none() {
                 return Err(error);
             }
             crate::server::routes::desktop_handoff::window_list(
