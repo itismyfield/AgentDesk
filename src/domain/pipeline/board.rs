@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::definition::{Definition, Stage, Tool, digest, elements, same_level};
+use super::definition::{Definition, Stage, Tool, digest, elements};
 use super::run::{Draft, Executor, Input, Outcome, Ref, Run, Spec, State};
 
 #[derive(Clone, Debug)]
@@ -64,20 +64,20 @@ impl Board {
 impl Case {
     pub(super) fn outside_level(&self, stage: &Stage) -> bool {
         let excluded = |by: &Stage| {
-            if !by.level_dependent() {
+            let Some(levels) = &by.level else {
                 return false;
-            }
+            };
             let holds = |run: &&Run| {
                 let asking = run.open() && run.executor == Executor::Decision;
                 asking || run.worked() || run.started_at.is_some()
             };
             let mut held = self.runs.iter().filter(holds).map(|run| &run.stage_id);
-            let level = self.level.as_deref();
-            let mismatch = by.level.is_some() && !same_level(&by.level, level);
-            let design =
-                by.optional_design() && !matches!(level, Some("high" | "top" | "상" | "극상"));
+            let matches = self
+                .level
+                .as_ref()
+                .is_some_and(|level| levels.contains(level));
             !held.clone().any(|id| id == &by.id)
-                && (mismatch || design || held.any(|id| by.successors.contains(id)))
+                && (!matches || held.any(|id| by.successors.contains(id)))
         };
         let judged = stage.judges().and_then(|id| self.definition.stage(id));
         excluded(stage) || judged.is_some_and(excluded)

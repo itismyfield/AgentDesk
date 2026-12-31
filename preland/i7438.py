@@ -61,6 +61,7 @@ def pipeline():
         "roles": {"designer": [writer], "implementer": [writer], "verifier": [judge]},
         "stages": [
             {"id": "design", "name": "설계", "optional": True, "outputs": {"plan": "data"},
+             "level": ["high", "top", "상", "극상"],
              "run": {"agent": "designer", "brief": "한 줄 자료의 생성 순서를 plan 객체로 내세요."}},
             {"id": "implement", "name": "구현", "needs": ["design"], "limit": 5,
              "outputs": {"commit": "commit"},
