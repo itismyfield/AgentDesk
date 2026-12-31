@@ -340,6 +340,23 @@ fn korean_two_column_table_uses_mobile_labels() {
             assert_eq!(body.matches(label).count(), 1, "{body}");
         }
     };
+    for (value, expected) in [
+        ("-", r"\-"),
+        ("*", r"\*"),
+        ("+", r"\+"),
+        ("#", r"\#"),
+        (">", r"\>"),
+        ("12.", r"12\."),
+        ("**강조**", "**강조**"),
+    ] {
+        let body =
+            super::render::markdown_table(&headers, &json!([["항목", value, "내용", "오늘"]]))
+                .unwrap();
+        assert!(
+            body.ends_with(&format!("\n{expected} · 내용 · 오늘")),
+            "{body}"
+        );
+    }
     check(two, "ID · 상태");
     check(&four, "구분 · 명령 · 설명 · 시점");
     assert!(two.contains("**A**\n완료") && two.contains("**항목**\nOK"));

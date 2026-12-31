@@ -16,11 +16,12 @@ const owner = snow(1), channel = snow(2), job = snow(3)
 const usage = { total_input_tokens: 1, total_output_tokens: 1, total_tokens: 2 }
 
 export async function talk(lines: Line[], seconds: number, slow = {}) {
-  const wait = { transcribe: 200, decide: 300, write: 2500, speak: 500, ...slow }
+  const wait = { transcribe: 200, decide: 300, write: 2500, speak: 500, detect: 0, window: 0, ...slow }
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-talk-'))
   using db = openVoiceDb(dir.path)
   const sounds: Sound[] = [], posts: { bot: string; content: string }[] = [], cancels: object[] = [], handoffs: object[] = [], requests: number[] = []
+  let carry: Buffer = Buffer.alloc(0)
   const texts: string[] = [], decisions: Record<string, unknown>[] = []
   let now = 0, playing: { frame: VoiceFrame; sent: number } | undefined
   const later = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) })
@@ -73,7 +74,16 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       yield { type: 'audio', pcm16: Buffer.from(new Int16Array(text.length * 2400).fill(texts.push(text)).buffer) }
     },
     prepared: prepareModels({
-      async detect(pcm: Buffer): Promise<[number, Buffer][]> { return pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : [] },
+      async detect(pcm: Buffer): Promise<[number, Buffer][]> {
+        if (now && wait.detect) await later(wait.detect)
+        if (now && wait.window) {
+          carry = Buffer.concat([carry, pcm])
+          if (!carry.length || (pcm.length && carry.length < wait.window)) return []
+          pcm = carry.subarray(0, wait.window)
+          carry = carry.subarray(wait.window)
+        }
+        return pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : []
+      },
       async end(pcm: Buffer) { return !lines[pcm.at(-1)! - 1]?.unfinished },
       async transcribe(pcm: Buffer) {
         if (now) await later(wait.transcribe)
@@ -89,6 +99,8 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
     for (; now < seconds * 1000; now += 20) {
       for (const [i, line] of lines.entries()) if (now >= line.at * 1000 && now < (line.at + line.length) * 1000)
         void session.receive({ type: 'frame', generation: 1, userId: line.guest ? snow(8) : owner, pcm16: Buffer.alloc(640, i + 1) })
+      if (wait.window && lines.some(line => now === Math.round((line.at + line.length) * 1000)))
+        void session.receive({ type: 'speechEnd', generation: 1, userId: owner })
       if (playing) {
         const { frame } = playing, text = texts[frame.pcm16.length ? frame.pcm16.readInt16LE() - 1 : -1], last = sounds.at(-1)
         const event = { generation: 1, userId: frame.userId }
@@ -106,7 +118,8 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       await setImmediate()
     }
     const timing = db.prepare("SELECT name FROM sqlite_master WHERE name='voice_answers'").get() ? db.prepare('SELECT * FROM voice_answers').all() : []
-    return { sounds, posts, cancels, handoffs, decisions, requests, timing }
+    const pauses = db.prepare("SELECT name FROM sqlite_master WHERE name='voice_pauses'").get() ? db.prepare('SELECT * FROM voice_pauses').all() : []
+    return { sounds, posts, cancels, handoffs, decisions, requests, timing, pauses }
   } finally {
     await session.leave()
     mock.timers.reset()
