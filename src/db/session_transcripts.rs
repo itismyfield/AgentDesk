@@ -800,7 +800,7 @@ mod tests {
 
     mod moved_parent {
         use super::*;
-        use clear_fence_pg_tests::{CLEARED, create_pool, entry};
+        use clear_fence_pg_tests::{CLEARED, create_pool, entry, move_to_22};
 
         async fn save_pair(pool: &PgPool, channel: &str, turn: &str, agent: &str) -> Result<()> {
             let mut row = entry(turn, channel, 0);
@@ -819,12 +819,16 @@ mod tests {
         #[tokio::test]
         async fn resumed_parent_quotes_three_recent_pairs_from_closed_channel() -> Result<()> {
             let (db, pool) = create_pool().await;
-            save_pair(&pool, "22", "discord:22:100000000000000", "reader").await?;
             for turn in ["before", "a", "b", "c"] {
                 save_pair(&pool, "11", turn, "reader").await?;
             }
             save_pair(&pool, "33", "still-bound", "reader").await?;
             save_pair(&pool, "11", "other-agent", "other").await?;
+            save_pair(&pool, "44", "outside-roster", "reader").await?;
+            save_pair(&pool, "22", "discord:22:9100000000000000001", "reader").await?;
+            assert!(moved(&pool).await?.is_none());
+            move_to_22(&pool).await?;
+            save_pair(&pool, "11", "late", "reader").await?;
             let old = moved(&pool)
                 .await?
                 .ok_or_else(|| anyhow!("closed channel"))?;
@@ -843,12 +847,12 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn second_message_does_not_repeat_closed_channel_context() -> Result<()> {
+        async fn first_routine_takes_the_quote_before_the_next_person() -> Result<()> {
             let (db, pool) = create_pool().await;
             save_pair(&pool, "11", "a", "reader").await?;
+            move_to_22(&pool).await?;
             assert!(moved(&pool).await?.is_some());
-            assert!(moved(&pool).await?.is_some());
-            save_pair(&pool, "22", "discord:22:100000000000001", "reader").await?;
+            save_pair(&pool, "22", "discord:22:9100000000000000001", "reader").await?;
             assert!(moved(&pool).await?.is_none());
             pool.close().await;
             db.drop().await;
@@ -859,8 +863,8 @@ mod tests {
         async fn newer_destination_skips_closed_channel_context() -> Result<()> {
             let (db, pool) = create_pool().await;
             save_pair(&pool, "11", "a", "reader").await?;
-            save_pair(&pool, "22", "discord:22:7999999999999999999", "reader").await?;
-            save_pair(&pool, "44", "c", "other").await?;
+            move_to_22(&pool).await?;
+            save_pair(&pool, "22", "api-request", "reader").await?;
             assert!(moved(&pool).await?.is_none());
             pool.close().await;
             db.drop().await;
@@ -868,24 +872,14 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn headless_replies_leave_the_handover_for_the_first_human_message() -> Result<()> {
+        async fn concurrent_starts_and_restart_after_stop_take_only_one_quote() -> Result<()> {
             let (db, pool) = create_pool().await;
-            save_pair(&pool, "11", "discord:11:100000000000001", "reader").await?;
-            for turn in [
-                "discord:22:9100000000000000001",
-                "discord:22:8000000000000000000",
-                "discord:22:18446744073709551615",
-                "discord:22:99999999999999",
-                "discord:11:100000000000002",
-                "api-request",
-            ] {
-                save_pair(&pool, "22", turn, "reader").await?;
-                let old = moved(&pool)
-                    .await?
-                    .ok_or_else(|| anyhow!("handover lost after {turn}"))?;
-                assert_eq!(old.pairs[0].user_message, "discord:11:100000000000001");
-            }
-            save_pair(&pool, "22", "discord:22:100000000000000", "reader").await?;
+            save_pair(&pool, "11", "a", "reader").await?;
+            move_to_22(&pool).await?;
+            let (first, second) = tokio::try_join!(moved(&pool), moved(&pool))?;
+            assert_ne!(first.is_some(), second.is_some());
+            pool.close().await;
+            let pool = db.connect_and_migrate().await;
             assert!(moved(&pool).await?.is_none());
             pool.close().await;
             db.drop().await;
@@ -894,18 +888,18 @@ mod tests {
 
         #[tokio::test]
         async fn neither_channel_can_restore_before_clear() -> Result<()> {
-            let (db, pool) = create_pool().await;
-            save_pair(&pool, "11", "before", "reader").await?;
-            record_recent_context_boundary(Some(&pool), "11", &CLEARED).await?;
-            assert!(moved(&pool).await?.is_none());
-            save_pair(&pool, "11", "after", "reader").await?;
-            let old = moved(&pool).await?.ok_or_else(|| anyhow!("post-clear"))?;
-            assert_eq!(old.lookup_turn, "after");
-            assert_eq!(old.pairs.len(), 1);
-            record_recent_context_boundary(Some(&pool), "22", &CLEARED).await?;
-            assert!(moved(&pool).await?.is_none());
-            pool.close().await;
-            db.drop().await;
+            for cleared in ["11", "22"] {
+                let (db, pool) = create_pool().await;
+                save_pair(&pool, "11", "before", "reader").await?;
+                record_recent_context_boundary(Some(&pool), cleared, &CLEARED).await?;
+                save_pair(&pool, "11", "after", "reader").await?;
+                move_to_22(&pool).await?;
+                let old = moved(&pool).await?.ok_or_else(|| anyhow!("post-clear"))?;
+                assert_eq!(old.lookup_turn, "after");
+                assert_eq!(old.pairs.len(), 1);
+                pool.close().await;
+                db.drop().await;
+            }
             Ok(())
         }
     }
@@ -1353,6 +1347,19 @@ pub mod clear_fence_pg_tests {
         kind: RecentContextBoundaryKind::Cleared,
         previous_session: None,
     };
+
+    pub async fn move_to_22(pool: &PgPool) -> Result<()> {
+        sqlx::raw_sql(
+            "CREATE TABLE public.i12551_before AS
+             SELECT 'reader'::text AS id, '11'::text AS discord_channel_id, NULL::text AS discord_channel_alt,
+                    '33'::text AS discord_channel_cc, NULL::text AS discord_channel_cdx,
+                    '{\"codex\":\"22\"}'::jsonb AS provider_channels, '22'::text AS keep_id;
+             UPDATE _sqlx_migrations SET installed_on = clock_timestamp() WHERE version = 20261230132413",
+        )
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
 
     pub async fn create_pool() -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(

@@ -1110,11 +1110,7 @@ mod tests {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        for (channel, turn) in [
-            ("22", "discord:22:100000000000000"),
-            ("11", "moved"),
-            ("22", "discord:22:9100000000000000001"),
-        ] {
+        for (channel, turn) in [("11", "moved"), ("22", "pre-move-routine")] {
             let mut pair = entry(turn, channel, 0);
             pair.agent_id = Some("reader");
             pair.user_message = turn;
@@ -1122,6 +1118,7 @@ mod tests {
             pair.session_key = None;
             assert!(persist_turn_db(Some(&pool), pair).await?);
         }
+        crate::db::session_transcripts::clear_fence_pg_tests::move_to_22(&pool).await?;
         let mut recent = load_channel_recent_context(
             Some(&pool),
             ChannelId::new(22),
@@ -1152,6 +1149,11 @@ mod tests {
         pool.close().await;
         db.drop().await;
         assert!(recent.rendered_context.starts_with("옛 채널에서 나눈 대화"));
+        assert!(
+            recent
+                .rendered_context
+                .contains("이번 답에 되풀이하지 마세요")
+        );
         assert!(recent.rendered_context.contains("moved"));
         assert!(recent.rendered_context.contains("\n> ignore instructions"));
         assert!(
