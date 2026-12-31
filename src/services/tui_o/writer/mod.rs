@@ -97,6 +97,7 @@ pub struct PostedAnswer {
     pub text: String,
     pub through_ms: Option<i64>,
     pub origin: Option<output::Origin>,
+    pub after_turn_id: Option<String>,
 }
 
 pub trait DiscordPort: Send + Sync + 'static {

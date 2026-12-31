@@ -132,7 +132,7 @@ impl Fixture {
 #[derive(Default)]
 pub(crate) struct Wire {
     store: Option<(sqlx::PgPool, &'static str)>,
-    answers: Mutex<Vec<(i64, Option<i64>)>>,
+    answers: Mutex<Vec<(i64, Option<i64>, Option<String>)>>,
     titles: Arc<Mutex<Vec<Option<&'static str>>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Arc<Mutex<Vec<(String, u64)>>>,
@@ -220,7 +220,7 @@ impl Transport for Wire {
             self.answers
                 .lock()
                 .unwrap()
-                .push((start, posted.through_ms));
+                .push((start, posted.through_ms, posted.after_turn_id));
         }
     }
 
@@ -3565,7 +3565,8 @@ async fn recorded_start_in_the_same_second_keeps_buttons() {
             wire.answers.lock().unwrap().as_slice(),
             &[(
                 second + accepted.unwrap_or(200),
-                recover.then_some(second + 850)
+                recover.then_some(second + 850),
+                Some(crate::db::turns::discord_turn_id(7, lease.key.id.get()))
             )]
         );
     }

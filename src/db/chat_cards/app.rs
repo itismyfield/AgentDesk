@@ -2,6 +2,9 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{Error, PgPool};
 
+pub type Cursor = (DateTime<Utc>, String);
+pub const LIST_LIMIT: usize = 100;
+
 #[derive(sqlx::FromRow)]
 pub struct Listed {
     pub card_token: String,
@@ -9,6 +12,7 @@ pub struct Listed {
     pub provider: String,
     pub parent: i64,
     pub mark: String,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -32,32 +36,50 @@ pub struct AppCard {
     pub answer_request: Option<String>,
     pub answerable_until: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    pub after_turn_id: Option<String>,
 }
 
 macro_rules! listed {
     () => {
         "card_token,agent_id,provider,COALESCE(parent_channel_id,channel_id) AS parent,
          md5(concat_ws('|',revision,status,delivery_state,answer_request,pending_payload->>'refused',
-             answerable_until,answerable_until<=now())) AS mark"
+             answerable_until,answerable_until<=now())) AS mark,created_at"
     };
 }
 
-pub async fn newest(pool: &PgPool, shown: impl Fn(&Listed) -> bool) -> Result<Vec<Listed>, Error> {
+pub async fn newest(
+    pool: &PgPool,
+    after: Option<&Cursor>,
+    shown: impl Fn(&Listed) -> bool,
+) -> Result<Vec<Listed>, Error> {
     let sql = concat!(
         "SELECT ",
         listed!(),
-        " FROM discord_chat_cards WHERE kind IS NOT NULL ORDER BY created_at DESC,card_token LIMIT $1"
+        " FROM discord_chat_cards WHERE kind IS NOT NULL
+          AND ($1::timestamptz IS NULL OR created_at<$1 OR (created_at=$1 AND card_token>$2))
+          ORDER BY created_at DESC,card_token LIMIT $3"
     );
-    let mut limit = 100_i64;
+    let mut position = after.cloned();
+    let mut visible = Vec::new();
     loop {
-        let mut rows: Vec<Listed> = sqlx::query_as(sql).bind(limit).fetch_all(pool).await?;
-        let all = (rows.len() as i64) < limit;
-        rows.retain(&shown);
-        if all || rows.len() >= 100 {
-            rows.truncate(100);
-            return Ok(rows);
+        let rows: Vec<Listed> = sqlx::query_as(sql)
+            .bind(position.as_ref().map(|p| p.0))
+            .bind(position.as_ref().map(|p| p.1.as_str()))
+            .bind(LIST_LIMIT as i64)
+            .fetch_all(pool)
+            .await?;
+        let exhausted = rows.len() < LIST_LIMIT;
+        position = rows
+            .last()
+            .map(|row| (row.created_at, row.card_token.clone()));
+        visible.extend(
+            rows.into_iter()
+                .filter(&shown)
+                .take(LIST_LIMIT + 1 - visible.len()),
+        );
+        if exhausted || visible.len() > LIST_LIMIT {
+            return Ok(visible);
         }
-        limit *= 10;
     }
 }
 
@@ -71,7 +93,7 @@ pub async fn read(pool: &PgPool, tokens: &[&str]) -> Result<Vec<AppCard>, Error>
               WHEN status='closed' THEN 'withdrawn' WHEN kind='view' THEN 'view'
               WHEN answerable_until<=now() THEN 'expired' WHEN expires_at<=now() THEN 'withdrawn' ELSE 'open' END AS state,
          pending_payload->>'refused' AS refused,answered_by,pending_payload->>'text' AS answer,
-         answer_request,answerable_until,created_at
+         answer_request,answerable_until,after_turn_id
          FROM discord_chat_cards WHERE kind IS NOT NULL AND card_token=ANY($1)
          ORDER BY created_at DESC,card_token"
     );
@@ -82,7 +104,15 @@ pub async fn reconcile(pool: &PgPool, provider: &str) -> Result<(), Error> {
     sqlx::query(
         "UPDATE discord_chat_cards c SET displayed_revision=LEAST(c.displayed_revision,c.revision-1),
            delivery_state=CASE WHEN started.done THEN 'confirmed' WHEN started.answered THEN 'pending' ELSE 'unknown' END,
-           status=CASE WHEN started.done AND c.pending_payload->>'oneShot'='true' THEN 'closed' ELSE c.status END
+           status=CASE WHEN started.done AND (
+              c.pending_payload->>'oneShot'='true' OR c.answerable_until<=now() OR
+              c.card_token LIKE 'a1157e12a1157e12%' AND EXISTS(
+                SELECT FROM kv_meta WHERE setting_name='answer_cutoff' AND scope_key=c.channel_id::text
+                AND value::timestamptz>(c.snapshot#>>'{createSurface,dataModel,start}')::timestamptz))
+              THEN 'closed' ELSE c.status END,
+           expires_at=CASE WHEN started.done AND c.answerable_until IS NOT NULL
+              THEN CASE WHEN c.answerable_until>now() THEN c.answerable_until ELSE now()+interval '24 hours' END
+              ELSE c.expires_at END
          FROM (SELECT o.origin_id,o.admission='admitted' AND o.delivery_confirmed IS TRUE
                  OR EXISTS(SELECT FROM turns t WHERE t.consumed_origin_ids @> ARRAY[o.origin_id])
                  OR EXISTS(SELECT FROM turns_archive t WHERE t.consumed_origin_ids @> ARRAY[o.origin_id]) AS done,

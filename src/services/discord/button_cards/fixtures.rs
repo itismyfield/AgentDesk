@@ -69,7 +69,8 @@ pub async fn continuation_edit(pool: &PgPool, channel: u64, message: u64) -> Val
             pool,
             Some(&discord.http),
             &token,
-            &RuntimeHttpCache::default()
+            &RuntimeHttpCache::default(),
+            |_| true,
         )
         .await
         .unwrap()
@@ -120,6 +121,7 @@ pub async fn press_again(pool: &PgPool, provider: &str, channel: u64, token: &st
         Some(&discord.http),
         token,
         &RuntimeHttpCache::default(),
+        |_| true,
     )
     .await
     .unwrap();
