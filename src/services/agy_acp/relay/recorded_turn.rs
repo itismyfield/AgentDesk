@@ -21,7 +21,7 @@ use super::RelayLaunch;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::agent_protocol::choice::{CHOICE_REQUESTS, ChoiceRequest};
 use crate::services::agy_acp::{
-    dialect::Dialect,
+    dialect::{Asked, Dialect},
     model::ModelOptions,
     protocol,
     recorded_steering::{SteeringSeat, active_key},
@@ -262,6 +262,10 @@ impl TurnProgress {
     }
 }
 
+type Answers = serde_json::Map<String, Value>;
+const SHOW_WITHIN: Duration = Duration::from_secs(8);
+const QUESTION_SHOW_WITHIN: Duration = Duration::from_secs(30);
+
 #[derive(Clone)]
 pub struct TurnDisplay {
     dialect: Dialect,
@@ -278,6 +282,7 @@ pub struct TurnDisplay {
     pub owner: Option<HostedOwner>,
     pub question: Option<(u64, String, ChoiceRequest)>,
     picked: Option<Selection>,
+    answers: Option<(u64, Answers)>,
     card_deadline: Option<Instant>,
     controller: Option<uuid::Uuid>,
     progress: TurnProgress,
@@ -354,10 +359,7 @@ pub fn recorded_state_for(channel: u64, provider: &str) -> Option<TurnDisplay> {
 }
 
 fn visible_display(mut current: TurnDisplay) -> Option<TurnDisplay> {
-    current.permission_pending |= matches!(
-        current.question,
-        Some((_, _, ChoiceRequest::Approval { .. }))
-    );
+    current.permission_pending |= current.question.is_some() && current.card_deadline.is_some();
     (current.since.is_some() && current.valid()).then_some(current)
 }
 
@@ -413,6 +415,9 @@ fn begin_display(
         }),
         question: None,
         picked: None,
+        answers: prior
+            .filter(|old| old.execution == header.execution_nonce)
+            .and_then(|old| old.answers.clone()),
         card_deadline: None,
         controller: None,
         progress: TurnProgress::default(),
@@ -523,11 +528,10 @@ impl TurnDisplay {
         if turn.question.as_ref().is_some_and(|q| q.0 != cause) {
             return active.then_some(None);
         }
-        let meta = &p["_meta"]["codex"];
         let asynchronous = if permission {
             dialect.streams()
         } else {
-            dialect == Dialect::Codex && meta["delivery"] == "async"
+            dialect.delivers_later(p)
         };
         let live = active && turn.live_form(asynchronous);
         if live
@@ -551,47 +555,51 @@ impl TurnDisplay {
                 let id = id.as_deref().filter(|_| valid)?;
                 return Some(Some((wire::permission_outcome(Some(id)), notify)));
             }
-            return Some(Some((
-                json!({"action":"accept","content":{(key):label}}),
-                notify,
-            )));
+            let questions = dialect.questions(p)?;
+            let at = questions.iter().position(|q| q.key == key)?;
+            let mut picked = turn.answers_to(cause);
+            picked.insert(key, label);
+            if let Some(next) = questions.get(at + 1) {
+                turn.answers = Some((cause, picked));
+                turn.ask(cause, next, dialect);
+                let _ = notify.try_send(true);
+                return Some(None);
+            }
+            let content: Answers = questions
+                .iter()
+                .filter_map(|q| Some(q.answer(picked.remove(&q.key)?)))
+                .flatten()
+                .collect();
+            return Some(Some((json!({"action":"accept","content":content}), notify)));
         }
         if permission {
             turn.since.get_or_insert_with(chrono::Utc::now);
-            turn.card_deadline = Some(Instant::now() + Duration::from_secs(8));
+            turn.card_deadline = Some(Instant::now() + SHOW_WITHIN);
             turn.question = Some((cause, cause.to_string(), wire::approval(p)));
             CHOICE_REQUESTS.send_modify(|_| {});
             return Some(None);
         }
-        let schema = &p["requestedSchema"];
-        let fields = schema["properties"].as_object()?;
-        let codex = dialect == Dialect::Codex;
-        let mut choices = fields.iter().filter(|(name, q)| match dialect {
-            Dialect::Agy => !name.ends_with("_other") || q["type"] != "string",
-            _ => q["_meta"]["codex"]["role"] != "user_note",
-        });
-        let (key, q) = choices.next()?;
-        let asynchronous = asynchronous && key == "question_0";
-        let synchronous = p["toolCallId"].is_string()
-            && meta.get("autoResolutionMs") == Some(&Value::Null)
-            && schema["required"] == json!([key]);
-        let valid = if codex {
-            (asynchronous || synchronous) && q["_meta"]["codex"]["isSecret"] == false
-        } else {
-            let other = format!("{key}_other");
-            let required = &schema["required"];
-            (required.is_null() || required == &json!([]) || required == &json!([key]))
-                && fields.keys().all(|k| k == key || k == &other)
-        };
-        if !valid || p["mode"] != "form" || choices.next().is_some() {
-            return None;
-        }
-        let message = (dialect == Dialect::Agy).then(|| p["message"].as_str().unwrap_or_default());
-        let request = ChoiceRequest::question(q, "oneOf", "const", message)?;
+        let questions = dialect.questions(p)?;
+        let answered = turn.answers_to(cause);
+        let next = questions.iter().find(|q| !answered.contains_key(&q.key))?;
         turn.since.get_or_insert_with(chrono::Utc::now);
-        turn.question = Some((cause, key.clone(), request));
-        CHOICE_REQUESTS.send_modify(|_| {});
+        turn.ask(cause, next, dialect);
         Some(None)
+    }
+
+    fn answers_to(&self, cause: u64) -> Answers {
+        self.answers
+            .as_ref()
+            .filter(|(asked, _)| *asked == cause)
+            .map(|(_, picked)| picked.clone())
+            .unwrap_or_default()
+    }
+
+    fn ask(&mut self, cause: u64, asked: &Asked, dialect: Dialect) {
+        self.card_deadline =
+            (dialect == Dialect::Claude).then(|| Instant::now() + QUESTION_SHOW_WITHIN);
+        self.question = Some((cause, asked.key.clone(), asked.request.clone()));
+        CHOICE_REQUESTS.send_modify(|_| {});
     }
 }
 
@@ -2755,7 +2763,7 @@ impl Driver<'_> {
             {
                 TurnDisplay::form(source, cause, params, active, true, self.dialect)
             }
-            "elicitation/create" if self.dialect.forms() => TurnDisplay::form(
+            "elicitation/create" => TurnDisplay::form(
                 source,
                 cause,
                 params,

@@ -6,6 +6,7 @@ use crate::services::channel_roles::config_projection::{
     channel_has_agent_binding, known_thread_parent,
 };
 use crate::services::chat::response_sanitizer::PromptSection;
+use crate::services::session_host::surface_policy::{Relation, relation, uses_relay};
 use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
 
 pub struct ChannelContext {
@@ -44,6 +45,18 @@ impl From<&str> for ChannelContext {
             literal: Some(context.to_owned()),
         }
     }
+}
+
+fn question_forms(provider: Option<&str>, channel: ChannelId) -> bool {
+    let bound = match relation(channel.get()) {
+        Relation::Child { parent } => ChannelId::new(parent),
+        _ => channel,
+    };
+    cfg!(unix)
+        && [ProviderKind::Claude, ProviderKind::Codex]
+            .iter()
+            .any(|kind| provider == Some(kind.as_str()) && uses_relay(kind, channel.get()))
+        && channel_has_agent_binding(bound, None)
 }
 
 fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
@@ -101,6 +114,7 @@ impl ChannelContext {
         let direct = self.direct;
         let requester = direct && participants.len() == 1;
         let choices = !direct && session_choices(self.provider.as_deref(), id);
+        let forms = !direct && question_forms(self.provider.as_deref(), id);
         let values = Bindings::default()
             .value("legacy_context", self.literal)
             .value("channel_id", Some(id.get().to_string()))
@@ -114,6 +128,7 @@ impl ChannelContext {
             .value("provider", self.provider)
             .value("profile", Some(profile.to_owned()))
             .flag("channel.session_choices", choices)
+            .flag("channel.question_forms", forms)
             .flag("dm", direct)
             .flag("workspace.docs", docs)
             .rows(

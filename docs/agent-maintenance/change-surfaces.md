@@ -486,6 +486,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/button_cards.rs`
 - `src/services/discord/session_choice.rs`
 - `src/services/onboarding/mod.rs`
+- `src/services/project_engine/agent.rs`
 - `src/services/session_host/registry.rs`
 - `src/services/tui_o/store/agy_delivery.rs`
 - `src/services/tui_o/store/ledger.rs`

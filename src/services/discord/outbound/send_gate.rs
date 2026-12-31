@@ -99,15 +99,52 @@ pub async fn mailbox_receipt(
     nonce: &str,
     started: Option<chrono::DateTime<chrono::Utc>>,
     title: Option<&str>,
+    reply_to: Option<u64>,
 ) -> Result<String, (&'static str, String)> {
-    use super::super::cards::{
-        CardPostReconcile, content_hash, gateway::reconcile_post, nonce_retry_allowed,
-    };
+    use super::super::cards::nonce_retry_allowed;
     let Some(start) = started.filter(|t| !nonce_retry_allowed(*t, chrono::Utc::now())) else {
+        if let Some(origin) = reply_to {
+            use super::super::http;
+            let channel = ChannelId::new(channel);
+            let message = http::outbound_text(
+                content,
+                http::link_preview_flags(Some(channel)),
+                Some((channel, crate::domain::ids::MessageId::new(origin))),
+                true,
+                Some(nonce),
+            );
+            return http::dispatch_channel_message_with_policy(
+                &http,
+                channel,
+                message,
+                true,
+                Some(channel),
+            )
+            .await
+            .map(|message| message.id.get().to_string())
+            .map_err(|error| {
+                let error = http::classify_discord_post_error(error);
+                (
+                    post_status(&error, "503 Service Unavailable"),
+                    error.to_string(),
+                )
+            });
+        }
         return post_stored_notice(http, channel, content, nonce, true, title).await;
     };
+    mailbox_seen_receipt(&http, (channel, bot), content, nonce, start).await
+}
+
+pub async fn mailbox_seen_receipt(
+    http: &serenity::Http,
+    (channel, bot): (u64, u64),
+    content: &str,
+    nonce: &str,
+    start: chrono::DateTime<chrono::Utc>,
+) -> Result<String, (&'static str, String)> {
+    use super::super::cards::{CardPostReconcile, content_hash, gateway::reconcile_post};
     match reconcile_post(
-        &http,
+        http,
         channel,
         nonce,
         Some(bot),
@@ -534,6 +571,7 @@ mod send_source_tests {
             "n1",
             Some(chrono::DateTime::UNIX_EPOCH),
             Some(crate::services::turn_summary_line::UNCONFIRMED_TITLE),
+            None,
         )
         .await;
         server.abort();

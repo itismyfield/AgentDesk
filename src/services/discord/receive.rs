@@ -180,6 +180,10 @@ pub async fn handle_event(
                 if !component_events::interaction_allowed(ctx, data, ids::channel_id(modal.channel_id), modal.channel.as_ref()).await {
                     return Ok(());
                 }
+                #[cfg(unix)]
+                if super::super::session_choice::modal_submit(ctx, modal, data).await? {
+                    return Ok(());
+                }
                 return super::super::button_cards::modal_submit(ctx,modal,data).await;
             }
             if let Some(component) = interaction.as_message_component()

@@ -78,6 +78,8 @@ pub enum ChoiceRequest {
         options: Vec<(String, String)>,
         #[serde(default)]
         multiple: bool,
+        #[serde(default)]
+        written: bool,
     },
 }
 
@@ -189,7 +191,7 @@ impl ChoiceRequest {
             let about = if field == "const" && message.is_some() {
                 title.or(description)
             } else {
-                description.or(title)
+                description.or(title).filter(|about| *about != label)
             }
             .unwrap_or_default();
             (!label.trim().is_empty()).then(|| (label, about.into()))
@@ -220,6 +222,7 @@ impl ChoiceRequest {
             title,
             options,
             multiple,
+            written: false,
         })
     }
 }

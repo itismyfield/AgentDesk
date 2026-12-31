@@ -11,6 +11,7 @@ pub use crate::domain::pipeline::WorkspaceConfig;
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectsConfig {
     pub max_agent_runs: u32,
+    pub pick_order_command: Vec<String>,
     pub paused_providers: Vec<String>,
     pub paused_build_nodes: BTreeSet<String>,
     pub resources: BTreeMap<String, u32>,
@@ -29,6 +30,7 @@ impl Default for ProjectsConfig {
     fn default() -> Self {
         Self {
             max_agent_runs: 8,
+            pick_order_command: Vec::new(),
             paused_providers: Vec::new(),
             paused_build_nodes: BTreeSet::new(),
             resources: BTreeMap::new(),

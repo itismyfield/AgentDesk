@@ -41,12 +41,14 @@ pub struct Seat<'a> {
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
     pub load: &'a Load<'a>,
+    pub pick: Option<&'a crate::domain::pipeline::PickOrder<'a>>,
 }
 
 pub const NO_SEAT: Seat<'static> = Seat {
     only: None,
     seat: false,
     load: &|_, _, _| Err(W::Seat),
+    pick: None,
 };
 
 pub struct Open {
@@ -331,6 +333,7 @@ impl Open {
             files_available,
             released: self.item.released_at.is_some(),
             load: seat.load,
+            pick: seat.pick,
         });
         let stages = &self.case.definition.stages;
         let empty = plan.status == ItemStatus::Done && stages.iter().any(|s| s.level.is_some());

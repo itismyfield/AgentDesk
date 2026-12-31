@@ -235,18 +235,49 @@ fn thread_parent_id(payload: &Value) -> Option<ChannelId> {
         .map(ChannelId::new)
 }
 
+fn remote_read_operator(
+    principal: Option<&crate::api_caller_observability::RequestPrincipal>,
+    dashboard: bool,
+) -> bool {
+    use crate::api_caller_observability::AuthStrength;
+    dashboard
+        || principal.is_some_and(|p| {
+            matches!(
+                p.auth_strength,
+                AuthStrength::ServerAdmin | AuthStrength::Loopback
+            ) && p.claimed_agent_id.is_none()
+                && p.claimed_channel_id.is_none()
+        })
+}
+
+fn remote_read_ids(
+    config: &crate::config::remote_agents::RemoteAgentsConfig,
+) -> impl Iterator<Item = NonZeroU64> {
+    config
+        .bindings
+        .iter()
+        .filter_map(|binding| NonZeroU64::new(binding.channel_id))
+}
+
 pub async fn channel_messages(
     State(state): State<AppState>,
     Path(channel_id_raw): Path<String>,
     Query(params): Query<MessagesQuery>,
+    principal: Option<axum::Extension<crate::api_caller_observability::RequestPrincipal>>,
+    dashboard: Option<axum::Extension<crate::api_caller_observability::DashboardAction>>,
 ) -> AppResult<Reply> {
+    let remote = remote_read_operator(principal.as_ref().map(|p| &p.0), dashboard.is_some());
     let channel_id = parse_channel_id(&channel_id_raw)?;
     let config = crate::config::snapshot().unwrap_or(state.config);
+    let mut allowed = config.discord.message_read_channel_ids.clone();
+    if remote {
+        allowed.extend(remote_read_ids(&config.remote_agents));
+    }
     read_channel_messages(
         &DiscordRead::live(&discord_api_base_url()),
         channel_id,
         &params,
-        &config.discord.message_read_channel_ids,
+        &allowed,
     )
     .await
 }
@@ -255,11 +286,17 @@ pub(crate) async fn read_channel_messages_direct(
     channel_id: &str,
     params: &MessagesQuery,
 ) -> AppResult<Reply> {
+    let channel_id = parse_channel_id(channel_id)?;
+    let config = crate::config::runtime_config_optional();
+    let allowed: Vec<_> = config
+        .iter()
+        .flat_map(|c| remote_read_ids(&c.remote_agents))
+        .collect();
     read_channel_messages(
         &DiscordRead::live(&discord_api_base_url()),
-        parse_channel_id(channel_id)?,
+        channel_id,
         params,
-        &[],
+        &allowed,
     )
     .await
 }
@@ -840,10 +877,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn direct_read_accepts_configured_remote_channel_without_server_boot() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+
+        isolated(|| {
+            let fixture = Fixture::new();
+            fixture.write(
+                "remote_agents:
+  mailbox: {home_node: single-node, register: '127.0.0.1:1', replies: '127.0.0.1:2'}
+  bindings: [{channel_id: 789, ingress_bot_user_id: 1, service: pilot}]",
+            );
+            let query = MessagesQuery {
+                limit: None,
+                before: None,
+                after: None,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let read = |id| {
+                runtime
+                    .block_on(read_channel_messages_direct(id, &query))
+                    .unwrap_err()
+            };
+            assert_eq!(read("790").status(), StatusCode::FORBIDDEN);
+            assert_eq!(read("789").message(), "command bot token not found");
+        });
+    }
+
     #[tokio::test]
     async fn channel_messages_allows_only_configured_unbound_channels() {
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
+        use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+        let mut admin = RequestPrincipal {
+            auth_strength: AuthStrength::ServerAdmin,
+            claimed_agent_id: None,
+            claimed_channel_id: None,
+        };
+        assert!(remote_read_operator(Some(&admin), false));
+        admin.claimed_agent_id = Some("fixture".into());
+        assert!(!remote_read_operator(Some(&admin), false));
+        assert!(!remote_read_operator(None, false));
+        const REMOTE_CHILD: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 45\r\n\r\n{\"type\":11,\"parent_id\":\"789\",\"name\":\"thread\"}";
         const WITH_ATTACHMENT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n[{\"id\":\"1\",\"attachments\":[{\"id\":\"2\",\"filename\":\"gallery.png\"}]}]";
         let base = await_within(
             serve_routes(&[
@@ -856,6 +934,9 @@ mod tests {
                 ("/channels/456", 0, PLAIN),
                 ("/channels/123/messages", 0, WITH_ATTACHMENT),
                 ("/channels/456/messages", 0, WITH_ATTACHMENT),
+                ("/channels/789/messages", 0, WITH_ATTACHMENT),
+                ("/channels/789", 0, PLAIN),
+                ("/channels/790", 0, REMOTE_CHILD),
             ]),
             WAIT_CAP,
         )
@@ -866,8 +947,15 @@ mod tests {
             token: || Some("token".to_string()),
             mapped: |_, _| false,
         };
-        let config: crate::config::DiscordConfig =
+        let mut config: crate::config::DiscordConfig =
             serde_yaml::from_str("message_read_channel_ids: [123]").unwrap();
+        let remote = serde_yaml::from_str(
+            "bindings: [{channel_id: 789, ingress_bot_user_id: 1, service: pilot}]",
+        )
+        .unwrap();
+        config
+            .message_read_channel_ids
+            .extend(remote_read_ids(&remote));
         let query = MessagesQuery {
             limit: None,
             before: None,
@@ -889,14 +977,16 @@ mod tests {
         assert_eq!(error.status(), StatusCode::FORBIDDEN);
         assert_eq!(error.message(), "channel not in role-map");
 
-        let (status, Json(body)) = request(123)
-            .await
-            .expect("the configured unbound channel should return 200");
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            body,
-            json!({"messages": [{"id": "1", "attachments": [{"id": "2", "filename": "gallery.png"}]}]})
-        );
+        let child = request(790).await.unwrap_err();
+        assert_eq!(child.status(), StatusCode::FORBIDDEN);
+        for id in [123, 789] {
+            let (status, Json(body)) = request(id).await.expect("directly configured read channel");
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                body,
+                json!({"messages": [{"id": "1", "attachments": [{"id": "2", "filename": "gallery.png"}]}]})
+            );
+        }
     }
 
     #[tokio::test]

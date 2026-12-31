@@ -335,6 +335,7 @@ impl Flow {
             files_available: true,
             released: false,
             load: &self.load,
+            pick: None,
         });
         self.check(&plan);
         for run in &mut self.case.runs {

@@ -305,12 +305,19 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 topic,
                 guild_id,
             } => super::direct::run_async(super::direct::cmd_discord_channel_create(
-                &name,
-                kind,
-                category_id.as_deref(),
-                topic.as_deref(),
-                guild_id.as_deref(),
+                super::direct::ChannelAction::Create {
+                    name: &name,
+                    kind,
+                    category_id: category_id.as_deref(),
+                    topic: topic.as_deref(),
+                    guild_id: guild_id.as_deref(),
+                },
             )),
+            super::args::DiscordAction::ChannelTopic { channel_id, topic } => {
+                super::direct::run_async(super::direct::cmd_discord_channel_create(
+                    super::direct::ChannelAction::Topic(channel_id.get(), &topic),
+                ))
+            }
             super::args::DiscordAction::ThreadCreate {
                 parent_channel_id,
                 name,
