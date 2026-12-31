@@ -28,6 +28,7 @@ use crate::services::routines::provider_choice::ProviderRouteError;
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
 pub(crate) const PROJECT_STOP: &str = "project stopped";
+type ChannelProfiles = Result<Option<Vec<String>>, W>;
 type CloseRefusals = BTreeMap<(String, i64, String), String>;
 pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
      JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
@@ -45,7 +46,7 @@ struct Room {
     reviews: usize,
     open: Vec<Run>,
     trusted: BTreeSet<String>,
-    routes: BTreeMap<(String, String), Result<Option<Vec<String>>, W>>,
+    routes: BTreeMap<(String, String), ChannelProfiles>,
     credentials: BTreeMap<(String, String), Result<BTreeSet<String>, W>>,
     project_accounts: BTreeMap<bool, Result<(), W>>,
     leader: String,
@@ -521,7 +522,9 @@ impl Engine {
                 for by in open.case.definition.roles.values().flatten() {
                     let (agent, provider) = by.subject();
                     let key = (agent.to_owned(), provider.to_owned());
-                    if !room.routes.contains_key(&key) {
+                    if let std::collections::btree_map::Entry::Vacant(route) =
+                        room.routes.entry(key)
+                    {
                         let result = agent::parent_of(&self.pool, agent, Some(provider)).await;
                         let ready = result
                             .map(|(_, parent)| {
@@ -534,7 +537,7 @@ impl Engine {
                                 Some(ProviderRouteError::Database(_)) => W::RetryAfter,
                                 _ => W::NoCandidate,
                             });
-                        room.routes.insert(key, ready);
+                        route.insert(ready);
                     }
                 }
             }
