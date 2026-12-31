@@ -47,4 +47,6 @@ BEGIN
         RAISE EXCEPTION 'Rollback comparison failed';
     END IF;
 END $$;
+DELETE FROM public.kv_meta k USING public.i12551_before b
+WHERE k.setting_name = 'i12551_handover' AND k.scope_key = b.keep_id || ':' || b.id;
 DROP TABLE public.i12551_before, public.i12551_history;

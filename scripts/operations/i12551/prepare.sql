@@ -35,6 +35,16 @@ CREATE TABLE public.i12551_before AS
            a.provider_channels, k.keep_id
     FROM agents a JOIN pg_temp.keep_channel k USING (id);
 ALTER TABLE public.i12551_before ADD PRIMARY KEY (id);
+INSERT INTO public.kv_meta (setting_name, scope_key, value)
+SELECT 'i12551_handover', b.keep_id || ':' || b.id,
+       jsonb_build_object('moved_at', statement_timestamp(), 'sources', jsonb_agg(DISTINCT btrim(v)))::text
+FROM public.i12551_before b
+CROSS JOIN LATERAL (
+    VALUES (b.discord_channel_id), (b.discord_channel_alt), (b.discord_channel_cc), (b.discord_channel_cdx)
+    UNION ALL SELECT value FROM jsonb_each_text(b.provider_channels)
+) AS bindings(v)
+WHERE btrim(v) <> b.keep_id AND btrim(v) ~ '^[1-9][0-9]*$'
+GROUP BY b.id, b.keep_id;
 UPDATE agents a SET discord_channel_id = k.keep_id, discord_channel_alt = NULL,
     discord_channel_cc = NULL, discord_channel_cdx = NULL, provider_channels = NULL
 FROM pg_temp.keep_channel k WHERE a.id = k.id;

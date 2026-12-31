@@ -310,38 +310,18 @@ pub async fn take_closed_channel_prompt(
     bound: &[String],
     limit: u64,
 ) -> Result<Option<ClosedChannelPrompt>> {
-    use crate::db::postgres::shared_config::Setting;
-
-    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.i12551_before') IS NOT NULL")
-        .fetch_one(pool)
+    let Some((cutover, sources)) =
+        sqlx::query_as::<_, (chrono::DateTime<chrono::Utc>, Vec<String>)>(
+            "DELETE FROM kv_meta WHERE setting_name = 'i12551_handover' AND scope_key = $1
+         RETURNING (value::jsonb->>'moved_at')::timestamptz,
+                   ARRAY(SELECT jsonb_array_elements_text(value::jsonb->'sources'))",
+        )
+        .bind(format!("{target}:{agent}"))
+        .fetch_optional(pool)
         .await?
-    {
-        return Ok(None);
-    }
-    let Some((cutover, sources)) = sqlx::query_as::<_, (chrono::DateTime<chrono::Utc>, Vec<String>)>(
-        "SELECT m.installed_on, array_agg(DISTINCT btrim(v))
-         FROM public.i12551_before b CROSS JOIN _sqlx_migrations m
-         CROSS JOIN LATERAL (
-             VALUES (b.discord_channel_id), (b.discord_channel_alt), (b.discord_channel_cc), (b.discord_channel_cdx)
-             UNION ALL SELECT value FROM jsonb_each_text(b.provider_channels)
-         ) AS bindings(v)
-         WHERE b.id = $1 AND b.keep_id = $2 AND m.version = 20261230132413 AND m.success
-           AND btrim(v) <> $2 AND btrim(v) ~ '^[1-9][0-9]*$'
-         GROUP BY m.installed_on",
-    )
-    .bind(agent)
-    .bind(target)
-    .fetch_optional(pool)
-    .await? else {
+    else {
         return Ok(None);
     };
-    let scope = format!("{target}:{}", cutover.timestamp_micros());
-    if !Setting("i12551_handover", &scope)
-        .insert_if_absent(pool, agent)
-        .await?
-    {
-        return Ok(None);
-    }
     let Some(channel_id) = sqlx::query_scalar::<_, String>(
         "SELECT t.channel_id FROM transcript_records t
          WHERE t.agent_id = $1 AND t.channel_context AND t.created_at < $4
