@@ -147,14 +147,17 @@ fn channel_limit(
 
 async fn workspace(open: &Open, run: &Run, stage: &Stage, repo: ProjectRepo) -> Result<String> {
     use crate::services::git::worktree_resolver::project_tree;
-    let branch = stage.commits().then(|| work::item_branch(&open.item));
+    let lane = open.case.spec.input.get("lane");
+    let writes = lane.map_or_else(|| stage.commits(), |l| l["role"] != "review");
+    let branch = writes.then(|| work::item_branch(&open.item));
     let name = format!("project-{}", run.item_uid);
-    let (name, base) = match stage.judges() {
-        Some(target) => {
+    let (name, base) = match (stage.judges(), lane) {
+        (Some(target), _) => {
             let base = run.review_commit(target).context("review commit")?;
             (format!("{name}-review-{}", stage.id), Some(base))
         }
-        None => (name, work::base(&open.case, run)),
+        (None, Some(lane)) => (name, lane["head"].as_str()),
+        (None, None) => (name, work::base(&open.case, run)),
     };
     let base = base.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
@@ -777,14 +780,18 @@ impl Engine {
         }
         let target = bots.input_target(&provider, parent, true).await?;
         let def = &open.case.definition;
-        let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
         let lane = open.case.spec.input.get("lane");
+        let stage = def
+            .stage(&run.stage_id)
+            .filter(|s| lane.is_some() || def.code_stage(s));
         if let Some(lane) = lane {
             anyhow::ensure!(
                 run.kind == Kind::Work
                     && lane["provider"] == by.provider
-                    && matches!(by.provider.as_str(), "claude" | "codex")
-                    && stage.is_some_and(|s| s.judges().is_none() || lane["role"] == "review"),
+                    && lane["model"].as_str() == by.model.as_deref()
+                    && lane["effort"].as_str() == by.effort.as_deref()
+                    && def.stages.len() == 1
+                    && stage.is_some(),
                 "레인의 역할, 제공자 또는 작업 단계가 배정과 다릅니다."
             );
         }
@@ -844,6 +851,10 @@ impl Engine {
             })
             .and_then(thread_of);
         let name = work::title(open, &run);
+        anyhow::ensure!(
+            lane.is_none() || known == thread_of(&run),
+            "레인 계정이 변경되었습니다."
+        );
         let thread = opened(&target, parent, known, &name, lane.is_some()).await?;
         let told = work::feedback(&open.case, &run).len();
         if thread_of(&run) != Some(thread)

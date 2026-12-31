@@ -964,9 +964,16 @@ pub async fn submit(
     }
     let def = &open.case.definition;
     let target = def.stage(&run.stage_id).and_then(Stage::judges);
-    if let (true, Some(path), Some(stage)) = (run.open(), run.evidence["cwd"].as_str(), target) {
+    let commit = match target {
+        Some(stage) => Some(run.review_commit(stage).unwrap_or_default()),
+        None if run.evidence["lane_role"] == "review" => {
+            open.case.spec.input["lane"]["head"].as_str()
+        }
+        None => None,
+    };
+    if let (true, Some(path), Some(commit)) = (run.open(), run.evidence["cwd"].as_str(), commit) {
         let path = path.to_owned();
-        let commit = run.review_commit(stage).unwrap_or_default().to_owned();
+        let commit = commit.to_owned();
         let check = move || clean_review(&path, &commit);
         if !tokio::task::spawn_blocking(check).await.unwrap_or(false) {
             return Err(conflict("target_changed", "리뷰 대상이 바뀌었습니다."));

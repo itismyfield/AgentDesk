@@ -1471,7 +1471,7 @@ struct Worker {
     provider: ProviderKind,
     channel: u64,
     nonce: Option<String>,
-    posting: Option<String>,
+    posting: Option<Card>,
     done: Option<(Uuid, Option<(u64, String)>)>,
     covered_permission: Option<(Uuid, i64)>,
     boot: Uuid,
@@ -1533,16 +1533,19 @@ impl Worker {
                 .contains(&self.channel)
                 .then_some(RETRY));
         };
-        if let Some(raw) = &self.posting {
-            sqlx::query("INSERT INTO project_events(project_id,item_uid,run_id,kind,actor,payload)
+        if let Some(card) = &self.posting {
+            if card.recorded() {
+                let question = serde_json::to_string(&(nonce, &card.prompt.request))?;
+                sqlx::query("INSERT INTO project_events(project_id,item_uid,run_id,kind,actor,payload)
                 SELECT i.project_id,i.uid,r.id,'lane_question','session_choice',
                     jsonb_build_object('question',$2::text,'turn',r.evidence->>'turn_id')
                 FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
                 WHERE r.state <> 'settled' AND r.evidence ? 'lane_role' AND r.evidence->>'thread_id'=$1
                 AND NOT EXISTS (SELECT FROM project_events e WHERE e.run_id=r.id
                     AND e.kind='lane_question' AND e.payload->>'question'=$2)")
-                .bind(self.channel.to_string()).bind(nonce).execute(&self.pool).await?;
-            shared_config::insert_choice(&self.pool, nonce, raw).await?;
+                .bind(self.channel.to_string()).bind(question).execute(&self.pool).await?;
+            }
+            shared_config::insert_choice(&self.pool, nonce, &serde_json::to_string(card)?).await?;
             self.posting = None;
         }
         let mut row = Row::load(&self.pool, nonce).await?;
@@ -1825,8 +1828,8 @@ impl Worker {
             return Err("Discord card destination changed".into());
         }
         card.message = message.id.get();
-        self.posting = Some(serde_json::to_string(&card)?);
-        self.nonce = Some(card.nonce);
+        self.nonce = Some(card.nonce.clone());
+        self.posting = Some(card);
         Ok(())
     }
 

@@ -417,6 +417,9 @@ pub(super) async fn valid(
         && (lane["key"].as_str() != Some(input.id.as_str())
             || !matches!(lane["role"].as_str(), Some("impl" | "repair" | "review"))
             || !matches!(lane["provider"].as_str(), Some("claude" | "codex"))
+            || !lane["head"].as_str().is_some_and(|head| {
+                head.len() == 40 && head.bytes().all(|b| b.is_ascii_hexdigit())
+            })
             || input.body.trim().is_empty()
             || input.repo.as_ref().or(project.repo.as_ref()).is_none())
     {

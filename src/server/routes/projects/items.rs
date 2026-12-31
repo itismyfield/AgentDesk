@@ -280,40 +280,24 @@ pub async fn act(
     body: Body<ItemAction>,
 ) -> AppResult<Json<ProjectItemActionResponse>> {
     let workspaces = &scope.config.workspaces;
-    let (expected, action) = match strict_body(body)? {
-        ItemAction::Standard { expected, action } => (expected, action),
+    let pool = &scope.pool;
+    let cancel = match strict_body(body)? {
+        ItemAction::Standard { expected, action } => {
+            control::act_at(pool, workspaces, (&id, &item), &action, &actor, expected).await
+        }
         ItemAction::Lane(cmd) => {
-            let uid = runs::get(&scope.pool, cmd.run)
-                .await
-                .map_err(error)?
-                .item_uid;
-            runs::change(&scope.pool, workspaces, uid, false, &actor, |open| {
-                let run = open
-                    .case
-                    .runs
-                    .iter_mut()
+            let uid = uid(&scope, &id, &item).await?;
+            runs::change(pool, workspaces, uid, false, &actor, |open| {
+                let mut runs = open.case.runs.iter_mut();
+                let run = runs
                     .find(|r| r.id == cmd.run && open.item.id == item && open.project.id == id)
                     .ok_or_else(|| invalid("lane_conflict", "레인 일감이 다릅니다."))?;
                 cmd.apply(run)
             })
             .await
-            .map_err(error)?;
-            let item = view(&scope, &id, &item).await?;
-            return Ok(Json(ProjectItemActionResponse {
-                item,
-                cancel: vec![],
-            }));
+            .map(|_| vec![])
         }
     };
-    let cancel = control::act_at(
-        &scope.pool,
-        workspaces,
-        (&id, &item),
-        &action,
-        &actor,
-        expected,
-    )
-    .await;
     let cancel = cancel.map_err(error)?;
     let view = view(&scope, &id, &item).await?;
     Ok(Json(ProjectItemActionResponse { item: view, cancel }))
