@@ -254,8 +254,9 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       try {
         const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason,audio FROM voice_answers
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
+        const pauses = db.prepare('SELECT start_ms,stop_ms,reason,paused_ms,resumed_ms FROM voice_pauses WHERE call=? ORDER BY rowid').all(budget.callId)
         owed = departed && !denied && pendingRequests(db, 'none', recovery).length > 0
-        return { failures, limitReached, totals: budget.totals(), usage: budget.usage(), timing, latency: answerLatency(timing), missingTaskNames: jobs.filter(job => job.nameMissing).length }
+        return { failures, limitReached, totals: budget.totals(), usage: budget.usage(), timing, pauses, latency: answerLatency(timing), missingTaskNames: jobs.filter(job => job.nameMissing).length }
       } finally { db.close() }
     })
     void finished.then(async () => {
