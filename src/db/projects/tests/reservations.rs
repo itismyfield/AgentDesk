@@ -1026,6 +1026,59 @@ async fn repeat_reason_precedes_the_first_design_pg() {
     lab.close().await;
 }
 
+#[tokio::test]
+async fn answering_a_question_does_not_start_a_repeat_fix_pg() {
+    let lab = repairs().await;
+    let first = repair(&lab, "first", "저장").await;
+    design(&lab, first, 1).await;
+    ship(&lab, first, 1, 9).await;
+    let again = repair(&lab, "again", "저장").await;
+    assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
+    let asked: runs::Asked = serde_json::from_value(json!({
+        "stage":"design", "question":"선행 작업이 끝났나요?",
+        "options":[{"key":"go","label":"진행"},{"key":"stop","label":"중단"}]
+    }))
+    .unwrap();
+    let ask = runs::ask(&lab.pool, &lab.workspaces, again, asked, ME)
+        .await
+        .unwrap();
+    assert!(
+        runs::choose(&lab.pool, &lab.workspaces, ask.id, "go", None, ME)
+            .await
+            .unwrap()
+            .0
+    );
+    assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
+    explain_failure(&lab).await;
+    design(&lab, again, 2).await;
+    lab.start(again, "implement", "").await;
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn changing_to_a_deployed_criterion_after_design_requires_a_reason_pg() {
+    let lab = repairs().await;
+    let first = repair(&lab, "first", "저장").await;
+    design(&lab, first, 1).await;
+    ship(&lab, first, 1, 9).await;
+    let again = repair(&lab, "again", "복구").await;
+    design(&lab, again, 2).await;
+    let revision = lab.view("code", "again").await.item.revision;
+    let change = json!({"acceptance":[{"id":"done","text":"저장"}]});
+    control::patch(
+        &lab.pool,
+        &lab.workspaces,
+        ("code", "again"),
+        revision,
+        change.as_object().unwrap().clone(),
+        ME,
+    )
+    .await
+    .unwrap();
+    assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
+    lab.close().await;
+}
+
 async fn explain_failure(lab: &Lab) {
     let revision = lab.view("code", "again").await.item.revision;
     let why = json!({"input":{"repeat_reason":"다시 켠 뒤의 처리를 빠뜨렸다"}});
