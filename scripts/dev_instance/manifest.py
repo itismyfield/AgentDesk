@@ -474,6 +474,16 @@ def resource_spec(value, environment):
     return dict(value)
 
 
+def _without_display_defaults(config):
+    tui_o = dict(config["tui_o"])
+    if isinstance(tui_o.get("tool_cards"), dict):
+        cards = {key: value for key, value in tui_o.pop("tool_cards").items()
+                 if key not in ("default_level", "default_thinking")}
+        if cards:
+            tui_o["tool_cards"] = cards
+    return {**config, "tui_o": tui_o}
+
+
 def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True,
              allow_missing_directories=False, teardown=False):
     reject_database_env(ambient)
@@ -496,6 +506,8 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
                 _check_codex_runtime(manifest["codex_login"])
             config = read_yaml(root / "config/agentdesk.yaml")
             declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
+            if declared["config_hot_reload"]:
+                config = _without_display_defaults(config)
             if not same_json(config, declared):
                 raise InstanceError("explicit config differs from its declaration")
             for path, text in _prompt_templates(manifest).items():
