@@ -784,7 +784,15 @@ async fn stopped_join_inputs(
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('acp-http','acp-http','antigravity',$1)")
             .bind(channel.to_string()).execute(pool).await.unwrap();
     let text = "bot update";
-    let input = std::future::ready(Some(text.to_owned()));
+    let original = crate::services::chat::mailbox_ops::soft_input(
+        STOP_JOIN_PROBE.into(),
+        user,
+        text.into(),
+        None,
+        None,
+        None,
+    );
+    let input = std::future::ready(Some((text.to_owned(), original)));
     let joined = acp_steer::offer_body(shared, channel.get(), STOP_JOIN_PROBE, text, input);
     assert_eq!(joined.await, Some(SteeringOffer::Joined));
 

@@ -274,6 +274,19 @@ impl Active {
         admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
         record_joined: RecordJoined,
     ) -> SteeringOffer {
+        self.offer_original(pool, token, message, (original, None), admit, record_joined)
+            .await
+    }
+
+    pub async fn offer_original(
+        &self,
+        pool: &PgPool,
+        token: &str,
+        message: u64,
+        (frame, saved): (String, Option<String>),
+        admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
+        record_joined: RecordJoined,
+    ) -> SteeringOffer {
         let open = self.open.lock().await;
         let (key, header) = (self.key, &self.header);
         let (channel, provider) = (key.destination.get(), self.dialect.provider());
@@ -298,7 +311,8 @@ impl Active {
         }
         let owner = (self.dialect.id(), token);
         let allowed = || admit(&mut || {});
-        let joined = join(pool, key, header, owner, message, &original, allowed).await;
+        let original = saved.as_deref().unwrap_or(&frame);
+        let joined = join(pool, key, header, owner, message, original, allowed).await;
         let offer = match joined {
             Ok(Joined::AlreadyOwned) if streams => {
                 self.judge(pool, message, std::time::Duration::ZERO).await
@@ -306,7 +320,7 @@ impl Active {
             Ok(Joined::AlreadyOwned) if message == key.id.get() => SteeringOffer::Joined,
             Ok(Joined::AlreadyOwned) => return prior.await,
             Ok(Joined::Closed) => SteeringOffer::Queue,
-            Ok(Joined::New) => self.submit(pool, message, original, admit).await,
+            Ok(Joined::New) => self.submit(pool, message, frame, admit).await,
             Err(error) => {
                 tracing::warn!(channel, %error, "agy steering custody held");
                 SteeringOffer::Held

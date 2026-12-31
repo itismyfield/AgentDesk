@@ -11,6 +11,7 @@ pub(super) struct Rollout {
     open: Option<String>,
     runs: BTreeMap<String, RunRecords>,
     frames: Vec<Frame>,
+    last_unmatched_user: Option<u64>,
 }
 
 struct Frame {
@@ -25,6 +26,7 @@ struct RunRecords {
     end: Option<(Range, Disposition)>,
     answer: Option<Range>,
     failed: bool,
+    aborted: bool,
 }
 
 pub(super) fn message_text(parts: &Value) -> Option<String> {
@@ -91,6 +93,8 @@ impl Rollout {
                     segment: self.open.clone(),
                     fact: receipt::Fact::rollout(line, range, hash),
                 });
+            } else {
+                self.last_unmatched_user = Some(range.0);
             }
             return Ok(());
         }
@@ -122,6 +126,7 @@ impl Rollout {
                     end: None,
                     answer: None,
                     failed: false,
+                    aborted: false,
                 },
             );
         }
@@ -137,6 +142,8 @@ impl Rollout {
             {
                 if let Some(hash) = digest(&p["item"]["content"]) {
                     run.mirrors.push(hash);
+                } else {
+                    self.last_unmatched_user = Some(range.0);
                 }
             }
             "item_completed"
@@ -147,6 +154,7 @@ impl Rollout {
                 run.answer = Some(range);
             }
             "error" | "turn_aborted" | "task_complete" => {
+                run.aborted = kind == "turn_aborted" && self.open.as_deref() == Some(turn);
                 let success = kind == "task_complete"
                     && !run.failed
                     && p["error"].is_null()
@@ -246,6 +254,38 @@ impl Rollout {
         ended: bool,
     ) -> Analysis {
         let mut analysis = Analysis::default();
+        if let Some(Idle::Codex { start, turn }) = self.closed_turn()
+            && let Some(run) = self.runs.get(&turn).filter(|run| run.aborted)
+            && let Some((end, _)) = &run.end
+            && let Some(&opening) = self.openers().get(&start)
+        {
+            for input in registrations {
+                let offset = receipt::source_offset(input);
+                let FrameHash::Digest(hash) = FrameHash::from(input.exact_frame_hash.as_str())
+                else {
+                    continue;
+                };
+                if !input.candidate
+                    || input.not_sent
+                    || !input.matches(binding)
+                    || input.ticket.owning_episode.is_some()
+                    || !input.receipts.is_empty()
+                    || !(opening..=end.0).contains(&offset)
+                    || self.last_unmatched_user.is_some_and(|at| at >= offset)
+                    || self.frames.iter().any(|f| {
+                        f.fact.range.0 >= offset && f.fact.hashes.contains(&input.exact_frame_hash)
+                    })
+                    || run.mirrors.contains(&hash)
+                {
+                    continue;
+                }
+                analysis.evidence.push(enqueued::removed(
+                    input,
+                    (offset, end.1),
+                    Disposition::WithdrawnNotExecuted,
+                ));
+            }
+        }
         for (fact, id, run) in self.bound() {
             let mut matches = registrations.iter().filter(|r| {
                 r.matches(binding)

@@ -516,6 +516,7 @@ pub enum IntakeSource {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::chat::queue) enum Arrival {
     Live,
+    Returned,
     Recovered {
         restarting: bool,
         observed: crate::services::turn_orchestrator::ClaimObservation,
@@ -589,6 +590,7 @@ async fn admit_raw(
                     restarting,
                     observed,
                 } => (restarting, Some(observed)),
+                Arrival::Returned => (true, None),
                 _ => (false, None),
             };
             let admitted = original
@@ -636,7 +638,7 @@ async fn admit_raw(
                     .load(std::sync::atomic::Ordering::Relaxed);
                 (!stopping, idle_head && !restarting)
             }
-            Arrival::Queued => (false, false),
+            Arrival::Queued | Arrival::Returned => (false, false),
         };
         #[cfg(unix)]
         if let Some(generation) = queued.filter(|_| shown && super::early_pending::eligible(raw)) {
@@ -732,6 +734,22 @@ pub async fn enqueue(
         channel,
         intervention,
         Arrival::Queued,
+        &mut None,
+    )
+    .await
+}
+
+pub async fn return_steered(
+    shared: &std::sync::Arc<SharedData>,
+    channel: ChannelId,
+    input: &Intervention,
+) -> Option<MailboxEnqueueOutcome> {
+    enqueue_ordered(
+        shared,
+        &shared.provider,
+        channel,
+        input,
+        Arrival::Returned,
         &mut None,
     )
     .await

@@ -5,6 +5,7 @@ use crate::services::agy_acp::recorded_steering;
 use crate::services::chat::queue::input_owner::restart_gate::inflight;
 use crate::services::chat::{Data, SharedData};
 use crate::services::session_host::surface_policy::uses_relay;
+use crate::services::turn_orchestrator::Intervention;
 use std::sync::Arc;
 
 pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer> {
@@ -23,7 +24,10 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer>
         )
         .await
         .ok()?;
-        offerable(live, shared).then(|| body(live, &uploads))
+        offerable(live, shared).then(|| {
+            let input = super::super::busy_queue::spec(live).into_intervention();
+            (body(live, &uploads), input)
+        })
     };
     match offer_body(shared, channel, message, live.text, content).await? {
         Queue => None,
@@ -60,7 +64,7 @@ pub async fn offer_seat(
         )
         .await;
     }
-    submit(shared, (channel, seat), pool, message, input).await
+    submit(shared, (channel, seat), pool, message, (input, None)).await
 }
 
 pub(in crate::services::chat::input) async fn submit(
@@ -68,7 +72,7 @@ pub(in crate::services::chat::input) async fn submit(
     (channel, seat): (u64, &recorded_steering::Active),
     pool: &sqlx::PgPool,
     message: u64,
-    input: String,
+    input: (String, Option<String>),
 ) -> recorded_steering::SteeringOffer {
     use crate::services::chat::queue::input_owner::target;
     let exclusive =
@@ -87,7 +91,7 @@ pub(in crate::services::chat::input) async fn submit(
             })
             .unwrap_or(false)
     };
-    seat.offer(pool, token, message, input, admit, record_joined)
+    seat.offer_original(pool, token, message, input, admit, record_joined)
         .await
 }
 
@@ -96,7 +100,7 @@ pub async fn offer_body(
     channel: u64,
     message: u64,
     text: &str,
-    content: impl Future<Output = Option<String>>,
+    content: impl Future<Output = Option<(String, Intervention)>>,
 ) -> Option<recorded_steering::SteeringOffer> {
     use recorded_steering::SteeringOffer::{Held, Queue};
     if !steerable(&shared.provider, channel) {
@@ -109,7 +113,14 @@ pub async fn offer_body(
         return Some(Held);
     };
     if let Some(seat) = recorded_steering::active(channel) {
-        return Some(offer_seat(shared, (channel, &seat), pool, message, content.await?).await);
+        let (frame, input) = content.await?;
+        let target = (channel, &*seat);
+        if shared.provider == ProviderKind::Antigravity {
+            return Some(offer_seat(shared, target, pool, message, frame).await);
+        }
+        use crate::services::chat::agy_delivery::projection::save_steering;
+        let saved = save_steering(&shared.provider, channel.into(), &frame, &input);
+        return Some(submit(shared, target, pool, message, (frame, saved)).await);
     }
     let provider = shared.provider.clone();
     Some(recorded_steering::prior_offer(pool, channel, message, provider, record_joined).await)

@@ -707,6 +707,12 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn stopped_codex_returns_only_the_missing_steer_with_its_original_pg() {
+        codex_steers_pg("stopped").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn late_injected_steer_blocks_thread_reentry_pg() {
         codex_steers_pg("retry").await;
     }
@@ -733,9 +739,10 @@ mod tests {
             case "$line" in
                 *'"initialize"'*) reply='{"agentInfo":{"name":"@agentclientprotocol/codex-acp"}}';;
                 *fixture/inject*) id=$steer; steer=; reply='{"outcome":"injected"}';;
-                *_session/steering*) [ "$1" != joined ] && { steer=$id; continue; }
+                *_session/steering*) [ "$1" != joined ] && [ "$1" != stopped ] && { steer=$id; continue; }
                     reply='{"outcome":"injected"}';;
                 *session/prompt*) prompt=$id; continue;;
+                *session/cancel*) id=$prompt; reply='{"stopReason":"cancelled"}';;
                 *) [ -n "$steer" ] && printf '{"jsonrpc":"2.0","id":%s,"result":{"outcome":"promptRequired"}}\n' "$steer"
                     id=$prompt; reply='{"stopReason":"end_turn"}';;
             esac
@@ -828,6 +835,11 @@ mod tests {
         .unwrap();
         let same = human_frame::idle("lane-user", "200", "same words");
         let turn = |id: &str| {
+            let end = if answer == "stopped" && id == "t1" {
+                "turn_aborted"
+            } else {
+                "task_complete"
+            };
             let at = chrono::Utc::now().to_rfc3339();
             let event = |payload: Value| {
                 json!({"timestamp":at,"type":"event_msg","payload":payload}).to_string() + "\n"
@@ -840,7 +852,7 @@ mod tests {
                 event(json!({"type":"task_started","turn_id":id,"root_turn_id":id})),
                 heard("opening words"),
                 heard(&same),
-                event(json!({"type":"task_complete","turn_id":id})),
+                event(json!({"type":end,"turn_id":id})),
             ]
             .concat()
         };
@@ -863,12 +875,31 @@ mod tests {
         };
         for &message in sent {
             let seat = active(channel.get()).unwrap();
+            let saved = (answer == "stopped").then(|| {
+                let mut input = chat::mailbox_ops::soft_input(
+                    message.into(),
+                    UserId::new(200),
+                    "same words".into(),
+                    Some(&json!({"human_input":{"origin_id":"original"}})),
+                    Some("discord"),
+                    Some("quoted reply".into()),
+                );
+                input.has_reply_boundary = true;
+                input.pending_uploads.push("attachment".into());
+                chat::agy_delivery::projection::save_steering(
+                    &shared.provider,
+                    channel,
+                    &same,
+                    &input,
+                )
+                .unwrap()
+            });
             let offer = |id| {
-                seat.offer(
+                seat.offer_original(
                     &pool,
                     &shared.token_hash,
                     id,
-                    same.clone(),
+                    (same.clone(), saved.clone()),
                     |act| {
                         act();
                         true
@@ -919,8 +950,22 @@ mod tests {
                 assert_eq!(offer(message).await, expected);
             }
         }
-        let finish = (json!("finish"), "finish".to_owned());
-        send(&mut controller, finish, None, ("fixture/finish", json!({}))).await;
+        if answer == "stopped" {
+            let cancel = (
+                json!({"kind":"recorded_cancel","prompt":2,"explicit":true}),
+                format!("cancel:{}", output::prompt_action(key)),
+            );
+            send(
+                &mut controller,
+                cancel,
+                None,
+                ("session/cancel", json!({"sessionId":THREAD})),
+            )
+            .await;
+        } else {
+            let finish = (json!("finish"), "finish".to_owned());
+            send(&mut controller, finish, None, ("fixture/finish", json!({}))).await;
+        }
         let prompt = poll_within(
             async || {
                 output::recorded_prompt(&dir, &header, key)
@@ -978,6 +1023,16 @@ mod tests {
             assert!(joined(first) && !joined(second));
             let waiting = [(second, "same words".to_owned())];
             assert_eq!(queue(&mailbox).await, waiting);
+        }
+        if answer == "stopped" {
+            let queues = chat::mailbox_ops::mailbox_queue_snapshots(&shared).await;
+            let item = &queues[&channel][0];
+            assert!(item.has_reply_boundary);
+            assert_eq!(item.reply_context.as_deref(), Some("quoted reply"));
+            assert_eq!(item.pending_uploads, ["attachment"]);
+            let source = &item.source_message_queued_generations[0];
+            assert_eq!(source.origin.as_deref(), Some("discord"));
+            assert_eq!(source.origin_id.as_deref(), Some("original"));
         }
         pool.close().await;
         db.drop().await;

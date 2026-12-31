@@ -40,6 +40,8 @@ use std::{future::Future, pin::Pin};
 
 #[path = "provider_exit.rs"]
 mod provider_exit;
+#[path = "stopped_inputs.rs"]
+mod stopped_inputs;
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type Owner = Arc<ChannelOwner>;
@@ -289,12 +291,24 @@ pub async fn restart_ended(
     }
 }
 
+async fn mark_returned(shared: &Arc<SharedData>, channel: ChannelId, messages: Vec<u64>) {
+    use crate::services::chat::marks::TurnViewState::Queued;
+    if messages.is_empty() {
+        return;
+    }
+    let view = &shared.turn_view_reconciler;
+    let markers = messages
+        .into_iter()
+        .map(|msg| view.native_marker(shared, channel, msg.into(), Queued));
+    futures::future::join_all(markers).await;
+    shared.owner_wake(channel);
+}
+
 async fn restart_inputs(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     nonce: &str,
 ) -> Result<HashSet<AttemptId>, String> {
-    use crate::services::chat::marks::TurnViewState::Queued;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(HashSet::new());
     };
@@ -304,8 +318,6 @@ async fn restart_inputs(
     let mailbox = shared.mailbox(channel);
     let ports = shared.native_effects();
     let inputs = ports.untold_inputs(channel, None).await?;
-    let view = &shared.turn_view_reconciler;
-    let queued = |msg: u64| view.native_marker(shared, channel, msg.into(), Queued);
     let mut markers = Vec::new();
     let result = async {
         let mut failure = None;
@@ -333,7 +345,7 @@ async fn restart_inputs(
                         .return_ended(&mailbox, id)
                         .await
                         .map_err(store_error)?;
-                    markers.extend(originals.into_iter().map(queued));
+                    markers.extend(originals);
                     continue;
                 }
                 drop(store);
@@ -373,9 +385,7 @@ async fn restart_inputs(
         failure.map_or(Ok(deferred), Err)
     }
     .await;
-    if !futures::future::join_all(markers).await.is_empty() {
-        shared.owner_wake(channel);
-    }
+    mark_returned(shared, channel, markers).await;
     result
 }
 
@@ -989,6 +999,12 @@ impl Port {
             .ok_or("native result source missing")?;
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
+        if self
+            .settle_stopped_inputs(&owner, &observed, &current, &origin, &proof)
+            .await?
+        {
+            return Ok(false);
+        }
         let mut joined = Vec::new();
         use crate::services::tui_input::human_frame::history::v2::native::Disposition::Cancelled;
         let ran = proof.disposition.ran();

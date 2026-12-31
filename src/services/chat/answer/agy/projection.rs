@@ -17,9 +17,29 @@ use crate::services::chat::{
     saturating_decrement_global_active, schedule_deferred_idle_queue_kickoff,
 };
 use crate::services::tui_o::cutover::with_boot_channels;
-use crate::services::turn_orchestrator::QueuePersistenceContext;
+use crate::services::turn_orchestrator::{
+    PendingQueueItem, QueuePersistenceContext, pending_queue_item_to_intervention,
+};
 
 pub struct AgyProjection(pub Arc<SharedData>);
+
+pub fn save_steering(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    frame: &str,
+    input: &crate::services::turn_orchestrator::Intervention,
+) -> Option<String> {
+    use crate::services::chat::queue::input_owner::ingress::original;
+    let item = original(provider, channel, None, input).ok()?.item;
+    serde_json::to_string(&(frame, item)).ok()
+}
+
+fn original(saved: String) -> (String, Option<PendingQueueItem>) {
+    match serde_json::from_str::<(String, PendingQueueItem)>(&saved) {
+        Ok((frame, input)) => (frame, Some(input)),
+        Err(_) => (saved, None),
+    }
+}
 
 impl AgyProjection {
     async fn landed(
@@ -45,25 +65,41 @@ impl AgyProjection {
         channel: impl Into<ChannelId>,
         message: u64,
         framed: &str,
+        saved: Option<PendingQueueItem>,
     ) -> Result<bool, String> {
-        use crate::services::chat::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
+        use crate::services::chat::mailbox_ops::soft_input;
+        use crate::services::chat::queue::input_owner::ingress::return_steered;
         use crate::services::chat::runtime_store::dispatched;
         use crate::services::turn_orchestrator::EnqueueRefusalReason::{
             ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
         };
         let shared = &self.0;
-        let Some((author, body)) = crate::services::tui_input::human_frame::author_and_body(framed)
-        else {
-            return Ok(false);
-        };
-        let (id, author_id) = (message.into(), author.into());
-        let mut input = soft_input(id, author_id, body.into(), None, None, None);
-        let settings = shared.settings.read().await;
-        input.author_is_bot = settings.allowed_bot_ids.contains(&author.get());
-        drop(settings);
         let (provider, channel) = (&shared.provider, channel.into());
+        let id = message.into();
+        let input = if let Some(item) = saved {
+            if item.message_id != message || item.channel_id != Some(channel.get()) {
+                return Ok(false);
+            }
+            pending_queue_item_to_intervention(item, std::time::SystemTime::now(), Instant::now())
+        } else {
+            let Some((author, body)) =
+                crate::services::tui_input::human_frame::author_and_body(framed)
+            else {
+                return Ok(false);
+            };
+            let mut input = soft_input(id, author.into(), body.into(), None, Some("discord"), None);
+            input.author_is_bot = shared
+                .settings
+                .read()
+                .await
+                .allowed_bot_ids
+                .contains(&author.get());
+            input
+        };
         dispatched::return_to_queue(provider, channel, id)?;
-        let outcome = mailbox_enqueue_intervention(shared, provider, channel, input).await;
+        let outcome = return_steered(shared, channel, &input)
+            .await
+            .ok_or("input owner unavailable")?;
         if let Some(error) = outcome.persistence_error {
             return Err(error);
         }
@@ -79,10 +115,14 @@ impl AgyProjection {
         pool: &sqlx::PgPool,
         prompt: &RecordedPrompt,
         message: u64,
-        framed: &str,
+        saved: String,
     ) -> Result<bool, String> {
         let (key, execution) = prompt.ownership();
-        if !self.requeue(key.destination, message, framed).await? {
+        let (frame, input) = original(saved);
+        if !self
+            .requeue(key.destination, message, &frame, input)
+            .await?
+        {
             return Ok(false);
         }
         let retracted = steering::retract(pool, key, execution, message).await;
@@ -216,37 +256,38 @@ impl Projection for AgyProjection {
         let ((key, execution), completed) = (prompt.ownership(), prompt.completed());
         let pool = self.0.pg_pool.as_ref();
         let pool = pool.ok_or("agy steering pool is missing")?;
-        let members = steering::members(pool, key, execution).await;
-        let mut members = members.map_err(|error| error.to_string())?;
-        for (message, text) in &prompt.declined {
-            if members.contains(&message.to_string())
-                && self.give_back(pool, prompt, *message, text).await?
-            {
-                members.retain(|id| *id != message.to_string());
-            }
-        }
-        let member = |id: &u64| members.contains(&id.to_string());
-        let mut joined: BTreeSet<u64> = prompt.steered.iter().copied().filter(member).collect();
-        let streams = self.0.provider != ProviderKind::Antigravity;
-        let mut unread = streams && !completed && !joined.is_empty();
+        let members: BTreeMap<_, _> = steering::screen_inputs(pool, key, execution)
+            .await
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .collect();
         let mut sent = prompt.unproven.clone();
-        sent.retain(|id, _| member(id));
-        joined.extend(sent.keys());
-        let refused = joined.len() < members.len();
+        sent.retain(|id, _| members.contains_key(id));
         let landed = match sent.is_empty() {
             true => None,
             false => self.landed(prompt, &sent).await,
         };
-        for (message, text) in &sent {
-            if landed.as_ref().is_some_and(|ids| ids.contains(message)) {
+        let cancelled =
+            prompt.interruption() == Some(crate::services::turn_summary_line::Outcome::Cancelled);
+        let mut joined = BTreeSet::new();
+        let (mut refused, mut unread) = (false, false);
+        for (message, saved) in members {
+            let sent = sent.contains_key(&message);
+            let missing = sent && landed.as_ref().is_some_and(|ids| !ids.contains(&message));
+            if (prompt.declined.contains_key(&message) || (completed || cancelled) && missing)
+                && self.give_back(pool, prompt, message, saved).await?
+            {
                 continue;
             }
-            if completed && landed.is_some() && self.give_back(pool, prompt, *message, text).await?
-            {
-                joined.remove(message);
+            if sent {
+                unread |= landed.is_none() || missing;
+            } else if prompt.steered.contains(&message) {
+                unread |= !completed && self.0.provider != ProviderKind::Antigravity;
             } else {
-                unread = true;
+                refused = true;
+                continue;
             }
+            joined.insert(message);
         }
         Ok(SteeredInputs {
             joined,
@@ -389,10 +430,11 @@ impl Projection for AgyProjection {
                 .await
                 .map_err(|error| error.to_string())?;
             let mut failure = None;
-            for (message, original) in originals {
+            for (message, saved) in originals {
                 if !steered.contains(&message) {
                     continue;
                 }
+                let (original, _) = original(saved);
                 let (body, input) = if let Some((author, text)) = author_and_body(&original) {
                     let bot = self
                         .0

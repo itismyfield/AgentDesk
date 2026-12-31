@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::services::claude::hosted_unanswered_stop;
+use crate::services::claude_tui::composer_lock::with_composer_mutation_lock;
 use crate::services::claude_tui::host_input::{HostedPane, InputRun};
 
 const PUT_BACK: Duration = Duration::from_millis(500);
@@ -20,9 +21,22 @@ pub(crate) fn clear_put_back(
     transcript: &str,
     submitted_at: chrono::DateTime<chrono::Utc>,
 ) -> Option<InputRun> {
-    crate::services::claude_tui::composer_lock::with_composer_mutation_lock(logical, || {
+    with_composer_mutation_lock(logical, || {
         put_back(transcript, submitted_at).then(|| target.empty_composer())
     })
+}
+
+pub async fn with_restored_composer<T: Send + 'static>(
+    logical: String,
+    action: impl Future<Output = Result<T, String>> + Send + 'static,
+) -> Result<T, String> {
+    tokio::time::sleep(PUT_BACK).await;
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        with_composer_mutation_lock(&logical, || runtime.block_on(action))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub fn spawn(

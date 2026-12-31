@@ -2617,6 +2617,135 @@ fn a_stop_identifies_the_unanswered_joined_post_once_pg() {
 }
 
 #[test]
+fn stopped_turn_returns_only_unread_joined_posts_in_order_pg() {
+    use crate::services::hosted_admission::{Admission, force_for_test};
+    crate::config::snapshot_reader_support::isolated(|| {
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().canonicalize().unwrap();
+        let rig = SessionFixture::start();
+        let _registry = rig.register();
+        let install = rig.thread_installer();
+        let stop = root.join("admission-stop");
+        let _admission = force_for_test(Admission::new(true, Some(stop.clone())));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(move || {
+                install();
+                std::mem::forget(force_for_test(Admission::new(true, Some(stop.clone()))));
+            })
+            .build()
+            .unwrap()
+            .block_on(async {
+                let db = TestPostgresDb::create().await;
+                let pool = db.connect_and_migrate().await;
+                for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+                    stopped_joined(&pool, &root, &rig, provider).await;
+                }
+                pool.close().await;
+                db.drop().await;
+            });
+    });
+}
+
+async fn stopped_joined(
+    pool: &sqlx::PgPool,
+    root: &Path,
+    rig: &SessionFixture,
+    provider: ProviderKind,
+) {
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+    use crate::services::turn_orchestrator::{
+        native_settlement::NativeControlResult::InterruptAccepted,
+        queued_head::root_test_support::queue,
+    };
+    let codex = provider == ProviderKind::Codex;
+    let channel = crate::test_support::synthetic_channel_id() * 10;
+    let shared = receipt_boot(pool, root, provider, 1, channel).await;
+    let discord = MockDiscord::channel_with_first_post_error(channel, false).await;
+    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
+    let (f, id, owner) = if codex {
+        registered_primary(&shared, root, channel, "dlg:stopped").await
+    } else {
+        let (target, _hosts) = running_fixture(pool, &shared, rig, channel, "fixture", None).await;
+        effect_fixture_with_context(
+            &shared,
+            &root.join("runtime/stop.json"),
+            channel,
+            channel + 1,
+            true,
+            target,
+            Some(b2b_context(channel, channel + 1).stored()),
+        )
+        .await
+    };
+    let mut source = f.ticket.source.clone().unwrap();
+    let mut file = if codex {
+        let mut file = File::create(&source.transcript).unwrap();
+        codex_prompt(&mut file, &source.session_id, 1_796_439_600_250);
+        file
+    } else {
+        primary_rows(&f, false)
+    };
+    source.offset = file.metadata().unwrap().len();
+    for (n, body) in [(2, "already read"), (3, "first unread"), (4, "last unread")] {
+        let (attempt, key) =
+            reserve_receipt(&shared, channel, channel + n, &source, body, false).await;
+        r3_keyed(&shared, channel, &attempt, &key).await;
+        if n == 2 {
+            busy_rows(&mut file, codex, n, body);
+        } else if !codex {
+            let row = json!({"type":"queue-operation","operation":"enqueue","sessionId":"native","content":body});
+            writeln!(file, "{row}").unwrap();
+        }
+    }
+    let turn = stop_before_receipt(&shared, &f, &owner, &id, InterruptAccepted).await;
+    let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}")), true);
+    native_poll(&mut capture, &shared).await;
+    let interrupt = if codex {
+        codex_event("turn_aborted", "one")
+    } else {
+        let row = json!({"type":"queue-operation","operation":"popAll","sessionId":"native"});
+        writeln!(file, "{row}").unwrap();
+        user("interrupt", "[Request interrupted by user]")
+    };
+    writeln!(file, "{interrupt}").unwrap();
+    let mailbox = shared.mailbox(turn.channel_id);
+    let expected = [
+        (channel + 3, "first unread".to_owned()),
+        (channel + 4, "last unread".to_owned()),
+    ];
+    poll_within(
+        async || {
+            native_poll(&mut capture, &shared).await;
+            let waiting = queue(&mailbox).await;
+            let sent = discord.successful_requests_for(channel);
+            (waiting == expected
+                && sent
+                    .iter()
+                    .any(|r| r.contains("already read") && r.contains("다시 보내기")))
+            .then_some(())
+            .ok_or_else(|| format!("waiting {waiting:?}, notices {sent:?}"))
+        },
+        WAIT_CAP,
+        "only unread inputs return on stop",
+    )
+    .await
+    .unwrap();
+    native_poll(&mut capture, &shared).await;
+    assert_eq!(queue(&mailbox).await, expected);
+    assert!(
+        !discord
+            .successful_requests_for(channel)
+            .iter()
+            .any(|r| r.starts_with("POST ")
+                && (r.contains("unread") || r.contains("시작 전에 취소했어요")))
+    );
+}
+
+#[test]
 fn codex_stop_after_an_answer_identifies_only_the_two_new_posts_pg() {
     notice_case(NoticeCase::CodexStop);
 }
