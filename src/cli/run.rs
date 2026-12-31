@@ -311,6 +311,12 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 topic.as_deref(),
                 guild_id.as_deref(),
             )),
+            super::args::DiscordAction::ChannelTopic { channel_id, topic } => {
+                super::direct::run_async(super::direct::cmd_discord_channel_topic(
+                    channel_id.get(),
+                    &topic,
+                ))
+            }
             super::args::DiscordAction::ThreadCreate {
                 parent_channel_id,
                 name,

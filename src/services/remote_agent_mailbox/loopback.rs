@@ -154,10 +154,10 @@ async fn register(client: &reqwest::Client, mailbox: &Mailbox, wake: &Wake) -> W
         return WakeResult::Rejected;
     }
     let mut request = client.post(format!("http://{}/requests", mailbox.register));
+    if wake.direct {
+        request = request.header("x-mailbox-direct", "1");
+    }
     if remote_agents::is_pull(&wake.service) {
-        if wake.direct {
-            request = request.header("x-mailbox-direct", "1");
-        }
         request = request.header("x-mailbox-deadline-ms", wake.deadline_at.timestamp_millis());
     }
     let result = request

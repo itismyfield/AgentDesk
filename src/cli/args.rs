@@ -212,6 +212,12 @@ pub(crate) enum DiscordAction {
         #[arg(long)]
         guild_id: Option<String>,
     },
+    #[command(about = "Update and verify a registered channel's topic")]
+    ChannelTopic {
+        channel_id: std::num::NonZeroU64,
+        #[arg(long)]
+        topic: String,
+    },
     /// Create a thread under a text/news channel or a post under a forum/media
     /// channel. Cross-process safe and idempotent by (parent, normalized name)
     /// across active and archived public threads.

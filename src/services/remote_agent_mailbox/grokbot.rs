@@ -25,7 +25,7 @@ fn invocation(id: Uuid, agent: &str, question: Option<&Wake>) -> (Command, Optio
     let prompt = question.map(|wake| {
         let text = &wake.text;
         let prefix = if wake.direct {
-            ""
+            "답은 Discord 채널에 그대로 올라간다. 첫 줄에 결론을 쓰고 짧은 문단과 목록으로 1,500자 안쪽으로 답한다. 표와 HTML은 쓰지 않는다.\n"
         } else {
             "찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다\n"
         };

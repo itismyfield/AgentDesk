@@ -714,6 +714,45 @@ async fn create_discord_channel(
     Ok(())
 }
 
+pub(crate) async fn cmd_discord_channel_topic(id: u64, topic: &str) -> Result<(), String> {
+    let state = build_app_state(true).await?;
+    let guild = resolve_guild_id(&state, None)?;
+    let http = command_http_for_cli(&state).await?;
+    let channel = poise::serenity_prelude::ChannelId::new(id);
+    let read = || async {
+        http.get_channel(channel)
+            .await
+            .map_err(|err| err.to_string())?
+            .guild()
+            .filter(|c| c.guild_id == guild && c.id == channel)
+            .ok_or_else(|| "channel outside configured guild".to_string())
+    };
+    let current = read().await?;
+    if !state
+        .config
+        .remote_agents
+        .bindings
+        .iter()
+        .any(|binding| binding.channel_id == id)
+        && crate::services::chat::settings::direct_role_binding(
+            crate::domain::ids::ChannelId::new(id),
+            Some(&current.name),
+        )
+        .is_none()
+    {
+        return Err("channel not registered".into());
+    }
+    http.edit_channel(channel, &json!({"topic": topic}), None)
+        .await
+        .map_err(|err| err.to_string())?;
+    let updated = read().await?;
+    if updated.topic.as_deref().unwrap_or_default() != topic {
+        return Err("channel topic verification failed".into());
+    }
+    print_json(&json!({"id": id.to_string(), "topic": updated.topic}));
+    Ok(())
+}
+
 pub(crate) async fn cmd_discord_thread_create(
     parent_channel_id: &str,
     name: &str,
