@@ -336,6 +336,52 @@ async fn screen_input_requires_the_target_host_before_custody_pg() {
     assert!(claim().await.unwrap().is_none());
     drop(mode);
     let _stream = ParentMode::set(8486031, Mode::Stream);
+    let publish = async |claude: &str| {
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "agents": [{"id":"worker-agent","name":"fixture","channels":{
+                "claude":{"id":claude,"runtime":"tui"},
+                "codex":{"id":"8486034","runtime":"tui"},
+                "antigravity":{"id":"8486035","runtime":"tui"}}}],
+            "tui_o":{"writer":{"all_tui":true}}
+        }))
+        .unwrap();
+        let known = {
+            use crate::services::cluster::intake_worker_capabilities as worker;
+            use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
+            let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+            worker::capabilities_with_runtime_state(&serde_json::Value::Null)["intake_worker"]
+                ["known_channels"]
+                .clone()
+        };
+        assert_eq!(
+            known,
+            serde_json::json!({claude:"claude","8486034":"codex","8486035":"antigravity"})
+        );
+        sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{intake_worker,known_channels}',$2) WHERE instance_id=$1")
+            .bind(TARGET).bind(known).execute(&f.pool).await.unwrap();
+    };
+    publish("8486033").await;
+    let thread = crate::domain::channel::ChannelInfo::thread_for_test(8486032, 8486031);
+    assert!(crate::services::tui_o::cutover::record_thread_child(
+        &thread
+    ));
+    let mut in_thread = home_input("8486032");
+    in_thread.policy_channel_id = &f.channel;
+    for input in [&ctx, &in_thread] {
+        assert_eq!(
+            try_route_intake(&f.pool, input).await,
+            IntakeRouterDecision::Blocked {
+                reason: IntakeBlockedReason::ChannelUnknown {
+                    target_instance_id: TARGET.into()
+                }
+            }
+        );
+    }
+    assert!(claim().await.unwrap().is_none());
+    publish("8486031").await;
+    let threaded = forwarded(&f, &in_thread).await;
+    assert_eq!(claim().await.unwrap().map(|input| input.id), Some(threaded));
     let pending = forwarded(&f, &ctx).await;
     assert_eq!(row(&f, pending).await.1, TARGET);
     assert_eq!(claim().await.unwrap().map(|input| input.id), Some(pending));

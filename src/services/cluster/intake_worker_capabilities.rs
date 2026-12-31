@@ -230,6 +230,7 @@ fn screen_channels(tools: &Value) -> BTreeMap<u64, Vec<String>> {
 }
 
 pub fn capabilities_with_runtime_state(base: &Value) -> Value {
+    use crate::services::session_host::surface_policy::KNOWN_CHANNELS;
     let mut capabilities = base.as_object().cloned().unwrap_or_default();
     capabilities.remove(RUNNING_BUILD_KEY);
     super::readiness::publish(&mut capabilities);
@@ -273,6 +274,7 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
             "providers": providers,
             "features": features,
             "screen_channels": screens,
+            "known_channels": KNOWN_CHANNELS.get().and_then(|read| read()),
         }),
     );
     let owner = ROUTING_OWNER.read().unwrap_or_else(|e| e.into_inner());

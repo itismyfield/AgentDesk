@@ -1,9 +1,0 @@
-adk-chat services::chat::watch::supervisor::tests::notice_tests::constant_unknown_is_successfully_noticed_once_through_3661_seconds | removed | #13121 같은 원인에 한 번만 알리는 동작은 unknown_for_a_minute_notices_once_per_cause_spell에서 확인
-adk-chat services::chat::queue_marker::tests::regression_4049_stale_dispatch_drain_generation_preserves_newer_queued_state | removed | #13121 다른 세대의 표시 보존은 queued_cancel_ignores_nonmatching_generation과 중복
-adk-chat services::chat::queue_marker::tests::dispatch_and_kickoff_promote_head_then_drain_only_matching_merged_generations | removed | #13121 머리 승격과 세대별 정리를 따로 검증하며 내부 반응 순서 고정은 6범주 밖
-adk-chat services::chat::queue_marker::tests::regression_4049_merged_non_anchor_cancel_cleans_persisted_state | removed | #13121 병합 항목 표시 정리는 세대별 소유자 정리 시험과 중복
-adk-chat services::chat::shared_state::restart_lifecycle_tests::check_deferred_restart_fresh_token_decrements_once_without_exit | removed | #13121 시험 전용 재시작 함수 제거, 실제 폴러의 단일 차감 시험 유지
-adk-chat services::chat::marks::intake_tests::http_reaction_opt_in_is_instance_local_and_defaults_off | removed | #13121 6범주 밖, 시험용 스위치의 내부 값만 비교
-adk-chat services::chat::zombie_foreground_release::tests::verdict_labels_are_stable_for_operator_logs | removed | #13121 6범주 밖, 로그 문자열만 비교
-adk-chat services::chat::actions::tui_passthrough::tests::compact_readiness_timeout_explains_how_to_retry | removed | #13121 6범주 밖, 시간 초과 안내 문구만 비교
-adk-chat services::chat::actions::tuimode::the_refusal_names_the_mode_that_runs_here | removed | #13121 6범주 밖, 비유닉스 거절 문구만 비교
