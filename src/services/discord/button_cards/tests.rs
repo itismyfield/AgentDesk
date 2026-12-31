@@ -2852,7 +2852,7 @@ fn codex_permission_buttons_answer_the_waiting_hook_once_pg() {
             }
             if outcome == "cancel" {
                 hook.kill().await.unwrap();
-                desk.closed_with(1, "실행하지 않았어요.").await;
+                desk.closed_with(1, "카드 대기가 끝났어요.").await;
                 assert!(!desk.press(1, &card, 0).await);
             } else {
                 let expires = matches!(outcome, "expire" | "finish");
@@ -2875,10 +2875,10 @@ fn codex_permission_buttons_answer_the_waiting_hook_once_pg() {
                 .to_string();
                 let stdout = String::from_utf8(output.stdout).unwrap();
                 assert_eq!(stdout.matches(&reply).count(), 1, "{stdout}");
-                let closed = if expires {
-                    "Codex가 답을 받지 못하고 끝나 실행하지 않았어요."
-                } else {
-                    "접수"
+                let closed = match outcome {
+                    "finish" => "Codex가 답을 받지 못하고 끝나 실행하지 않았어요.",
+                    "expire" => "카드 대기가 끝났어요.",
+                    _ => "접수",
                 };
                 desk.closed_with(1, closed).await;
                 assert!(!desk.press(1, &card, 0).await);

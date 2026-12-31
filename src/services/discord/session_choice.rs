@@ -610,8 +610,6 @@ impl SharedData {
                 .is_some_and(|turn| turn.execution_nonce == nonce)
         {
             crate::services::turn_summary_line::CANCELLED_MARK
-        } else if self.provider == ProviderKind::Codex {
-            CODEX_UNANSWERED
         } else {
             DISCONNECTED
         }
@@ -1879,6 +1877,11 @@ impl Worker {
                     _ if row.card.prompt.missing_start => "시작 대기가 끝났어요.",
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
                     (.., State::Sending) => DELIVERY_UNKNOWN,
+                    _ if self.provider == ProviderKind::Codex
+                        && row.card.hook().is_some_and(hook_server::permission_stopped) =>
+                    {
+                        CODEX_UNANSWERED
+                    }
                     _ if row.card.hook().is_some() => {
                         self.shared
                             .permission_hook_end(self.channel.into(), &row.card.nonce)
