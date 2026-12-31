@@ -448,7 +448,9 @@ pub(super) fn check_credential_permissions(cfg: &config::Config) -> Check {
         bots.sort_unstable();
         for bot_name in bots {
             let label = match bot_name.as_str() {
-                "provider" | "provider_2" => "discord_provider_token",
+                name if config::DiscordConfig::PROVIDER_SLOTS.contains(&name) => {
+                    "discord_provider_token"
+                }
                 "command" => "discord_command_token",
                 "notify" => "discord_notify_token",
                 _ => "discord_bot_token",
