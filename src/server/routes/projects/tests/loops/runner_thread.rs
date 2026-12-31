@@ -425,7 +425,8 @@ IFS= read -r request && printf '%s\n' "$request" >> "$0.started"
     if !matches!(fault, Some(StartFault::Adapter)) {
         program(
             "acp-agents/node_modules/.bin/claude-agent-acp",
-            r#"exec "$CLAUDE_CODE_EXECUTABLE""#,
+            r#"printf 'start\n' >> "$CLAUDE_CODE_EXECUTABLE.invoked"
+exec "$CLAUDE_CODE_EXECUTABLE""#,
         );
     }
     crate::services::agy_acp::CLAUDE_CLI
@@ -573,6 +574,7 @@ async fn resume_thread(fault: Option<StartFault>) {
         assert_eq!(card["item"]["status"], "failed");
         assert_eq!(card["item"]["waiting"]["text"], why);
         assert_eq!(world.runs(&item).await.len(), 2);
+        assert!(!root.join("claude.invoked").try_exists().unwrap());
         assert!(!root.join("claude.started").try_exists().unwrap());
         let mailbox = shared.mailbox(child.into());
         assert!(
@@ -617,7 +619,15 @@ async fn resume_thread(fault: Option<StartFault>) {
                 .count(),
             1
         );
+        assert!(
+            chat::queue::waiting_inputs::list_waiting_inputs(&shared.mailbox(child.into()))
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
+    let invoked = std::fs::read_to_string(root.join("claude.invoked")).unwrap();
+    assert_eq!(invoked.lines().count(), 1);
     writer.stop_and_join().await.unwrap();
     world.site.close().await;
 }
@@ -654,8 +664,9 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
     let received = match received {
         Ok(request) => request,
         Err(error) => {
+            let invoked = root.join("claude.invoked").try_exists().unwrap();
             panic!(
-                "{error}, state={}, outcome={}, reason={}",
+                "{error}, Claude adapter invoked={invoked}, state={}, outcome={}, reason={}",
                 run["state"], run["outcome"], run["evidence"]["error"]
             )
         }
