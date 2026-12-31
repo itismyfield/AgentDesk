@@ -135,7 +135,6 @@ async fn ensure_channel_read_allowed(
     message_read_channel_ids: &[NonZeroU64],
 ) -> AppResult<()> {
     if (read.mapped)(channel_id, None)
-        || (read.remote)(channel_id)
         || message_read_channel_ids
             .iter()
             .any(|id| id.get() == channel_id.get())
@@ -251,6 +250,15 @@ fn remote_read_operator(
         })
 }
 
+fn remote_read_ids(
+    config: &crate::config::remote_agents::RemoteAgentsConfig,
+) -> impl Iterator<Item = NonZeroU64> {
+    config
+        .bindings
+        .iter()
+        .filter_map(|binding| NonZeroU64::new(binding.channel_id))
+}
+
 pub async fn channel_messages(
     State(state): State<AppState>,
     Path(channel_id_raw): Path<String>,
@@ -261,11 +269,15 @@ pub async fn channel_messages(
     let remote = remote_read_operator(principal.as_ref().map(|p| &p.0), dashboard.is_some());
     let channel_id = parse_channel_id(&channel_id_raw)?;
     let config = crate::config::snapshot().unwrap_or(state.config);
+    let mut allowed = config.discord.message_read_channel_ids.clone();
+    if remote {
+        allowed.extend(remote_read_ids(&config.remote_agents));
+    }
     read_channel_messages(
-        &DiscordRead::live(&discord_api_base_url(), remote),
+        &DiscordRead::live(&discord_api_base_url()),
         channel_id,
         &params,
-        &config.discord.message_read_channel_ids,
+        &allowed,
     )
     .await
 }
@@ -274,11 +286,17 @@ pub(crate) async fn read_channel_messages_direct(
     channel_id: &str,
     params: &MessagesQuery,
 ) -> AppResult<Reply> {
+    let channel_id = parse_channel_id(channel_id)?;
+    let config = crate::config::runtime_config_optional();
+    let allowed: Vec<_> = config
+        .iter()
+        .flat_map(|c| remote_read_ids(&c.remote_agents))
+        .collect();
     read_channel_messages(
-        &DiscordRead::live(&discord_api_base_url(), true),
-        parse_channel_id(channel_id)?,
+        &DiscordRead::live(&discord_api_base_url()),
+        channel_id,
         params,
-        &[],
+        &allowed,
     )
     .await
 }
@@ -288,21 +306,15 @@ struct DiscordRead<'a> {
     deadline: Duration,
     token: fn() -> Option<String>,
     mapped: fn(ChannelId, Option<&str>) -> bool,
-    remote: fn(ChannelId) -> bool,
 }
 
 impl<'a> DiscordRead<'a> {
-    fn live(api_base: &'a str, remote: bool) -> Self {
+    fn live(api_base: &'a str) -> Self {
         Self {
             api_base,
             deadline: Duration::from_secs(10),
             token: live_command_token,
             mapped: live_role_mapped,
-            remote: if remote {
-                |channel| crate::config::remote_agents::binding(channel.get()).is_some()
-            } else {
-                |_| false
-            },
         }
     }
 }
@@ -490,7 +502,7 @@ pub async fn channel_info(
 ) -> AppResult<Json<DiscordChannelInfo>> {
     let channel_id = parse_channel_id(&channel_id_raw)?;
     let base = discord_api_base_url();
-    ensure_channel_read_allowed(&DiscordRead::live(&base, false), channel_id, &[]).await?;
+    ensure_channel_read_allowed(&DiscordRead::live(&base), channel_id, &[]).await?;
 
     let token = live_command_token().ok_or_else(token_missing)?;
     let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
@@ -547,7 +559,6 @@ mod tests {
             deadline: Duration::from_millis(deadline_ms),
             token: || Some("token".to_string()),
             mapped: |id, _| id.get() == 22,
-            remote: |_| false,
         };
         let query = MessagesQuery {
             limit: None,
@@ -822,7 +833,6 @@ mod tests {
             deadline: Duration::from_secs(3),
             token: || Some("token".into()),
             mapped: |_, _| false,
-            remote: |_| false,
         };
         let error = ensure_channel_read_allowed(&read, ChannelId::new(11), &[])
             .await
@@ -843,7 +853,6 @@ mod tests {
             deadline: Duration::from_secs(3),
             token: || Some("token".into()),
             mapped: |_, _| true,
-            remote: |_| false,
         };
         for (before, after, invalid) in [
             ("abc", "", "before"),
@@ -935,10 +944,16 @@ mod tests {
             deadline: Duration::from_secs(5),
             token: || Some("token".to_string()),
             mapped: |_, _| false,
-            remote: |channel| channel.get() == 789,
         };
-        let config: crate::config::DiscordConfig =
+        let mut config: crate::config::DiscordConfig =
             serde_yaml::from_str("message_read_channel_ids: [123]").unwrap();
+        let remote = serde_yaml::from_str(
+            "bindings: [{channel_id: 789, ingress_bot_user_id: 1, service: pilot}]",
+        )
+        .unwrap();
+        config
+            .message_read_channel_ids
+            .extend(remote_read_ids(&remote));
         let query = MessagesQuery {
             limit: None,
             before: None,
