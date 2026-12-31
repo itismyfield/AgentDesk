@@ -1546,6 +1546,8 @@ impl Worker {
                 .bind(self.channel.to_string()).bind(question).execute(&self.pool).await?;
             }
             shared_config::insert_choice(&self.pool, nonce, &serde_json::to_string(card)?).await?;
+            super::button_cards::auto::advance(&self.pool, self.channel, chrono::Utc::now())
+                .await?;
             self.posting = None;
         }
         let mut row = Row::load(&self.pool, nonce).await?;

@@ -39,20 +39,20 @@ channel is not adopted:
 - `<runtime_root>/o_store/<channel>` does not exist.
 
 For the fresh Claude canary, start with no transcript bound to the channel. Keep it quiet while
-applying the configuration. Other channels may keep working through the managed restarts.
+applying the configuration. Other channels may keep working during live writer reconciliation; use the managed restart path for settings that require it.
 
 ## 2. Apply
 
 1. Register the Claude TUI binding in `agentdesk.yaml` on every node. Keep the default writer
    selection or include every TUI binding's channel ID in `tui_o.writer.channels`. Keep
    `tui_o.writer.late_adopt` enabled. All nodes must carry the same bindings and writer selection.
-   Saving the file marks the change as restart-required.
+   The writer membership is live: wait for the changed input channels to become idle and the new policy to be applied.
    Separately select this channel in `tui_o.turn.channels`, keeping `tui_o.turn.all_owned: false`
    for the single-channel run. Its default is an empty list with `all_owned` unset, which selects
    every owned channel, so a single-channel run must name the channel and set `all_owned: false`. Verify the effective boot selection on every producer
    (`TurnConfig` in `src/services/tui_o/turn_mode.rs`).
-2. Restart the gateway node through the managed restart path. The new list applies at boot only.
-3. Restart any standby or runner node the same way, so no node keeps the old list.
+2. If transcript turn selection or another restart-required setting changed, use the managed restart path on the gateway node. A writer-list change alone does not require a restart.
+3. Apply and verify the same effective selection on each standby or runner node; restart through the managed path only where needed for restart-required settings.
 4. Verify the O home owns the gateway lease, then send one marked Discord prompt (§5). The first
    prompt creates the transcript binding. The writer can adopt the new binding before any
    body is sent. Confirm the binding and the writer's `init` (§3) before sending another prompt.
@@ -61,8 +61,7 @@ Every TUI channel is selected by default: `tui_o.writer.all_tui` unset with `tui
 empty or absent selects them all, as does `all_tui: true`; a file with `all_tui: true` and a list
 refuses to load, and `all_tui: false` with no list refuses startup while any TUI binding exists. Every binding in
 `agents[].channels` that resolves to a Claude or Codex TUI is selected and the rest are skipped.
-Apply the same file on every node, then use managed restarts. The selection is taken from
-`agents[].channels` at boot. A selected channel still has to pass the adoption checks in §1 or
+Apply the same file on every node. Writer selection is taken from the validated bindings and reconciled live when the affected input channels are idle. A selected channel still has to pass the adoption checks in §1 or
 §3.1.
 
 Every node must keep an adopted channel selected for as long as it exists. If a non-empty list
@@ -77,9 +76,11 @@ If a node logs `[tui_o] committed channel missing from writer selection` and `/a
 
 1. Put the channel back in the selection (the list, or a TUI binding under `all_tui`) on every
    node, so every node selects the same set again. Do not delete its store.
-2. Restart the standby and runner nodes first, then the home, through the managed path. Restarting
-   a standby while its list still lacks the channel refuses its startup.
-3. After the restart the reason is gone and the log line does not repeat.
+2. Wait for each node to reconcile the corrected selection. Do not restart a standby with a list that still leaves its TUI bindings uncovered.
+3. Verify the effective selection; if reconciliation cannot apply the policy, it keeps the previous selection.
+4. A `tui_o:selection_missing:<channel>` reason that is already raised stays until that process
+   exits, even after the selection is corrected. Once every node has the corrected selection, do a
+   managed restart of the node that reports it and confirm that the reason is gone.
 
 A startup refused with `o_store: channel <id> is not registered` or `is not TUI` means a committed
 channel lost its TUI binding. Restore the binding; do not delete the store to get past it.
@@ -148,7 +149,7 @@ log. If either fails, stop the expansion; neither may be skipped.
 2. Selection (F5): compare writer and turn selections, channel bindings, channel and agent
    `o_home` values and `cluster.gateway_preferred_instance_id` across nodes. Check each node's local
    `cluster.instance_id` and the home relationship; local IDs need not be identical. Refuse the deploy if any node's list drops a channel
-   another node selects. After the restart, every channel with `<runtime_root>/o_store/<channel>/init`
+   another node selects. After reconciliation, and after a managed restart of any node that already raised the reason, every channel with `<runtime_root>/o_store/<channel>/init`
    on the O home must still be in its selection: the home has no `tui_o:selection_missing` reason.
 
 Confirm as in §3. For historical adoption the channel's `init` lists `delivery_start` at the

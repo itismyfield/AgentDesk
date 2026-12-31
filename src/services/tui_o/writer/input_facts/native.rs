@@ -142,12 +142,7 @@ pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)
         "queue-operation" if value["operation"] == "remove" && value.get("reason").is_none() => {
             ("remove", exact_body(&value["content"])?)
         }
-        "attachment"
-            if value["attachment"]["type"] == "queued_command"
-                && value["attachment"]["commandMode"] == "prompt"
-                && (value["attachment"]["origin"]["kind"] == "human"
-                    || value["attachment"].get("origin").is_none()) =>
-        {
+        "attachment" if record.queued_prompt() => {
             ("command", exact_body(&value["attachment"]["prompt"])?)
         }
         _ => return None,

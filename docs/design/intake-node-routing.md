@@ -2,6 +2,11 @@
 <!-- doc-path-refs: removed src/services/chat/turn_bridge/mod.rs -->
 # Intake-Message Routing to Worker Nodes — Design
 
+The operator CLI described in this historical design was not implemented. The current
+`agentdesk cluster` subcommand is `join`; the routing policy is reported by
+`GET /api/health/detail` under `intake_routing`. Names of the proposed row-recovery
+commands below describe design transitions, not commands an operator can run.
+
 > Status: **Draft v5** — codex-reviewed (rounds 1 + 2 + 3 + 4),
 > addressing same-target no-op message drop, family-attempt cap
 > enforcement, post-accept retry transition, and stale post-accept
@@ -1305,7 +1310,7 @@ depend on 2-pre.3 specifically — it can ship in parallel with
 ### Phase 5 — Leader hook in `enforce` mode + ops surface
 - Flip `cluster.intake_routing.mode` to `enforce` after Phase 4
   observation. (Config-only change; no code change.)
-- Add operator CLI (`agentdesk cluster intake_routing <subcmd>`):
+- Historical proposal for an operator CLI (not implemented):
   - `status` — current mode, per-agent labels, eligible workers,
     recent decision distribution, in-flight outbox row counts per
     state.
@@ -1370,16 +1375,10 @@ For incident response when `enforce` mode causes problems:
      rollback, that's fine — it was already a forward decision
      made under the old config and the worker is honoring it.
    - `accepted`/`spawned` rows always finish on the worker.
-4. If the operator wants to drain the in-flight queue immediately,
-   the procedure is **two-step per row** (round-5 P2 #3 fix —
-   `retry-local` refuses `pending`/`claimed` rows by spec):
-   a. `agentdesk cluster intake_routing outbox-status --state pending`
-      lists pending rows.
-   b. For each row to drain: `force-fail <row_id>` (writes
-      `failed_post_accept` + audit) followed by `retry-as-new <row_id>`
-      (transition 12 — fresh attempt on leader). Skip rows that
-      have already started executing on a worker (`accepted` /
-      `spawned`); they are left to finish.
+4. Confirm the effective routing policy through the existing health and routing diagnostics.
+   The proposed outbox-status and row-recovery CLI are not available. Do not
+   force-fail or retry rows using the design's hypothetical commands; the
+   in-flight rows remain under the existing recovery policy.
 5. The flip is auditable via `intake_routing_decision` events
    showing `mode: observe` from the flip moment.
 
@@ -1401,7 +1400,7 @@ For incident response when `enforce` mode causes problems:
 | Unit (Rust) | `resolve_intake_target` decision tree (7 rules); `execute_intake_turn_core` REST-safe path under faked deps |
 | PG (Rust) | outbox INSERT with advisory lock contention; instance-locked claim; pre-claim sweep; stale-claim recovery; stale-spawned alert; state machine forward / illegal transitions |
 | Integration (Rust) | leader observe→enforce flip; observe emits decisions but no rows; enforce inserts row, worker poll picks up, mock Discord HTTP, status reaches `done`; pre-claim timeout takeover; cwd missing on worker → leader fallback |
-| Operational | `/cluster intake_routing status` matches PG truth |
+| Operational | `GET /api/health/detail` reports the effective `intake_routing` policy |
 | Regression | All existing intake tests pass after Phase 2-pre refactor (leader behaviour unchanged) |
 
 Codex high-effort review at every phase boundary.

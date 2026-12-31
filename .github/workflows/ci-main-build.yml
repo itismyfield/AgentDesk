@@ -23,7 +23,6 @@ on:
       - 'docs/design/**'
       - 'docs/agent-maintenance/**'
       - 'ARCHITECTURE.md'
-      - 'TEST_PLAN.md'
       - 'docs/config-domains.md'
 
 concurrency:
