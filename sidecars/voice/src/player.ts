@@ -3,7 +3,8 @@ import { fillerCycle, type FillerGroup } from './fillers.ts'
 import type { SpokenClip } from './tts.ts'
 export const cutMark = ' (말하다가 끊김)'
 export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough'
-type Source = { kind?: string; refs?: string[]; title?: string }
+export type Purpose = 'answer' | 'receipt' | 'notice' | 'failure'
+type Source = { kind?: string; refs?: string[]; title?: string; purpose?: Purpose; answerRefs?: string[] }
 type Heard = (text: string, kind: string, refs?: string[], title?: string) => void
 const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' })
 type Batch = { bytes: number; complete: boolean }
@@ -18,10 +19,10 @@ function spokenPrefix({ text, pcm16, offset, start = 0, batch }: Clip) {
 }
 
 export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 4000, heard?: Heard,
-  first?: (kind: string, refs: string[]) => void, events: { paused?: Heard; used?: string[] } = {}) {
+  first?: (kind: string, refs: string[], purpose: Purpose, answerRefs: string[]) => void, events: { paused?: Heard; used?: string[]; cancelled?(refs: string[]): void } = {}) {
   const pick = fillerCycle(cached, events.used)
   const pending = new Set<number>()
-  const replies = new Map<number, { cut: AbortController; kind?: string; batch?: Batch }>()
+  const replies = new Map<number, { cut: AbortController; meta: Source; batch?: Batch }>()
   let waiting: { id: number; timer: NodeJS.Timeout } | undefined
   const queue: Clip[] = []
   let generation: number | undefined
@@ -74,6 +75,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     stopFiller(reply)
     replies.delete(reply)
     dropped?.cut.abort()
+    if (dropped?.meta.purpose === 'answer') events.cancelled?.(dropped.meta.answerRefs ?? dropped.meta.refs ?? [])
     queue.splice(0, Infinity, ...queue.filter(clip => clip.reply !== reply))
     if (current()?.reply !== reply) return
     if (between && !next?.done && (current()?.kind === 'reply' || current()?.kind === 'result'))
@@ -136,7 +138,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
         && event.acceptedBytes >= active.offset - base && event.acceptedBytes <= active.pcm16.length - base) {
         if (!active.offset && event.acceptedBytes > 0) {
           active.onFirstFrame?.()
-          if (!active.filler) first?.(active.kind ?? 'reply', active.refs ?? [])
+          if (!active.filler) first?.(active.kind ?? 'reply', active.refs ?? [], active.purpose ?? 'notice', active.answerRefs ?? active.refs ?? [])
         }
         active.offset = base + event.acceptedBytes
         if (active.offset) partial = active
@@ -173,7 +175,9 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     stream(source: number, userId: string, meta: Source = {}, fill?: { group: FillerGroup; endMs: number }) {
       const id = ++serial, cut = new AbortController(), { signal } = cut
       let closed = false
-      replies.set(id, { cut, kind: meta.kind })
+      const purpose = meta.purpose ?? (meta.kind === 'reply' || meta.kind === 'result' ? 'answer' : 'notice')
+      meta = { ...meta, purpose }
+      replies.set(id, { cut, meta })
       if (source !== generation) drop(id)
       if (fill && source === generation) {
         stopFiller()
@@ -187,7 +191,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       }
       const enqueue = (clip: SpokenClip, done = false) => { if (!closed && !signal.aborted) say({ ...clip, ...meta }, source, userId, id, done) }
       return Object.assign((clip: SpokenClip) => enqueue(clip), {
-        signal, texted: () => { holdFiller(id) }, cut: () => { drop(id); pump() },
+        signal, purpose, refs: meta.answerRefs ?? meta.refs ?? [], texted: () => { holdFiller(id) }, cut: () => { drop(id); pump() },
         close() { enqueue({ text: '', pcm16: Buffer.alloc(0) }, true); closed = true },
       })
     },

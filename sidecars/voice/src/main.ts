@@ -8,6 +8,7 @@ import { localModels, localTranscribe, ModelUnavailable, prepareModels } from '.
 import type { VoiceCall, VoiceEvent, VoiceFrame } from './events.ts'
 import { discord, startVoice } from './gateway.ts'
 import { modelConfig, price } from './model_config.ts'
+import { answerLatency } from './record.ts'
 import { leftover, pendingRequests, snowflake, type Api, type Job } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { googleSpeech } from './tts.ts'
@@ -70,6 +71,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     return response
   }
   async function get<T>(path: string, _body?: object, stopping?: AbortSignal) {
+    if (denied) throw new Error('voice authority lost')
     const response = await api(path, stopping ? { signal: AbortSignal.any([stopping, AbortSignal.timeout(10_000)]) } : {})
     if (!response.ok) throw new Error('voice target unavailable')
     return await response.json() as T
@@ -83,24 +85,31 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   let stopped = false, departed = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
   let checking = 0, denied = false, watching: Promise<number> | undefined
   const jobs: Job[] = []
+  const recovery = { owner: ownerId, channel: channelId }
+  let authorizeRecovery: (room?: string) => Promise<void>
   const hush = new AbortController()
   let cleaning = Promise.resolve()
   let farewell: { generation: number; bytes: number; accepted: number; resolve(): void } | undefined
   const done = Promise.withResolvers<void>()
   function failed() { failures++ }
-  function detach() {
+  function detach(limit = false) {
     const previous = session
     session = undefined
-    if (previous) closing = Promise.all([closing, previous.leave()]).then(() => {}, failed)
+    if (previous) closing = Promise.all([closing, previous.leave(limit)]).then(() => {}, failed)
   }
   async function linger() {
     const { signal } = hush
     for (const until = Date.now() + lingerMs; !denied && !signal.aborted && Date.now() < until;) {
-      {
+      try {
+        await authorizeRecovery()
         using late = openVoiceDb(gateway.stateDir)
         const { card } = roomChat(late, http, env.DISCORD_BOT_TOKEN!, failed, signal)
-        if (!await leftover(late, path => get(path, undefined, signal), 'none', agentId!, card)) return
-      }
+        if (!await leftover(late, path => get(path, undefined, signal), 'none', agentId!, async (room, ...args) => {
+          await authorizeRecovery(room)
+          signal.throwIfAborted()
+          return card(room, ...args)
+        }, recovery)) return
+      } catch { failed() }
       await timers.setTimeout(15_000, undefined, { signal }).catch(() => {})
     }
   }
@@ -117,7 +126,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     const announce = limit ? session : undefined
     let frame: VoiceFrame | undefined
     try { if (announce && !denied && outage === undefined && !checking) frame = session?.farewell() } catch { failed() }
-    detach()
+    detach(limit)
     if (frame && call) {
       const ended = Promise.withResolvers<void>()
       farewell = { generation: frame.generation, bytes: frame.pcm16.length, accepted: 0, resolve: ended.resolve }
@@ -157,13 +166,14 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     const parentId = thread ? channel.parent_id : undefined
     if (channel.id !== channelId || channel.guild_id !== guildId || (thread ? !snowflake(parentId) : ![0, 5].includes(channel.type)))
       throw new Error('invalid voice target')
-    async function verify() {
+    async function verify(targetRoom = room) {
       await Promise.all([
         get<{ users: { role: string; discord_user_id: string }[] }>('/api/users').then(({ users }) => {
           if (!users.some(u => u.role === 'owner' && u.discord_user_id === ownerId)) deny()
         }),
         get<{ bindings: { agentId: string; channelId: string }[] }>('/api/discord/bindings').then(({ bindings }) => {
           if (bindings.some(b => Object.entries(b).some(([key, id]) => /channel/i.test(key) && id === room))) deny()
+          if (targetRoom !== room && bindings.some(b => Object.entries(b).some(([key, id]) => /channel/i.test(key) && id === targetRoom))) throw new Error('original voice room unavailable')
           const matches = bindings.filter(b => b.channelId === (parentId ?? channelId))
           if (matches.length !== 1 || matches[0].agentId !== agentId) deny()
         }),
@@ -178,6 +188,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       } finally { checking-- }
     }
     await verify()
+    authorizeRecovery = verify
     const checked: Api = async (path, init, before) => {
       if (init.method === 'POST' && path !== '/api/decision') {
         await confirm()
@@ -229,16 +240,22 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     timer = setTimeout(() => void stop(), 15 * 60_000)
     hourly = setInterval(() => { try { prune(db); cleaning = cleaning.then(chat.prune).catch(failed) } catch { fatal() } }, 3_600_000)
     refresh = setInterval(() => {
-      void confirm().catch(failed)
-      watching ??= leftover(db, get, `voice-${budget.callId}-`, agentId, chat.card).catch(() => (failed(), 0)).finally(() => { watching = undefined })
+      void confirm().then(() => {
+        if (stopped || watching) return
+        watching = leftover(db, get, `voice-${budget.callId}-`, agentId, async (room, ...args) => {
+          await authorizeRecovery(room)
+          if (denied || stopped) throw new Error('voice authority lost')
+          return chat.card(room, ...args)
+        }, recovery).catch(() => (failed(), 0)).finally(() => { watching = undefined })
+      }).catch(failed)
     }, 10_000)
     let owed = false
     const finished = done.promise.then(() => {
       try {
-        const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason FROM voice_answers
+        const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason,audio FROM voice_answers
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
-        owed = departed && !denied && pendingRequests(db).length > 0
-        return { failures, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
+        owed = departed && !denied && pendingRequests(db, 'none', recovery).length > 0
+        return { failures, limitReached, totals: budget.totals(), usage: budget.usage(), timing, latency: answerLatency(timing), missingTaskNames: jobs.filter(job => job.nameMissing).length }
       } finally { db.close() }
     })
     void finished.then(async () => {
