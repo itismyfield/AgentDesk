@@ -202,7 +202,7 @@ LOG_TIME = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\s*")
 ID = r"[A-Za-z0-9_:.\-]+"
 NEXTEST = re.compile(
     rf"(?:(?:TRY (\d+) )?(PASS|FAIL|TIMEOUT|LEAK|ABORT|SIG[A-Z0-9]+|EXECFAIL)|FLAKY (\d+)/(\d+))"
-    rf"\s+\[\s*(\d+(?:\.\d+)?)s\]\s+(?:\([^)]*\)\s+)?({ID}(?:/{ID})?)\s+({ID})"
+    rf"\s+\[\s*(\d+(?:\.\d+)?)s\]\s+(?:\([^)]*\)\s+)?({ID})\s+({ID})"
 )
 LIBTEST = re.compile(r"test (\S+|src/\S+ - .+ \(line \d+\))(?: - should panic)? \.\.\. (ok|FAILED|ignored)(?:, .*)?")
 HARNESS = re.compile(r"Running (?:unittests )?([^ ]+\.rs) \(([^)]+)\)")
@@ -228,7 +228,7 @@ def log_lines(raw):
             yield LOG_TIME.sub("", ANSI.sub("", line)).strip()
 
 
-def rust_log(raw):
+def rust_log(raw, *, passed=("PASS",)):
     cases, observed, failed, statuses = {}, 0, 0, defaultdict(dict)
     binary = "agentdesk"
     in_nextest = False
@@ -242,7 +242,7 @@ def rust_log(raw):
         elif match := NEXTEST.fullmatch(line):
             retry, status, flaky_try, _, seconds, crate, name = match.groups()
             n = int(retry or flaky_try or 1)
-            statuses[crate, name][n] = ("passed" if flaky_try or status == "PASS" else "failed", float(seconds))
+            statuses[crate, name][n] = ("passed" if flaky_try or status in passed else "failed", float(seconds))
         elif match := NEXT_SUMMARY.fullmatch(line):
             in_nextest = False
             observed += int(match[1]) + int(match[2] or 0)
@@ -276,33 +276,26 @@ def rust_log(raw):
     return cases, sha, observed > 0 and failed == named_failed
 
 
-def changed_base(repo, head):
-    from rust_module_scope import git
+def changed_base(head):
+    import pr_comparison_history as history
 
-    depth, previous = 2, None
-    while True:
-        base = subprocess.run(["git", "merge-base", "origin/main", head], capture_output=True, text=True)
-        if base.returncode == 0:
-            return base.stdout.strip()
-        if git(repo, "rev-parse", "--is-shallow-repository").strip() != "true":
-            break
-        git(repo, "fetch", "--no-tags", f"--depth={depth}", "origin",
-            "+refs/heads/main:refs/remotes/origin/main", head)
-        count = git(repo, "rev-list", "--count", "origin/main", head)
-        if count == previous:
-            break
-        previous = count
-        depth *= 4
-    raise ValueError("origin/main merge-base unavailable")
+    main = history.git("rev-parse", "--verify", "--quiet", "origin/main", ok=(0, 1))
+    if not main:
+        history.git("fetch", "--quiet", "--no-tags", "--depth=2", "origin", history.MAIN, head)
+        main = history.git("rev-parse", "origin/main")
+    bases = history.git("merge-base", "--all", main, head, ok=(0, 1)).split()
+    if not history.merge_bases_are_final(main, head, bases):
+        bases = history.fetch_merge_bases(main, head)
+    if not bases:
+        raise ValueError("origin/main merge-base unavailable")
+    return bases[0]
 
 
-def changed_spans(repo, base, head, path):
+def changed_spans(path, hunks):
     import pg_test_classifier as pg
-    from rust_module_scope import git, TESTISH
+    from rust_module_scope import TESTISH
 
-    diff = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", base, head, "--", f":(literal){path}")
-    hunks = [(int(n), int(count or 1)) for n, count in re.findall(r"^@@ -[\d,]+ \+(\d+)(?:,(\d+))? @@", diff, re.M)]
-    source = (repo / path).read_text("utf-8")
+    source = path.read_text("utf-8")
     clean = pg.strip_rust(source)
 
     def touched(start, end):
@@ -325,61 +318,38 @@ def changed_spans(repo, base, head, path):
     return changed, module
 
 
-def test_targets(repo):
-    import rust_test_sources as src
-
-    packages = src.workspace_packages(repo)
-    for package, (manifest, root) in src.workspace_lib_roots(repo, packages).items():
-        yield manifest.parent, root, package, ("--lib",)
-    for manifest, cargo in packages:
-        directory = manifest.parent
-        package = cargo.get("package", {}).get("name", "agentdesk")
-        for kind, subdir in (("test", "tests"), ("bin", "src/bin")):
-            targets = {}
-            if cargo.get("package", {}).get(f"auto{kind}s", True):
-                targets.update((p.stem, p) for p in (directory / subdir).glob("*.rs"))
-                targets.update((p.parent.name, p) for p in (directory / subdir).glob("*/main.rs"))
-                if kind == "bin" and (directory / "src/main.rs").is_file():
-                    targets[package] = directory / "src/main.rs"
-            for spec in cargo.get(kind, []):
-                if not spec.get("test", True) or not spec.get("harness", True):
-                    targets.pop(spec["name"], None)
-                elif "path" in spec:
-                    targets[spec["name"]] = directory / spec["path"]
-            for name, root in targets.items():
-                yield directory, root, package, ("--" + kind, name)
-
-
 def changed_tests():
+    import pr_nextest
     import rust_test_sources as src
-    from rust_module_scope import git, TESTISH
+    from rust_module_scope import TESTISH
 
     repo, head = Path.cwd(), os.environ["GITHUB_SHA"]
-    base = changed_base(repo, head)
-    paths = git(repo, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=AM", base, head, "--", "*.rs")
-    spans = {p: changed_spans(repo, base, head, p) for p in paths.split("\0") if p and src.has_test_attr(repo / p)}
-    if not spans:
+    hunks = pr_nextest._changed_hunks(repo, changed_base(head), head)
+    if not hunks:
         return
-    for directory, root, package, target in test_targets(repo):
+    spans = {}
+    for package, (manifest, root) in src.workspace_lib_roots(repo).items():
+        directory = manifest.parent
         inv = src.walk(root, repo, manifest_dir=directory)
         features = src.default_features(directory)
         selected = set()
         for name, sites in inv.tests.items():
             for site, cfgs in sites:
                 path, line = site.rsplit(":", 1)
-                if path not in spans or any(src.cfg_holds(c, "linux", features) is False for c in cfgs):
+                if path not in hunks or any(src.cfg_holds(c, "linux", features) is False for c in cfgs):
                     continue
                 if src._ignored_on(inv.ignores.get(site, ()), "linux", features):
                     continue
-                changed, module = spans[path]
                 file = repo / path
-                external = target[0] == "--test" or any(TESTISH.search("::".join(m)) for m in inv.modules[file])
+                if path not in spans:
+                    spans[path] = changed_spans(file, hunks[path])
+                changed, module = spans[path]
+                external = any(TESTISH.search("::".join(m)) for m in inv.modules[file])
                 external = external or any("test" in c for chain in inv.file_cfgs[file] for c in chain)
                 if (name.rsplit("::", 1)[-1], int(line)) in changed or (not changed and (module or external)):
                     selected.add(name)
         if selected:
-            binary = package + {"--lib": "", "--test": "::", "--bin": "::bin/"}[target[0]] + "".join(target[1:])
-            yield ["-p", package, *target], selected, nextest_ci.default_filter((binary, name) for name in selected)
+            yield package, selected
 
 
 def nextest_output(cmd, expr):
@@ -388,8 +358,7 @@ def nextest_output(cmd, expr):
         for line in run.stdout:
             print(line.decode(errors="replace"), end="", flush=True)
             output.extend(line)
-    cases, _, complete = rust_log(output)
-    return run, cases, complete, list(log_lines(output))
+    return run, output
 
 
 def dispatch_report(report, selection, rc, ran, details, test_rc):
@@ -408,9 +377,12 @@ def failure_detail(lines, name):
 
 def run_changed(cmd, report):
     ran, build, details = 0, 0, []
-    for flags, names, expr in changed_tests():
-        run, cases, complete, lines = nextest_output([*cmd, *flags], expr)
+    for package, names in changed_tests():
+        expr = nextest_ci.default_filter((package, name) for name in names)
+        run, output = nextest_output([*cmd, "--profile", "ci", "-p", package, "--lib"], expr)
         code = run.returncode
+        cases, _, complete = rust_log(output, passed=("PASS", "LEAK"))
+        lines = list(log_lines(output))
         ran += len(cases)
         if code not in (0, 4, 100):
             build = code
@@ -451,7 +423,9 @@ def run_red(selection, report):
     if args.lib:
         cmd.append("--lib")
     terms = [f"test(={name})" if args.exact else f"test(/(^|::){name}$/)" for name in args.names]
-    run, cases, complete, lines = nextest_output(cmd, " | ".join(terms))
+    run, output = nextest_output(cmd, " | ".join(terms))
+    cases, _, complete = rust_log(output)
+    lines = list(log_lines(output))
     missing = [n for n in args.names if not any(name == n or (not args.exact and name.endswith("::" + n))
                                                 for _, name in cases)]
     failures = sum(status == "failed" for status, _ in cases.values())
