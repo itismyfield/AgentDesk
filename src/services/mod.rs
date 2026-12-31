@@ -134,17 +134,43 @@ mod onboarding_tests {
             "command_token": "command", "template": "solo",
             "channels": [{"role_id":"assistant", "channel_id":"101", "channel_name":"help"}]
         });
-        let body = serde_json::from_value(request.clone()).unwrap();
-        let load = || {
-            let mut config = load_agent_setup_config(root.path()).unwrap().0;
-            config.discord.channel_ai_switch = true;
-            config
-        };
+        let body: super::onboarding::CompleteBody =
+            serde_json::from_value(request.clone()).unwrap();
+        let load = || load_agent_setup_config(root.path()).unwrap().0;
+        let mut single = body.clone();
+        single.provider_provider_2 = None;
+        single.provider_token_2 = None;
+        single.provider_provider_3 = None;
+        single.provider_token_3 = None;
+        let initial = plan_completion(&load(), &single).unwrap_or_else(|_| panic!("invalid setup"));
+        save_existing_for_test(&pool, initial)
+            .await
+            .unwrap_or_else(|_| panic!("initial save failed"));
+        assert_eq!(
+            super::chat::load_discord_bot_launch_configs(&load()).len(),
+            1
+        );
+        let mut changed = single;
+        changed.rerun_policy = Some("replace_existing".into());
+        changed.channels[0].channel_id.clear();
+        changed.channels[0].channel_name = "another".into();
+        let _local = root.set_value("AGENTDESK_DISCORD_API_BASE_URL", "http://127.0.0.1:0");
+        let rerun = plan_completion(&load(), &changed).unwrap_or_else(|_| panic!("invalid rerun"));
+        assert!(matches!(
+            save_existing_for_test(&pool, rerun).await,
+            Err((status, _)) if status.as_u16() == 409
+        ));
         let plan = plan_completion(&load(), &body).unwrap_or_else(|_| panic!("invalid request"));
-        save_existing_for_test(&pool, plan)
+        let (_, added) = save_existing_for_test(&pool, plan)
             .await
             .unwrap_or_else(|_| panic!("save failed"));
-        let config = load();
+        assert_eq!(serde_json::json!(added)["channels_created"], 0);
+        let mut config = load();
+        assert!(!config.discord.channel_ai_switch);
+        let default_launch = super::chat::load_discord_bot_launch_configs(&config);
+        assert_eq!(default_launch.len(), 1);
+        assert_eq!(default_launch[0].provider.as_str(), "codex");
+        config.discord.channel_ai_switch = true;
         let [agent] = config.agents.as_slice() else {
             panic!("expected one agent");
         };
@@ -172,6 +198,24 @@ mod onboarding_tests {
                 .is_none_or(|ids| ids.is_empty() || ids.contains(&101))
         }));
         assert!(config.agy_acp.enabled);
+        let mut moved = body.clone();
+        moved.channels[0].channel_id = "102".into();
+        let mut swapped = body.clone();
+        swapped.provider_token_2 = Some("replacement".into());
+        let mut omitted = body.clone();
+        omitted.provider_provider_3 = None;
+        omitted.provider_token_3 = None;
+        for change in [moved, swapped, omitted] {
+            let plan = plan_completion(&load(), &change)
+                .unwrap_or_else(|_| panic!("invalid reuse request"));
+            assert!(matches!(
+                save_existing_for_test(&pool, plan).await,
+                Err((status, _)) if status.as_u16() == 409
+            ));
+            let saved = load();
+            assert_eq!(saved.agents, config.agents);
+            assert!(saved.discord.bots == config.discord.bots);
+        }
         let fields = request.as_object_mut().unwrap();
         fields.remove("provider_token_3");
         fields.remove("provider_provider_3");
@@ -181,7 +225,9 @@ mod onboarding_tests {
         save_existing_for_test(&pool, plan)
             .await
             .unwrap_or_else(|_| panic!("rerun failed"));
-        let remaining = super::chat::load_discord_bot_launch_configs(&load());
+        let mut updated = load();
+        updated.discord.channel_ai_switch = true;
+        let remaining = super::chat::load_discord_bot_launch_configs(&updated);
         assert_eq!(remaining.len(), 2);
         assert!(
             remaining
