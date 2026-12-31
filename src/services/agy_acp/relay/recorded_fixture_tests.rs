@@ -125,21 +125,24 @@ impl TestRelay {
                 unset_env: Vec::new(),
             },
             plan,
+            None,
         )
     }
 
     pub fn start(root: &Path, provider: &crate::services::agy_acp::Launch) -> Self {
-        Self::start_approved(root, provider, Self::plan())
+        Self::start_approved(root, provider, Self::plan(), None)
     }
 
     pub fn start_approved(
         root: &Path,
         provider: &crate::services::agy_acp::Launch,
         plan: RecordedStdio,
+        lane_review: Option<bool>,
     ) -> Self {
         let channel = plan.owner.channel_id.parse().unwrap();
         let mut header = Header::new(channel, plan.execution_nonce, "fixture".into());
         header.owner_node = Some(plan.owner.owner_node.clone());
+        header.lane_review = lane_review;
         let dir = root.join("relay");
         #[cfg(unix)]
         let lifetime = super::lifetime_lock(root).unwrap();

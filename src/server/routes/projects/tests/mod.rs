@@ -26,6 +26,47 @@ mod waits;
 #[cfg(unix)]
 mod world;
 
+#[test]
+fn lane_commands_are_bound_to_one_run_turn_and_sequence() {
+    use super::items::ItemAction;
+    use crate::domain::pipeline::{Run, State};
+    let id = uuid::Uuid::new_v4();
+    let mut run = Run {
+        id,
+        state: State::Started,
+        evidence: json!({"turn_id":"one","lane_role":"review"}),
+        ..Run::default()
+    };
+    let send = |run: &mut Run, turn: &str, seq: u64| {
+        let request = json!({"run":id,"turn":turn,"seq":seq,"lane":"send","text":"check"});
+        let ItemAction::Lane(command) = serde_json::from_value(request).unwrap() else {
+            panic!()
+        };
+        command.apply(run)
+    };
+    assert!(send(&mut run, "older", 1).is_err());
+    assert!(send(&mut run, "one", 2).is_err());
+    let mut other = Run {
+        id: uuid::Uuid::new_v4(),
+        ..run.clone()
+    };
+    assert!(send(&mut other, "one", 1).is_err());
+    send(&mut run, "one", 1).unwrap();
+    assert!(send(&mut run, "one", 1).is_err());
+    assert!(
+        serde_json::from_value::<ItemAction>(json!({
+            "run":id,"turn":"one","lane":"send","text":"ok","seq":1,"allow":true
+        }))
+        .is_err()
+    );
+    assert!(matches!(
+        serde_json::from_value::<ItemAction>(json!({
+            "action":"cancel","reason":"withdraw"
+        })),
+        Ok(ItemAction::Standard { .. })
+    ));
+}
+
 const TOKEN: &str = "projects-test-token";
 const FIXTURE: &str = include_str!("../../../../../tests/fixtures/pipeline/store.yaml");
 
@@ -349,7 +390,7 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
         pool,
         &config.workspaces,
         design,
-        token,
+        runs::Submission::Token(token),
         &json!({"status":"ok","outputs":{"doc":{"text":"초안"}}}),
         "fixture",
         crate::services::git::worktree_resolver::clean_review,

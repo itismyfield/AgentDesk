@@ -312,7 +312,7 @@ impl Stream {
             .iter()
             .filter(|entry| {
                 matches!(&entry.record, Record::Accepted { action, .. }
-                    if action.key.starts_with("reply:"))
+                    if action.key.trim_start_matches("expired:").starts_with("reply:"))
             })
             .count()
     }
@@ -322,7 +322,12 @@ impl Stream {
         let replies: Vec<_> = journal
             .iter()
             .filter_map(|entry| match &entry.record {
-                Record::Accepted { action, .. } if action.key.starts_with("reply:") => {
+                Record::Accepted { action, .. }
+                    if action
+                        .key
+                        .trim_start_matches("expired:")
+                        .starts_with("reply:") =>
+                {
                     let frame: Value = serde_json::from_slice(&action.raw).unwrap();
                     Some((entry.span.start, frame))
                 }
