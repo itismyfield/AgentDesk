@@ -144,7 +144,7 @@ pub(super) async fn end_session(
             HostedEnd::Ended | HostedEnd::Unconfirmed => return,
         }
     }
-    let row_end_confirmed = relayed
+    let row_end_confirmed = direct
         || endpoint.is_some()
         || ExecutionMode::for_channel(provider, channel) == ExecutionMode::NonTerminal;
     report.selector_only = !row_end_confirmed;
