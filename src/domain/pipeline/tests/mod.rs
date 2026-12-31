@@ -454,7 +454,15 @@ impl Flow {
             };
             let refs = run.input.refs.iter().filter(|r| r.stage == maker);
             let refs: Vec<_> = refs.filter(|r| r.run_id == self.run(r.run_id).id).collect();
-            let skipped = self.case.spec.skip.iter().any(|skip| skip == maker);
+            let source = self.stage(maker);
+            let level = self.case.level.as_deref();
+            let excluded = match &source["level"] {
+                Value::String(one) => Some(one.as_str()) != level,
+                Value::Array(many) => !many.iter().any(|by| by.as_str() == level),
+                _ => false,
+            };
+            let skipped = self.case.spec.skip.iter().any(|skip| skip == maker)
+                || (source["optional"] == true && excluded && self.at(maker, "").is_empty());
             assert!(skipped || !refs.is_empty(), "I3 {need} {trace:#?}");
             for r in refs {
                 let made = self.run(r.run_id);
