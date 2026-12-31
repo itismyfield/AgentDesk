@@ -149,9 +149,8 @@ async fn ready_thread_writer(f: &mut Fixture) -> ChannelId {
     assert!(cutover::record_thread_child(
         &adk_chat::services::chat::ids::channel_info(&guild)
     ));
-    let channels = cutover::boot_ownership()
+    let channels = cutover::boot_ownership_for(thread.get())
         .into_iter()
-        .filter(|(id, _, _)| *id == thread.get())
         .collect();
     let writers = host::start_managed(ShadowProvider::Claude, true, channels, || {
         parts_with_rest(

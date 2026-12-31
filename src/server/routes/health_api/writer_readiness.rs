@@ -152,7 +152,7 @@ mod tests {
         let channels = [(865701, RuntimeHandoffKind::ClaudeTui)];
         let _boot = test_override::force_candidates(&channels);
         let _probe = intake_route::test_probe::answer_with(|_| false);
-        let (channel, _, candidate) = cutover::boot_ownership().pop().unwrap();
+        let (channel, _, candidate) = cutover::boot_ownership_for(channels[0].0).unwrap();
         let candidate = candidate.unwrap();
         assert!(candidate.defer_for_test(channel));
 

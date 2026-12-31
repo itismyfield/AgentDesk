@@ -341,72 +341,49 @@ pub(super) async fn create_missing(
     resolved_channels: &mut [ResolvedChannelMapping],
     checkpoint: impl Fn(&[ResolvedChannelMapping]) -> Result<OnboardingCompletionState, CompleteReply>,
 ) -> Result<(), CompleteReply> {
+    let ([mapping], [target]) = (body.channels.as_slice(), resolved_channels) else {
+        return Err(ctx.bad_request("Select one shared Discord channel".into()));
+    };
+    if !target.channel_id.is_empty() {
+        return Ok(());
+    }
     let current = load_existing_completion_for_request(ctx, root, request_fingerprint, body)?;
-    if resolved_channels.iter().any(|c| c.channel_id.is_empty())
-        && current.as_ref().is_some_and(|s| {
-            s.request_fingerprint == request_fingerprint
-                && s.channels.iter().any(|c| {
-                    !c.channel_id.is_empty()
-                        && !resolved_channels
-                            .iter()
-                            .any(|r| r.role_id == c.role_id && r.channel_id == c.channel_id)
-                })
-        })
-    {
+    if current.as_ref().is_some_and(|state| {
+        !state.partial_apply || state.channels.iter().any(|c| !c.channel_id.is_empty())
+    }) {
         return Err(ctx.reply(
             StatusCode::CONFLICT,
             current.as_ref(),
-            Some("Channel bindings changed. Recheck before creating channels".into()),
+            Some("Select the existing Discord channel by ID before retrying setup".into()),
             vec![],
         ));
     }
-    let client = build_discord_reqwest_client();
-    for (index, mapping) in body.channels.iter().enumerate() {
-        if !resolved_channels[index].channel_id.is_empty() {
-            continue;
-        }
-        let record = |channels: &[ResolvedChannelMapping]| {
-            let progress = channels
-                .iter()
-                .enumerate()
-                .filter(|(i, c)| *i == index || !c.channel_id.is_empty())
-                .map(|(_, c)| c.clone())
-                .collect::<Vec<_>>();
-            checkpoint(&progress)
-        };
-        let mut intent = record(resolved_channels)?;
-        let target = &mut resolved_channels[index];
-        let new = discord_create_text_channel(
-            &client,
-            body.command_token.as_deref().unwrap_or_default(),
-            &discord_api_base_url(),
-            &body.guild_id,
-            &target.channel_name,
-            mapping,
-        )
-        .await;
-        let Some(id) = new
-            .as_ref()
-            .ok()
-            .and_then(|value| value["id"].as_str())
-            .filter(|id| id.parse::<std::num::NonZeroU64>().is_ok())
-        else {
-            let action = if protects_plan(&intent) {
-                "Keep the same plan and select any unconfirmed channel by ID if present."
-            } else {
-                "Retry if absent or choose an existing channel instead."
-            };
-            return Err(fail_and_persist_completion_state(
-                ctx,
-                root,
-                &mut intent,
-                format!("Discord creation unconfirmed. Refresh the channel list. {action}"),
-            ));
-        };
-        target.channel_id = id.into();
-        target.created = true;
-        record(resolved_channels)?;
-    }
+    let mut intent = checkpoint(std::slice::from_ref(target))?;
+    let new = discord_create_text_channel(
+        &build_discord_reqwest_client(),
+        body.command_token.as_deref().unwrap_or_default(),
+        &discord_api_base_url(),
+        &body.guild_id,
+        &target.channel_name,
+        mapping,
+    )
+    .await;
+    let Some(id) = new
+        .as_ref()
+        .ok()
+        .and_then(|value| value["id"].as_str())
+        .filter(|id| id.parse::<std::num::NonZeroU64>().is_ok())
+    else {
+        return Err(fail_and_persist_completion_state(
+            ctx,
+            root,
+            &mut intent,
+            "Discord creation unconfirmed. Refresh the channel list. Select the channel by ID if present or retry if absent.".into(),
+        ));
+    };
+    target.channel_id = id.into();
+    target.created = true;
+    checkpoint(std::slice::from_ref(target))?;
     Ok(())
 }
 
@@ -754,6 +731,8 @@ mod tests {
         let mut body = request();
         body.guild_id = "222".into();
         body.command_token = Some("command-token".into());
+        body.provider_provider_2 = Some("claude".into());
+        body.provider_token_2 = Some("other-token".into());
         body.channels[0].category = None;
         let (ctx, fp) = validate_complete_request(&body, "codex").ok().unwrap();
         let mut other = body.clone();
@@ -784,6 +763,26 @@ mod tests {
                 created.then_some(StatusCode::CONFLICT)
             );
         }
+        let state = load_existing_completion_for_request(&ctx, root.path(), &fp, &body)
+            .ok()
+            .flatten()
+            .unwrap();
+        let listed = [GuildChannelAccess {
+            id: 888,
+            name: "renamed".into(),
+            text: true,
+            ..Default::default()
+        }];
+        let mut resumed =
+            resolve_targets(&body, Some(&state), &listed, |_, creating| !creating).unwrap();
+        let result = create_missing(&body, &ctx, root.path(), &fp, &mut resumed, |_| {
+            Ok(state.clone())
+        })
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].channel_id, "888");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         server.abort();
     }
 

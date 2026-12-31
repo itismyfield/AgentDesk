@@ -291,10 +291,7 @@ async fn ended_pending_thread_restarts_three_times_and_retires_after_one_notice(
     }
     let ready = host::process_readiness();
     let io = host::test_io::TestHost::new([(channel, source)]);
-    let child = cutover::boot_ownership()
-        .into_iter()
-        .filter(|c| c.0 == channel)
-        .collect();
+    let child = cutover::boot_ownership_for(channel).into_iter().collect();
     let handles = host::start_managed(provider, true, child, || host::HostParts {
         io: io.clone(),
         runtime_root: Some(h._runtime.path().into()),

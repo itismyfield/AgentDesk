@@ -1632,17 +1632,17 @@ impl RequestStage {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Posted => "올림",
-            Self::Queued => "줄 섬",
-            Self::Received => "받음",
-            Self::Read => "읽음",
-            Self::Processed => "처리함",
+            Self::Posted => "전달 중",
+            Self::Queued => "대기 중",
+            Self::Received => "전달됨",
+            Self::Read => "진행 중",
+            Self::Processed => "완료",
         }
     }
 
     fn advice(self) -> &'static str {
         match self {
-            Self::Posted => "전달을 기다려요.",
+            Self::Posted => "담당 세션에 전달하고 있어요.",
             Self::Queued => "앞 일이 끝나면 전달돼요.",
             Self::Received => "담당 세션이 글을 받았어요.",
             Self::Read => "담당 세션이 글을 처리하고 있어요.",
@@ -1752,9 +1752,14 @@ pub async fn request_progress(
     }
     let state: Value = sqlx::query_scalar("SELECT detail FROM audit_logs WHERE entity_type='delegation_target' AND entity_id=$1 ORDER BY id LIMIT 1")
         .bind(d.origin.reference()).fetch_one(pool).await.map_err(|e|e.to_string())?;
+    let label = if state["done"].is_null() {
+        request_stage_label(&state)
+    } else {
+        card_status(&state).0
+    };
     Ok(Some(
         json!({"stage":request_stage(&state).map(RequestStage::key),
-        "label":request_stage_label(&state),"disposition":state["phase"],
+        "label":label,"disposition":state["phase"],
         "overdue":state["overdue"]==true,
         "user_stopped":!state["user_stopped_at"].is_null() && state["user_released_at"].is_null()}),
     ))
@@ -1770,6 +1775,9 @@ pub fn card_status(state: &Value) -> (&'static str, &'static str, &'static str) 
         _ if state["mixed"] == true && !state["done"].is_null() => ("답변 확인", "멈춤", check),
         Some("partial") => ("일부 완료", "멈춤", "남은 작업을 확인해 주세요."),
         Some("success") => ("결과 전달", "완료", quiet),
+        Some("cancelled") if request_stage(state) < Some(RequestStage::Received) => {
+            ("시작 전에 취소", "멈춤", quiet)
+        }
         Some("cancelled") => ("중단", "멈춤", quiet),
         Some("retained") => ("보관", "멈춤", "보관한 글을 확인해 주세요."),
         _ if state["done"].is_null() && state["overdue"] == true => ("확인 기한 경과", "대기", ""),

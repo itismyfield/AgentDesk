@@ -986,7 +986,7 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     assert_eq!(waker.edits.lock().unwrap().len(), 1);
     assert_eq!(
         request_stage_label(&waker.edits.lock().unwrap()[0].2),
-        "읽음"
+        "진행 중"
     );
     assert!(waker.edits.lock().unwrap()[0].2["done"].is_null());
     sqlx::query(
@@ -1023,7 +1023,7 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     let edits = waker.edits.into_inner().unwrap();
     assert_eq!(edits.len(), 2);
     assert_eq!(card_status(&edits[1].2).0, "실패");
-    assert_eq!(request_stage_label(&edits[1].2), "처리함");
+    assert_eq!(request_stage_label(&edits[1].2), "완료");
     assert!(edits[1].2["done"].is_i64());
     assert_eq!(edits[1].2["action"], "Retry save");
     assert_eq!(edits[1].2["preview"], "Six times seven\nFinal: 42");

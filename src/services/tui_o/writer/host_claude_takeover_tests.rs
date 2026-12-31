@@ -190,9 +190,8 @@ impl Reserved {
 
     fn start_host_with(&mut self, readiness: Arc<Readiness>) {
         assert!(self.host.is_none());
-        let owned = cutover::boot_ownership()
+        let owned = cutover::boot_ownership_for(self.harness.channel_id)
             .into_iter()
-            .filter(|(channel, _, _)| *channel == self.harness.channel_id)
             .collect();
         let mut handles = start_managed(ShadowProvider::Claude, true, owned, || HostParts {
             io: self.io.clone(),
