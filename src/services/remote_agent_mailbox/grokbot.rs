@@ -385,19 +385,26 @@ mod tests {
                 .map(|s| s.to_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
+        let direct = "답은 Discord 채널에 그대로 올라간다. 첫 줄에 결론을 쓰고 짧은 문단과 목록으로 1,500자 안쪽으로 답한다. 표와 HTML은 쓰지 않는다.";
+        assert!(
+            include_str!("../../../sidecars/remote-agent-mailbox/src/server.ts")
+                .contains(&format!("const channelAnswer = '{direct}'"))
+        );
+        let restricted =
+            "찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다";
         let mut wake = Wake {
             request_id: id,
             service: "grokbot".into(),
-            text: "sample".into(),
+            text: format!("{restricted}\n{direct}"),
             direct: true,
             deadline_at: Utc::now(),
         };
         let (send, prompt) = invocation(id, "example", Some(&wake));
         let prompt = prompt.unwrap();
         assert_eq!(args(&send), ["send", "--agent", "example", "--json"]);
-        assert!(prompt.starts_with(&format!("[request:{id}]")));
+        assert!(prompt.starts_with(&format!("{direct}\n[request:{id}]")));
         assert!(prompt.contains(&format!("[final:{id}]")));
-        assert!(prompt.ends_with("\nsample"));
+        assert!(prompt.ends_with(&wake.text));
         let (read, body) = invocation(id, "example", None);
         assert_eq!(
             args(&read),
@@ -413,7 +420,9 @@ mod tests {
         assert!(body.is_none());
         wake.direct = false;
         let delegated = invocation(id, "example", Some(&wake)).1.unwrap();
-        assert!(delegated.starts_with("찾기와 읽기만"));
-        assert!(delegated.ends_with(&prompt));
+        assert_eq!(
+            delegated,
+            format!("{restricted}\n{}", prompt.split_once('\n').unwrap().1)
+        );
     }
 }

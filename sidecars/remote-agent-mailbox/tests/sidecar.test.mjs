@@ -1481,6 +1481,33 @@ async function pickupAccounts(t) {
   return { f, cfg, accounts }
 }
 
+const channelAnswer = '답은 Discord 채널에 그대로 올라간다. 첫 줄에 결론을 쓰고 짧은 문단과 목록으로 1,500자 안쪽으로 답한다. 표와 HTML은 쓰지 않는다.'
+const delegated = '찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다'
+
+test('mailbox instructions follow origin even when both lines are quoted', async t => {
+  const { f, cfg, post } = await pickleClient(t)
+  await f.restart(cfg)
+  await f.subscribe()
+  for (const direct of [false, true]) {
+    const text = direct ? delegated + '\n' + channelAnswer : channelAnswer + '\n' + delegated
+    const expected = (direct ? channelAnswer : delegated) + '\n' + text
+    for (const service of ['dot', 'pickle']) {
+      const request_id = randomUUID()
+      const headers = direct ? { 'x-mailbox-direct': '1' } : {}
+      if (service === 'pickle') headers['x-mailbox-deadline-ms'] = String(f.now() + 2400000)
+      assert.equal((await f.post(cfg.register.host, '/requests', { request_id, service, text }, headers)).status, 202)
+      const task = service === 'dot'
+        ? JSON.parse((await f.call('read_request', { request_id })).content[0].text)
+        : await (await post('pull')).json()
+      assert.equal(task.text, expected)
+      if (service === 'pickle') {
+        await f.flush()
+        await post('reply', { request_id, text: 'done' })
+      }
+    }
+  }
+})
+
 test('direct questions stay with their pickup account across restart and concurrent replies', async t => {
   const { f, cfg, accounts } = await pickupAccounts(t)
   const tasks = accounts.map(([service]) => ({ service, request_id: randomUUID(), text: 'ask ' + service }))
@@ -1494,7 +1521,7 @@ test('direct questions stay with their pickup account across restart and concurr
   const answers = []
   for (const [service, , post] of accounts) {
     const { request_id, text } = tasks.find(x => x.service === service)
-    assert.deepEqual(await (await post('pull')).json(), { request_id, text })
+    assert.deepEqual(await (await post('pull')).json(), { request_id, text: channelAnswer + '\n' + text })
     for (const [, , other] of accounts)
       if (other !== post) assert.equal((await other('reply', { request_id, text })).status, 404)
     answers.push(() => post('reply', { request_id, text: 'reply ' + service }))

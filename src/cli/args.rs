@@ -1899,6 +1899,21 @@ esac
     }
 
     #[test]
+    fn discord_channel_topic_requires_id_and_topic() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["agentdesk", "discord", "channel-topic"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["42", "--topic", "새 주제"]).is_ok());
+        assert!(parse(&["42"]).is_err());
+        assert!(parse(&["0", "--topic", "x"]).is_err());
+        assert!(parse(&["42", "--topic", "x", "--guild-id", "43"]).is_err());
+    }
+
+    #[test]
     fn discord_thread_create_parses_optional_forum_starter_message() {
         for (name, args, expected_message, expected_tags) in [
             (
