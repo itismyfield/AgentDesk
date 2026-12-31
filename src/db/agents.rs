@@ -222,6 +222,14 @@ impl AgentChannelBindings {
         &self,
         matches: impl Fn(&str) -> bool,
     ) -> Option<ProviderKind> {
+        self.provider_for_binding(matches, || self.primary_provider_kind())
+    }
+
+    fn provider_for_binding(
+        &self,
+        matches: impl Fn(&str) -> bool,
+        default: impl FnOnce() -> Option<ProviderKind>,
+    ) -> Option<ProviderKind> {
         let legacy = [
             (ProviderKind::Claude, self.discord_channel_cc.as_deref()),
             (ProviderKind::Codex, self.discord_channel_cdx.as_deref()),
@@ -242,7 +250,7 @@ impl AgentChannelBindings {
             self.discord_channel_id
                 .as_deref()
                 .filter(|c| matches(c.trim()))
-                .and_then(|_| self.primary_provider_kind())
+                .and_then(|_| default())
         })
     }
 
@@ -839,7 +847,8 @@ pub async fn resolve_channel_ai(
         );
         let key = parent.to_string();
         let provider = match owners.as_slice() {
-            [owner] => owner.configured_provider_for_channel(|id| id == key),
+            // A generic channel ID alone cannot override the validated Discord receiver.
+            [owner] => owner.provider_for_binding(|id| id == key, || None),
             _ => None,
         }
         .unwrap_or_else(|| initial.clone());

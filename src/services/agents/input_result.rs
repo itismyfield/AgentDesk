@@ -85,11 +85,13 @@ pub fn origin_channels(
 ) -> Vec<OriginChannel> {
     use ProviderKind::{Antigravity, Claude, Codex};
     let mut seen = std::collections::HashSet::new();
+    // A previously accepted input can still be in another provider's queue.
+    let channels = bindings.all_channels();
+    let fixed = (channels.len() > 1).then_some(bindings);
     let bound = match delegated {
         Some(worker) if worker.own_thread => Vec::new(),
-        _ => bindings.all_channels(),
+        _ => channels,
     };
-    let fixed = bindings.switchable_channel().is_none().then_some(bindings);
     let bound = bound.iter().filter_map(|c| resolve_channel(c));
     bound
         .chain(delegated.map(|worker| worker.id))

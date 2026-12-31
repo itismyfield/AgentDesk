@@ -6,7 +6,7 @@ use crate::services::chat::make_shared_data_for_tests_with_storage;
 use crate::services::git::GitCommand;
 use std::path::Path;
 
-fn repository(root: &Path) -> anyhow::Result<String> {
+fn repository(root: &Path) -> anyhow::Result<(String, crate::config_live_reload::TestLiveGuard)> {
     let repo = root.join("project");
     std::fs::create_dir(&repo)?;
     let repo = repo.to_str().unwrap();
@@ -25,12 +25,14 @@ fn repository(root: &Path) -> anyhow::Result<String> {
             .run_text()
             .unwrap();
     }
-    crate::services::chat::agentdesk_config::write_bindings_for_test(
-        root,
+    let guard = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+    config.agents = serde_json::from_value(
         serde_json::json!([{"id":"thread","name":"Thread","provider":"claude",
             "channels":{"claude":{"id":"1255100","workspace":repo}}}]),
-    );
-    Ok(repo.to_owned())
+    )?;
+    crate::config_live_reload::install(config);
+    Ok((repo.to_owned(), guard))
 }
 
 async fn start(
@@ -74,8 +76,7 @@ async fn switch(
     tree: &str,
     node: &str,
     status: &str,
-) -> anyhow::Result<crate::config_live_reload::TestLiveGuard> {
-    let switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO sessions (session_key,provider,channel_id,cwd,instance_id,status)
             VALUES ($1,$2,$3,$4,$5,$6)",
@@ -91,7 +92,7 @@ async fn switch(
     channel_ai(pool, id, 1255100, from, None).await?;
     channel_ai(pool, id, 1255100, from, Some(to)).await?;
     finish_switch(pool, id, from, to).await?;
-    Ok(switch)
+    Ok(())
 }
 
 #[tokio::test]
@@ -99,12 +100,12 @@ async fn thread_worktree_switch_keeps_uncommitted_files_pg() -> anyhow::Result<(
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let repo = repository(root.path())?;
+    let (repo, _switch) = repository(root.path())?;
     let node = crate::services::platform::resolve_self_instance_id_without_config();
     for (id, from, to) in [(1255101, Claude, Codex), (1255102, Codex, Claude)] {
         let (tree, _) = create_git_worktree(&repo, &id.to_string(), from.as_str()).unwrap();
         std::fs::write(Path::new(&tree).join("draft.rs"), "uncommitted")?;
-        let _switch = switch(&pool, id, &from, &to, &tree, &node, "idle").await?;
+        switch(&pool, id, &from, &to, &tree, &node, "idle").await?;
         let (stale, _) = create_git_worktree(&repo, &id.to_string(), to.as_str()).unwrap();
         let session = start(&pool, id, &to, &stale).await?;
         assert_eq!(session.path, tree);
@@ -139,7 +140,7 @@ async fn thread_worktree_fallback_notifies_once_pg() -> anyhow::Result<()> {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let repo = repository(root.path())?;
+    let (repo, _switch) = repository(root.path())?;
     let local = crate::services::platform::resolve_self_instance_id_without_config();
     for (id, node, status) in [
         (1255103, "elsewhere", "idle"),
@@ -155,7 +156,7 @@ async fn thread_worktree_fallback_notifies_once_pg() -> anyhow::Result<()> {
                 .unwrap()
                 .0
         };
-        let _switch = switch(&pool, id, &Claude, &Codex, &previous, node, status).await?;
+        switch(&pool, id, &Claude, &Codex, &previous, node, status).await?;
         let path = start(&pool, id, &Codex, &previous).await?.path;
         assert_ne!(path, previous);
         assert!(session_runtime::db_cwd_is_reusable_worktree(
@@ -186,11 +187,11 @@ async fn thread_worktree_survives_source_retirement_pg() -> anyhow::Result<()> {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let repo = repository(root.path())?;
+    let (repo, _switch) = repository(root.path())?;
     let node = crate::services::platform::resolve_self_instance_id_without_config();
     let id = 1255106;
     let (tree, _) = create_git_worktree(&repo, &id.to_string(), "claude").unwrap();
-    let _switch = switch(&pool, id, &Claude, &Codex, &tree, &node, "idle").await?;
+    switch(&pool, id, &Claude, &Codex, &tree, &node, "idle").await?;
     sqlx::query("UPDATE sessions SET closed_at=now(), claude_session_id=NULL WHERE session_key=$1")
         .bind(format!("source-{id}"))
         .execute(&pool)

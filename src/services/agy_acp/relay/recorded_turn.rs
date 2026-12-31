@@ -3438,7 +3438,7 @@ done"#,
                 || TurnDisplay::form((&header, epoch), 2, &request, true, true, Dialect::Codex);
             assert!(matches!(answer(), Some(None)));
             if let Some(id) = expected.or((kind == "edit").then_some("cancel")) {
-                let shown = recorded_state(808_121).unwrap();
+                let shown = recorded_state_for(808_121, Dialect::Codex.id()).unwrap();
                 shown.permission_shown();
                 let _written = shown.pick("deny".into(), || {}).unwrap();
                 let (picked, notify) = answer().unwrap().unwrap();
@@ -3446,7 +3446,9 @@ done"#,
                 assert_eq!(picked, wire::permission_outcome(Some(id)));
                 assert!(matches!(answer(), Some(None)));
             }
-            recorded_state(808_121).unwrap().permission_shown();
+            recorded_state_for(808_121, Dialect::Codex.id())
+                .unwrap()
+                .permission_shown();
             tokio::time::advance(Duration::from_secs(91)).await;
             let (reply, _) = answer().flatten().unwrap();
             assert_eq!(reply, wire::permission_outcome(expected), "{ids:?}");
