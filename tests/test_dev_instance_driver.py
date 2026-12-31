@@ -53,6 +53,29 @@ def lifecycle_fixture(channel, mid, provider, ids, prompt):
 
 
 class SwitchTests(unittest.TestCase):
+    def test_structured_switch_only_changes_screen_mode_and_checks_the_result(self):
+        from tests import dev_instance_switch as switch
+        stream = "지금 모드: 공식 통신 방식 (부모 채널을 따름)."
+        screen = "지금 모드: 화면 모드 (기본값)."
+        changed = "다음 글부터 공식 통신 방식으로 답해요."
+        for first, last in [(stream, None), (screen, stream), (screen, screen)]:
+            probe = mock.Mock(rows={})
+            replies = iter([first, changed, last])
+            def respond(provider, text, valid):
+                body = next(replies)
+                self.assertEqual(provider, switch.C)
+                switch.require(valid(body), "command-refused")
+                probe.rows["reply"] = {"content": body}
+                return "reply"
+            probe.command.side_effect = respond
+            if last == screen:
+                with self.assertRaises(switch.Failure):
+                    switch.Switch.structured(probe, switch.C)
+            else:
+                switch.Switch.structured(probe, switch.C)
+            expected = ["!tuimode"] + (["!tuimode off", "!tuimode"] if last else [])
+            self.assertEqual([c.args[1] for c in probe.command.call_args_list], expected)
+
     def test_move_recall_keeps_the_lookup_outside_the_three_graded_pairs(self):
         import tempfile
         from tests import dev_instance_switch as switch
@@ -64,6 +87,7 @@ class SwitchTests(unittest.TestCase):
         probe.selected = mock.Mock(return_value=switch.C)
         probe.idle = mock.Mock(return_value=True)
         probe.mailbox = mock.Mock(return_value={})
+        probe.structured = mock.Mock()
         probe.select = mock.Mock()
         probe.session = mock.Mock(return_value=('original', 'key'))
         probe.sent = {'outside': '9'}

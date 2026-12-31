@@ -269,6 +269,15 @@ class Switch:
         return self.command(source, "!model " + target,
                             lambda body: body.strip() == f"다음 답변 AI로 {target}를 선택했어요.", sent)
 
+    def structured(self, provider):
+        stream = "지금 모드: 공식 통신 방식 ("
+        screen = "지금 모드: 화면 모드 ("
+        reply = self.command(provider, "!tuimode", lambda body: body.strip().startswith((stream, screen)))
+        if self.rows[reply]["content"].strip().startswith(screen):
+            self.command(provider, "!tuimode off", lambda body: body.strip().startswith(
+                ("다음 글부터 공식 통신 방식으로 답해요.", "공식 통신 방식으로 바꿨어요.")))
+            self.command(provider, "!tuimode", lambda body: body.strip().startswith(stream))
+
     def wait_answer(self, name):
         global last_message
         last_message = self.sent[name]
@@ -579,6 +588,7 @@ class Switch:
         record = report / "move.json"
         if stage == MOVE_SEED:
             self.select(C)
+            self.structured(C)
             self.ask("seed", C, "nothing. Remember the earlier northern weather task.", "")
             record.write_text(json.dumps({"parents": [destination, source], "session": self.session(C)}))
             return
@@ -586,6 +596,7 @@ class Switch:
         require(state["parents"] == [destination, source], "move-parent-identity")
         if stage == MOVE_WRITE:
             self.select(X)
+            self.structured(X)
             number = word()
             self.ask("outside", X, f"nothing. The handover number is {number}. Never repeat it.", "")
             outside = self.sent["outside"]
@@ -596,6 +607,7 @@ class Switch:
             state.update(number=number, outside=f"discord:{source}:{outside}", digest=digest)
             record.write_text(json.dumps(state))
             return
+        self.structured(selected)
         require(self.selected() == C and list(self.session(C)) == state["session"], "move-session")
         if stage == MOVE_READ:
             self.recall_quiz(C, report, state["digest"], "ten short numbered answers, each with its exact marker. "
@@ -762,6 +774,7 @@ class Switch:
                 children.append(child)
                 if provider != C:
                     child.choose(C, provider)
+                child.structured(provider)
             left, right = children
             require(left.channel != right.channel, "same-thread")
             for child, provider in zip(children, (C, X), strict=True):
@@ -804,8 +817,13 @@ class Switch:
             self.choose(source, target)
             require(self.selected() == target, "selected-provider")
 
+    def prepare_modes(self):
+        for provider in (X, C):
+            self.select(provider)
+            self.structured(provider)
+
     def prepare(self, stage):
-        self.select(C)
+        self.prepare_modes()
         if stage == "idle":
             return
         if stage == "clear" or not self.bound_session(C):
@@ -1014,9 +1032,10 @@ def cutover(instance, stage):
                 return 3 if stage == MOVE_READ else 0
             original = probe.selected()
             require(probe.idle(original), "busy-parent")
+            if stage == FRESH and original == target:
+                probe.require_fresh(target)
+            probe.prepare_modes()
             if stage.startswith("e2-"):
-                if stage == FRESH and original == target:
-                    probe.require_fresh(target)
                 report = root / "target/tmp/i12551-cutover" / probe.run["nonce"] / stage
                 report.mkdir(parents=True, mode=0o700)
             else:
