@@ -38,7 +38,7 @@ pub struct BootChannels {
     dormant_channels: BTreeSet<u64>,
     late_adopt_capable: bool,
     turn: crate::services::tui_o::turn_mode::TurnConfig,
-    kinds: BTreeMap<u64, RuntimeHandoffKind>,
+    pub(super) kinds: BTreeMap<u64, RuntimeHandoffKind>,
     fallback_site: Site,
     sites: BTreeMap<u64, Site>,
     configured_id: Option<String>,
@@ -315,9 +315,6 @@ impl BootChannels {
         &self.turn
     }
 
-    pub(super) fn kinds_for_parent(&self, parent: u64) -> Option<RuntimeHandoffKind> {
-        self.kinds.get(&parent).copied()
-    }
     pub fn kind(&self, channel: u64) -> Option<RuntimeHandoffKind> {
         let configured = self.kinds.get(&channel).copied();
         let base = configured.or_else(|| Some(self.execution_child(channel)?.ok()?.kind))?;

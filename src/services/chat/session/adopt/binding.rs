@@ -340,6 +340,7 @@ pub(super) async fn bind(
         window.store(&mut *tx, thread).await.map_err(unavailable)?;
     }
     let moved = TerminalMove {
+        provider: provider.as_str().into(),
         host: host.as_str().into(),
         resume: Some(intent),
         mode: None,
@@ -352,7 +353,7 @@ pub(super) async fn bind(
     {
         return Err(Refusal::new(503, "commit_unknown", error));
     }
-    thread_host::begin_switch(thread, host, moved.resume);
+    thread_host::begin_for(thread, host, moved.resume, None, moved.provider);
     (place.checked.as_ref())
         .filter(|thread| match provider {
             ProviderKind::Antigravity => {

@@ -257,7 +257,7 @@ fn record_read(
             return Err(detail);
         }
     };
-    let kind = snapshot.kinds_for_parent(parent);
+    let kind = snapshot.kinds.get(&parent).copied();
     let surface = kind.and_then(|kind| VerifiedSurface::from_discord(read, kind));
     Ok(snapshot.resolve_child(channel, parent, surface))
 }

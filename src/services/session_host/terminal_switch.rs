@@ -24,7 +24,7 @@ use super::thread_launch::{host_of, running_mode};
 use super::{HostKind, HostResumeObservation};
 use crate::config::session_hosts::boot::{ChannelEndpoint, local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pg,
+    HostedExecution, HostedLookup, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pg,
 };
 use crate::domain::host_observation::EffortResume;
 use crate::domain::provider::ProviderKind;
@@ -117,6 +117,30 @@ async fn restore(pool: &PgPool, node: String) -> Result<(), String> {
     reread(pool, Some(&node), None).await
 }
 
+async fn live_sessions(
+    pool: &PgPool,
+    node: &str,
+    only: Option<u64>,
+) -> Result<Vec<(u64, HostKind, Box<HostedExecution>)>, String> {
+    let mut rows = list_local_rows_pg(pool, node, LIVE).await?;
+    rows.extend(list_local_unplaced_pg(pool, node, "pending").await?);
+    let mut live = Vec::new();
+    for row in rows {
+        if let HostedRecord::Known(r) = row.record
+            && let Some(host) = host_of(&r)
+            && let Ok(id) = r.owner.channel_id.parse()
+            && only.is_none_or(|ch| id == ch)
+        {
+            match super::registry::execution_ended(&r).await {
+                Ok(Some(false)) => live.push((id, host, r)),
+                Ok(Some(true)) => (),
+                _ => return Err(format!("cannot confirm live execution for {id}")),
+            }
+        }
+    }
+    Ok(live)
+}
+
 async fn read_moves(
     pool: &PgPool,
     node: &str,
@@ -128,22 +152,8 @@ async fn read_moves(
     saved.settled = only.filter(|channel| !moves.contains_key(channel));
     let live = saved.live.insert(choices().live.clone());
     live.retain(|(id, _), _| only.is_some_and(|ch| ch != *id));
-    let mut rows = list_local_rows_pg(pool, node, LIVE).await?;
-    rows.extend(list_local_unplaced_pg(pool, node, "pending").await?);
-    for row in rows {
-        if let HostedRecord::Known(r) = row.record
-            && let Some(host) = host_of(&r)
-            && let Ok(id) = r.owner.channel_id.parse()
-            && only.is_none_or(|ch| id == ch)
-        {
-            match super::registry::execution_ended(&r).await {
-                Ok(Some(false)) => {
-                    live.insert((id, r.owner.provider.clone()), (host, running_mode(&r)));
-                }
-                Ok(Some(true)) => (),
-                _ => return Err(format!("cannot confirm live execution for {id}")),
-            }
-        }
+    for (id, host, r) in live_sessions(pool, node, only).await? {
+        live.insert((id, r.owner.provider.clone()), (host, running_mode(&r)));
     }
     let asked = asked_moves(pool).await?;
     for (channel, moved) in moves {
@@ -161,11 +171,10 @@ async fn read_moves(
             .get(&(channel, provider.clone()))
             .is_some_and(|(now, mode)| *now != host || moved.mode.is_some_and(|m| m != *mode));
         if original.is_some() || !stayed {
-            let (resume, mode) = (moved.resume, moved.mode);
             let pending = Pending {
                 host,
-                resume,
-                mode,
+                resume: moved.resume,
+                mode: moved.mode,
                 provider,
             };
             saved.moving.insert(channel, pending);
@@ -385,9 +394,9 @@ impl Switch {
         }
         let core = chosen.unwrap_or(now);
         let pool = pool.ok_or("저장소를 열 수 없어요")?;
-        let live = live_sessions(pool, &core.execution_node).await?;
+        let live = live_sessions(pool, &core.execution_node, Some(channel)).await?;
         let running = (live.into_iter())
-            .find(|(at, _, record)| *at == channel && record.owner.provider == provider.as_str())
+            .find(|(_, _, record)| record.owner.provider == provider.as_str())
             .filter(|(_, _, record)| !record.is_recorded())
             .and_then(|(_, _, record)| CoreExecution::of(&record));
         let (host, socket, engine) = (core.host, core.socket_path, core.host.label());

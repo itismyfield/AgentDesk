@@ -992,6 +992,7 @@ mod external_adoption {
         );
         let id = THREAD.to_string();
         let moved = TerminalMove {
+            provider: String::new(),
             host: "rex".into(),
             resume: None,
             mode: None,

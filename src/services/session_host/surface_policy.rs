@@ -17,15 +17,13 @@ pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
 
 pub(crate) fn writer_kind(channel: u64) -> Option<RuntimeHandoffKind> {
     let c = choices();
-    let live = c
-        .live
-        .iter()
-        .find(|((id, _), (_, m))| *id == channel && *m == Mode::Tui);
-    let provider = live
-        .map(|((_, p), _)| p)
-        .or_else(|| c.switching.get(&channel).map(|m| &m.provider))
-        .or_else(|| c.selected.get(&channel))?;
-    provider_kind(provider)
+    for ((id, p), (_, mode)) in &c.live {
+        if *id == channel && *mode == Mode::Tui {
+            return provider_kind(p);
+        }
+    }
+    let moving = c.switching.get(&channel).map(|m| &m.provider);
+    provider_kind(moving.or_else(|| c.selected.get(&channel))?)
 }
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
@@ -68,12 +66,8 @@ fn resolve_mode(channel: u64, provider: &str) -> Result<Mode, String> {
     if let Some(mode) = moving(channel).or(live) {
         return Ok(mode);
     }
-    if project
-        || choices
-            .selected
-            .get(&channel)
-            .is_some_and(|p| p != provider)
-    {
+    let selected = choices.selected.get(&channel);
+    if project || selected.is_some_and(|p| p != provider) {
         return Ok(Mode::Stream);
     }
     let automatic = direct && (cfg!(windows) || !explicit && home.is_some());

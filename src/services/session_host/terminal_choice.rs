@@ -174,12 +174,8 @@ pub fn install_ranges(channel: u64, ranges: Vec<Range>) {
 pub fn open_ranges(channel: u64, provider: &str) -> Vec<Range> {
     let choices = choices();
     let ranges = choices.ranges.get(&channel).into_iter().flatten();
-    ranges
-        .filter(|range| {
-            range.to.is_none() && (range.provider.is_empty() || range.provider == provider)
-        })
-        .cloned()
-        .collect()
+    let own = |r: &&Range| r.to.is_none() && (r.provider.is_empty() || r.provider == provider);
+    ranges.filter(own).cloned().collect()
 }
 
 pub fn streamed(channel: u64, conversation: &str, path: &Path, at: u64) -> bool {
