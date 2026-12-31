@@ -108,6 +108,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/channels/{id}/clear",
                 post(channel_clear_api::clear_channel),
             )
+            .route("/channels/{id}/mode", post(channel_clear_api::thread_mode))
             .route(
                 "/channels/{id}/settings",
                 post(channel_clear_api::channel_settings),

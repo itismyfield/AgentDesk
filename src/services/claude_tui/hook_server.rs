@@ -17,7 +17,9 @@ pub use hook_event::{
     CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request, keep_choice_request,
     note_choice_hook, restore_choice_request, settle_choice_request,
 };
-pub use hook_event::{decide, permission, permission_channels, permission_open};
+pub use hook_event::{
+    decide, permission, permission_channels, permission_open, permission_stopped,
+};
 pub mod adoption_retry;
 pub mod observation_ingress;
 #[cfg(all(test, unix))]

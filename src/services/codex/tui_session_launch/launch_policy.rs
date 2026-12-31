@@ -37,6 +37,10 @@ fn tui_option_args(options: &CodexLaunchOptions, ask_permission: bool) -> Vec<St
     append_codex_sandbox_args(&mut args, options.readonly_mode || ask_permission);
     if ask_permission {
         args.extend(["--ask-for-approval".to_string(), "on-request".to_string()]);
+        args.extend([
+            "-c".to_string(),
+            "features.code_mode.default_exec_yield_time_ms=86400000".to_string(),
+        ]);
     }
     if let Some(session_id) = options.resume_session_id.as_deref() {
         args.push(session_id.to_string());
