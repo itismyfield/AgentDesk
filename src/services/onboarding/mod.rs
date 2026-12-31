@@ -1236,17 +1236,19 @@ struct OnboardingPreflight {
     conflicts: Vec<String>,
     has_agents: bool,
     agents_to_create: usize,
+    discord: DiscordConfig,
 }
 
 async fn collect_onboarding_conflicts_pg(
     db: impl sqlx::PgExecutor<'_>,
-    config: &crate::config::Config,
+    runtime_root: &Path,
     provider: &str,
     resolved_channels: &[ResolvedChannelMapping],
     rerun_policy: OnboardingRerunPolicy,
 ) -> Result<OnboardingPreflight, String> {
     validate_unique_resolved_channels(resolved_channels)?;
 
+    let config = load_onboarding_config(&onboarding_config_path(runtime_root))?;
     use crate::db::agents::AgentChannelBindings;
     use sqlx::Row;
     let roles: Vec<_> = representatives(resolved_channels)
@@ -1342,7 +1344,7 @@ async fn collect_onboarding_conflicts_pg(
             name == channel::text_channel_name(&mapping.channel_name)
                 || name == channel::text_channel_name(&mapping.requested_channel_name)
         };
-        let existing = match onboarding_agent_index(config, &mapping.role_id, mapping.kind) {
+        let existing = match onboarding_agent_index(&config, &mapping.role_id, mapping.kind) {
             Ok(index) => index.map(|index| &config.agents[index]),
             Err(error) => {
                 conflicts.push(error);
@@ -1424,6 +1426,7 @@ async fn collect_onboarding_conflicts_pg(
             .into_iter()
             .filter(|role| !db_agents.iter().any(|agent| agent.0 == *role))
             .count(),
+        discord: config.discord,
     })
 }
 
@@ -1874,14 +1877,14 @@ async fn save_completion(
     let mut tx = crate::db::agents::begin_definition_edit_pg(pool)
         .await
         .map_err(|e| err(e.to_string()))?;
-    let config = load_onboarding_config(&onboarding_config_path(&root)).map_err(err)?;
     let OnboardingPreflight {
         mut conflicts,
         has_agents,
         agents_to_create,
+        discord,
     } = collect_onboarding_conflicts_pg(
         &mut *tx,
-        &config,
+        &root,
         provider,
         &resolved_channels,
         ctx.policy.applied,
@@ -1892,7 +1895,7 @@ async fn save_completion(
         conflicts.push("Select an existing Discord channel by ID when rerunning setup".into());
     }
     if ctx.policy.applied == OnboardingRerunPolicy::ReuseExisting
-        && body.replaces_provider_bot(provider, &config.discord)
+        && body.replaces_provider_bot(provider, &discord)
     {
         conflicts.push("Confirm replacement before changing or removing an existing AI bot".into());
     }
@@ -2604,7 +2607,6 @@ mod role_map_retirement_tests {
             "invalid legacy JSON",
         )
         .unwrap();
-        let config = load_onboarding_config(&onboarding_config_path(root.path())).unwrap();
         let channels = vec![ResolvedChannelMapping {
             channel_id: "73490001".into(),
             channel_name: "new-channel".into(),
@@ -2619,7 +2621,7 @@ mod role_map_retirement_tests {
         }];
         let conflicts = collect_onboarding_conflicts_pg(
             &pool,
-            &config,
+            root.path(),
             "codex",
             &channels,
             OnboardingRerunPolicy::ReuseExisting,
@@ -2632,7 +2634,7 @@ mod role_map_retirement_tests {
         assert!(
             collect_onboarding_conflicts_pg(
                 &pool,
-                &config,
+                root.path(),
                 "codex",
                 &channels,
                 OnboardingRerunPolicy::ReplaceExisting
@@ -2673,7 +2675,7 @@ mod role_map_retirement_tests {
             (OnboardingRerunPolicy::ReplaceExisting, true),
         ] {
             let preflight =
-                collect_onboarding_conflicts_pg(&pool, &config, "codex", &create, policy)
+                collect_onboarding_conflicts_pg(&pool, root.path(), "codex", &create, policy)
                     .await
                     .unwrap();
             assert!(preflight.has_agents);
@@ -2701,7 +2703,7 @@ mod role_map_retirement_tests {
         }];
         let reused = collect_onboarding_conflicts_pg(
             &pool,
-            &config,
+            root.path(),
             "codex",
             &requested,
             OnboardingRerunPolicy::ReuseExisting,
@@ -2723,7 +2725,7 @@ mod role_map_retirement_tests {
         );
         let replaced = collect_onboarding_conflicts_pg(
             &pool,
-            &config,
+            root.path(),
             "codex",
             &requested,
             OnboardingRerunPolicy::ReplaceExisting,
