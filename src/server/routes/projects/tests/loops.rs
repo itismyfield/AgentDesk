@@ -2810,12 +2810,13 @@ async fn joined_runner_finishes_an_item_with_only_the_published_settings_pg() {
         "version":1, "agents":{},
         "provider_auth_profiles":{
             "main":{"provider":"codex","home":local("main")},
+            "spare":{"provider":"codex","home":local("spare")},
             "build":{"provider":"codex","home":local("build"),"env":{"OPENAI_API_KEY":"private-fixture"}},
             "review":{"provider":"claude","cswap_account":"reviewer"}
         },
         "provider_auth_primary_profiles":{"codex":"main"},
         "provider_auth_fallbacks":{
-            "codex":{"priority":["build","default"]},
+            "codex":{"fallback_profile":"spare","priority":["build","default"]},
             "claude":{"project_profiles":["review"]}
         }
     });
@@ -2829,26 +2830,62 @@ async fn joined_runner_finishes_an_item_with_only_the_published_settings_pg() {
     runner.cluster.role = ClusterRole::Runner;
     runner.cluster.instance_id = Some(world.node.into());
     let joined = join::read(pool, world.node).await.unwrap();
-    joined
-        .fill(&mut runner, &empty.path().join("agentdesk.yaml"))
-        .unwrap();
-    let raw = std::fs::read_to_string(empty.path().join("org.yaml")).unwrap();
-    assert!(!raw.contains("private-fixture"));
-    let auth = org_catalog::AuthCatalogSnapshot::from(org_catalog::parse_org_schema(&raw).unwrap());
+    let supplement = |runner: &mut Config| {
+        joined
+            .fill(runner, &empty.path().join("agentdesk.yaml"))
+            .unwrap();
+        let raw = std::fs::read_to_string(empty.path().join("org.yaml")).unwrap();
+        assert!(!raw.contains("private-fixture"));
+        org_catalog::AuthCatalogSnapshot::from(org_catalog::parse_org_schema(&raw).unwrap())
+    };
+    let auth = supplement(&mut runner);
     assert_eq!(
         auth.fallback_policies["claude"].project_profiles,
         ["review"]
     );
+    let primary = auth.primary_profiles.get("codex").map(String::as_str);
+    let launch = provider_auth_profile::resolve(ProviderKind::Codex, primary, None, &auth.profiles)
+        .expect("합류 직후에도 Codex 기본 계정으로 세션을 띄울 수 있어야 한다");
+    assert!(launch.is_default());
+    assert!(primary.is_none());
+    assert!(!auth.profiles.contains_key("main"));
+    assert!(!auth.profiles.contains_key("build"));
+    assert!(!auth.fallback_policies.contains_key("codex"));
+
+    let main = local("main");
+    let build = local("build");
+    assert!(main.starts_with(empty.path()) && build.starts_with(empty.path()));
+    std::fs::create_dir_all(&main).unwrap();
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("auth.json"), "{}").unwrap();
+    let auth = supplement(&mut runner);
+    assert!(!auth.profiles.contains_key("main"));
+    assert!(!auth.primary_profiles.contains_key("codex"));
+    assert_eq!(auth.profiles["build"].home.as_deref(), build.to_str());
+    assert!(auth.profiles["build"].env.is_empty());
+    assert!(!auth.fallback_policies.contains_key("codex"));
+
+    std::fs::write(main.join("auth.json"), "{}").unwrap();
+    let auth = supplement(&mut runner);
     assert_eq!(auth.primary_profiles["codex"], "main");
+    assert!(!auth.fallback_policies.contains_key("codex"));
+    let spare = local("spare");
+    assert!(spare.starts_with(empty.path()));
+    std::fs::create_dir_all(&spare).unwrap();
+    std::fs::write(spare.join("auth.json"), "{}").unwrap();
+    let auth = supplement(&mut runner);
+    assert_eq!(
+        auth.fallback_policies["codex"].fallback_profile.as_deref(),
+        Some("spare")
+    );
     assert_eq!(
         auth.fallback_policies["codex"].priority,
         ["build", "default"]
     );
-    assert_eq!(
-        auth.profiles["build"].home.as_deref(),
-        local("build").to_str()
-    );
-    assert!(auth.profiles["build"].env.is_empty());
+    let primary = auth.primary_profiles.get("codex").map(String::as_str);
+    let launch =
+        provider_auth_profile::resolve(ProviderKind::Codex, primary, None, &auth.profiles).unwrap();
+    assert_eq!(launch.home.as_ref(), Some(&main));
     register_boot_for_tests(pool, &runner, ClusterRole::Runner)
         .await
         .unwrap();

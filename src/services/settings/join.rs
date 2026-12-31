@@ -5,7 +5,10 @@ use crate::domain::provider_auth_profile::{DEFAULT_PROFILE_ID, FallbackPolicy};
 use crate::domain::tool_text::redact_sensitive_for_placeholder;
 use crate::services::cluster::node_registry;
 use crate::services::cswap::{ClaudeAccount, CswapService};
-use crate::services::provider_auth_profile::extra_account_home;
+use crate::services::provider_auth_profile::{
+    ManagedHomeValidationMode, detect_relative_paths, extra_account_home,
+    validate_managed_profile_home,
+};
 use crate::services::{org_catalog, runtime_store};
 use crate::utils::{format::expand_tilde_path, redact, secret_file};
 use serde::Deserialize;
@@ -117,6 +120,21 @@ pub async fn read(pool: &PgPool, node: &str) -> Result<JoinSettings, &'static st
     Ok(data)
 }
 
+fn codex_login_home(id: &str) -> Option<std::path::PathBuf> {
+    let provider = ProviderKind::Codex;
+    let path = extra_account_home(&provider, id).ok()?;
+    validate_managed_profile_home(&provider, id, &path, ManagedHomeValidationMode::Existing)
+        .ok()?;
+    detect_relative_paths(&provider)
+        .iter()
+        .any(|name| path.join(name).is_file())
+        .then_some(path)
+}
+
+fn fallback_ids(policy: &FallbackPolicy) -> impl Iterator<Item = &String> {
+    policy.fallback_profile.iter().chain(&policy.priority)
+}
+
 impl JoinSettings {
     pub fn fill(&self, config: &mut Config, path: &Path) -> Result<(), String> {
         let spaces = &mut config.workspaces;
@@ -167,7 +185,7 @@ impl JoinSettings {
             policy["project_profiles"] = self.profiles.iter().map(|(id, _)| json!(id)).collect();
         }
         if self.has_codex_accounts() {
-            self.fill_codex(&mut org)?;
+            self.fill_codex(&mut org);
         }
         if original == org {
             return Ok(None);
@@ -182,7 +200,7 @@ impl JoinSettings {
             && (self.codex_primary.is_some() || self.codex_fallback.is_some())
     }
 
-    fn fill_codex(&self, org: &mut Value) -> io::Result<()> {
+    fn fill_codex(&self, org: &mut Value) {
         let primary = self
             .codex_primary
             .as_ref()
@@ -191,23 +209,29 @@ impl JoinSettings {
             .codex_fallback
             .as_ref()
             .filter(|_| org["provider_auth_fallbacks"].get("codex").is_none());
-        let extra = fallback
-            .into_iter()
-            .flat_map(|policy| policy.fallback_profile.iter().chain(&policy.priority));
-        for id in primary.into_iter().chain(extra) {
-            if id == DEFAULT_PROFILE_ID || org["provider_auth_profiles"].get(id).is_some() {
-                continue;
+        let mut add = |id: &String| {
+            if id == DEFAULT_PROFILE_ID {
+                return true;
             }
-            let home = extra_account_home(&ProviderKind::Codex, id).map_err(io::Error::other)?;
-            org["provider_auth_profiles"][id] = json!({"provider":"codex","home":home});
+            let Some(home) = codex_login_home(id) else {
+                return false;
+            };
+            if org["provider_auth_profiles"].get(id).is_none() {
+                org["provider_auth_profiles"][id] = json!({"provider":"codex","home":home});
+            }
+            true
+        };
+        let primary = primary.filter(|id| add(id));
+        let mut complete = true;
+        for id in fallback.into_iter().flat_map(fallback_ids) {
+            complete &= add(id);
         }
         if let Some(id) = primary {
             org["provider_auth_primary_profiles"]["codex"] = json!(id);
         }
-        if let Some(policy) = fallback {
+        if let Some(policy) = fallback.filter(|_| complete) {
             org["provider_auth_fallbacks"]["codex"] = json!(policy);
         }
-        Ok(())
     }
 
     pub(super) fn missing_dirs(&self) -> impl Iterator<Item = String> {
@@ -228,7 +252,27 @@ impl JoinSettings {
         })
     }
 
+    fn report_missing_codex(&self) {
+        if !self.has_codex_accounts() {
+            return;
+        }
+        let extra = self.codex_fallback.iter().flat_map(fallback_ids);
+        let ids = self
+            .codex_primary
+            .iter()
+            .chain(extra)
+            .collect::<std::collections::BTreeSet<_>>();
+        for id in ids {
+            if id != DEFAULT_PROFILE_ID && codex_login_home(id).is_none() {
+                eprintln!(
+                    "이 컴퓨터에서 Codex 계정 {id}에 로그인한 뒤 AgentDesk를 다시 시작하세요."
+                );
+            }
+        }
+    }
+
     pub async fn report_missing(&self, node: &str) {
+        self.report_missing_codex();
         if let Some(message) = self.unassigned_message(node) {
             eprintln!("{message}");
         }
@@ -285,6 +329,7 @@ async fn supplement(pool: &PgPool, config: &mut Config, path: &Path) -> Result<(
         tracing::warn!("{message}");
     }
     settings.fill(&mut draft, path)?;
+    settings.report_missing_codex();
     if draft != *config {
         config::save_to_path(path, &draft).map_err(|_| "cannot save runner settings")?;
         *config = draft;
