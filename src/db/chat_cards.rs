@@ -42,16 +42,28 @@ pub async fn expire_answers(pool: &PgPool, provider: &str) -> Result<(), Error> 
 pub async fn publish(
     pool: &PgPool,
     token: &str,
+    at: (u64, Option<u64>, u64),
+    sender: (&str, &str),
+    snapshot: Value,
+) -> Result<bool, Error> {
+    record_publication(pool, token, at, sender, snapshot, true).await
+}
+
+pub async fn record_publication(
+    pool: &PgPool,
+    token: &str,
     (channel, parent, message): (u64, Option<u64>, u64),
     (agent, provider): (&str, &str),
     snapshot: Value,
+    active: bool,
 ) -> Result<bool, Error> {
     let inserted = sqlx::query("INSERT INTO discord_chat_cards
-        (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at)
+        (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at,status)
         VALUES($1,$2,$3,$4,$5,$6,jsonb_set($7::jsonb,'{createSurface,oneShot}',
-            COALESCE($7::jsonb#>'{createSurface,oneShot}','true')),now()+interval '24 hours') ON CONFLICT DO NOTHING")
+            COALESCE($7::jsonb#>'{createSurface,oneShot}','true')),now()+interval '24 hours',$8) ON CONFLICT DO NOTHING")
         .bind(token).bind(channel as i64).bind(parent.map(|id| id as i64))
-        .bind(agent).bind(provider).bind(message as i64).bind(&snapshot).execute(pool).await?;
+        .bind(agent).bind(provider).bind(message as i64).bind(&snapshot)
+        .bind(if active { "active" } else { "closed" }).execute(pool).await?;
     if inserted.rows_affected() == 1 || !token.starts_with("a1157e12a1157e12") {
         return Ok(inserted.rows_affected() == 1);
     }
