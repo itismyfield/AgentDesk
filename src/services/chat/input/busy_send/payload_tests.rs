@@ -55,8 +55,20 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
     }
 }
 
-#[derive(Clone, Default)]
-pub struct AcpSink(pub Arc<Mutex<Vec<String>>>);
+#[derive(Clone)]
+pub struct AcpSink(pub Arc<Mutex<Vec<String>>>, u64);
+
+impl AcpSink {
+    pub fn for_channel(channel: u64) -> Self {
+        Self(Arc::default(), channel)
+    }
+}
+
+impl Default for AcpSink {
+    fn default() -> Self {
+        Self::for_channel(833_900_001)
+    }
+}
 
 impl Transport for AcpSink {
     fn bot(&self) -> Option<NonZeroU64> {
@@ -64,7 +76,7 @@ impl Transport for AcpSink {
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
-        assert_eq!(channel, 833_900_001);
+        assert_eq!(channel, self.1);
         let mut messages = self.0.lock().unwrap();
         messages.push(piece.payload.clone());
         Post::Created(NonZeroU64::new(833_900_008 + messages.len() as u64).unwrap())
@@ -75,12 +87,12 @@ impl Transport for AcpSink {
         channel: u64,
         _: Option<NonZeroU64>,
     ) -> Result<Vec<Evidence>, String> {
-        assert_eq!(channel, 833_900_001);
+        assert_eq!(channel, self.1);
         Ok(Vec::new())
     }
 
     async fn check_history_access(&self, channel: u64) -> Result<(), String> {
-        assert_eq!(channel, 833_900_001);
+        assert_eq!(channel, self.1);
         Ok(())
     }
 }

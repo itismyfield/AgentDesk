@@ -1270,6 +1270,8 @@ async fn complete_independent_cancel(
     use crate::services::turn_orchestrator::native_settlement::{
         Command, Control, EffectCapture, EffectReason, NativeControlKind, NativeControlResult,
     };
+    let _screen =
+        crate::config::session_hosts::screen_test_support::Screen::new([(channel, "claude")]);
     let (f, id, owner) = effect_fixture(
         shared,
         &root.join("runtime/cancel.json"),

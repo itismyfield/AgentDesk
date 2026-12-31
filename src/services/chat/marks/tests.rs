@@ -1676,6 +1676,10 @@ mod screen_injection {
     async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
         let shared = crate::services::chat::make_shared_data_for_tests();
         let target = target_with(100_000_000_078_330, 100_000_000_078_331);
+        let _screen = crate::config::session_hosts::screen_test_support::Screen::new([(
+            target.channel_id.get(),
+            "claude",
+        )]);
         assert!(!supervisor::observes(
             &shared.provider,
             target.channel_id.get()

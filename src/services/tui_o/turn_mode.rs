@@ -82,11 +82,18 @@ pub struct TestConfirmation {
 #[cfg(any(test, feature = "test-support"))]
 impl TestConfirmation {
     pub fn new(channel: u64) -> Self {
+        use crate::config::session_hosts::screen_test_support::Screen;
+
         assert!(!confirmed(channel));
         confirm(channel);
+        // Threads without their own host use the parent's runtime choice.
+        let parent = crate::services::session_host::surface_policy::policy_channel(channel);
+        let channels = std::iter::once(channel).chain((parent != channel).then_some(parent));
         Self {
             channel,
-            _screen: Some(crate::config::session_hosts::screen_test_support::Screen::both(channel)),
+            _screen: Some(Screen::new(
+                channels.flat_map(|id| [(id, "claude"), (id, "codex")]),
+            )),
         }
     }
 
