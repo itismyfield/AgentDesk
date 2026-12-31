@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 #[derive(clap::Args)]
@@ -58,12 +58,11 @@ pub(crate) struct Args {
     resume_prompt: String,
 }
 
-fn windows(filter: Value) -> Result<Value, String> {
-    use crate::services::platform::binary_resolver::desktop_driver_path;
+fn windows(driver: Option<&Path>, filter: Value) -> Result<Value, String> {
     use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new(desktop_driver_path().ok_or("cua-driver unavailable")?);
+    let mut cmd = Command::new(driver.ok_or("cua-driver unavailable")?);
     cmd.args(["call", "list_windows"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -131,7 +130,11 @@ fn terminal(_: &std::path::Path, _: &str) -> Result<(tempfile::TempDir, String),
     Err("Terminal requires macOS".into())
 }
 
-fn select(args: &Args) -> Result<(i32, u64), String> {
+fn select(
+    args: &Args,
+    driver: Option<&Path>,
+    _start: impl FnOnce() -> bool,
+) -> Result<(i32, u64), String> {
     let launched = args
         .dir
         .as_deref()
@@ -144,11 +147,14 @@ fn select(args: &Args) -> Result<(i32, u64), String> {
         .or(args.title.as_deref());
     let until = Instant::now() + Duration::from_secs(10);
     loop {
-        let reply = windows(if launched.is_some() {
-            json!({"app":"com.apple.Terminal"})
-        } else {
-            json!({})
-        });
+        let reply = windows(
+            driver,
+            if launched.is_some() {
+                json!({"app":"com.apple.Terminal"})
+            } else {
+                json!({})
+            },
+        );
         #[cfg(target_os = "macos")]
         let reply = reply.or_else(|error| {
             if args.channel.is_none() {
@@ -240,7 +246,8 @@ pub(super) fn run(args: Args) -> Result<(), String> {
         args.human_only.as_deref(),
     )
     .map_err(|why| format!("--tried, --blocked / --human-only: {why}"))?;
-    let (pid, window) = select(&args)?;
+    let driver = crate::services::platform::binary_resolver::desktop_driver_path();
+    let (pid, window) = select(&args, driver.as_deref(), || false)?;
     let mut body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
         "tried":args.tried,"blocked":args.blocked,"human_only":args.human_only,
         "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
@@ -248,4 +255,84 @@ pub(super) fn run(args: Args) -> Result<(), String> {
         body["expect_text"] = Value::String(text);
     }
     post("/api/handoffs", &body)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[derive(Parser)]
+    struct Cli(Args);
+
+    fn select_title(driver: &Path, title: &str) -> Result<(i32, u64), String> {
+        let Cli(args) =
+            Cli::try_parse_from(["screen-handoff", "--agent", "test", "--title", title]).unwrap();
+        select(&args, Some(driver), || {
+            std::process::Command::new(driver)
+                .arg("serve")
+                .status()
+                .unwrap()
+                .success()
+        })
+    }
+
+    fn fake_driver(dir: &Path, script: &str) -> PathBuf {
+        let bin = dir.join("cua-driver");
+        std::fs::write(&bin, format!("#!/bin/sh\n{script}")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        bin
+    }
+
+    #[test]
+    fn stopped_driver_recovers_but_permission_denial_stays_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver = fake_driver(
+            dir.path(),
+            r#"
+if [ "$1" = serve ]; then : > "$0.running"; exit 0; fi
+if [ ! -f "$0.running" ]; then
+    echo 'Cua Driver daemon is not running on /private/socket. Start it with: cua-driver permissions grant'
+    exit 1
+fi
+echo '{"structuredContent":{"windows":[{"window_id":41,"pid":7,"title":"새 탭"}]}}'
+"#,
+        );
+        assert_eq!(select_title(&driver, "새 탭"), Ok((7, 41)));
+
+        let denied = tempfile::tempdir().unwrap();
+        let driver = fake_driver(
+            denied.path(),
+            r#"
+if [ "$1" = serve ]; then : > "$0.running"; exit 0; fi
+echo 'Permission denied: /private/socket' >&2
+exit 1
+"#,
+        );
+        let error = select_title(&driver, "새 탭").unwrap_err();
+        assert!(error.contains("권한") && !error.contains("private"));
+        assert!(!denied.path().join("cua-driver.running").exists());
+    }
+
+    #[test]
+    fn title_miss_and_ambiguity_offer_selectable_window_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver = fake_driver(
+            dir.path(),
+            r#"
+echo '{"windows":[{"window_id":41,"pid":7,"title":"새 탭"},
+                  {"window_id":53,"pid":9,"title":"새 문서"},
+                  {"window_id":68,"pid":7,"title":"비공개","kind":"passive_popup"}]}'
+"#,
+        );
+        for title in ["페이지 제목", "새"] {
+            let error = select_title(&driver, title).unwrap_err();
+            assert!(
+                error.contains("--window-id") && error.contains("41") && error.contains("새 탭")
+            );
+            assert!(error.contains("53") && error.contains("새 문서"));
+            assert!(!error.contains("비공개"));
+        }
+    }
 }
