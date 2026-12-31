@@ -108,9 +108,7 @@ async fn owner_bootstrap_pg_exposes_execution_permit_until_pool_closes() {
         }
     );
     assert!(
-        cutover::boot_ownership()
-            .iter()
-            .any(|(id, _, candidate)| *id == channel && candidate.is_some()),
+        cutover::boot_ownership_for(channel).is_some_and(|(_, _, candidate)| candidate.is_some()),
         "restore must see the PG execution owner"
     );
     competing.rollback().await.unwrap();
