@@ -86,7 +86,6 @@ impl TestConfirmation {
 
         assert!(!confirmed(channel));
         confirm(channel);
-        // Threads without their own host use the parent's runtime choice.
         let parent = crate::services::session_host::surface_policy::policy_channel(channel);
         let channels = std::iter::once(channel).chain((parent != channel).then_some(parent));
         Self {
