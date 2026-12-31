@@ -81,6 +81,35 @@ async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg()
         world.write(&turn).await;
         assert_eq!(world.steps(provider, provider).await, PASSED);
     }
+    world.channels(json!({"antigravity":"4444"})).await;
+    world.add("codex", "unchanneled", "초안").await;
+    let waiting = world.waits("codex", "unchanneled", "no_candidate").await;
+    assert!(world.runs(&waiting).await.is_empty());
+    let offered = world.site.get("/projects/codex/pipeline").await;
+    assert!(
+        offered["options"]["roles"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["by"]["provider"] != "codex")
+    );
+    world
+        .channels(json!({"codex":"4343","antigravity":"4444"}))
+        .await;
+    let turn = world.turn().await;
+    assert_eq!((&*turn.provider, turn.parent), ("codex", 4343));
+    world.write(&turn).await;
+    assert_eq!(world.steps("codex", "unchanneled").await, PASSED);
+    runner_thread::ready_input_worker(&world.site.pool, world.node, "codex").await;
+    sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{execution_readiness,providers,codex,credential_profiles,default}','false') WHERE instance_id=$1")
+        .bind(world.node).execute(&world.site.pool).await.unwrap();
+    world.add("codex", "logged-out", "초안").await;
+    let waiting = world.waits("codex", "logged-out", "provider_login").await;
+    assert!(world.runs(&waiting).await.is_empty());
+    runner_thread::ready_input_worker(&world.site.pool, world.node, "codex").await;
+    let turn = world.turn().await;
+    assert_eq!((&*turn.provider, turn.parent), ("codex", 4343));
+    world.write(&turn).await;
     world.close(server).await;
 }
 
@@ -214,6 +243,13 @@ async fn stop_with_session(started: bool, owner: &str) {
             assert_eq!(waiting["controls"]["edit_denied"], "project_stopping");
         };
         still_waiting().await;
+        assert!(site.get(path).await["project"]["controls"]["waiting_reason"].is_null());
+        sqlx::query("UPDATE project_events SET created_at=now()-interval '11 minutes' WHERE project_id='code' AND kind='project_stopping'")
+            .execute(&site.pool).await.unwrap();
+        assert_eq!(
+            site.get(path).await["project"]["controls"]["waiting_reason"],
+            "세션이 끝났는지 확인하지 못했어요"
+        );
         world.project("other", headless()).await;
         world.add("other", "probe", "초안").await;
         assert_eq!(world.steps("other", "probe").await, PASSED);
@@ -224,6 +260,7 @@ async fn stop_with_session(started: bool, owner: &str) {
     let stopped = world
         .until(path, "project", |project| project["control"] == "stopped")
         .await;
+    assert!(stopped["controls"]["waiting_reason"].is_null());
     assert_eq!(stopped["controls"]["sessions"], 0);
     assert_eq!(stopped["controls"]["can_resume"], true);
     assert!(stopped["controls"]["edit_denied"].is_null());
@@ -2105,10 +2142,17 @@ async fn project_login_wait_tells_the_stage_thread_once_without_account_details_
     let (_fake, exe, ids) = fake_project_accounts(&world);
     let service = CswapService::global();
     service.switch_account("fixture").await.unwrap();
-    login_sample(&exe, &ids, "relogin_required", 100);
+    login_sample(&exe, &ids, "ok", 20);
     world.project("code", thread()).await;
     world.add("code", "fix", "초안").await;
     let config = crate::config::snapshot().unwrap();
+    tick_engine(&world, Some(world.bots()))
+        .tick(&config)
+        .await
+        .unwrap();
+    login_sample(&exe, &ids, "relogin_required", 100);
+    service.switch_account("fixture").await.unwrap();
+    world.add("code", "later", "초안").await;
     for _ in 0..5 {
         tick_engine(&world, Some(world.bots()))
             .tick(&config)
@@ -2139,6 +2183,9 @@ async fn project_login_wait_tells_the_stage_thread_once_without_account_details_
     for id in &ids {
         assert!(!text.contains(id) && posts.iter().all(|p| !p.contains(id)));
     }
+    let later = world.site.get("/projects/code/items/later").await["item"].take();
+    assert_eq!(later["pending"]["reason"], "provider_login");
+    assert!(world.runs(&later).await.is_empty());
     assert!(world.quiet());
     service.switch_account("fixture").await.unwrap();
     world.site.close().await;

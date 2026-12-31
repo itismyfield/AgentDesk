@@ -104,14 +104,26 @@ pub async fn parent_of<'e>(
     agent: &str,
     by: Option<&str>,
 ) -> Result<(String, u64)> {
+    let channels = AgentProviderChannels::load(pool, agent).await?;
+    registered_parent(&channels, agent, by)
+}
+
+pub fn registered_parent(
+    channels: &AgentProviderChannels,
+    agent: &str,
+    by: Option<&str>,
+) -> Result<(String, u64)> {
     let choice = ProviderChoice {
         provider: by.map(str::to_owned),
         ..ProviderChoice::default()
     };
-    let channels = AgentProviderChannels::load(pool, agent).await?;
     let route = channels.route(agent, &choice)?;
-    let parent = channel_snowflake(&route.channel).with_context(|| route.channel.clone())?;
-    Ok((route.provider.as_str().to_owned(), parent))
+    let parent = channel_snowflake(&route.channel).context("담당 채널이 없어요")?;
+    let (owner, _) = channels
+        .registered_parent(parent, Some(&route.provider))
+        .context("담당 채널이 없어요")?;
+    anyhow::ensure!(owner == route.provider, "이 AI의 채널이 아니에요");
+    Ok((owner.as_str().to_owned(), parent))
 }
 
 fn channel_limit(
