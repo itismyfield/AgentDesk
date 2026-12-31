@@ -785,6 +785,14 @@ mod stop_contract {
             self.committed.controls.active.get(id)?.result
         }
 
+        pub fn native_stop_requested(&self, id: &AttemptId) -> bool {
+            self.committed
+                .controls
+                .active
+                .get(id)
+                .is_some_and(|intent| intent.kind == NativeControlKind::Stop)
+        }
+
         pub fn native_control_ends(&self, id: &AttemptId) -> bool {
             let active = &self.committed.controls.active;
             active.get(id).is_some_and(|held| match held.result {

@@ -348,6 +348,7 @@ impl Member {
             closer_range: Some(range),
             disposition,
             supersedes: None,
+            stopped_before_generation: false,
             raw: None,
         }
     }

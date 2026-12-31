@@ -26,6 +26,7 @@ impl Evidence {
             closer_range: Some((closer_start, end)),
             disposition,
             supersedes: None,
+            stopped_before_generation: false,
             raw: None,
         }
     }

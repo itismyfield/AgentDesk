@@ -786,7 +786,15 @@ async fn stopped_join_inputs(
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('acp-http','acp-http','antigravity',$1)")
             .bind(channel.to_string()).execute(pool).await.unwrap();
     let text = "bot update";
-    let input = std::future::ready(Some(text.to_owned()));
+    let original = crate::services::chat::mailbox_ops::soft_input(
+        STOP_JOIN_PROBE.into(),
+        user,
+        text.into(),
+        None,
+        None,
+        None,
+    );
+    let input = std::future::ready(Some((text.to_owned(), original)));
     let joined = acp_steer::offer_body(shared, channel.get(), STOP_JOIN_PROBE, text, input);
     assert_eq!(joined.await, Some(SteeringOffer::Joined));
 
@@ -1132,6 +1140,7 @@ async fn recorded_sealed_exit(
         .path()
         .join(format!("o_store/{channel_name}/agy-delivery"));
     let source = completion_key.map(|_| TranscriptSource {
+        resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "agy-recorded-fixture".into(),
         logical_channel: 833_900_099,
@@ -4357,6 +4366,7 @@ async fn failed_start(
             message: inputs[0],
         },
         transcript: TranscriptSource {
+            resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "agy-failed-start".into(),
             logical_channel: channel.get(),

@@ -45,6 +45,7 @@ pub(in crate::services::chat) use boot_custody::{watch_notice_sources, writer_bo
 use notice::{BlockedNotice, notify_blocked_intake};
 #[cfg(unix)]
 pub use queued::fail_unstartable_front;
+pub(crate) use queued::joined_intervention;
 pub use queued::start_owner_front;
 pub use skill::dispatch_skill_intake;
 
