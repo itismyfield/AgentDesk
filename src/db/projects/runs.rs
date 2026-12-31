@@ -366,6 +366,18 @@ impl Open {
         let old = self.before.status_reason.as_ref();
         let old = old.and_then(|v| v["waiting"].as_array());
         let mut reason = Map::new();
+        if plan.status == ItemStatus::Failed
+            && self.case.spec.input.get("lane").is_some()
+            && let Some(run) = self
+                .case
+                .runs
+                .iter()
+                .rev()
+                .find(|r| r.ended(Outcome::Stopped) && r.revoked_at.is_none())
+            && let Some(error) = run.evidence["error"].as_str()
+        {
+            reason.insert("error".to_owned(), json!(error));
+        }
         if !plan.waiting.is_empty() {
             let mut waits = Vec::new();
             for w in &plan.waiting {

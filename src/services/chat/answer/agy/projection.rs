@@ -378,7 +378,7 @@ impl Projection for AgyProjection {
             confirmed_at,
         };
         let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
-        let events = metadata.events(outcome, body);
+        let events = metadata.events(provider, outcome, body);
         let sourced = match source {
             Some(row) => {
                 let name = row.channel_name.as_deref();

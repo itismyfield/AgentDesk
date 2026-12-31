@@ -693,6 +693,13 @@ impl TurnOutput {
         .render_with_usage(outcome, usage)
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn observe_update_for_test(&mut self, update: &Value) {
+        let params = json!({"sessionId":"session","update":update});
+        let change = wire::session_update(&params, "session").unwrap();
+        self.update(change, Phase::Live, None, update["messageId"].as_str());
+    }
+
     fn update(
         &mut self,
         update: SessionUpdate<'_>,

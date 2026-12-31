@@ -226,6 +226,7 @@ type Source<'a> = (&'a Path, &'a Header, TurnKey);
 type Authority<'a> = (&'a OwnershipGate, u64);
 
 type Selection = (Value, mpsc::Sender<bool>);
+type FormReply = (Value, Option<mpsc::Sender<bool>>);
 
 const HEARTBEAT: Duration = Duration::from_secs(30);
 
@@ -492,7 +493,7 @@ impl TurnDisplay {
         active: bool,
         permission: bool,
         dialect: Dialect,
-    ) -> Option<Option<Selection>> {
+    ) -> Option<Option<FormReply>> {
         let (header, epoch) = source;
         let mut entries = DISPLAYS.lock().ok()?;
         let turn = entries.get_mut(&header.destination)?;
@@ -522,22 +523,32 @@ impl TurnDisplay {
         }
         if !live || turn.question.is_some() {
             let (key, request, picked) = turn.take_question()?;
-            let (label, notify) = picked.filter(|_| live)?;
+            if !live {
+                return None;
+            }
             if let ChoiceRequest::Approval {
                 ref allow,
                 ref deny,
                 ..
             } = request
             {
-                let valid = permission
-                    && request == wire::approval(p)
-                    && !(header.lane_review.is_some()
-                        && label == "allow"
-                        && p["toolCall"]["kind"] == "switch_mode");
-                let id = if label == "allow" { allow } else { deny };
-                let id = id.as_deref().filter(|_| valid)?;
+                if !permission || request != wire::approval(p) {
+                    return None;
+                }
+                let (id, notify) = match picked {
+                    Some((label, notify)) if label == "allow" => {
+                        if header.lane_review.is_some() && p["toolCall"]["kind"] == "switch_mode" {
+                            return None;
+                        }
+                        (allow.as_deref()?, Some(notify))
+                    }
+                    Some((_, notify)) => (deny.as_deref()?, Some(notify)),
+                    None if dialect == Dialect::Codex => (deny.as_deref()?, None),
+                    None => return None,
+                };
                 return Some(Some((wire::permission_outcome(Some(id)), notify)));
             }
+            let (label, notify) = picked?;
             let questions = dialect.questions(p)?;
             let at = questions.iter().position(|q| q.key == key)?;
             let mut picked = turn.answers_to(cause);
@@ -553,7 +564,10 @@ impl TurnDisplay {
                 .filter_map(|q| Some(q.answer(picked.remove(&q.key)?)))
                 .flatten()
                 .collect();
-            return Some(Some((json!({"action":"accept","content":content}), notify)));
+            return Some(Some((
+                json!({"action":"accept","content":content}),
+                Some(notify),
+            )));
         }
         if permission {
             turn.since.get_or_insert_with(chrono::Utc::now);
@@ -2817,7 +2831,7 @@ impl Driver<'_> {
                 .await;
             if !grant || started || !cancel_requested(self.cancel) {
                 let span = sent?;
-                if let Some((_, notify)) = answer.filter(|_| !permission || grant) {
+                if let Some((_, Some(notify))) = answer.filter(|_| !permission || grant) {
                     let written = self.reply_written(span).await?;
                     if !written {
                         TurnDisplay::form(

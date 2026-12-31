@@ -80,6 +80,7 @@ impl Plan {
                 recorded.model.clone(),
                 recorded.tool_spans.clone(),
                 recorded.thoughts.clone(),
+                recorded.final_start,
             )
         })
         .map_err(damage)?;
@@ -356,6 +357,7 @@ impl Plan {
                 model: None,
                 tool_spans: Vec::new(),
                 thoughts: Vec::new(),
+                final_start: None,
             },
             body,
             footer,
@@ -367,6 +369,7 @@ impl Plan {
         model: Option<String>,
         tool_spans: Vec<RecordedToolSpan>,
         thoughts: Vec<usize>,
+        final_start: Option<usize>,
     ) -> Result<Self, &'static str> {
         if let Some(model) = &model {
             let mut identity = Sha256::new();
@@ -391,6 +394,20 @@ impl Plan {
             }
             self.fingerprint = identity.finalize().into();
         }
+        if let Some(start) = final_start {
+            if !self
+                .done_body()
+                .is_some_and(|body| body.is_char_boundary(start))
+            {
+                return Err("invalid final answer offset");
+            }
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-final-start-v1");
+            identity.update((start as u64).to_be_bytes());
+            self.fingerprint = identity.finalize().into();
+        }
+        self.recorded.final_start = final_start;
         self.recorded.thoughts = thoughts;
         self.recorded.model = model;
         self.recorded.tool_spans = tool_spans;

@@ -172,6 +172,7 @@ pub(super) fn transcript_start(source: &TranscriptSource) -> Option<chrono::Date
 #[derive(Default)]
 pub struct TranscriptMetadata<'a> {
     model: Option<&'a str>,
+    final_start: Option<usize>,
     pub(super) answer: Option<u64>,
     pub(super) events: Vec<SessionTranscriptEvent>,
 }
@@ -224,16 +225,36 @@ impl<'a> TranscriptMetadata<'a> {
         events.sort_by_key(|(position, _)| *position);
         Self {
             model: recorded.model.as_deref(),
+            final_start: recorded.final_start,
             answer: None,
             events: events.into_iter().map(|(_, event)| event).collect(),
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn completed_events_for_test(
+        output: &crate::services::agy_acp::relay::output::TurnOutput,
+    ) -> Vec<SessionTranscriptEvent> {
+        let rendered = super::live::render_body(output, Default::default());
+        Self {
+            final_start: rendered.final_start,
+            ..Self::default()
+        }
+        .events(
+            output.dialect.id(),
+            crate::db::turns::TerminalOutcome::Completed,
+            Some(&rendered.body),
+        )
+        .unwrap_or_default()
+    }
+
     pub fn events(
         self,
+        provider: &str,
         outcome: crate::db::turns::TerminalOutcome,
         body: Option<&str>,
     ) -> Option<Vec<SessionTranscriptEvent>> {
+        let body = body.and_then(|text| text.get(self.final_start.unwrap_or_default()..));
         let body = body.filter(|text| text.chars().any(|c| c != '\0' && !c.is_whitespace()));
         let mut events = self.events;
         if events.is_empty() && body.is_none() {
@@ -242,8 +263,15 @@ impl<'a> TranscriptMetadata<'a> {
         if outcome == crate::db::turns::TerminalOutcome::Completed
             && let Some(body) = body
         {
+            if provider == "codex" {
+                events.push(SessionTranscriptEvent {
+                    content: body.to_owned(),
+                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
+                });
+            }
             events.push(SessionTranscriptEvent {
                 content: body.to_owned(),
+                status: matches!(provider, "claude" | "codex").then(|| "success".to_owned()),
                 model: self.model.map(str::to_owned),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
             });

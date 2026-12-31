@@ -89,6 +89,50 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
         .collect()
 }
 
+pub(super) struct RenderedBody {
+    pub(super) body: String,
+    posted: usize,
+    stripped: bool,
+    pub(super) final_start: Option<usize>,
+}
+
+pub(super) fn render_body(output: &TurnOutput, mut boundaries: BTreeSet<usize>) -> RenderedBody {
+    let full = &output.body;
+    boundaries.retain(|offset| full.is_char_boundary(*offset));
+    let split = boundaries.last().copied().unwrap_or(0);
+    let mut body = String::new();
+    let (mut start, mut posted, mut stripped) = (0, 0, false);
+    boundaries.insert(full.len());
+    let last = if output.dialect.streams() {
+        output.activity.last().map(|(offset, _)| *offset)
+    } else {
+        boundaries.extend(output.activity.iter().map(|(offset, _)| *offset));
+        None
+    };
+    boundaries.extend(last);
+    let mut final_start = None;
+    for end in boundaries {
+        if end > start {
+            let (part, removed) = render_speech(output, &output.reply_text(start, end));
+            body.push_str(&part);
+            stripped |= removed;
+            start = end;
+        }
+        if Some(end) == last && !body.trim().is_empty() {
+            final_start = Some(body.len());
+        }
+        if end == split {
+            posted = body.len();
+        }
+    }
+    RenderedBody {
+        body,
+        posted,
+        stripped,
+        final_start,
+    }
+}
+
 fn render_speech(output: &TurnOutput, mut text: &str) -> (String, bool) {
     use pulldown_cmark::{Event, Parser, Tag};
     const OPEN: &str = "[System Message]:";
@@ -635,28 +679,12 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let failure = prompt.failure.as_ref();
-        let full = &prompt.output.body;
-        let mut boundaries = self.posted_speech();
-        boundaries.retain(|offset| full.is_char_boundary(*offset));
-        let split = boundaries.last().copied().unwrap_or(0);
-        let mut body = String::new();
-        let (mut start, mut posted, mut stripped) = (0, 0, false);
-        boundaries.insert(full.len());
-        if !dialect.streams() {
-            boundaries.extend(prompt.output.activity.iter().map(|(offset, _)| *offset));
-        }
-        for end in boundaries {
-            if end > start {
-                let (part, removed) =
-                    render_speech(&prompt.output, &prompt.output.reply_text(start, end));
-                body.push_str(&part);
-                stripped |= removed;
-                start = end;
-            }
-            if end == split {
-                posted = body.len();
-            }
-        }
+        let RenderedBody {
+            mut body,
+            mut posted,
+            stripped,
+            final_start,
+        } = render_body(&prompt.output, self.posted_speech());
         if !body.trim().is_empty()
             && (!stripped || !crate::utils::format::is_no_reply_only(&body))
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
@@ -775,6 +803,7 @@ impl<'a> LiveReplay<'a> {
             },
             members.into_iter().collect(),
             Some(prompt),
+            final_start.filter(|_| answered && !silent && !prompt.compact),
         )?;
         if restored && dialect.streams() {
             recovery::publish(dialect.id(), self.lease.key.destination.get(), 0);
@@ -820,12 +849,12 @@ impl<'a> LiveReplay<'a> {
         if !self.cards().is_empty() {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, footer, Vec::new(), None)
+        self.save_seal(0, Terminal::Failed, footer, Vec::new(), None, None)
     }
 
     pub(super) fn seal_interrupted(&mut self, notice: &str) -> Result<Plan, Error> {
         let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
-        self.save_seal(1, Terminal::Failed, footer, Vec::new(), None)
+        self.save_seal(1, Terminal::Failed, footer, Vec::new(), None, None)
     }
 
     fn save_seal(
@@ -835,6 +864,7 @@ impl<'a> LiveReplay<'a> {
         footer: String,
         steered: Vec<u64>,
         prompt: Option<&RecordedPrompt>,
+        final_start: Option<usize>,
     ) -> Result<Plan, Error> {
         let output = prompt.map(|p| &p.output);
         let mut plan = Plan::record(
@@ -868,6 +898,7 @@ impl<'a> LiveReplay<'a> {
                     .map(|model| model.id.clone()),
                 spans,
                 thoughts,
+                final_start,
             )
         })
         .map_err(damage)?;

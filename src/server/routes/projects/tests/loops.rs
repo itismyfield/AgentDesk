@@ -33,10 +33,7 @@ async fn check_lane(provider: &str, output: &str) {
     use crate::db::projects::events;
     use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
     use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
-    use crate::services::agy_acp::{
-        dialect::Dialect,
-        relay::output::{Activity, TurnOutput},
-    };
+    use crate::services::agy_acp::{dialect::Dialect, relay::output::TurnOutput};
     use crate::services::chat::agy_delivery::TranscriptMetadata;
 
     let mut world = World::open().await;
@@ -100,12 +97,17 @@ async fn check_lane(provider: &str, output: &str) {
     world.deleted.store(turn.channel, Ordering::SeqCst);
     let mut stream = TurnOutput::default();
     stream.dialect = Dialect::named(&turn.provider).unwrap();
-    stream.body.push_str("확인 중입니다.");
-    stream.activity.push((stream.body.len(), Activity::Message));
-    stream.body.push_str(output);
-    let events = TranscriptMetadata::default()
-        .events(TerminalOutcome::Completed, Some(&stream.body))
-        .unwrap();
+    let chunk = |id: &str, text: &str| {
+        json!({
+            "sessionUpdate":"agent_message_chunk", "messageId":id,
+            "content":{"type":"text","text":text}
+        })
+    };
+    stream.observe_update_for_test(&chunk("progress", "확인 중입니다."));
+    let (marker, rest) = output.split_at(3);
+    stream.observe_update_for_test(&chunk("final", marker));
+    stream.observe_update_for_test(&chunk("final", rest));
+    let events = TranscriptMetadata::completed_events_for_test(&stream);
     persist_turn_db(
         Some(pool),
         PersistSessionTranscript {
@@ -132,7 +134,8 @@ async fn check_lane(provider: &str, output: &str) {
     finish(&turn).await;
     let done = world.until(&path, "run", |r| r["state"] == "settled").await;
     if output == "NO_REPLY" {
-        world.status("code", "audit", "failed").await;
+        let item = world.status("code", "audit", "failed").await;
+        assert_eq!(item["status_reason"]["error"], done["evidence"]["error"]);
         assert_eq!(done["evidence"]["error"], "레인의 최종 답변이 없습니다.");
     } else {
         assert_eq!(done["verdict"]["report"]["measures"]["lane_output"], output);
