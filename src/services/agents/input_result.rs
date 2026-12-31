@@ -298,6 +298,7 @@ pub struct FinalAnswer {
 }
 
 pub struct TerminalDetails {
+    pub permission_timeout: bool,
     pub answer: Option<FinalAnswer>,
     pub answer_absence: Option<AnswerAbsenceReason>,
     pub(super) declared: bool,
@@ -607,6 +608,16 @@ pub(super) fn details_from_events(
         _ => "partial",
     };
     Ok(TerminalDetails {
+        permission_timeout: receipt.terminal_outcome == TerminalOutcome::Failed.as_str()
+            && events
+                .as_ref()
+                .ok()
+                .and_then(Value::as_array)
+                .is_some_and(|events| {
+                    events.iter().any(|event| {
+                        event["kind"] == "system" && event["status"] == "permission_timeout"
+                    })
+                }),
         answer,
         answer_absence,
         declared: declaration.is_some(),

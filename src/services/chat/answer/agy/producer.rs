@@ -647,7 +647,7 @@ pub async fn prepare_recorded(
     root: &Path,
     pool: &PgPool,
     (channel, logical_channel): (u64, u64),
-    (session_key, token_hash): (&str, &str),
+    (session_key, token_hash, lane): (&str, &str, Option<bool>),
     (request, resume, resident): (&ProviderTurnRequest, Option<bool>, Option<&HostedExecution>),
     context: ProviderExecutionContext,
     admission: PendingAdmission<'_>,
@@ -902,6 +902,13 @@ pub async fn prepare_recorded(
         return Err("agy recorded placement changed before approval".into());
     }
     let reattach = resident_launch.is_some();
+    if (screen || !dialect.streams()) && lane.is_some()
+        || resident_launch
+            .as_ref()
+            .is_some_and(|l| l.header().lane_review != lane)
+    {
+        return Err("recorded lane policy mismatch".into());
+    }
     let launch = match resident_launch {
         Some(launch) => launch,
         None => {
@@ -916,11 +923,11 @@ pub async fn prepare_recorded(
                 })
                 .map_err(ProduceFailure::Refused)?;
                 let entry = std::env::current_exe().map_err(problem)?;
-                let config_id = place
+                let id = place
                     .endpoint()
                     .map_or("direct", |at| at.config_key.as_str())
                     .to_owned();
-                RelayLaunch::prepare(&root, place, &provider_launch, config_id, &entry)
+                RelayLaunch::prepare_for_turn(&root, place, &provider_launch, id, &entry, lane)
                     .map_err(|error| ProduceFailure::from(problem(error)))
             })
             .await

@@ -260,8 +260,14 @@ impl Case {
         let open = run.open() && (outcome != Outcome::NotStarted || run.state == State::Reserved);
         if open {
             run.evidence["error"] = json!(reason);
-            let skip = run.kind == Kind::Skip && outcome == Outcome::Errored;
-            self.close(index, if skip { Outcome::NotSkipped } else { outcome });
+            let outcome = match (run.kind, outcome) {
+                (Kind::Skip, Outcome::Errored) => Outcome::NotSkipped,
+                (Kind::Work, Outcome::Errored) if self.spec.input.get("lane").is_some() => {
+                    Outcome::Stopped
+                }
+                _ => outcome,
+            };
+            self.close(index, outcome);
         }
         Ok(open)
     }

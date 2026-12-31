@@ -365,7 +365,7 @@ async fn an_unstarted_tool_wait_moves_its_deadline_but_a_begun_tool_keeps_it_pg(
         &lab.pool,
         &lab.workspaces,
         first.id,
-        None,
+        runs::Submission::Token(None),
         &wait,
         ME,
         clean_review,
@@ -489,7 +489,18 @@ async fn only_the_holder_of_a_run_settles_it_once_pg() {
     let send = |token| {
         let report = made(scenes());
         let (pool, workspaces) = (&lab.pool, &lab.workspaces);
-        async move { submit(pool, workspaces, run.id, token, &report, ME, clean_review).await }
+        async move {
+            submit(
+                pool,
+                workspaces,
+                run.id,
+                runs::Submission::Token(token),
+                &report,
+                ME,
+                clean_review,
+            )
+            .await
+        }
     };
     for token in [None, Some("other")] {
         assert_eq!(reason(&send(token).await.unwrap_err()), "token_mismatch");

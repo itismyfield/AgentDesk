@@ -35,6 +35,8 @@ pub struct Header {
     pub config_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane_review: Option<bool>,
     pub wire_version: u16,
     pub log_version: u16,
     pub procedure_version: u16,
@@ -48,6 +50,7 @@ impl Header {
             destination,
             config_id,
             owner_node: None,
+            lane_review: None,
             wire_version: VERSION,
             log_version: VERSION,
             procedure_version: VERSION,
@@ -299,9 +302,17 @@ pub struct Action {
 }
 
 impl Action {
+    pub(super) fn dedup_key(&self) -> &str {
+        self.key.strip_prefix("expired:").unwrap_or(&self.key)
+    }
+
+    pub(super) fn expired(&self) -> bool {
+        self.key.starts_with("expired:reply:")
+    }
+
     pub(super) fn is_choice(&self) -> bool {
         self.direction == Direction::Response
-            && self.key == format!("reply:{}", self.cause)
+            && self.dedup_key() == format!("reply:{}", self.cause)
             && serde_json::from_slice::<Value>(&self.raw).is_ok_and(|frame| {
                 let result = &frame["result"];
                 result["action"] == "accept" || result["outcome"]["outcome"] == "selected"
