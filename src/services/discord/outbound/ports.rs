@@ -39,6 +39,21 @@ pub fn outbound(
     )))
 }
 
+pub async fn revise_post(
+    http: Arc<Http>,
+    channel: ChannelId,
+    message_id: MessageId,
+    content: &str,
+) -> bool {
+    use crate::domain::outbound::{DeliveryResult, OutboundOperationKey, intent::direct_intent};
+    let intent = direct_intent(channel, content, false)
+        .with_operation(OutboundOperationKey::Edit { message_id });
+    matches!(
+        SerenityOutboundClient::unpaced(http).deliver(intent).await,
+        DeliveryResult::Sent { .. }
+    )
+}
+
 pub async fn discard_post(http: Arc<Http>, channel: ChannelId, message_id: MessageId) -> bool {
     use crate::domain::outbound::{DeliveryResult, OutboundOperationKey, intent::direct_intent};
     let intent = direct_intent(channel, "", false)

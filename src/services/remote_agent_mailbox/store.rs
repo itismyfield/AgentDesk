@@ -1,11 +1,15 @@
 use super::*;
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_on_tx_with_ttl};
-use sqlx::{Postgres, Transaction};
+use sqlx::{Acquire, Postgres, Transaction};
 use std::time::Duration;
 
 const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 const MAX_QUESTION_UTF16: usize = 32_768;
 const MAX_REGISTRATION_BYTES: usize = 65_536;
+pub const PULL_RECEIPT: &str = "remote_agent.pull_receipt";
+pub const PULL_PROGRESS: &str = "remote_agent.pull_progress";
+const PULL_RECEIPT_PREFIX: &str = "다음에 확인할 때 가져가요(10분마다). 받는 곳: ";
+pub const PICKED_UP: &str = "가져갔어요. 답을 기다리고 있어요.";
 pub(super) const MAX_REPLY_UTF16: usize = 8000;
 const CALL_FIELDS: &str = "request_id,service,reply_text AS reply,deadline_at,
     CASE WHEN service=ANY($3::text[]) AND state='registered' THEN 'waiting_for_pickup'
@@ -52,7 +56,11 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
         request.discord_message_id.to_string(),
         request.origin_guild_id.to_string(),
         request.origin_channel_id.to_string(),
-        digest(request.text),
+        if request.human_author {
+            format!("human:{}", digest(request.text))
+        } else {
+            digest(request.text)
+        },
     );
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query_scalar(
@@ -80,14 +88,29 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     .fetch_optional(&mut *tx)
     .await?;
     let result = if let Some(request_id) = inserted {
-        if offline {
+        if offline || remote_agents::is_pull(request.service) {
             let row: Locked = sqlx::query_as(
                 "SELECT *, FALSE AS late_reply FROM remote_agent_requests WHERE request_id=$1",
             )
             .bind(request_id)
             .fetch_one(&mut *tx)
             .await?;
-            settle(&mut tx, &row, Terminal::Failed("node_offline")).await?;
+            if offline {
+                settle(&mut tx, &row, Terminal::Failed("node_offline")).await?;
+            } else {
+                let name = request
+                    .display_name
+                    .map(str::trim)
+                    .filter(|name| {
+                        !name.is_empty()
+                            && name.chars().count() <= 80
+                            && !name.chars().any(char::is_control)
+                            && crate::utils::redact::redact_known_secrets(name) == *name
+                    })
+                    .unwrap_or_else(|| display_name(&row));
+                let notice = format!("{PULL_RECEIPT_PREFIX}{name}");
+                queue_pull_display(&mut tx, &row, PULL_RECEIPT, &notice).await;
+            }
         }
         Acceptance {
             request_id,
@@ -255,7 +278,7 @@ pub(super) async fn begin_wake(
          ), begun AS (
            UPDATE remote_agent_requests r SET wake_started_at=clock_timestamp()
            FROM due WHERE r.request_id=due.request_id
-           RETURNING r.request_id,r.service,r.request_text AS text,r.deadline_at,r.origin_channel_id IS NOT NULL AS direct
+           RETURNING r.request_id,r.service,r.request_text AS text,r.deadline_at,r.origin_channel_id IS NOT NULL AND starts_with(r.input_digest,'human:') AS direct
          )
          SELECT *,pg_notify('adk_cluster_intake',json_build_array($3::text,'')::text) FROM begun",
     )
@@ -345,6 +368,65 @@ pub(super) async fn queue(
     .ok_or(Error::Storage)
 }
 
+fn display_name(row: &Locked) -> &str {
+    row.origin_channel_id
+        .as_deref()
+        .and_then(|channel| channel.parse().ok())
+        .and_then(remote_agents::binding)
+        .filter(|binding| binding.service == row.service)
+        .and_then(|binding| binding.reply_bot.as_deref())
+        .unwrap_or(&row.service)
+}
+
+async fn registered_display_name(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &Locked,
+) -> Result<String, Error> {
+    let text: Option<String> = sqlx::query_scalar(
+        "SELECT m.content FROM remote_agent_requests r JOIN message_outbox m ON m.id=ANY(r.progress_outbox_ids)
+         WHERE r.request_id=$1 AND m.reason_code=$2 AND m.target='channel:'||r.origin_channel_id
+           AND m.bot=r.reply_bot_identity ORDER BY m.id LIMIT 1")
+        .bind(row.request_id).bind(PULL_RECEIPT).fetch_optional(&mut **tx).await?;
+    Ok(text
+        .as_deref()
+        .and_then(|text| text.strip_prefix(PULL_RECEIPT_PREFIX))
+        .unwrap_or_else(|| display_name(row))
+        .to_owned())
+}
+
+async fn queue_pull_display(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &Locked,
+    reason: &str,
+    text: &str,
+) {
+    if row.origin_channel_id.is_none() {
+        return;
+    }
+    let attempt = async {
+        let mut display = tx.begin().await?;
+        let Some(id) = enqueue(&mut display, row, reason, text).await? else {
+            return Ok::<_, Error>(());
+        };
+        sqlx::query(
+            "UPDATE remote_agent_requests SET
+            progress_digests=array_append(progress_digests,$2),
+            progress_outbox_ids=array_append(progress_outbox_ids,$3) WHERE request_id=$1",
+        )
+        .bind(row.request_id)
+        .bind(digest(text))
+        .bind(id)
+        .execute(&mut *display)
+        .await?;
+        display.commit().await?;
+        Ok(())
+    }
+    .await;
+    if attempt.is_err() {
+        tracing::warn!("remote mailbox display could not be queued");
+    }
+}
+
 enum Terminal<'a> {
     Final(&'a str),
     Failed(&'a str),
@@ -358,6 +440,18 @@ async fn settle(
     row: &Locked,
     outcome: Terminal<'_>,
 ) -> Result<(), Error> {
+    let missing = if matches!(outcome, Terminal::TimedOut)
+        && remote_agents::is_pull(&row.service)
+        && row.origin_channel_id.is_some()
+        && row.state != "progress"
+    {
+        let name = registered_display_name(tx, row).await?;
+        format!(
+            "{name}에서 확인하러 오지 않아 전하지 못했어요. 앱이 켜져 있는지 보고 다시 보내 주세요."
+        )
+    } else {
+        String::new()
+    };
     let (state, reason, content) = match outcome {
         Terminal::Final(text) => ("final", "remote_agent.reply", text),
         Terminal::Failed(code) => (
@@ -375,7 +469,14 @@ async fn settle(
         Terminal::TimedOut => (
             "timed_out",
             "remote_agent.timeout",
-            "답변을 기다릴 시간이 지났어요. 원래 대화에서 진행 상황을 확인해 주세요.",
+            if remote_agents::is_pull(&row.service)
+                && row.origin_channel_id.is_some()
+                && row.state != "progress"
+            {
+                missing.as_str()
+            } else {
+                "답변을 기다릴 시간이 지났어요. 원래 대화에서 진행 상황을 확인해 주세요."
+            },
         ),
         Terminal::Rejected => (
             "registration_failed",
@@ -581,7 +682,10 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
         return Err(Error::Denied);
     }
     let progress = matches!(reply.kind, Kind::Progress | Kind::PickleProgress);
-    if progress && row.progress_digests.contains(&hash) {
+    if progress
+        && ((!pickup && row.progress_digests.contains(&hash))
+            || (pickup && row.state == "progress"))
+    {
         return Ok(());
     }
     if row.state == "final" {
@@ -617,7 +721,11 @@ async fn progress_notice(
     text: &str,
     confirmed: bool,
 ) -> Result<(), Error> {
-    let notice = if confirmed && remote_agents::is_pull(&row.service) {
+    let picked_up = confirmed && remote_agents::is_pull(&row.service);
+    let notice = if picked_up {
+        if row.state != "progress" {
+            queue_pull_display(tx, row, PULL_PROGRESS, PICKED_UP).await;
+        }
         None
     } else {
         enqueue(tx, row, "remote_agent.progress", text).await?
@@ -626,6 +734,7 @@ async fn progress_notice(
         notice.map(|id| (digest(text), id)).into_iter().unzip();
     sqlx::query(
         "UPDATE remote_agent_requests SET state=CASE WHEN $4 THEN 'progress' ELSE state END,
+          collected_at=CASE WHEN $5 THEN coalesce(collected_at,clock_timestamp()) ELSE collected_at END,
           wake_accepted=wake_accepted OR $4, progress_digests=progress_digests||$2::text[],
           progress_outbox_ids=progress_outbox_ids||$3::bigint[] WHERE request_id=$1",
     )
@@ -633,6 +742,7 @@ async fn progress_notice(
     .bind(hashes)
     .bind(ids)
     .bind(confirmed)
+    .bind(picked_up)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -643,7 +753,7 @@ const WAIT_NOTICE: &str =
 const NEXT_DUE: &str = "LEAST(deadline_at,
     CASE WHEN NOT wake_accepted AND service<>'grokbot' AND service<>ALL($2::text[])
         THEN wake_started_at+INTERVAL '30 seconds' END,
-    CASE WHEN origin_channel_id IS NOT NULL AND (service='grokbot' OR service=ANY($2::text[]))
+    CASE WHEN origin_channel_id IS NOT NULL AND service='grokbot'
          AND $1 <> ALL(progress_digests) THEN accepted_at+INTERVAL '10 minutes' END)";
 
 pub(super) async fn next_expiry(pool: &PgPool) -> Result<Option<Duration>, Error> {
@@ -677,13 +787,12 @@ async fn expire_at(pool: &PgPool, now: DateTime<Utc>) -> Result<(), Error> {
     .fetch_all(&mut *tx)
     .await?;
     for row in &rows {
-        if row.deadline_at > now
-            && (row.service == "grokbot" || remote_agents::is_pull(&row.service))
-        {
+        if row.deadline_at > now && row.service == "grokbot" {
             progress_notice(&mut tx, row, WAIT_NOTICE, false).await?;
             continue;
         }
-        let outcome = if row.wake_started_at.is_some() && !row.wake_accepted {
+        let direct_pull = row.origin_channel_id.is_some() && remote_agents::is_pull(&row.service);
+        let outcome = if !direct_pull && row.wake_started_at.is_some() && !row.wake_accepted {
             Terminal::Unknown
         } else {
             Terminal::TimedOut
@@ -709,7 +818,88 @@ pub(super) async fn prune_content(pool: &PgPool) -> Result<(), Error> {
     Ok(())
 }
 
+pub struct PullDisplay {
+    pub request_id: Uuid,
+    pub origin: u64,
+    pub channel: u64,
+    pub guild: u64,
+    pub bot: u64,
+    pub service: String,
+    pub state: String,
+    pub receipt: Option<(i64, String)>,
+}
+
+pub async fn lock_pull_display(
+    pool: &PgPool,
+    outbox: i64,
+) -> Result<Option<(Transaction<'static, Postgres>, PullDisplay)>, Error> {
+    use sqlx::Row;
+    let mut tx = pool.begin().await?;
+    let found = sqlx::query(
+        "SELECT r.request_id,r.discord_message_id,r.origin_channel_id,r.origin_guild_id,r.reply_bot_identity,
+                r.service,r.state,receipt.id AS receipt_id,receipt.content AS receipt_content
+         FROM remote_agent_requests r LEFT JOIN LATERAL (
+             SELECT m.id,m.content FROM message_outbox m
+             WHERE m.id=ANY(r.progress_outbox_ids) AND m.reason_code=$3
+                 AND m.target='channel:'||r.origin_channel_id AND m.bot=r.reply_bot_identity
+             ORDER BY m.id LIMIT 1) receipt ON true
+         WHERE (r.outbox_id=$1 OR r.progress_outbox_ids @> ARRAY[$1::bigint])
+           AND r.service=ANY($2::text[]) AND r.discord_message_id IS NOT NULL
+           AND r.caller_agent_id IS NULL AND r.work_owner IS NULL FOR UPDATE OF r",
+    ).bind(outbox).bind(remote_agents::pull_services()).bind(PULL_RECEIPT)
+        .fetch_optional(&mut *tx).await?;
+    let Some(row) = found else {
+        return Ok(None);
+    };
+    let id = |column: &str| {
+        row.try_get::<&str, _>(column)?
+            .parse::<u64>()
+            .map_err(|_| Error::Storage)
+    };
+    let receipt_id: Option<i64> = row.try_get("receipt_id")?;
+    let receipt = receipt_id
+        .map(|id| Ok::<_, Error>((id, row.try_get("receipt_content")?)))
+        .transpose()?;
+    let display = PullDisplay {
+        request_id: row.try_get("request_id")?,
+        origin: id("discord_message_id")?,
+        channel: id("origin_channel_id")?,
+        guild: id("origin_guild_id")?,
+        bot: id("reply_bot_identity")?,
+        service: row.try_get("service")?,
+        state: row.try_get("state")?,
+        receipt,
+    };
+    Ok(Some((tx, display)))
+}
+
+pub async fn finish_pull_display(mut tx: Transaction<'static, Postgres>) -> Result<(), Error> {
+    sqlx::query("SELECT pg_notify('adk_cluster_intake',json_build_array($1::text,'')::text)")
+        .bind(WAKE_TARGET)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn remember_pull_receipt(
+    pool: &PgPool,
+    request: Uuid,
+    outbox: i64,
+    message: &str,
+) -> Result<(), Error> {
+    let changed = sqlx::query("UPDATE remote_agent_delivery_batches
+        SET confirmed=ARRAY[$3::text], confirmed_at=clock_timestamp(), started_at=NULL
+        WHERE request_id=$1 AND outbox_id=$2 AND started_at IS NOT NULL AND cardinality(confirmed)=0 AND part_count=1")
+        .bind(request).bind(outbox).bind(message).execute(pool).await?;
+    if changed.rows_affected() != 1 {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
 pub struct Destination {
+    pub request_id: Option<Uuid>,
     pub channel: u64,
     pub guild: u64,
     pub bot: u64,
@@ -742,9 +932,8 @@ pub async fn destination(
     };
     let expected: String = owner.try_get("digest")?;
     let publication: Option<Uuid> = owner.try_get("publication_id")?;
-    let request = publication
-        .or(owner.try_get("request_id")?)
-        .ok_or(Error::Storage)?;
+    let request_id: Option<Uuid> = owner.try_get("request_id")?;
+    let request = publication.or(request_id).ok_or(Error::Storage)?;
     if expected != digest(content) || owner.try_get::<i64, _>("part_count")? != count {
         return Err(Error::Conflict);
     }
@@ -755,6 +944,7 @@ pub async fn destination(
             .map_err(|_| Error::Storage)
     };
     Ok(Some(Destination {
+        request_id,
         channel: parse("channel")?,
         guild: parse("guild")?,
         bot: parse("bot")?,
@@ -1015,6 +1205,9 @@ fi
                 move |headers: axum::http::HeaderMap, Json(mut body): Json<Value>| {
                     let inbox = inbox.clone();
                     async move {
+                        if let Some(direct) = headers.get("x-mailbox-direct") {
+                            body["direct"] = json!(direct.to_str().unwrap());
+                        }
                         if let Some(deadline) = headers.get("x-mailbox-deadline-ms") {
                             body["deadline"] = json!(deadline.to_str().unwrap());
                         }
@@ -1032,10 +1225,12 @@ fi
         let driver = tokio::spawn(async move { axum::serve(register, requests).await.unwrap() });
         let server = tokio::spawn(loopback::serve(pool.clone(), mailbox.clone(), replies));
         let new = |id| NewRequest {
+            human_author: true,
             discord_message_id: id,
             origin_guild_id: 10,
             origin_channel_id: 20,
             reply_bot_identity: 30,
+            display_name: None,
             service: "pilot",
             grok_agent: None,
             mailbox: &mailbox,
@@ -1112,7 +1307,7 @@ fi
         assert_eq!(
             observed.lock().unwrap().as_slice(),
             &[json!({
-                "request_id":id,"service":"pilot","text":"the original"
+                "request_id":id,"service":"pilot","text":"the original","direct":"1"
             })]
         );
         assert_eq!(
@@ -1205,6 +1400,7 @@ fi
         let failed = accept(
             &pool,
             NewRequest {
+                human_author: false,
                 text: "reject",
                 ..new(101)
             },
@@ -1223,7 +1419,14 @@ fi
         .unwrap()
         .request_id;
         loopback::pump(&pool, &mailbox).await.unwrap();
+        assert!(observed.lock().unwrap().contains(&json!({
+            "request_id":failed, "service":"pilot", "text":"reject"
+        })));
         assert_eq!(outcome(&pool, failed).await.0, "registration_failed");
+        let failed_notice: String = sqlx::query_scalar(
+            "SELECT content FROM message_outbox WHERE id=$1 AND reason_code='remote_agent.registration_failed'"
+        ).bind(outcome(&pool, failed).await.1.unwrap()).fetch_one(&pool).await.unwrap();
+        assert!(!failed_notice.is_empty());
         assert_eq!(outcome(&pool, unknown).await.0, "delivery_unknown");
         assert_eq!(
             callback(unknown, "final", "late")
