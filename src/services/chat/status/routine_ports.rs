@@ -6,6 +6,7 @@ pub use super::super::shared_state::RoutineOwner;
 use super::{HealthRegistry, SharedData};
 use super::{HttpStart, ThreadTurnRuntime};
 use crate::db::postgres::PooledAdvisoryLock;
+use crate::domain::decision_options::Recipient;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::adk_session::registered_channel_fallback_name;
@@ -172,6 +173,28 @@ pub fn build_routine_discord_logger(
 }
 
 impl RoutineBotHttpPort for HealthRegistry {
+    fn decision_recipient<'a>(
+        &'a self,
+        provider: &'a str,
+        channel: u64,
+        recipient: &'a Recipient,
+    ) -> BoxFuture<'a, Result<Recipient>> {
+        Box::pin(async move {
+            let provider = ProviderKind::from_str(provider)
+                .ok_or_else(|| anyhow!("decision_bot_unavailable"))?;
+            if channel == 0 {
+                bail!("decision_bot_unavailable");
+            }
+            let bot = self
+                .shared_for_provider_on_channel(&provider, ChannelId::new(channel))
+                .await
+                .ok_or_else(|| anyhow!("decision_bot_unavailable"))?;
+            crate::services::chat::decisions::publication::resolve_recipient(&bot, recipient)
+                .await
+                .map_err(anyhow::Error::msg)
+        })
+    }
+
     fn official_ready(
         &self,
         provider: &str,
