@@ -12,6 +12,10 @@ pub struct Capability {
 }
 
 impl Capability {
+    pub(super) fn listed_levels(self) -> Vec<String> {
+        self.levels
+    }
+
     pub fn compatible(&self, level: &str) -> Result<bool, String> {
         if let Some(reason) = &self.reason {
             return Err(reason.clone());
