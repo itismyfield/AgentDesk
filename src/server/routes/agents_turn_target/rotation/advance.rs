@@ -21,15 +21,18 @@ pub(in crate::server) struct Waiting {
 }
 
 impl Waiting {
-    fn message(&mut self, reason: RotationHold) -> Option<&'static str> {
+    fn message(&mut self, reason: RotationHold) -> Option<(&'static str, &'static str)> {
         if !matches!(reason, RotationHold::Unknown) {
             self.unknown_since = None;
         }
         (self.since.elapsed() >= WAIT).then_some(match reason {
-            RotationHold::Input => "아직 처리가 끝났는지 확인되지 않은 글을 보관하고 있어요.",
-            RotationHold::Active => "진행 중인 답변이 끝나면 이어서 시작할게요.",
-            RotationHold::NotReady => "채널이 아직 준비되지 않았어요.",
-            RotationHold::Unknown => "답변이 진행 중인지 확인하고 있어요.",
+            RotationHold::Input => (
+                "input",
+                "아직 처리가 끝났는지 확인되지 않은 글을 보관하고 있어요.",
+            ),
+            RotationHold::Active => ("active", "진행 중인 답변이 끝나면 이어서 시작할게요."),
+            RotationHold::NotReady => ("not_ready", "채널이 아직 준비되지 않았어요."),
+            RotationHold::Unknown => ("unknown", "답변이 진행 중인지 확인하고 있어요."),
         })
     }
 }
@@ -150,9 +153,8 @@ pub(in crate::server) async fn advance_all(
             });
         let settled = match step {
             Step::Waits(reason) => {
-                if let Some(reason) = wait.message(reason)
-                    && !rotation.wait_notified
-                    && let Err(error) = rotation.notify_waiting(pool, reason).await
+                if let Some((reason, message)) = wait.message(reason)
+                    && let Err(error) = rotation.notify_waiting(pool, reason, message).await
                 {
                     tracing::warn!(key, error, "session rotation notice pending");
                 }

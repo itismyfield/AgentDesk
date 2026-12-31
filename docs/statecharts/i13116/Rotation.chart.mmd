@@ -12,9 +12,9 @@ stateDiagram-v2
         Available --> Waiting : Request
         state "세션 교체 대기" as Waiting
         Waiting --> Due : Minute / 1분 경과
-        Due --> Posted : Notify / 요청별 한 번
+        Due --> Posted : Notify / 이 요청에서 아직 알리지 않은 이유
         Posted --> Waiting : Retry / 저장 전에 재시작
-        Posted --> Told : Remember / 알림 저장
+        Posted --> Due : Remember / 알린 이유를 저장하고 다음 이유 대기
     }
     Channel --> Channel : Idle / 진행 중인 답변 종료
     Channel --> Channel : Ready / 채널 준비

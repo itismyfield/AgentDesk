@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
@@ -33,7 +34,7 @@ pub(in crate::server::routes) struct Rotation {
     pub(in crate::server::routes) cleared: bool,
     pub(in crate::server::routes) attempts: u8,
     #[serde(default)]
-    pub(in crate::server::routes) wait_notified: bool,
+    pub(in crate::server::routes) notified_reasons: BTreeSet<String>,
     pub(in crate::server::routes) round: uuid::Uuid,
 }
 
@@ -85,15 +86,28 @@ impl Rotation {
             .await
     }
 
-    async fn notify_waiting(&self, pool: &PgPool, reason: &str) -> Result<(), String> {
+    async fn notify_waiting(
+        &mut self,
+        pool: &PgPool,
+        reason: &str,
+        message: &str,
+    ) -> Result<(), String> {
+        if self.notified_reasons.contains(reason) {
+            return Ok(());
+        }
         let scope = self.scope();
-        let content = format!("새 세션을 시작하려고 1분째 기다리고 있어요. {reason}");
-        let dedupe = format!("{PREFIX}{scope}:waiting");
+        let content = format!("새 세션을 시작하려고 1분 이상 기다리고 있어요. {message}");
+        let dedupe = format!("{PREFIX}{scope}:waiting:{reason}");
         self.notify(pool, "session_rotation.waiting", &content, &dedupe)
             .await?;
-        patch(pool, &scope, json!({"wait_notified": true}))
-            .await
-            .map(drop)
+        self.notified_reasons.insert(reason.to_owned());
+        patch(
+            pool,
+            &scope,
+            json!({"notified_reasons": self.notified_reasons}),
+        )
+        .await
+        .map(drop)
     }
 
     async fn notify(
