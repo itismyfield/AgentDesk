@@ -10,6 +10,10 @@ pub use self::{
 pub use crate::services::codex::resolve_codex_binary as resolve_codex_binary_for_test;
 
 pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
+    tui_option_args(options, false)
+}
+
+fn tui_option_args(options: &CodexLaunchOptions, ask_permission: bool) -> Vec<String> {
     let mut args = Vec::new();
     if options.resume_session_id.is_some() {
         args.push("resume".to_string());
@@ -30,7 +34,10 @@ pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
         "model_reasoning_summary=detailed".to_string(),
     ]);
     args.extend(options.host_args.iter().map(|arg| (*arg).to_owned()));
-    append_codex_sandbox_args(&mut args, options.readonly_mode);
+    append_codex_sandbox_args(&mut args, options.readonly_mode || ask_permission);
+    if ask_permission {
+        args.extend(["--ask-for-approval".to_string(), "on-request".to_string()]);
+    }
     if let Some(session_id) = options.resume_session_id.as_deref() {
         args.push(session_id.to_string());
     }
@@ -114,7 +121,7 @@ fn next_launch_arg<'a>(
     while let Some(arg) = arguments.next() {
         match arg.as_str() {
             "-c" | "--config" | "-m" | "--model" | "--sandbox" | "-C" | "--cd" | "--add-dir"
-            | "--profile" | "--enable" | "--disable" => {
+            | "--profile" | "--enable" | "--disable" | "--ask-for-approval" => {
                 if arguments.next().is_none() {
                     return Err(format!("codex hosted {context}: option value is missing"));
                 }
@@ -157,6 +164,7 @@ pub fn prepare_codex_hosted_launch(
     home: &std::path::Path,
 ) -> Result<crate::services::hosted_launch::HostedLaunchCommand, String> {
     use crate::services::hosted_launch::HostedLaunchCommand;
+    use crate::services::session_host::surface_policy::policy_channel;
     crate::config::test_instance::environment::validate_provider_home("codex", home)?;
     validate_hosted_launch_args(prepared, launch_options, &[])?;
     let logical = prepared.context.tmux_session.as_str();
@@ -174,7 +182,9 @@ pub fn prepare_codex_hosted_launch(
         shell_escape(&home.to_string_lossy())
     ));
     env_lines.push_str("printf '\\033]0;\\007'\n");
-    let mut args = codex_tui_option_args(launch_options);
+    let ask_permission = crate::config::test_instance::environment::codex_permission_channel()?
+        .is_some_and(|target| channel.map(policy_channel) == Some(target));
+    let mut args = tui_option_args(launch_options, ask_permission);
     args.insert(0, "--no-daemon".to_string());
     let mut overrides = prepare_codex_tui_hook_overrides(logical);
     if overrides.is_empty() {

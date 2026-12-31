@@ -158,13 +158,14 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.git("commit", "-qm", "role fixture")
         selected = profile()
         selected["features"].update(claude_agent={"kind": "secretary", "model": "sonnet", "role_file": source},
-                                    peer_agents=True)
+                                    codex_agent={"ask_permission": True}, peer_agents=True)
         declaration = self.home / "profile.json"
         declaration.write_text(json.dumps(selected))
         result = self.cli("prepare", self.worktree, "--profile", declaration, "--instance", self.instance_id)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         root = self.base / self.instance_id
         manifest = read_json(root / "manifest.json")
+        self.assertEqual(manifest["profile"]["features"]["codex_agent"], {"ask_permission": True})
         config = read_json(root / "config/agentdesk.yaml")
         default = build_config(root, profile(), manifest["api"]["port"], manifest["postgres"]["port"], self.instance_id)
         expected = copy.deepcopy(default)
@@ -208,6 +209,9 @@ class InstanceDeclarationTests(unittest.TestCase):
                 validate_profile({**selected, "features": {**selected["features"], "claude_agent": extra}})
         with self.assertRaises(InstanceError):
             validate_profile({**selected, "features": {**selected["features"], "peer_agents": 1}})
+        for extra in ({"ask_permission": "true"}, {"channel": "other"}):
+            with self.subTest(extra=extra), self.assertRaises(InstanceError):
+                validate_profile({**selected, "features": {**selected["features"], "codex_agent": extra}})
         link = "tests/fixtures/dev_instance_roles/linked.md"
         (self.worktree / link).parent.mkdir(parents=True)
         (self.worktree / link).symlink_to(self.worktree / "fixture")
