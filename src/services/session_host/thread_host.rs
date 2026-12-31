@@ -65,7 +65,7 @@ pub fn switching_to(channel: u64, mode: Mode) -> Option<HostKind> {
     target.mode.is_none_or(|m| m == mode).then_some(target.host)
 }
 
-fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
+fn chosen_host(channel: u64, parent: Option<u64>) -> Option<(HostKind, bool)> {
     let choices = choices();
     let moving = |id| choices.switching.get(&id).map(|m| m.host);
     let saved = |id| choices.saved.get(&id).copied();
@@ -74,7 +74,8 @@ fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
     moving(channel)
         .or(live)
         .or(saved(channel))
-        .or_else(inherited)
+        .map(|host| (host, false))
+        .or_else(|| Some((inherited()?, true)))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -201,9 +202,16 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
     let mut endpoint = match (chosen, configured) {
         (None, None) => return PolicyHost::Unconfigured,
         (None, Some(endpoint)) => endpoint,
-        (Some(host), Some(endpoint)) if endpoint.host == host => endpoint,
-        (Some(host), _) => match local_cores().into_iter().find(|core| core.host == host) {
+        (Some((host, _)), Some(endpoint)) if endpoint.host == host => endpoint,
+        (Some((host, inherited)), base) => match local_cores()
+            .into_iter()
+            .find(|core| core.host == host)
+        {
             Some(core) => core,
+            None if inherited && super::surface_policy::project_execution(channel) => match base {
+                Some(endpoint) => endpoint,
+                None => return PolicyHost::Unconfigured,
+            },
             None => return PolicyHost::Unknown("선택한 세션은 다른 컴퓨터에서 실행돼요"),
         },
     };

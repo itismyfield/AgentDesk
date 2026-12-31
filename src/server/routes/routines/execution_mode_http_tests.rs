@@ -2926,7 +2926,7 @@ impl crate::services::automation::stop::InputStop for OneInput {
         &self,
         _node: &str,
         asked: &crate::services::automation::list::LiveInput,
-    ) -> Result<&'static str, String> {
+    ) -> Result<crate::services::automation::stop::Stopped, String> {
         use crate::services::automation::list::LiveInputKind::{QueuedInput, Turn};
         let mut live = self.0.lock().unwrap();
         if asked.kind == QueuedInput {
@@ -2934,7 +2934,7 @@ impl crate::services::automation::stop::InputStop for OneInput {
             return Err("not_waiting".into());
         }
         *live = None;
-        Ok("stopped")
+        Ok(("stopped", None))
     }
 }
 
