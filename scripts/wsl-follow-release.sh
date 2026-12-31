@@ -119,7 +119,7 @@ def release(sha):
             if any(item["name"] == artifact and not item["expired"] for item in items):
                 return row["id"]
     if not server_running():
-        start_server()
+        start_installed()
     branch = f"wsl-follow-{uuid.uuid4().hex}-{sha}"
     source.write(state, dict(sha=sha, branch=branch))
     try:
@@ -231,6 +231,27 @@ def start_server(restart=False):
     run("systemctl", "--user", "restart" if restart else "start", unit, timeout=120)
 
 
+class SchemaAhead(Exception):
+    pass
+
+
+def check_schema(path):
+    status = run(path, "dcserver", "--check-schema")
+    if status == "schema_ahead":
+        raise SchemaAhead("schema ahead of candidate" if path != binary else "schema ahead of installed binary")
+    if status != "compatible":
+        raise ValueError("unknown database migration status")
+
+
+def start_installed(restart=False):
+    try:
+        check_schema(binary)
+    except (OSError, subprocess.SubprocessError, ValueError, SchemaAhead) as error:
+        print(f"WSL skipped starting installed binary: {error}", file=sys.stderr)
+        return
+    start_server(restart)
+
+
 @cache
 def compare(base, target):
     diff = dict(status="identical", files=[]) if base == target else github(f"compare/{base}...{target}")
@@ -249,9 +270,12 @@ def wait_idle(sha=None):
                 return None
             running = server_running()
             status = local.get("status")
-            if running and status != "online":
-                if status == "offline" and (local.get("capabilities") or {}).get("startup_failure") == "schema_ahead":
+            if (local.get("capabilities") or {}).get("startup_failure") == "schema_ahead":
+                if status == "offline":
                     continue
+                if status == "online":
+                    break
+            if running and status != "online":
                 raise RuntimeError("running WSL server is not registered with hub")
             if (status == "online") != running or local.get("active_session_count", 0) != 0:
                 break
@@ -283,7 +307,7 @@ def restore():
             dest.unlink(missing_ok=True)
     run("sync", "-f", root)
     shutil.rmtree(previous)
-    start_server(restart=server_running())
+    start_installed(restart=server_running())
 
 
 def activate(directory, bundle, sha, digest, running, old_boot, prepared):
@@ -354,7 +378,7 @@ def activate(directory, bundle, sha, digest, running, old_boot, prepared):
 
 def follow(sha, current):
     if notify_socket and node_bin() and not server_running():
-        start_server()
+        start_installed()
     if github(f"compare/{sha}...main")["status"] not in ("identical", "ahead"):
         raise ValueError("target is not on main")
     if current and current != sha and compare(current, sha)["status"] != "ahead":
@@ -366,6 +390,7 @@ def follow(sha, current):
         bundle, digest = stage(Path(tmp), sha, rid)
         prepared = acp(bundle) if node_bin() else None
         if before := wait_idle(sha):
+            check_schema(bundle / binary.name)
             return activate(Path(tmp), bundle, sha, digest, *before, prepared)
 
 
@@ -388,7 +413,7 @@ def main(lock, refresh):
         except Exception as error:
             record = json.loads(state.read_text()) if state.exists() else {}
             source.write(state, dict(record, sha=sha, reason=str(error), attempts=2 if failed_sha == sha else 1))
-            if failed_sha == sha or previous.exists() or record.get("branch") or isinstance(error, PermissionError):
+            if failed_sha == sha or previous.exists() or record.get("branch") or isinstance(error, (PermissionError, SchemaAhead)):
                 raise
             failed_sha = sha
         else:

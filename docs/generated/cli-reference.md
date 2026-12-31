@@ -88,10 +88,11 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 
 Start Discord bot server(s)
 
-Usage: `agentdesk dcserver [TOKEN]`
+Usage: `agentdesk dcserver [OPTIONS] [TOKEN]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
+| `--check-schema` | flag |  | conflicts with `token` |
 | `[TOKEN]` | `String` |  | Bot token (defaults to configured Discord bots or AGENTDESK_TOKEN env) |
 
 ## `agentdesk dev-instance`
