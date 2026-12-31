@@ -177,11 +177,10 @@ async fn first_headless_input_reaches_the_live_thread_after_restart_pg() {
     chat::local_api::init(port, None);
     restore_choices(&rig.pool).await.unwrap();
     let shared = restarted(&rig);
+    let root = crate::config::runtime_root().unwrap();
+    chat::finish::native_prepare::fixtures::activate(&shared, &root);
     ownership::gate(provider.as_str()).acquired();
-    chat::agy_delivery::record_custody_scan(
-        &crate::config::runtime_root().unwrap(),
-        [thread.get()],
-    );
+    chat::agy_delivery::record_custody_scan(&root, [thread.get()]);
     chat::bot_runtime::mark_reconcile_complete(&shared);
 
     let mock = discord_mock::DiscordMockState::new();
