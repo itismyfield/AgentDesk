@@ -129,9 +129,7 @@ pub use v2::origin::{Waiting, live_origins, waiting_origin};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use v2::retry_wait_test_support::assert_original_and_ticket_kept;
 pub use v2::source_admission::TurnBind;
-pub use v2::source_admission::restart_seed::{
-    SOURCE as RESTART_SEED_SOURCE, SeedStatus, SeedStopAuthority,
-};
+pub use v2::source_admission::restart_seed::{SOURCE as RESTART_SEED_SOURCE, SeedStatus};
 pub use v2_types::OwedDrop;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use v2_types::cold_source::BindingIntent;

@@ -791,6 +791,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         assert_eq!(edit["embeds"], json!([]));
         assert_eq!(edit["components"], json!([]));
     }
+    let first_token = f.token.clone();
     let second = failed(input).await;
     f.token = continuation_token(second);
     f.recover().await.unwrap();
@@ -799,6 +800,34 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         f.mock.lock().unwrap().sent.last().unwrap()["components"][0]["components"][0]["label"],
         "이어서 하기"
     );
+    f.token = first_token;
+    let origins = [format!("a2ui:{}:r1:0", f.token)];
+    let receipt = crate::db::turns::TurnReceipt {
+        turn_id: "discord:42:9876543",
+        channel_id: "42",
+        agent_id: None,
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: crate::db::turns::TerminalOutcome::Cancelled,
+        confirmed_at: chrono::Utc::now(),
+    };
+    crate::services::queue::cancel_effects::commit_drop_for_test(&f.pool, &receipt)
+        .await
+        .unwrap();
+    f.recover().await.unwrap();
+    {
+        let mock = f.mock.lock().unwrap();
+        let edit = mock.edits.last().unwrap();
+        assert_eq!(edit["content"], "");
+        assert_eq!(edit["embeds"], mock.sent.last().unwrap()["embeds"]);
+        let button = &edit["components"][0]["components"][0];
+        assert_eq!(button["label"], "이어서 하기");
+        assert_ne!(button["disabled"], true);
+        assert_eq!(mock.inputs.len(), 2);
+    }
+    f.token = continuation_token(second);
     button.message.id = second.into();
     assert!(
         accept(&f.pool, &button, "claude", None, enabled)

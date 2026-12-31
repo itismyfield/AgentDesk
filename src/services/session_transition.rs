@@ -119,6 +119,12 @@ pub struct SessionTransitionLocks(
     dashmap::DashMap<ChannelId, std::sync::Weak<tokio::sync::Mutex<()>>>,
 );
 
+pub async fn continuation_handoff(channel: ChannelId) -> tokio::sync::OwnedMutexGuard<()> {
+    static HANDOFF: std::sync::LazyLock<SessionTransitionLocks> =
+        std::sync::LazyLock::new(Default::default);
+    HANDOFF.lock(channel).lock_owned().await
+}
+
 impl SessionTransitionLocks {
     pub fn lock(&self, channel_id: ChannelId) -> Arc<tokio::sync::Mutex<()>> {
         if let Some(lock) = self.0.get(&channel_id).and_then(|lock| lock.upgrade()) {

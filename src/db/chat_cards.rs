@@ -85,17 +85,25 @@ pub async fn settle(
     Ok(())
 }
 
-pub async fn withdraw_continuation(pool: &PgPool, channel: u64) -> Result<bool, Error> {
-    let withdrawn = sqlx::query(
-        "UPDATE discord_chat_cards SET delivery_state='idle',pending_payload='{}',
+pub async fn withdraw_continuation(
+    pool: &PgPool,
+    channel: u64,
+) -> Result<(bool, Vec<String>), Error> {
+    sqlx::query_as(
+        "WITH withdrawn AS (
+          UPDATE discord_chat_cards SET delivery_state='idle',pending_payload='{}',
             displayed_revision=LEAST(displayed_revision,revision-1)
             WHERE channel_id=$1 AND delivery_state='pending' AND pending_payload ? 'auto_continue'
-            AND status='active' AND expires_at>clock_timestamp()",
+            AND status='active' AND expires_at>clock_timestamp() RETURNING 1)
+         SELECT EXISTS (SELECT FROM withdrawn), ARRAY(
+            SELECT pending_origin FROM discord_chat_cards
+            WHERE channel_id=$1 AND delivery_state IN ('unknown','confirmed')
+              AND pending_origin IS NOT NULL AND pending_payload ? 'auto_continue'
+              AND expires_at>clock_timestamp())",
     )
     .bind(channel as i64)
-    .execute(pool)
-    .await?;
-    Ok(withdrawn.rows_affected() > 0)
+    .fetch_one(pool)
+    .await
 }
 
 pub async fn displayed(pool: &PgPool, token: &str, shown: i64, gone: bool) -> Result<(), Error> {
@@ -116,13 +124,16 @@ pub async fn reopen(
 ) -> Result<(), Error> {
     sqlx::query(
         "UPDATE discord_chat_cards SET revision=revision+1,status='active',
-            delivery_state='idle',pending_origin=NULL,pending_user_id=NULL,pending_payload=NULL
+            delivery_state='idle',pending_origin=NULL,pending_user_id=NULL,
+            pending_payload=CASE WHEN pending_payload ? 'auto_continue' THEN
+                jsonb_build_object('restored_notice', COALESCE(pending_payload->>'notice','')) END
             WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND channel_id::text=$2
-            AND provider=$3 AND expires_at>now()",
+            AND provider=$3 AND expires_at>now() AND ($4 OR pending_payload ? 'auto_continue')",
     )
     .bind(origin)
     .bind(receipt.channel_id)
     .bind(receipt.provider)
+    .bind(receipt.outcome != super::turns::TerminalOutcome::Cancelled)
     .execute(&mut **tx)
     .await?;
     Ok(())

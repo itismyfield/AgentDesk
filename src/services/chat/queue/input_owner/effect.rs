@@ -6,8 +6,8 @@ use super::refusal::{Attempt, Cause, Failure, NoKey};
 
 use crate::services::claude_tui::host_input::busy::BusyWait as Wait;
 use crate::services::claude_tui::owner_input;
+use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef;
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, SeedStopAuthority};
 
 pub struct PreparedPayload {
     pub frame: String,
@@ -38,6 +38,16 @@ fn refused(reason: NoKey, wait: Wait, pre_key_hold: bool) -> Completion {
 }
 
 impl Completion {
+    fn not_sent(self) -> Self {
+        Self::NotSent(match self {
+            Self::Held(reason)
+            | Self::ReadinessHeld(reason)
+            | Self::NotSent(reason)
+            | Self::Refused(reason) => reason,
+            other => NoKey::new(Cause::Other, format!("{other:?}")),
+        })
+    }
+
     fn frame_mismatch() -> Self {
         owner_input::vetoed("frame_mismatch");
         Self::NotSent(NoKey::new(Cause::FrameMismatch, "frame_mismatch"))
@@ -72,13 +82,14 @@ async fn release(
     failure: &ColdFailure,
 ) -> Result<(), String> {
     let died = matches!(failure, ColdFailure::Worker(_));
-    let owner = match settler {
-        Settler::Native(owner, _) => owner,
+    let (owner, stopped) = match settler {
+        Settler::Native(owner, _, stopped) => (owner, stopped),
         #[cfg(any(test, feature = "test-support"))]
         Settler::Unowned(clock) => return unowned::release(mailbox, key, died, clock()).await,
     };
+    let stopped = !died && stopped.await?;
     let mut store = owner.lock().await;
-    let mut ended = store.release_unissued(mailbox, &key).await;
+    let mut ended = store.finish_unissued(mailbox, &key, stopped).await;
     if died && ended.is_ok() {
         ended = store.recover_no_first_keys(mailbox).await;
     }
@@ -129,23 +140,37 @@ pub(super) async fn run_with_owner(
             || outcome.refused_by_shutdown
             || matches!(&completion, Completion::Held(_));
         let refused = matches!(&completion, Completion::Refused(_));
-        let stopped = proof.hosted_user_stop();
         let native_ticket = if let Some(native) = outcome.settled.native() {
+            let stopped = match &settler {
+                Settler::Native(_, _, stopped) => {
+                    stopped.clone().await.map_err(Failure::before_key)?
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Settler::Unowned(_) => false,
+            };
             let mut store = native.owner.lock().await;
+            if stopped {
+                proof.mark_user_stop();
+            }
             let ticket = store
                 .native_ticket(&native.id)
                 .ok_or("native no-key ticket unavailable")?;
             store
-                .confirm_no_first_key(&native.id, &proof, held && !stopped)
+                .confirm_no_first_key(&native.id, &proof, held)
                 .await
                 .map_err(|error| format!("native no-key settlement held: {error:?}"))?;
+            if stopped {
+                crate::logging::intake_timing::note_cancelled();
+                store
+                    .finish_return(mailbox, &native.id)
+                    .await
+                    .map_err(|error| format!("native cancellation held: {error:?}"))?;
+                return Ok(completion.not_sent());
+            }
             Some(ticket)
         } else {
             None
         };
-        if stopped {
-            crate::logging::intake_timing::note_cancelled();
-        }
         if !held {
             crate::logging::intake_timing::not_sent();
         }
@@ -160,11 +185,6 @@ pub(super) async fn run_with_owner(
                 let key = parse(identity)?;
                 let ended = !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
                 match (held && !ended, refused || ended) {
-                    (true, _) if stopped && owner.seed_attempt(&key) => {
-                        let attempt = key.clone();
-                        let stop = SeedStopAuthority::Reserved { attempt, proof };
-                        owner.cancel_seed_not_sent(stop)
-                    }
                     _ if readiness_held => owner.hold_not_sent_with_due(&key, proof, Some(at())),
                     (true, _) => owner.hold_not_sent(&key, proof),
                     (_, true) => owner.refuse_not_sent(&key, proof),
@@ -186,13 +206,7 @@ pub(super) async fn run_with_owner(
         if !ended && let Some((channel, probe)) = watch {
             super::held_watch::arm(channel, probe);
         }
-        return Ok(match completion {
-            Completion::Held(reason)
-            | Completion::ReadinessHeld(reason)
-            | Completion::NotSent(reason)
-            | Completion::Refused(reason) => Completion::NotSent(reason),
-            other => Completion::NotSent(NoKey::new(Cause::Other, format!("{other:?}"))),
-        });
+        return Ok(completion.not_sent());
     }
     match &outcome.settled {
         Settled::Native(native) => native

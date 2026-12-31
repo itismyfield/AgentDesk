@@ -473,12 +473,13 @@ async fn eligible(cache: &RuntimeHttpCache, channel: ChannelId, input: u64) -> O
 
 pub(super) async fn auto_continue(
     cache: &RuntimeHttpCache,
-    (channel, input, message): (ChannelId, u64, u64),
+    (channel, input, message, notice): (ChannelId, u64, u64, String),
 ) -> Option<()> {
     eligible(cache, channel, input).await?;
     if claude_account_changed(channel.get()).await != Some(true) {
         return None;
     }
+    let _handoff = crate::services::chat::session_transition::continuation_handoff(channel).await;
     let turn = eligible(cache, channel, input).await?;
     let shared = turn.shared.upgrade()?;
     let t = Trigger {
@@ -487,7 +488,7 @@ pub(super) async fn auto_continue(
         message: message.into(),
         user: turn.user,
         interaction: None,
-        automatic: Some((input, turn.session)),
+        automatic: Some((input, turn.session, notice)),
     };
     let enabled = bound(&ProviderKind::Claude);
     let pool = shared.pg_pool.clone()?;
@@ -506,7 +507,7 @@ struct Trigger<'a> {
     message: MessageId,
     user: u64,
     interaction: Option<&'a ComponentInteraction>,
-    automatic: Option<(u64, String)>,
+    automatic: Option<(u64, String, String)>,
 }
 
 impl<'a> From<&'a ComponentInteraction> for Trigger<'a> {
@@ -745,9 +746,10 @@ async fn commit(
             "text":text,"channel_id":channel.to_string(),"provider":provider,
             "author_discord_user_id":user.to_string(),"source":"a2ui_card","oneShot":close
         });
-        if let Some((input, key)) = t.automatic {
+        if let Some((input, key, notice)) = t.automatic {
             payload["auto_continue"] = json!(key);
             payload["input_id"] = json!(input);
+            payload["notice"] = json!(notice);
         }
         if resend_message(token).is_some() && !surface.model()["resend"].is_null() {
             payload["resend"] = surface.model()["resend"].clone();
@@ -765,6 +767,7 @@ async fn commit(
 #[derive(sqlx::FromRow)]
 struct Card {
     automatic: bool,
+    restored_notice: Option<String>,
     agent_id: String,
     channel_id: i64,
     card_message_id: i64,
@@ -787,7 +790,8 @@ async fn resume(
         sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,snapshot,
         status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
         delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
-        pending_payload->>'refused' AS refused, COALESCE(pending_payload ? 'auto_continue',false) AS automatic
+        pending_payload->>'refused' AS refused, COALESCE(pending_payload ? 'auto_continue',false) AS automatic,
+        pending_payload->>'restored_notice' AS restored_notice
         FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision<revision AND expires_at>now()")
         .bind(token).fetch_optional(pool)
     };
@@ -895,6 +899,11 @@ async fn project(
         || resend_message(token).is_some() && surface.id() == NOTICE
     {
         body = json!({"components":[body["components"][0]["components"][0]]});
+        if let Some(notice) = &card.restored_notice {
+            body["content"] = json!(notice);
+            let embed = crate::domain::outbound::intent::notice_embed("모델 확인");
+            body = super::http::with_embed(body, Some(&embed));
+        }
         if let Some(reason) = &card.refused {
             body["components"][0]["components"][0]["label"] = json!(reason);
         }

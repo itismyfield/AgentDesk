@@ -197,7 +197,6 @@ fn observed_input<T>(
     cancel: Option<&CancelToken>,
     nonce: Option<&str>,
     start: impl FnOnce() -> Option<HostedTurnStart>,
-    closed: impl FnOnce(),
     write: impl FnOnce() -> T,
     observe: impl FnOnce(&T) -> (HostedSubmission, bool),
 ) -> Result<InputRun<T>, String> {
@@ -209,7 +208,6 @@ fn observed_input<T>(
     };
     let mut input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
     if !state.prepare_input(&mut input) {
-        closed();
         return Ok(InputRun::Closed);
     }
     if let Some(nonce) = nonce {
@@ -237,9 +235,6 @@ pub fn claude_observed_input(
         cancel,
         None,
         || Some(start()),
-        || {
-            crate::services::claude_tui::owner_input::hosted_input_closed();
-        },
         write,
         |run| {
             let submission = match run {
@@ -267,19 +262,12 @@ pub(crate) fn codex_observed_input(
     start: impl FnOnce() -> Option<HostedTurnStart>,
     write: impl FnOnce() -> crate::services::claude_tui::host_input::PlanRun,
 ) -> Result<InputRun<crate::services::claude_tui::host_input::PlanRun>, String> {
-    observed_input(
-        cancel,
-        Some(nonce),
-        start,
-        || {},
-        write,
-        |run| {
-            let submission = match &run.run {
-                HostRun::Applied => HostedSubmission::Submitted,
-                HostRun::Indeterminate { .. } if run.enter_attempted => HostedSubmission::Unknown,
-                _ => HostedSubmission::Unsubmitted,
-            };
-            (submission, run.composer_untouched())
-        },
-    )
+    observed_input(cancel, Some(nonce), start, write, |run| {
+        let submission = match &run.run {
+            HostRun::Applied => HostedSubmission::Submitted,
+            HostRun::Indeterminate { .. } if run.enter_attempted => HostedSubmission::Unknown,
+            _ => HostedSubmission::Unsubmitted,
+        };
+        (submission, run.composer_untouched())
+    })
 }

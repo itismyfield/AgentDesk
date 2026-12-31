@@ -494,8 +494,9 @@ pub(super) async fn handle_text_message(
             Ok(prepared) => prepared,
             Err(refused) => {
                 release_unstarted_turn(shared, channel_id, &cancel_token).await;
+                let owner = replay_start::pending_setup(start.owner.take(), &cancel_token).await;
                 clear_view("attachment_prepare_failed").await;
-                if let Some(owner) = start.owner {
+                if let Some(owner) = owner {
                     let outcome = refused.settle(owner, io, channel_id).await;
                     let _ = shared.transfer_waiting(channel_id).await;
                     return Ok(outcome);

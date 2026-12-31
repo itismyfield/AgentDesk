@@ -672,7 +672,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
     use crate::services::chat::status::{queue_texts, register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use adk_chat::services::chat::actions::stop::{NO_ACTIVE_TURN_RESPONSE, command_text};
+    use adk_chat::services::chat::actions::stop::command_text;
     use adk_chat::services::chat::stop::begin_user_stop;
     use tokio::sync::Notify;
     let db = TestPostgresDb::create().await;
@@ -781,22 +781,42 @@ async fn owner_channel_deliver_is_admitted_pg() {
     };
     let late = async {
         entered.notified().await;
-        let answer = stop().await;
+        let mut stopping = std::pin::pin!(stop());
+        assert!(futures::poll!(&mut stopping).is_pending());
         release.notify_one();
-        answer
+        stopping.await
     };
     let claimed = super::DELIVERY_PROBE_FOR_TEST.scope(probe, send());
     let (answer, reply) = await_within(async { tokio::join!(late, claimed) }, WAIT_CAP).await;
-    assert_eq!(answer, NO_ACTIVE_TURN_RESPONSE);
+    assert_eq!(answer, stopped);
     assert_eq!(reply.0, StatusCode::OK, "{}", reply.1);
     assert_eq!(reply.1["delivery"], "queued", "{}", reply.1);
-    assert_eq!(send().await, reply);
-    assert_eq!(
-        queue_texts(&shared, channel).await,
-        [card["text"].as_str().unwrap()]
-    );
+    withdrawn(card).await;
+
+    let followup = async |origin: &str| {
+        let mut next = input.clone();
+        next["origin_id"] = json!(origin);
+        next["text"] = json!(origin);
+        let reply = deliver(&app, agent, &next.to_string()).await;
+        assert_eq!(reply.1["delivery"], "queued", "{}", reply.1);
+    };
+    followup("new-input").await;
+    let behind = continuation(35).await;
+    let reply = deliver(&app, agent, &behind.to_string()).await;
+    assert_eq!(reply.1["delivery"], "queued", "{}", reply.1);
+    followup("unrelated").await;
     assert_eq!(stop().await, stopped);
-    assert!(queue_texts(&shared, channel).await.is_empty());
+    assert_eq!(queue_texts(&shared, channel).await, ["unrelated"]);
+    assert_eq!(stop().await, stopped);
+    withdrawn(behind).await;
+
+    let pending = continuation(40).await;
+    let token = Arc::new(crate::services::provider::CancelToken::new());
+    mailbox
+        .restore_active_turn(token, crate::domain::ids::UserId::new(200), 41.into())
+        .await;
+    let _ = stop().await;
+    withdrawn(pending).await;
     set_owner_wake_for_tests(id, previous);
     drop(app);
     pool.close().await;

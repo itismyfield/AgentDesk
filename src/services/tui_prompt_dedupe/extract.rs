@@ -91,6 +91,11 @@ fn has_scheduled_fire_marks(json: &Value) -> bool {
         )
 }
 
+pub fn claude_human_prompt_id(json: &Value) -> Option<Option<&str>> {
+    let row = ClaudeRecord::new(json);
+    row.human_prompt().then(|| row.prompt_id())
+}
+
 pub fn extract_claude_transcript_user_prompt_with_entry_id(
     json: &Value,
 ) -> Option<(String, Option<String>)> {

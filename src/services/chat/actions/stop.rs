@@ -163,7 +163,7 @@ pub fn command_text(stop: &CommandStop) -> String {
         CommandStop::Observed(sent) => stop::observed_stop_text(*sent),
         CommandStop::SubagentCardsClosed => SUBAGENT_CARDS_CLOSED,
         CommandStop::ContinuationWithdrawn => CONTINUATION_WITHDRAWN,
-        CommandStop::StoppedBeforeStart => STOPPED_BEFORE_START,
+        CommandStop::StoppedBeforeStart(_) => STOPPED_BEFORE_START,
         CommandStop::Stop(_) => STOPPING_RESPONSE,
         #[cfg(unix)]
         CommandStop::Hosted(HostedStop::Requested(HostedDelivery::CommandsStopped(n))) => {
@@ -195,7 +195,7 @@ impl StopReply {
                     "intent": if *sent {"recorded"} else {"refused"}, "effect_started": sent})
             }
             CommandStop::Stop(_) => {
-                serde_json::json!({"outcome": "stopping", "effect_started": true})
+                serde_json::json!({"outcome": "stopping", "intent": "recorded", "effect_started": true})
             }
             #[cfg(unix)]
             CommandStop::Hosted(stop) => {
@@ -208,16 +208,36 @@ impl StopReply {
                 }
                 answer
             }
-            CommandStop::AlreadyStopping => outcome("already_stopping"),
+            CommandStop::AlreadyStopping => serde_json::json!({
+                "outcome": "already_stopping", "intent": "already_recorded", "effect_started": false
+            }),
             CommandStop::SubagentCardsClosed => outcome("subagent_cards_closed"),
             CommandStop::ContinuationWithdrawn => outcome("continuation_withdrawn"),
-            CommandStop::StoppedBeforeStart => {
+            CommandStop::StoppedBeforeStart(_) => {
                 serde_json::json!({"outcome": "stopped_before_start",
                 "intent": "recorded", "settlement": "settled", "effect_started": true})
             }
             CommandStop::HostRefused | CommandStop::ActiveTurnRefused => outcome("host_refused"),
             CommandStop::NoActiveTurn => outcome("no_active_turn"),
         }
+    }
+
+    pub(super) async fn finish_wire(
+        self,
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+    ) -> serde_json::Value {
+        let wire = self.wire();
+        if let CommandStop::StoppedBeforeStart(events) = self.stop {
+            let shared = shared.clone();
+            tokio::spawn(async move {
+                super::super::apply_queue_exit_feedback(&shared, channel, &events).await
+            });
+        } else {
+            self.finish(shared, provider, channel).await;
+        }
+        wire
     }
 
     pub async fn finish(
@@ -227,6 +247,9 @@ impl StopReply {
         channel: ChannelId,
     ) {
         match (self.stop, self.cancelled_hosted) {
+            (CommandStop::StoppedBeforeStart(events), _) => {
+                super::super::apply_queue_exit_feedback(shared, channel, &events).await;
+            }
             (CommandStop::Stop(stop), _) => {
                 finish_native_stop(shared, provider, channel, "/stop", stop).await;
             }
@@ -270,9 +293,7 @@ pub async fn run_hosted_cancel(
         stop,
         cancelled_hosted: None,
     };
-    let wire = reply.wire();
-    reply.finish(&shared, provider, channel).await;
-    Some(wire)
+    Some(reply.finish_wire(&shared, provider, channel).await)
 }
 
 #[cfg(unix)]
@@ -350,6 +371,10 @@ pub(super) async fn reply_to_text_stop(
     local: Option<CommandStop>,
     reply: impl Future,
 ) {
+    if let Some(CommandStop::StoppedBeforeStart(events)) = local {
+        let _ = reply.await;
+        return super::super::apply_queue_exit_feedback(shared, channel, &events).await;
+    }
     let finish = async {
         if let Some(CommandStop::Stop(stop)) = local {
             finish_native_stop(shared, provider, channel, TEXT_STOP, stop).await;

@@ -35,6 +35,25 @@ pub struct FrontState {
     pub blocked: Option<DriveBlock>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum NoKeyQueueDebt {
+    Refused(String),
+    Interrupted,
+    Restart,
+}
+
+impl NoKeyQueueDebt {
+    const USER_STOP: &'static str = "agentdesk:user-stop-before-first-key:v1";
+
+    pub(crate) fn cancelled() -> Self {
+        Self::Refused(Self::USER_STOP.to_owned())
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Refused(reason) if reason == Self::USER_STOP)
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(remote = "SnapshotV2")]
 pub struct SnapshotV2 {

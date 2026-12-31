@@ -13,6 +13,36 @@ impl Message {
 }
 
 impl ChannelMailboxHandle {
+    #[cfg(unix)]
+    pub async fn close_native_input_before_key(
+        &self,
+        message: crate::domain::ids::MessageId,
+        actor: std::sync::Arc<crate::services::provider::CancelToken>,
+        before: std::time::Instant,
+    ) -> Result<bool, String> {
+        use crate::services::turn_orchestrator::episode_identity::{
+            TurnNonceGuard, finish_turn_identity_matches,
+        };
+        self.own_turn(move |state| {
+            let nonce = TurnNonceGuard::exact(actor.turn_nonce().map(str::to_owned));
+            if !finish_turn_identity_matches(
+                state,
+                message,
+                &Some(actor.clone()),
+                Some(before),
+                &nonce,
+            ) {
+                return Ok(false);
+            }
+            actor.mark_completion_cleanup();
+            actor
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Release);
+            Ok(actor.user_stopped())
+        })
+        .await
+    }
+
     pub async fn v2_input_location(&self, message: u64) -> Result<InputLocation, String> {
         self.v2_request(move |slot| {
             Ok(slot.as_ref().map_or(InputLocation::Unobserved, |owner| {

@@ -536,8 +536,10 @@ pub async fn start_reserved_headless_turn_admitted(
     let prepared = match start.prepare(context, turn, None).await {
         Ok(prepared) => prepared,
         Err(refused) => {
-            *owner = start.owner.take();
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+            *owner =
+                super::intake_turn::replay_start::pending_setup(start.owner.take(), &cancel_token)
+                    .await;
             if let Unprepared::Rejected(reason @ Unprepared::UPLOAD_REJECTED) = refused {
                 if let Some(owner) = owner.take() {
                     owner.hold_before_submit("upload_rejected").await;
@@ -560,7 +562,8 @@ pub async fn start_reserved_headless_turn_admitted(
         .checked_start(&cancel_token, &mut start.channel_input)
         .await;
     if checked.is_err() {
-        *owner = start.owner.take();
+        *owner = super::intake_turn::replay_start::pending_setup(start.owner.take(), &cancel_token)
+            .await;
     }
     if !checked? {
         if let Some(owner) = start.owner.take() {

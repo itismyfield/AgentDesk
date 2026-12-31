@@ -72,9 +72,7 @@ pub async fn receive(
             }
         }
         let stop = run_slash_stop(&shared, &kind, channel).await;
-        let answer = stop.wire();
-        stop.finish(&shared, &kind, channel).await;
-        return Reply(200, answer, None);
+        return Reply(200, stop.finish_wire(&shared, &kind, channel).await, None);
     }
     if let Some(ids) = &body.idle_family {
         let invalid = || Reply::error(409, "unverified idle clear");

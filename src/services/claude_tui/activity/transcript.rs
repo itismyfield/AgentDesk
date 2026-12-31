@@ -117,6 +117,10 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         }
         let closed = frame.terminal.max(frame.stopped) > frame.continued;
         let record = ClaudeRecord::new(&row);
+        if record.native_notification() {
+            frame.children.observe_record(frame.turn.as_ref(), &row);
+            continue;
+        }
         if record.quiet_stop_summary().is_some() {
             frame.stopped = offset;
         } else if matches!(
