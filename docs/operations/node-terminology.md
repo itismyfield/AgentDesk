@@ -40,7 +40,16 @@ YAML과 설정 API의 정식 값도 `hub`와 `runner`다.
 
 ## 설치와 호환성
 
-허브 장비는 `role: hub`, `runtime_profile: full`을 사용한다.
+허브 장비는 다음과 같이 설정한다. 예시 식별자 대신 해당 장비에 지정한 고유 값을 사용한다.
+
+```yaml
+cluster:
+  enabled: true
+  instance_id: example-main-node
+  role: hub
+  runtime_profile: full
+```
+
 실행 전용 장비에는 다음 설정을 사용한다. 기존 `instance_id`는 세션 소유권을
 가리키므로 이름에 `worker`가 포함돼 있더라도 그대로 유지한다.
 
