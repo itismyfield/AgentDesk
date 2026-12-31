@@ -966,7 +966,7 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
 
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-    let cases: [(&str, u64, &'static [u64]); 11] = [
+    let cases: [(&str, u64, &'static [u64]); 12] = [
         ("received", 905470, &[940_000_000_905_470]),
         (
             "synthetic_received",
@@ -975,6 +975,7 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
         ),
         ("settled", 905471, &[940_000_000_905_471]),
         ("ended", 905472, &[940_000_000_905_472]),
+        ("resumed", 905481, &[940_000_000_905_481]),
         ("restart", 905473, &[940_000_000_905_473]),
         ("clear_joined", 905475, &[940_000_000_905_475]),
         ("clear_exact", 905476, &[940_000_000_905_476]),
@@ -1181,16 +1182,45 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
             .unwrap();
         let ticket = store.native_ticket(&attempt).unwrap();
         assert_eq!(ticket.key.primary(), Some(message));
-        if case == "restart" {
+        if matches!(case, "restart" | "resumed") {
             store
                 .retain_native_custody(&mailbox, &attempt)
                 .await
                 .unwrap();
             assert!(store.restart_group(&attempt, "run").is_some());
-            store
-                .return_ended(&mailbox, attempt.clone(), None)
-                .await
-                .unwrap();
+            if case == "resumed" {
+                use crate::services::turn_orchestrator::queued_head::v2::Fault;
+                let fault = async |next| {
+                    mailbox
+                        .v2_request(move |slot| {
+                            slot.as_mut().unwrap().fault = next;
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                };
+                fault(Fault::Before).await;
+                assert!(
+                    store
+                        .return_ended(&mailbox, attempt.clone(), Some(message - 1))
+                        .await
+                        .is_err()
+                );
+                drop(store);
+                fault(Fault::None).await;
+                let mut recovered = open_native(&root, channel);
+                recovered.recover_no_first_keys(&mailbox).await.unwrap();
+                recovered.recover_no_first_keys(&mailbox).await.unwrap();
+                assert_eq!(
+                    on_queue(&mailbox).await["items"][0]["resumed_from"],
+                    message - 1
+                );
+            } else {
+                store
+                    .return_ended(&mailbox, attempt.clone(), None)
+                    .await
+                    .unwrap();
+            }
         } else {
             if matches!(case, "received" | "synthetic_received") {
                 let input = store.settlement().attempt(&attempt).unwrap();
@@ -1329,7 +1359,7 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
             }
         }
         let queue = on_queue(&mailbox).await;
-        if case == "restart" {
+        if matches!(case, "restart" | "resumed") {
             assert_eq!(queue["items"].as_array().unwrap().len(), 1, "{case}");
             assert_eq!(queue["items"][0]["message_id"], message, "{case}");
         } else {

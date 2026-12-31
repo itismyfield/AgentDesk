@@ -655,7 +655,7 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     );
     assert!(
         footer.starts_with(
-            "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요.\n-# 작업 정보 · 11초"
+            "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요. 이어 쓴 글이 다시 대기 중이면 바로 이어서 처리해요.\n-# 작업 정보 · 11초"
         ),
         "{footer}"
     );

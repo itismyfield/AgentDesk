@@ -29,6 +29,7 @@ pub struct TurnRead {
     pub activity_at: Option<String>,
     pub inputs: Vec<String>,
     stopped_from: Option<usize>,
+    inputs_complete: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,29 +96,35 @@ pub fn read_latest_turn(path: &Path) -> Option<TurnRead> {
     latest_snapshot(path)?.1
 }
 
-pub fn stopped_inputs(
+pub fn returnable_inputs(
     path: &Path,
     (accepted_ms, opening): (i64, &str),
     sent: &BTreeMap<u64, String>,
+    stopped: bool,
 ) -> Option<BTreeSet<u64>> {
-    let read = read_latest_turn(path).filter(|read| read.end == NativeEnd::Ended)?;
+    let read = read_latest_turn(path)
+        .filter(|read| read.end == NativeEnd::Ended && read.inputs_complete)?;
     let started = read.started_at?.parse::<chrono::DateTime<chrono::Utc>>();
     if started.ok()?.timestamp_millis() < accepted_ms {
         return None;
     }
-    let from = read.stopped_from?;
     let (first, inputs) = read.inputs.split_first()?;
-    if first.trim() != opening.trim() || inputs.len() != sent.len() {
+    if first.trim() != opening.trim() || stopped != read.stopped_from.is_some() {
         return None;
     }
+    let mut remaining: Vec<_> = inputs.iter().enumerate().collect();
     let mut result = BTreeSet::new();
-    for (i, ((id, frame), input)) in sent.iter().zip(inputs).enumerate() {
-        if frame.trim() != input.trim() {
-            return None;
+    for (id, frame) in sent {
+        let found = remaining
+            .iter()
+            .position(|(_, input)| input.trim() == frame.trim());
+        let position = found.map(|i| remaining.remove(i).0 + 1);
+        match (position, read.stopped_from) {
+            (Some(i), Some(from)) if i >= from => (),
+            (None, None) => (),
+            _ => continue,
         }
-        if i + 1 >= from {
-            result.insert(*id);
-        }
+        result.insert(*id);
     }
     Some(result)
 }
@@ -170,6 +177,7 @@ fn scan(
         activity_at: None,
         inputs: Vec::new(),
         stopped_from: None,
+        inputs_complete: false,
     };
     while at > floor {
         let begin = at.saturating_sub(SCAN_BLOCK_BYTES).max(floor);
@@ -246,6 +254,7 @@ fn scan(
             activity_at: None,
             inputs: Vec::new(),
             stopped_from: None,
+            inputs_complete: false,
         });
     };
     drop(fragments);
@@ -325,10 +334,8 @@ fn scan(
         started_at: open.started_at,
         activity_at: open.activity_at,
         inputs: open.inputs,
-        stopped_from: open
-            .generation
-            .stopped_from
-            .filter(|_| !open.unreadable && !open.compaction),
+        stopped_from: open.generation.stopped_from,
+        inputs_complete: !open.unreadable && !open.compaction,
     })
 }
 

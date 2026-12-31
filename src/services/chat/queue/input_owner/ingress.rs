@@ -672,56 +672,16 @@ pub fn original(
     role: Option<u64>,
     intervention: &Intervention,
 ) -> Result<Original, String> {
-    let ids: Vec<_> = if intervention.source_message_ids.is_empty() {
-        vec![intervention.message_id.get()]
-    } else {
-        intervention
-            .source_message_ids
-            .iter()
-            .map(|id| id.get())
-            .collect()
-    };
+    let claimed = NOTICE_CLAIMED.try_with(|claimed| *claimed).unwrap_or(false);
+    let item = intervention.pending_queue_item(channel, role, claimed);
+    let ids = &item.source_message_ids;
     if ids
         .iter()
         .any(|id| !crate::services::tui_input::input_key::is_discord_key(*id))
     {
         return Err("synthetic input requires its caller's stored admission ticket".into());
     }
-    let generations: Vec<_> = intervention.source_message_queued_generations().into_iter().map(|source| json!({
-        "message_id":source.message_id.get(), "queued_generation":source.queued_generation,
-        "enqueued_at_epoch_us":source.enqueued_at_epoch_us,"preserve_on_cancel":source.preserve_on_cancel,
-        "route":source.route,"origin":source.origin,"origin_id":source.origin_id,"verified_human":source.verified_human,
-    })).collect();
-    let segments: Vec<_> = intervention
-        .source_text_segments()
-        .into_iter()
-        .map(|source| {
-            json!({
-                "message_id":source.message_id.get(),"text":source.text,
-            })
-        })
-        .collect();
-    let ticket = discord_ticket(provider, channel, intervention.message_id.get(), &ids);
-    let age = u64::try_from(intervention.created_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let now = u64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_millis(),
-    )
-    .unwrap_or(u64::MAX);
-    let item = serde_json::from_value(json!({
-        "author_id":intervention.author_id.get(),"author_is_bot":intervention.author_is_bot,
-        "message_id":intervention.message_id.get(),"queued_generation":intervention.queued_generation,
-        "queue_notice_claimed":NOTICE_CLAIMED.try_with(|claimed| *claimed).unwrap_or(false),
-        "created_at_wall_time_ms":now.saturating_sub(age),
-        "source_message_ids":ids,"source_message_queued_generations":generations,
-        "source_text_segments": if segments.len()>1 {segments} else {vec![]},
-        "text":intervention.text,"reply_context":intervention.reply_context,
-        "has_reply_boundary":intervention.has_reply_boundary,"merge_consecutive":intervention.merge_consecutive,
-        "pending_uploads":intervention.pending_uploads,
-        "channel_id":channel.get(),"override_channel_id":role,
-    })).map_err(|error| error.to_string())?;
+    let ticket = discord_ticket(provider, channel, item.message_id, ids);
     Ok(Original::with_ticket(item, ticket))
 }
 

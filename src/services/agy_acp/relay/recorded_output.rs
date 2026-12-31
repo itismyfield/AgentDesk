@@ -995,16 +995,13 @@ struct Steering {
 impl Steering {
     fn confirm(&self, prompt: &mut RecordedPrompt, dialect: Dialect) {
         let answer = self.result.filter(|_| self.written == Some(true));
+        if matches!(answer, Some(Steered::Joined)) && self.start > prompt.last_generation {
+            prompt.stopped_inputs.insert(self.message);
+        }
         let texts = match answer {
             Some(Steered::Joined) if dialect == Dialect::Codex => &mut prompt.unproven,
             Some(Steered::Declined) => &mut prompt.declined,
             Some(Steered::Joined | Steered::Started) => {
-                if dialect == Dialect::Claude
-                    && matches!(answer, Some(Steered::Joined))
-                    && self.start > prompt.last_generation
-                {
-                    prompt.stopped_inputs.insert(self.message);
-                }
                 prompt.steered.insert(self.message);
                 prompt.instruction = prompt.instruction.max(Some(self.start));
                 return;

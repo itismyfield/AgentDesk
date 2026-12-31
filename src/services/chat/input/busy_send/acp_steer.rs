@@ -119,7 +119,7 @@ pub async fn offer_body(
             return Some(offer_seat(shared, target, pool, message, frame).await);
         }
         use crate::services::chat::agy_delivery::projection::save_steering;
-        let saved = save_steering(&shared.provider, channel.into(), &frame, &input);
+        let saved = save_steering(channel.into(), &frame, &input);
         return Some(submit(shared, target, pool, message, (frame, saved)).await);
     }
     let provider = shared.provider.clone();

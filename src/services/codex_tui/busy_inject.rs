@@ -9,7 +9,7 @@ pub(crate) use rollout::latest_snapshot;
 pub(crate) use rollout::user_input;
 pub use rollout::{
     NativeEnd, STALE_OPEN_AFTER, TurnVerdict, read_latest_turn, read_native_end, read_turn,
-    read_turn_detail, records_activity, stopped_inputs,
+    read_turn_detail, records_activity, returnable_inputs,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

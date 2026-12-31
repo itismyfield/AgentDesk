@@ -241,7 +241,6 @@ pub fn cleanup_stale_pending_queue_tmp_files_all_tokens() -> Vec<PendingQueueTmp
     )
 }
 
-#[cfg(any(test, feature = "test-support"))]
 fn created_at_wall_time_ms_from_instant(
     created_at: Instant,
     reference_wall_time: SystemTime,
@@ -278,7 +277,20 @@ fn created_at_instant_from_wall_time_ms(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+impl Intervention {
+    pub fn pending_queue_item(
+        &self,
+        channel: ChannelId,
+        role: Option<u64>,
+        claimed: bool,
+    ) -> PendingQueueItem {
+        let (wall, now) = (SystemTime::now(), Instant::now());
+        let mut item = pending_queue_item_from_intervention(self, channel, role, wall, now);
+        item.queue_notice_claimed = Some(claimed);
+        item
+    }
+}
+
 pub(super) fn pending_queue_item_from_intervention(
     intervention: &Intervention,
     channel_id: ChannelId,
@@ -437,16 +449,32 @@ pub fn joined_intervention(
     followers: &[PendingQueueItem],
     (wall, instant): (SystemTime, Instant),
 ) -> Intervention {
+    let resumed = front.resumed_from.is_some() && !followers.is_empty();
+    let attributed = |input: &Intervention| {
+        let author = input.author_id.get();
+        let reply = input.reply_context.as_deref().unwrap_or_default();
+        format!("[작성자 {author}]\n{reply}\n{}", input.text)
+    };
     let mut joined = pending_queue_item_to_intervention(front, wall, instant);
     if !followers.is_empty() {
         joined.source_text_segments = joined.source_text_segments();
+        if resumed {
+            joined.text = attributed(&joined);
+            joined.reply_context = None;
+        }
     }
     for item in followers {
         let item = pending_queue_item_to_intervention(item.clone(), wall, instant);
         joined
             .source_text_segments
             .extend(item.source_text_segments());
-        joined.text = format!("{}\n{}", joined.text, item.text);
+        joined.text.push('\n');
+        let body = if resumed {
+            attributed(&item)
+        } else {
+            item.text
+        };
+        joined.text.push_str(&body);
         joined.pending_uploads.extend(item.pending_uploads);
         for owner in item.source_message_queued_generations {
             if !joined.source_message_ids.contains(&owner.message_id) {

@@ -24,13 +24,11 @@ use crate::services::turn_orchestrator::{
 pub struct AgyProjection(pub Arc<SharedData>);
 
 pub fn save_steering(
-    provider: &ProviderKind,
     channel: ChannelId,
     frame: &str,
     input: &crate::services::turn_orchestrator::Intervention,
 ) -> Option<String> {
-    use crate::services::chat::queue::input_owner::ingress::original;
-    let item = original(provider, channel, None, input).ok()?.item;
+    let item = input.pending_queue_item(channel, None, false);
     serde_json::to_string(&(frame, item)).ok()
 }
 
@@ -42,11 +40,12 @@ fn original(saved: String) -> (String, Option<PendingQueueItem>) {
 }
 
 impl AgyProjection {
-    async fn stopped_inputs(
+    async fn returnable_inputs(
         &self,
         prompt: &RecordedPrompt,
         sent: &BTreeMap<u64, String>,
     ) -> Option<BTreeSet<u64>> {
+        let stopped = prompt.user_stopped();
         let accepted_ms = prompt.accepted_ms?;
         let (provider, id) = (self.0.provider.clone(), prompt.conversation.to_string());
         let channel = prompt.ownership().0.destination.get();
@@ -55,7 +54,7 @@ impl AgyProjection {
             let find = previous_provider_session::channel_transcript;
             let path = find(&provider, channel, &id, None)?;
             let turn = (accepted_ms, opening.as_str());
-            crate::services::codex_tui::busy_inject::stopped_inputs(&path, turn, &sent)
+            crate::services::codex_tui::busy_inject::returnable_inputs(&path, turn, &sent, stopped)
         });
         read.await.ok()?
     }
@@ -99,7 +98,7 @@ impl AgyProjection {
             input
         };
         dispatched::return_to_queue(provider, channel, id)?;
-        let arrival = if prompt.declined.contains_key(&message) {
+        let arrival = if !prompt.user_stopped() || prompt.declined.contains_key(&message) {
             Arrival::Queued
         } else {
             Arrival::Returned(key.id.get())
@@ -251,32 +250,37 @@ impl Projection for AgyProjection {
             .map_err(|error| error.to_string())?
             .into_iter()
             .collect();
-        let stopped = if !prompt.user_stopped() {
-            BTreeSet::new()
-        } else if !prompt.unproven.is_empty() {
-            self.stopped_inputs(prompt, &prompt.unproven)
-                .await
-                .unwrap_or_default()
+        let stopped = prompt.user_stopped();
+        let candidates = if (completed || stopped) && !prompt.unproven.is_empty() {
+            self.returnable_inputs(prompt, &prompt.unproven).await
         } else {
-            prompt.stopped_inputs.clone()
+            None
         };
+        let mut unread = false;
         let mut joined = BTreeSet::new();
         let mut refused = false;
         for (message, saved) in members {
+            let codex = prompt.unproven.contains_key(&message);
+            let eligible = !codex
+                || candidates
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(&message));
+            let resume = stopped && prompt.stopped_inputs.contains(&message);
+            let missing = completed && codex && eligible;
             if (prompt.declined.contains_key(&message)
-                || stopped.contains(&message) && message != key.id.get())
+                || message != key.id.get() && eligible && (missing || resume))
                 && self.give_back(pool, prompt, message, saved).await?
             {
                 continue;
             }
-            if prompt.unproven.contains_key(&message) || prompt.steered.contains(&message) {
+            unread |= completed && codex && (candidates.is_none() || missing);
+            if codex || prompt.steered.contains(&message) {
                 joined.insert(message);
             } else {
                 refused = true;
             }
         }
-        let unread =
-            !completed && !joined.is_empty() && self.0.provider != ProviderKind::Antigravity;
+        unread |= !completed && !joined.is_empty() && self.0.provider != ProviderKind::Antigravity;
         Ok(SteeredInputs {
             joined,
             refused,

@@ -130,7 +130,7 @@ fn stopped_inputs_require_a_complete_turn_and_a_known_tool_start() {
     };
     let before = format!("{start}\n{}{}", user("open"), call("function_call", "old"));
     let abort = event(json!({"type":"turn_aborted","turn_id":"t"}));
-    let sent = BTreeMap::from([(7, "extra".to_owned())]);
+    let sent = BTreeMap::from([(7, "extra".to_owned()), (8, "missing".to_owned())]);
     let extra = user("extra");
     for (rows, expected) in [
         (extra.clone(), Some(true)),
@@ -151,10 +151,11 @@ fn stopped_inputs_require_a_complete_turn_and_a_known_tool_start() {
             Some(false),
         ),
         (extra + "{torn\n", None),
-        (String::new(), None),
+        (String::new(), Some(false)),
     ] {
         let (_dir, path) = temporary(&format!("{before}{rows}{abort}"));
-        let ids = stopped_inputs(&path, (0, "open"), &sent);
+        let ids = returnable_inputs(&path, (0, "open"), &sent, true);
+        assert!(!ids.as_ref().is_some_and(|ids| ids.contains(&8)));
         assert_eq!(ids.map(|ids| ids.contains(&7)), expected, "{rows}");
     }
 }
