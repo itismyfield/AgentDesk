@@ -1710,13 +1710,13 @@ fn app_answer_reaches_the_engine_without_a_discord_connection_pg() {
                     if restoring {
                         await_within(async {
                             loop {
-                                let pictured: bool = sqlx::query_scalar("SELECT displayed_revision=revision AND discord_view='none' FROM discord_chat_cards WHERE card_token=$1")
+                                let pictured: bool = sqlx::query_scalar("SELECT displayed_revision<revision AND discord_view='none' FROM discord_chat_cards WHERE card_token=$1")
                                     .bind(&f.token).fetch_one(&f.pool).await.unwrap();
                                 if pictured { break; }
                                 tokio::task::yield_now().await;
                             }
                         }, WAIT_CAP).await;
-                        f.check("pending", 1, "active").await;
+                        f.check("pending", 0, "active").await;
                         assert!(f.mock.lock().unwrap().inputs.is_empty());
                         let origin: String = sqlx::query_scalar("SELECT pending_origin FROM discord_chat_cards WHERE card_token=$1")
                             .bind(&f.token).fetch_one(&f.pool).await.unwrap();
@@ -5836,7 +5836,7 @@ async fn first_answer_wins() {
             }
         })
         .await;
-        f.check("pending", 1, "active").await;
+        f.check("pending", 0, "active").await;
         {
             let mock = f.mock.lock().unwrap();
             assert_eq!(mock.original_reads, 1);

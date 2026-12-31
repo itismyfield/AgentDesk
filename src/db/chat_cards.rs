@@ -246,10 +246,10 @@ pub async fn displayed(pool: &PgPool, token: &str, shown: i64, view: View) -> Re
     let sql = match view {
         View::Shown => "UPDATE discord_chat_cards SET displayed_revision=$2 WHERE card_token=$1",
         View::Hidden => {
-            "UPDATE discord_chat_cards SET displayed_revision=$2,discord_view='none' WHERE card_token=$1"
+            "UPDATE discord_chat_cards SET displayed_revision=CASE WHEN delivery_state='pending' THEN LEAST($2,revision-1) ELSE $2 END,discord_view='none' WHERE card_token=$1"
         }
         View::Deleted => {
-            "UPDATE discord_chat_cards SET displayed_revision=$2,discord_view='none',answerable_until=LEAST(answerable_until,now()),
+            "UPDATE discord_chat_cards SET displayed_revision=CASE WHEN delivery_state='pending' THEN LEAST($2,revision-1) ELSE $2 END,discord_view='none',answerable_until=LEAST(answerable_until,now()),
             status=CASE WHEN delivery_state IN ('pending','unknown') THEN status ELSE 'closed' END,
             expires_at=CASE WHEN kind IS NULL AND delivery_state NOT IN ('pending','unknown') THEN now() ELSE expires_at END
             WHERE card_token=$1 AND revision=$2"

@@ -987,7 +987,10 @@ async fn project(
     let done = card.delivery_state != "pending";
     let shown = card.revision - i64::from(!done);
     if card.discord_view != "card" {
-        return Ok(cards::displayed(pool, token, shown, View::Shown).await?);
+        if done {
+            cards::displayed(pool, token, shown, View::Shown).await?;
+        }
+        return Ok(());
     }
     let phase = match (card.delivery_state.as_str(), &card.refused) {
         ("pending", _) => Phase::Pressed("보내는 중", card.pressed as usize),
