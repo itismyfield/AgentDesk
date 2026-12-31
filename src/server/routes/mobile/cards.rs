@@ -6,51 +6,19 @@ use super::*;
 use crate::db::chat_cards::app::AppCard;
 use crate::services::chat::button_cards::app::{self, Input, Press, Refused as CardRefused};
 
-#[derive(Serialize)]
-struct CardView {
-    card_id: String,
-    mark: String,
-    agent_id: String,
-    provider: String,
-    channel_id: String,
-    parent_channel_id: String,
-    message_id: String,
-    kind: String,
-    question: Option<String>,
-    surface: serde_json::Value,
-    original: Option<serde_json::Value>,
-    revision: i64,
-    state: String,
-    refused: Option<String>,
-    answered_by: Option<String>,
-    answer: Option<String>,
-    answerable_until: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-}
-
-impl From<AppCard> for CardView {
-    fn from(card: AppCard) -> Self {
-        Self {
-            card_id: card.card_token,
-            mark: card.mark,
-            agent_id: card.agent_id,
-            provider: card.provider,
-            channel_id: card.channel_id.to_string(),
-            parent_channel_id: card.parent.to_string(),
-            message_id: card.card_message_id.to_string(),
-            kind: card.kind,
-            question: card.question,
-            surface: card.snapshot,
-            original: card.original_snapshot,
-            revision: card.revision,
-            state: card.state,
-            refused: card.refused,
-            answered_by: card.answered_by,
-            answer: card.answer,
-            answerable_until: card.answerable_until,
-            created_at: card.created_at,
-        }
-    }
+fn view(card: AppCard) -> serde_json::Value {
+    json!({
+        "card_id": card.card_token, "mark": card.mark,
+        "agent_id": card.agent_id, "provider": card.provider,
+        "channel_id": card.channel_id.to_string(),
+        "parent_channel_id": card.parent.to_string(),
+        "message_id": card.card_message_id.to_string(),
+        "kind": card.kind, "question": card.question,
+        "surface": card.snapshot, "original": card.original_snapshot,
+        "revision": card.revision, "state": card.state, "refused": card.refused,
+        "answered_by": card.answered_by, "answer": card.answer,
+        "answerable_until": card.answerable_until, "created_at": card.created_at,
+    })
 }
 
 fn refused(refused: CardRefused) -> AppError {
@@ -114,7 +82,7 @@ pub(in crate::server::routes) async fn sync(
         .await
         .map_err(refused)?;
     let order: Vec<_> = listed.into_iter().map(|card| card.card_token).collect();
-    let cards: Vec<_> = cards.into_iter().map(CardView::from).collect();
+    let cards: Vec<_> = cards.into_iter().map(view).collect();
     Ok(Json(json!({"order": order, "cards": cards, "more": more})).into_response())
 }
 
@@ -165,7 +133,7 @@ pub(in crate::server::routes) async fn press(
     )
     .await
     .map_err(refused)?;
-    Ok(Json(json!({"card": CardView::from(card)})).into_response())
+    Ok(Json(json!({"card": view(card)})).into_response())
 }
 
 pub(in crate::server::routes) async fn asset(
