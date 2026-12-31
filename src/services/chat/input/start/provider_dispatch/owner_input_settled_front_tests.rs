@@ -469,21 +469,47 @@ async fn recovery_reply(pool: &sqlx::PgPool, standby: &Arc<SharedData>, posts: &
 
 #[tokio::test(flavor = "current_thread")]
 async fn uncertain_owner_change_offers_one_resend_without_replaying_pg() {
-    let human = interrupted_handoff_reply(true, false).await;
+    let human = interrupted_handoff_reply(true, Handoff::Started).await;
     assert_eq!(
         human["components"][0]["components"][0]["custom_id"],
         format!("a2c:resend:{MESSAGE}")
     );
-    let bot = interrupted_handoff_reply(false, true).await;
+    let bot = interrupted_handoff_reply(false, Handoff::Started).await;
     assert!(bot["components"].as_array().is_none_or(Vec::is_empty));
 }
 
-async fn interrupted_handoff_reply(verified_human: bool, worker_done: bool) -> Value {
+#[tokio::test(flavor = "current_thread")]
+async fn owner_change_returns_unstarted_first_and_skips_busy_input_pg() {
+    for phase in [Handoff::Claimed, Handoff::Queued, Handoff::Busy] {
+        interrupted_handoff_reply(false, phase).await;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Handoff {
+    Claimed,
+    Queued,
+    Busy,
+    Started,
+}
+
+async fn interrupted_handoff_reply(verified_human: bool, phase: Handoff) -> Value {
     use crate::db::intake_outbox as outbox;
+    use crate::domain::intake_identity::InputWriter;
+    use crate::services::chat::input::dispatch::replay_admission::discord_input;
     use crate::services::cluster::intake_router_hook::owner_record::{
-        OwnerIdentity, cleanup, custody, output::tests::payload,
+        OwnerIdentity, cleanup, custody,
+        input_start::{admit_busy, admit_source},
+        output::tests::payload,
     };
     let _env = env();
+    let instance = |name: &str| {
+        crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_INSTANCE_ID",
+            name.as_ref(),
+        )
+    };
+    let _previous = instance("previous");
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (posts, _rest) = rest().await;
@@ -523,10 +549,26 @@ async fn interrupted_handoff_reply(verified_human: bool, worker_done: bool) -> V
         .unwrap()
         .unwrap();
     assert_eq!(row.id, first);
-    assert!(outbox::mark_accepted(&pool, first, "first").await.unwrap());
-    assert!(outbox::mark_spawned(&pool, first, "first").await.unwrap());
-    if worker_done {
-        assert!(outbox::mark_done(&pool, first, "first").await.unwrap());
+    let input = || discord_input("claude", CHANNEL, MESSAGE, [MESSAGE], &original.user_text);
+    let writer: fn(&str, &str, &str) -> InputWriter = |_, _, _| InputWriter::Unmanaged;
+    let busy = || std::iter::once((input(), json!(["queue", 1, 2])));
+    if phase != Handoff::Claimed {
+        assert!(outbox::mark_accepted(&pool, first, "first").await.unwrap());
+        assert!(outbox::mark_spawned(&pool, first, "first").await.unwrap());
+        let queued = phase != Handoff::Started;
+        assert!(
+            admit_source(&pool, &input(), Some((first, queued)), None, writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .local
+        );
+        if queued {
+            assert!(outbox::mark_done(&pool, first, "first").await.unwrap());
+        }
+        if phase == Handoff::Busy {
+            admit_busy(&pool, busy(), writer).await.unwrap();
+        }
     }
     let generation = row.owner_generation.unwrap();
     let next = payload(&channel, &(MESSAGE + 1).to_string(), "other");
@@ -557,15 +599,57 @@ async fn interrupted_handoff_reply(verified_human: bool, worker_done: bool) -> V
             .await
             .unwrap()
     );
-    assert!(cleanup::advance(&pool, work.id).await.unwrap());
+    let returned = matches!(phase, Handoff::Claimed | Handoff::Queued);
+    assert_eq!(cleanup::advance(&pool, work.id).await.unwrap(), !returned);
+    if returned {
+        assert!(
+            custody::promote(
+                &pool,
+                first,
+                "other",
+                Some(("other", generation + 1)),
+                custody::SwitchReadiness::Wait
+            )
+            .await
+            .unwrap()
+        );
+    }
     let claimed = outbox::claim_pending_for_target(&pool, "other", "claude", "second")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(claimed.id, second);
+    assert_eq!(claimed.id, if returned { first } else { second });
     let state: String = sqlx::query_scalar(
         "SELECT r.replay_disposition FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.id=$1",
     ).bind(first).fetch_one(&pool).await.unwrap();
+    if phase != Handoff::Started {
+        let notices: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(notices, 0);
+        if returned {
+            assert_eq!(state, "registered_not_started");
+            assert!(outbox::mark_accepted(&pool, first, "second").await.unwrap());
+            assert!(outbox::mark_spawned(&pool, first, "second").await.unwrap());
+            assert!(admit_busy(&pool, busy(), writer).await.is_err());
+            let _next = instance("other");
+            let start = || async {
+                admit_source(&pool, &input(), Some((first, false)), None, writer)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .local
+            };
+            assert!(start().await);
+            assert!(!start().await);
+        } else {
+            assert_eq!(state, "started_unclassified");
+        }
+        pool.close().await;
+        db.drop().await;
+        return Value::Null;
+    }
     assert_eq!(state, "withheld");
     let reply = recovery_reply(&pool, &standby, &posts).await;
     assert_eq!(reply["embeds"][0]["title"], "다시 보내기");

@@ -22,17 +22,45 @@ pub async fn admit_source(
     front: Option<(serde_json::Value, bool)>,
     writer: fn(&str, &str, &str) -> InputWriter,
 ) -> Result<Option<StoredDelivery>, sqlx::Error> {
-    let (front, preparing) = front.unzip();
-    let (delivery, enqueue) = worker.unzip();
-    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let tx = if front.is_some() || worker.is_some() {
+    if front.is_some() || worker.is_some() {
         let mut tx = pool.begin().await?;
         let id = OwnerIdentity::new(&input.provider, &input.channel);
         custody::lock(&mut tx, &id).await?;
-        Some(tx)
+        let row = admit_on(&mut *tx, input, worker, front, writer).await?;
+        tx.commit().await?;
+        Ok(row)
     } else {
-        None
-    };
+        admit_on(pool, input, worker, front, writer).await
+    }
+}
+
+pub async fn admit_busy(
+    pool: &PgPool,
+    inputs: impl Iterator<Item = (write::CanonicalInput, serde_json::Value)>,
+    writer: fn(&str, &str, &str) -> InputWriter,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    for (input, key) in inputs {
+        let id = OwnerIdentity::new(&input.provider, &input.channel);
+        custody::lock(&mut tx, &id).await?;
+        let row = admit_on(&mut *tx, &input, None, Some((key, false)), writer).await?;
+        if row.is_some_and(|row| !row.local) {
+            return Err(sqlx::Error::Protocol("busy input custody changed".into()));
+        }
+    }
+    tx.commit().await
+}
+
+async fn admit_on(
+    db: impl sqlx::PgExecutor<'_>,
+    input: &write::CanonicalInput,
+    worker: Option<(i64, bool)>,
+    front: Option<(serde_json::Value, bool)>,
+    writer: fn(&str, &str, &str) -> InputWriter,
+) -> Result<Option<StoredDelivery>, sqlx::Error> {
+    let (front, preparing) = front.unzip();
+    let (delivery, enqueue) = worker.unzip();
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let (unmanaged, generation) = match writer(&input.provider, &input.channel, &local) {
         InputWriter::Unmanaged => (true, None),
         InputWriter::Managed(generation) => (false, generation),
@@ -52,6 +80,9 @@ pub async fn admit_source(
          ), eligible AS (
            SELECT * FROM delivery WHERE matches_input AND owned AND writer_ready AND routing_state='admitted'
              AND (($8 IS NOT NULL AND status='spawned') OR ($6 IS NOT NULL AND status IN ('spawned','done')))
+         ), queued AS (
+           UPDATE intake_outbox r SET replay_preserved=r.replay_preserved || jsonb_build_object('queued',e.binding)
+           FROM eligible e WHERE $10 AND r.id=e.receipt AND r.replay_disposition='registered_not_started'
          ), started AS (
            UPDATE intake_outbox r SET replay_disposition=CASE WHEN $13 THEN 'registered_not_started' ELSE 'started_unclassified' END, replay_owner_incarnation=$9,
              replay_preserved=r.replay_preserved || jsonb_build_object('projection',jsonb_build_object(
@@ -72,13 +103,7 @@ pub async fn admit_source(
          FROM delivery")
         .bind(&input.request_key).bind(&input.sources).bind(&input.original_text).bind(&input.provider).bind(&input.channel)
         .bind(&front).bind(local).bind(delivery).bind(crate::services::cluster::readiness::boot_id()).bind(enqueue.unwrap_or(false)).bind(unmanaged).bind(generation).bind(preparing.unwrap_or(false));
-    let stored: Option<StoredDelivery> = if let Some(mut tx) = tx {
-        let row = query.fetch_optional(&mut *tx).await?;
-        tx.commit().await?;
-        row
-    } else {
-        query.fetch_optional(pool).await?
-    };
+    let stored: Option<StoredDelivery> = query.fetch_optional(db).await?;
     if stored.as_ref().is_some_and(|row| !row.matches_input) {
         let error = "routed input source or body changed";
         return Err(sqlx::Error::Protocol(error.into()));
