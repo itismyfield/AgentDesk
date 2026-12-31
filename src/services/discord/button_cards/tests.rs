@@ -5381,6 +5381,24 @@ fn answer_scope(
 }
 
 #[tokio::test]
+async fn link_only_view_leaves_the_final_question_free_pg() {
+    let card = json!({"version":"1.0","createSurface":{
+    "surfaceId":"docs","catalogId":OPENUI,"components":[
+        {"id":"root","component":"Row","children":["doc"]},
+        {"id":"doc","component":"LinkButton","label":"문서","url":"https://example.org"}
+    ]}});
+    let f = fixture_for(card).await;
+    let scope = answer_scope(&f.pool, "claude");
+    let now = chrono::Utc::now();
+    let start = now - chrono::Duration::minutes(1);
+    let free = auto::free(&scope, 42, 41, "relay", start, now)
+        .await
+        .unwrap();
+    f.finish().await;
+    assert!(free);
+}
+
+#[tokio::test]
 async fn private_and_reserved_questions() {
     for agent in [
         "family-abc",
