@@ -30,7 +30,7 @@ A remote binding is not a local agent ID. `agentdesk send-to-agent --to <id>` an
 
 ## Personal channels
 
-Upgrade all server nodes and the [sidecar](../sidecars/remote-agent-mailbox/README.md#pickup-accounts) before adding personal bindings. Keep existing Dot settings and the original sidecar state. Use these sample bindings under the existing mailbox configuration.
+Upgrade the [sidecar](../sidecars/remote-agent-mailbox/README.md#pickup-accounts) first, then all server nodes before adding personal bindings. Keep existing Dot settings and the original sidecar state. Use these sample bindings under the existing mailbox configuration.
 
 ```yaml
 bindings:
@@ -47,17 +47,17 @@ Grok send and read use the same stored agent and request ID. Each agent has its 
 
 A Grok binding with a nested `publication` also posts what that bot writes in turns it started itself, such as scheduled jobs. The selected Grok worker runs `grok notices` once a minute for all enabled bots together. Install a tool version with that command first. Only completed text messages qualify. Questions typed in the app or channel, `ask-external` calls, turns with another bot, and messages that say only `204` or `새 일 없음` are not posted as notices. If a turn contains an order, address or payment form, the channel gets one line per turn naming only the kind of form and saying it was left in the app because it contains personal information. The form contents never leave the tool. Each message has a fixed ID, so reading it again cannot post it twice. Each bot has its own hourly quota, and messages over the limit are tried again a minute later. The first check after enabling stores a start marker in `remote_agent_delivery_batches`. Earlier messages are never posted. Messages written while the server was down are posted after it returns if they are still among the 500 most recent transcript entries. The marker uses one unit of the first hour's quota. Removing `publication` and restarting clears the marker, so enabling it again starts fresh. A message over 8,000 UTF-16 units or containing a recognised secret is refused with a log line that omits its text.
 
-Private pickup registrations include the original deadline. Only channel questions include `X-Mailbox-Direct: 1`. This preserves the original text. Agent calls keep the search and read instruction. The sidecar sends `service` with every `pickle_progress` and `pickle_final`. An older sidecar may omit it only for primary Pickle. The server checks the service against the request. Pickup updates internal progress silently.
+Private pickup registrations include the original deadline. Only confirmed human channel questions include `X-Mailbox-Direct: 1`. The original question stays intact. Agent calls keep the search and read instruction. The sidecar sends `service` with every `pickle_progress` and `pickle_final`. An older sidecar may omit it only for primary Pickle. The server checks the service against the request. Pickup updates internal progress silently.
 
 Each pickup binding can opt into submitted notices with a nested `publication` containing only the guild and actual reply bot ID. The channel is inherited. The sidecar supplies its service and separate internal authorization for capabilities and publication. The receiving node checks both. Each account has its own publication IDs and hourly quota. A changed destination or bot identity prevents delivery. Only explicitly submitted routine notices enter this path. Do not enable it until app conversations are isolated from scheduled reporting.
 
 ### Add or retire a pickup account on two Macs
 
-1. Keep the old settings. Upgrade the [home sidecar](../sidecars/remote-agent-mailbox/README.md#pickup-accounts) first with its state and encryption key intact, then upgrade both AgentDesk servers. Check existing Pickle and Muse exchanges before enabling new names. Keep the channel closed to writers and pause internal calls during changes.
+1. Block channel writes and pause internal calls. Keep the old settings, mailbox state and encryption key. Upgrade the home sidecar first, then all AgentDesk servers. Check the existing apps before enabling new accounts.
 2. Pick a unique service matching `[a-z][a-z0-9-]{0,63}`. Avoid Dot and its configured alias, Grok, Grok Bot and variants of the built-in names. For `field-notes-2`, install the approved key digest in `field-notes-2.sha256`, set `ADK_MAILBOX_FIELD_NOTES_2_PULL=1` and restart the sidecar. Uppercase the name and replace every hyphen with an underscore for environment variables. The app uses the existing Pickle POST paths and authorization format.
 3. On both Macs add the same binding with the writer, ingress bot and a token-only reply bot. Restart both servers. Only the home server registers requests and receives pickup replies. Either Mac can handle expiry. Verify one question and one final answer before granting channel write access and resuming any listed callers.
 4. To remove an account, deny channel writes and stop new calls and scheduled notices. Keep both bindings and polling in place until pending questions finish or expire (at most 40 minutes from acceptance). Check queued deliveries. Set the sidecar flag to `0` and restart it. Keep the variable defined so stored answers can retry. Remove the binding and its callers on both Macs and restart both servers.
-5. To roll back, first drain as above and restore the previous settings on both Macs and the sidecar. Then restore the earlier binaries with the same mailbox state. Never start an older server with new pickup bindings.
+5. For rollback, drain pending requests, then restore the sidecar and all AgentDesk servers together with their previous settings. Preserve the mailbox state and encryption key. Never start an older server with new pickup bindings.
 
 Scheduled polling was inspired by [gnh1201/speedwagon-fedi](https://github.com/gnh1201/speedwagon-fedi) (MIT). No code was copied.
 
