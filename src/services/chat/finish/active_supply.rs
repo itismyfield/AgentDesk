@@ -975,6 +975,30 @@ impl Port {
             .map(|source| source.message_id)
             .collect();
         drop(owner);
+        if kind == ReceiptKind::User
+            && let Some(pool) = &self.shared.pg_pool
+        {
+            let from_episode = ticket
+                .owning_episode
+                .as_ref()
+                .and_then(|e| e.extra.get("execution"))
+                .and_then(|e| e.get("input_origin_ids").cloned());
+            let origins: Vec<_> = ticket
+                .extra
+                .get("input_origin_ids")
+                .into_iter()
+                .chain(from_episode)
+                .filter_map(|ids| serde_json::from_value::<Vec<String>>(ids).ok())
+                .flatten()
+                .collect();
+            crate::services::agents::delegation::observe_request_stage(
+                pool,
+                &origins,
+                self.channel,
+                crate::services::agents::delegation::RequestStage::Received,
+            )
+            .await;
+        }
         for message in messages {
             self.shared
                 .turn_view_reconciler

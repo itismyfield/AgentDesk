@@ -4,9 +4,10 @@ import { PRIMARY_ROUTES } from "./routes";
 interface AppShortcutHelpModalProps {
   isKo: boolean;
   onClose: () => void;
+  returnFocusTo: HTMLElement | null;
 }
 
-export function AppShortcutHelpModal({ isKo, onClose }: AppShortcutHelpModalProps) {
+export function AppShortcutHelpModal({ isKo, onClose, returnFocusTo }: AppShortcutHelpModalProps) {
   const rows = [
     { label: isKo ? "명령 팔레트" : "Command palette", combo: "⌘K" },
     { label: isKo ? "도움말" : "Help", combo: "?" },
@@ -16,7 +17,7 @@ export function AppShortcutHelpModal({ isKo, onClose }: AppShortcutHelpModalProp
     })),
   ];
   return (
-    <Modal open onClose={onClose} title={isKo ? "키보드 단축키" : "Keyboard Shortcuts"}>
+    <Modal open onClose={onClose} returnFocusTo={returnFocusTo} title={isKo ? "키보드 단축키" : "Keyboard Shortcuts"}>
       <div data-testid="shortcut-help-modal" className="divide-y divide-th-border-subtle">
         {rows.map(row => (
           <div key={row.combo} className="flex min-h-11 items-center justify-between gap-3 py-2 text-sm text-th-text-secondary">
