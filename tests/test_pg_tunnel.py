@@ -29,6 +29,18 @@ def deploy_sources() -> str:
 
 
 class WrapperSafetyTests(unittest.TestCase):
+    def stubbed_wrapper(self, root, commands):
+        source = WRAPPER.read_text(encoding="utf-8")
+        for command, body in commands.items():
+            stub = root / Path(command).name
+            stub.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+            stub.chmod(0o755)
+            source = source.replace(command, shlex.quote(str(stub)))
+        wrapper = root / "pg_tunnel.sh"
+        wrapper.write_text(source, encoding="utf-8")
+        wrapper.chmod(0o755)
+        return wrapper
+
     def test_takeover_pattern_matches_only_exact_local_forward(self):
         text = WRAPPER.read_text(encoding="utf-8")
         line = next(
@@ -65,38 +77,29 @@ class WrapperSafetyTests(unittest.TestCase):
                 )
                 self.assertNotEqual(p.returncode, 0)
 
-    def test_pid_is_revalidated_with_same_pattern_before_each_signal(self):
-        text = WRAPPER.read_text(encoding="utf-8")
-        self.assertIn("still_matching_manual_tunnel \"$pid\" || continue", text)
-        self.assertIn(
-            'kill -0 "$pid" 2>/dev/null && still_matching_manual_tunnel "$pid"',
-            text,
-        )
-
-    def test_restricted_takeover_mode_accepts_no_extra_arguments(self):
-        text = WRAPPER.read_text(encoding="utf-8")
-        self.assertIn('    --take-over-canonical)', text)
-        self.assertIn(
-            '[ "$#" -eq 1 ] || die "usage: $0 --take-over-canonical"', text
-        )
-
-    def test_production_takeover_owns_term_kill_and_final_refusal(self):
-        text = WRAPPER.read_text(encoding="utf-8")
-        start = text.index("take_over_manual_tunnel() {")
-        end = text.index("validate_ssh_args() {", start)
-        helper = text[start:end]
-        self.assertLess(
-            helper.index('still_matching_manual_tunnel "$pid" || continue'),
-            helper.index('/bin/kill -TERM "$pid"'),
-        )
-        self.assertLess(
-            helper.index('/bin/kill -TERM "$pid"'),
-            helper.index('/bin/kill -KILL "$pid"'),
-        )
-        self.assertLess(
-            helper.index('/bin/kill -KILL "$pid"'),
-            helper.index('die "residual manual tunnel pid=$pid did not exit'),
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            events = root / "signals"
+            wrapper = self.stubbed_wrapper(root, {
+                "/usr/bin/pgrep": "echo 99999999",
+                "/bin/ps": 'if [ "$MODE" = unrelated ] || { [ "$MODE" = reused ] && [ -s "$EVENTS" ]; }; '
+                           'then echo unrelated; else echo "$OWNED"; fi',
+                "/bin/kill": 'if [ "$1" != -0 ]; then printf "%s\\n" "$*" >> "$EVENTS"; fi',
+                "/bin/sleep": "exit 0",
+            })
+            for mode, expected in (("unrelated", []), ("reused", ["-TERM 99999999"]),
+                                   ("surviving", ["-TERM 99999999", "-KILL 99999999"])):
+                with self.subTest(mode=mode):
+                    events.write_text("", encoding="utf-8")
+                    result = subprocess.run([str(wrapper), "--take-over-canonical"], text=True,
+                                            capture_output=True, timeout=10, env={**os.environ,
+                                            "MODE": mode, "EVENTS": str(events), "OWNED": matching[0]})
+                    self.assertEqual(events.read_text().splitlines(), expected)
+                    if mode == "surviving":
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("refusing bind race", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_machine_config_requires_safe_ssh_target(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -164,11 +167,29 @@ class WrapperSafetyTests(unittest.TestCase):
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("non-canonical ssh arguments", p.stderr)
 
-    def test_wrapper_pins_unix_socket_forward_and_rejects_tcp_target(self):
-        text = WRAPPER.read_text(encoding="utf-8")
-        expected = "-L 127.0.0.1:15432:/tmp/.s.PGSQL.5432"
-        self.assertIn(expected, text)
-        self.assertNotIn("-L 127.0.0.1:15432:127.0.0.1:5432", text)
+            root = Path(tmp)
+            wrapper = self.stubbed_wrapper(root, {
+                "/usr/bin/ssh": 'printf "%s\\n" "$@"',
+                "/usr/bin/pgrep": 'echo queried >> "$EVENTS"; exit 1',
+            })
+            events = root / "takeover"
+            env = {**os.environ, "EVENTS": str(events)}
+            base = ["-N", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                    "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+                    "-o", "ExitOnForwardFailure=yes", "-L"]
+            sock = "127.0.0.1:15432:/tmp/.s.PGSQL.5432"
+            for args in (["--take-over-canonical", "extra"], [str(config), *base, "127.0.0.1:15432:127.0.0.1:5432"]):
+                rejected = subprocess.run([str(wrapper), *args], env=env, text=True, capture_output=True)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertEqual(rejected.stdout, "")
+                self.assertFalse(events.exists())
+            normal = subprocess.run([str(wrapper), str(config), *base, sock], env=env, text=True, capture_output=True)
+            self.assertEqual(normal.returncode, 0, normal.stderr)
+            self.assertEqual(normal.stdout.splitlines(), [*base, sock, "mac-mini"])
+            probe = subprocess.run([str(wrapper), "--probe-remote", str(config), "25432"], env=env,
+                                   text=True, capture_output=True)
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+            self.assertEqual(probe.stdout.splitlines(), [*base, "127.0.0.1:25432:/tmp/.s.PGSQL.5432", "mac-mini"])
 
     def test_remote_probe_rejects_unrestricted_arguments_and_ports(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -187,12 +208,6 @@ class WrapperSafetyTests(unittest.TestCase):
                         [str(WRAPPER), *argv], capture_output=True, text=True
                     )
                     self.assertNotEqual(p.returncode, 0)
-
-    def test_remote_probe_executes_only_exact_unix_socket_forward(self):
-        text = WRAPPER.read_text(encoding="utf-8")
-        self.assertIn('[ "$#" -eq 3 ] || die "usage: $0 --probe-remote CONFIG PORT"', text)
-        self.assertIn('-L "127.0.0.1:$3:/tmp/.s.PGSQL.5432"', text)
-        self.assertIn('"$PG_TUNNEL_SSH_TARGET"', text)
 
     def test_probe_cleanup_always_waits_after_term_and_kill(self):
         """Static contract: every owned-probe signal is followed by a reap."""
@@ -976,14 +991,22 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             fake_bin = root / "fake-bin"
             fake_bin.mkdir()
             event_log = root / "events.log"
-            psql = fake_bin / "psql"
-            psql.write_text(
-                "#!/bin/sh\n"
-                "printf 'timeout=%s\\n' \"${PGCONNECT_TIMEOUT:-missing}\" >> \"$EVENT_LOG\"\n"
-                "exit 0\n",
-                encoding="utf-8",
-            )
-            psql.chmod(0o755)
+            for tool in ("ruby", "psql"):
+                executable = fake_bin / tool
+                check_args = """#!/bin/sh
+for arg do
+    case "$arg" in *postgresql://*|*probe-password-marker*) exit 63 ;; esac
+done
+"""
+                action = ('exec "$PROBE_RUBY" "$@"\n' if tool == "ruby" else
+                          'test -z "${DATABASE_URL+x}${PGPASSWORD+x}" || exit 64\n'
+                          'if [ "$EXPECT_PGPASS" = yes ]; then\n'
+                          '  test "$PGHOST:$PGPORT:$PGUSER" = db.invalid:25432:reader || exit 65\n'
+                          '  grep -Fxq "db.invalid:25432:argv_probe:reader:probe-password-marker" "$PGPASSFILE" || exit 66\n'
+                          'fi\n'
+                          'printf \'timeout=%s\\n\' "${PGCONNECT_TIMEOUT:-missing}" >> "$EVENT_LOG"\n')
+                executable.write_text(check_args + action, encoding="utf-8")
+                executable.chmod(0o755)
             deploy = PG_MODULE.read_text(encoding="utf-8")
             start = deploy.index("_pg_write_probe_conninfo() {")
             end = deploy.index("_migrate_pg_tunnel_before_release_stop() {", start)
@@ -991,8 +1014,8 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             script = (
                 "set -euo pipefail\n"
                 f"ADK_REL={shlex.quote(str(root))}\n"
-                f"DATABASE_URL={shlex.quote(database_url)}\n"
                 f"EVENT_LOG={shlex.quote(str(event_log))}\n"
+                'PROBE_RUBY=$(command -v ruby); export PROBE_RUBY\n'
                 f"PATH={shlex.quote(str(fake_bin))}:/usr/bin:/bin:/usr/sbin:/sbin\n"
                 "PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=\"\"\n"
                 "PG_TUNNEL_PREFLIGHT_PASSWORD_FILE=\"\"\n"
@@ -1002,7 +1025,9 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
                 + "\n_pg_sql_probe 25432\n"
             )
             p = subprocess.run(
-                ["bash", "-c", script], capture_output=True, text=True, timeout=10
+                ["bash"], input=script, capture_output=True, text=True, timeout=10,
+                env={**os.environ, "DATABASE_URL": database_url,
+                     "EXPECT_PGPASS": "yes" if "probe-password-marker" in database_url else "no"},
             )
             events = event_log.read_text(encoding="utf-8") if event_log.exists() else ""
             return p.returncode, events
@@ -1064,7 +1089,7 @@ _pg_sql_probe 25432
 
     def test_probe_defaults_connect_timeout_when_dsn_omits_it(self):
         status, events = self._run_production_probe(
-            "postgresql://agentdesk@db.internal/agentdesk"
+            "postgresql://reader:probe-password-marker@db.invalid/argv_probe"
         )
         self.assertEqual(status, 0, events)
         self.assertEqual(events, "timeout=5\n")
