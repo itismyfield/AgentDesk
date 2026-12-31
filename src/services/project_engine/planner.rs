@@ -120,6 +120,7 @@ async fn pick_provider(
 
 #[derive(Default)]
 struct Room {
+    next_wake: Option<DateTime<Utc>>,
     slots: usize,
     reviews: usize,
     open: Vec<Run>,
@@ -853,7 +854,7 @@ impl Engine {
         opened: &[Open],
         room: &mut Room,
     ) -> Option<DateTime<Utc>> {
-        let mut next: Option<DateTime<Utc>> = None;
+        room.next_wake = None;
         let mut queues: BTreeMap<&str, Vec<&Open>> = BTreeMap::new();
         let mut seats: HashMap<&str, i32> = HashMap::new();
         let mut order = Vec::new();
@@ -868,7 +869,7 @@ impl Engine {
         }
         let mut pending = Vec::new();
         for open in order {
-            self.collect_picks(config, open, true, room, &mut next, &mut pending)
+            self.collect_picks(config, open, true, room, &mut pending)
                 .await;
         }
         let urgent = |open: &Open| open.item.priority == Some(Priority::Now);
@@ -902,7 +903,7 @@ impl Engine {
             };
             queues.get_mut(id)?.pop();
             if self
-                .collect_picks(config, open, !full, room, &mut next, &mut pending)
+                .collect_picks(config, open, !full, room, &mut pending)
                 .await
             {
                 *seats.entry(id).or_default() += 1;
@@ -911,7 +912,7 @@ impl Engine {
         if !pending.is_empty()
             && !matches!(crate::db::global_stop::current(&self.pool).await, Ok(None))
         {
-            return next;
+            return room.next_wake;
         }
         let commands = &config.projects.pick_order_command;
         let answers =
@@ -928,23 +929,23 @@ impl Engine {
         if !answers.is_empty()
             && !matches!(crate::db::global_stop::current(&self.pool).await, Ok(None))
         {
-            return next;
+            return room.next_wake;
         }
         for (open, answers) in answers {
             room.picking = room.picking.saturating_sub(answers.len());
             let pick = |request| answers.get(&request).cloned().ok_or(W::Seat);
             let _ = self
-                .plan_one(config, open, None, true, room, &mut next, Some(&pick))
+                .plan_one(config, open, None, true, room, Some(&pick))
                 .await;
         }
         for open in opened {
             if let Some(eval) = evals::unasked(open) {
                 let _ = self
-                    .plan_one(config, open, Some(eval), true, room, &mut next, None)
+                    .plan_one(config, open, Some(eval), true, room, None)
                     .await;
             }
         }
-        next
+        room.next_wake
     }
 
     async fn collect_picks<'a>(
@@ -953,12 +954,11 @@ impl Engine {
         open: &'a Open,
         seat: bool,
         room: &mut Room,
-        next: &mut Option<DateTime<Utc>>,
         pending: &mut Vec<(&'a Open, BTreeSet<PickRequest>)>,
     ) -> bool {
         if config.projects.pick_order_command.is_empty() || !seat {
             return self
-                .plan_one(config, open, None, seat, room, next, None)
+                .plan_one(config, open, None, seat, room, None)
                 .await
                 .unwrap_or(false);
         }
@@ -972,7 +972,7 @@ impl Engine {
             Err(W::Seat)
         };
         let Some(active) = self
-            .plan_one(config, open, None, seat, room, next, Some(&pick))
+            .plan_one(config, open, None, seat, room, Some(&pick))
             .await
         else {
             return false;
@@ -994,7 +994,6 @@ impl Engine {
         only: Option<(&str, &str)>,
         seat: bool,
         room: &mut Room,
-        next: &mut Option<DateTime<Utc>>,
         pick: Option<&PickOrder<'_>>,
     ) -> Option<bool> {
         let load =
@@ -1025,11 +1024,11 @@ impl Engine {
                 tracing::warn!(run = %run.id, %error, "project run not cancelled");
             }
         }
-        *next = plan
+        room.next_wake = plan
             .waiting
             .iter()
             .filter_map(|by| by.until)
-            .chain(*next)
+            .chain(room.next_wake)
             .min();
         room.add(config, open, reserved);
         Some(
