@@ -119,6 +119,12 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
     };
     let current = name(&running.node);
     let mut text = format!("**실행 컴퓨터 {current}**\n고른 설정 {setting}");
+    if registry.as_deref().unwrap_or_default().iter().any(|row| {
+        row["instance_id"] == running.node && row["capabilities"]["acp_node_missing"] == true
+    }) {
+        text.push('\n');
+        text.push_str(crate::services::agy_acp::NODE_REQUIRED);
+    }
     let nodes = choices(registry.as_deref().unwrap_or_default(), provider);
     let mut rows = Vec::new();
     use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};

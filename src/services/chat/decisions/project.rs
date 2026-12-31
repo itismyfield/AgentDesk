@@ -408,7 +408,7 @@ pub fn conclude(
             }
             DecisionConclusion::Result(body) => {
                 let published = sqlx::query(
-                    "SELECT 1 FROM decision_requests r JOIN decision_publications p USING(request_id)
+                    "SELECT 1 FROM decision_requests r JOIN decision_publication_status p USING(request_id)
                      WHERE r.request_id=$1 AND r.record_only AND r.closed_at IS NULL
                        AND r.forum_deleted_at IS NULL AND p.state='disabled' FOR UPDATE OF r",
                 )
@@ -475,30 +475,48 @@ pub mod settlement {
                 false => Err(Refused::Conflict("idempotency_conflict")),
             };
         }
-        let id = Uuid::new_v4();
-        let message = OutboxMessage {
-            target: &format!("decision:{request}"),
-            content: body,
-            bot: "provider",
-            source: DECISION_FOLLOWUP,
-            reason_code: Some(DECISION_FOLLOWUP),
-            session_key: Some(&id.to_string()),
-        };
-        let outbox_id = enqueue_on_tx(tx, message).await?;
-        sqlx::query(
-            "INSERT INTO decision_followups (followup_id, request_id, kind, idempotency_key,
-             body_sha256, reference_message_id, outbox_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        let places: Vec<String> = sqlx::query_scalar(
+            "SELECT slot.place FROM decision_publication_status s
+             CROSS JOIN LATERAL (VALUES ('forum',s.forum_state), ('dm',s.dm_state)) slot(place,state)
+             WHERE s.request_id=$1 AND slot.state NOT IN ('deleted','post_failed')
+               AND ($2='reply' OR ($2='notice' AND slot.place='forum' AND slot.state='disabled')
+                    OR ($2='conclusion' AND slot.place=s.preferred))
+             ORDER BY slot.place",
         )
-        .bind(id)
         .bind(request)
         .bind(kind)
-        .bind(key)
-        .bind(digest(body))
-        .bind(reference)
-        .bind(outbox_id)
-        .execute(&mut **tx)
+        .fetch_all(&mut **tx)
         .await?;
+        if places.is_empty() {
+            return Ok(false);
+        }
+        for place in places {
+            let id = Uuid::new_v4();
+            let message = OutboxMessage {
+                target: &format!("decision:{request}"),
+                content: body,
+                bot: "provider",
+                source: DECISION_FOLLOWUP,
+                reason_code: Some(DECISION_FOLLOWUP),
+                session_key: Some(&id.to_string()),
+            };
+            let outbox_id = enqueue_on_tx(tx, message).await?;
+            sqlx::query(
+                "INSERT INTO decision_followups (followup_id, request_id, kind, idempotency_key,
+             body_sha256, reference_message_id, outbox_id, place)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            )
+            .bind(id)
+            .bind(request)
+            .bind(kind)
+            .bind(key)
+            .bind(digest(body))
+            .bind(reference)
+            .bind(outbox_id)
+            .bind(place)
+            .execute(&mut **tx)
+            .await?;
+        }
         Ok(true)
     }
 

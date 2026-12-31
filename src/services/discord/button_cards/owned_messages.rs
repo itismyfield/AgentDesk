@@ -50,7 +50,7 @@ pub(super) async fn delete_verified(
     }
     if awaiting_input(&value["components"]) || sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT FROM decision_requests r JOIN decision_publications p USING(request_id)
-                       WHERE r.closed_at IS NULL AND p.forum_message_id=$1)
+                       WHERE r.closed_at IS NULL AND (p.forum_message_id=$1 OR p.dm_message_id=$1))
              OR EXISTS(SELECT FROM discord_chat_cards
                        WHERE card_message_id=$2 AND status='active' AND expires_at>NOW())"
     ).bind(message_id).bind(message.get() as i64)
