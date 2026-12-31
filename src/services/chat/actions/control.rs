@@ -442,8 +442,8 @@ pub async fn clear_idle_direct(
                         && record.owner.provider == provider
                         && std::path::Path::new(&record.owner.runtime_root) == root =>
                 {
-                    match (record.state, record.expected.is_some()) {
-                        (HostedState::Bound, true) => {
+                    match record.state {
+                        HostedState::Bound if record.expected.is_some() => {
                             let Ok(Some(ids)) = row.provider_session_ids(pool).await else {
                                 return Err(blocked(id, "provider_session"));
                             };
@@ -457,9 +457,7 @@ pub async fn clear_idle_direct(
                                 Err(why) => return Err(blocked(id, why)),
                             }
                         }
-                        (HostedState::Retired, false)
-                            if matches!(hosted_launch::relay_inactive(record), Ok(true)) => {}
-                        (HostedState::Retired, true) if registry::agy_process_ended(record) => {}
+                        HostedState::Retired if registry::agy_process_ended(record) => {}
                         _ => return Err(blocked(id, "host_state")),
                     }
                 }

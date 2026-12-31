@@ -560,7 +560,7 @@ pub(super) async fn inspect_bound(
                 return Err(reason.into());
             };
             let expected = record.clone();
-            if !tokio::task::spawn_blocking(move || registry::agy_process_ended(&expected))
+            if !tokio::task::spawn_blocking(move || registry::relay_root_ended(&expected))
                 .await
                 .map_err(problem)?
             {

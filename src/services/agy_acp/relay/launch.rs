@@ -54,21 +54,34 @@ pub struct Spec {
 
 impl Spec {
     pub(crate) fn process(&self) -> io::Result<Option<ProcessStamp>> {
-        match open_private(&self.dir.with_file_name(PROCESS)) {
+        Self::read_record(&self.dir.with_file_name(PROCESS))
+    }
+
+    fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+        let base = path
+            .parent()
+            .ok_or_else(|| invalid("missing relay directory"))?;
+        match super::journal::check_directory(base).and_then(|_| open_private(path)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             file => Ok(Some(serde_json::from_reader(file?)?)),
         }
     }
 
+    fn record_dir(root: &str, nonce: &str) -> io::Result<PathBuf> {
+        let nonce = uuid::Uuid::parse_str(nonce).map_err(|_| invalid("invalid relay nonce"))?;
+        Ok(Path::new(root).join("ar").join(nonce.simple().to_string()))
+    }
+
+    pub(crate) fn retired_process(root: &str, nonce: &str) -> io::Result<Option<ProcessStamp>> {
+        Self::read_record(&Self::record_dir(root, nonce)?.join(PROCESS))
+    }
+
     #[cfg(unix)]
     pub(crate) fn children_running(root: &str, nonce: &str) -> io::Result<bool> {
-        let nonce = uuid::Uuid::parse_str(nonce).map_err(|_| invalid("invalid relay nonce"))?;
-        let base = Path::new(root).join("ar").join(nonce.simple().to_string());
-        let child = super::journal::check_directory(&base)
-            .and_then(|_| open_private(&base.join(super::CHILD)));
-        match child {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            file => serde_json::from_reader::<_, tree::OwnedGroup>(file?)?.runs(),
+        let path = Self::record_dir(root, nonce)?.join(super::CHILD);
+        match Self::read_record::<tree::OwnedGroup>(&path)? {
+            Some(group) => group.runs(),
+            None => Ok(false),
         }
     }
 

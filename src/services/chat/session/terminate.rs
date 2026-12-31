@@ -290,12 +290,23 @@ async fn end_target(
     idle: bool,
 ) -> Result<(), TerminationResult> {
     use TerminationResult::{Indeterminate, ProviderSurvivedClose, Refused};
-    if !ended && record.is_recorded() && (observe_only || !relay_ended(record).await) {
-        unsent.disarm();
-        return Err(Indeterminate("the recorded relay still ends".into()));
+    if record.is_recorded() {
+        let closed = if observe_only {
+            ended
+        } else {
+            relay_ended(record).await
+        };
+        if !closed {
+            unsent.disarm();
+            return Err(Indeterminate("the recorded relay still ends".into()));
+        }
     }
     let Some(core) = target else {
         unsent.disarm();
+        if !ended {
+            let wait = adk_runtime::services::session_host::registry::wait_ended(record);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(6), wait).await;
+        }
         return ended_as(record).await.map(|_| ());
     };
     let end: fn(&CoreExecution) -> Result<(), NotEnded> = match idle {

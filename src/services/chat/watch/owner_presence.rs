@@ -44,8 +44,7 @@ impl<E: Effects> Supervisor<E> {
             )
             .await;
             if let HostedLookup::Found(row) = current
-                && let Some(record) = row.disconnected_retired()
-                && record.external().is_none()
+                && let Some(record) = row.disconnected_managed()
                 && record.owner.owner_node == owner
             {
                 answer = observed(Activity::Idle, "idle");

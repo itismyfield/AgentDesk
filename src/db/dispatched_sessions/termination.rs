@@ -35,7 +35,7 @@ impl ForceKillHosted {
             HostedRecord::Known(record)
                 if record.state == HostedState::Retired
                     && (record.on_retired_host()
-                        || !record.direct && record.location.is_none())
+                        || !record.direct && record.retired_without_evidence())
                     && record.external().is_none()
                     && self.execution.execution_node.as_ref() == Some(&record.owner.owner_node)
                     && super::hosted_execution::owner_matches_row(

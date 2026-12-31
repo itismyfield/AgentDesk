@@ -140,6 +140,11 @@ impl HostedObservation {
             .then_some(record)
     }
 
+    pub fn disconnected_managed(&self) -> Option<&HostedExecution> {
+        self.disconnected_retired()
+            .filter(|record| record.external().is_none())
+    }
+
     pub async fn reread_live_pg(
         &self,
         pool: &PgPool,

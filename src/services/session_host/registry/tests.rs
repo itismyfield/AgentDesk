@@ -18,6 +18,17 @@ fn each_record(check: impl Fn(&FakeCore, &HostedExecution)) {
 }
 
 #[test]
+fn retired_execution_with_a_process_still_checks_the_core() {
+    each_record(|core, record| {
+        let mut record = record.clone();
+        record.state = HostedState::Retired;
+        assert_eq!(recorded_liveness(&record), HostLiveness::Live);
+        core.world().sessions[0].end(Some(0));
+        assert_eq!(recorded_liveness(&record), HostLiveness::DeadOrAbsent);
+    });
+}
+
+#[test]
 fn a_session_whose_program_reports_work_or_a_question_does_not_rest() {
     each(|core, running| {
         for (status, rests) in [

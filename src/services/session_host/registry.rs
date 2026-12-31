@@ -750,12 +750,23 @@ fn relay_process(record: &HostedExecution) -> std::io::Result<Option<ProcessStam
     if let Some(expected) = &record.expected {
         return Ok(Some(expected.root.clone()));
     }
-    crate::services::hosted_launch::relay_spec(record)
-        .ok_or_else(|| std::io::Error::other("missing relay spec"))?
-        .process()
+    match crate::services::hosted_launch::read_relay_spec(record) {
+        Ok(Some(spec)) => spec.process(),
+        Ok(None) => Err(std::io::Error::other("relay identity changed")),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && record.retired_without_evidence() =>
+        {
+            crate::services::agy_acp::relay::launch::Spec::retired_process(
+                &record.owner.runtime_root,
+                &record.execution_nonce,
+            )
+        }
+        Err(error) => Err(error),
+    }
 }
 
-pub(crate) fn recorded_on(
+fn recorded_root_on(
     record: &HostedExecution,
     node: Option<&str>,
 ) -> (HostLiveness, Option<ProcessStamp>) {
@@ -773,24 +784,44 @@ pub(crate) fn recorded_on(
     {
         return (ProbeError, None);
     }
-    let (observed, root) = if record.direct {
+    if record.direct {
         match relay_process(record) {
             Ok(Some(process)) => (process_liveness(&process), Some(process)),
-            Ok(None) if matches!(relay_inactive(record), Ok(true)) => (DeadOrAbsent, None),
+            Ok(None)
+                if record.retired_without_evidence()
+                    || matches!(relay_inactive(record), Ok(true)) =>
+            {
+                (DeadOrAbsent, None)
+            }
             _ => (ProbeError, None),
         }
+    } else if record.retired_without_evidence() {
+        (DeadOrAbsent, None)
     } else {
         let live = CoreExecution::on_node(record, &owner.owner_node)
             .map_or(ProbeError, |core| core.liveness());
         (live, None)
-    };
+    }
+}
+
+pub fn relay_root_ended(record: &HostedExecution) -> bool {
+    record.is_recorded()
+        && recorded_root_on(record, local_node().as_deref()).0 == HostLiveness::DeadOrAbsent
+}
+
+pub(crate) fn recorded_on(
+    record: &HostedExecution,
+    node: Option<&str>,
+) -> (HostLiveness, Option<ProcessStamp>) {
+    let (observed, root) = recorded_root_on(record, node);
     #[cfg(unix)]
-    if observed == DeadOrAbsent && record.is_recorded() {
+    if observed == HostLiveness::DeadOrAbsent && record.is_recorded() && !record.on_retired_host() {
+        let owner = &record.owner;
         use crate::services::agy_acp::relay::launch::Spec;
         return match Spec::children_running(&owner.runtime_root, &record.execution_nonce) {
-            Ok(false) => (DeadOrAbsent, root),
+            Ok(false) => (HostLiveness::DeadOrAbsent, root),
             Ok(true) => (HostLiveness::Live, None),
-            Err(_) => (ProbeError, None),
+            Err(_) => (HostLiveness::ProbeError, None),
         };
     }
     (observed, root)
@@ -827,7 +858,7 @@ pub async fn wait_ended(record: &HostedExecution) {
 }
 
 pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Send>> {
-    if !record.direct && !record.on_retired_host() {
+    if !record.direct && !record.on_retired_host() && !record.retired_without_evidence() {
         record.expected.as_ref()?;
     }
     let node = local_node();
