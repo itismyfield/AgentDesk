@@ -219,13 +219,9 @@ pub(in crate::services::chat) async fn attach(
             &token,
             (channel, (parent != id).then_some(parent.get()), message),
             (&agent, provider.as_str()),
-            pending.clone(),
-        ).await? && sqlx::query("UPDATE discord_chat_cards SET snapshot=$2
-            WHERE card_token=$1 AND revision=0 AND status='active' AND expires_at>now()
-            AND channel_id=$3 AND agent_id=$4 AND provider=$5 AND card_message_id=$6
-            AND snapshot#>>'{createSurface,dataModel,observer}' IS DISTINCT FROM $2::jsonb#>>'{createSurface,dataModel,observer}'")
-            .bind(&token).bind(pending).bind(channel as i64).bind(&agent).bind(&scope.provider)
-            .bind(message as i64).execute(pool).await?.rows_affected()==0
+            pending,
+        )
+        .await?
     {
         return Ok(());
     }

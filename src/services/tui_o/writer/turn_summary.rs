@@ -35,11 +35,9 @@ pub struct SummaryInputs {
     pub context_window: Option<u64>,
 }
 
-pub(super) type FinishedAnswer = (i64, Option<i64>, (UnitKey, u32, String));
-
 pub(super) struct TurnSummaryRun {
     pub(super) starting: Option<i64>,
-    pub(super) finished: Option<FinishedAnswer>,
+    pub(super) finished: Option<super::FinishedAnswer>,
     turn_marks: Box<[Box<str>]>,
     disposed: Disposed,
     context_window: Option<u64>,

@@ -4918,45 +4918,26 @@ async fn private_and_reserved_questions() {
     let f = fixture_for(question()).await;
     let scope = answer_scope(&f.pool, "claude");
     let start = chrono::Utc::now() - chrono::Duration::minutes(1);
+    let free = async |channel, parent, agent: &str, through| {
+        auto::free(&scope, channel, parent, agent, start, through)
+            .await
+            .unwrap()
+    };
     sqlx::query("INSERT INTO decision_requests(request_id,requester_agent_id,logical_channel_id,target_channel_id,
         request_ref,idempotency_key,payload_sha256,capability_sha256,title,context)
         VALUES($1,'relay','41','44','fixture','key','hash','cap','질문','설명')")
         .bind(uuid::Uuid::new_v4()).execute(&f.pool).await.unwrap();
-    assert!(
-        !auto::free(&scope, 44, 41, "relay", start, start)
-            .await
-            .unwrap()
-    );
-    assert!(
-        auto::free(&scope, 44, 40, "relay", start, start)
-            .await
-            .unwrap()
-    );
-    assert!(
-        auto::free(&scope, 44, 41, "other", start, start)
-            .await
-            .unwrap()
-    );
+    assert!(!free(44, 41, "relay", start).await);
+    assert!(free(44, 40, "relay", start).await);
+    assert!(free(44, 41, "other", start).await);
     let joined = start + chrono::Duration::seconds(10);
     auto::advance(&f.pool, 45, joined).await.unwrap();
-    assert!(
-        !auto::free(&scope, 45, 41, "relay", start, start)
-            .await
-            .unwrap()
-    );
-    assert!(
-        auto::free(&scope, 45, 41, "relay", start, joined)
-            .await
-            .unwrap()
-    );
+    assert!(!free(45, 41, "relay", start).await);
+    assert!(free(45, 41, "relay", joined).await);
     auto::advance(&f.pool, 45, joined + chrono::Duration::milliseconds(1))
         .await
         .unwrap();
-    assert!(
-        !auto::free(&scope, 45, 41, "relay", start, joined)
-            .await
-            .unwrap()
-    );
+    assert!(!free(45, 41, "relay", joined).await);
     sqlx::query(
         "INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation)
         VALUES('claude','46','local',8)",
@@ -4989,21 +4970,9 @@ async fn private_and_reserved_questions() {
             .await
             .unwrap()
     );
-    assert!(
-        !auto::free(&scope, 42, 41, "relay", start, start)
-            .await
-            .unwrap()
-    );
-    assert!(
-        auto::free(&scope, 43, 41, "relay", start, start)
-            .await
-            .unwrap()
-    );
-    assert!(
-        auto::free(&scope, 42, 41, "another", start, start)
-            .await
-            .unwrap()
-    );
+    assert!(!free(42, 41, "relay", start).await);
+    assert!(free(43, 41, "relay", start).await);
+    assert!(free(42, 41, "another", start).await);
     crate::db::postgres::shared_config::insert_choice(
         &f.pool,
         "pending",
@@ -5011,11 +4980,7 @@ async fn private_and_reserved_questions() {
     )
     .await
     .unwrap();
-    assert!(
-        !auto::free(&scope, 43, 41, "relay", start, start)
-            .await
-            .unwrap()
-    );
+    assert!(!free(43, 41, "relay", start).await);
     assert!(
         accept(&f.pool, &f.click(0, 1), "claude", None, |_, _| false)
             .await

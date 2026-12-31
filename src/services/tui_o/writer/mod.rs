@@ -92,6 +92,8 @@ pub enum PostOutcome {
 pub const FIRST_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
 pub const LAST_LOOK: std::time::Duration = std::time::Duration::from_secs(30);
 
+type FinishedAnswer = (i64, Option<i64>, (super::shadow::UnitKey, u32, String));
+
 pub struct PostedAnswer {
     pub id: u64,
     pub text: String,
