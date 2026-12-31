@@ -240,6 +240,8 @@ pub(super) enum ForwardRun<'a> {
     Hook(&'a str, Bytes),
 }
 
+const RESTART_KEY: &str = "x-agentdesk-restart-key";
+
 pub(super) async fn forward_run(
     state: &AppState,
     id: &str,
@@ -305,11 +307,12 @@ pub(super) async fn forward_run(
                     ("caller_channel_id", &channel.to_string()),
                 ]);
             }
-            if matches!(
-                placement.request,
-                crate::services::routines::store::RunRequest::Direct
-            ) {
+            use crate::services::routines::store::RunRequest;
+            if matches!(placement.request, RunRequest::Direct | RunRequest::Card(_)) {
                 request = request.header("x-agentdesk-dashboard-action", "1");
+                if let RunRequest::Card(at) = &placement.request {
+                    request = request.header(RESTART_KEY, at.to_rfc3339());
+                }
             }
         }
         ForwardRun::Hook(_, body) => {
@@ -373,7 +376,18 @@ pub async fn run_routine_now(
             *channel != 0 && headers.get("x-agent-id").is_none_or(|v| v == *agent)
         });
     if dashboard.is_some() && query.agent_id.is_none() && query.caller_channel_id.is_none() {
-        placement.request = RunRequest::Direct;
+        placement.request = match headers.get(RESTART_KEY) {
+            Some(value) => RunRequest::Card(
+                value
+                    .to_str()
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| AppError::bad_request("invalid restart time"))?,
+            ),
+            None => RunRequest::Direct,
+        };
+    } else if headers.contains_key(RESTART_KEY) {
+        return Err(forbidden("routine_restart_requires_dashboard"));
     }
     if let Some(response) = forward_run(
         &state,
