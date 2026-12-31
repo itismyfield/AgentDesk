@@ -51,13 +51,18 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::for_turn(turn_lease(7, 100))
+    }
+
+    fn for_turn(lease: TurnLease) -> Self {
+        let key = lease.key;
         let root = tempfile::tempdir().unwrap();
         let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
             .unwrap()
             .unwrap();
         let now = chrono::Utc::now();
         let era = store
-            .begin_fixture_era(&[7], now, |channel| {
+            .begin_fixture_era(&[key.destination.get()], now, |channel| {
                 Ok(Initialized {
                     initial_binding_seq: None,
                     channel,
@@ -69,8 +74,6 @@ impl Fixture {
                 })
             })
             .unwrap();
-        let lease = turn_lease(7, 100);
-        let key = lease.key;
         let gate = OwnershipGate::default();
         gate.acquired();
         Self {
@@ -88,7 +91,10 @@ impl Fixture {
     }
 
     fn open_store(&self) -> ChannelStore {
-        self.store.open_channel(&self.era, 7).unwrap().unwrap()
+        self.store
+            .open_channel(&self.era, self.key.destination.get())
+            .unwrap()
+            .unwrap()
     }
 
     fn replay<'a>(&'a self, store: &'a mut ChannelStore, plan: &'a Plan) -> Replay<'a> {
@@ -480,7 +486,45 @@ impl Projection for Effects {
     }
 }
 
-async fn finish(replay: &mut Replay<'_>, wire: &Wire, effects: &Effects) {
+pub(crate) async fn finish_switch_reply(
+    shared: Arc<crate::services::chat::SharedData>,
+    gate: Arc<OwnershipGate>,
+    message: u64,
+    channel: u64,
+    nonce: &str,
+) {
+    let mut lease = turn_lease(channel, message);
+    lease.key.nonce = nonce.parse().unwrap();
+    let fixture = Fixture::for_turn(lease);
+    let plan = fixture.plan("completed reply");
+    let wire = Wire::default();
+    let effects = super::projection::AgyProjection(shared);
+    let mut store = fixture.open_store();
+    let epoch = gate.current().epoch().unwrap();
+    let mut replay = Replay::open(&mut store, &gate, epoch, lease, &plan).unwrap();
+    while replay.journal.state().ended != Some(Stage::Queue) {
+        assert_eq!(
+            replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+            Progress::More
+        );
+    }
+    drop(replay);
+    drop(store);
+    // Restart at the durable boundary between releasing the turn and waking its queue.
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, &gate, epoch, &plan).unwrap();
+    let reader = gate.clone();
+    let ((), observed) = tokio::join!(biased;
+        finish(&mut replay, &wire, &effects),
+        async { tokio::task::spawn_blocking(move || reader.current().epoch()).await.unwrap() }
+    );
+    assert_eq!(observed, Some(epoch));
+    let posts = wire.posts();
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(wire.posts(), posts);
+}
+
+async fn finish(replay: &mut Replay<'_>, wire: &Wire, effects: &impl Projection) {
     for _ in 0..30 {
         match replay.advance(wire, &Delivery, effects).await.unwrap() {
             Progress::More => {}

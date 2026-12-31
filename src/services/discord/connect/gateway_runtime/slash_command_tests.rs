@@ -2259,6 +2259,118 @@ async fn receiver_with_codex(pool: &sqlx::PgPool) -> (Data, Arc<status::HealthRe
 }
 
 #[test]
+fn recorded_reply_switch_wakes_the_next_ai_without_blocking_ownership_pg() {
+    isolated(async {
+        use crate::db::agents::channel_selection;
+        use crate::domain::ids::{MessageId, UserId};
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        use crate::services::chat::{
+            agy_delivery::recovery_tests::finish_switch_reply, increment_global_active,
+            mailbox_try_start_turn, queue::waiting_inputs::list_waiting_inputs,
+        };
+        use crate::services::provider::CancelToken;
+        use crate::services::turn_orchestrator::test_support::queue_item;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        // A recursive std::sync::Mutex acquisition blocks even Tokio's timer.
+        // Keep the timeout and the database owner outside the runtime under test.
+        const CHILD: &str = "ADK_TEST_REPLY_SWITCH_DB";
+        let Ok(url) = std::env::var(CHILD) else {
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            db.connect_and_migrate().await.close().await;
+            let name = concat!(
+                module_path!(),
+                "::recorded_reply_switch_wakes_the_next_ai_without_blocking_ownership_pg"
+            );
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
+                .env(CHILD, &db.database_url)
+                .kill_on_drop(true);
+            let result = await_within(child.output(), WAIT_CAP).await.unwrap();
+            db.drop().await;
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+            return;
+        };
+        let pool = crate::db::postgres::connect_test_pool(&url, "reply_switch")
+            .await
+            .unwrap();
+        let (data, registry) = receiver_with_codex(&pool).await;
+        let _ = data.shared.http.cached_bot_token.set(data.token.clone());
+        registry
+            .register("claude".into(), data.shared.clone())
+            .await;
+        let channel = ChannelId::new(COMMAND_CHANNEL);
+        let gate = crate::services::tui_o::ownership::gate("claude");
+        gate.acquired();
+        let target = data.shared.channel_runtime(channel, &Codex).await.unwrap();
+        target.shared.settings.write().await.owner_user_id = Some(7);
+        let old = data.shared.mailbox(channel);
+        old.v2_ensure_channel(&data.shared.queue_persistence_context(&Claude), channel)
+            .await
+            .unwrap();
+        let cancel = Arc::new(CancelToken::new());
+        let first = COMMAND_CHANNEL + 10;
+        let waiting = first + 1;
+        assert!(
+            mailbox_try_start_turn(
+                &data.shared,
+                channel,
+                cancel.clone(),
+                UserId::new(7),
+                MessageId::new(first)
+            )
+            .await
+        );
+        increment_global_active(&data.shared, "switch during recorded reply");
+        data.choose(channel, &Codex, std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        assert_eq!(
+            channel_selection(&pool, COMMAND_CHANNEL).await.unwrap(),
+            Some((Codex, Some(Claude)))
+        );
+        old.v2_admit_ticket(
+            queue_item(COMMAND_CHANNEL, waiting, 7, 1, "follow up"),
+            "follow-up".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            old.snapshot().await.active_user_message_id,
+            Some(MessageId::new(first))
+        );
+        finish_switch_reply(
+            data.shared.clone(),
+            gate.clone(),
+            first,
+            COMMAND_CHANNEL,
+            cancel.turn_nonce().unwrap(),
+        )
+        .await;
+        assert!(old.snapshot().await.cancel_token.is_none());
+        assert!(list_waiting_inputs(&old).await.unwrap().is_empty());
+        assert_eq!(
+            channel_selection(&pool, COMMAND_CHANNEL).await.unwrap(),
+            Some((Codex, None))
+        );
+        let moved = list_waiting_inputs(&target.shared.mailbox(channel))
+            .await
+            .unwrap();
+        assert_eq!(
+            moved.iter().map(|m| m.message_id).collect::<Vec<_>>(),
+            [waiting]
+        );
+        gate.lost();
+        pool.close().await;
+    });
+}
+
+#[test]
 fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
     isolated(async {
         use crate::db::agents::{channel_selection, finish_switch};
