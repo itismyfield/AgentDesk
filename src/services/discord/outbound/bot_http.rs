@@ -43,6 +43,7 @@ pub struct UtilityBotRuntime {
 pub struct UtilityBotClient {
     pub http: Option<Arc<Http>>,
     pub user_id: tokio::sync::OnceCell<u64>,
+    display_name: std::sync::OnceLock<String>,
 }
 
 impl UtilityBotClient {
@@ -73,7 +74,11 @@ impl UtilityBotClient {
                     .ok_or(UtilityBotUserIdResolution::Unconfigured)?;
                 adk_runtime::services::discord_http::admitted(http.get_current_user())
                     .await
-                    .map(|user| user.id.get())
+                    .map(|user| {
+                        let label = user.global_name.as_deref().unwrap_or(&user.name);
+                        let _ = self.display_name.set(label.to_owned());
+                        user.id.get()
+                    })
                     .map_err(|_| UtilityBotUserIdResolution::Unavailable)
             })
             .await
@@ -155,6 +160,15 @@ impl BotHandles {
             .and_then(|resolved| resolved.user_id())
             .map(Some)
             .ok_or("remote mailbox reply bot identity unavailable")
+    }
+
+    pub fn reply_bot_display_name(&self, name: Option<&str>) -> Option<&str> {
+        self.reply_bots
+            .get()?
+            .get(name?)?
+            .display_name
+            .get()
+            .map(String::as_str)
     }
 
     pub async fn original_reply_http(&self, user: u64) -> Option<Arc<Http>> {

@@ -212,6 +212,12 @@ pub(crate) enum DiscordAction {
         #[arg(long)]
         guild_id: Option<String>,
     },
+    #[command(about = "Update and verify a registered channel's topic")]
+    ChannelTopic {
+        channel_id: std::num::NonZeroU64,
+        #[arg(long)]
+        topic: String,
+    },
     /// Create a thread under a text/news channel or a post under a forum/media
     /// channel. Cross-process safe and idempotent by (parent, normalized name)
     /// across active and archived public threads.
@@ -1896,6 +1902,21 @@ esac
             error.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
         );
+    }
+
+    #[test]
+    fn discord_channel_topic_requires_id_and_topic() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["agentdesk", "discord", "channel-topic"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["42", "--topic", "새 주제"]).is_ok());
+        assert!(parse(&["42"]).is_err());
+        assert!(parse(&["0", "--topic", "x"]).is_err());
+        assert!(parse(&["42", "--topic", "x", "--guild-id", "43"]).is_err());
     }
 
     #[test]

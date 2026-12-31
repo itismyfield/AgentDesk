@@ -594,10 +594,12 @@ mod leader_takeover_tests {
 
             let mailbox = config.remote_agents.mailbox.as_ref().unwrap();
             let request = NewRequest {
+                human_author: false,
                 discord_message_id: 1_500_000_000_000_000_001,
                 origin_guild_id: 10,
                 origin_channel_id: 20,
                 reply_bot_identity: 30,
+                display_name: None,
                 service: "pilot",
                 grok_agent: None,
                 mailbox,
