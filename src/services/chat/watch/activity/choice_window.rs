@@ -390,7 +390,6 @@ pub fn trust_window_text(record: &HostedExecution) -> Option<String> {
     use crate::domain::tool_summary::CardText::Permission;
     use crate::domain::tool_text::CardChanges;
     let owner = &record.owner;
-    let location = record.location.as_ref();
     let channel = owner.channel_id.parse::<u64>().ok()?;
     {
         let windows = CHOICE_WINDOWS.borrow();
@@ -416,42 +415,9 @@ pub fn trust_window_text(record: &HostedExecution) -> Option<String> {
                 .then(|| format!(" 폴더 `{shown}`."))
         })
         .unwrap_or_default();
-    let safe = |value: &str| {
-        (!value.is_empty()
-            && value.len() <= 128
-            && value
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
-            && crate::utils::redact::redact_known_secrets(value) == value)
-            .then(|| format!("`{value}`"))
-    };
-    let node = safe(&owner.owner_node).unwrap_or_else(|| "작업 중인 컴퓨터".into());
-    let session = safe(&owner.logical_key).unwrap_or_else(|| "이 채널의 작업".into());
-    let open = location
-        .and_then(|at| {
-            let route = reattach_route_for(owner.channel_id.parse().ok()?, &owner.provider)?;
-            (at.execution_node == owner.owner_node
-                && at.is_at(
-                    route.endpoint.location_fields(),
-                    &route.endpoint.session_name,
-                ))
-            .then_some(())?;
-            if let Some(cmd) = registry::attach_command(at) {
-                return Some(format!("터미널에서 `{cmd}`로 열고"));
-            }
-            let engine = route.endpoint.host.label();
-            let ids = registry::pane_ids(at)?
-                .into_iter()
-                .map(safe)
-                .collect::<Option<Vec<_>>>()?;
-            Some(format!(
-                "같은 {engine} 서버의 터미널 목록에서 {}을 찾아 열고",
-                ids.join(" / ")
-            ))
-        })
-        .unwrap_or_else(|| "터미널 목록에서 열고".into());
+    let open = crate::services::chat::session_canonical_identity::window_instructions(record);
     Some(format!(
-        "{TRUST_WAIT}{folder} 폴더 설정과 훅이 명령을 실행할 수 있어요. {node}에서 {session} 창을 {open} 창에 표시된 폴더를 본 뒤 직접 답해 주세요. {TRUST}"
+        "{TRUST_WAIT}{folder} 폴더 설정과 훅이 명령을 실행할 수 있어요. {open} 창에 표시된 폴더를 본 뒤 직접 답해 주세요. {TRUST}"
     ))
 }
 

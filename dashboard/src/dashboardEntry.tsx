@@ -7,7 +7,7 @@ import { DashboardAuthGate } from "./app/DashboardAuthGate";
 import { onCredentialChange } from "./api/authState";
 import { clearDashboardResponseStorage } from "./app/responseStorage";
 import { queryClient } from "./app/queryClient";
-import { OverlayProvider } from "./components/common/overlay";
+import { ToastProvider } from "./components/common/overlay/ToastProvider";
 import {
   DEFAULT_ACCENT_PRESET,
   applyThemeAccentDataset,
@@ -39,9 +39,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <OverlayProvider>
+        <ToastProvider>
           <DashboardAuthGate><App /></DashboardAuthGate>
-        </OverlayProvider>
+        </ToastProvider>
       </BrowserRouter>
     </QueryClientProvider>
   </React.StrictMode>,

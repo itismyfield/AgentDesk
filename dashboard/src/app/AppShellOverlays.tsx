@@ -5,7 +5,6 @@ import { classifyAgents } from "../components/home/homeModel";
 import { useWorkspace } from "../contexts/WorkspaceContext";
 import type { UiLanguage } from "../i18n";
 import type { Agent } from "../types";
-import { AppShortcutHelpModal } from "./AppShortcutHelpModal";
 import { AppTweaksPanel } from "./AppTweaksPanel";
 import { PRIMARY_ROUTES } from "./routes";
 import { iconForRoute } from "./shellRouteIcons";
@@ -13,6 +12,7 @@ import type { AccentPreset, ThemePreference } from "./themePreferences";
 
 const AgentInfoCard = lazy(() => import("../components/agent-manager/AgentInfoCard"));
 const CommandPalette = lazy(() => import("../components/CommandPalette"));
+const AppShortcutHelpModal = lazy(() => import("./AppShortcutHelpModal").then(module => ({ default: module.AppShortcutHelpModal })));
 
 const PALETTE_ROUTES = PRIMARY_ROUTES.map((route) => ({
   id: route.path,
@@ -43,6 +43,7 @@ export interface AppShellOverlaysContext {
   setThemePreference: Dispatch<SetStateAction<ThemePreference>>;
   showCommandPalette: boolean;
   showShortcutHelp: boolean;
+  shortcutHelpReturnFocus: HTMLElement | null;
   showTweaksPanel: boolean;
   themePreference: ThemePreference;
   tr: (ko: string, en: string) => string;
@@ -71,6 +72,7 @@ export default function AppShellOverlays({ ctx }: { ctx: AppShellOverlaysContext
     setThemePreference,
     showCommandPalette,
     showShortcutHelp,
+    shortcutHelpReturnFocus,
     showTweaksPanel,
     themePreference,
     tr,
@@ -124,12 +126,15 @@ export default function AppShellOverlays({ ctx }: { ctx: AppShellOverlaysContext
 
       <ToastOverlay notifications={notifications} onDismiss={dismissNotification} />
 
-      {showShortcutHelp && (
-        <AppShortcutHelpModal
-          isKo={isKo}
-          onClose={() => setShowShortcutHelp(false)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {showShortcutHelp && (
+          <AppShortcutHelpModal
+            isKo={isKo}
+            onClose={() => setShowShortcutHelp(false)}
+            returnFocusTo={shortcutHelpReturnFocus}
+          />
+        )}
+      </Suspense>
     </>
   );
 }
