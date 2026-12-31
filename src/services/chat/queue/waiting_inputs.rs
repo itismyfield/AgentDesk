@@ -93,7 +93,7 @@ pub async fn loaded_waiting_inputs(
 }
 
 pub async fn record_cancelled(
-    shared: &SharedData,
+    pool: Option<&sqlx::PgPool>,
     channel_id: ChannelId,
     events: &[QueueExitEvent],
 ) -> Vec<u64> {
@@ -101,7 +101,6 @@ pub async fn record_cancelled(
         .filter(|event| event.kind == QueueExitKind::Cancelled)
         .map(|event| &event.intervention)
         .collect();
-    let pool = shared.pg_pool.as_ref();
     adk_engine::services::turn_cancel_queue_guard::record_cancelled_inputs(
         pool,
         channel_id,

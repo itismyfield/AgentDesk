@@ -431,13 +431,41 @@ impl Owner {
     }
 
     pub fn release_reserved(&mut self, key: &AttemptRef) -> Result<bool, String> {
+        self.finish_reserved(key, false)
+    }
+
+    pub(crate) fn finish_reserved(
+        &mut self,
+        key: &AttemptRef,
+        stopped: bool,
+    ) -> Result<bool, String> {
         self.recover()?;
         if !self.reserves(key) {
             return Ok(false);
         }
-        let (next, _) = self.without_head()?;
-        self.commit(next)?;
+        self.finish_unsent(stopped)?;
         Ok(true)
+    }
+
+    fn finish_unsent(&mut self, stopped: bool) -> Result<(), String> {
+        if !stopped {
+            let (next, _) = self.without_head()?;
+            return self.commit(next);
+        }
+        let mut next = self.snapshot.clone();
+        let head = next
+            .head_injection
+            .take()
+            .ok_or("pre-key reservation missing")?;
+        next.owe_attempt(&head, TerminalOutcome::Cancelled, super::origin::now_ms());
+        remove_members(&mut next, &head)?;
+        if let Some(attempt) = head.attempt {
+            next.drop_attempt_binds(&attempt);
+        }
+        self.commit(next)?;
+        self.revoke_front();
+        self.held = None;
+        Ok(())
     }
 
     pub fn release_unconfirmed(&mut self, nonce: &str) -> Result<(), String> {
@@ -508,8 +536,7 @@ impl Owner {
         key: &AttemptRef,
         expected: &[QueueIdentity],
         ticket: &crate::services::tui_input::human_frame::history::v2::native::Ticket,
-        reason: Option<String>,
-        restart: bool,
+        debt: NoKeyQueueDebt,
     ) -> Result<(), String> {
         self.recover()?;
         if expected.first() != Some(&key.identity)
@@ -517,7 +544,9 @@ impl Owner {
         {
             return Err("native no-key recovery identity changed".into());
         }
-        if restart && self.holds_native_group(&(key.clone(), expected.to_vec())) {
+        if debt == NoKeyQueueDebt::Restart
+            && self.holds_native_group(&(key.clone(), expected.to_vec()))
+        {
             let mut next = self.snapshot.clone();
             let at = self
                 .protected_unit()
@@ -542,13 +571,14 @@ impl Owner {
             if head.original.channel_id != Some(ticket.channel_id) || !head.same_members(expected) {
                 return Err("native no-key recovery original cohort changed".into());
             }
-            if let Some(reason) = reason {
-                self.retain_known_not_sent(key, reason)?;
-            } else {
-                let (next, _) = self.without_head()?;
-                self.commit(next)?;
+            let stopped = debt.is_cancelled();
+            match debt {
+                NoKeyQueueDebt::Refused(reason) if !stopped => {
+                    self.retain_known_not_sent(key, reason)?
+                }
+                _ => self.finish_unsent(stopped)?,
             }
-        } else {
+        } else if !debt.is_cancelled() {
             let queued = expected.iter().all(|identity| {
                 self.snapshot.items.iter().any(|item| {
                     item.channel_id == Some(ticket.channel_id)

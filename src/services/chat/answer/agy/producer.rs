@@ -1061,6 +1061,7 @@ pub async fn produce_recorded<'a>(
         ProduceFailure::Held(_) | ProduceFailure::Disconnected(_) => return Err(failure),
     };
     if waiting == Some(true)
+        || cancel.as_deref().is_some_and(|token| token.user_stopped())
         || retry && !crate::services::provider::cancel_requested(cancel.as_deref())
     {
         live.discard_unsent().map_err(problem)?;

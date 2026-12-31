@@ -21,8 +21,10 @@ pub(super) fn read_to_provider_terminal(
     let unanswered = std::cell::Cell::new(false);
     let (offsets, relay) = (sender.clone(), sender.clone());
     let (local, local_rx) = std::sync::mpsc::channel();
+    let mut progress = 0;
     let mut process = |line: &str, lines: &mut HostedTurnLines| {
-        let processed = lines.process(line, &local);
+        progress += 1;
+        let processed = lines.process_live(line, &local, &state, progress);
         for message in local_rx.try_iter() {
             if !matches!(message, StreamMessage::Done { .. }) {
                 let _ = relay.send(message);

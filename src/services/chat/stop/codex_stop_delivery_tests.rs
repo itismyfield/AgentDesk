@@ -456,6 +456,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
                 stop_hook_for_tests(&case.path, &case.record.execution_nonce, "turn-a", at);
             }
             state.own_start_observed_for_test(before, "turn-a");
+            assert!(!state.retry_late_stop(Box::new(|| panic!("stale retry")), before - 1));
             assert_eq!(
                 user_stop(case, runtime, "!stop"),
                 HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Unobserved))
