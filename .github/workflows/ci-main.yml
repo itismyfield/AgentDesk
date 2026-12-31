@@ -88,7 +88,7 @@ jobs:
       - name: Ensure swap for the lib test build
         uses: ./.github/actions/ensure-swap
         with: {size-gb: "24"}
-      - name: Run requested tests
+      - name: Run requested RED tests
         id: red
         env:
           RUST_BACKTRACE: 1
