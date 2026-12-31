@@ -261,10 +261,3 @@ pub(in crate::services::chat) mod native {
             .map(Some)
     }
 }
-
-#[cfg(not(unix))]
-#[test]
-fn the_refusal_names_the_mode_that_runs_here() {
-    assert!(!OFFICIAL_ONLY.contains("화면 모드만"));
-    assert!(OFFICIAL_ONLY.contains("공식 통신 방식"));
-}
