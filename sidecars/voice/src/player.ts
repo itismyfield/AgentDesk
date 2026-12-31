@@ -1,8 +1,11 @@
 import type { VoiceCall, VoiceEvent } from './events.ts'
 import { fillerCycle, type FillerGroup } from './fillers.ts'
+import { ttsSampleRate } from './model_config.ts'
 import type { SpokenClip } from './tts.ts'
 export const cutMark = ' (말하다가 끊김)'
-export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough'
+export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough' | 'aside' | 'echo'
+const reasons = { continued: 'speech', stop: 'speech', aside: 'speech', backchannel: 'backchannel', cough: 'sound', echo: 'echo' } as const
+export type Pause = { startMs: number; stopMs: number; reason: typeof reasons[SpeechDecision] | null; pausedMs: number; resumedMs: number | null }
 export type Purpose = 'answer' | 'receipt' | 'notice' | 'failure'
 type Source = { kind?: string; refs?: string[]; title?: string; purpose?: Purpose; answerRefs?: string[] }
 type Heard = (text: string, kind: string, refs?: string[], title?: string) => void
@@ -19,7 +22,7 @@ function spokenPrefix({ text, pcm16, offset, start = 0, batch }: Clip) {
 }
 
 export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 4000, heard?: Heard,
-  first?: (kind: string, refs: string[], purpose: Purpose, answerRefs: string[]) => void, events: { paused?: Heard; used?: string[]; cancelled?(refs: string[]): void } = {}) {
+  first?: (kind: string, refs: string[], purpose: Purpose, answerRefs: string[]) => void, events: { paused?: Heard; used?: string[]; cancelled?(refs: string[]): void; settled?(pause: Pause): void } = {}) {
   const pick = fillerCycle(cached, events.used)
   const pending = new Set<number>()
   const replies = new Map<number, { cut: AbortController; meta: Source; batch?: Batch }>()
@@ -33,6 +36,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   let paused: Clip | undefined
   let partial: Clip | undefined
   let base = 0
+  let held: { id: number; clip: Clip; startMs: number; stopMs: number; pausedMs: number; decision?: SpeechDecision } | undefined
 
   const current = () => active ?? paused ?? (speaking === undefined ? undefined : last)
 
@@ -67,6 +71,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     const stop = active || paused || speaking !== undefined
     active = paused = speaking = undefined
     if (stop) call.stopPlayback()
+    if (held?.decision) settlePause(null)
   }
 
   function drop(reply: number) {
@@ -94,6 +99,15 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     publish('finished')
   }
 
+  const position = (clip: Clip, offset = clip.offset) => Math.round(((clip.start ?? 0) + offset) * 1000 / (ttsSampleRate * 2))
+
+  function settlePause(resumedMs: number | null) {
+    if (!held) return
+    const { startMs, stopMs, pausedMs, decision } = held
+    held = undefined
+    events.settled?.({ startMs, stopMs, reason: decision ? reasons[decision] : null, pausedMs, resumedMs })
+  }
+
   function pump() {
     if (generation === undefined || active || pending.size) return
     const index = speaking === undefined ? 0 : queue.findIndex(clip => clip.reply === speaking)
@@ -114,7 +128,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     }
   }
 
-  function observe(event: VoiceEvent): number | undefined {
+  function observe(event: VoiceEvent, startMs = Date.now()): number | undefined {
     if (event.type === 'joined') {
       if (event.generation <= lastGeneration) return
       discard(); pending.clear(); generation = lastGeneration = event.generation
@@ -123,14 +137,17 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     if (generation === undefined || generation !== event.generation) return
     if (event.type === 'left' || event.type === 'reconnecting' || (event.type === 'error' && event.fatal)) {
       discard(); pending.clear()
+      settlePause(null)
       generation = undefined
     } else if (event.type === 'speechStart') {
       const id = ++serial
       pending.add(id)
       if (active && active.offset === active.pcm16.length) finish(active)
       else paused = active ?? paused
+      const cut = active === paused && active && position(active) ? active : undefined
       active = undefined
       call.stopPlayback()
+      if (cut) held ??= { id, clip: cut, startMs, stopMs: Date.now() - startMs, pausedMs: position(cut) }
       publish('paused')
       return id
     } else if (event.type === 'playbackProgress' && active?.userId === event.userId) {
@@ -140,6 +157,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
           active.onFirstFrame?.()
           if (!active.filler) first?.(active.kind ?? 'reply', active.refs ?? [], active.purpose ?? 'notice', active.answerRefs ?? active.refs ?? [])
         }
+        if (event.acceptedBytes && held?.clip === active) settlePause(position(active, base))
         active.offset = base + event.acceptedBytes
         if (active.offset) partial = active
         if (active.offset && !active.filler) audible = active.reply
@@ -199,12 +217,14 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     idle: () => !pending.size && !current() && !queue.length,
     speechDecision(source: number, id: number, decision: SpeechDecision) {
       if (source !== generation || !pending.delete(id)) return
+      if (held?.id === id) held.decision = decision
       if (decision === 'stop') discard()
       else if (decision === 'continued') {
         stopFiller()
         if (audible !== undefined) drop(audible)
       }
       pump()
+      if (held?.decision && held.clip !== active && held.clip !== paused) settlePause(null)
     },
     echoCandidate(text: string) {
       const clip = current()

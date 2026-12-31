@@ -56,7 +56,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   }, (kind, refs, purpose, answerRefs) => {
     log.first(kind, answerRefs, purpose)
     work.sounded(kind, refs)
-  }, { paused: log.paused, cancelled: refs => log.missed(refs, limiting ? 'rate-limit' : 'cancelled'), used })
+  }, { paused: log.paused, cancelled: refs => log.missed(refs, limiting ? 'rate-limit' : 'cancelled'), settled: log.pause, used })
   const speaker = { userId: ownerId, generation, text: '안내', confidence: 1 }
   function valid() {
     return joined && !left && scope.accepts(speaker) && ports.authorized(binding) === true
@@ -369,11 +369,11 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!result) return settle()
     const halted = halt.test(u.text)
     if (result === 'clarify') {
-      settle(halted ? 'stop' : 'backchannel')
+      settle(halted ? 'stop' : 'aside')
       return say('잘 못 들었어. 한 번만 다시 말해 줘.')
     }
     const { intent, uncertain } = result
-    if (intent === 'not_for_me') return settle()
+    if (intent === 'not_for_me') return settle(result.silence === 'backchannel' ? 'backchannel' : 'aside')
     const stopping = intent === 'stop' || intent === 'stop_speaking' || (!!uncertain && halted)
     const taken = work.take(), open = stopping ? undefined : taken
     settle(stopping ? 'stop' : 'continued')
@@ -421,9 +421,9 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   const receiveAudio = listen(ownerId, {
     playing: player.playing, failed,
-    speech(userId) {
+    speech(userId, startMs) {
       if (userId !== ownerId) return
-      const id = player.observe({ type: 'speechStart', userId, generation })
+      const id = player.observe({ type: 'speechStart', userId, generation }, startMs)
       if (id !== undefined) return (decision = 'backchannel') => {
         work.speechDecision(decision)
         player.speechDecision(generation, id, decision)
@@ -438,7 +438,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (guess.key !== context().key) guess = await decide(turn, signal, guess.seen)
       if (!valid() || signal.aborted) return settle('stop')
       const ms = guess.ms ?? Date.now() - turn.endMs
-      if (guess.key !== context().key) { log.classify(turn, ms, 4); settle(); return failed() }
+      if (guess.key !== context().key) { log.classify(turn, ms, 4); settle('aside'); return failed() }
       const result = guess.result
       if (!result || result === 'clarify' || result.intent === 'not_for_me')
         log.classify(turn, ms, !result || result !== 'clarify' && result.silence === 'backchannel' ? 1 : result === 'clarify' ? 2 : 3)

@@ -1450,6 +1450,22 @@ test('voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_p
   assert.deepEqual(f.state.asked, ['오늘 저녁 뭐 먹을까'])
 })
 
+test('voice_every_pause_leaves_its_stop_time_cause_and_resumed_place_without_words', async () => {
+  const long = '간식은 사과로 정했고 같이 먹을 우유와 물도 챙겨 두면 좋겠어.', began = Date.UTC(2026, 11, 10) + 9000
+  for (const [text, intent, reason, resumes] of [['내일은 어때?', 'chat', 'speech', false], ['알았어.', 'not_for_me', 'backchannel', true],
+    ['', 'not_for_me', 'sound', true], ['민수야, 너는 남문에서 기다릴래?', 'side_talk', 'speech', true]] as const) {
+    const r = await talk([{ ...question, reply: () => long }, { id: 'M', at: 9, length: 0.4, text, intent }], 22, { detect: 60 })
+    const [first, second] = r.sounds.filter(s => s.text === long), paused = first.to - first.from + 20
+    assert.ok(first.to >= 9000 && paused < long.length * 100, text)
+    assert.equal(!!second, resumes, text)
+    assert.deepEqual(r.pauses.map(row => ({ ...row })), [{ call: 'call', start_ms: began, stop_ms: 60, reason,
+      paused_ms: paused, resumed_ms: resumes ? paused : null, created: r.pauses[0]?.created }], text)
+    if (resumes) assert.equal(second.done, true)
+  }
+  const r = await talk([{ ...question, reply: () => long }, { id: 'M', at: 9, length: 0.4, text: '', intent: 'not_for_me' }], 22, { detect: 60, window: 1024 })
+  assert.deepEqual(r.pauses.map(row => [row.start_ms, row.stop_ms, row.reason]), [[began, 80, 'sound']])
+})
+
 test('voice_answer_is_heard_within_three_seconds_even_when_the_ending_is_unsure', async () => {
   const measured = { write: 1900, speak: 160 }
   for (const unfinished of [false, true]) {
