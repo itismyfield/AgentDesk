@@ -20,7 +20,7 @@ pub(super) const CHECK_OUTPUT_LIMIT: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-pub(super) struct WakeFailure(pub String);
+pub(super) struct WakeFailure(pub String, pub bool);
 
 pub(super) fn wake_check(
     script: &LoadedRoutineScript,
@@ -36,7 +36,7 @@ pub(super) fn wake_check(
             result["error"].as_str().unwrap_or("failed")
         ),
     };
-    Err(WakeFailure(reason))
+    Err(WakeFailure(reason, result["status"] == "timeout"))
 }
 
 pub(super) fn wake_action(
