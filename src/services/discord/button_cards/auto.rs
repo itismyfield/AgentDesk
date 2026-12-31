@@ -1,3 +1,4 @@
+use super::super::local_api::answer_choice;
 use super::*;
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
 pub(in crate::services::chat) use cards::advance_answer as advance;
@@ -68,11 +69,32 @@ fn numbered(text: &str) -> Option<Vec<String>> {
 
 pub(super) async fn classify(
     agent: &str,
+    provider: &ProviderKind,
     text: &str,
     decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
 ) -> Option<Vec<String>> {
-    let yes_no = || vec!["네".to_owned(), "아니요".to_owned()];
-    if !work(agent) {
+    let business = work(agent);
+    let finish = |result: &'static str, reason: &'static str, buttons| {
+        let ai = match provider {
+            ProviderKind::Unsupported(_) => "other",
+            ai => ai.as_str(),
+        };
+        let (kind, route) = match agent {
+            _ if business => ("work", "classifier"),
+            "claude" | "codex" | "antigravity" => ("test", "rules"),
+            _ if agent.ends_with("-e2e") => ("test", "rules"),
+            _ => ("other", "rules"),
+        };
+        tracing::info!(ai = %ai, channel_kind = %kind, route = %route, result = %result, reason = %reason, "answer_button_decision");
+        buttons
+    };
+    let attach = |reason, items| finish("attached", reason, Some(items));
+    let yes_no = || attach("yes_no", vec!["네".into(), "아니요".into()]);
+    let list = || match numbered(text) {
+        Some(items) => attach("numbered", items),
+        None => finish("rule_skip", "missing_numbered", None),
+    };
+    if !business {
         static DANGER: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new("어느|어떤|어떻게|언제|어디|무엇|얼마|몇 |삭제|지우|지울|지워|없애|제거|비우|버리|결제|주문|구매|송금|보내|보낼|보냅|발송|외부|공개|게시|업로드|올리|올릴").unwrap()
         });
@@ -88,9 +110,9 @@ pub(super) async fn classify(
         });
         let plain = MARKUP.replace_all(text, "");
         if PICK.is_match(question(&plain)?) {
-            return numbered(text);
+            return list();
         }
-        return SINGLE.is_match(plain.trim()).then(yes_no);
+        return SINGLE.is_match(plain.trim()).then(yes_no).flatten();
     }
     let body = json!({"format":"choice","state":text,
     "question":"이 답을 받은 사용자가 지금 어떻게 답하면 되는가?","options":[
@@ -100,18 +122,22 @@ pub(super) async fn classify(
         ["없음","지금 답을 구하는 물음이 없다. 스스로 묻고 답한 글, 다른 곳에서 기다리는 답을 알리는 글도 여기다"],
         ["되돌리기 어려운 승인","지우기, 결제와 주문, 밖으로 보내기(메일 발송 포함), 외부 공개 중 하나를 허락할지 묻는다. 본문에 적고 이대로 할까요로 끝나도 다른 선택지보다 우선한다. 배포, 진행, 전달만 묻는 것은 제외한다"]
     ]});
-    let result = timeout(Duration::from_millis(1500), decide(&body))
-        .await
-        .ok()?
-        .ok()?;
-    let answer = result["answer"].as_str()?;
-    if result["probabilities"][answer].as_f64()? < 0.6 {
-        return None;
-    }
-    match answer {
-        "예아니오" => Some(yes_no()),
-        "목록" => numbered(text),
-        _ => None,
+    let result = match timeout(Duration::from_millis(1500), decide(&body)).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(_)) => return finish("error", "api", None),
+        Err(_) => return finish("timeout", "deadline", None),
+    };
+    let Some(answer) = result["answer"].as_str() else {
+        return finish("error", "invalid_reply", None);
+    };
+    match (answer, result["probabilities"][answer].as_f64()) {
+        (_, Some(p)) if p < 0.6 => finish("low_probability", "below_threshold", None),
+        ("예아니오", Some(_)) => yes_no(),
+        ("목록", Some(_)) => list(),
+        ("직접", Some(_)) => finish("rule_skip", "free_text", None),
+        ("없음", Some(_)) => finish("not_question", "no_question", None),
+        ("되돌리기 어려운 승인", Some(_)) => finish("irreversible", "approval", None),
+        _ => finish("error", "invalid_reply", None),
     }
 }
 
@@ -280,8 +306,7 @@ pub(in crate::services::chat) async fn attach(
     {
         return Ok(());
     }
-    if let Some(answers) =
-        classify(&agent, &post.text, super::super::local_api::answer_choice).await
+    if let Some(answers) = classify(&agent, &provider, &post.text, answer_choice).await
         && available().await?
         && binding(parent) == Some((agent, provider))
     {
