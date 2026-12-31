@@ -14,6 +14,14 @@ pub const UNCONFIRMED_TITLE: &str = "접수 여부 미확인";
 pub const INTERRUPTED_MARK: &str =
     "작업이 끝나 답변이 멈췄어요. 이어서 진행하려면 새 글을 보내 주세요.";
 pub const CANCELLED_MARK: &str = "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요.";
+pub(crate) fn cancelled_with_delegation(notice: Option<&str>, official: bool) -> String {
+    let detail = if official {
+        "맡긴 일도 함께 멈췄어요."
+    } else {
+        "맡긴 일은 계속 돌고, 끝나면 답이 와요."
+    };
+    format!("{} {detail}", notice.unwrap_or(CANCELLED_MARK))
+}
 pub const FAILED_MARK: &str = "-# 답변 실행 실패";
 pub const CLAUDE_MODEL_NOTICE: &str =
     "모델을 찾지 못했어요. `/model`에서 모델을 고른 뒤 다시 보내 주세요.";

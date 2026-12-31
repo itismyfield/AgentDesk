@@ -158,11 +158,14 @@ fn interrupted_turn_reports_only_live_delegations() {
     for finished in [false, true] {
         let mut derive = enabled(ShadowProvider::Claude, inputs(None));
         derive.derive(&record(
-            json!({"type":"assistant","uuid":"first","message":{
+            json!({"type":"assistant","uuid":"first","apiBlockIndex":0,"message":{
             "id":"first","content":[{"type":"text","text":"working"}]}}),
         ));
-        derive.derive(&record(json!({"type":"assistant","uuid":"call","message":{
-            "id":"call","content":[{"type":"tool_use","id":"launch","name":"Agent","input":{}}]}})));
+        derive.derive(&record(
+            json!({"type":"assistant","uuid":"call","apiBlockIndex":0,
+            "timestamp":"2026-12-25T06:00:01Z","message":{
+            "id":"call","content":[{"type":"tool_use","id":"launch","name":"Agent","input":{}}]}}),
+        ));
         if finished {
             derive.derive(&record(json!({"type":"user","uuid":"end","message":{
                 "content":[{"type":"tool_result","tool_use_id":"launch","content":"done"}]}})));
@@ -174,7 +177,11 @@ fn interrupted_turn_reports_only_live_delegations() {
 
         for legacy in [true, false] {
             let mut derive = enabled(ShadowProvider::Codex, inputs(None));
-            derive.derive(&event("task_started", Some("ours"), None));
+            derive.derive(&event(
+                "task_started",
+                Some("ours"),
+                Some("2026-12-25T06:00:00Z"),
+            ));
             let activity = |kind: &str| {
                 let item =
                     json!({"type":"SubAgentActivity","agent_thread_id":"worker","kind":kind});
@@ -189,7 +196,10 @@ fn interrupted_turn_reports_only_live_delegations() {
             if finished {
                 derive.derive(&activity("completed"));
             }
-            let work = derive.derive(&event("turn_aborted", Some("ours"), None));
+            let work = derive.derive(&record(
+                json!({"type":"event_msg","timestamp":"2026-12-25T06:00:02Z","payload":{
+                "type":"turn_aborted","turn_id":"ours","reason":"interrupted"}}),
+            ));
             assert_eq!(summaries(&work)[0].payload.contains(notice), !finished);
         }
     }

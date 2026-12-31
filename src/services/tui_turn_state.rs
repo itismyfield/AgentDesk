@@ -86,6 +86,29 @@ fn provider_record_is_conversation(provider: &ProviderKind, json: &Value) -> boo
     }
 }
 
+pub fn observe_codex_children(
+    turn: &str,
+    live: &mut std::collections::BTreeSet<String>,
+    payload: &Value,
+) {
+    let same = payload["turn_id"] == turn;
+    let item = match payload["type"].as_str() {
+        Some("sub_agent_activity") if same || payload["turn_id"].is_null() => payload,
+        Some("item_completed") if same && payload["item"]["type"] == "SubAgentActivity" => {
+            &payload["item"]
+        }
+        _ => return,
+    };
+    let Some(id) = item["agent_thread_id"].as_str() else {
+        return;
+    };
+    match item["kind"].as_str() {
+        Some("started") if !id.trim().is_empty() => live.insert(id.to_owned()),
+        Some("completed" | "interrupted") => live.remove(id),
+        _ => return,
+    };
+}
+
 fn codex_event_is_conversation(payload_type: &str) -> bool {
     matches!(
         payload_type,

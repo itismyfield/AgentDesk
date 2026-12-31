@@ -185,13 +185,19 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
     BackgroundCards::new().relay(&shared).await;
     assert_eq!(posts(), Vec::<String>::new());
 
-    let completed = chrono::Utc::now().timestamp_millis();
-    for (case, aborted, terminal, parent) in [
-        ("normal", false, "task_complete", "codex-10907"),
-        ("stopped", true, "turn_aborted", "codex-10907"),
-        ("foreign", true, "task_complete", "other"),
-        ("late", true, "task_complete", "codex-10907"),
+    for case in [
+        "normal", "stopped", "failed", "draft", "foreign", "old", "unknown", "early", "late",
     ] {
+        let completed = if case == "old" {
+            now - 660_000
+        } else {
+            chrono::Utc::now().timestamp_millis()
+        };
+        let parent = if case == "foreign" {
+            "other"
+        } else {
+            "codex-10907"
+        };
         let child = format!("worker-{case}");
         let task = format!("work-{case}");
         let activity = |kind: &str, id: &str| {
@@ -201,25 +207,68 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
             "agent_thread_id":child,"agent_path":"/root/worker","kind":kind,"id":id}}})
         };
         rows.push(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":case}}));
-        rows.push(activity("started", "spawn"));
-        rows.push(
-            json!({"type":"event_msg","payload":{"turn_id":case,"reason":"interrupted",
-            "type":if aborted { "turn_aborted" } else { "task_complete" }}}),
-        );
+        if case == "late" {
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"sub_agent_activity",
+                "agent_thread_id":child,"agent_path":"/root/worker","kind":"started"}}),
+            );
+        } else if case != "unknown" {
+            rows.push(activity("started", "spawn"));
+        }
+        if case == "early" {
+            rows.push(activity("completed", &format!("subagent-completed-{task}")));
+        }
+        let stop = if case == "normal" {
+            json!({"type":"task_complete","turn_id":case})
+        } else {
+            json!({"type":"turn_aborted","turn_id":case,"reason":"interrupted"})
+        };
+        rows.push(json!({"type":"event_msg","payload":stop}));
         write(&rows);
         cards.relay(&shared).await;
         assert!(posts().is_empty());
-        let worker = [
+        if case == "late" {
+            rows.push(
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"new"}}),
+            );
+        }
+        let mut worker = vec![
             json!({"type":"session_meta","payload":{"id":child,
                 "source":{"subagent":{"thread_spawn":{"parent_thread_id":parent,"depth":1}}}}}),
             json!({"type":"event_msg","payload":{"type":"task_started","turn_id":task}}),
             json!({"type":"response_item","payload":{"type":"message","role":"assistant",
                 "phase":"commentary","content":[{"type":"output_text","text":"PRIVATE_DRAFT"}]}}),
-            json!({"type":"event_msg","payload":{"type":terminal,"turn_id":task,
-                "last_agent_message":format!("FINAL_{case}")}}),
-            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"other",
-                "last_agent_message":"OTHER_TURN"}}),
         ];
+        let answer = format!("FINAL_{case}");
+        let terminal = match case {
+            "stopped" => json!({"type":"turn_aborted","turn_id":task,"reason":"interrupted"}),
+            "draft" => {
+                json!({"type":"task_complete","turn_id":task,"last_agent_message":"PRIVATE_DRAFT"})
+            }
+            _ => {
+                worker.push(
+                    json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+                    "phase":"final_answer","content":[{"type":"output_text","text":answer}]}}),
+                );
+                let mut complete =
+                    json!({"type":"task_complete","turn_id":task,"last_agent_message":answer});
+                if case == "failed" {
+                    complete["error"] = json!({"message":"failed"});
+                }
+                complete
+            }
+        };
+        worker.push(json!({"type":"event_msg","payload":terminal}));
+        worker
+            .push(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"other"}}));
+        worker.push(
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+            "phase":"final_answer","content":[{"type":"output_text","text":"OTHER_TURN"}]}}),
+        );
+        worker.push(
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"other",
+            "last_agent_message":"OTHER_TURN"}}),
+        );
         std::fs::write(
             sessions.join(format!("rollout-now-{child}.jsonl")),
             worker
