@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { createRoutine, editRoutine, type RoutineDisplayRecord, type RoutineEditFields, type RoutineRecord } from "../../api/routines";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
@@ -19,6 +19,19 @@ const field = "mt-1 block min-h-11 w-full min-w-0 rounded-[var(--r-sm)] border b
 
 export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) {
   const m = (ko: string, en: string) => t({ ko, en, ja: en, zh: en });
+  const id = useId();
+  const nameId = `${id}-name`;
+  const descriptionId = `${id}-description`;
+  const descriptionHintId = `${id}-description-hint`;
+  const scriptRefId = `${id}-script-ref`;
+  const scriptRefHintId = `${id}-script-ref-hint`;
+  const executionModeId = `${id}-execution-mode`;
+  const executionModeHintId = `${id}-execution-mode-hint`;
+  const agentId = `${id}-agent`;
+  const scheduleId = `${id}-schedule`;
+  const scheduleHintId = `${id}-schedule-hint`;
+  const isTestId = `${id}-is-test`;
+  const hasScriptDescription = Boolean(routine?.script_description);
   const agents = useWorkspaceAgents();
   const [initial] = useState(() => ({
     name: routine ? storedRoutineName(routine) : "",
@@ -71,42 +84,84 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
   return (
     <form onSubmit={save} className="min-w-0 text-sm text-[var(--fg)]">
       <fieldset disabled={saving} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
-        <label>{m("한국어 이름", "Korean name")}
-          <input className={field} name="name" defaultValue={initial.name} required={!routine} />
-        </label>
-        <label>{m("언제 무엇을 해 주나요?", "What happens and when? (Korean)")}
-          <textarea rows={3} className={field + " py-2"} name="description" defaultValue={initial.description} required={!routine} placeholder="매일 아침 9시에 새 용어 세 개와 뜻을 기록해요." />
-        </label>
-        {routine?.script_description && <p className="m-0 text-xs text-[var(--fg-muted)] [overflow-wrap:anywhere]">{m("설명을 비우면 표시할 문구", "Default when empty")} · {routine.script_description}</p>}
+        <div>
+          <label htmlFor={nameId} className="block">{m("한국어 이름", "Korean name")}</label>
+          <input id={nameId} className={field} name="name" defaultValue={initial.name} required={!routine} />
+        </div>
+        <div>
+          <label htmlFor={descriptionId} className="block">{m("언제 무엇을 해 주나요?", "What happens and when? (Korean)")}</label>
+          <textarea
+            id={descriptionId}
+            rows={3}
+            className={field + " py-2"}
+            name="description"
+            defaultValue={initial.description}
+            required={!routine}
+            placeholder="매일 아침 9시에 새 용어 세 개와 뜻을 기록해요."
+            aria-describedby={hasScriptDescription ? descriptionHintId : undefined}
+          />
+        </div>
+        {hasScriptDescription && (
+          <p id={descriptionHintId} className="m-0 text-xs text-[var(--fg-muted)] [overflow-wrap:anywhere]">
+            {m("설명을 비우면 표시할 문구", "Default when empty")} · {routine?.script_description}
+          </p>
+        )}
         {!routine && <>
-          <label>{m("스크립트 경로", "Script reference")}
-            <input className={field} name="script_ref" placeholder="terms.js" required />
-          </label>
-          <p className="m-0 text-xs text-[var(--fg-muted)]">{m("내장 감시는 처음 등록한 이름을 지시문으로 사용해요.", "Built-in checks use the initial name as their instruction.")}</p>
+          <div>
+            <label htmlFor={scriptRefId} className="block">{m("스크립트 경로", "Script reference")}</label>
+            <input
+              id={scriptRefId}
+              className={field}
+              name="script_ref"
+              placeholder="terms.js"
+              required
+              aria-describedby={scriptRefHintId}
+            />
+          </div>
+          <p id={scriptRefHintId} className="m-0 text-xs text-[var(--fg-muted)]">
+            {m("내장 감시는 처음 등록한 이름을 지시문으로 사용해요.", "Built-in checks use the initial name as their instruction.")}
+          </p>
         </>}
-        <label>{m("실행 방식", "Run mode")}
-          <select className={field} name="execution_mode" defaultValue={initial.execution_mode}>
+        <div>
+          <label htmlFor={executionModeId} className="block">{m("실행 방식", "Run mode")}</label>
+          <select
+            id={executionModeId}
+            className={field}
+            name="execution_mode"
+            defaultValue={initial.execution_mode}
+            aria-describedby={routine ? executionModeHintId : undefined}
+          >
             {!initial.execution_mode && <option value="">{m("지금 방식은 더 쓸 수 없어요. 새로 골라 주세요", "Retired mode. Choose a new one")}</option>}
             <option value="script">{m("스크립트만 실행", "Script only")}</option>
             <option value="thread">{m("스레드에 보내기", "Thread")}</option>
             <option value="channel">{m("채널에 보내기", "Channel")}</option>
           </select>
-          {routine && <span className="text-xs text-[var(--fg-muted)]">{m("바꾸면 다음 실행부터 적용돼요.", "Applies from the next run.")}</span>}
-        </label>
+          {routine && <span id={executionModeHintId} className="text-xs text-[var(--fg-muted)]">{m("바꾸면 다음 실행부터 적용돼요.", "Applies from the next run.")}</span>}
+        </div>
         {!routine && <>
-          <label>{m("담당", "Agent")}
-            <select className={field} name="agent_id">
+          <div>
+            <label htmlFor={agentId} className="block">{m("담당", "Agent")}</label>
+            <select id={agentId} className={field} name="agent_id">
               <option value="">{m("지정하지 않음", "Unassigned")}</option>
               {agents?.map(agent => <option key={agent.id} value={agent.id}>{localeName(language, agent)}</option>)}
             </select>
-          </label>
-          <label>{m("예약식 · 비우면 수동 실행", "Schedule · leave blank for manual runs")}
-            <input className={field} name="schedule" placeholder="0 9 * * *" value={schedule} onChange={e => setSchedule(e.target.value)} />
-            <span aria-live="polite" className="text-xs text-[var(--fg-muted)]">{describeRoutineSchedule(schedule, language)}</span>
-          </label>
+          </div>
+          <div>
+            <label htmlFor={scheduleId} className="block">{m("예약식 · 비우면 수동 실행", "Schedule · leave blank for manual runs")}</label>
+            <input
+              id={scheduleId}
+              className={field}
+              name="schedule"
+              placeholder="0 9 * * *"
+              value={schedule}
+              onChange={e => setSchedule(e.target.value)}
+              aria-describedby={scheduleHintId}
+            />
+            <span id={scheduleHintId} aria-live="polite" className="text-xs text-[var(--fg-muted)]">{describeRoutineSchedule(schedule, language)}</span>
+          </div>
         </>}
-        <label className="flex min-h-11 items-center gap-2">
-          <input type="checkbox" name="is_test" defaultChecked={initial.is_test} />{m("시험용 루틴", "Test routine")}
+        <label htmlFor={isTestId} className="flex min-h-11 items-center gap-2">
+          <input id={isTestId} type="checkbox" name="is_test" defaultChecked={initial.is_test} />{m("시험용 루틴", "Test routine")}
         </label>
         {error && <p role="alert" className="m-0 text-[var(--err)]">{error}</p>}
         <div className="flex gap-2">
