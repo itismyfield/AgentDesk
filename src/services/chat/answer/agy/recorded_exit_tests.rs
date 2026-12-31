@@ -31,6 +31,23 @@ fn lease() -> TurnLease {
 struct History(PathBuf, String);
 
 impl History {
+    async fn finish(&self, replay: &mut Replay<'_>) {
+        for _ in 0..20 {
+            match replay.advance(self, self, self).await.unwrap() {
+                Progress::More => (),
+                Progress::Complete => return,
+                Progress::UnconfirmedPost(_) => {
+                    tokio::time::advance(
+                        crate::services::tui_o::repost::probe::evidence::SECOND_PASS_AFTER,
+                    )
+                    .await
+                }
+                Progress::Held(reason) => panic!("{reason}"),
+            }
+        }
+        panic!("recorded delivery did not complete");
+    }
+
     fn posted(&self) -> Vec<String> {
         std::fs::read_to_string(&self.0)
             .unwrap_or_default()
@@ -137,19 +154,7 @@ async fn recorded_post_survives_exit_before_send_after_send_and_after_receipt() 
         let history = History(root.path().join("history"), String::new());
         let plan = Plan::restore(&survey(root.path(), 7).unwrap()[0]).unwrap();
         let mut replay = Replay::recover_recorded(root.path(), &gate, epoch, &plan).unwrap();
-        for _ in 0..20 {
-            match replay.advance(&history, &history, &history).await.unwrap() {
-                Progress::More => (),
-                Progress::Complete => break,
-                Progress::UnconfirmedPost(_) => {
-                    tokio::time::advance(
-                        crate::services::tui_o::repost::probe::evidence::SECOND_PASS_AFTER,
-                    )
-                    .await
-                }
-                Progress::Held(reason) => panic!("{reason}"),
-            }
-        }
+        history.finish(&mut replay).await;
         assert_eq!(
             settled_input(root.path(), 7, plan.key.id).unwrap(),
             Some(SettledInput::Reported)
@@ -158,6 +163,76 @@ async fn recorded_post_survives_exit_before_send_after_send_and_after_receipt() 
             history.posted(),
             [&plan.body[0].payload, &plan.footer.payload].map(String::as_str)
         );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn foreign_store_health_requires_all_recorded_replies_to_be_delivered() {
+    use crate::services::tui_o::{alarm, channel_policy::BootChannels, cutover::test_override};
+
+    let name = concat!(
+        module_path!(),
+        "::foreign_store_health_requires_all_recorded_replies_to_be_delivered"
+    );
+    if !test_override::isolated_binding_case(name) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let history = History(root.join("history"), String::new());
+    for (channel, fault) in [
+        (7, "pending"),
+        (8, "receipt"),
+        (9, "torn"),
+        (10, "pane"),
+        (11, "unreadable"),
+    ] {
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {"enabled": true, "instance_id": "old", "gateway_preferred_instance_id": "new"},
+            "agents": [{"id": "a", "name": "A", "channels": {
+                "claude": {"id": channel.to_string(), "runtime": "tui"}
+            }}],
+            "tui_o": {"writer": {"channels": [channel], "all_tui": false}}
+        })).unwrap();
+        let halted = || {
+            let boot = BootChannels::reboot_from_store_for_test(&config, root).unwrap();
+            boot.install_execution(channel, None);
+            alarm::health_reasons().contains(&format!("tui_o:halted:{channel}"))
+        };
+        let seal = |message| {
+            let mut turn = lease();
+            turn.key.destination = NonZeroU64::new(channel).unwrap();
+            turn.key.id = NonZeroU64::new(message).unwrap();
+            Plan::sealed_answer_for_test(root, turn, Uuid::new_v4(), "answer")
+        };
+        for message in 100..103 {
+            let plan = seal(message);
+            let mut replay = Replay::recover_recorded(root, &gate, epoch, &plan).unwrap();
+            history.finish(&mut replay).await;
+        }
+        let dir = root.join("o_store").join(channel.to_string());
+        let path = dir.join("agy-delivery/101.json");
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!halted());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        match fault {
+            "pending" => {
+                seal(103);
+            }
+            "receipt" => {
+                let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                record["receipts"] = serde_json::json!([]);
+                std::fs::write(path, record.to_string()).unwrap();
+            }
+            "torn" => std::fs::write(path, b"{").unwrap(),
+            "pane" => std::fs::write(dir.join("ledger.jsonl"), b"{").unwrap(),
+            "unreadable" => std::fs::create_dir(dir.join("agy-delivery/103.json")).unwrap(),
+            _ => unreachable!(),
+        }
+        assert!(halted(), "{fault}");
     }
 }
 

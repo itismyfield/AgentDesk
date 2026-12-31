@@ -119,8 +119,25 @@ impl super::super::OStore {
 
         let store = Self::existing(root)?;
         let dir = store.channel_dir(channel);
-        let _snapshot = source_refresh::snapshot(&dir).ok()??;
-        store.read_era().ok()??;
+        let mut entries = std::fs::read_dir(&dir).ok()?;
+        let recorded_only = entries.next()?.ok()?.file_name() == agy_delivery::DIR
+            && entries.next().transpose().ok()?.is_none();
+        let _snapshot = if recorded_only {
+            None
+        } else {
+            Some(source_refresh::snapshot(&dir).ok()??)
+        };
+        let era = store.read_era().ok()?;
+        let records = agy_delivery::survey(root, channel).ok()?;
+        if !records.iter().all(agy_delivery::plan::Plan::delivered) {
+            return Some(false);
+        }
+        if recorded_only {
+            return Some(
+                !records.is_empty() && era.is_none_or(|e| !e.initial_channels.contains(&channel)),
+            );
+        }
+        era?;
         let init = store.read_init(channel).ok()??;
         let stamp = || {
             [LEDGER_FILE, CURSOR_DIR, SPOOL_DIR, "."].map(|name| {
@@ -140,12 +157,7 @@ impl super::super::OStore {
         let mut file =
             durable::LockedFile::try_shared(File::open(dir.join(LEDGER_FILE)).ok()?).ok()?;
         let ledger = ledger::read_only(&mut file, init.initial_anchor).ok()?;
-        if !ledger.foreign_posts_settled(channel)
-            || !agy_delivery::survey(root, channel)
-                .ok()?
-                .iter()
-                .all(|s| s.is_terminal())
-        {
+        if !ledger.foreign_posts_settled(channel) {
             return Some(false);
         }
         let provider = provider.or_else(|| ledger.posted_provider());
