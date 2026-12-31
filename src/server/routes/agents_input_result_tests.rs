@@ -674,7 +674,7 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     let confirmed = chrono::DateTime::parse_from_rfc3339(confirmed).unwrap();
     assert_eq!(confirmed, at);
     check_retained_cap(&app, &pool, &handle, channel).await;
-    check_rejected_start(&app, &handle, channel).await;
+    check_rejected_start(&app, &pool, &handle, channel).await;
 
     pool.close().await;
     let (status, body) = local_get(&app, uri).await;
@@ -773,6 +773,7 @@ async fn check_retained_cap(
 #[cfg(unix)]
 async fn check_rejected_start(
     app: &Router,
+    pool: &sqlx::PgPool,
     handle: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     channel: u64,
 ) {
@@ -780,8 +781,8 @@ async fn check_rejected_start(
     use crate::services::turn_orchestrator::test_support::queue_item;
     let id = 8_000_000_000_000_340_603_u64;
     let original = queue_item(channel, id, 1, 7, "rejected");
-    let context =
-        json!({"origin":"headless","metadata":{"human_input":{"origin_id":"G-rejected"}}});
+    let context = json!({"origin":"headless","source":crate::domain::agent_handoff::ROUTINE_SOURCE,
+        "metadata":{"human_input":{"origin_id":"project-run:rejected"}}});
     handle
         .v2_admit_ticket_with_context(original, "rejected".into(), context)
         .await
@@ -797,7 +798,9 @@ async fn check_rejected_start(
         owner.start_failed(&front, number, members, kind, "fixture")
     });
     assert_eq!(kept.await.unwrap(), Some(true));
-    let uri = "/agents/owed-agent/input-result?origin_id=G-rejected";
+    let drain = crate::services::chat::queue::input_owner::notice::drain_synchronously_for_tests;
+    assert_eq!(drain(pool, handle, "claude", channel).await, Ok(0));
+    let uri = "/agents/owed-agent/input-result?origin_id=project-run:rejected";
     let (status, body) = local_get(app, uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["consumption"], "retained", "{body}");

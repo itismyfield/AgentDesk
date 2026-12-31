@@ -1187,10 +1187,17 @@ async fn decision_forum_and_http_picks_refresh_dm_and_reject_late_input_pg() {
         let app = rig.api(Some(OWNER));
         let id = rig.ask().await;
         rig.run_worker().await;
+        let detail = format!("{INBOX}/{id}");
+        let before = http(&app, ("GET", &detail), "", Value::Null).await;
+        assert!(before.body["decision"]["selection"].is_null());
+        let mut events = sqlx::postgres::PgListener::connect_with(&rig.pool)
+            .await
+            .unwrap();
+        events.listen("adk_dashboard").await.unwrap();
         if web {
             rig.start_bot();
             let cookie = rig.login(&app).await;
-            let path = format!("{INBOX}/{id}/selection");
+            let path = format!("{detail}/selection");
             let answer = http(&app, ("POST", &path), &cookie, json!({"option_ordinal":1})).await;
             assert_eq!(answer.status, 201, "{}", answer.body);
         } else {
@@ -1201,6 +1208,20 @@ async fn decision_forum_and_http_picks_refresh_dm_and_reject_late_input_pg() {
                 discussion::Selection::Recorded
             );
         }
+        let changed = loop {
+            let notice = await_within(events.recv(), WAIT_CAP).await.unwrap();
+            let notice: Value = serde_json::from_str(notice.payload()).unwrap();
+            if notice["topic"] == "decision" {
+                break notice;
+            }
+        };
+        assert_eq!(
+            (&changed["id"], &changed["op"]),
+            (&json!(id), &json!("updated"))
+        );
+        drop(events);
+        let after = http(&app, ("GET", &detail), "", Value::Null).await;
+        assert_eq!(after.body["decision"]["selection"]["label"], "진행");
         rig.run_worker().await;
         rig.both_show("선택: ");
         let dm = rig.dm(id).await;
