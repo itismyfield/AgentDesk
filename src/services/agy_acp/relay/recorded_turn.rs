@@ -117,6 +117,7 @@ pub enum PromptFailure {
     TimerWoken,
     Unsent(String),
     Refused(String),
+    SettingRefused(String),
     Held(String),
     Disconnected(String),
 }
@@ -128,9 +129,9 @@ impl PromptFailure {
             _ => reason,
         };
         match self {
-            Self::TimerWoken | Self::Refused(_) | Self::Disconnected(_) => self,
             Self::Unsent(reason) => Self::Unsent(name(reason)),
             Self::Held(reason) => Self::Held(name(reason)),
+            _ => self,
         }
     }
 }
@@ -2604,8 +2605,8 @@ impl Driver<'_> {
             if error.code == rpc::AUTH_REQUIRED || !self.dialect.streams() {
                 return self.refusal(&error, method).into();
             }
-            PromptFailure::Refused(format!(
-                "{}가 설정을 받지 않아 메시지를 보내지 않았어요. ({setting}) {}",
+            PromptFailure::SettingRefused(format!(
+                "{}가 설정을 받지 않아 메시지를 보내지 않았어요. ({setting}) {}\n설정을 바꾼 뒤 새 글을 보내면 대기 중인 글부터 보내요.",
                 self.dialect.label(),
                 error.message
             ))

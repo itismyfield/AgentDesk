@@ -1048,23 +1048,33 @@ pub async fn produce_recorded<'a>(
         reserve,
     )
     .map_err(problem)?;
-    let channel = turn.lease.key.destination.get();
-    let lease = turn.lease;
+    let mode = (streams, project);
     let cancel = turn.cancel.clone();
     let failure = match launch_and_prompt(turn, (port, delivery, projection), &mut live).await {
         Ok(plan) => return Ok((plan, live)),
         Err(failure) => failure,
     };
+    failed_recorded(failure, live, projection, cancel, mode).await
+}
+
+pub(super) async fn failed_recorded<'a>(
+    failure: ProduceFailure,
+    mut live: LiveReplay<'a>,
+    projection: &(impl Projection + Sync),
+    cancel: Option<Arc<crate::services::provider::CancelToken>>,
+    (streams, project): (bool, bool),
+) -> Result<(Plan, LiveReplay<'a>), ProduceFailure> {
     let login =
         matches!(&failure, ProduceFailure::Unsent(reason) if agy_acp::login_required(reason));
-    let waiting = if login && !project {
-        projection.wait_for_login(lease).await?
+    let setting = matches!(failure, ProduceFailure::SettingRefused(_));
+    let waiting = if (login || setting) && !project {
+        projection.wait_for_login(live.lease).await?
     } else {
         None
     };
     let retry = match &failure {
         ProduceFailure::TimerWoken => true,
-        ProduceFailure::Refused(_) => false,
+        ProduceFailure::Refused(_) | ProduceFailure::SettingRefused(_) => false,
         ProduceFailure::Unsent(_) if project => true,
         ProduceFailure::Unsent(_) if login => false,
         ProduceFailure::Unsent(_) if streams => true,
@@ -1082,16 +1092,17 @@ pub async fn produce_recorded<'a>(
         ),
         ProduceFailure::Held(_) | ProduceFailure::Disconnected(_) => return Err(failure),
     };
-    if waiting == Some(true)
+    if login && waiting == Some(true)
         || cancel.as_deref().is_some_and(|token| token.user_stopped())
         || retry && !crate::services::provider::cancel_requested(cancel.as_deref())
     {
         live.discard_unsent().map_err(problem)?;
         return Err(failure);
     }
+    let channel = live.lease.key.destination.get();
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
     let plan = match &failure {
-        ProduceFailure::Refused(notice) => live.seal_refused(notice),
+        ProduceFailure::Refused(notice) | ProduceFailure::SettingRefused(notice) => live.seal_refused(notice),
         _ if login && waiting.is_none() => live.seal_unsent(FailureCause::Authentication),
         _ if login => live.seal_refused("계정 인증에 실패했어요. 계정에 다시 로그인한 뒤 새 글을 쓰거나 /node로 컴퓨터를 바꾸면 대기 중인 글부터 보내요."),
         _ => live.seal_unsent(FailureCause::Other),

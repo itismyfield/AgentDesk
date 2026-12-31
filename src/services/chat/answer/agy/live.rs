@@ -361,7 +361,7 @@ pub(super) fn finish_translations(replay: &Replay<'_>, port: &impl LatePort) {
 pub struct LiveReplay<'a> {
     gate: &'a OwnershipGate,
     epoch: u64,
-    lease: TurnLease,
+    pub(super) lease: TurnLease,
     execution: Uuid,
     origin: Option<&'a Origin>,
     journal: Journal<'a>,
