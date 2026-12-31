@@ -174,6 +174,7 @@ fn reserve_as(provider: &str, channels: &[u64]) -> test_override::ChannelsGuard 
     let states: BTreeMap<_, _> = channels.iter().map(|&c| (c, Adoption::Pending)).collect();
     let boot = BootChannels::validate(&config).unwrap();
     test_override::force_boot(boot.seeded_for_test(&config, |_, _| Ok(states)).unwrap())
+        .with_screen()
 }
 
 fn candidate(channel: u64) -> Candidate {

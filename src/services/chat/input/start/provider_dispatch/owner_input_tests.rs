@@ -183,7 +183,8 @@ async fn a_start_held_behind_a_waiting_writer_is_kept_unsent_at_the_cap() {
     let channel = CANARY_CHANNEL;
     let channels = serde_json::to_string(&[(channel, CodexTui)]).unwrap();
     let _selection = root.set_value(test_override::CHANNELS_ENV, &channels);
-    let _host = crate::config::session_hosts::force_for_test(Some("local"), &[(channel, "local")]);
+    let _host = crate::config::session_hosts::force_for_test(Some("local"), &[(channel, "local")])
+        .with_screen();
     let gate = ownership::gate("codex");
     gate.acquired();
     assert!(matches!(

@@ -22,7 +22,8 @@ async fn restart_pass(rig: &Rig, hosted: SessionFixture) -> ReconnectCounts {
             &[(id, "test-node")],
             hosted.socket(),
             None,
-        );
+        )
+        .with_screen();
 
         reconnect_restarted_sessions_with_shared(&shared, &ProviderKind::Claude);
         reconnect_counts()
@@ -58,7 +59,8 @@ async fn restarted(
         &[(id, "test-node")],
         hosted.socket(),
         None,
-    );
+    )
+    .with_screen();
     let expected = hosted.expected(NONCE);
     seed_row_with(&rig, &name, Case::Admitted, NONCE, |execution| {
         execution.location.as_mut().unwrap().pane_id = PANE.into();
@@ -269,7 +271,7 @@ async fn an_ended_child_is_idle_after_its_parent_moves_to_another_engine_pg() {
         hosts.rex = serde_json::from_value(serde_json::json!({"endpoints": {"here": {
             "execution_node": "test-node", "socket_path": core.socket()}}}))
         .unwrap();
-        let _hosts = crate::config::session_hosts::force_config_for_test(&rig.config);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&rig.config).with_screen();
         seed_row_with(&rig, &rig.name(), Case::Retired, NONCE, |run| {
             run.expected = Some(hosted.expected(NONCE));
             run.location.as_mut().unwrap().pane_id = PANE.into();
@@ -370,7 +372,8 @@ async fn assert_retired_child_holds(id: u64, named: bool) {
     drop(unresolved);
     let peer = id + 2000;
     let _hosts =
-        crate::config::session_hosts::force_for_test(Some("test-node"), &[(peer, "test-node")]);
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(peer, "test-node")])
+            .with_screen();
     let _wrong_parent = force_relation_for_test(id, Relation::Child { parent: peer });
     check("mismatched parent").await;
     assert!(!settle_and_take(&rig, "mismatched parent").await.1);

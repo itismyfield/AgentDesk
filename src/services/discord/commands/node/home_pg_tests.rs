@@ -428,7 +428,7 @@ mod movement_tests {
         config.cluster.gateway_preferred_instance_id = Some(NODE.into());
         config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
         crate::config_live_reload::install(config.clone());
-        let _hosts = force_config_for_test(&config);
+        let _hosts = force_config_for_test(&config).with_screen();
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         let mut thread = crate::domain::channel::ChannelInfo::thread_for_test(child, parent);
         thread.closed = archived;
@@ -463,6 +463,7 @@ mod movement_tests {
         if matches!(case, Engine) {
             use chat::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
             let engine = TerminalMove {
+                was_screen: false,
                 host: HerdrCore.as_str().into(),
                 resume: None,
                 mode: None,
@@ -573,7 +574,8 @@ mod movement_tests {
     fn windows_node_picker_requires_stream_before_leaving_a_screen_host() {
         use crate::services::session_host::thread_host::{Mode, begin_move, end_switch};
         let channel = 723409;
-        let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)]);
+        let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)])
+            .with_screen();
         let node = node_choice_from_json(&json!({
             "instance_id": B, "status": "online", "session_api_routable": true,
             "capabilities": {"execution_readiness": {"os": "windows"},

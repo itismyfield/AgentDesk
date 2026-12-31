@@ -347,7 +347,7 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
             .unwrap();
         let boot = thread_boot(&config);
         boot.record_child_fixture(&stored);
-        force_boot(boot)
+        force_boot(boot).with_screen()
     };
     let _confirmation = TestConfirmation::new(child);
     for copies in 0..=2 {

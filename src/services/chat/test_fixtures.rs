@@ -411,7 +411,8 @@ impl HostedReadyChannel {
         Self {
             _hosts: crate::config::session_hosts::force_for_test(Some(node), &hosts),
             _admission: force_for_test(Admission::new(true, Some(stop))),
-            _owned: crate::services::tui_o::cutover::test_override::force_channels(&owned),
+            _owned: crate::services::tui_o::cutover::test_override::force_channels(&owned)
+                .with_screen(),
             _writer: crate::services::hosted_launch::force_writer_accepts(Some(true)),
             _intake: crate::services::tui_o::cutover::intake_route::test_probe::answer_with(
                 move |id| channels.contains(&id),

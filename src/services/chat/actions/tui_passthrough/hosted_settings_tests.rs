@@ -232,12 +232,15 @@ fn runtime_with(
     let socket = rig.socket().to_owned();
 
     let install = move || {
-        std::mem::forget(crate::config::session_hosts::force_at_for_test(
-            Some(NODE),
-            &[(CHANNEL, NODE)],
-            &socket,
-            Some(KEY),
-        ));
+        std::mem::forget(
+            crate::config::session_hosts::force_at_for_test(
+                Some(NODE),
+                &[(CHANNEL, NODE)],
+                &socket,
+                Some(KEY),
+            )
+            .with_screen(),
+        );
         std::mem::forget(crate::services::hosted_admission::force_for_test(
             crate::services::hosted_admission::Admission::new(
                 true,
@@ -296,8 +299,10 @@ impl SettingsFixture {
             )
         });
         let env = settings_env();
-        let hosts = (!fast)
-            .then(|| crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]));
+        let hosts = (!fast).then(|| {
+            crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)])
+                .with_screen()
+        });
         let hosting = crate::services::chat::status::test_support::HostingConfig::tui(&["claude"]);
         Self {
             _hosting: hosting,

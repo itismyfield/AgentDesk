@@ -271,14 +271,15 @@ impl OwnerTurn {
                 if !observation.output_not_ready()
                     && owner.mailbox.has_active_turn().await == Ok(false)
                 {
-                    return owner
+                    owner
                         .recover_or_discard(
                             shared,
-                            (provider, channel, key, session),
+                            (provider, channel, session),
                             (&host, transition),
                             &observation,
                         )
                         .await;
+                    return Err(());
                 }
                 decided(channel, "hold", error.as_str(), &observation);
                 hold(
@@ -319,15 +320,15 @@ impl OwnerTurn {
     async fn recover_or_discard(
         self,
         shared: &Shared,
-        (provider, channel, key, session): (&ProviderKind, ChannelId, Option<&str>, &str),
+        (provider, channel, session): (&ProviderKind, ChannelId, &str),
         (host, transition): (&TurnHost, &tokio::sync::OwnedMutexGuard<()>),
         observation: &BusyObservation,
-    ) -> Result<Option<Self>, ()> {
+    ) {
         use dead_bound::DeadBound::{Refused, Reobserve, Retry};
         let marked = self.recovery.clone();
         let recovery = dead_bound::recover(
             shared,
-            (provider, channel, key, session),
+            (provider, channel, session),
             host,
             &self.mailbox,
             dead_bound::LeaseRef::Borrow(transition),
@@ -335,8 +336,7 @@ impl OwnerTurn {
         )
         .await;
         let (refusal, reason, probe) = match recovery {
-            Ok(()) => return self.finish_reobservation().await.map(Some),
-            Err(Refused(reason)) => {
+            Refused(reason) => {
                 decided(channel, "discard", &reason, observation);
                 let failure = super::super::start_failure::Failure::owner(&self);
                 let refused = match failure.fail(Some(shared.clone()), channel, reason).await {
@@ -344,9 +344,9 @@ impl OwnerTurn {
                     Err(error) => Failure::before_key(error),
                 };
                 self.defer(refused);
-                return Err(());
+                return;
             }
-            Err(Reobserve(reason)) => (
+            Reobserve(reason) => (
                 Failure::dead_bound_recovery(&reason),
                 reason,
                 recovery_probe(
@@ -357,7 +357,7 @@ impl OwnerTurn {
                     self.claim.front(),
                 ),
             ),
-            Err(Retry(reason)) => (
+            Retry(reason) => (
                 Failure::veto(NoKey::new(Cause::DeadBoundRetry, &reason)),
                 reason,
                 None,
@@ -373,7 +373,6 @@ impl OwnerTurn {
         )
         .await;
         self.defer(refusal);
-        Err(())
     }
 
     async fn finish_reobservation(self) -> Result<Self, ()> {

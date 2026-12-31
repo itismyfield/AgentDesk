@@ -23,7 +23,7 @@ fn reserve_for(channel: u64, parent: Option<u64>) -> test_override::ChannelsGuar
             .unwrap()
             .late_adopt_origin()
     );
-    test_override::force_boot(boot)
+    test_override::force_boot(boot).with_screen()
 }
 
 fn boot_for(selected: u64) -> BootChannels {
@@ -409,7 +409,7 @@ async fn exercise_protected_thread_restart(
     verify_fixture_launch(&f, &next, &successor_nonce);
     let boot = boot_for(parent);
     boot.reserve_boot_children(&[(channel, parent)]);
-    let _restored = test_override::force_boot(boot);
+    let _restored = test_override::force_boot(boot).with_screen();
     cutover::record_thread_child(&thread_for(channel, parent));
     assert_eq!(
         route_for_placement("claude", channel),
@@ -649,7 +649,8 @@ async fn prelaunched(
     history: impl FnOnce(&Path, &Binds) -> Option<SourceId>,
     setup: impl FnOnce(&Arc<TestIo>, &Arc<crate::services::tui_o::ownership::OwnershipGate>),
 ) -> (Reserved, impl Drop, Option<SourceId>) {
-    let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "local")]);
+    let hosts =
+        crate::config::session_hosts::force_for_test(None, &[(channel, "local")]).with_screen();
     let harness = fresh_on(channel);
     harness.gate.acquired();
     let reserved = reserve_for(channel, None);
@@ -1107,7 +1108,7 @@ async fn a_prelaunch_root_holds_its_input_for_its_writer() {
     use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
     const CH: u64 = 8_657_003;
     let _boot = reserve_for(CH, None);
-    let hosts = crate::config::session_hosts::force_for_test(None, &[(CH, "local")]);
+    let hosts = crate::config::session_hosts::force_for_test(None, &[(CH, "local")]).with_screen();
     let route = intake_route::route("claude", CH);
     assert!(matches!(&route, IntakeRoute::Hold(_)), "{route:?}");
     let gate = crate::services::tui_o::ownership::gate("claude");
