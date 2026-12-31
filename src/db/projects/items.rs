@@ -50,6 +50,15 @@ pub struct Item {
     #[serde(skip_serializing)]
     #[cfg_attr(feature = "dashboard-ts", ts(skip))]
     pub hold_reason: Option<String>,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    pub pr_url: Option<String>,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    pub pr_state: Option<String>,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    pub pr_from_stage: bool,
     pub revision: i64,
 }
 

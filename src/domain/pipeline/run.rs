@@ -267,6 +267,12 @@ impl Run {
         self.picked = Some(draft);
     }
 
+    pub(super) fn sent_back_by_person(&self) -> bool {
+        let mut failures = self.failures.iter().flatten();
+        let asked = self.revoked_at.is_some() || failures.any(|by| by.from.is_none());
+        self.ended(Outcome::Rejected) && !self.accepted() && asked
+    }
+
     pub fn taken_as_best(&self) -> bool {
         self.accepted() && self.accepted_by == Some(self.id)
     }
