@@ -988,7 +988,8 @@ fn effort_fixture(work: impl std::future::Future<Output = ()>) {
         let _hosts = crate::config::session_hosts::force_for_test(
             Some(&local),
             &[(discord_mock::CHANNEL_ID, &local)],
-        );
+        )
+        .with_screen();
         let levels = |count: usize| -> Vec<Value> {
             let listed = EFFORT_LEVELS[..count].iter();
             listed.map(|effort| json!({"effort": effort})).collect()

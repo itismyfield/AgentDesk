@@ -428,7 +428,7 @@ mod movement_tests {
         config.cluster.gateway_preferred_instance_id = Some(NODE.into());
         config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
         crate::config_live_reload::install(config.clone());
-        let _hosts = force_config_for_test(&config);
+        let _hosts = force_config_for_test(&config).with_screen();
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         let mut thread = crate::domain::channel::ChannelInfo::thread_for_test(child, parent);
         thread.closed = archived;
@@ -552,7 +552,8 @@ mod movement_tests {
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[(
             parent,
             RuntimeHandoffKind::ClaudeTui,
-        )]);
+        )])
+        .with_screen();
         register_thread(parent, child);
         for (id, chosen) in [(parent, Mode::Stream), (child, Mode::Tui)] {
             change_surface(&pool, id, |s| s.mode = Some(chosen))
@@ -574,7 +575,8 @@ mod movement_tests {
     fn windows_node_picker_requires_stream_before_leaving_a_screen_host() {
         use crate::services::session_host::thread_host::{Mode, begin_move, end_switch};
         let channel = 723409;
-        let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)]);
+        let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)])
+            .with_screen();
         let node = node_choice_from_json(&json!({
             "instance_id": B, "status": "online", "session_api_routable": true,
             "capabilities": {"execution_readiness": {"os": "windows"},

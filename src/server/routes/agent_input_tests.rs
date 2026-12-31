@@ -2327,6 +2327,8 @@ esac
 
     #[tokio::main(flavor = "current_thread")]
     async fn check_window_link_and_expiry() {
+        let _runtime =
+            crate::config::session_hosts::screen_test_support::Screen::new([(7_896_451, "claude")]);
         let root = tempfile::tempdir().unwrap();
         let (app, pool, db, capture, guards) = pg_app(root.path(), Fake::default()).await;
         let link = issue(&app).await;

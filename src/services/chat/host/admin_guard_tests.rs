@@ -400,7 +400,8 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let mut seeded = store.open_channel(&era, ready).unwrap().unwrap();
     seeded.set_binding_checkpoint(3).unwrap();
     let _owned =
-        crate::services::tui_o::cutover::test_override::force_channels(&[(ready, ClaudeTui)]);
+        crate::services::tui_o::cutover::test_override::force_channels(&[(ready, ClaudeTui)])
+            .with_screen();
     let _writer = force_writer_accepts(Some(true));
     let cases = [
         (unready, "o_writer_not_ready"),
@@ -416,6 +417,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
                 Some("mac-mini"),
                 &[(channel.get(), "mac-mini")],
             )
+            .with_screen()
         });
         let queued = refusal != "no_terminal";
         let _hosting = (!queued)
@@ -676,7 +678,8 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
         .unwrap();
     registry.register("claude".into(), owner.clone()).await;
     let _hosts =
-        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
+        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")])
+            .with_screen();
 
     let not_cancelled = || false;
     let tick = run_intake_worker_tick(

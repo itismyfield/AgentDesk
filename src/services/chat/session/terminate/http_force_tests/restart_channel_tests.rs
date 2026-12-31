@@ -1783,7 +1783,7 @@ fn restart_seed_reaches_the_hosted_launch_through_the_headless_start_pg() {
         seeded.set_binding_checkpoint(3).unwrap();
         let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
             CHANNEL, ClaudeTui,
-        )]);
+        )]).with_screen();
         let _writer = force_writer_accepts(Some(true));
         let _gateway = gateway(&node).await;
         let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(

@@ -168,7 +168,8 @@ async fn unconfigured_channel_with_a_hosted_row_is_refused_and_a_configured_one_
         &[(CHANNEL, "test-node")],
         "/adk/hosted.sock",
         Some("hosted.default"),
-    );
+    )
+    .with_screen();
     let _off = force_admission(Admission::new(false, None));
     assert!(matches!(
         refusal(judge().await),

@@ -456,7 +456,8 @@ async fn a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg()
         &[(parent, "test-node")],
         hosted.socket(),
         None,
-    );
+    )
+    .with_screen();
     for n in [1, 2, 3] {
         let thread = ChannelId::new(parent + n);
         let _thread = force_relation_for_test(thread.get(), Relation::Child { parent });

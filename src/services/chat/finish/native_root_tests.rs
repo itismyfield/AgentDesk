@@ -782,7 +782,7 @@ fn run_receipt_kickoff(refused: bool) {
     let setup = move || {
         binding_events::set_test_root(dir.as_deref());
         (
-            test_override::force_boot(boot.clone()),
+            test_override::force_boot(boot.clone()).with_screen(),
             hosted_admission::force_for_test(hosted_admission::Admission::new(
                 true,
                 Some(stop.clone()),
@@ -2473,7 +2473,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 );
                 let relation = force_relation_for_test(channel, Relation::Child { parent });
                 (
-                    crate::config::session_hosts::force_config_for_test(&config),
+                    crate::config::session_hosts::force_config_for_test(&config).with_screen(),
                     Some(relation),
                 )
             } else {
@@ -2660,7 +2660,8 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                         let reader = runtime.spawn_blocking(move || {
                             let _root = TestBindingRoot::enter(Some(&root));
                             let _hosts =
-                                crate::config::session_hosts::force_config_for_test(&config);
+                                crate::config::session_hosts::force_config_for_test(&config)
+                                    .with_screen();
                             actor
                                 .hosted_interrupt_state()
                                 .unwrap()

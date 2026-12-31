@@ -74,19 +74,28 @@ pub fn confirm_selected(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub struct TestConfirmation(u64);
+pub struct TestConfirmation {
+    channel: u64,
+    _screen: Option<crate::config::session_hosts::screen_test_support::Screen>,
+}
 
 #[cfg(any(test, feature = "test-support"))]
 impl TestConfirmation {
     pub fn new(channel: u64) -> Self {
         assert!(!confirmed(channel));
         confirm(channel);
-        Self(channel)
+        Self {
+            channel,
+            _screen: Some(crate::config::session_hosts::screen_test_support::Screen::both(channel)),
+        }
     }
 
     pub fn confirmed(channel: u64) -> Self {
         assert!(transcript_turns(channel));
-        Self(channel)
+        Self {
+            channel,
+            _screen: None,
+        }
     }
 }
 
@@ -98,7 +107,7 @@ impl Drop for TestConfirmation {
             .unwrap()
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
+            .remove(&self.channel);
     }
 }
 

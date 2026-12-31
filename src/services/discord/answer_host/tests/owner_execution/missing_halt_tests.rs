@@ -377,7 +377,8 @@ async fn scenario(wake: Wake) {
         BootChannels::validate(&config)
             .unwrap()
             .adopted(Adoption::Committed),
-    );
+    )
+    .with_screen();
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

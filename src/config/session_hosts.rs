@@ -22,6 +22,9 @@ const TMUX_KEY: &str = "session_hosts.tmux_channels";
 pub(crate) mod boot;
 
 #[cfg(any(test, feature = "test-support"))]
+pub mod screen_test_support;
+
+#[cfg(any(test, feature = "test-support"))]
 use boot::FORCED;
 use boot::HOSTING;
 pub(crate) use boot::configured_channel_ids;
@@ -348,7 +351,24 @@ pub fn install(config: &Config) -> Result<()> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub struct ForcedSessionHosts(Option<BootSessionHosts>);
+pub struct ForcedSessionHosts(
+    Option<BootSessionHosts>,
+    Option<screen_test_support::Screen>,
+);
+
+#[cfg(any(test, feature = "test-support"))]
+impl ForcedSessionHosts {
+    pub fn with_screen(mut self) -> Self {
+        self.1 = FORCED.with(|cell| {
+            let hosts = cell.borrow();
+            let channels = hosts.as_ref()?.cores.keys();
+            Some(screen_test_support::Screen::new(
+                channels.flat_map(|&id| [(id, "claude"), (id, "codex")]),
+            ))
+        });
+        self
+    }
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) -> ForcedSessionHosts {
@@ -391,13 +411,13 @@ pub fn force_at_for_test(
         held: BTreeMap::new(),
         local_node: local_node.map(str::to_owned),
     };
-    ForcedSessionHosts(FORCED.with(|forced| forced.replace(Some(boot))))
+    ForcedSessionHosts(FORCED.with(|forced| forced.replace(Some(boot))), None)
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_config_for_test(config: &Config) -> ForcedSessionHosts {
     let boot = BootSessionHosts::from_config(config).expect("valid session_hosts");
-    ForcedSessionHosts(FORCED.with(|forced| forced.replace(Some(boot))))
+    ForcedSessionHosts(FORCED.with(|forced| forced.replace(Some(boot))), None)
 }
 
 #[cfg(any(test, feature = "test-support"))]

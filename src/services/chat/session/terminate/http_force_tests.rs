@@ -537,7 +537,8 @@ fn force_retires_a_confirmed_close_on_an_unlisted_socket_pg() {
         let _hosts = crate::config::session_hosts::force_for_test(
             Some(hosted::NODE),
             &[(CHANNEL, hosted::NODE)],
-        );
+        )
+        .with_screen();
         let (status, reply) = node.cancel().await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         let after = node.effects(&rig).await;
@@ -752,7 +753,8 @@ fn force_o_and_legacy_output_continuity_pg() {
         assert!(free.is_ok(), "another channel's transition is free");
         drop(free);
         let hosted = [(OTHER, hosted::NODE)];
-        let hosts = crate::config::session_hosts::force_for_test(Some(hosted::NODE), &hosted);
+        let hosts =
+            crate::config::session_hosts::force_for_test(Some(hosted::NODE), &hosted).with_screen();
         let taken = test_queue::take_queued(&node.shared, other).await;
         drop(hosts);
         assert_eq!(taken.as_deref(), Some(test_queue::ORIGINAL));

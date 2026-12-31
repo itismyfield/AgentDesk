@@ -337,6 +337,7 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
                 root.path().join(socket),
                 Some("hosted.default"),
             )
+            .with_screen()
         };
         let _old = hosts("old.sock", &prior.owner_node);
         let judge = async || {
@@ -658,7 +659,8 @@ fn queued_start_after_a_host_change_is_kept_with_instructions_pg() {
                 &[(id, "book")],
                 "/adk/moved.sock",
                 Some("hosted.default"),
-            );
+            )
+            .with_screen();
             let front = mailbox
                 .v2_request(|slot| {
                     let owner = slot.as_mut().unwrap();

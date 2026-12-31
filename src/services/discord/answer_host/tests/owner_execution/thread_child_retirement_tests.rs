@@ -389,7 +389,8 @@ async fn thread_without_a_session_row_is_not_rewatched_until_its_first_input_pg(
             root.path(),
         )
         .unwrap(),
-    );
+    )
+    .with_screen();
     refresh(&shared).await;
     assert!(!ready.is_hosted(child));
 
@@ -699,7 +700,8 @@ async fn routine_gc_reply(thread_suffix: bool, moved: bool) {
     assert_eq!(watched(), (false, false));
     let restart = cutover::test_override::force_boot(
         BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap(),
-    );
+    )
+    .with_screen();
     assert!(!ready.is_hosted(child));
     refresh(&shared).await;
     assert!(matches!(
@@ -927,7 +929,7 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
     for_input_placement("claude", child).await;
     let config = super::thread_child_tests::config(parent);
     let reboot = BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap();
-    let _reboot = cutover::test_override::force_boot(reboot);
+    let _reboot = cutover::test_override::force_boot(reboot).with_screen();
     assert!(!cutover::child_dormant(child), "a store left awake on disk");
     binding::retire_released(&pool).await.unwrap();
     refresh(&shared).await;
@@ -1390,7 +1392,7 @@ async fn restart_attached_threads() {
             "socket_path":root.path().join("core.sock")}}}},
         "tui_o":{"writer":{"channels":[parent]}}}))
     .unwrap();
-    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config).with_screen();
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     restore_choices(&pool).await.unwrap();
     let read_old = || execution::read(&pool, "claude", old, "mac-a");

@@ -422,7 +422,7 @@ async fn provider_scenario(
         } else {
             boot
         };
-        Some(cutover::test_override::force_boot(boot))
+        Some(cutover::test_override::force_boot(boot).with_screen())
     };
     assert_eq!(cutover::writer_policy_channel(channel), policy);
     let result = execution::read(&pool, name, channel, "mac-a").await;

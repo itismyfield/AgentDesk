@@ -29,11 +29,11 @@ fn resolve_mode(channel: u64, provider: Option<&ProviderKind>) -> Result<Mode, S
         None => !has_core_assignment(policy, None),
     };
     let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
-    let screen = match provider {
+    let local = match provider {
         Some(ProviderKind::Antigravity) => false,
         Some(ProviderKind::Unsupported(_)) => true,
         _ => hosting_request(provider.map(ProviderKind::as_str), Some(policy))
-            .is_some_and(|r| r.screen),
+            .is_some_and(|r| r.screen || !r.enabled),
     };
     let project = project_execution(channel);
     let choices = choices();
@@ -53,7 +53,7 @@ fn resolve_mode(channel: u64, provider: Option<&ProviderKind>) -> Result<Mode, S
     if project {
         return Ok(moving(channel).or(live).unwrap_or(Mode::Stream));
     }
-    let default = Mode::running(automatic || !screen);
+    let default = Mode::running(automatic || !local);
     let kept = pending.filter(|m| m.was_screen).map(|_| Mode::Tui);
     match (moving(channel).or(live).or(own).or(kept), relation) {
         (Some(mode), _) => Ok(mode),

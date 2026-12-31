@@ -47,7 +47,7 @@ async fn an_o_channel_is_placed_only_on_its_ready_gateway_pg() {
     }
     let route =
         async |mode, channel| try_route_intake(&pool, &ctx_for_channel(mode, channel)).await;
-    let _selected = test_override::force_channels(&[(O.parse().unwrap(), ClaudeTui)]);
+    let _selected = test_override::force_channels(&[(O.parse().unwrap(), ClaudeTui)]).with_screen();
 
     let not_ready = test_probe::answers(&[false]);
     let held = route(IntakeRoutingMode::Disabled, O).await;
@@ -123,7 +123,8 @@ async fn agy_home_keeps_intake_despite_live_foreign_session_pg() {
     crate::services::agy_acp::install(&config);
     let _boot = test_override::force_boot(
         crate::services::tui_o::channel_policy::BootChannels::validate(&config).unwrap(),
-    );
+    )
+    .with_screen();
     assert!(matches!(
         resolve_session_owner(&pool, ctx.provider, O, ctx.leader_instance_id, 60, false)
             .await
@@ -156,7 +157,7 @@ async fn new_thread_inheriting_off_gateway_labels_waits_until_placement_recovers
     let worker = json!({"intake_worker": {"enabled": true, "providers": ["claude"],
         "features": ["preserve_on_cancel_v1"]}});
     seed_worker_node_with_capabilities(&pool, RUNNER, labels, "online", worker).await;
-    let _selected = test_override::force_channels(&[(O.parse().unwrap(), ClaudeTui)]);
+    let _selected = test_override::force_channels(&[(O.parse().unwrap(), ClaudeTui)]).with_screen();
     let thread = crate::domain::channel::ChannelInfo::thread_for_test(
         child.parse().unwrap(),
         O.parse().unwrap(),
