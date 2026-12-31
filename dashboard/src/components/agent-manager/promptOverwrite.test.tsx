@@ -19,7 +19,7 @@ import { useAgentManagerController } from "./useAgentManagerController";
 import { useAgentSetupWizardState } from "./AgentSetupWizardModel";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-const agent = { id: "a1", name: "Old", name_ko: "옛", cli_provider: "codex" } as unknown as Agent;
+const agent = { id: "a1", name: "Old", name_ko: "옛", provider: "claude", cli_provider: "codex" } as unknown as Agent;
 
 function renderHookOnce<T>(useHook: () => T): { current: T } {
   const ref = { current: undefined as T };
@@ -61,6 +61,7 @@ const report = (over: object) => ({ ok: false, dry_run: false, created: [], skip
 it("a duplicate dry-run shows the conflict the server nests under setup", async () => {
   api.duplicateAgent.mockResolvedValue({ ok: true, duplicate: true, source_agent_id: "a1", new_agent_id: "a1-copy", setup: report({ dry_run: true, errors: [{ step: "discord", message: "channel already bound", kind: "conflict" }] }) });
   const wizard = renderHookOnce(() => useAgentSetupWizardState({ open: true, mode: "duplicate", sourceAgent: agent, onDone: () => undefined }));
+  expect(wizard.current.draft.provider).toBe("claude");
   await act(() => wizard.current.runPreview());
   expect(wizard.current.preview).toMatchObject({ errors: [{ message: "channel already bound" }] });
 });
@@ -82,5 +83,5 @@ it("a prompt the operator edited is sent, including a deliberate clear", async (
   const controller = editor();
   await act(async () => controller.current.openEditAgent(agent));
   await act(() => controller.current.handleSaveAgent({ ...controller.current.form, prompt_content: "" }));
-  expect(api.updateAgent.mock.calls[0][1]).toMatchObject({ prompt_content: "" });
+  expect(api.updateAgent.mock.calls[0][1]).toMatchObject({ prompt_content: "", cli_provider: "claude" });
 });

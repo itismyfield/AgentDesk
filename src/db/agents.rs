@@ -8,6 +8,8 @@ use crate::domain::provider::ProviderKind;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentChannelBindings {
+    pub selected: Option<ProviderKind>,
+    pub previous: Option<ProviderKind>,
     pub provider: Option<String>,
     pub provider_channels: BTreeMap<String, String>,
     pub discord_channel_id: Option<String>,
@@ -52,7 +54,18 @@ impl AgentChannelBindings {
         }
     }
 
+    pub fn sole_channel(&self) -> Option<&str> {
+        let mut channels = self.channel_values();
+        let first = channels.next()?;
+        channels.all(|id| id == first).then_some(first)
+    }
+
     pub fn bound_parent_channel(&self, provider: &ProviderKind) -> Option<String> {
+        if provider.is_supported()
+            && let Some(channel) = self.sole_channel()
+        {
+            return Some(channel.to_owned());
+        }
         if self.resolved_primary_provider_kind().as_ref() == Some(provider) {
             return self.primary_channel();
         }
@@ -147,6 +160,9 @@ impl AgentChannelBindings {
     }
 
     pub fn resolved_primary_provider_kind(&self) -> Option<ProviderKind> {
+        if let Some(selected) = &self.selected {
+            return Some(selected.clone());
+        }
         if self.retired_provider().is_none()
             && let Some(kind) = self.sole_mapped_provider_kind()
         {
@@ -160,6 +176,9 @@ impl AgentChannelBindings {
     }
 
     pub fn primary_channel(&self) -> Option<String> {
+        if self.selected.is_some() {
+            return self.sole_channel().map(str::to_owned);
+        }
         self.resolved_primary_provider_kind()
             .and_then(|provider| self.provider_specific_channel(&provider))
             .or_else(|| self.legacy_primary_channel())
@@ -176,7 +195,32 @@ impl AgentChannelBindings {
             .filter(|channel| channel != &primary_channel)
     }
 
+    pub fn provider_for_request(
+        &self,
+        requested: Option<&ProviderKind>,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<ProviderKind> {
+        if let Some(requested) = requested.filter(|p| p.is_supported())
+            && self.sole_channel().is_some_and(&matches)
+        {
+            return Some(requested.clone());
+        }
+        self.provider_for_channel(matches)
+    }
+
     pub fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind> {
+        if let Some(selected) = &self.selected
+            && self.sole_channel().is_some_and(&matches)
+        {
+            return Some(selected.clone());
+        }
+        self.configured_provider_for_channel(matches)
+    }
+
+    pub fn configured_provider_for_channel(
+        &self,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<ProviderKind> {
         let legacy = [
             (ProviderKind::Claude, self.discord_channel_cc.as_deref()),
             (ProviderKind::Codex, self.discord_channel_cdx.as_deref()),
@@ -213,7 +257,15 @@ impl AgentChannelBindings {
                 (!channel.is_empty()).then(|| (key.clone(), channel.to_owned()))
             })
             .collect();
+        let choice = |key: &str| {
+            row.try_get::<&str, _>(key)
+                .ok()
+                .and_then(ProviderKind::from_str)
+                .filter(ProviderKind::is_supported)
+        };
         Ok(Self {
+            selected: choice("selected"),
+            previous: choice("previous_provider"),
             provider_channels,
             provider: row.try_get("provider")?,
             discord_channel_id: row.try_get("discord_channel_id")?,
@@ -450,10 +502,23 @@ mod tests {
             );
         }
         channel_ai(&pool, 103, 103, &Claude, Some(&Codex)).await?;
+        let pending = load_agent_channel_bindings_pg(&pool, "solo")
+            .await?
+            .unwrap();
+        assert_eq!(pending.previous, Some(Claude));
+        assert_eq!(pending.selected, Some(Codex));
         finish_switch(&pool, 103, &Claude, &Codex).await?;
         let bound = load_agent_channel_bindings_pg(&pool, "solo")
             .await?
             .unwrap();
+        assert_eq!(bound.previous, None);
+        assert_eq!(bound.provider.as_deref(), Some("claude"));
+        assert_eq!(bound.discord_channel_cc.as_deref(), Some("103"));
+        assert_eq!(
+            bound.configured_provider_for_channel(|id| id == "103"),
+            Some(Claude)
+        );
+        assert_eq!(bound.bound_parent_channel(&Claude).as_deref(), Some("103"));
         assert_eq!(bound.resolved_primary_provider_kind(), Some(Codex));
         assert_eq!(bound.provider_for_channel(|c| c == "103"), Some(Codex));
         assert_eq!(bound.primary_channel().as_deref(), Some("103"));
@@ -470,6 +535,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             sqlx::Row::try_get::<String, _>(&listed, "provider")?,
+            "claude"
+        );
+        assert_eq!(
+            sqlx::Row::try_get::<String, _>(&listed, "cli_provider")?,
             "codex"
         );
         let status =
@@ -545,7 +614,7 @@ use crate::db::postgres::shared_config::Setting;
 pub fn channel_switchable(owners: &[AgentChannelBindings]) -> Option<bool> {
     match owners {
         [] => None,
-        [owner] => Some(owner.all_channels().len() == 1),
+        [owner] => Some(owner.sole_channel().is_some()),
         _ => Some(false),
     }
 }
@@ -952,7 +1021,8 @@ pub async fn retire_transferred(
 macro_rules! agent_ai_join {
     () => {
         " LEFT JOIN LATERAL (
-            SELECT k.scope_key AS channel, CASE WHEN k.setting_name='channel_ai' THEN k.value::jsonb->>'provider' END AS provider
+            SELECT CASE WHEN k.setting_name='channel_ai' THEN k.value::jsonb->>'provider' END AS provider,
+                   CASE WHEN k.setting_name='channel_ai' THEN k.value::jsonb->>'previous' END AS previous_provider
             FROM kv_meta k
             WHERE k.setting_name='channel_ai' AND k.scope_key=(
                 SELECT min(id) FROM (
@@ -973,21 +1043,16 @@ macro_rules! agent_bindings_sql {
     () => {
         concat!(
             "SELECT a.id, a.execution_requirements, a.default_execution_node_id, a.preferred_intake_node_labels,
-                    COALESCE(choice.provider, a.provider) AS provider,
-                    CASE WHEN choice.provider IS NULL THEN a.provider_channels
-                         ELSE jsonb_build_object(choice.provider, choice.channel) END AS provider_channels,
-                    COALESCE(choice.channel, a.discord_channel_id) AS discord_channel_id,
-                    CASE WHEN choice.provider IS NULL THEN a.discord_channel_alt END AS discord_channel_alt,
-                    CASE WHEN choice.provider IS NULL THEN a.discord_channel_cc END AS discord_channel_cc,
-                    CASE WHEN choice.provider IS NULL THEN a.discord_channel_cdx END AS discord_channel_cdx
+                    a.provider, a.provider_channels, a.discord_channel_id, a.discord_channel_alt,
+                    a.discord_channel_cc, a.discord_channel_cdx, choice.provider AS selected, choice.previous_provider
                FROM agents a ",
             agent_ai_join!()
         )
     };
 }
 
-pub const CHANNEL_AGENTS_SQL: &str = concat!("(SELECT agents.*, mapped.provider AS mapped_provider,
-            COALESCE(mapped.provider,
+pub const CHANNEL_AGENTS_SQL: &str = concat!("(SELECT agents.*, COALESCE(selected, mapped.provider) AS mapped_provider,
+            COALESCE(selected, mapped.provider,
                      CASE WHEN $1 IN (discord_channel_cc, discord_channel_id) THEN 'claude'
                           WHEN $1 IN (discord_channel_cdx, discord_channel_alt) THEN 'codex'
                      END) AS channel_provider

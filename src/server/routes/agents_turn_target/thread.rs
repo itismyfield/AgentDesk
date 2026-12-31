@@ -29,10 +29,13 @@ pub(super) async fn resolve(
         .filter(|id| *id != 0)
         .map(ChannelId::new)
         .ok_or_else(forbidden)?;
+    let requested = provider.filter(|_| bindings.sole_channel().is_some());
     let candidates: Vec<_> = bindings
         .all_channels()
         .iter()
-        .filter_map(|bound| resolve_direct_bound_target(bindings, agent, None, Some(bound)).ok())
+        .filter_map(|bound| {
+            resolve_direct_bound_target(bindings, agent, requested, Some(bound)).ok()
+        })
         .filter(|target| target.channel_id != 0)
         .collect();
     if candidates.is_empty() {

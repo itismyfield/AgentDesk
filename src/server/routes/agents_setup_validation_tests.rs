@@ -153,6 +153,68 @@ impl Definitions {
 }
 
 #[tokio::test]
+async fn renaming_a_switched_agent_keeps_its_configured_ai_pg() {
+    use crate::server::routes::agents_turn_target::resolve_agent_turn_target;
+    use crate::services::routines::provider_choice::{AgentProviderChannels, ProviderChoice};
+    use ProviderKind::{Claude, Codex};
+    let agents = Definitions::open("rename switched").await;
+    agents
+        .create(json!({"id": AGENT, "name": "Wizard", "discord_channel_cc": CHANNEL}))
+        .await
+        .unwrap();
+    let mut config = agents.config();
+    let mut channel = config.agents[0].channels.get("claude").unwrap().clone();
+    channel.model = Some("claude-only".into());
+    channel.reasoning_effort = Some("high".into());
+    config.agents[0].channels.insert("claude", channel);
+    crate::config::save_to_path(&agents.path(), &config).unwrap();
+    let id: u64 = CHANNEL.parse().unwrap();
+    crate::db::agents::channel_ai(&agents.pool, id, id, &Claude, Some(&Codex))
+        .await
+        .unwrap();
+    crate::db::agents::finish_switch(&agents.pool, id, &Claude, &Codex)
+        .await
+        .unwrap();
+    let channels = AgentProviderChannels::load(&agents.pool, AGENT)
+        .await
+        .unwrap();
+    for (provider, expected) in [(None, Codex), (Some("claude"), Claude)] {
+        let choice = ProviderChoice {
+            provider: provider.map(str::to_owned),
+            model: None,
+        };
+        let route = channels.route(AGENT, &choice).unwrap();
+        assert_eq!(route.provider, expected);
+        assert_eq!(route.channel, CHANNEL);
+        assert_eq!(
+            channels.registered_parent(id, Some(&expected)),
+            Some((expected.clone(), CHANNEL.into()))
+        );
+        let target = resolve_agent_turn_target(&agents.pool, None, AGENT, provider, None)
+            .await
+            .unwrap();
+        assert_eq!((target.provider, target.channel_id), (expected, id));
+    }
+    let (_, Json(shown)) = agents_crud::get_agent(
+        State(agents.state.clone()),
+        axum::extract::Path(AGENT.to_owned()),
+    )
+    .await
+    .unwrap();
+    let shown = serde_json::to_value(shown).unwrap();
+    assert_eq!(shown["agent"]["cli_provider"], "codex");
+    assert_eq!(shown["agent"]["provider"], "claude");
+    let form = json!({"name": "Renamed", "cli_provider": shown["agent"]["provider"]});
+    agents.patch(AGENT, form).await.unwrap();
+    let saved = agents.config();
+    assert_eq!(saved.agents[0].provider, "claude");
+    let channel = saved.agents[0].channels.get("claude").unwrap();
+    assert_eq!(channel.model.as_deref(), Some("claude-only"));
+    assert_eq!(channel.reasoning_effort.as_deref(), Some("high"));
+    agents.close().await;
+}
+
+#[tokio::test]
 async fn codex_only_registration_and_execution_lookup_agree_pg() {
     use crate::domain::agent_handoff::AgentHandoffChannelKind;
     use crate::services::{chat::handoff::handoff_channel, cluster::agent_execution_node};

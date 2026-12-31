@@ -151,6 +151,58 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
     host.mock
         .add_thread(foreign.get(), expert.parse::<u64>().unwrap());
 
+    use crate::db::agents::{channel_ai, finish_switch};
+    use crate::server::routes::agents_turn_target::resolve_agent_turn_target;
+    use ProviderKind::{Claude, Codex};
+    channel_ai(&host.pool, requester.get(), parent.get(), &Claude, None)
+        .await
+        .unwrap();
+    channel_ai(
+        &host.pool,
+        parent.get(),
+        parent.get(),
+        &Claude,
+        Some(&Codex),
+    )
+    .await
+    .unwrap();
+    let pending = delegation_requester(
+        &host.pool,
+        &host.registry,
+        AGENT,
+        true,
+        Some(&parent.to_string()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(pending.provider, Claude);
+    finish_switch(&host.pool, parent.get(), &Claude, &Codex)
+        .await
+        .unwrap();
+    let target = resolve_agent_turn_target(
+        &host.pool,
+        Some(&host.registry),
+        AGENT,
+        None,
+        Some(&requester.to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(target.provider, Claude);
+    assert_eq!(target.logical_channel(), parent.get());
+    channel_ai(
+        &host.pool,
+        parent.get(),
+        parent.get(),
+        &Codex,
+        Some(&Claude),
+    )
+    .await
+    .unwrap();
+    finish_switch(&host.pool, parent.get(), &Codex, &Claude)
+        .await
+        .unwrap();
     let parent_id = discord_turn_id(parent.get(), parent.get() + 10);
     let requester_id = discord_turn_id(requester.get(), requester.get() + 10);
     let other_id = discord_turn_id(other.get(), other.get() + 10);

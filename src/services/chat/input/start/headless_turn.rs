@@ -186,11 +186,29 @@ pub async fn start_reserved_headless_turn_admitted(
         && let Some(bound) = crate::db::agents::load_agent_channel_bindings_pg(pool, &role.role_id)
             .await
             .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
-        && bound.all_channels().len() == 1
-        && let Some(selected) =
-            bound.provider_for_channel(|id| id == target_channel.get().to_string())
+        && bound
+            .sole_channel()
+            .is_some_and(|id| crate::config::channel_snowflake(id) == Some(target_channel.get()))
     {
-        provider = selected;
+        let switching = if target_channel == channel_id {
+            bound.previous.is_some()
+        } else {
+            crate::db::agents::channel_selection(pool, channel_id.get())
+                .await
+                .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
+                .is_some_and(|(_, previous)| previous.is_some())
+        };
+        if switching {
+            if let Some(owner) = owner.take() {
+                owner.hold_before_submit("provider_switch_pending").await;
+            }
+            return Err(HeadlessTurnStartError::Conflict(
+                "provider_switch_pending".into(),
+            ));
+        }
+        if shared.provider.is_supported() {
+            provider = shared.provider.clone();
+        }
     }
     if provider != shared.provider {
         return Err(reject(

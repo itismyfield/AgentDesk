@@ -60,7 +60,9 @@ impl HealthRegistry {
         let mut active = None;
         for binding in bindings.all_channels() {
             let id = resolve(&binding)?;
-            let provider = bindings.provider_for_channel(|other| resolve(other) == Some(id))?;
+            let provider = bindings.provider_for_request(bindings.previous.as_ref(), |other| {
+                resolve(other) == Some(id)
+            })?;
             let channel = ChannelId::new(id);
             let shared = resolve_direct_channel_shared(self, channel, &provider)
                 .await
@@ -301,6 +303,20 @@ mod direct_channel_candidate_tests {
                 expected
             );
         }
+        use crate::domain::provider::ProviderKind;
+        let switching = crate::db::agents::AgentChannelBindings {
+            discord_channel_cc: Some("41".into()),
+            selected: Some(ProviderKind::Codex),
+            previous: Some(ProviderKind::Claude),
+            ..Default::default()
+        };
+        assert_eq!(
+            registry
+                .active_turn_id_for_agent_channels(&switching)
+                .await
+                .as_deref(),
+            Some("discord:41:7")
+        );
     }
 
     #[tokio::test]

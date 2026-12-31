@@ -715,7 +715,7 @@ async fn db_planned_status(
         .values()
         .any(|id| id == &ctx.channel_id)
     {
-        bindings.provider_for_channel(|id| id == ctx.channel_id)
+        bindings.configured_provider_for_channel(|id| id == ctx.channel_id)
             == ProviderKind::from_str(&ctx.provider)
     } else {
         bindings.provider.as_deref().unwrap_or("claude") == ctx.provider
