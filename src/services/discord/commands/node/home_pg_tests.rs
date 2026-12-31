@@ -1880,8 +1880,9 @@ mod movement_tests {
         let parent = 7930729_u64;
         let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[]);
         config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = socket.local_addr().unwrap();
         let _allow = loopback_seam::allow_loopback_for_test(address);
         peer(&mut config, &pool, B, &format!("http://{address}")).await;
         let _hosts = force_config_for_test(&config);
@@ -1906,6 +1907,7 @@ mod movement_tests {
         let router = receiver(config, &shared, parent).await;
         let blocked = pick.operation;
         let malformed = Uuid::new_v4();
+        let late = Uuid::new_v4();
         let handler = move |request: Request, next: Next| async move {
             let op = request.headers().get("x-agentdesk-node-operation").cloned();
             if op
@@ -1924,14 +1926,31 @@ mod movement_tests {
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(body["idle_family"], json!([parent]));
             let mut reply = Json(json!({"Ok":[null]})).into_response();
-            if op.unwrap() == malformed.to_string().as_str() {
+            let op = op.unwrap();
+            if op == malformed.to_string().as_str() {
                 reply
                     .headers_mut()
                     .insert("x-agentdesk-node-deliveries", "invalid".parse().unwrap());
+            } else {
+                let delay = if op == late.to_string().as_str() {
+                    22
+                } else {
+                    11
+                };
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_secs(delay)).await;
+                tokio::time::resume();
             }
             reply
         };
         let app = Router::new().nest("/api", router).layer(from_fn(handler));
+        let mut cleared = false;
+        let refused = movement::apply(runtime, &pick, None, false, &mut cleared)
+            .await
+            .unwrap_err();
+        let at = refused.downcast_ref::<IdleBlock>().unwrap();
+        assert!(!at.partial && at.reason == "offline", "{at}");
+        let listener = socket.listen(128).unwrap();
         let server = tokio::spawn(async move {
             axum::serve(
                 listener,
@@ -1940,7 +1959,6 @@ mod movement_tests {
             .await
             .unwrap()
         });
-        let mut cleared = false;
         let refused = movement::apply(runtime, &pick, None, false, &mut cleared)
             .await
             .unwrap_err();
@@ -1963,6 +1981,13 @@ mod movement_tests {
             .unwrap_err();
         let at = refused.downcast_ref::<IdleBlock>().unwrap();
         assert!(at.partial && at.reason == "clear_failed", "{at}");
+        placement(&pool, &pick, parent, B).await;
+        pick.operation = late;
+        let refused = movement::apply(runtime, &pick, None, false, &mut cleared)
+            .await
+            .unwrap_err();
+        let at = refused.downcast_ref::<IdleBlock>().unwrap();
+        assert!(at.partial && at.reason == "unknown_result", "{at}");
         placement(&pool, &pick, parent, B).await;
         pick.operation = Uuid::new_v4();
         let result = movement::apply(runtime, &pick, None, false, &mut cleared).await;
