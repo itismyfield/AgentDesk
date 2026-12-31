@@ -63,7 +63,7 @@ function Status({ title, message }: End) {
   );
 }
 
-function Bar({ children }: { children?: ReactNode }) {
+function Bar({ children, remote }: { children?: ReactNode; remote?: boolean }) {
   const [top, setTop] = useState(() => window.visualViewport?.offsetTop ?? 0);
   useEffect(() => {
     const visible = window.visualViewport;
@@ -79,8 +79,8 @@ function Bar({ children }: { children?: ReactNode }) {
   return (
     <header style={{ top }}>
       <div>
-        <h1>도움 요청</h1>
-        <span>발급 후 10분 유효</span>
+        <h1>{remote ? say("도움 요청", "Help request") : "도움 요청"}</h1>
+        {!remote && <span>발급 후 10분 유효</span>}
       </div>
       {children}
     </header>
@@ -393,7 +393,7 @@ function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
   );
   if (blocked) return (
     <main className="handoff">
-      <Bar><button onClick={() => reopen.current()}>{say("화면 열기", "Open screen")}</button></Bar>
+      <Bar remote><button onClick={() => reopen.current()}>{say("화면 열기", "Open screen")}</button></Bar>
       <Status title={say("화면을 열지 못했어요", "Could not open the screen")} message={blocked} />
     </main>
   );

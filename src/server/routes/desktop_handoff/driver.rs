@@ -16,6 +16,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use super::capture::CaptureBackend;
 use super::error::HandoffError::{self, Remote, Unavailable};
 use super::error::{Reply, remote_error};
+use crate::services::platform::binary_resolver::runtime_command;
 
 pub(super) struct Desktop {
     pub driver_bin: Arc<PathBuf>,
@@ -130,11 +131,17 @@ impl Desktop {
                 "Could not read the ego lite task space.",
             )
         };
-        let name = format!("ego-browser{}", std::env::consts::EXE_SUFFIX);
+        let beside = self.driver_bin.with_file_name("ego-browser");
+        let program = if cfg!(unix) && beside.is_file() {
+            beside.into_os_string()
+        } else {
+            "ego-browser".into()
+        };
         let life = PLATE_LIFE.as_millis();
         let want = json!(space);
-        let script = format!("const want = {want}, open = {open}, life = {life};\n{SPACE_JS}");
-        let mut command = Command::new(self.driver_bin.with_file_name(name));
+        let script = format!("const want = {want}, open = {open}, life = {life};\n{SPACE_JS}")
+            .replace('\n', " ");
+        let mut command = Command::from(runtime_command(program).map_err(|_| unread())?);
         command.args(["nodejs", "-e", &script]).kill_on_drop(true);
         let output = timeout(Duration::from_secs(8), command.output()).await;
         let output = output.ok().and_then(Result::ok).ok_or_else(unread)?;
@@ -188,11 +195,16 @@ impl Desktop {
                 if seen.share >= 0.25 {
                     return Ok(());
                 }
-                let target = if seen.share >= 0.003 {
-                    (!std::mem::replace(&mut tapped, true)).then_some(seen.center)
-                } else if !named && let Some(spot) = lone_name(&view, name, others) {
-                    named = true;
-                    Some(spot)
+                let small = seen.share >= 0.003;
+                let row = if small || named {
+                    None
+                } else {
+                    lone_name(&view, name, others)
+                };
+                let target = if small {
+                    (!tapped).then_some(seen.center)
+                } else if row.is_some() {
+                    row
                 } else if last_click.is_none_or(|at| at.elapsed() >= 3 * SECOND) {
                     space_list_button(&view)
                 } else {
@@ -203,7 +215,9 @@ impl Desktop {
                     click["x"] = json!(x);
                     click["y"] = json!(y);
                     click["delivery_mode"] = json!("background");
-                    let _ = call(&self.driver_bin, "click", click).await;
+                    let clicked = call(&self.driver_bin, "click", click).await.is_ok();
+                    tapped |= clicked && small;
+                    named |= clicked && row.is_some();
                     last_click = Some(Instant::now());
                 }
             }
@@ -582,7 +596,7 @@ impl Desktop {
         for (other, frame) in current.as_object()? {
             if other != &key && !frame["pid"].is_null() && overlaps(frame, &current["display"]) {
                 let mut frame = frame.clone();
-                frame["x"] = json!(40);
+                frame["x"] = json!(0);
                 frame["y"] = json!(40);
                 self.put(&frame).await;
             }
@@ -667,23 +681,26 @@ else {
   const delegated = rows[0].ownership === "agentDelegatedToUser";
   if (open || !delegated) {
     const task = await (delegated ? takeOverTaskSpace : useTaskSpace)(want.name);
-    const labelled = async () => (await task.tabs()).filter((tab) => tab.label === want.tab);
-    if ((await labelled()).length !== 1) fault = "tab";
-    if (open && !fault) {
-      await task.page(want.tab).cdp("Page.bringToFront");
-      if (!(await labelled())[0]?.active) fault = "tab";
+    try {
+      const labelled = async () => (await task.tabs()).filter((tab) => tab.label === want.tab);
+      if ((await labelled()).length !== 1) fault = "tab";
+      if (open && !fault) {
+        await task.page(want.tab).cdp("Page.bringToFront");
+        if (!(await labelled())[0]?.active) fault = "tab";
+      }
+      if (open && !fault) {
+        await task.page(want.tab).evaluate((life) => {
+          const plate = document.createElement("div");
+          plate.popover = "manual";
+          plate.style.cssText = "all:initial;display:block;position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;background:#ff00c8;forced-color-adjust:none";
+          document.documentElement.append(plate);
+          plate.showPopover();
+          setTimeout(() => plate.remove(), life);
+        }, life);
+      }
+    } finally {
+      if (open && (delegated || !fault)) await task.handOff();
     }
-    if (open && !fault) {
-      await task.page(want.tab).evaluate((life) => {
-        const plate = document.createElement("div");
-        plate.popover = "manual";
-        plate.style.cssText = "all:initial;display:block;position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;background:#ff00c8;forced-color-adjust:none";
-        document.documentElement.append(plate);
-        plate.showPopover();
-        setTimeout(() => plate.remove(), life);
-      }, life);
-    }
-    if (open) await task.handOff();
   }
 }
 console.log("adk:" + JSON.stringify({ id: rows[0]?.id ?? null, fault, others }));
@@ -696,7 +713,12 @@ fn places(view: &Value, wanted: impl Fn(&str) -> bool) -> Vec<Value> {
         .iter()
         .filter_map(|key| view[*key].as_array())
         .flatten()
-        .filter(|row| !matches!(row["role"].as_str(), Some("AXWindow" | "AXWebArea")))
+        .filter(|row| {
+            !matches!(
+                row["role"].as_str(),
+                Some("AXWindow" | "AXWebArea" | "Window" | "Document")
+            )
+        })
         .filter(|row| {
             ["label", "title", "value", "description"]
                 .iter()
