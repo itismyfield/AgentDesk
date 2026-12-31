@@ -56,8 +56,18 @@ export function config(env: NodeJS.ProcessEnv) {
     ? { subject: get('WORK_SUBJECT'), client: get('WORK_CLIENT'), token: get('WORK_TOKEN') }
     : undefined
   if (work) demand(work.client !== dotClient && work.subject !== get('OWNER') && /^[!-~]{32,}$/.test(work.token) && work.token !== env.ADK_MAILBOX_PUBLISH_TOKEN)
-  const pulls = ['pickle', 'pickle-b', 'muse'].map(name => {
-    const variable = 'ADK_MAILBOX_' + name.toUpperCase().replace('-', '_')
+  const accounts = new Set(['pickle', 'pickle-b', 'muse'])
+  for (const variable of Object.keys(env)) {
+    if (!variable.startsWith('ADK_MAILBOX_') || !variable.endsWith('_PULL')) continue
+    const raw = variable.slice('ADK_MAILBOX_'.length, -'_PULL'.length)
+    demand(/^[A-Z][A-Z0-9_]{0,63}$/.test(raw))
+    const name = raw.toLowerCase().replaceAll('_', '-')
+    demand(name !== service.replaceAll('_', '-') &&
+      (accounts.has(name) || !/^(dot|grok(bot)?|pickleb?|muse)$/.test(name.replaceAll('-', ''))))
+    accounts.add(name)
+  }
+  const pulls = [...accounts].map(name => {
+    const variable = 'ADK_MAILBOX_' + name.toUpperCase().replaceAll('-', '_')
     const enabled = env[variable + '_PULL'] === '1'
     const publishToken = env[variable + '_PUBLISH_TOKEN']
     if (publishToken !== undefined) demand(/^[!-~]{32,}$/.test(publishToken))

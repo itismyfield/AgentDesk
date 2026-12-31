@@ -97,8 +97,9 @@ async function agentField(cfg: Config, principal: string) {
     }
   } catch {}
 }
+const pickupSecret = /(?:pickle|muse)_[0-9a-f]{64}/
 function privateText(cfg: Config, text: string) {
-  return /(?:pickle|muse)_[0-9a-f]{64}/.test(text) ||
+  return pickupSecret.test(text) ||
     [cfg.work?.token, cfg.publishToken, cfg.clientSecret, ...cfg.pulls.map(p => p.publishToken)]
       .some(value => value && text.includes(value))
 }
@@ -252,7 +253,7 @@ function authorizer(cfg: Config, hooks: Hooks) {
   let verifiedDot: { key: string; until: number } | undefined
   return async (req: IncomingMessage): Promise<Grant | number> => {
     const token = /^Bearer ([^\s,]{1,8192})$/i.exec(req.headers.authorization ?? '')?.[1]
-    if (!token || /^pickle_[a-f0-9]{64}$/.test(token)) return 401
+    if (!token || pickupSecret.test(token)) return 401
     const key = createHash('sha256').update(token).digest('hex')
     const cached = rejected.get(key)
     if (cached && cached.until > hooks.now()) return cached.status
@@ -312,11 +313,20 @@ async function json(req: IncomingMessage) {
   return JSON.parse(await bytes(req, 65536))
 }
 
-function pickupHash(path: string) {
-  try {
-    const hex = readFileSync(path, 'utf8').trim()
-    if (/^[a-f0-9]{64}$/.test(hex)) return Buffer.from(hex, 'hex')
-  } catch {}
+function pickupKeys(mail: Mailbox) {
+  return [...mail.s.pickups].flatMap(([owner, profile]) => {
+    if (!profile.enabled) return []
+    try {
+      const hex = readFileSync(profile.path, 'utf8').trim()
+      if (/^[a-f0-9]{64}$/.test(hex)) return [{ owner, profile, hash: Buffer.from(hex, 'hex') }]
+    } catch {}
+    return []
+  })
+}
+
+function identify(entries: ReturnType<typeof pickupKeys>, hash: Buffer) {
+  const matches = entries.filter(p => timingSafeEqual(p.hash, hash))
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 const readOnly = '찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다'
@@ -326,39 +336,34 @@ const pickupReply = read.extend({
 
 const notice = z.object({ publication_id: z.uuid(), text: pickupReply.shape.text }).strict()
 
-function pickupRoutes(mail: Mailbox, route: 'pickle' | 'muse') {
-  const accounts = [...mail.s.pickups].filter(([, p]) => p.enabled && (p.service === 'muse') === (route === 'muse'))
-  const format = route === 'muse' ? /^Muse (muse_[a-f0-9]{64})$/ : /^Pickle (pickle_[a-f0-9]{64})$/
-  const available = () => accounts.flatMap(([owner, profile]) => {
-    const hash = pickupHash(profile.path)
-    return hash ? [{ owner, profile, hash }] : []
-  })
-  let failures = 0, reset = 0
-  return async (req: IncomingMessage, res: ServerResponse) => {
+function pickupRoutes(mail: Mailbox) {
+  const routes = {
+    pickle: { format: /^Pickle (pickle_[a-f0-9]{64})$/, failures: 0, reset: 0 },
+    muse: { format: /^Muse (muse_[a-f0-9]{64})$/, failures: 0, reset: 0 },
+  }
+  return async (req: IncomingMessage, res: ServerResponse, route: string, action: string) => {
+    const rule = route === 'muse' ? routes.muse : routes.pickle
     const now = mail.hooks.now()
-    if (now >= reset) {
-      failures = 0
-      reset = now + 60000
+    if (now >= rule.reset) {
+      rule.failures = 0
+      rule.reset = now + 60000
     }
-    if (failures >= 8) return end(res, 429)
-    const current = available()
-    if (!current.length) return end(res, 404)
+    if (rule.failures >= 8) return end(res, 429)
+    const current = pickupKeys(mail)
+    const onRoute = (p: typeof current[number]) => (p.profile.service === 'muse') === (route === 'muse')
+    if (!current.some(onRoute)) return end(res, 404)
     if (req.method !== 'POST') return end(res, 405)
-    const key = format.exec(req.headers.authorization ?? '')?.[1]
+    const key = rule.format.exec(req.headers.authorization ?? '')?.[1]
     const hash = createHash('sha256').update(key ?? '').digest()
-    const identify = (entries: typeof current) => {
-      const matches = entries.filter(p => timingSafeEqual(p.hash, hash))
-      return matches.length === 1 ? matches[0] : undefined
-    }
-    const account = identify(current)
-    if (!key || !account) {
-      failures++
+    const account = identify(current, hash)
+    if (!key || !account || !onRoute(account)) {
+      rule.failures++
       return end(res, 401)
     }
     const { owner, profile } = account
     const body = await json(req).catch(() => null)
-    const authorized = () => identify(available())?.owner === owner
-    if (req.url === '/' + route + '/pull') {
+    const authorized = () => identify(pickupKeys(mail), hash)?.owner === owner
+    if (action === 'pull') {
       if (!z.object({}).strict().safeParse(body).success) return end(res, 400)
       if (!authorized()) return end(res, 404)
       const task = mail.s.pull(mail.hooks.now(), owner)
@@ -366,7 +371,7 @@ function pickupRoutes(mail: Mailbox, route: 'pickle' | 'muse') {
       mail.kick()
       return end(res, 200, { request_id: task.request_id, text: task.direct ? task.text : readOnly + '\n' + task.text })
     }
-    const publish = req.url === '/' + route + '/publish'
+    const publish = action === 'publish'
     if (publish && !profile.publishToken) return end(res, 404)
     const parsed = (publish ? notice : pickupReply).safeParse(body)
     if (!parsed.success || privateText(mail.s.cfg, parsed.data.text)) return end(res, 400)
@@ -382,7 +387,7 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
   const verify = authorizer(cfg, hooks)
   const mail = new Mailbox(new Store(cfg), hooks),
     u = new URL(cfg.resource)
-  const pickle = pickupRoutes(mail, 'pickle'), muse = pickupRoutes(mail, 'muse')
+  const pickup = pickupRoutes(mail)
   const metadata = '/.well-known/oauth-protected-resource/mcp'
   async function handle(priv: boolean, req: IncomingMessage, res: ServerResponse) {
     try {
@@ -401,8 +406,8 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
       } else {
         if (![cfg.mcp.host, u.host].includes(h.host ?? '') || ('origin' in h && h.origin !== u.origin))
           return end(res, 403)
-        if (/^\/pickle\/(pull|reply|publish)$/.test(req.url ?? '')) return await pickle(req, res)
-        if (/^\/muse\/(pull|reply|publish)$/.test(req.url ?? '')) return await muse(req, res)
+        const route = /^\/(pickle|muse)\/(pull|reply|publish)$/.exec(req.url ?? '')
+        if (route) return await pickup(req, res, route[1], route[2])
         if (req.url === metadata || req.url === '/.well-known/oauth-protected-resource') {
           return req.method === 'GET'
             ? end(res, 200, {
@@ -427,10 +432,15 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
         } catch {
           return end(res, 400)
         }
+        if (privateText(cfg, p.text)) return end(res, 400)
         const profile = cfg.pulls.find(account => account.service === p.service)
         const direct = h['x-mailbox-direct']
         if (direct !== undefined && (direct !== '1' || !profile)) return end(res, 400)
-        if (profile && (!profile.enabled || !pickupHash(profile.path))) return end(res, 403)
+        if (profile) {
+          const entries = pickupKeys(mail)
+          const account = entries.find(a => a.profile === profile)
+          if (!account || !identify(entries, account.hash)) return end(res, 403)
+        } else if (h['x-mailbox-deadline-ms'] !== undefined) return end(res, 403)
         const status = profile
           ? mail.s.register(p.request_id, p.service, p.text, hooks.now(), undefined, Number(h['x-mailbox-deadline-ms']), direct === '1')
           : await mail.events.register(p.request_id, p.service, p.text)
