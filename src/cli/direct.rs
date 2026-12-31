@@ -621,23 +621,29 @@ pub(crate) async fn cmd_discord_category_create(
     create_discord_channel(&state, name, None, None, None, guild_id_override).await
 }
 
-pub(crate) async fn cmd_discord_channel_create(
-    name: &str,
-    kind: super::discord_channel_create::ChannelKind,
-    category_id: Option<&str>,
-    topic: Option<&str>,
-    guild_id_override: Option<&str>,
-) -> Result<(), String> {
+pub(crate) enum ChannelAction<'a> {
+    Create {
+        name: &'a str,
+        kind: super::discord_channel_create::ChannelKind,
+        category_id: Option<&'a str>,
+        topic: Option<&'a str>,
+        guild_id: Option<&'a str>,
+    },
+    Topic(u64, &'a str),
+}
+
+pub(crate) async fn cmd_discord_channel_create(action: ChannelAction<'_>) -> Result<(), String> {
     let state = build_app_state(true).await?;
-    create_discord_channel(
-        &state,
-        name,
-        Some(kind),
-        category_id,
-        topic,
-        guild_id_override,
-    )
-    .await
+    match action {
+        ChannelAction::Create {
+            name,
+            kind,
+            category_id,
+            topic,
+            guild_id,
+        } => create_discord_channel(&state, name, Some(kind), category_id, topic, guild_id).await,
+        ChannelAction::Topic(id, topic) => update_channel_topic(&state, id, topic).await,
+    }
 }
 
 async fn create_discord_channel(
@@ -714,10 +720,9 @@ async fn create_discord_channel(
     Ok(())
 }
 
-pub(crate) async fn cmd_discord_channel_topic(id: u64, topic: &str) -> Result<(), String> {
-    let state = build_app_state(true).await?;
-    let guild = resolve_guild_id(&state, None)?;
-    let http = command_http_for_cli(&state).await?;
+async fn update_channel_topic(state: &AppState, id: u64, topic: &str) -> Result<(), String> {
+    let guild = resolve_guild_id(state, None)?;
+    let http = command_http_for_cli(state).await?;
     let channel = poise::serenity_prelude::ChannelId::new(id);
     let read = || async {
         http.get_channel(channel)
