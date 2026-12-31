@@ -884,7 +884,9 @@ mod tests {
         isolated(|| {
             let fixture = Fixture::new();
             fixture.write(
-                "remote_agents: {bindings: [{channel_id: 789, ingress_bot_user_id: 1, service: pilot}]}",
+                "remote_agents:
+  mailbox: {home_node: single-node, register: '127.0.0.1:1', replies: '127.0.0.1:2'}
+  bindings: [{channel_id: 789, ingress_bot_user_id: 1, service: pilot}]",
             );
             let query = MessagesQuery {
                 limit: None,
