@@ -28,7 +28,28 @@ impl<E: Effects> Supervisor<E> {
     ) {
         #[cfg(unix)]
         self.quiet_unbound.forget(channel);
-        let answer = read(self.effects.presence_pool(), &owner, channel).await;
+        let pool = self.effects.presence_pool();
+        let mut answer = read(pool, &owner, channel).await;
+        if answer.reason == "owner_presence_unknown"
+            && let Some(pool) = pool
+        {
+            use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
+            use crate::services::chat::session_canonical_identity::lookup_hosted;
+            let scope = self.effects.notice_scope(channel);
+            let current = lookup_hosted(
+                pool,
+                &scope.token_hash,
+                &scope.provider,
+                &channel.to_string(),
+            )
+            .await;
+            if let HostedLookup::Found(row) = current
+                && let Some(record) = row.disconnected_managed()
+                && record.owner.owner_node == owner
+            {
+                answer = observed(Activity::Idle, "idle");
+            }
+        }
         let waiting = self.effects.mailbox(channel).await;
         if !self.effects.supervises(channel)
             || self.effects.remote_owner(channel).as_ref() != Some(&owner)
