@@ -1388,34 +1388,22 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
         let picker = rig.invoke(&data, "model", None).await;
         let card = &picker["replies"][0]["data"];
         let rows = card["components"].as_array().unwrap();
-        assert_eq!(rows.len(), 4);
-        for provider in ["claude", "codex", "antigravity"] {
-            let id = format!(
-                "agentdesk:model-picker:{}:{provider}",
+        assert_eq!(rows.len(), 2);
+        let menu = &rows[0]["components"][0];
+        assert_eq!(
+            menu["custom_id"],
+            format!(
+                "agentdesk:model-picker:{}:antigravity",
                 discord_mock::CHANNEL_ID
-            );
-            let row = rows
-                .iter()
-                .find(|row| row["components"][0]["custom_id"] == id)
-                .unwrap_or_else(|| panic!("missing {id}"));
-            let menus = row["components"].as_array().unwrap();
-            assert_eq!(menus.len(), 1);
-            let options: Vec<_> = menus[0]["options"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|option| option["value"].as_str().unwrap())
-                .collect();
-            assert!(!options.is_empty());
-            assert!(
-                options
-                    .iter()
-                    .all(|model| !model.is_empty() && !model.contains('|'))
-            );
-            if provider == "antigravity" {
-                assert_eq!(options, ids);
-            }
-        }
+            )
+        );
+        let options: Vec<_> = menu["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|option| option["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(options, ids);
 
         let neon = with_default(&["low", "high", "xhigh"]);
         assert_eq!(rig.effort_choices(&data, "").await, neon, "opening model");

@@ -314,7 +314,6 @@ pub(super) fn load_existing_completion_for_request(
 pub(super) fn validate_unique_resolved_channels(
     resolved_channels: &[ResolvedChannelMapping],
 ) -> Result<(), String> {
-    super::validate_unique_roles(resolved_channels.iter().map(|c| c.role_id.as_str()))?;
     let mut seen_channel_ids = std::collections::BTreeMap::new();
 
     for mapping in resolved_channels {

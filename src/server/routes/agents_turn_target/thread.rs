@@ -58,6 +58,18 @@ pub(super) async fn resolve(
     let mut unread = false;
     for (candidate, read) in candidates.into_iter().zip(reads) {
         let Ok((parent, runtime)) = read else {
+            if requested.is_some()
+                && !registry
+                    .provider_runtimes()
+                    .await
+                    .iter()
+                    .any(|bot| bot.provider == candidate.provider)
+            {
+                return Err(target_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "provider override does not match channel binding",
+                ));
+            }
             unread = true;
             continue;
         };

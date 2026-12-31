@@ -2096,10 +2096,7 @@ async fn imessage_deleted_thread_retries_only_unverified_reads_pg() {
         "agent":"personal","provider":"codex","channel_id":"701"}});
     accept(&state, &cfg, &changed).await.unwrap();
     let row = read_obligation(&pool, "changed").await.unwrap().unwrap();
-    assert_eq!(
-        row.admission_result.unwrap()["target"]["provider"],
-        "claude"
-    );
+    assert_eq!(row.admission_result.unwrap()["target"]["provider"], "codex");
     for id in ["deleted-thread", "withdrawn"] {
         let withdrawal = json!({"guid":id,"person":7,"retracted":true});
         accept(&state, &cfg, &withdrawal).await.unwrap();

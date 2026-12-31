@@ -89,12 +89,14 @@ pub fn origin_channels(
         Some(worker) if worker.own_thread => Vec::new(),
         _ => bindings.all_channels(),
     };
+    let fixed = bindings.sole_channel().is_none().then_some(bindings);
     let bound = bound.iter().filter_map(|c| resolve_channel(c));
     bound
         .chain(delegated.map(|worker| worker.id))
         .filter(|id| seen.insert(*id))
         .flat_map(|channel_id| {
-            let named = bindings.provider_for_channel(|c| resolve_channel(c) == Some(channel_id));
+            let named = fixed
+                .and_then(|b| b.provider_for_channel(|c| resolve_channel(c) == Some(channel_id)));
             let providers = named.map_or_else(|| vec![Claude, Codex, Antigravity], |p| vec![p]);
             providers.into_iter().map(move |provider| OriginChannel {
                 provider: provider.as_str().to_string(),
