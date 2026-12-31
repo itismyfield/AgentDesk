@@ -85,6 +85,24 @@ impl RemoteBinding {
         })
     }
 
+    pub fn publication_scope(&self) -> String {
+        match &self.grok_agent {
+            Some(agent) => {
+                let bot = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, agent.as_bytes());
+                format!("{}:{bot}", self.service)
+            }
+            None => self.service.clone(),
+        }
+    }
+
+    pub fn publication_target(&self) -> Option<Publication> {
+        self.publication.as_ref().map(|target| Publication {
+            channel_id: self.channel_id,
+            guild_id: target.guild_id,
+            reply_bot_user_id: target.reply_bot_user_id,
+        })
+    }
+
     fn validate_target(&self, owner: Option<u64>) -> Result<()> {
         let service = self.service.as_str();
         ensure!(
@@ -126,11 +144,11 @@ impl RemoteBinding {
         );
         if let Some(target) = &self.publication {
             ensure!(
-                self.pickup()
+                self.personal()
                     && target.guild_id != 0
                     && target.reply_bot_user_id != 0
                     && target.reply_bot_user_id != self.ingress_bot_user_id,
-                "invalid pickup publication"
+                "invalid personal channel publication"
             );
         }
         Ok(())
@@ -279,18 +297,29 @@ pub fn binding(channel: u64) -> Option<&'static RemoteBinding> {
         .find(|binding| binding.channel_id == channel)
 }
 
-pub fn publication(service: &str) -> Option<Publication> {
+pub fn publication(scope: &str) -> Option<Publication> {
     let config = &BOOT.get()?.config;
-    if service == CALLABLE_SERVICE {
+    if scope == CALLABLE_SERVICE {
         return config.publication.clone();
     }
-    let binding = config.bindings.iter().find(|b| b.service == service)?;
-    let target = binding.publication.as_ref()?;
-    Some(Publication {
-        channel_id: binding.channel_id,
-        guild_id: target.guild_id,
-        reply_bot_user_id: target.reply_bot_user_id,
-    })
+    config
+        .bindings
+        .iter()
+        .find(|b| b.publication_scope() == scope)?
+        .publication_target()
+}
+
+pub(crate) fn grokbot_publications() -> Vec<(&'static str, String, Publication)> {
+    let bindings = BOOT.get().map(|boot| boot.config.bindings.as_slice());
+    bindings
+        .unwrap_or_default()
+        .iter()
+        .filter(|b| b.service == "grokbot")
+        .filter_map(|b| {
+            let agent = b.grok_agent.as_deref()?;
+            Some((agent, b.publication_scope(), b.publication_target()?))
+        })
+        .collect()
 }
 
 pub fn mailbox() -> Option<&'static Mailbox> {
@@ -331,7 +360,8 @@ mod tests {
         };
         let mut bindings = json!([
             {"channel_id":1,"ingress_bot_user_id":6,"reply_bot":"grokbot","service":"grokbot","grok_agent":"a"},
-            {"channel_id":2,"ingress_bot_user_id":6,"reply_bot":"grokbot","service":"grokbot","grok_agent":"b"},
+            {"channel_id":2,"ingress_bot_user_id":6,"reply_bot":"grokbot","service":"grokbot","grok_agent":"b",
+             "publication":{"guild_id":9,"reply_bot_user_id":10}},
             {"channel_id":3,"ingress_bot_user_id":6,"reply_bot":"pickle","service":"pickle"},
             {"channel_id":4,"ingress_bot_user_id":6,"reply_bot":"pickle","service":"pickle-b","writer_user_id":8},
             {"channel_id":5,"ingress_bot_user_id":6,"reply_bot":"muse","service":"muse",
@@ -347,6 +377,10 @@ mod tests {
         config.validate(false, owner).unwrap();
         assert!(config.may_call("reader", "field-notes-2"));
         assert!(!config.may_call("other", "field-notes-2"));
+        let grok = &config.bindings[..2];
+        assert_ne!(grok[0].publication_scope(), grok[1].publication_scope());
+        assert!(grok[0].publication_target().is_none());
+        assert_eq!(grok[1].publication_target().unwrap().channel_id, 2);
         for (i, b) in config.bindings.iter().enumerate() {
             assert!(b.personal());
             assert_eq!(b.admits_writer(7, owner), !matches!(i, 3 | 6));
@@ -374,7 +408,11 @@ mod tests {
             (5, "service", json!("observer")),
             (5, "writer_user_id", json!(0)),
             (5, "reply_bot", json!(null)),
-            (1, "publication", bindings[4]["publication"].clone()),
+            (
+                1,
+                "publication",
+                json!({"guild_id":9,"reply_bot_user_id":6}),
+            ),
         ] {
             let original = bindings[i][key].take();
             bindings[i][key] = value;

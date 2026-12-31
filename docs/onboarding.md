@@ -216,7 +216,7 @@ Claude와 Codex에 서로 다른 임의의 낱말을 하나씩 저장하게 했�
 
 ## Windows ACP and runner join
 
-Windows 실행 노드는 직접 중계 실행과 노드 배정 지원이 모두 포함된 배포본에서 준비한다. [README의 Windows 해시 검사](../README.md#windows-and-linux-native-runtime)를 따른다. 공개 릴리스가 없으면 운영자가 같은 커밋의 Release 워크플로를 `publish=false`로 실행해 성공한 `agentdesk-x86_64-pc-windows-msvc` 산출물의 ZIP과 대응하는 `.sha256` 파일을 준비한다. 공개 릴리스의 `checksums.txt` 대신 그 파일에서 한 개의 정확한 ZIP 이름과 SHA-256 값을 대조한다. 산출물은 14일 보관되므로 만료됐거나 커밋이 다르면 다시 준비한다.
+Windows 실행 노드는 직접 중계 실행과 노드 배정 지원이 모두 포함된 배포본에서 준비한다. [Windows 압축 파일의 해시 검사](native-installation.md#verify-a-windows-archive)를 따른다. 공개 릴리스가 없으면 운영자가 같은 커밋의 Release 워크플로를 `publish=false`로 실행해 성공한 `agentdesk-x86_64-pc-windows-msvc` 산출물의 ZIP과 대응하는 `.sha256` 파일을 준비한다. 공개 릴리스의 `checksums.txt` 대신 그 파일에서 한 개의 정확한 ZIP 이름과 SHA-256 값을 대조한다. 산출물은 14일 보관되므로 만료됐거나 커밋이 다르면 다시 준비한다.
 
 WSL이나 별도 터미널 엔진을 설치하지 않는다. 자동 기동에 쓸 Windows 계정으로 Node.js 22 이상과 세 제공자 CLI를 설치한다. 새 PowerShell 창에서 `where.exe node`, `where.exe npm`, `where.exe claude`, `where.exe codex`, `where.exe agy`를 차례로 실행해 Windows 실행 경로를 확인한다. 설치했는데도 찾지 못하면 사용자와 시스템의 `PATH`를 각각 백업하고 누락된 폴더나 닫히지 않은 따옴표가 있는 항목만 바로잡는다. 새 창에서 다시 확인한다.
 
