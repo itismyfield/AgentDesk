@@ -104,6 +104,84 @@ async fn a_restarted_writer_posts_only_the_selected_ai_after_a_screen_switch() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_unconfirmed_tool_post_does_not_pin_a_drained_writer_after_switch() {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::chat::connect::owner_execution;
+    use crate::services::tui_o::{shadow::UnitKind, writer::host};
+
+    for (channel, reboot) in [(12_551_701, false), (12_551_702, true)] {
+        let (h, path, source) = switched_over_on(channel, b"");
+        h.gate.acquired();
+        h.port.unreadable.store(true, Ordering::SeqCst);
+        h.port.replies.lock().unwrap().push_back(Reply::Unsent);
+        let Derived::Piece(mut tool) = piece("tool:0#card", "tool status") else {
+            unreachable!()
+        };
+        tool.unit_key.channel_id = channel;
+        tool.unit_key.kind = UnitKind::Tool;
+        assert_eq!(h.writer().deliver(&Derived::Piece(tool)).await, Step::Done);
+        h.port.unreadable.store(false, Ordering::SeqCst);
+        assert_eq!(h.channel().ledger().unresolved_count(), 1);
+
+        p5::set_test_root(Some(&root(&h)));
+        p5_log(&root(&h), channel, &logged_on(channel, 1, None, &source));
+        append(&path, &row("earlier", "previous answer"));
+        let selected = if reboot {
+            let config = serde_json::from_value(serde_json::json!({
+                "server": {}, "tui_o": {"writer": {"channels": [channel]}},
+                "agents": [{"id":"next","name":"Next","provider":"codex",
+                    "channel":{"id":channel.to_string(),"runtime":"tui"}}]
+            }))
+            .unwrap();
+            let boot = BootChannels::reboot_from_store_for_test(&config, &root(&h)).unwrap();
+            assert_eq!(boot.kind(channel), Some(ClaudeTui));
+            test_override::force_boot(boot)
+        } else {
+            test_override::force_channels(&[(channel, ClaudeTui)])
+        };
+        let ready = host::process_readiness();
+        let io = TestIo::over(&h);
+        let tasks = hosted_as(ShadowProvider::Claude, &h, &io, (true, &ready));
+        assert!(
+            until(|| ready.accepts_kind(channel, ClaudeTui)
+                && h.port.posts().iter().any(|p| p == "previous answer"))
+            .await,
+            "{:?}",
+            io.alarms.halted()
+        );
+        let _switch = (!reboot).then(|| test_override::force_channels(&[(channel, CodexTui)]));
+        assert!(matches!(
+            host::no_debt(channel, &[]).await,
+            Ok((Some(1), None))
+        ));
+        let provider = if reboot {
+            ProviderKind::Claude
+        } else {
+            ProviderKind::Codex
+        };
+        owner_execution::refresh(&provider, None).await;
+        assert_eq!(
+            cutover::boot_snapshot().unwrap().kind(channel),
+            Some(CodexTui)
+        );
+        assert_eq!(ready.hosted_kind(channel), None);
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(
+            h.port
+                .posts()
+                .iter()
+                .filter(|p| *p == "previous answer")
+                .count(),
+            1
+        );
+        drop(_switch);
+        drop(selected);
+    }
+}
+
 async fn rebind(dormant: bool) {
     let config = serde_json::from_value(serde_json::json!({
         "server": {}, "tui_o": {"writer": {"channels": [CHANNEL],

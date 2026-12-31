@@ -151,7 +151,33 @@ impl BootChannels {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn reboot_from_store_for_test(config: &Config, root: &std::path::Path) -> Result<Self> {
-        children::seeded_from_store(Self::validate(config)?, config, Some(root))
+        let seeded = children::seeded_from_store(Self::validate(config)?, config, Some(root))?;
+        seeded.recover_writers();
+        Ok(seeded)
+    }
+
+    fn recover_writers(&self) {
+        use super::shadow::ShadowProvider;
+        use super::store::OStore;
+        use super::writer::binding::{BindingEvents, BindingLog, BindingRecord};
+        let Some(store) = self.store_root.as_deref().and_then(OStore::existing) else {
+            return;
+        };
+        for id in self.output_channels() {
+            if store.read_init(id).ok().flatten().is_some()
+                && self.stored_output_settled(id) != Some(true)
+                && let Ok(events) = BindingLog.binding_history(id)
+                && let Some(last) = events.into_iter().rfind(|e| {
+                    e.channel_id == id && matches!(e.record, BindingRecord::Bound { .. })
+                })
+            {
+                let kind = match last.provider {
+                    ShadowProvider::Claude => RuntimeHandoffKind::ClaudeTui,
+                    ShadowProvider::Codex => RuntimeHandoffKind::CodexTui,
+                };
+                self.recovering().insert(id, kind);
+            }
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -630,24 +656,7 @@ pub fn install(config: &Config) -> Result<()> {
             let root = crate::config::runtime_root();
             let seeded = children::seeded_from_store(candidate.clone(), config, root.as_deref())?;
             seeded.refuse_explicit_off(config)?;
-            use super::shadow::ShadowProvider;
-            use super::writer::binding::{BindingEvents, BindingLog, BindingRecord};
-            for id in seeded.output_channels() {
-                if let Some(store) = root.as_deref().and_then(super::store::OStore::existing)
-                    && store.read_init(id).ok().flatten().is_some()
-                    && seeded.stored_output_settled(id) != Some(true)
-                    && let Ok(events) = BindingLog.binding_history(id)
-                    && let Some(last) = events.iter().rev().find(|e| {
-                        e.channel_id == id && matches!(e.record, BindingRecord::Bound { .. })
-                    })
-                {
-                    let kind = match last.provider {
-                        ShadowProvider::Claude => RuntimeHandoffKind::ClaudeTui,
-                        ShadowProvider::Codex => RuntimeHandoffKind::CodexTui,
-                    };
-                    seeded.recovering().insert(id, kind);
-                }
-            }
+            seeded.recover_writers();
             BOOT.get_or_init(|| std::sync::RwLock::new(Arc::new(seeded)))
         }
     };
