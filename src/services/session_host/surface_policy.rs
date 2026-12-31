@@ -43,15 +43,19 @@ fn resolve_mode(channel: u64, provider: Option<&ProviderKind>) -> Result<Mode, S
     let saved = |id| choices.modes.get(&id).cloned().unwrap_or(Ok(None));
     let moving = |id| choices.switching.get(&id)?.mode;
     let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
-    let bound =
-        provider != Some(&ProviderKind::Antigravity) && choices.switching.contains_key(&channel);
+    let pending = choices.switching.get(&channel);
+    let original = pending
+        .and_then(|m| m.resume.as_ref())
+        .and_then(|r| r.original.as_ref());
+    let bound = provider != Some(&ProviderKind::Antigravity) && original.is_some();
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
     let live = live.or(bound.then_some(Mode::Tui));
     if project {
         return Ok(moving(channel).or(live).unwrap_or(Mode::Stream));
     }
     let default = Mode::running(automatic || !screen);
-    match (moving(channel).or(live).or(own), relation) {
+    let kept = pending.filter(|m| m.was_screen).map(|_| Mode::Tui);
+    match (moving(channel).or(live).or(own).or(kept), relation) {
         (Some(mode), _) => Ok(mode),
         (_, Relation::Unresolved) => Err("스레드의 부모 채널을 확인하지 못했어요.".into()),
         (_, Relation::Child { parent }) => {

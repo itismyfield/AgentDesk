@@ -6,7 +6,7 @@ use super::super::hosted_turn_launch::tests::Rig;
 use super::super::model::CreateSpec;
 use super::super::surface_policy::{Relation, force_relation_for_test};
 use super::super::terminal_choice::saved_mode;
-use super::super::thread_host::end_switch;
+use super::super::thread_host::{begin_move, end_switch};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
