@@ -10,24 +10,6 @@ extern void adk_capture_frame(void *, const void *, size_t, uint32_t, uint32_t);
 extern void adk_capture_failed(void *, bool);
 extern void adk_capture_release(void *);
 
-bool adk_display_mirrored(void) {
-    uint32_t count = 0;
-    if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess || !count) return false;
-    CGDirectDisplayID *screens = calloc(count, sizeof(*screens));
-    if (!screens) return false;
-    bool mirrored = false;
-    if (CGGetOnlineDisplayList(count, screens, &count) == kCGErrorSuccess) {
-        for (uint32_t i = 0; i < count; i++) {
-            if (CGDisplayIsInMirrorSet(screens[i])) {
-                mirrored = true;
-                break;
-            }
-        }
-    }
-    free(screens);
-    return mirrored;
-}
-
 static CGDirectDisplayID display_id(const char *display) {
     CFUUIDRef uuid = CFUUIDCreateFromString(NULL, (__bridge CFStringRef)[NSString stringWithUTF8String:display]);
     if (!uuid) return kCGNullDirectDisplay;
@@ -84,7 +66,7 @@ API_AVAILABLE(macos(12.3))
     return config;
 }
 
-- (void)start:(pid_t)pid windowID:(CGWindowID)windowID displayID:(CGDirectDisplayID)displayID {
+- (void)start:(pid_t)pid windowID:(CGWindowID)windowID {
     if (!CGPreflightScreenCaptureAccess()) {
         [self failed:NO];
         return;
@@ -93,18 +75,10 @@ API_AVAILABLE(macos(12.3))
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:NO
         completionHandler:^(SCShareableContent *content, NSError *error) {
         SCContentFilter *filter = nil;
-        if (displayID) {
-            for (SCDisplay *display in content.displays) {
-                if (display.displayID != displayID) continue;
-                filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
-                break;
-            }
-        } else {
-            for (SCWindow *window in content.windows) {
-                if (window.windowID != windowID || window.owningApplication.processID != pid) continue;
-                filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
-                break;
-            }
+        for (SCWindow *window in content.windows) {
+            if (window.windowID != windowID || window.owningApplication.processID != pid) continue;
+            filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+            break;
         }
         if (!filter) {
             [self failed:content != nil];
@@ -163,14 +137,12 @@ API_AVAILABLE(macos(12.3))
 }
 @end
 
-void *adk_capture_start(pid_t pid, CGWindowID windowID, const char *display, void *sender) {
+void *adk_capture_start(pid_t pid, CGWindowID windowID, void *sender) {
     @autoreleasepool {
         if (@available(macOS 12.3, *)) {
             ADKCapture *capture = [ADKCapture new];
             capture.sender = sender;
-            CGDirectDisplayID screen = display ? display_id(display) : kCGNullDirectDisplay;
-            if (display && !screen) return NULL;
-            [capture start:pid windowID:windowID displayID:screen];
+            [capture start:pid windowID:windowID];
             return (__bridge_retained void *)capture;
         }
         adk_capture_release(sender);
