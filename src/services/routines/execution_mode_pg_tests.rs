@@ -1573,7 +1573,7 @@ async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg(
     let app = axum::Router::new()
         .route(
             "/api/v10/users/@me",
-            axum::routing::get(async {
+            axum::routing::get(|| async {
                 axum::Json(
                     message_json(1, PARENT, OWNER, "", "2026-10-02T00:00:00Z")["author"].clone(),
                 )
@@ -1581,7 +1581,7 @@ async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg(
         )
         .route(
             &format!("/api/v10/channels/{PARENT}"),
-            axum::routing::get(async {
+            axum::routing::get(|| async {
                 axum::Json(
                     json!({"id":PARENT.to_string(),"type":0,"name":"fixture","guild_id":"1234"}),
                 )
