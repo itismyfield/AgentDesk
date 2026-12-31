@@ -211,8 +211,8 @@ fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, u
             r"(?m)^(Switch Model) *\n *\n +Search: *\n +─+ *\n *\n",
             r"((?:[> ] [[:alnum:]][^\n]*\n){2,9}) *\n",
             r"(?:[^\n]*\S[^\n]*\n){2,3} *\n",
-            r"Keyboard: ↑/↓ Navigate  ←/→ (?:Effort|Planner  tab Next Field)",
-            r"  enter Select  esc Go Back *(?:\s*\n {20,}\S[^\n]*)?\s*\z"
+            r"(?i:Keyboard: ↑/↓ navigate  ←/→ (?:effort|planner  tab next field)",
+            r"  enter select  esc go back) *(?:\s*\n {20,}\S[^\n]*)?\s*\z"
         ))
         .unwrap()
     });
