@@ -279,7 +279,7 @@ pub async fn claim_dm(
                 $table,
                 "    WHERE (user_id <> $3 OR discord_user_id = $1) AND state = 'pending'
                        AND dm_claimed_at IS NULL AND expires_at > NOW()
-                     ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+                     ORDER BY created_at LIMIT 1 FOR UPDATE)
                  RETURNING pairing_id, display_code::TEXT AS display_code, ",
                 $device,
                 " AS device, created_at, discord_user_id"
