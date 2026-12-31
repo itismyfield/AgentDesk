@@ -296,6 +296,14 @@ fn answer_blocks_smoke() {
         answer_blocks(&repeated, &[shown]),
         "시작\n\n☑ 첫째\n☐ 둘째\n\n이 순서가 맞나요?\n\n-# 구분 · 값\n**가**\n34"
     );
+    let bold = answer_blocks("| 항목 | 상태 |\n| --- | --- |\n| **배포** | 완료 |", &[]);
+    assert_eq!(bold, "-# 항목 · 상태\n**배포**\n완료");
+    let code = answer_blocks("| 경로 | 설명 |\n| --- | --- |\n| `src/*.rs` | 원본 |", &[]);
+    assert_eq!(code, "-# 경로 · 설명\n`src/*.rs`\n원본");
+    let inline = answer_blocks("Key | Value\n--- | ---\n`port` | **on**", &[]);
+    assert_eq!(inline, "-# Key · Value\n`port`\n**on**");
+    let empty = answer_blocks("| 이름 | 비고 |\n| --- | --- |\n| 가 | |\n| 나 | - |", &[]);
+    assert_eq!(empty, "-# 이름 · 비고\n**가**\n\u{200b}\n**나**\n-");
     let ascii = answer_blocks("| A | B |\n|---|---|\n| a\\|b | |", &[]);
     assert_eq!(ascii, "```\nA   | B\n-------\na|b |  \n```");
     for original in [

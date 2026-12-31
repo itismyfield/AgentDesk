@@ -774,6 +774,15 @@ fn openui_text(surface: &Surface, node: &Value) -> Result<String, SurfaceError> 
 }
 
 pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceError> {
+    render_table(headers, rows, false)
+}
+
+pub(super) fn markdown_table(headers: &Value, rows: &Value) -> Result<String, SurfaceError> {
+    render_table(headers, rows, true)
+}
+
+fn render_table(headers: &Value, rows: &Value, markdown: bool) -> Result<String, SurfaceError> {
+    let formatted = |cell: &str| markdown && cell.contains(['*', '_', '`', '~', '[', '<', '\\']);
     let headers = components(headers)?;
     if headers.is_empty() {
         return Err(SurfaceError("missing table headers"));
@@ -795,7 +804,8 @@ pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceErro
                     .map(str::to_owned)
                     .unwrap_or_else(|| cell.to_string())
             };
-            fixed &= (headers.len() != 2 || s.is_ascii())
+            fixed &= !formatted(&s)
+                && (headers.len() != 2 || s.is_ascii())
                 && !s.contains(['\n', '\r', '\t'])
                 && !s.contains("```");
             *width = (*width).max(s.width());
@@ -806,14 +816,21 @@ pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceErro
     let width = widths.iter().sum::<usize>() + 3 * (headers.len() - 1);
     let mut lines = Vec::new();
     if !fixed || width > 32 {
+        let empty = if markdown { "\u{200b}" } else { "-" };
         for cell in grid.iter_mut().flatten() {
             let value = cell.trim();
-            *cell = if value.is_empty() { "-" } else { value }.replace(['\n', '\r'], " ");
+            *cell = if value.is_empty() { empty } else { value }.replace(['\n', '\r'], " ");
         }
         lines.push(format!("-# {}", grid[0].join(" · ")));
         for row in &grid[1..] {
-            let first = row[0].replace('\\', r"\\").replace('*', r"\*");
-            lines.push(format!("**{first}**"));
+            if formatted(&row[0]) || markdown && row[0] == empty {
+                lines.push(row[0].clone());
+            } else if markdown {
+                lines.push(format!("**{}**", row[0]));
+            } else {
+                let first = row[0].replace('\\', r"\\").replace('*', r"\*");
+                lines.push(format!("**{first}**"));
+            }
             if row.len() > 1 {
                 lines.push(row[1..].join(" · "));
             }

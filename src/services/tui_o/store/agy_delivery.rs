@@ -88,7 +88,7 @@ fn is_zero(bytes: &usize) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recorded {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
     pub display: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steered: Vec<u64>,
@@ -677,6 +677,10 @@ impl<'a> Journal<'a> {
         {
             return Err(damage("agy seal differs from admitted live source"));
         }
+        if let Some(display) = &plan.recorded.display {
+            let bytes = serde_json::to_vec(&(plan.fingerprint, plan::hash(display), display))?;
+            durable::replace_private(&self.path.with_extension("display"), &bytes)?;
+        }
         self.commit(|state| {
             if let Some(live) = &mut state.live {
                 live.screen_inputs = inputs.to_vec();
@@ -798,6 +802,25 @@ impl<'a> Journal<'a> {
 }
 
 fn read_state(path: &Path) -> Result<Option<State>, StoreError> {
+    let Some(mut state) = read_record::<State>(path)? else {
+        return Ok(None);
+    };
+    if let Some(recorded) = &mut state.recorded
+        && let Terminal::Done { body, posted, .. } = &recorded.terminal
+        && body.get(*posted..).is_some_and(|s| s.contains(['|', '[']))
+        && let Some((key, checksum, display)) =
+            read_record::<(Hash, Hash, String)>(&path.with_extension("display"))?
+        && key == state.fingerprint
+    {
+        if plan::hash(&display) != checksum {
+            return Err(damage("agy answer display checksum mismatch"));
+        }
+        recorded.display = Some(display);
+    }
+    Ok(Some(state))
+}
+
+fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, StoreError> {
     #[cfg(unix)]
     {
         match fs::symlink_metadata(path) {

@@ -49,6 +49,38 @@ fn summaries(work: &[Derived]) -> Vec<&PieceWork> {
         .collect()
 }
 
+#[tokio::test]
+async fn final_answer_projects_both_pieces_from_one_display() {
+    use super::reply_anchor::ReplyRef;
+    let middle = "A line of regular text.\n".repeat(95);
+    let raw = format!("| 항목 | 값 |\n|---|---|\n| 가 | 1 |\n\n{middle}\n- [x] 끝");
+    let shown = format!("-# 항목 · 값\n**가**\n1\n\n{middle}\n☑ 끝");
+    let row = record(
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer",
+        "id":"answer","content":[{"type":"output_text","text":raw}]}}),
+    );
+    let derived = UnitDeriver::new(7, ShadowProvider::Codex).derive(&row);
+    let parts = pieces(&derived);
+    assert_eq!(parts.len(), 2);
+    let mut posted = Vec::new();
+    for part in parts {
+        let Some(ReplyRef::Answer(_, answer)) = &part.reply else {
+            panic!("expected final answer")
+        };
+        assert_eq!(answer.raw, raw);
+        posted.push(
+            answer
+                .project(part.index, async {
+                    assert_eq!(part.index, 0);
+                    Some(shown.clone())
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(posted, crate::domain::message_split::split_message(&shown));
+}
+
 #[test]
 fn only_joined_prompts_extend_the_answer_window() {
     use crate::services::tui_o::shadow::{UnitKey, UnitKind, identity::UnitContent};

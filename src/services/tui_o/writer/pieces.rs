@@ -911,6 +911,7 @@ impl UnitDeriver {
             });
             return out;
         }
+        let (pieces, labelled) = split_payload(&content, identity_version);
         let answer = match (&content, projection) {
             (UnitContent::Payload(text), UnitProjection::Final(version, end_ms))
                 if text.contains(['|', '[']) && text.encode_utf16().count() <= 4000 =>
@@ -923,12 +924,13 @@ impl UnitDeriver {
                 Some(Arc::new(FinalAnswer {
                     turn: start_ms.zip(end_ms),
                     raw: text.clone(),
+                    count: pieces.len(),
+                    display: Default::default(),
                     version,
                 }))
             }
             _ => None,
         };
-        let (pieces, labelled) = split_payload(&content, identity_version);
         if normal && let Some(run) = &mut self.summary {
             run.body(&unit_key, &content, pieces.len());
         }

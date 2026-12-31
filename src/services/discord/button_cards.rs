@@ -422,8 +422,14 @@ async fn publish_card(
             if required || !surface.tables().is_empty() {
                 let parent = (parent != id).then_some(parent.get());
                 let at = (id.get(), parent, message.id.get());
-                let inserted =
-                    cards::publish(pool, token, at, (agent, provider), surface.snapshot());
+                let inserted = cards::record_publication(
+                    pool,
+                    token,
+                    at,
+                    (agent, provider),
+                    surface.snapshot(),
+                    required,
+                );
                 if !matches!(inserted.await, Ok(true)) && required {
                     if resend.is_none()
                         && let Ok(closed) = surface.card(token, 0, Phase::Disabled)

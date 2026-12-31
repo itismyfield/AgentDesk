@@ -108,7 +108,8 @@ pub(crate) fn answer_blocks(text: &str, shown: &[Value]) -> String {
                     let display = if shown.contains(&grid) {
                         String::new()
                     } else {
-                        let Ok(display) = render::table(&grid["headers"], &grid["rows"]) else {
+                        let Ok(display) = render::markdown_table(&grid["headers"], &grid["rows"])
+                        else {
                             continue;
                         };
                         display

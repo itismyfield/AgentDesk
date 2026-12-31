@@ -339,18 +339,31 @@ fn only_own_bot_posts_in_a_verified_thread_can_be_deleted_pg() {
             let own = json!({"bot":true,"id":"99"});
             f.mock.lock().unwrap().originals = vec![
                 json!({"id":"8","channel_id":"42","author":own}),
-                json!({"id":"9","channel_id":"42","author":{"id":"71"}}),
+                json!({"id":"14","channel_id":"42","author":{"id":"71"}}),
                 json!({"id":"10","channel_id":"42","author":{"bot":true,"id":"72"}}),
                 json!({"id":"11","channel_id":"42","author":own,"components":[{"components":[{"custom_id":"allow"}]}]}),
                 json!({"id":"12","channel_id":"42","author":own}),
             ];
             let delete = |channel, id| delete_owned_message(&registry, &f.pool, "relay", ChannelId::new(41), ChannelId::new(channel), MessageId::new(id));
             assert_eq!(delete(860302,12).await.unwrap_err().0, Code::FORBIDDEN);
-            for (id, reason) in [(8,"awaiting_input"),(9,"human_message"),(10,"other_bot_message"),(11,"awaiting_input"),(13,"message_not_found")] {
+            for (id, reason) in [(8,"awaiting_input"),(14,"human_message"),(10,"other_bot_message"),(11,"awaiting_input"),(13,"message_not_found")] {
                 assert_eq!(delete(42,id).await.unwrap_err().1, reason);
             }
             delete(42,12).await.unwrap();
-            assert_eq!(f.mock.lock().unwrap().deleted, ["/api/v10/channels/42/messages/12"]);
+            let table = json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":OPENUI,
+                "components":[{"id":"root","component":"Table","headers":["물건","수량"],"rows":[["단추","17개"]]}]}});
+            let start = chrono::Utc::now().timestamp_millis();
+            let sent = publish(&f.pool,&f.http,(42.into(),41.into()),("relay","claude"),&table,None).await.unwrap();
+            assert_eq!(sent["fallback"], false);
+            let id = sent["message_ids"][0].as_str().unwrap();
+            let components = f.mock.lock().unwrap().sent.last().unwrap()["components"].clone();
+            f.mock.lock().unwrap().originals.push(json!({"id":id,"channel_id":"42","author":own,"components":components}));
+            let scope = answer_scope(&f.pool, "claude");
+            let turn = Some((start,chrono::Utc::now().timestamp_millis()+1));
+            let raw = "재고\n\n| 물건 | 수량 |\n| --- | --- |\n| 단추 | 17개 |\n\n끝";
+            assert_eq!(auto::display(Some(&scope),42,turn,raw).await.as_deref(),Some("재고\n\n끝"));
+            delete(42,id.parse().unwrap()).await.unwrap();
+            assert_eq!(f.mock.lock().unwrap().deleted, ["/api/v10/channels/42/messages/12".to_owned(),format!("/api/v10/channels/42/messages/{id}")]);
             drop(registry);
             f.finish().await;
         });

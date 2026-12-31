@@ -97,11 +97,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             PieceDisposition::Fresh => {
                 let mut piece = apply_preference(self.port.usage_footer_pool(), piece).await;
                 if let Some(super::super::reply_anchor::ReplyRef::Answer(_, answer)) = &piece.reply
-                    && let Some(display) = self
-                        .port
-                        .answer_display(self.channel, answer.turn, &answer.raw)
+                    && let Some(payload) = answer
+                        .project(
+                            piece.index,
+                            self.port
+                                .answer_display(self.channel, answer.turn, &answer.raw),
+                        )
                         .await
-                    && let Some(payload) = answer.project(piece.index, display)
                 {
                     if payload.is_empty() {
                         return self

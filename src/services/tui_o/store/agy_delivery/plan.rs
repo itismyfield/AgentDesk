@@ -229,25 +229,13 @@ impl Plan {
                 fingerprint.update(conversation.as_bytes());
                 fingerprint.update(sha256);
                 let rest = body.get(*posted..).ok_or("invalid agy posted offset")?;
-                let mut pieces = if *version == DONE_SPLIT_VERSION
+                let pieces = if *version == DONE_SPLIT_VERSION
                     && (rest.trim().is_empty() || is_no_reply_only(rest))
                 {
                     Vec::new()
                 } else {
                     split_with_source_ranges(rest)
                 };
-                if let Some(text) = &display {
-                    let shown = split_with_source_ranges(text);
-                    if text.trim().is_empty() {
-                        pieces.clear();
-                    } else if pieces.len() == shown.len() {
-                        for ((payload, _), (rendered, _)) in pieces.iter_mut().zip(shown) {
-                            *payload = rendered;
-                        }
-                    } else {
-                        display = None;
-                    }
-                }
                 (pieces, *posted, DONE_FOOTER)
             }
             Terminal::Done { .. } => return Err("invalid or unsupported agy Done"),
@@ -274,7 +262,7 @@ impl Plan {
 
         let terminal: Hash = fingerprint.finalize().into();
         identity.update(terminal);
-        let body: Vec<_> = body
+        let mut body: Vec<_> = body
             .into_iter()
             .enumerate()
             .map(|(index, (payload, range))| {
@@ -346,6 +334,18 @@ impl Plan {
             fingerprint.update(piece.payload_hash);
         }
         let legacy_fingerprint: Hash = fingerprint.finalize().into();
+        if let Some(text) = &display {
+            let shown = split_with_source_ranges(text);
+            if !body.is_empty() && body.len() == shown.len() {
+                for (piece, (payload, _)) in body.iter_mut().zip(shown) {
+                    piece.payload_hash = hash(&payload);
+                    piece.output_origin = output_origin.map(|origin| origin.seal(&payload));
+                    piece.payload = payload;
+                }
+            } else {
+                display = None;
+            }
+        }
         identity.update(if recorded_footer.is_some() {
             b"journal-v4"
         } else {

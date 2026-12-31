@@ -23,27 +23,29 @@ pub struct FinalAnswer {
     pub(super) turn: Option<(i64, i64)>,
     pub(super) raw: String,
     pub(super) version: u32,
+    pub(super) count: usize,
+    pub(super) display: std::sync::OnceLock<Option<Vec<String>>>,
 }
 
 impl FinalAnswer {
-    pub(super) fn project(&self, index: u32, display: String) -> Option<String> {
-        let split = |text| split_payload(&UnitContent::Payload(text), self.version).0;
-        let original = split(self.raw.clone());
-        if display.trim().is_empty() {
-            return (index == 0 && original.len() == 1).then(String::new);
+    pub(super) async fn project(
+        &self,
+        index: u32,
+        display: impl std::future::Future<Output = Option<String>>,
+    ) -> Option<String> {
+        if self.display.get().is_none() {
+            let text = display.await;
+            self.display.get_or_init(|| {
+                let text = text?;
+                if text.trim().is_empty() {
+                    return (self.count == 1).then(|| vec![String::new()]);
+                }
+                let pieces = split_payload(&UnitContent::Payload(text), self.version).0;
+                (pieces.len() == self.count)
+                    .then(|| pieces.into_iter().map(|(body, _)| body).collect())
+            });
         }
-        let pieces = split(display);
-        let index = index as usize;
-        if pieces.len() != original.len()
-            || pieces
-                .iter()
-                .zip(original)
-                .enumerate()
-                .any(|(i, (shown, raw))| i != index && *shown != raw)
-        {
-            return None;
-        }
-        pieces.into_iter().nth(index).map(|(payload, _)| payload)
+        self.display.get()?.as_ref()?.get(index as usize).cloned()
     }
 }
 

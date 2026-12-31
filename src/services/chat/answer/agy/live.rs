@@ -806,7 +806,14 @@ impl<'a> LiveReplay<'a> {
                     && outcome == Outcome::Completed
                     && body.get(posted..) == Some(raw.as_str())
             })
-            .map(|(_, d)| d);
+            .and_then(|(_, text)| {
+                if text.trim().is_empty() {
+                    posted = body.len();
+                    None
+                } else {
+                    Some(text)
+                }
+            });
         let terminal = if silent || answered {
             Terminal::Done {
                 conversation: prompt.conversation,
