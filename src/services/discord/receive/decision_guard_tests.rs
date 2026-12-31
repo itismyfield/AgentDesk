@@ -467,16 +467,16 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
                 .bind((id+offset).to_string()).bind(text).fetch_one(&pool).await.unwrap();
             assert_eq!(rows, 1, "{text}: expected one request from configured bot");
         }
-        let wire = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let wire = Arc::new(std::sync::Mutex::new(Vec::new()));
         let observed = wire.clone();
         let registered_pull = Arc::new(tokio::sync::Notify::new());
         let notified_pull = registered_pull.clone();
-        let sink=axum::Router::new().route("/requests",axum::routing::post(move |axum::Json(payload):axum::Json<serde_json::Value>| {
+        let sink=axum::Router::new().route("/requests",axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(payload):axum::Json<serde_json::Value>| {
             let observed=observed.clone();
             let notified_pull = notified_pull.clone();
             async move {
                 let text=payload["text"].as_str().unwrap();
-                observed.lock().unwrap().push(text.to_owned());
+                observed.lock().unwrap().push((text.to_owned(), headers.contains_key("x-mailbox-direct")));
                 if payload["service"] == "demo-pull" {
                     notified_pull.notify_one();
                     return StatusCode::ACCEPTED;
@@ -538,7 +538,10 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let delivered:Vec<String>=sqlx::query_scalar("SELECT state FROM remote_agent_requests r
             JOIN message_outbox o ON r.outbox_id=o.id WHERE o.status='sent' ORDER BY state").fetch_all(&pool).await.unwrap();
         assert_eq!(delivered,["delivery_unknown","final","final","final","registration_failed"]);
-        assert_eq!(wire.lock().unwrap().iter().filter(|s|s.as_str()=="uncertain").count(),1);
+        for bot_text in ["uncertain", "reject"] {
+            let flags: Vec<_> = wire.lock().unwrap().iter().filter(|(text,_)|text==bot_text).map(|(_, direct)| *direct).collect();
+            assert_eq!(flags, [false]);
+        }
         {
             let posts = posts.lock().unwrap();
             assert_eq!(posts.len(),5);

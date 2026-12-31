@@ -721,6 +721,9 @@ async fn create_discord_channel(
 }
 
 async fn update_channel_topic(state: &AppState, id: u64, topic: &str) -> Result<(), String> {
+    if topic.trim().is_empty() {
+        return Err("channel topic must not be empty".into());
+    }
     let guild = resolve_guild_id(state, None)?;
     let http = command_http_for_cli(state).await?;
     let channel = poise::serenity_prelude::ChannelId::new(id);
@@ -754,7 +757,9 @@ async fn update_channel_topic(state: &AppState, id: u64, topic: &str) -> Result<
     if updated.topic.as_deref().unwrap_or_default() != topic {
         return Err("channel topic verification failed".into());
     }
-    print_json(&json!({"id": id.to_string(), "topic": updated.topic}));
+    print_json(
+        &json!({"id": id.to_string(), "name": current.name, "previous_topic": current.topic, "topic": updated.topic}),
+    );
     Ok(())
 }
 

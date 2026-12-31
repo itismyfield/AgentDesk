@@ -12,6 +12,7 @@ fn mailbox() -> Mailbox {
 
 fn question<'a>(mailbox: &'a Mailbox, id: u64, channel: u64, agent: &'a str) -> NewRequest<'a> {
     NewRequest {
+        human_author: true,
         discord_message_id: id,
         origin_guild_id: 10,
         origin_channel_id: channel,

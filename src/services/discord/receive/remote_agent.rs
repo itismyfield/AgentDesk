@@ -89,6 +89,10 @@ pub async fn consumes(
         let accepted = remote_agent_mailbox::accept(
             pool.ok_or("remote mailbox storage unavailable")?,
             NewRequest {
+                human_author: !known
+                    && !message.author.bot
+                    && !message.author.system
+                    && message.webhook_id.is_none(),
                 discord_message_id: message.id.get(),
                 origin_guild_id: guild.get(),
                 origin_channel_id: channel.get(),

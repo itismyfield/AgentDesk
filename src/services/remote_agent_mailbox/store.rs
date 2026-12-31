@@ -56,7 +56,11 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
         request.discord_message_id.to_string(),
         request.origin_guild_id.to_string(),
         request.origin_channel_id.to_string(),
-        digest(request.text),
+        if request.human_author {
+            format!("human:{}", digest(request.text))
+        } else {
+            digest(request.text)
+        },
     );
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query_scalar(
@@ -274,7 +278,7 @@ pub(super) async fn begin_wake(
          ), begun AS (
            UPDATE remote_agent_requests r SET wake_started_at=clock_timestamp()
            FROM due WHERE r.request_id=due.request_id
-           RETURNING r.request_id,r.service,r.request_text AS text,r.deadline_at,r.origin_channel_id IS NOT NULL AS direct
+           RETURNING r.request_id,r.service,r.request_text AS text,r.deadline_at,r.origin_channel_id IS NOT NULL AND starts_with(r.input_digest,'human:') AS direct
          )
          SELECT *,pg_notify('adk_cluster_intake',json_build_array($3::text,'')::text) FROM begun",
     )
@@ -1201,6 +1205,9 @@ fi
                 move |headers: axum::http::HeaderMap, Json(mut body): Json<Value>| {
                     let inbox = inbox.clone();
                     async move {
+                        if let Some(direct) = headers.get("x-mailbox-direct") {
+                            body["direct"] = json!(direct.to_str().unwrap());
+                        }
                         if let Some(deadline) = headers.get("x-mailbox-deadline-ms") {
                             body["deadline"] = json!(deadline.to_str().unwrap());
                         }
@@ -1218,6 +1225,7 @@ fi
         let driver = tokio::spawn(async move { axum::serve(register, requests).await.unwrap() });
         let server = tokio::spawn(loopback::serve(pool.clone(), mailbox.clone(), replies));
         let new = |id| NewRequest {
+            human_author: true,
             discord_message_id: id,
             origin_guild_id: 10,
             origin_channel_id: 20,
@@ -1299,7 +1307,7 @@ fi
         assert_eq!(
             observed.lock().unwrap().as_slice(),
             &[json!({
-                "request_id":id,"service":"pilot","text":"the original"
+                "request_id":id,"service":"pilot","text":"the original","direct":"1"
             })]
         );
         assert_eq!(
@@ -1392,6 +1400,7 @@ fi
         let failed = accept(
             &pool,
             NewRequest {
+                human_author: false,
                 text: "reject",
                 ..new(101)
             },
@@ -1410,7 +1419,14 @@ fi
         .unwrap()
         .request_id;
         loopback::pump(&pool, &mailbox).await.unwrap();
+        assert!(observed.lock().unwrap().contains(&json!({
+            "request_id":failed, "service":"pilot", "text":"reject"
+        })));
         assert_eq!(outcome(&pool, failed).await.0, "registration_failed");
+        let failed_notice: String = sqlx::query_scalar(
+            "SELECT content FROM message_outbox WHERE id=$1 AND reason_code='remote_agent.registration_failed'"
+        ).bind(outcome(&pool, failed).await.1.unwrap()).fetch_one(&pool).await.unwrap();
+        assert!(!failed_notice.is_empty());
         assert_eq!(outcome(&pool, unknown).await.0, "delivery_unknown");
         assert_eq!(
             callback(unknown, "final", "late")

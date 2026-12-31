@@ -48,6 +48,7 @@ impl From<crate::services::message_outbox::OutboxEnqueueError> for Error {
 }
 
 pub struct NewRequest<'a> {
+    pub human_author: bool,
     pub discord_message_id: u64,
     pub origin_guild_id: u64,
     pub origin_channel_id: u64,
