@@ -48,11 +48,25 @@ impl Range {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Moving {
-    pub(super) host: HostKind,
-    pub(super) resume: Option<EffortResume>,
-    pub(super) mode: Option<Mode>,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Moving<H = HostKind> {
+    pub host: H,
+    pub resume: Option<EffortResume>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_screen: bool,
+}
+
+impl Moving<String> {
+    pub(super) fn on(self, host: HostKind) -> Moving {
+        Moving {
+            host,
+            resume: self.resume,
+            mode: self.mode,
+            was_screen: self.was_screen,
+        }
+    }
 }
 
 #[derive(Default)]

@@ -418,6 +418,12 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
             )
         });
         let queued = refusal != "no_terminal";
+        let _screen = queued.then(|| {
+            crate::config::session_hosts::screen_test_support::Screen::new([(
+                channel.get(),
+                "claude",
+            )])
+        });
         let _hosting = (!queued)
             .then(|| crate::services::provider_hosting::ForcedHosting::non_terminal("claude"));
         api.take();

@@ -6,7 +6,7 @@ fn reserve(channel: u64) -> test_override::ChannelsGuard {
     let pending = |_: &_, _| Ok(BTreeMap::from([(channel, Adoption::Pending)]));
     let boot = booted(channel, pending);
     assert!(boot.candidate(channel).unwrap().late_adopt_origin());
-    test_override::force_boot(boot)
+    test_override::force_boot(boot).with_screen()
 }
 
 fn rebooted(channel: u64, root: &std::path::Path) -> test_override::ChannelsGuard {
@@ -16,7 +16,7 @@ fn rebooted(channel: u64, root: &std::path::Path) -> test_override::ChannelsGuar
             channels,
         ))
     };
-    test_override::force_boot(booted(channel, stored))
+    test_override::force_boot(booted(channel, stored)).with_screen()
 }
 
 fn booted(

@@ -46,7 +46,12 @@ pub fn begin_switch(channel: u64, host: HostKind, resume: Option<EffortResume>) 
 }
 
 pub fn begin_move(channel: u64, host: HostKind, resume: Option<EffortResume>, mode: Option<Mode>) {
-    let moving = Moving { host, resume, mode };
+    let moving = Moving {
+        host,
+        resume,
+        mode,
+        was_screen: false,
+    };
     changing().switching.insert(channel, moving);
 }
 
