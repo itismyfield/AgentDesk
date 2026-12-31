@@ -584,8 +584,8 @@ if tool == "get_window_state" and args.get("screenshot_out_file"):
     chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
     Path(args["screenshot_out_file"]).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 100, 100, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
     name = lambda text: {"role":"AXStaticText","value":text,"frame":{"x":1310,"y":30,"w":20,"h":2}}
-    names = {"other":[name("Trip"), name("Other")], "names":[name("Trip")]}.get(space.read_text(), [])
-    print(json.dumps({"window_bounds":{"x":1300,"y":10,"width":50,"height":50}, "screenshot_width":100, "observations":names,
+    names = {"other":[name("Trip"), name("Other")], "names":[name("Trip"), {"role":"?","label":"Trip","frame":{"x":1300,"y":10,"w":50,"h":50}}]}.get(space.read_text(), [])
+    print(json.dumps({"window_bounds":{"x":1300,"y":10,"width":50,"height":50}, "screenshot_width":100, "screenshot_height":100, "observations":names,
         "elements":[{"role":"AXButton","label":"Open Space list","screenshot_frame":{"x":0,"y":0,"w":10,"h":10}}]}))
     sys.exit()
 if tool == "click" and space.exists():

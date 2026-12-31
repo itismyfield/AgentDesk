@@ -274,9 +274,16 @@ impl Desktop {
             .ok_or_else(|| HandoffError::Closed.reply())?;
         let session = format!("handoff-{hash}");
         let args = json!({"session":session,"pid":target.pid,"window_id":target.window_id});
+        let mut plate = None;
         let result = self
-            .arrange(hash, &args, target.space.as_mut(), limit)
+            .arrange(hash, &args, target.space.as_mut(), limit, &mut plate)
             .await;
+        if result.is_err() {
+            let _ = self.restore(Some(hash)).await;
+        }
+        if let Some(gone) = plate {
+            sleep_until(gone).await;
+        }
         close(&self.driver_bin, &session).await;
         result
     }
@@ -287,6 +294,7 @@ impl Desktop {
         args: &Value,
         space: Option<&mut Space>,
         limit: Instant,
+        plate: &mut Option<Instant>,
     ) -> Result<Value, Reply> {
         let no_remote = |_| {
             failed(
@@ -300,26 +308,18 @@ impl Desktop {
             return Err(window_missing());
         }
         self.front(args).await?;
-        let plate_gone = match space {
-            Some(space) => Some(self.show_space(args, space).await?),
-            None => None,
-        };
-        let ready = (Instant::now() + 8 * SECOND).max(plate_gone.unwrap_or_else(Instant::now));
-        let placed = if ready > limit {
-            Err(failed(
+        let mut ready = Instant::now() + 8 * SECOND;
+        if let Some(space) = space {
+            let gone = *plate.insert(self.show_space(args, space).await?);
+            ready = gone.max(Instant::now() + 8 * SECOND);
+        }
+        if ready > limit {
+            return Err(failed(
                 "화면을 준비하는 데 너무 오래 걸렸어요.",
                 "Preparing the screen took too long.",
-            ))
-        } else {
-            self.place(hash, args, &url, &displays).await
-        };
-        if placed.is_err() {
-            let _ = self.restore(Some(hash)).await;
+            ));
         }
-        if let Some(at) = plate_gone {
-            sleep_until(at).await;
-        }
-        placed
+        self.place(hash, args, &url, &displays).await
     }
 
     async fn place(
@@ -714,17 +714,17 @@ fn places(view: &Value, wanted: impl Fn(&str) -> bool) -> Vec<Value> {
         .filter_map(|key| view[*key].as_array())
         .flatten()
         .filter(|row| {
-            !matches!(
-                row["role"].as_str(),
-                Some("AXWindow" | "AXWebArea" | "Window" | "Document")
-            )
-        })
-        .filter(|row| {
             ["label", "title", "value", "description"]
                 .iter()
                 .any(|key| row[*key].as_str().is_some_and(&wanted))
         })
         .filter_map(|row| picture_rect(view, row))
+        .filter(|rect| {
+            let tall = view["screenshot_height"].as_f64().unwrap_or(f64::MAX);
+            rect["height"]
+                .as_f64()
+                .is_some_and(|height| height < tall / 4.)
+        })
         .collect()
 }
 
