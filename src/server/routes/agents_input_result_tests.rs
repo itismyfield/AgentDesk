@@ -2434,6 +2434,9 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let (cc, cdx) = (bound.to_string(), retried.to_string());
     seed(&pool, "threaded", Some(&cc), Some(&cdx)).await;
     let mut terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
+    terms.requester_channel = 7_340_920;
+    terms.requester_provider = "claude".into();
+    terms.next_check_at_ms = Some(chrono::Utc::now().timestamp_millis() - 1);
     let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
     let handoff = handoff.await.unwrap();
     let specialist = handoff.delegation.unwrap().origin.id();
@@ -2441,6 +2444,14 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         .await
         .unwrap();
     let (_, codex) = hold_inputs(Codex, retried, &[(66, specialist.as_str())]).await;
+    wake_overdue_delegations(&pool, None).await.unwrap();
+    let posts: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target='channel:7340920'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].contains("(1/3) · 진행 없음"));
     send_held(&codex, "codex", Vec::new()).await;
     let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
     let handoff = handoff.await.unwrap();
@@ -2520,6 +2531,9 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         let (asked, worker, card) = &edits[0];
         assert_eq!((*asked, *worker), (7_340_920, thread));
         assert_eq!(card["card"]["id"], "121");
+        assert_eq!(card["overdue"], true);
+        assert_eq!(card["overdue_count"], 0);
+        assert!(card["overdue_reason"].is_null());
         assert_eq!(card["hold"], true);
         assert_eq!(
             Some(request_stage_label(card)),

@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use super::delegation::DelegationOrigin;
 pub use super::origin_metadata::{MAX_ORIGIN_ID_LEN, metadata_origin_id, metadata_receipt_origins};
 use super::origin_metadata::{ORIGIN_PREFIX, REFERENCE_FIELD, raw_metadata_origin};
-use crate::db::agents::AgentChannelBindings;
+use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
 pub use crate::db::session_transcripts::AnswerAbsenceReason;
 use crate::db::session_transcripts::headless_final_message;
 use crate::db::turns::{OriginReceipt, TerminalOutcome, find_agent_input_receipt};
@@ -204,6 +204,85 @@ fn held(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResul
         }
     }
     Ok(None)
+}
+
+pub(super) async fn overdue_reason(
+    pool: &PgPool,
+    origin: &DelegationOrigin,
+    target: DelegatedChannel,
+    state: &Value,
+    receipt: Option<&OriginReceipt>,
+    missing: bool,
+) -> anyhow::Result<Option<&'static str>> {
+    use crate::services::cluster::intake_router_hook::{
+        self as router, SessionOwnerResolution as Owner,
+    };
+    use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+    if receipt.is_some_and(|r| r.terminal_outcome != "completed" || r.retained_reason.is_some()) {
+        return Ok(None);
+    }
+    let mut provider = receipt.and_then(|r| r.provider.clone()).unwrap_or_default();
+    let mut running = None;
+    let mut worker = target.id;
+    let mut queued = false;
+    if receipt.is_none()
+        && let Some(bindings) = load_agent_channel_bindings_pg(pool, &origin.worker_agent).await?
+    {
+        let parent = state["thread_parent"].as_u64();
+        provider = bindings
+            .provider_for_channel(|c| resolve_channel(c) == Some(parent.unwrap_or(worker)))
+            .map(|p| p.as_str().to_owned())
+            .unwrap_or_default();
+        for channel in origin_channels(&bindings, Some(target)) {
+            match held(&origin.id(), std::slice::from_ref(&channel)) {
+                Ok(Some(InputResult::Running { execution_id, .. })) => {
+                    running = Some(execution_id);
+                    provider = channel.provider;
+                    worker = channel.channel_id;
+                    break;
+                }
+                Ok(Some(InputResult::Retained(_) | InputResult::Terminal(_))) => return Ok(None),
+                Ok(Some(InputResult::Accepted { .. })) => queued = true,
+                _ => {}
+            }
+        }
+    }
+    let channel = worker.to_string();
+    let local = resolve_self_instance_id_without_config();
+    let ttl = super::delegation::lease_ttl();
+    let owner = router::resolve_session_owner(pool, &provider, &channel, &local, ttl, false)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let foreign = match owner {
+        Owner::StaleOwners { .. } => return Ok(Some("다른 컴퓨터가 소식 없음")),
+        Owner::LiveForeign { instance_id, .. } => Some(instance_id),
+        _ => None,
+    };
+    let linked = state["worker_turn"].as_str();
+    let turn = running.as_deref().or(receipt.map(|r| r.turn_id.as_str()));
+    if let Some(turn) = turn.or(linked) {
+        let nonce = state["worker_nonce"]
+            .as_str()
+            .filter(|_| linked == Some(turn) && receipt.is_none());
+        let (asking, active): (bool, bool) =
+            sqlx::query_as(crate::db::projects::waiting::TURN_WAIT_STATE)
+                .bind(channel)
+                .bind(provider)
+                .bind(turn)
+                .bind(nonce)
+                .bind(foreign)
+                .fetch_one(pool)
+                .await?;
+        if asking || active {
+            return Ok(asking.then_some("물음이 방치됨"));
+        }
+    }
+    Ok(match (missing, running.is_some() || receipt.is_some()) {
+        (true, _) => Some("끝났는데 결과가 안 옴"),
+        (_, true) => None,
+        _ if queued => Some("진행 없음"),
+        _ => Some("확인 못 함"),
+    })
 }
 
 fn running(channel_id: u64, message: u64) -> InputResult {
