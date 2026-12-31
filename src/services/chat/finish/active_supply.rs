@@ -1270,7 +1270,7 @@ impl Port {
     }
 
     async fn drive_pending(&self, owner: &ChannelOwner, deferred: &HashSet<AttemptId>) {
-        let (unbound, effects, terminated) = {
+        let (unbound, mut effects, terminated) = {
             let mut handle = owner.lock().await;
             let state = handle.settlement();
             let answered = state
@@ -1327,12 +1327,105 @@ impl Port {
         }
         for (id, ticket) in unbound {
             self.bind_pending(&id, &ticket).await;
+            match self.missing_input(owner, &id, &ticket).await {
+                Ok(true) => effects.push((id, false)),
+                Ok(false) => {}
+                Err(detail) => {
+                    tracing::debug!(channel_id = self.channel, %detail, "input confirmation pending")
+                }
+            }
         }
         for (id, ended) in effects {
             if let Err(detail) = ports.drive_execution(owner, &id, ended).await {
                 tracing::debug!(channel_id = self.channel, %detail, "native effect pending");
             }
         }
+    }
+
+    async fn missing_input(
+        &self,
+        owner: &ChannelOwner,
+        id: &AttemptId,
+        ticket: &Ticket,
+    ) -> Result<bool, String> {
+        use crate::services::tui_o::writer::binding::BindingRecord;
+        let (Some(episode), Some(source)) = (&ticket.owning_episode, &ticket.source) else {
+            return Ok(false);
+        };
+        if episode.generation != self.shared.restart.current_generation
+            || !is_discord_message(episode.user_message_id)
+            || !matches!(
+                self.shared.provider,
+                ProviderKind::Claude | ProviderKind::Codex
+            )
+        {
+            return Ok(false);
+        }
+        let Some(mailbox) = self.shared.mailbox_peek(ChannelId::new(self.channel)) else {
+            return Ok(false);
+        };
+        let nonce = id.key.clone();
+        let now = crate::services::chat::queue::input_owner::drive::wall_ms(self.channel);
+        let due = mailbox
+            .v2_request(move |slot| {
+                Ok(slot.as_ref().is_some_and(|queue| {
+                    queue.snapshot.retained_inputs.iter().any(|held| {
+                        held.untold_native().as_ref() == Some(&nonce)
+                            && !held.input.original.author_is_bot
+                            && held
+                                .input
+                                .confirmation_deadline_ms
+                                .is_some_and(|at| now >= at)
+                    })
+                }))
+            })
+            .await?;
+        if !due {
+            return Ok(false);
+        }
+        let Some(token) = mailbox.cancel_token().await.ok().flatten() else {
+            return Ok(false);
+        };
+        if idle_attempt(owner, self.shared.provider.as_str(), &mailbox, &token)
+            .await
+            .is_none_or(|(current, live)| &current != id || &live != ticket)
+        {
+            return Ok(false);
+        }
+        let events = self.bindings.binding_events_since(self.channel, 0)?;
+        let Some(bound) = events
+            .iter()
+            .rfind(|e| matches!(e.record, BindingRecord::Bound { .. }))
+        else {
+            return Ok(false);
+        };
+        if ticket.key.execution_nonce() != Some(bound.execution_nonce.as_str())
+            || ticket.key.owner() != Some(bound.tmux_session.as_str())
+            || bound.resolved_source(&events)?.map(|(s, _)| s) != Some(&source_id(source))
+        {
+            return Ok(false);
+        }
+        let mut store = owner.lock().await;
+        let Some(attr) = store.unreceived_keyed(id).filter(|a| a.can_offer_resend()) else {
+            return Ok(false);
+        };
+        if store.settlement().native_control_result(id).is_some()
+            || store.native_ticket(id).as_ref() != Some(ticket)
+        {
+            return Ok(false);
+        }
+        let hash = attr.frame_class_hash.clone();
+        let source = source.clone();
+        if store
+            .effect_io(move || input_seen(Some(source), &hash, false))
+            .await
+            .ok()
+            != Some(Some(false))
+        {
+            return Ok(false);
+        }
+        settle_unreceived(&mut store, id, Some(Cancellation::Unconfirmed)).await?;
+        Ok(true)
     }
 
     async fn observe_exit(&self, owner: &Owner) {

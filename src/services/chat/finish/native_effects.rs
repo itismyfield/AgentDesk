@@ -333,7 +333,12 @@ impl NativeEffectPorts<'_> {
                 });
                 if let Err(error) = self
                     .shared
-                    .unanswered_input_notice(channel, message, item.cloned())
+                    .unanswered_input_notice(
+                        channel,
+                        message,
+                        item.cloned(),
+                        claim.capture().reason == EffectReason::Unconfirmed,
+                    )
                     .await
                 {
                     failure.get_or_insert(error);
@@ -435,7 +440,10 @@ impl NativeEffectPorts<'_> {
             let closing = matches!(step, EffectStep::ReleaseLease | EffectStep::ObserveAck);
             let pending = if closing
                 && !cleared
-                && claim.capture().reason == EffectReason::Unanswered
+                && matches!(
+                    claim.capture().reason,
+                    EffectReason::Unanswered | EffectReason::Unconfirmed
+                )
                 && !ops_episode(claim.episode())
             {
                 Box::pin(self.notify_unanswered(&claim, &original)).await?
