@@ -968,7 +968,11 @@ fn recorded_target(action: &str) -> Option<u64> {
     action.strip_prefix(TARGET_PREFIX)?.parse().ok()
 }
 
-async fn change(pool: &PgPool, key: &str, patch: Value) -> Result<bool, String> {
+async fn change<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    key: &str,
+    patch: Value,
+) -> Result<bool, String> {
     sqlx::query("WITH changed AS (
         UPDATE audit_logs SET detail=detail || $2::jsonb ||
             CASE WHEN $2 ? 'card' OR $2 ? 'answer' THEN '{}'::jsonb ELSE '{\"dirty\":true}'::jsonb END
@@ -977,9 +981,12 @@ async fn change(pool: &PgPool, key: &str, patch: Value) -> Result<bool, String> 
           AND NOT detail @> $2::jsonb AND (NOT detail ? 'done' OR $2 ? 'card' OR $2 ? 'late')
           AND (NOT detail ? 'mixed' OR NOT $2 ? 'preview' OR $2 ? 'done' OR $2->>'preview'='')
           AND (NOT detail ? 'card' OR NOT $2 ? 'card')
+          AND (NOT $2 ? 'overdue_count' OR (detail ? 'next_check_at_ms'
+              AND NOT detail ? 'user_stopped_at' AND NOT EXISTS (SELECT FROM global_stop)
+              AND COALESCE((detail->>'overdue_count')::int,0)+1=($2->>'overdue_count')::int))
         RETURNING detail) SELECT pg_notify('adk_delegation_result','') FROM changed
         WHERE NOT $2 ? 'answer' OR detail ? 'dirty'")
-        .bind(key).bind(patch).fetch_optional(pool).await.map(|r|r.is_some()).map_err(|e| e.to_string())
+        .bind(key).bind(patch).fetch_optional(db).await.map(|r|r.is_some()).map_err(|e| e.to_string())
 }
 
 fn preview(text: &str) -> String {
@@ -1395,13 +1402,10 @@ async fn finish(
     origin: &DelegationOrigin,
     worker: u64,
     state: &Value,
+    root: OriginReceipt,
 ) -> anyhow::Result<Option<Value>> {
     let agent = &origin.worker_agent;
     let channels = [worker.to_string()];
-    let Some(root) = find_agent_input_receipt(pool, &origin.reference(), agent, &channels).await?
-    else {
-        return Ok(None);
-    };
     let completed = root.terminal_outcome == "completed";
     let mut work = Work {
         mixed: state["mixed"] == true || other_input(origin, &root.consumed_origin_ids),
@@ -1511,6 +1515,15 @@ async fn finish(
         return Ok(Some(waiting));
     }
     let Some(result) = last else { return Ok(None) };
+    if completed
+        && state["silent"] != true
+        && !state["next_check_at_ms"].is_null()
+        && (missing || result.answer_absence == Some(AnswerAbsenceReason::ResultMissing))
+        && !work.mixed
+        && !work.partial
+    {
+        return Ok(None);
+    }
     let at = if state["phase"] == "waiting" || seen.len() > 1 {
         chrono::Utc::now().timestamp()
     } else {
@@ -1723,7 +1736,7 @@ pub async fn request_progress(
     ))
 }
 
-pub fn card_status(state: &Value) -> (&'static str, &'static str, &'static str) {
+pub fn card_status(state: &Value) -> (&'static str, &'static str, &str) {
     let quiet = "따로 하실 일은 없어요.";
     let check = "작업 내용을 확인해 주세요.";
     match state["phase"].as_str() {
@@ -1735,16 +1748,13 @@ pub fn card_status(state: &Value) -> (&'static str, &'static str, &'static str) 
         Some("success") => ("결과 전달", "완료", quiet),
         Some("cancelled") => ("중단", "멈춤", quiet),
         Some("retained") => ("보관", "멈춤", "보관한 글을 확인해 주세요."),
-        Some("waiting") if state["overdue"] == true => {
-            ("작업 대기 · 기한 경과", "대기", "남은 작업을 기다려요.")
-        }
+        _ if state["done"].is_null() && state["overdue"] == true => (
+            "확인 기한 경과",
+            "대기",
+            state["overdue_reason"].as_str().unwrap_or(check),
+        ),
         Some("waiting") => ("작업 대기", "대기", quiet),
         Some(_) => ("실패", "실패", check),
-        None if state["overdue"] == true => (
-            "확인 기한 경과",
-            "진행 중",
-            "약속한 시간까지 끝나지 않았어요. 작업을 확인해 주세요.",
-        ),
         None => (
             request_stage_label(state),
             "진행 중",
@@ -1758,10 +1768,11 @@ async fn check_delegations(
     waker: Option<&dyn RequesterWaker>,
     mut report: impl FnMut(DelegationOrigin, u64, Value),
 ) -> anyhow::Result<(usize, bool)> {
-    let rows: Vec<(String, String, Value, i64, bool)> = sqlx::query_as(
+    let rows: Vec<(String, String, Value, i64, i64, bool)> = sqlx::query_as(
         "SELECT DISTINCT ON (entity_id) entity_id, action,
          detail || jsonb_build_object('start',extract(epoch FROM timestamp)::bigint),
          (extract(epoch FROM clock_timestamp())*1000)::bigint,
+         (extract(epoch FROM timestamp)*1000)::bigint,
          COALESCE(o.status='active' AND o.owner_instance_id=$1,true) AND wake.due
          FROM audit_logs a LEFT JOIN LATERAL (
            SELECT status, owner_instance_id FROM intake_session_owners
@@ -1780,7 +1791,7 @@ async fn check_delegations(
           AND NOT EXISTS (SELECT FROM global_stop) ORDER BY entity_id,id")
         .bind(crate::services::cluster::node_registry::resolve_self_instance_id_without_config()).fetch_all(pool).await?;
     let (mut count, mut pending) = (0, false);
-    for (key, action, mut state, now, can_wake) in rows {
+    for (key, action, mut state, now, started, can_wake) in rows {
         let Some(worker) = recorded_target(&action) else {
             continue;
         };
@@ -1810,31 +1821,71 @@ async fn check_delegations(
                 && state["late"] != true
                 && state["preview"] == ""
         {
-            let mut update = match finish(pool, &origin, worker, &state).await? {
-                Some(Value::Null) => {
-                    pending = true;
-                    Value::Null
-                }
-                Some(done) => done,
-                None => Value::Null,
+            let root =
+                find_agent_input_receipt(pool, &key, &origin.worker_agent, &[worker.to_string()])
+                    .await?;
+            let outcome = match &root {
+                Some(turn) => finish(pool, &origin, worker, &state, turn.clone()).await?,
+                None => None,
             };
+            pending |= outcome == Some(Value::Null);
+            let mut update = outcome.unwrap_or_default();
+            let sent = state["overdue_count"].as_u64().unwrap_or_default();
             if state["done"].is_null()
                 && update["done"].is_null()
-                && state["next_check_at_ms"]
-                    .as_i64()
-                    .is_some_and(|at| at <= now)
+                && state["silent"] != true
+                && sent < 3
+                && let Some(at) = state["next_check_at_ms"].as_i64()
+                && state["overdue_after_ms"].as_i64().unwrap_or(at) <= now
+                && let Some(reason) = super::input_result::overdue_reason(
+                    pool,
+                    &origin,
+                    worker,
+                    state["thread_parent"].as_u64(),
+                    root.as_ref(),
+                    update["phase"] == "waiting",
+                )
+                .await?
             {
                 update["overdue"] = json!(true);
+                update["overdue_reason"] = json!(reason);
+                update["overdue_count"] = json!(sent + 1);
+                update["overdue_after_ms"] = json!(now + (at - started).max(1));
             }
             if let Value::Object(fields) = &update
                 && fields.iter().any(|(k, v)| state[k] != *v)
             {
-                if !change(pool, &key, update.clone())
+                use crate::services::message_outbox::{
+                    OutboxMessage,
+                    enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx as enqueue,
+                };
+                let mut tx = pool.begin().await?;
+                if !change(&mut *tx, &key, update.clone())
                     .await
                     .map_err(anyhow::Error::msg)?
                 {
                     continue;
                 }
+                if let Some(reason) = update["overdue_reason"].as_str() {
+                    let ordinal = &update["overdue_count"];
+                    let reason_code = format!("overdue:{}:{ordinal}", wake_key(&origin.id()));
+                    let title = state["title"].as_str().unwrap_or_default();
+                    let content =
+                        format!("위임 기한 경과 ({ordinal}/3) · {reason}\n{title} <#{worker}>");
+                    enqueue(
+                        &mut tx,
+                        OutboxMessage {
+                            target: &format!("channel:{}", origin.requester_channel),
+                            content: &content,
+                            bot: state["requester_provider"].as_str().unwrap_or_default(),
+                            source: "system",
+                            reason_code: Some(&reason_code),
+                            session_key: None,
+                        },
+                    )
+                    .await?;
+                }
+                tx.commit().await?;
                 for (field, value) in fields {
                     state[field] = value.clone()
                 }

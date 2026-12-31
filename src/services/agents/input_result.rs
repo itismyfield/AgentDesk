@@ -204,6 +204,104 @@ fn held(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResul
     Ok(None)
 }
 
+pub(super) async fn overdue_reason(
+    pool: &PgPool,
+    origin: &DelegationOrigin,
+    worker: u64,
+    parent: Option<u64>,
+    receipt: Option<&OriginReceipt>,
+    waiting: bool,
+) -> anyhow::Result<Option<&'static str>> {
+    use crate::services::cluster::intake_router_hook::{
+        SessionOwnerResolution, resolve_session_owner,
+    };
+    use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    if receipt.is_some_and(|r| r.terminal_outcome != "completed" || r.retained_reason.is_some()) {
+        return Ok(None);
+    }
+    let provider = match receipt.and_then(|r| r.provider.clone()) {
+        Some(provider) => provider,
+        None => crate::db::agents::load_agent_channel_bindings_pg(pool, &origin.worker_agent)
+            .await?
+            .and_then(|b| {
+                b.provider_for_channel(|c| resolve_channel(c) == Some(parent.unwrap_or(worker)))
+            })
+            .map(|p| p.as_str().to_owned())
+            .unwrap_or_default(),
+    };
+    let target = OriginChannel {
+        provider,
+        channel_id: worker,
+    };
+    let running = if receipt.is_none() {
+        match held(&origin.reference(), std::slice::from_ref(&target)) {
+            Ok(Some(InputResult::Running { execution_id, .. })) => Some(execution_id),
+            Ok(Some(InputResult::Retained(_) | InputResult::Terminal(_))) => return Ok(None),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let channel = worker.to_string();
+    let ttl = crate::config::snapshot()
+        .map_or_else(crate::config::default_cluster_lease_ttl_secs, |config| {
+            config.cluster.lease_ttl_secs
+        });
+    let owner = resolve_session_owner(
+        pool,
+        &target.provider,
+        &channel,
+        &resolve_self_instance_id_without_config(),
+        ttl,
+        false,
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    if matches!(owner, SessionOwnerResolution::StaleOwners { .. }) {
+        return Ok(Some("다른 컴퓨터가 소식 없음"));
+    }
+    let mut nonce = None;
+    if let Some(turn) = &running
+        && let Some(handle) =
+            ChannelMailboxRegistry::global_handle(crate::domain::ids::ChannelId::new(worker))
+        && let Ok(active) = handle.try_snapshot().await
+        && let Some(message) = active.active_user_message_id
+        && *turn == format!("discord:{worker}:{}", message.get())
+    {
+        nonce = active.active_turn_nonce;
+    }
+    let turn = running
+        .as_deref()
+        .or_else(|| receipt.map(|r| r.turn_id.as_str()));
+    if let Some(turn) = turn && sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+            SELECT FROM sessions s JOIN kv_meta k ON k.setting_name='session_choice'
+              AND k.scope_key=s.hosted_execution->>'execution_nonce'
+            WHERE s.active_turn_nonce=$4 AND s.channel_id=$1 AND s.provider=$2 AND s.closed_at IS NULL
+              AND s.hosted_execution->>'state' IN ('pending','bound')
+              AND CASE WHEN k.setting_name='session_choice' THEN k.value::jsonb->>'state'='open'
+                AND k.value::jsonb->>'channel'=$1 AND k.value::jsonb->>'provider'=$2
+                AND k.value::jsonb->>'message' ~ '^[1-9][0-9]*$'
+                AND k.value::jsonb#>>'{prompt,nonblocking}' IS DISTINCT FROM 'true' END
+            UNION ALL
+            SELECT FROM decision_requests d WHERE d.closed_at IS NULL
+              AND (d.expires_at IS NULL OR d.expires_at>now())
+              AND NOT EXISTS (SELECT FROM decision_input_events e WHERE e.request_id=d.request_id AND e.kind='selection')
+              AND (EXISTS (SELECT FROM stage_runs r WHERE r.id=d.stage_run_id AND r.evidence->>'turn_id'=$3
+                      AND r.state<>'settled' AND r.revoked_at IS NULL)
+                OR EXISTS (SELECT FROM routine_runs rr WHERE rr.decision_request_id=d.request_id
+                      AND rr.turn_id=$3 AND rr.status='paused')))"
+    ).bind(channel).bind(target.provider).bind(turn).bind(nonce).fetch_one(pool).await? {
+        return Ok(Some("물음이 방치됨"));
+    }
+    Ok(Some(if receipt.is_some() && !waiting {
+        "끝났는데 결과가 안 옴"
+    } else {
+        "진행 없음"
+    }))
+}
+
 fn running(channel_id: u64, message: u64) -> InputResult {
     InputResult::Running {
         channel_id,

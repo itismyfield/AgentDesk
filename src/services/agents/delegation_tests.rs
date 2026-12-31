@@ -585,6 +585,179 @@ impl RequesterWaker for FakeWaker {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn overdue_reminders_survive_transfer_and_restart_then_deliver_one_result_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        OwnerIdentity, TransferOutcome, acquire_owner_in_tx, transfer_owner_in_tx,
+    };
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_agent(&pool, "requester", Some("7000001"), None).await;
+    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    let terms = DelegationTerms {
+        requester_channel: 7000001,
+        requester_provider: "claude".into(),
+        next_check_at_ms: Some(chrono::Utc::now().timestamp_millis() + 500),
+        ..Default::default()
+    };
+    let origin = delegated(&pool, &terms).await;
+    let notices = async |pool: &PgPool| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT content FROM message_outbox WHERE target='channel:7000001' ORDER BY id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    let interval = std::time::Duration::from_millis(650);
+    tokio::time::sleep(interval).await;
+    let first = FakeWaker::default();
+    let check = || wake_overdue_delegations(&pool, Some(&first));
+    tokio::try_join!(check(), check()).unwrap();
+    let posted = notices(&pool).await;
+    assert_eq!(posted.len(), 1);
+    assert!(posted[0].contains("(1/3) · 진행 없음"));
+    assert!(first.wakes.lock().unwrap().is_empty());
+
+    let worker = OwnerIdentity::new("claude", "7340901");
+    let mut tx = pool.begin().await.unwrap();
+    acquire_owner_in_tx(&mut tx, &worker, "absent-node")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let turn = "discord:7340901:561";
+    record_turn_receipt(
+        &pool,
+        &TurnReceipt {
+            turn_id: turn,
+            channel_id: "7340901",
+            agent_id: Some("worker-a"),
+            provider: "claude",
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: std::slice::from_ref(&origin),
+            outcome: TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        },
+    )
+    .await
+    .unwrap();
+    pool.close().await;
+    let pool = db.connect_and_migrate().await;
+    let restored = FakeWaker::default();
+    let check = || wake_overdue_delegations(&pool, Some(&restored));
+    tokio::time::sleep(interval).await;
+    check().await.unwrap();
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let mut tx = pool.begin().await.unwrap();
+    assert!(matches!(
+        transfer_owner_in_tx(&mut tx, &worker, "absent-node", 0, &local)
+            .await
+            .unwrap(),
+        TransferOutcome::Transferred { .. }
+    ));
+    tx.commit().await.unwrap();
+    for _ in 0..2 {
+        tokio::time::sleep(interval).await;
+        check().await.unwrap();
+    }
+    let posted = notices(&pool).await;
+    assert_eq!(posted.len(), 3);
+    assert!(posted[1].contains("(2/3) · 다른 컴퓨터가 소식 없음"));
+    assert!(posted[2].contains("(3/3) · 끝났는데 결과가 안 옴"));
+    assert!(restored.wakes.lock().unwrap().is_empty());
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json)
+         VALUES ($1,'7340901','claude',$2)",
+    )
+    .bind(turn)
+    .bind(json!([{"kind":"assistant","status":"success","content":"final report"}]))
+    .execute(&pool)
+    .await
+    .unwrap();
+    check().await.unwrap();
+    let ids = restored.ids.lock().unwrap().clone();
+    assert_eq!(ids.len(), 1);
+    record_turn_receipt(
+        &pool,
+        &TurnReceipt {
+            turn_id: "discord:7000001:562",
+            channel_id: "7000001",
+            agent_id: Some("requester"),
+            provider: "claude",
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &ids,
+            outcome: TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        },
+    )
+    .await
+    .unwrap();
+    check().await.unwrap();
+    assert_eq!(posted, notices(&pool).await);
+    let wakes = restored.wakes.into_inner().unwrap();
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes[0].2.contains("final report"));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn resolved_and_stopped_requests_never_start_overdue_delivery_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_agent(&pool, "requester", Some("7000001"), None).await;
+    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    let terms = DelegationTerms {
+        requester_channel: 7000001,
+        requester_provider: "claude".into(),
+        next_check_at_ms: Some(chrono::Utc::now().timestamp_millis() - 1),
+        ..Default::default()
+    };
+    let stopped = delegated(&pool, &terms).await;
+    assert!(user_stop::stop(&pool, &stopped, 7).await.unwrap().is_some());
+    let cancelled = delegated(&pool, &terms).await;
+    end_turn(
+        &pool,
+        "discord:7340901:571",
+        &[&cancelled],
+        TerminalOutcome::Cancelled,
+    )
+    .await;
+    let finished = delegated(&pool, &terms).await;
+    let turn = "discord:7340901:572";
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json)
+         VALUES ($1,'7340901','antigravity',$2)",
+    )
+    .bind(turn)
+    .bind(json!([{"kind":"result","status":"success","content":"already finished"}]))
+    .execute(&pool)
+    .await
+    .unwrap();
+    end_turn(&pool, turn, &[&finished], TerminalOutcome::Completed).await;
+    let waker = FakeWaker::default();
+    wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
+    let wakes = waker.wakes.into_inner().unwrap();
+    assert_eq!(
+        wakes
+            .iter()
+            .filter(|wake| wake.2.contains("already finished"))
+            .count(),
+        1
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg() {
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
