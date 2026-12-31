@@ -9,7 +9,7 @@ pub struct PreparationHold {
     pub target: String,
     pub reason: &'static str,
     pub phase: EffectPhase,
-    pub(crate) detail: String,
+    pub detail: String,
     pub unproven: Option<crate::services::claude_tui::readiness::Unproven>,
 }
 
