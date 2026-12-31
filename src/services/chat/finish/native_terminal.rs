@@ -122,10 +122,7 @@ pub(crate) fn input_seen(source: Option<Source>, hash: &str, answered: bool) -> 
         }
     }
     capture.verify_eof(end, &capture.prefix_hash()).ok()?;
-    if !found && codex_started {
-        return None;
-    }
-    Some(if answered { output } else { found })
+    (!codex_started || found).then_some(if answered { output } else { found })
 }
 
 pub(in crate::services::chat::finish) fn stamp(
