@@ -50,8 +50,6 @@ pub(super) fn manual_channel_mode(state: &mut Value) {
     clear_auto_assignment(state);
 }
 
-// A thread inherits the parent's mode, never the parent's running model.
-// Enabling creates a new generation so an off/on change fences an older pick.
 async fn locked(
     db: &mut PgConnection,
     id: u64,
@@ -222,7 +220,6 @@ fn fixed_provider(
     })
 }
 
-// Take a snapshot only. The caller can drop it without leaving a pending assignment.
 pub async fn prepare_auto_channel(
     pool: &PgPool,
     id: u64,
@@ -266,7 +263,6 @@ pub async fn prepare_auto_channel(
 }
 
 impl AutoPick {
-    // The normal channel preference lock serializes this check and the single write.
     pub async fn finish(
         &self,
         pool: &PgPool,
