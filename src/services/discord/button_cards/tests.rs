@@ -3694,18 +3694,22 @@ fn codex_effort_replaces_the_model_card_even_after_a_lost_reply_pg() {
                     host.sessions[0].report("idle");
                     host.sessions[0].screen = CODEX_MODELS.to_owned();
                     host.lose_reply = thread;
-                    host.on_key = Some(Box::new(move |session, key| {
-                        session.screen = match key {
-                            "3" if thread => CURRENT_EFFORT.to_owned(),
-                            "3" => EFFORT.to_owned(),
-                            "1" => String::new(),
-                            _ => panic!("unexpected menu key {key}"),
-                        };
+                    let keyed = desk.keyed.clone();
+                    host.on_key = Some(Box::new(move |session, key| match key {
+                        "3" if thread => session.screen = CURRENT_EFFORT.to_owned(),
+                        "3" => keyed.notify_one(),
+                        "1" => session.screen.clear(),
+                        _ => panic!("unexpected menu key {key}"),
                     }));
                 }
                 desk.tick().await;
                 let model = desk.shown(1).await;
                 assert!(desk.press(1, &model, 2).await);
+                if !thread {
+                    await_within(desk.keyed.notified(), WAIT_CAP).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    desk.core.world().sessions[0].screen = EFFORT.to_owned();
+                }
                 desk.closed_with(
                     1,
                     if thread {
@@ -3932,9 +3936,12 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                 (id, parent),
                 false,
                 async |desk| {
+                    desk.core.world().sessions[0].report("idle");
+                    if !thread {
+                        desk.tick().await;
+                    }
                     {
                         let mut host = desk.core.world();
-                        host.sessions[0].report("idle");
                         host.sessions[0].screen = if thread {
                             screen.replace("\n↓\n", "\n")
                         } else {
@@ -3984,11 +3991,7 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                     assert_eq!(desk.keys(), keys);
                     assert_eq!(desk.posts(), 1);
                     if provider == ProviderKind::Antigravity {
-                        {
-                            let mut host = desk.core.world();
-                            host.sessions[0].report("idle");
-                            host.sessions[0].screen = screen.to_owned();
-                        }
+                        desk.core.world().sessions[0].screen = screen.to_owned();
                         desk.tick().await;
                         let card = desk.shown(2).await;
                         desk.core.world().sessions[0].screen =
@@ -4046,7 +4049,7 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
         on_desk(host, (id, Some(id + 1)), async |desk| {
             {
                 let mut world = desk.core.world();
-                world.sessions[0].screen = screen.to_owned();
+                world.sessions[0].screen = format!("❯ 고쳐 줘\n\n────\n{screen}");
                 world.on_key = Some(Box::new(|session, _| {
                     session.screen.clear();
                     session.report("idle");
