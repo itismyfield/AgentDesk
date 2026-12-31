@@ -39,7 +39,7 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
         &snapshot,
         provider,
         override_model.as_deref(),
-        None,
+        (!can_switch).then_some("모델을 선택한 뒤 저장하세요."),
         can_switch,
     );
     let components = build_model_picker_components_from_snapshot(

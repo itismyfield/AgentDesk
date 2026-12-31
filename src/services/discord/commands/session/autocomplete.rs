@@ -26,6 +26,15 @@ pub(in crate::services::chat::actions) const PROVIDERS: [ProviderKind; 3] = [
     ProviderKind::Codex,
     ProviderKind::Antigravity,
 ];
+pub(in crate::services::chat::actions) fn selectable_providers(
+    current: &ProviderKind,
+    can_switch: bool,
+) -> impl Iterator<Item = ProviderKind> + '_ {
+    PROVIDERS
+        .into_iter()
+        .filter(move |p| can_switch || p == current)
+}
+
 pub(super) async fn autocomplete_session(
     ctx: Context<'_>,
     partial: &str,
@@ -65,14 +74,13 @@ pub(super) async fn autocomplete_session(
                     .enumerate(),
             )
         };
-        let mut choices: Vec<_> = futures::future::join_all(
-            super::selectable_providers(&data.provider, can_switch).map(query),
-        )
-        .await
-        .into_iter()
-        .flatten()
-        .flatten()
-        .collect();
+        let mut choices: Vec<_> =
+            futures::future::join_all(selectable_providers(&data.provider, can_switch).map(query))
+                .await
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect();
         choices.sort_by_key(|(rank, _)| *rank);
         choices.into_iter().map(|(_, choice)| choice).collect()
     })
