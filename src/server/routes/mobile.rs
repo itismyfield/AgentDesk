@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::body::{Bytes, to_bytes};
 use axum::extract::{OriginalUri, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -20,6 +22,9 @@ use crate::db::mobile_devices::{
 };
 use crate::db::user_sessions::{Pairing, PairingState};
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::chat::status::HealthRegistry;
+
+pub(super) mod cards;
 
 const BODY_LIMIT: usize = 16 * 1024;
 const FOREIGN_CREDENTIALS: [&str; 4] = ["authorization", "cookie", "x-agent-id", "x-channel-id"];
@@ -28,11 +33,20 @@ const FOREIGN_CREDENTIALS: [&str; 4] = ["authorization", "cookie", "x-agent-id",
 pub(super) struct Mobile {
     dashboard: DashboardState,
     config: MobileConfig,
+    registry: Option<Arc<HealthRegistry>>,
 }
 
 impl Mobile {
-    pub fn new(dashboard: DashboardState, config: MobileConfig) -> Self {
-        Self { dashboard, config }
+    pub fn new(
+        dashboard: DashboardState,
+        config: MobileConfig,
+        registry: Option<Arc<HealthRegistry>>,
+    ) -> Self {
+        Self {
+            dashboard,
+            config,
+            registry,
+        }
     }
 
     fn owned(&self) -> AppResult<(PgPool, u64)> {
@@ -180,8 +194,8 @@ impl From<MobileDevice> for DeviceView {
     }
 }
 
-fn device_answer(device: MobileDevice) -> Response {
-    let body = json!({"device": DeviceView::from(device), "features": {"cards": false}});
+fn device_answer(device: MobileDevice, cards: bool) -> Response {
+    let body = json!({"device": DeviceView::from(device), "features": {"cards": cards}});
     Json(body).into_response()
 }
 
@@ -285,7 +299,9 @@ pub(super) async fn claim_pairing(
     let pairing_id = Uuid::try_parse(&pairing_id).map_err(|_| unknown())?;
     let claimed = mobile_devices::claim(&caller.pool, caller.owner, pairing_id, &caller.key).await;
     match claimed.map_err(database_unavailable)? {
-        Claim::Device(device) => connected(device).map(device_answer),
+        Claim::Device(device) => {
+            connected(device).map(|device| device_answer(device, mobile.config.cards))
+        }
         Claim::LinkInUse => Err(link_in_use()),
         Claim::Unknown => Err(unknown()),
         Claim::Unfinished(pairing) => match pairing.state {
@@ -310,7 +326,8 @@ pub(super) async fn own_device(
 ) -> AppResult<Response> {
     let caller = caller(&mobile, request).await?;
     caller.empty_body()?;
-    caller.device().await.map(device_answer)
+    let device = caller.device().await?;
+    Ok(device_answer(device, mobile.config.cards))
 }
 
 fn revoked(device_id: Option<Uuid>) -> Response {
