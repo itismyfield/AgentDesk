@@ -687,8 +687,10 @@ impl Owner {
             .count();
         let first = soft(head.clone(), now, instant);
         let candidates = items.take(people).take_while(|item| {
-            first.merges_with(&soft((*item).clone(), now, instant))
-                && Self::retry_member(head, item)
+            (match (head.resumed_from, item.resumed_from) {
+                (None, None) => first.merges_with(&soft((*item).clone(), now, instant)),
+                (a, b) => a == b,
+            }) && Self::retry_member(head, item)
         });
         match self.front_hold() {
             Some(hold) => hold.matching_followers(candidates).cloned().collect(),
