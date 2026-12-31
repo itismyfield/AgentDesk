@@ -1,5 +1,5 @@
 use super::super::cards::{CARD_RETENTION_DAYS, CardEnsureError, TaskCardEvent};
-use super::super::finish::transcript_lines::BackgroundCommandTail;
+use super::super::finish::transcript_lines::{BackgroundCommandTail, BackgroundCompletion};
 use super::super::task_supervisor;
 use super::*;
 use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, codex_delivery_start};
@@ -68,21 +68,32 @@ impl SessionCards {
                 Some(tail) => tail,
                 None => open_tail(&session, &binding, completed_since_ms)?,
             };
-            tail.read_new(Path::new(&binding.output_path))
-                .map_err(|error| error.to_string())
+            tail.read_new(
+                Path::new(&binding.output_path),
+                binding.session_id.as_deref(),
+            )
+            .map_err(|error| error.to_string())
         });
         match read.await.unwrap_or_else(|error| Err(error.to_string())) {
             Ok((tail, found)) => {
                 self.tail = Some(tail);
-                self.pending.extend(found.iter().map(|done| {
-                    TaskCardEvent::from_task_prompt_with_source_event_id(
-                        channel.get(),
-                        ProviderKind::Codex.as_str(),
-                        name,
-                        &done.notification,
-                        Some(&done.item_id),
-                    )
-                }));
+                let channel = channel.get();
+                let provider = ProviderKind::Codex.as_str();
+                self.pending
+                    .extend(found.into_iter().map(|done| match done {
+                        BackgroundCompletion::Command { id, notice } => {
+                            TaskCardEvent::from_task_prompt_with_source_event_id(
+                                channel,
+                                provider,
+                                name,
+                                &notice,
+                                Some(&id),
+                            )
+                        }
+                        BackgroundCompletion::Subagent { id, answer } => {
+                            TaskCardEvent::from_subagent_answer(channel, provider, name, id, answer)
+                        }
+                    }));
             }
             Err(error) => {
                 tracing::debug!(%channel, %error, "Codex background completion read deferred");

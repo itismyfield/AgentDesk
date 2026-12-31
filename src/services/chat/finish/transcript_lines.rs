@@ -10,8 +10,8 @@ mod tool_transcript;
 use tool_transcript::{NativeRun, tool_id};
 #[path = "transcript_lines/native_codex.rs"]
 mod native_codex;
-pub use native_codex::BackgroundCommandTail;
 use native_codex::process_native_codex_messages;
+pub use native_codex::{BackgroundCommandTail, BackgroundCompletion};
 
 #[derive(Clone, Default)]
 pub struct WatcherToolState {

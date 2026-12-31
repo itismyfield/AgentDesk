@@ -20,6 +20,7 @@ use crate::services::channel_roles::config_projection::channel_owner;
 use adk_runtime::services::tui_task_card::{markdown_fence_marker, strip_markdown_line_prefix};
 
 pub mod thread_worker;
+pub mod user_stop;
 
 const NONCE_LEN: usize = 16;
 const CUSTOM_ID_MAX: usize = 100;
@@ -45,6 +46,8 @@ pub struct DelegationTerms {
     pub title: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub request: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub request_hash: String,
     pub requester_channel: u64,
     pub requester_provider: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,6 +60,7 @@ pub struct DelegationTerms {
 
 impl DelegationTerms {
     pub fn set_request(&mut self, prompt: &str, task: Option<&str>) {
+        self.request_hash = user_stop::fingerprint(prompt);
         self.request = masked_text(prompt);
         self.title = task.map_or_else(|| title(&self.request), request_title);
     }
@@ -215,6 +219,7 @@ pub struct DelegationRow {
     pub channel: Option<u64>,
     pub next_check_at_ms: Option<i64>,
     pub outcome: Option<String>,
+    pub user_stopped_until: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub fn delegations_of(origins: &[String]) -> impl Iterator<Item = &String> {
@@ -233,15 +238,19 @@ pub async fn delegation_rows(
         Option<sqlx::types::Json<DelegationTerms>>,
         Option<sqlx::types::Json<CallerRoute>>,
         Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
     );
     let entities: Option<Vec<String>> =
         origin_id.map(|origin| vec![origin.to_string(), receipt_reference(origin)]);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT asked.entity_id, asked.action, asked.detail, route.value::JSONB, ended.terminal_outcome
+        "SELECT asked.entity_id, asked.action, asked.detail, route.value::JSONB, ended.terminal_outcome,
+              CASE WHEN NOT asked.detail ? 'user_released_at' AND (asked.detail->>'user_stopped_at')::timestamptz + interval '24 hours'>clock_timestamp()
+                   THEN (asked.detail->>'user_stopped_at')::timestamptz + interval '24 hours' END
            FROM (SELECT DISTINCT ON (entity_id) id, entity_id, action, detail FROM audit_logs
                   WHERE entity_type = $1
                     AND CASE WHEN $2::TEXT[] IS NULL
                              THEN timestamp > NOW() - make_interval(days => $3)
+                               OR (detail->>'user_stopped_at')::timestamptz + interval '24 hours'>clock_timestamp()
                                OR to_timestamp((detail->>'next_check_at_ms')::BIGINT / 1000.0)
                                   > NOW() - make_interval(hours => $5)
                              ELSE entity_id = ANY($2) END
@@ -267,7 +276,7 @@ pub async fn delegation_rows(
     .await
     .map_err(|error| format!("read delegations failed: {error}"))?;
     let mut listed = Vec::with_capacity(rows.len());
-    for (entity, action, terms, route, outcome) in rows {
+    for (entity, action, terms, route, outcome, user_stopped_until) in rows {
         let minted = || DelegationOrigin::parse(&entity);
         let Some(origin) = route.as_ref().map(|route| route.0.origin()).or_else(minted) else {
             continue;
@@ -291,6 +300,7 @@ pub async fn delegation_rows(
             requester_user: recorded.requester_user,
             channel: recorded.channel.map(|channel| channel.id),
             next_check_at_ms: terms.next_check_at_ms,
+            user_stopped_until,
             outcome,
         });
     }
@@ -462,7 +472,7 @@ impl DelegationOrigin {
         format!("{ORIGIN_PREFIX}{channel}:{nonce}:{}", self.worker_agent)
     }
 
-    fn reference(&self) -> String {
+    pub fn reference(&self) -> String {
         let caller_id = self.caller_id.as_deref();
         caller_id.map_or_else(|| self.id(), receipt_reference)
     }
@@ -748,11 +758,16 @@ pub async fn forget_next_check(pool: &PgPool, origin_id: &str) -> Result<(), Str
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Click {
     Stop,
+    Restart,
 }
 
 impl Click {
     pub fn custom_id(self, origin: &DelegationOrigin) -> String {
-        format!("dlg-stop|{}", origin.reference())
+        let action = match self {
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        };
+        format!("dlg-{action}|{}", origin.reference())
     }
 }
 
@@ -787,22 +802,33 @@ pub fn parse_click(custom_id: &str) -> Option<(Click, CardOrigin)> {
     if custom_id.len() > CUSTOM_ID_MAX {
         return None;
     }
-    let origin = custom_id.strip_prefix("dlg-stop|")?;
+    let (action, origin) = custom_id.split_once('|')?;
+    let click = match action {
+        "dlg-stop" => Click::Stop,
+        "dlg-restart" => Click::Restart,
+        _ => return None,
+    };
     let origin = if is_receipt_reference(origin) {
         CardOrigin::Reference(origin.to_string())
     } else {
         CardOrigin::Minted(DelegationOrigin::parse(origin)?)
     };
-    Some((Click::Stop, origin))
+    Some((click, origin))
 }
 
 pub struct Actor {
+    restart_allowed: bool,
     owner: Option<u64>,
     user: u64,
     channel: u64,
 }
 
 impl Actor {
+    pub fn with_restart_permission(mut self, allowed: bool) -> Self {
+        self.restart_allowed = allowed;
+        self
+    }
+
     pub fn for_card_click(
         config: Option<&Config>,
         bot_owner: Option<u64>,
@@ -812,6 +838,7 @@ impl Actor {
     ) -> Self {
         let owner = channel_owner(config, channel, thread_parent).or(bot_owner);
         Self {
+            restart_allowed: false,
             owner,
             user,
             channel,
@@ -821,19 +848,46 @@ impl Actor {
 
 #[async_trait::async_trait]
 pub trait DelegationControl {
-    async fn stop(&self, origin_id: &str) -> Result<Value, String>;
+    async fn control(
+        &self,
+        origin: &DelegationOrigin,
+        user: u64,
+        click: Click,
+    ) -> Result<Value, String>;
 }
 
 pub async fn click_reply(
     control: &(dyn DelegationControl + Sync),
-    _click: Click,
+    click: Click,
     origin: &DelegationOrigin,
     actor: &Actor,
 ) -> String {
-    if actor.owner != Some(actor.user) || actor.channel != origin.requester_channel {
+    if click == Click::Restart {
+        if !actor.restart_allowed || actor.channel != origin.requester_channel {
+            return "이 채널에서 허용된 사용자만 다시 시작할 수 있어요.".into();
+        }
+    } else if actor.owner != Some(actor.user) || actor.channel != origin.requester_channel {
         return "이 위임 카드는 비서 채널 소유자만 이 채널에서 조작할 수 있습니다.".to_string();
     }
-    let answer = control.stop(&origin.id()).await.unwrap_or_default();
+    let answer = control
+        .control(origin, actor.user, click)
+        .await
+        .unwrap_or_default();
+    if click == Click::Restart {
+        return if answer["result"] == "restarted" {
+            "다시 맡겼어요.".into()
+        } else {
+            "다시 시작하지 못했어요. 위임 상태를 확인해 주세요.".into()
+        };
+    }
+    if let Some(until) = answer["user_stopped_until"].as_i64() {
+        let status = if answer["result"] == "cancelled_before_start" {
+            "시작 전에 취소했습니다."
+        } else {
+            "중단했습니다."
+        };
+        return format!("⏹ {status} 사용자가 멈춰 <t:{until}:F>까지 쉬어요.");
+    }
     match answer["result"].as_str() {
         Some("stopped") => "⏹ 중단했습니다.".into(),
         Some("cancelled_before_start") => "⏹ 시작 전에 취소했습니다.".into(),
@@ -1532,7 +1586,9 @@ async fn check_delegations(
          ) wake WHERE entity_type='delegation_target' AND detail ? 'original'
           AND NOT EXISTS (SELECT FROM audit_logs first WHERE first.entity_type=a.entity_type
               AND first.entity_id=a.entity_id AND first.id<a.id)
-          AND (NOT detail ? 'done' OR (detail ? 'card' AND detail ? 'dirty')
+          AND (NOT detail ? 'done' OR (detail ? 'card' AND (detail ? 'dirty'
+               OR (NOT detail ? 'user_released_at' AND
+                   (detail->>'user_stopped_at')::timestamptz + interval '24 hours' <= clock_timestamp())))
                OR (timestamp > now()-interval '7 days' AND detail->>'missing'='true' AND NOT detail ? 'late')
                OR (wake.due AND COALESCE(o.status='active',true) AND detail->>'woken' IS DISTINCT FROM 'true' AND detail->>'silent'='false'))
           AND (o.status IS DISTINCT FROM 'active' OR o.owner_instance_id=$1)
@@ -1543,6 +1599,13 @@ async fn check_delegations(
         let Some(worker) = recorded_target(&action) else {
             continue;
         };
+        if !state["user_stopped_at"].is_null()
+            && state["user_released_at"].is_null()
+            && let Some(released) = user_stop::expire(pool, &key).await?
+        {
+            state["user_released_at"] = released;
+            state["dirty"] = json!(true);
+        }
         let Some(d) = recorded_delegation(pool, state["original"].as_str().unwrap_or_default())
             .await
             .map_err(anyhow::Error::msg)?
@@ -1608,6 +1671,8 @@ async fn check_delegations(
         let view = (
             card_status(&state),
             state["preview"].as_str().unwrap_or_default(),
+            &state["user_stopped_at"],
+            &state["user_released_at"],
         );
         let shown = hex::encode(Sha256::digest(serde_json::to_vec(&view)?));
         let unchanged =
@@ -1688,7 +1753,14 @@ pub async fn result_card_loop_with_wakeup(
     let mut tasks = tokio::task::JoinSet::new();
     let mut active = std::collections::HashMap::<_, tokio::task::AbortHandle>::new();
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+    let mut cleanup_at = tokio::time::Instant::now();
     loop {
+        if tokio::time::Instant::now() >= cleanup_at {
+            if let Err(error) = crate::db::chat_cards::clear_finished_handoffs(&pool, None).await {
+                tracing::warn!(%error,"delegation handoff cleanup deferred");
+            }
+            cleanup_at = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        }
         while let Some(result) = tasks.try_join_next() {
             if let Err(error) = result {
                 tracing::warn!(%error,"delegation wake task lost");

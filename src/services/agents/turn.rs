@@ -17,6 +17,7 @@ use crate::services::session_activity::SessionActivityResolver;
 
 #[derive(Debug, Clone)]
 pub struct AgentTurnSession {
+    pub runtime_channel_id: Option<String>,
     pub session_key: String,
     pub provider: Option<String>,
     pub last_heartbeat: Option<String>,
@@ -81,6 +82,7 @@ impl AgentHostedStop {
 
 #[derive(Debug, Clone, Default)]
 struct AgentTurnSessionRow {
+    runtime_channel_id: Option<String>,
     session_key: String,
     provider: Option<String>,
     raw_status: Option<String>,
@@ -98,6 +100,7 @@ impl AgentTurnSessionRow {
         #[cfg(not(unix))]
         let _ = agent_id;
         Ok(Self {
+            runtime_channel_id: row.try_get("runtime_channel_id")?,
             session_key: row.try_get("session_key")?,
             provider: row.try_get("provider")?,
             raw_status: row.try_get("status")?,
@@ -125,6 +128,7 @@ impl AgentTurnSessionRow {
             resolver.resolve(self.raw_status.as_deref(), self.last_heartbeat.as_deref());
         effective.apply_current_presence(busy);
         AgentTurnSession {
+            runtime_channel_id: self.runtime_channel_id,
             session_key: self.session_key,
             provider: self.provider,
             last_heartbeat: self.last_heartbeat,
@@ -190,6 +194,7 @@ async fn load_agent_turn_rows_pg(
                 s.status,
                 s.last_heartbeat,
                 s.created_at,
+                COALESCE(NULLIF(s.thread_channel_id::text,''),s.channel_id::text) AS runtime_channel_id,
                 s.thread_channel_id::TEXT AS thread_channel_id
          FROM sessions s
          WHERE s.agent_id = $1
@@ -357,6 +362,7 @@ mod tests {
 
     fn session_row(session_key: &str, raw_status: &str) -> AgentTurnSessionRow {
         AgentTurnSessionRow {
+            runtime_channel_id: None,
             session_key: session_key.to_string(),
             provider: Some("codex".to_string()),
             raw_status: Some(raw_status.to_string()),

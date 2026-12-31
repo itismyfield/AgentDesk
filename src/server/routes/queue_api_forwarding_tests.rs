@@ -597,7 +597,7 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
         "live":{"execution_nonce":id.execution_nonce, "origin":null, "cards":[]},
     });
     std::fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
-    let (slash, prior_token) = begin_slash_stop(&restarted, &provider, channel).await;
+    let (slash, prior_token) = begin_slash_stop(&restarted, &provider, channel, 7).await;
     assert!(matches!(slash, CommandStop::HostRefused));
     assert!(prior_token.is_none());
     assert!(restarted.mailbox_peek(channel).is_none());
@@ -634,7 +634,7 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     await_within(
         async {
             loop {
-                match begin_user_stop(&restarted, &provider, channel, "!stop").await {
+                match begin_user_stop(&restarted, &provider, channel, "!stop", 7).await {
                     CommandStop::Observed(true) => break,
                     CommandStop::Observed(false) => tokio::task::yield_now().await,
                     _ => panic!("the original recorded turn was not reached"),
