@@ -9,6 +9,12 @@ server:
   auth_token: null
   allow_insecure_nonloopback_bind: false
 
+# Phone app access. Without public_origin every device request answers 503.
+# With link_required, only connected phones keep the older path.
+# mobile:
+#   public_origin: https://mobile.example.com
+#   link_required: false
+
 decision_gate:
   enabled: true
   features:
