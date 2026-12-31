@@ -39,6 +39,7 @@ async fn check_lane(provider: &str, output: &str) {
     use crate::services::chat::agy_delivery::TranscriptMetadata;
 
     let mut world = World::open().await;
+    world.channels(json!({"codex":"4343"})).await;
     let _repo = world.repository();
     let head = world::git(world.tools.path().join("repo"), "rev-parse HEAD");
     world
