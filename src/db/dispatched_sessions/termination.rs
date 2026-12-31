@@ -257,6 +257,41 @@ pub async fn disconnect_channel_turns_pg(
     .map(|result| result.rows_affected())
 }
 
+pub async fn prepare_mailbox_disconnect_pg(
+    tx: &mut PgConnection,
+    channel: &str,
+    revision: &str,
+    has_token: bool,
+) -> sqlx::Result<Option<u64>> {
+    let row: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT id, status IN ('turn_active', 'working') FROM sessions
+         WHERE channel_id = $1 AND id::text || '/' || xmin::text = $2
+           AND (thread_channel_id = $1 OR ($3 AND thread_channel_id IS NULL))
+           AND status IN ('turn_active', 'working', 'idle', 'disconnected', 'aborted')
+           AND COALESCE(active_children, 0) = 0 AND active_dispatch_id IS NULL
+           AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)
+           AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = sessions.id
+                           AND child.closed_at IS NULL)
+         FOR UPDATE NOWAIT",
+    )
+    .bind(channel)
+    .bind(revision)
+    .bind(has_token)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match row {
+        Some((id, true)) => {
+            sqlx::query("UPDATE sessions SET status = 'disconnected' WHERE id = $1")
+                .bind(id)
+                .execute(tx)
+                .await
+                .map(|result| Some(result.rows_affected()))
+        }
+        Some((_, false)) if has_token => Ok(Some(0)),
+        _ => Ok(None),
+    }
+}
+
 pub async fn disconnect_cancelled_turn_pg(
     pool: &PgPool,
     session_key: &str,

@@ -150,8 +150,16 @@ pub(super) async fn channel_entries<'s>(
     persisted_queues.insert(entry.name.clone(), held.clone());
     let observed: Vec<_> = observed_mailboxes.collect();
     let channels: Vec<ChannelId> = observed.iter().map(|(channel, _)| **channel).collect();
-    let sessions =
-        SessionEnrichment::load_all(&entry.shared, provider_kind.as_ref(), &channels).await;
+    let (sessions, mut executions) = tokio::join!(
+        SessionEnrichment::load_all(&entry.shared, provider_kind.as_ref(), &channels),
+        super::super::mailbox_execution::observe_all(
+            &entry.shared,
+            provider_kind.as_ref(),
+            &channels,
+            &observed,
+            snapshot_deadline(),
+        )
+    );
     for ((&channel, snapshot), session) in observed.into_iter().zip(sessions) {
         let (relay_health, front_wait) = build_relay_health_snapshot(
             &entry.name,
@@ -169,6 +177,7 @@ pub(super) async fn channel_entries<'s>(
         mailbox_entries.push(MailboxHealthSnapshot {
             provider: entry.name.clone(),
             channel_id: channel.get(),
+            execution: executions.remove(&channel).unwrap_or_default(),
             has_cancel_token: relay_health.mailbox_has_cancel_token,
             queue_depth: relay_health.queue_depth,
             queued_message: snapshot.queued_message,

@@ -54,6 +54,8 @@ struct StaleMailboxRepairRequest {
     #[serde(default)]
     provider: Option<String>,
     expected_has_cancel_token: Option<bool>,
+    expected_execution: Option<status::MailboxExecution>,
+    expected_active_user_message_id: Option<u64>,
     #[serde(default)]
     purge: bool,
 }
@@ -413,7 +415,7 @@ pub async fn stale_mailbox_repair_handler(
             "expected_evidence_mismatch",
             "mailbox evidence changed before repair",
         ))
-    } else if before.holds_input {
+    } else if before.holds_input || before.recovery_started {
         Some(("queue_not_empty", "live queue evidence exists"))
     } else {
         None
@@ -433,16 +435,21 @@ pub async fn stale_mailbox_repair_handler(
     let watcher = || super::watcher_snapshot(registry, provider_filter.as_ref(), channel);
     let session = || health_diagnostics::load_channel_session_state(pool, channel);
     let before_watcher_inflight = watcher().await;
+    let guarded = request.expected_execution.is_some();
+    let scoped_provider = provider_filter.as_ref();
+    let initial_watcher = &before_watcher_inflight;
     session_repair::with_session(
         session(),
         &before,
         &before_watcher_inflight,
         || {
-            if before_watcher_inflight.as_ref().is_some_and(|snapshot| {
-                snapshot.attached
-                    || snapshot.tmux_session.is_some()
-                    || snapshot.mailbox_active_user_msg_id.is_some()
-            }) {
+            if !guarded
+                && before_watcher_inflight.as_ref().is_some_and(|snapshot| {
+                    snapshot.attached
+                        || snapshot.tmux_session.is_some()
+                        || snapshot.mailbox_active_user_msg_id.is_some()
+                })
+            {
                 return Err(session_repair::unverified_execution(
                     &before,
                     &before_watcher_inflight,
@@ -451,28 +458,89 @@ pub async fn stale_mailbox_repair_handler(
             Ok(())
         },
         |before_session_state, ()| async move {
-            let source = "stale_mailbox_repair";
-            let stopped = if provider.is_some() {
-                status::stop_runtime_turn_preserving_watcher(
-                    registry,
-                    provider,
-                    Some(channel),
-                    None,
-                    source,
-                )
-                .await
-            } else {
-                status::stop_providerless_runtime_turn_preserving_watcher_strict_ownership(
-                    registry, channel, source,
-                )
-                .await
-            };
-            let session_disconnect_result =
-                health_diagnostics::mark_channel_sessions_disconnected(pool, channel).await;
-            let (session_disconnected_count, session_disconnect_error) =
-                match session_disconnect_result {
-                    Ok(count) => (count, None),
-                    Err(error) => (0, Some(error)),
+            let (had_active_turn, session_disconnected_count, session_disconnect_error) =
+                if let Some(expected) = request.expected_execution.as_ref() {
+                    let refused = || {
+                        session_repair::unverified_execution(&before, initial_watcher)
+                            .into_response()
+                    };
+                    let (Some(registry), Some(kind), Some(has_token)) =
+                        (registry, scoped_provider, request.expected_has_cancel_token)
+                    else {
+                        return refused();
+                    };
+                    if request.purge
+                        || before_session_state.as_ref().is_some_and(|session| {
+                            session.provider.as_deref() != Some(kind.as_str())
+                                || matches!(
+                                    session.status.as_deref(),
+                                    Some("awaiting_bg" | "awaiting_user")
+                                )
+                        })
+                        || (!has_token
+                            && !before_session_state
+                                .as_ref()
+                                .and_then(|s| s.status.as_deref())
+                                .is_some_and(is_active_status))
+                    {
+                        return refused();
+                    }
+                    match status::repair_ended_mailbox(
+                        registry,
+                        kind,
+                        channel_id,
+                        expected,
+                        request.expected_active_user_message_id,
+                        has_token,
+                    )
+                    .await
+                    {
+                        Ok(Some(count)) => (has_token, count as usize, None),
+                        Ok(None) => return refused(),
+                        Err(error) => {
+                            tracing::warn!(%error, channel, "mailbox repair could not commit");
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                Json(session_repair::skipped(
+                                    crate::domain::fix_safety::FixSafety::NotFixable,
+                                    "measurement_unavailable",
+                                    "session change could not be confirmed",
+                                    &before,
+                                    initial_watcher,
+                                )),
+                            )
+                                .into_response();
+                        }
+                    }
+                } else {
+                    let source = "stale_mailbox_repair";
+                    let stopped = if provider.is_some() {
+                        status::stop_runtime_turn_preserving_watcher(
+                            registry,
+                            provider,
+                            Some(channel),
+                            None,
+                            source,
+                        )
+                        .await
+                    } else {
+                        status::stop_providerless_runtime_turn_preserving_watcher_strict_ownership(
+                            registry, channel, source,
+                        )
+                        .await
+                    };
+                    let session_disconnect_result =
+                        health_diagnostics::mark_channel_sessions_disconnected(pool, channel).await;
+                    let (session_disconnected_count, session_disconnect_error) =
+                        match session_disconnect_result {
+                            Ok(count) => (count, None),
+                            Err(error) => (0, Some(error)),
+                        };
+                    (
+                        stopped.had_active_turn,
+                        session_disconnected_count,
+                        session_disconnect_error,
+                    )
                 };
             let after_watcher_inflight = watcher().await;
             let after = mailbox()
@@ -481,7 +549,9 @@ pub async fn stale_mailbox_repair_handler(
             let (after_session_state, session_lookup_error) =
                 session_repair::post_session(session().await);
             let residual_inflight = after_watcher_inflight.as_ref().is_some_and(|snapshot| {
-                snapshot.attached || snapshot.mailbox_active_user_msg_id.is_some()
+                (!guarded && snapshot.attached)
+                    || snapshot.mailbox_active_user_msg_id.is_some()
+                    || snapshot.tmux_session_alive == Some(true)
             });
             let residual_working_session = after_session_state
                 .as_ref()
@@ -514,7 +584,7 @@ pub async fn stale_mailbox_repair_handler(
                     "ok": status == "applied",
                     "status": status,
                     "applied": stale_mailbox_repair_applied(
-                        stopped.had_active_turn,
+                        had_active_turn,
                         session_disconnected_count
                     ),
                     "skipped": false,

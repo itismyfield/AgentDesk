@@ -18,6 +18,7 @@ use super::recovery::ProviderMailboxState;
 pub(super) struct MailboxHealthSnapshot {
     pub(super) provider: String,
     pub(super) channel_id: u64,
+    pub(super) execution: super::MailboxExecution,
     pub(super) has_cancel_token: bool,
     pub(super) queue_depth: usize,
     #[serde(skip)]

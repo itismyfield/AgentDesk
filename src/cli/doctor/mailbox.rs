@@ -1,5 +1,6 @@
 mod observation;
 use super::health::{FieldIssue, Measurement};
+use crate::services::chat::status::MailboxExecution;
 pub(crate) use observation::classify_mailbox_findings;
 #[cfg(test)]
 use observation::classify_mailbox_snapshot;
@@ -8,6 +9,9 @@ use observation::classify_mailbox_snapshot;
 pub(crate) struct RepairRequest {
     pub(crate) channel_id: u64,
     pub(crate) expected_has_cancel_token: bool,
+    pub(crate) provider: String,
+    pub(crate) expected_execution: MailboxExecution,
+    pub(crate) expected_active_user_message_id: Option<u64>,
 }
 
 use serde_json::{Value, json};
@@ -46,8 +50,9 @@ mod tests {
             "queue_depth": 0,
             "agent_turn_status": "active",
             "watcher_attached": false,
-            "tmux_present": false,
-            "process_present": false,
+            "provider":"claude", "active_user_message_id":43, "recovery_started":false,
+            "queue_holds_input":false, "relay_health":{"active_turn":"foreground","delivery_active":false},
+            "execution":{"state":"ended","nonce":"n1","revision":"3/7","token_generation":"boot/8"},
             "frontier_provenance": frontier_provenance,
         })
     }
@@ -68,24 +73,14 @@ mod tests {
             .expect("a queued channel whose turn may be dead is a finding, not silence");
 
         assert_eq!(finding.id, "mailbox_busy_without_active_turn");
-        assert_eq!(finding.live_work_present, Ok(false));
+        assert!(finding.request.is_none());
     }
 
     #[test]
-    fn live_tmux_or_process_still_suppresses_the_busy_mailbox_finding() {
-        for key in ["tmux_present", "process_present"] {
-            let mut snapshot = mailbox_with_provenance(e2_provenance());
-            snapshot["queue_depth"] = json!(3);
-            snapshot[key] = json!(true);
-
-            if let Some(finding) = classify_mailbox_snapshot(&snapshot) {
-                assert!(
-                    finding.live_work_present == Ok(true),
-                    "{key} must still count as live work, got finding {}",
-                    finding.id
-                );
-            }
-        }
+    fn live_execution_suppresses_the_busy_mailbox_finding() {
+        let mut snapshot = mailbox_with_provenance(e2_provenance());
+        snapshot["execution"] = json!({"state":"alive"});
+        assert!(classify_mailbox_snapshot(&snapshot).is_none());
     }
 
     #[test]
@@ -108,6 +103,9 @@ mod tests {
                     .expect("object")
                     .remove("agent_turn_status");
                 snapshot["has_cancel_token"] = json!(false);
+                snapshot["execution"]["token_generation"] = Value::Null;
+                snapshot["active_user_message_id"] = Value::Null;
+                snapshot["relay_health"]["active_turn"] = json!("none");
                 snapshot["session_record_present"] = json!(true);
                 snapshot["session_status"] = json!("working");
             }),
