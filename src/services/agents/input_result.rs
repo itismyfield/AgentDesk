@@ -117,6 +117,23 @@ pub enum InputResult {
     },
 }
 
+pub(super) fn observed_request_stage(
+    result: Option<&InputResult>,
+) -> Option<super::delegation::RequestStage> {
+    use super::delegation::RequestStage;
+    match result {
+        Some(InputResult::Accepted { .. } | InputResult::Running { .. }) => {
+            Some(RequestStage::Queued)
+        }
+        Some(InputResult::Terminal(receipt))
+            if receipt.terminal_outcome == TerminalOutcome::Completed.as_str() =>
+        {
+            Some(RequestStage::Read)
+        }
+        _ => None,
+    }
+}
+
 impl From<OriginReceipt> for InputResult {
     fn from(receipt: OriginReceipt) -> Self {
         match receipt.retained_reason {

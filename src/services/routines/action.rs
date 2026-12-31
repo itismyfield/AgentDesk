@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
-use crate::domain::decision_options::{self, AskOption};
+use crate::domain::decision_options::{self, AskOption, Recipient};
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -13,6 +13,7 @@ pub struct DecisionAsk {
     pub context: String,
     pub options: Vec<AskOption>,
     pub expires_at: DateTime<Utc>,
+    pub recipient: Option<Recipient>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

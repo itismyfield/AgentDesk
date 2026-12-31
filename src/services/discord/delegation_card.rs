@@ -16,8 +16,8 @@ use crate::domain::message_split::{
     byte_index_at_discord_message_units as unit_end, discord_message_units as units,
 };
 use crate::services::agents::delegation::{
-    Actor, CARD_TEXT_LIMIT, Click, Delegation, DelegationControl, DelegationOrigin,
-    DelegationTerms, card_status, click_reply, parse_click, recorded_request,
+    Actor, CARD_TEXT_LIMIT, Click, Delegation, DelegationControl, DelegationOrigin, RequestStage,
+    card_status, click_reply, parse_click, recorded_request, request_stage, request_stage_label,
 };
 use serde_json::json;
 
@@ -44,6 +44,12 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
         },
     );
     let (label, color, default_action) = card_status(state);
+    let stage = request_stage_label(state);
+    let label = if stage == label {
+        label.to_owned()
+    } else {
+        format!("{stage} · {label}")
+    };
     let title = state["title"].as_str().unwrap_or_default();
     let mut text = format!(
         "### {title}\n<#{}> → <#{worker}>\n**{label}** · {elapsed}",
@@ -137,8 +143,8 @@ pub async fn accept_card(
     if let Some(id) = existing {
         return Ok(id);
     }
-    let terms = recorded_request(pool, &delegation.origin, worker).await?;
-    let address = post_accept_card(registry, delegation, worker, &terms, parent).await?;
+    let state = recorded_request(pool, &delegation.origin, worker).await?;
+    let address = post_accept_card(registry, delegation, worker, state, parent).await?;
     crate::services::agents::delegation::keep_accept_card(
         pool,
         &delegation.origin,
@@ -152,7 +158,7 @@ pub async fn post_accept_card(
     registry: &HealthRegistry,
     delegation: &Delegation,
     worker: u64,
-    terms: &DelegationTerms,
+    mut state: Value,
     parent: Option<u64>,
 ) -> Result<Value, String> {
     use sha2::{Digest, Sha256};
@@ -177,10 +183,13 @@ pub async fn post_accept_card(
         return Err("delegation thread changed".into());
     }
     let guild = at.guild_id.get();
-    let state = json!({
-        "card":{"guild":guild},"title":terms.title,"request":terms.request,
-        "start":chrono::Utc::now().timestamp()
-    });
+    state["card"] = json!({"guild":guild});
+    if state["start"].is_null() {
+        state["start"] = json!(chrono::Utc::now().timestamp());
+    }
+    if request_stage(&state).is_none() {
+        state["progress_step"] = json!(RequestStage::Posted as i64);
+    }
     let mut payload = card(origin, worker, &state);
     let nonce = hex::encode(Sha256::digest(format!("delegation-accept:{}", origin.id())));
     payload["nonce"] = json!(&nonce[..24]);
