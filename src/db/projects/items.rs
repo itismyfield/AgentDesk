@@ -82,6 +82,9 @@ impl Item {
             return Ok(false);
         };
         let new = &self.spec;
+        if old.input["landing_metrics"] != new.input["landing_metrics"] {
+            return Ok(true);
+        }
         if old.body == new.body {
             return Ok(old.acceptance != new.acceptance);
         }

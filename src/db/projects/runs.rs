@@ -480,6 +480,16 @@ impl Open {
             let hash = self.workspace.as_ref().and_then(|by| tag(by, run));
             if let Some(hash) = hash.filter(|_| !known.contains_key(&run.id)) {
                 run.evidence[TOOL_HASH] = json!(hash);
+                if self.case.spec.input["landing_metrics"].is_null()
+                    && let Some(tool) = run.executor.tool()
+                    && self
+                        .workspace
+                        .as_ref()
+                        .and_then(|by| by.landing_for(tool))
+                        .is_some()
+                {
+                    run.evidence["landing_metrics"] = json!("unknown");
+                }
             }
         }
         let runs = self.case.runs.iter();

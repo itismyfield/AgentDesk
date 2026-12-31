@@ -50,7 +50,7 @@ impl<F: Fn(&str, &dyn Fn(&str) -> String) -> Value + Send + Sync> GitHubAdapter 
     }
 }
 
-fn child(number: i64) -> Value {
+pub(super) fn child(number: i64) -> Value {
     json!({
         "number": number, "title": format!("일 {number}"), "body": "## DoD\n- [ ] 된다",
         "state": "OPEN", "repository": {"nameWithOwner": "Owner/Repo"},
@@ -149,7 +149,7 @@ impl Site {
             .await;
     }
 
-    async fn synced(&self, children: &[Value]) {
+    pub(super) async fn synced(&self, children: &[Value]) {
         let read = |_: &str, field: &dyn Fn(&str) -> String| page(children, &field("after"));
         self.hub(read).await;
     }
