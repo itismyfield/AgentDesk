@@ -689,7 +689,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let agent = "owner-deliver-agent";
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(json!([{
-        "id":agent,"name":"Relay","provider":"claude","channels":{"claude":channel.to_string()}
+        "id":agent,"name":"Relay","provider":"claude","channel":channel.to_string()
     }]))
     .unwrap();
     crate::config_live_reload::install(config);

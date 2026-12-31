@@ -192,9 +192,8 @@ async fn foreign_store_health_requires_all_recorded_replies_to_be_delivered() {
         let config = serde_json::from_value(serde_json::json!({
             "server": {},
             "cluster": {"enabled": true, "instance_id": "old", "gateway_preferred_instance_id": "new"},
-            "agents": [{"id": "a", "name": "A", "channels": {
-                "claude": {"id": channel.to_string(), "runtime": "tui"}
-            }}],
+            "agents": [{"id": "a", "name": "A", "provider": "claude",
+                "channel": {"id": channel.to_string(), "runtime": "tui"}}],
             "tui_o": {"writer": {"channels": [channel], "all_tui": false}}
         })).unwrap();
         let halted = || {
