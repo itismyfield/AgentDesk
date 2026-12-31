@@ -397,13 +397,9 @@ async fn registration_channel(
 fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
     let bindings = bound_to(config, channel);
     !bindings.is_empty()
-        && bindings.iter().all(|(name, binding)| {
-            let name = binding
-                .provider()
-                .unwrap_or_else(|| (*name).into())
-                .trim()
-                .to_ascii_lowercase();
-            name == provider.as_str() && channel_effective_tui_request(config, binding, &name)
+        && bindings.iter().all(|(_, binding)| {
+            provider.is_supported()
+                && channel_effective_tui_request(config, binding, provider.as_str())
         })
 }
 

@@ -69,6 +69,7 @@ pub fn model_for_write(
     explicit: Option<&str>,
 ) -> Option<String> {
     let role = resolve_role_binding(&SettingsChannel::of(channel, channel_name))
+        .filter(|binding| binding.provider.as_ref().is_none_or(|p| p == provider))
         .and_then(|binding| binding.model);
     let inherited = inherited_settings_parent(channel)
         .map(|(parent, _)| parent)
@@ -150,6 +151,7 @@ pub async fn turn_launch_settings(
     channel: ChannelId,
     binding: Option<&RoleBinding>,
 ) -> ChannelLaunchSettings {
+    let binding = binding.filter(|r| r.provider.as_ref().is_none_or(|p| p == &shared.provider));
     let role_model = binding.and_then(|role| role.model.as_deref());
     let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
     let keeps_saved = |id: &ChannelId| !is_e2e_channel(*id);

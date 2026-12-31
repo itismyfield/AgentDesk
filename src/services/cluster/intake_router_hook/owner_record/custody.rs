@@ -74,7 +74,7 @@ async fn stage_inner(
     }
     let refs: Vec<BundleRef> =
         serde_json::from_value(p.attachment_refs.clone()).map_err(invalid)?;
-    store::validate_refs(pool, &refs, id.provider(), id.raw_channel_id())
+    store::validate_refs(pool, &refs, id.raw_channel_id())
         .await
         .map_err(invalid)?;
     let mut sources = p.replay_source_message_ids.clone().unwrap_or_default();
@@ -122,7 +122,7 @@ async fn stage_inner(
     .await?;
     for reference in &refs {
         let present: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_attachment_bundles WHERE id=$1 AND provider=$2 AND channel_id=$3 AND user_msg_id=$4 AND (expires_at>NOW() OR intake_routing_bundle_pinned(id)))")
-            .bind(reference.bundle_id).bind(id.provider()).bind(id.raw_channel_id()).bind(&reference.identity.user_msg_id).fetch_one(&mut *tx).await?;
+            .bind(reference.bundle_id).bind(&reference.identity.provider).bind(id.raw_channel_id()).bind(&reference.identity.user_msg_id).fetch_one(&mut *tx).await?;
         if !present {
             return Err(invalid("bundle expired before custody commit"));
         }

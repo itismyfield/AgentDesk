@@ -265,7 +265,7 @@ pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
 async fn relay_ended(record: &HostedExecution) -> bool {
     use crate::services::chat::agy_delivery::autonomous;
     if let Ok(channel) = record.owner.channel_id.parse() {
-        autonomous::stop(channel).await;
+        autonomous::stop_for(channel, &record.owner.provider).await;
     }
     let ended = crate::services::agy_acp::close_relay(record).await;
     ended.unwrap_or_else(|error| {

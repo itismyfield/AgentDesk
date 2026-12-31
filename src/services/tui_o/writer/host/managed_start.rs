@@ -4,7 +4,6 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 pub(super) struct BootPriority {
-    provider: ShadowProvider,
     stopping: watch::Receiver<bool>,
     last_input: Option<u64>,
     wake: Arc<Notify>,
@@ -69,18 +68,13 @@ impl ReadinessClaim {
         }
     }
 
-    fn prioritize_boot(
-        &self,
-        provider: ShadowProvider,
-        stopping: watch::Receiver<bool>,
-    ) -> Arc<Notify> {
+    fn prioritize_boot(&self, stopping: watch::Receiver<bool>) -> Arc<Notify> {
         let wake = Arc::new(Notify::new());
         if let Some(slot) = locked(&self.readiness.hosted)
             .get_mut(&self.channel)
             .filter(|slot| slot.generation == self.generation)
         {
             slot.boot = Some(BootPriority {
-                provider,
                 stopping,
                 last_input: None,
                 wake: Arc::clone(&wake),
@@ -103,16 +97,15 @@ fn prioritize(
     let mut slots = locked(&readiness.hosted);
     let Some(boot) = slots
         .get_mut(&channel)
-        .filter(|slot| slot.generation == generation)
+        .filter(|slot| {
+            slot.generation == generation
+                && cutover::intake_route::provider_kind(provider) == Some(slot.kind)
+        })
         .and_then(|slot| slot.boot.as_mut())
     else {
         return;
     };
-    let provider_matches = matches!(
-        (provider, boot.provider),
-        ("claude", ShadowProvider::Claude) | ("codex", ShadowProvider::Codex)
-    );
-    if provider_matches && !*boot.stopping.borrow() && boot.last_input != Some(input) {
+    if !*boot.stopping.borrow() && boot.last_input != Some(input) {
         boot.last_input = Some(input);
         boot.wake.notify_one();
     }
@@ -143,7 +136,7 @@ pub fn start_managed<I: HostIo>(
     } = prepare();
     let mut tasks = Vec::new();
     for (channel, candidate) in channels {
-        let Some(claim) = readiness.claim(channel) else {
+        let Some(claim) = readiness.claim(channel, kind) else {
             continue;
         };
         let execution = io.execution_permit(channel);
@@ -192,7 +185,7 @@ pub fn start_managed<I: HostIo>(
         let retired_stop = stop.clone();
         let intake = Arc::clone(&io);
         let io = Arc::clone(&io);
-        let wake = claim.prioritize_boot(provider, stopping.clone());
+        let wake = claim.prioritize_boot(stopping.clone());
         let host = tokio::spawn(BOOT_PRIORITY.scope(wake, async move {
             let retirement = Arc::clone(&gate);
             {
@@ -273,11 +266,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn waiting_input_wakes_only_its_starting_writer_without_moving_the_fallback() {
         let readiness = Arc::new(Readiness::default());
-        let claim = readiness.claim(31).unwrap();
-        let unrelated = readiness.claim(32).unwrap();
+        let claim = readiness.claim(31, RuntimeHandoffKind::ClaudeTui).unwrap();
+        let unrelated = readiness.claim(32, RuntimeHandoffKind::ClaudeTui).unwrap();
         let (stop, stopping) = watch::channel(false);
-        let pulse = claim.prioritize_boot(ShadowProvider::Claude, stopping.clone());
-        let other_pulse = unrelated.prioritize_boot(ShadowProvider::Claude, stopping);
+        let pulse = claim.prioritize_boot(stopping.clone());
+        let other_pulse = unrelated.prioritize_boot(stopping);
         let target = (31, claim.generation);
         let fallback = Duration::from_secs(5);
         let started = Instant::now();
@@ -306,9 +299,11 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(6));
 
         claim.release();
-        let replacement = readiness.claim(target.0).unwrap();
+        let replacement = readiness
+            .claim(target.0, RuntimeHandoffKind::ClaudeTui)
+            .unwrap();
         let (replacement_stop, stopping) = watch::channel(false);
-        let replacement_pulse = replacement.prioritize_boot(ShadowProvider::Claude, stopping);
+        let replacement_pulse = replacement.prioritize_boot(stopping);
         prioritize(&readiness, "claude", target, 304);
         assert!(futures::poll!(Box::pin(replacement_pulse.notified())).is_pending());
         prioritize(

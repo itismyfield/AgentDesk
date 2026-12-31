@@ -58,7 +58,7 @@
 | `POST` | `/api/channels/{id}/clear` | `channel_clear_api::clear_channel` | `src/server/routes/channel_clear_api.rs:20` | `src/server/routes/domains/runtime.rs:102` |
 | `GET` | `/api/channels/{id}/queued-inputs` | `queued_inputs_api::list_queued_inputs` | `src/server/routes/queued_inputs_api.rs:60` | `src/server/routes/domains/runtime.rs:87` |
 | `POST` | `/api/channels/{id}/queued-inputs/cancel` | `queued_inputs_api::cancel_queued_inputs` | `src/server/routes/queued_inputs_api.rs:78` | `src/server/routes/domains/runtime.rs:91` |
-| `POST` | `/api/channels/{id}/settings` | `channel_clear_api::channel_settings` | `src/server/routes/channel_clear_api.rs:82` | `src/server/routes/domains/runtime.rs:106` |
+| `POST` | `/api/channels/{id}/settings` | `channel_clear_api::channel_settings` | `src/server/routes/channel_clear_api.rs:95` | `src/server/routes/domains/runtime.rs:106` |
 | `GET` | `/api/channels/{id}/watcher-state` | `queue_api::get_watcher_state` | `src/server/routes/queue_api.rs:211` | `src/server/routes/domains/runtime.rs:110` |
 | `GET` | `/api/claude-accounts` | `claude_accounts_api::get_claude_accounts` | `src/server/routes/claude_accounts_api.rs:22` | `src/server/routes/domains/integrations.rs:14` |
 | `POST` | `/api/claude-accounts/switch` | `claude_accounts_api::switch_claude_account` | `src/server/routes/claude_accounts_api.rs:236` | `src/server/routes/domains/integrations.rs:18` |

@@ -257,61 +257,47 @@ impl ChannelBindingLog {
         Self { channel, provider }
     }
 
-    fn own<T>(
-        &self,
-        channel: u64,
-        read: impl FnOnce() -> Result<T, String>,
-        foreign: impl FnOnce(&T) -> Option<&BindingEvent>,
-    ) -> Result<T, String> {
-        if channel != self.channel {
-            return Err(format!(
-                "channel {}'s binding log read for {channel}",
-                self.channel
-            ));
+    fn project(&self, channel: u64, after: u64, events: &mut [BindingEvent]) -> Result<(), String> {
+        if channel != self.channel
+            || events.iter().enumerate().any(|(i, e)| {
+                e.channel_id != channel || e.seq.checked_sub(after) != Some(i as u64 + 1)
+            })
+        {
+            return Err("wrong channel or discontinuous binding log".into());
         }
-        let events = read()?;
-        match foreign(&events) {
-            Some(event) => Err(format!(
-                "binding event {} names channel {} {:?}",
-                event.seq, event.channel_id, event.provider
-            )),
-            None => Ok(events),
+        for event in events.iter_mut().filter(|e| e.provider != self.provider) {
+            event.provider = self.provider;
+            event.tmux_session.clear();
+            event.execution_nonce.clear();
+            event.record = BindingRecord::Rejected {
+                detail: "other provider".into(),
+                closes: None,
+            };
         }
-    }
-
-    fn foreign<'a>(&self, events: &'a [BindingEvent]) -> Option<&'a BindingEvent> {
-        events
-            .iter()
-            .find(|event| event.channel_id != self.channel || event.provider != self.provider)
+        Ok(())
     }
 }
 
 impl BindingEvents for ChannelBindingLog {
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        self.own(
-            channel,
-            || BindingLog.binding_events_since(channel, after),
-            |events| self.foreign(events),
-        )
+        let mut events = BindingLog.binding_events_since(channel, after)?;
+        self.project(channel, after, &mut events)?;
+        Ok(events)
     }
 
     #[cfg(unix)]
     fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        self.own(
-            channel,
-            || BindingLog.binding_events_snapshot(channel),
-            |index| index.foreign(self.provider),
-        )
-    }
-
-    #[cfg(unix)]
-    fn native_bindings(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        if channel != self.channel {
-            return Err("native bindings requested outside the owning channel".into());
+        let index = BindingLog.binding_events_snapshot(channel)?;
+        if channel == self.channel && index.foreign(self.provider).is_none() {
+            return Ok(index);
         }
-        let index = self.binding_events_snapshot(channel)?;
-        index.validate()?;
-        Ok(index)
+        let mut events = index.events.clone();
+        self.project(channel, 0, &mut events)?;
+        Ok(Arc::new(NativeBindings::new(
+            channel,
+            events,
+            index.version,
+        )))
     }
 
     fn subscribe(&self, _channel: u64) -> watch::Receiver<u64> {

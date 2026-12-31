@@ -47,7 +47,19 @@ fn onboarding_private_input_resumes_without_echoing_secrets_or_touching_settings
     }
     let file = ["--input", "private.json"];
     assert_eq!(run(&file, "", 2)["field"], "input");
-    let payload=json!({"draft":{"agents":[{"id":"assistant","prompt":"Help"}],"provider_bots":[{"provider":"codex","token":secret}],"notify_token":secret},"database":{"password":secret}}).to_string();
+    let payload = json!({
+        "draft": {
+            "agents": [{"id":"assistant","prompt":"Help"}],
+            "provider_bots": [
+                {"provider":"codex","token":format!("one-{secret}")},
+                {"provider":"claude","token":format!("two-{secret}")},
+                {"provider":"antigravity","token":format!("three-{secret}")}
+            ],
+            "notify_token":secret
+        },
+        "database":{"password":secret}
+    })
+    .to_string();
     let path = root.join("private.json");
     fs::write(&path, &payload).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();

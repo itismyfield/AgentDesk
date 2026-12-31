@@ -343,6 +343,7 @@ async fn bound_hc_node(
 
 async fn clear_drops_the_moved_conversation(node: &Node) {
     let mut moved = TerminalMove {
+        provider: String::new(),
         was_screen: false,
         host: "rex".into(),
         resume: Some(EffortResume {

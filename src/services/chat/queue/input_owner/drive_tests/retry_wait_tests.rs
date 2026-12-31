@@ -1341,7 +1341,7 @@ async fn deferred_admission_rollback_wakes_parked_drive_but_sigterm_does_not() {
         notice: None,
     });
     shared.restart.legacy_deferred_begin();
-    let lane = lane(channel);
+    let lane = lane(channel, &mailbox);
     wake(drive.clone());
     poll_within(
         async || {

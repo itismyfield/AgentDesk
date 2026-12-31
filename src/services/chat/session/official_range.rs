@@ -66,13 +66,19 @@ fn measure(
     Ok(None)
 }
 
-fn close(ranges: &mut Vec<Range>, ended: &[(String, Extent)]) {
+fn close(ai: &str, ranges: &mut Vec<Range>, ended: &[(String, Extent)]) {
     ranges.retain_mut(|range| {
+        if !range.provider.is_empty() && range.provider != ai {
+            return true;
+        }
         let ended = ended.iter().find(|(id, _)| *id == range.conversation);
         let Some((_, extent)) = ended.filter(|_| range.to.is_none()) else {
             return true;
         };
-        let Some((file, length)) = extent.clone().filter(|(_, length)| *length > range.from) else {
+        let Some((file, length)) = extent.clone() else {
+            return range.provider.is_empty();
+        };
+        if length <= range.from {
             return false;
         };
         (range.file, range.to) = (Some(file), Some(length));
@@ -85,7 +91,7 @@ pub async fn holds(
     conversation: &str,
     (cwd, home): (&Path, Option<&Path>),
 ) -> Result<bool, String> {
-    let open = open_ranges(channel);
+    let open = open_ranges(channel, provider.as_str());
     if open.iter().any(|range| range.conversation == conversation) {
         return Ok(true);
     }
@@ -103,7 +109,8 @@ pub async fn enter(
     (cwd, home): (&Path, Option<&Path>),
     entry: Entry,
 ) -> Result<(), String> {
-    let (open, others): (Vec<_>, Vec<_>) = open_ranges(channel)
+    let ai = provider.as_str();
+    let (open, others): (Vec<_>, Vec<_>) = open_ranges(channel, provider.as_str())
         .into_iter()
         .partition(|range| range.conversation == conversation);
     if !open.is_empty() {
@@ -131,17 +138,19 @@ pub async fn enter(
         return Ok(());
     };
     change_surface(pool, channel, |surface| {
-        close(&mut surface.ranges, &ended);
+        close(ai, &mut surface.ranges, &ended);
         surface.applied = Mode::Stream;
         let kept = |range: &Range| {
             range.to.is_none() || range.file.as_ref().is_none_or(|file| file.exists())
         };
         surface.ranges.retain(kept);
-        let same =
-            |range: &&mut Range| range.conversation == conversation && range.to == Some(from);
+        let same = |range: &&mut Range| {
+            range.provider == ai && range.conversation == conversation && range.to == Some(from)
+        };
         match surface.ranges.last_mut().filter(same) {
             Some(range) => range.to = None,
             None => surface.ranges.push(Range {
+                provider: ai.into(),
                 conversation: conversation.to_owned(),
                 file,
                 from,
@@ -158,10 +167,11 @@ pub async fn leave(
     (provider, channel): (&ProviderKind, u64),
     cwd: &Path,
 ) -> Result<(), String> {
-    let open = open_ranges(channel);
+    let open = open_ranges(channel, provider.as_str());
     if open.is_empty() {
         return Ok(());
     }
+    let ai = provider.as_str();
     let (provider, cwd) = (provider.clone(), cwd.to_owned());
     let measured = tokio::task::spawn_blocking(move || {
         let homes = super::org_schema::launch_homes(provider.clone(), Some(channel), "")?;
@@ -174,7 +184,7 @@ pub async fn leave(
     });
     let ended = measured.await.map_err(|error| error.to_string())??;
     change_surface(pool, channel, |surface| {
-        close(&mut surface.ranges, &ended);
+        close(ai, &mut surface.ranges, &ended);
         surface.applied = Mode::Tui;
     })
     .await

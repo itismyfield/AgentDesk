@@ -84,7 +84,13 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
         };
         let lease = ChannelLeases::from_shared(shared.clone());
         let projection = AgyProjection(shared.clone());
-        autonomous::watch(root.clone(), relay, gate, (port, lease, projection));
+        autonomous::watch(
+            root.clone(),
+            relay,
+            gate,
+            provider.as_str(),
+            (port, lease, projection),
+        );
     }
 }
 

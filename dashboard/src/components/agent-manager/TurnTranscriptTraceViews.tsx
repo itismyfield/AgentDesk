@@ -48,6 +48,7 @@ export function isTranscriptTurnSettled(
   transcript: api.SessionTranscript,
   events: api.SessionTranscriptEvent[],
 ): boolean {
+  if ("status" in transcript && transcript.status === "running") return false;
   return (
     Boolean(transcript.assistant_message?.trim()) ||
     events.some((ev) => ev.kind === "result" || ev.kind === "assistant")

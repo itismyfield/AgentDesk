@@ -20,10 +20,22 @@ pub async fn ready_delivery_writer(
         .expect("promoted delivery has an execution owner");
     assert_eq!(Some(permit.generation), row.owner_generation);
     let boot = cutover::boot_snapshot().unwrap();
-    boot.install_execution(channel, Some(Ok(permit)));
-    let gate = boot.execution(channel).unwrap().permit.unwrap().gate();
+    boot.observe_for(&row.provider, channel, Ok(Some(permit)));
+    let provider = crate::domain::provider::ProviderKind::from_str(&row.provider).unwrap();
+    if crate::services::session_host::surface_policy::uses_relay(&provider, channel) {
+        return Box::new(());
+    }
+    let gate = boot
+        .execution_for(channel, &row.provider)
+        .unwrap()
+        .permit
+        .unwrap()
+        .gate();
     let readiness = process_readiness();
-    let claim = readiness.claim_for_test(channel);
+    let claim = readiness.claim_kind_for_test(
+        channel,
+        cutover::intake_route::provider_kind(&row.provider).unwrap(),
+    );
     let stopping = locked(&readiness.hosted)[&channel].stop.1.clone();
     let (resumed_tx, resumed) = watch::channel(true);
     let owed = OwedView {
@@ -370,7 +382,12 @@ async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
         let candidate = Candidate::new(state).with_fixture_scope(channel);
         let gate = Arc::new(OwnershipGate::default());
         gate.acquired();
-        let claim = Arc::new(Readiness::default()).claim(channel).unwrap();
+        let claim = Arc::new(Readiness::default())
+            .claim(
+                channel,
+                crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+            )
+            .unwrap();
         let (signal, stopping) = watch::channel(false);
         let start = first_init::start(
             &io,

@@ -162,7 +162,7 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         name: name.to_owned(),
         name_ko: text("name_ko"),
         identity: api_agent_identity(identity_id, provider.as_deref(), identity_name).into(),
-        cli_provider: provider.clone(),
+        cli_provider: text("cli_provider"),
         provider,
         avatar_emoji: text("avatar_emoji"),
         discord_channel_id: text("discord_channel_id"),

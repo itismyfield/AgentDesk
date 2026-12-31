@@ -293,6 +293,12 @@ def _org_home(root, provider, claude_login):
     return str(provider_home(root, provider))
 
 
+def active_channels(profile):
+    channels = profile["channels"]
+    phase = profile["features"].get("move_phase")
+    return channels[1:] if phase == "write" else channels[:1] if phase == "return" else channels
+
+
 def build_org(root: Path, profile: dict, claude_login=None) -> dict:
     peers = profile["features"].get("peer_agents", False)
     return {
@@ -312,7 +318,7 @@ def build_org(root: Path, profile: dict, claude_login=None) -> dict:
         "channels": {"by_id": {
             channel: {"agent": channel_agent(profile, provider), "provider": provider, "peer_agents": peers,
                       "workspace": str(root / "home/workspaces" / provider), "auth_profile": f"test-{provider}"}
-            for provider, channel in zip(PROVIDERS, profile["channels"])
+            for provider, channel in zip(PROVIDERS, active_channels(profile))
         }},
     }
 
@@ -330,7 +336,7 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
 def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                  instance_id: str) -> dict:
     features = profile["features"]
-    channels = profile["channels"]
+    channels = active_channels(profile)
     peers = features.get("peer_agents", False)
     ids = [int(channel) for channel in channels]
     database_name = "adktest_" + instance_id.replace("-", "")
@@ -340,7 +346,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     project_repo = "adk-test-local/session-check"
     agents = {}
     bots = {}
-    for provider, channel in zip(PROVIDERS, channels):
+    for provider, channel in zip(PROVIDERS, profile["channels"]):
         agent = features.get("claude_agent", {}) if provider == "claude" else {}
         agent_id = channel_agent(profile, provider)
         owner = agents.setdefault(agent_id, {
@@ -364,6 +370,11 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             **({"model": agent["model"]} if "model" in agent else {}),
             "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
         }
+        if features.get("move_phase"):
+            if provider == "claude":
+                owner["channels"][provider]["id"] = channels[0]
+            else:
+                del owner["channels"][provider]
         bots[provider] = {
             "provider": provider,
             "auth": {

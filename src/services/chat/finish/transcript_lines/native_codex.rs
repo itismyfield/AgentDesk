@@ -305,6 +305,43 @@ fn completed_item_span(
     })
 }
 
+fn edit_outcome(name: &str, content: &str, confirmed: bool) -> Option<bool> {
+    let parsed = serde_json::from_str::<serde_json::Value>(content).ok();
+    let value = parsed.as_ref();
+    let exit = value.and_then(|v| v["metadata"]["exit_code"].as_i64());
+    let output = value
+        .and_then(|v| v["output"].as_str())
+        .unwrap_or(content)
+        .trim_start();
+    if exit.is_some_and(|code| code != 0)
+        || output.lines().any(|line| {
+            let line = line.trim_start();
+            [
+                "apply_patch verification failed:",
+                "Script failed",
+                "Script error:",
+                "Failed to ",
+                "patch rejected",
+                "user rejected",
+                "Approval denied",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        })
+    {
+        return Some(false);
+    }
+    if output.starts_with("Script running") {
+        return None;
+    }
+    (confirmed
+        || exit == Some(0)
+        || output.starts_with("Success. Updated the following files:")
+        || matches!(name, "exec" | "functions.exec")
+            && (output.starts_with("Script completed") || output.starts_with("Wall time:")))
+    .then_some(true)
+}
+
 pub(super) fn process_native_codex_messages(
     record: &serde_json::Value,
     messages: Vec<StreamMessage>,
@@ -355,12 +392,30 @@ pub(super) fn process_native_codex_messages(
                 content,
                 is_error,
                 tool_use_id,
-            } => serde_json::json!({
-                "type": "user", "message": {"content": [{
-                    "type": "tool_result", "content": content,
-                    "is_error": is_error, "tool_use_id": tool_use_id
-                }]}
-            }),
+            } => {
+                let live = tools.live;
+                if let Some(span) = tool_use_id.as_deref()
+                    && let Some(event) = tools.tool_call(span)
+                {
+                    let name = event.tool_name.as_deref().unwrap_or_default();
+                    let patch = matches!(name, "apply_patch" | "functions.apply_patch")
+                        || matches!(name, "exec" | "functions.exec")
+                            && event.content.contains("apply_patch");
+                    let failed = if patch && !is_error {
+                        let confirmed = payload["is_error"] == false || payload["isError"] == false;
+                        let Some(ok) = edit_outcome(name, &content, confirmed) else {
+                            continue;
+                        };
+                        !ok
+                    } else {
+                        is_error
+                    };
+                    if let Some(outcome) = finish_call(event, failed, live) {
+                        tools.transcript_events.push(outcome);
+                    }
+                }
+                continue;
+            }
             StreamMessage::Thinking { .. } => serde_json::json!({
                 "type": "assistant", "message": {"content": [{"type": "thinking"}]}
             }),

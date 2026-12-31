@@ -28,7 +28,7 @@ pub(super) async fn lookup_hosted(
 }
 
 pub(super) fn window_instructions(record: &HostedExecution) -> String {
-    use crate::services::session_host::{registry, thread_host::reattach_route};
+    use crate::services::session_host::{registry, thread_host::reattach_route_for};
     let owner = &record.owner;
     let location = record.location.as_ref();
     let safe = |value: &str| {
@@ -44,7 +44,7 @@ pub(super) fn window_instructions(record: &HostedExecution) -> String {
     let session = safe(&owner.logical_key).unwrap_or_else(|| "이 채널의 작업".into());
     let open = location
         .and_then(|at| {
-            let route = owner.channel_id.parse().ok().and_then(reattach_route)?;
+            let route = reattach_route_for(owner.channel_id.parse().ok()?, &owner.provider)?;
             (at.execution_node == owner.owner_node
                 && at.is_at(
                     route.endpoint.location_fields(),

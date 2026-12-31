@@ -21,6 +21,20 @@ use crate::services::chat::previous_provider_session::canonical_lookup;
 use crate::services::session_resume::catalog;
 use adk_engine::services::session_selector_validity::agy_transcript;
 
+pub(in crate::services::chat::actions) const PROVIDERS: [ProviderKind; 3] = [
+    ProviderKind::Claude,
+    ProviderKind::Codex,
+    ProviderKind::Antigravity,
+];
+pub(in crate::services::chat::actions) fn selectable_providers(
+    current: &ProviderKind,
+    can_switch: bool,
+) -> impl Iterator<Item = ProviderKind> + '_ {
+    PROVIDERS
+        .into_iter()
+        .filter(move |p| can_switch || p == current)
+}
+
 pub(super) async fn autocomplete_session(
     ctx: Context<'_>,
     partial: &str,
@@ -31,15 +45,44 @@ pub(super) async fn autocomplete_session(
             return Vec::new();
         }
         let data = ctx.data();
-        session_choices(
-            &data.shared,
-            &data.provider,
-            ids::channel_id(ctx.channel_id()),
-            partial,
-            deadline,
-        )
-        .await
-        .unwrap_or_default()
+        let channel = ids::channel_id(ctx.channel_id());
+        let can_switch = data.can_switch_ai(channel).await.unwrap_or(false);
+        let query = async |p: ProviderKind| {
+            let target = data
+                .authorized_target(
+                    channel,
+                    ids::user_id(ctx.author().id),
+                    &ctx.author().name,
+                    &p,
+                )
+                .await
+                .ok()?;
+            let items = session_choices(&target.shared, &p, channel, partial, deadline).await?;
+            Some(
+                items
+                    .into_iter()
+                    .map(move |(label, id)| {
+                        (
+                            if can_switch {
+                                format!("{} · {label}", p.display_name())
+                            } else {
+                                label
+                            },
+                            format!("{}|{id}", p.as_str()),
+                        )
+                    })
+                    .enumerate(),
+            )
+        };
+        let mut choices: Vec<_> =
+            futures::future::join_all(selectable_providers(&data.provider, can_switch).map(query))
+                .await
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect();
+        choices.sort_by_key(|(rank, _)| *rank);
+        choices.into_iter().map(|(_, choice)| choice).collect()
     })
     .await
 }

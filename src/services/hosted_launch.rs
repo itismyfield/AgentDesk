@@ -73,7 +73,9 @@ pub fn o_writer_ready(channel: u64, kind: RuntimeHandoffKind) -> bool {
 }
 
 fn o_ready_at(runtime_root: Option<&Path>, channel: u64, kind: RuntimeHandoffKind) -> bool {
-    o_owns_seeded(runtime_root, channel, kind, || writer_accepts(channel))
+    o_owns_seeded(runtime_root, channel, kind, || {
+        writer_accepts(channel, kind)
+    })
 }
 
 pub(crate) fn o_bootstrap_base(channel: u64, kind: RuntimeHandoffKind) -> bool {
@@ -94,12 +96,12 @@ fn o_owns_seeded(
     owned == Ok(true) && accepts() && runtime_root.is_some_and(seeded)
 }
 
-fn writer_accepts(channel: u64) -> bool {
+fn writer_accepts(channel: u64, kind: RuntimeHandoffKind) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(answer) = WRITER_ACCEPTS.with(std::cell::Cell::get) {
         return answer;
     }
-    crate::services::tui_o::writer::host::channel_accepts(channel)
+    crate::services::tui_o::writer::host::process_readiness().accepts_kind(channel, kind)
 }
 
 pub struct HostedLaunchRequest {
@@ -623,7 +625,7 @@ pub fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
 
 pub fn note_ended(owner: &HostedOwner) {
     if let Ok(channel) = owner.channel_id.parse() {
-        session_host::terminal_choice::note_live(channel, None);
+        session_host::surface_policy::note_provider_live(channel, &owner.provider, None);
     }
 }
 

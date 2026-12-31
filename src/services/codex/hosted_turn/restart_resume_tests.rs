@@ -335,6 +335,7 @@ mod greeting {
                 let to = Some(body.len() as u64);
                 if *official {
                     ranges.push(Range {
+                        provider: "codex".into(),
                         conversation: "s1".into(),
                         file: Some(path.clone()),
                         from,

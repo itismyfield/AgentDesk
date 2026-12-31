@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::live::{CardChanges, LatePort, LiveReplay};
 use super::recovery::{finish_live_recorded, resumed_cards, unfinished};
 use super::replay::{Error, Progress, Projection, TurnLease};
-use crate::services::agy_acp::relay::launch::{TurnProgress, recorded_state};
+use crate::services::agy_acp::relay::launch::{TurnProgress, recorded_state_for};
 use crate::services::agy_acp::relay::output::{RecordedPrompt, Segments};
 use crate::services::agy_acp::relay::{Controller, Header};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -48,54 +48,75 @@ struct Watch {
 }
 
 pub(crate) fn signal_screen(channel: u64, keep: bool) {
-    if let Some((_, tx)) = watches().get(&channel).and_then(|w| w.typed.as_ref()) {
+    if let Some((_, tx)) = watches()
+        .get(&(channel, "antigravity".into()))
+        .and_then(|w| w.typed.as_ref())
+    {
         tx.send_if_modified(|open| *open && std::mem::replace(open, keep));
     }
 }
 
-static WATCHES: LazyLock<Mutex<HashMap<u64, Watch>>> = LazyLock::new(Default::default);
+type Watches = HashMap<(u64, String), Watch>;
+static WATCHES: LazyLock<Mutex<Watches>> = LazyLock::new(Default::default);
 
-fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
+fn watches() -> MutexGuard<'static, Watches> {
     WATCHES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) fn progressing(channel: u64) -> bool {
-    if recorded_state(channel).is_some_and(|turn| turn.progressing()) {
+pub fn has_running(channel: u64, p: &str) -> bool {
+    watches().get(&(channel, p.into())).is_some_and(|w| {
+        let state = w.activity.borrow();
+        state.running || state.posting
+    })
+}
+
+pub(crate) fn progressing(channel: u64, provider: &str) -> bool {
+    if recorded_state_for(channel, provider).is_some_and(|turn| turn.progressing()) {
         return true;
     }
     let observed = watches()
-        .get(&channel)
+        .get(&(channel, provider.into()))
         .map(|watch| (watch.activity.borrow().progress, watch.dir.clone()));
     observed.is_some_and(|(progress, dir)| progress.recent(dir.as_deref()))
 }
 
 pub(crate) fn watching_screen(channel: u64) -> bool {
-    watches().get(&channel).is_some_and(|w| w.typed.is_some())
+    watches()
+        .get(&(channel, "antigravity".into()))
+        .is_some_and(|w| w.typed.is_some())
 }
 
 pub fn watched(channel: u64, execution: Uuid) -> bool {
     watches()
-        .get(&channel)
-        .is_some_and(|watch| watch.execution == execution)
+        .iter()
+        .any(|((ch, _), w)| *ch == channel && w.execution == execution)
 }
 
 pub(super) fn owns(key: TurnKey) -> bool {
     watches()
-        .get(&key.destination.get())
-        .is_some_and(|watch| key.is_autonomous(watch.execution))
+        .iter()
+        .any(|((ch, _), w)| *ch == key.destination.get() && key.is_autonomous(w.execution))
 }
 
 pub async fn flush(channel: u64, limit: Duration) {
-    let activity = watches().get(&channel).map(|watch| watch.activity.clone());
-    if let Some(mut activity) = activity {
+    let active: Vec<_> = watches()
+        .iter()
+        .filter(|((ch, _), _)| *ch == channel)
+        .map(|(_, w)| w.activity.clone())
+        .collect();
+    for mut activity in active {
         let _ = tokio::time::timeout(limit, activity.wait_for(|now| !now.posting)).await;
     }
 }
 
 pub async fn stop(channel: u64) -> Option<bool> {
+    stop_for(channel, "antigravity").await
+}
+
+pub async fn stop_for(channel: u64, p: &str) -> Option<bool> {
     let (reply, stopped) = oneshot::channel();
     watches()
-        .get(&channel)
+        .get(&(channel, p.into()))
         .filter(|watch| watch.activity.borrow().running)?
         .stops
         .send(reply)
@@ -121,6 +142,7 @@ pub fn watch<P, D, J>(
     root: PathBuf,
     relay: Relay,
     gate: Arc<OwnershipGate>,
+    provider: &str,
     (port, delivery, projection): (P, D, J),
 ) where
     P: LatePort,
@@ -131,7 +153,8 @@ pub fn watch<P, D, J>(
         return;
     };
     let (channel, execution) = (relay.1.destination, relay.1.execution_nonce);
-    let Some((seat, requests, activity)) = seat(channel, execution, None, Some(relay.0.clone()))
+    let Some((seat, requests, activity)) =
+        seat(channel, provider, execution, None, Some(relay.0.clone()))
     else {
         return;
     };
@@ -155,6 +178,7 @@ type StopRequests = mpsc::UnboundedReceiver<StopRequest>;
 type Registration = (Seat, StopRequests, watch::Sender<Activity>);
 fn seat(
     channel: u64,
+    p: &str,
     execution: Uuid,
     typed: Option<ScreenSignal>,
     dir: Option<PathBuf>,
@@ -166,7 +190,8 @@ fn seat(
         progress: TurnProgress::default(),
     });
     let mut watches = watches();
-    if watches.get(&channel).is_some_and(|watch| {
+    let key = (channel, p.to_owned());
+    if watches.get(&key).is_some_and(|watch| {
         watch.execution == execution
             && watch.typed.as_ref().map(|t| t.0) == typed.as_ref().map(|t| t.0)
     }) {
@@ -179,22 +204,31 @@ fn seat(
         activity: progress,
         dir,
     };
-    if let Some((_, tx)) = watches.insert(channel, watch).and_then(|old| old.typed) {
+    if let Some((_, tx)) = watches.insert(key.clone(), watch).and_then(|old| old.typed) {
         tx.send_replace(false);
     }
-    Some((Seat { channel, stops }, requests, activity))
+    Some((
+        Seat {
+            channel,
+            key,
+            stops,
+        },
+        requests,
+        activity,
+    ))
 }
 
 struct Seat {
+    key: (u64, String),
     channel: u64,
     stops: mpsc::UnboundedSender<StopRequest>,
 }
 
 impl Seat {
-    fn release(&self, watches: &mut HashMap<u64, Watch>) {
-        let current = watches.get(&self.channel);
+    fn release(&self, watches: &mut Watches) {
+        let current = watches.get(&self.key);
         if current.is_some_and(|watch| watch.stops.same_channel(&self.stops)) {
-            watches.remove(&self.channel);
+            watches.remove(&self.key);
         }
     }
 }
@@ -389,7 +423,15 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
                     .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
                 None,
             );
-            LiveReplay::reserve_recorded(&self.root, gate, epoch, lease, source, None)?
+            LiveReplay::start((gate, epoch), (lease, execution), (None, None), || {
+                crate::services::tui_o::store::agy_delivery::Journal::live_for(
+                    &self.root,
+                    lease,
+                    source,
+                    None,
+                    Some(&self.seat.key.1),
+                )
+            })?
         };
         if !live.sealed() {
             let fresh = fresh.unwrap_or_else(|| {

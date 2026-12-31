@@ -1802,6 +1802,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .join("o_store")
                 .join(self.channel.to_string())
                 .join("agy-delivery")
+                .join(self.provider)
         }
 
         fn agy_journal_path(&self, event: &Value) -> PathBuf {

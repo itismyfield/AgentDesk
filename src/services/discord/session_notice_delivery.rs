@@ -1,5 +1,4 @@
 use crate::domain::ids::ChannelId;
-use crate::services::chat::outbound::channel::turn_io;
 
 use super::{ProviderKind, outbound::send_gate, status::HealthRegistry};
 
@@ -8,44 +7,48 @@ pub async fn channel_provider(
     channel: ChannelId,
     hint: Option<&str>,
 ) -> Result<ProviderKind, String> {
-    let supported = |name: &str| ProviderKind::from_str(name).filter(ProviderKind::is_supported);
-    let provider = if let Some(hint) = hint {
-        supported(hint).ok_or_else(|| format!("unsupported session notice provider: {hint}"))?
-    } else {
-        let mut owners = Vec::new();
-        for (name, shared) in registry.unbound_runtime_snapshot().await.entries {
-            let Some(provider) = supported(&name) else {
-                continue;
-            };
-            let settings = shared.settings.read().await.clone();
-            if !settings.allowed_channel_ids.contains(&channel.get()) {
-                let Some(ctx) = crate::services::chat::outbound::bot_http::context(&shared.http)
-                else {
-                    continue;
-                };
-                if !super::provider_handles_channel(
-                    &turn_io(&ctx.http),
-                    &provider,
-                    &settings,
-                    channel,
-                )
-                .await
+    let parse = |s: &str| ProviderKind::from_str(s).filter(ProviderKind::is_supported);
+    let parent = crate::services::channel_roles::config_projection::known_thread_parent(channel)
+        .map(ChannelId::new)
+        .unwrap_or(channel);
+    let mut picked = hint
+        .map(|s| parse(s).ok_or_else(|| format!("unsupported session notice provider: {s}")))
+        .transpose()?;
+    if picked.is_none() {
+        let entries = registry.provider_entries_snapshot().await;
+        if let Some(pool) = entries.iter().find_map(|e| e.shared.pg_pool.as_ref()) {
+            for id in [channel, parent] {
+                if let Some((p, _)) = crate::db::agents::channel_selection(pool, id.get())
+                    .await
+                    .map_err(|e| e.to_string())?
                 {
-                    continue;
+                    picked = Some(p);
+                    break;
                 }
             }
-            if !owners.contains(&provider) {
-                owners.push(provider);
+        }
+        picked = picked.or_else(|| super::settings::direct_role_binding(parent, None)?.provider);
+        if picked.is_none() {
+            for e in entries {
+                if let Some(p) = parse(&e.name)
+                    && e.shared
+                        .settings
+                        .read()
+                        .await
+                        .allowed_channel_ids
+                        .contains(&parent.get())
+                    && picked.replace(p.clone()).is_some_and(|old| old != p)
+                {
+                    return Err(format!(
+                        "session notice requires one channel provider on {channel}; found multiple"
+                    ));
+                }
             }
         }
-        if owners.len() != 1 {
-            return Err(format!(
-                "session notice requires one channel provider on {channel}; found {}",
-                owners.len()
-            ));
-        }
-        owners.remove(0)
-    };
+    }
+    let provider = picked.ok_or_else(|| {
+        format!("session notice requires one channel provider on {channel}; found 0")
+    })?;
     send_gate::provider_http(registry, &provider, channel).await?;
     Ok(provider)
 }

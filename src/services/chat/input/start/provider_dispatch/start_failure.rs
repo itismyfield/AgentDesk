@@ -42,7 +42,7 @@ pub async fn confirmed_front(
     {
         return confirmed(refusal);
     }
-    hosted_parent(channel.get()).ok()??;
+    hosted_parent(channel.get(), shared.provider.as_str()).ok()??;
     let pool = shared.pg_pool.as_ref()?;
     if current_row(pool, &shared.token_hash, &shared.provider, channel.get())
         .await

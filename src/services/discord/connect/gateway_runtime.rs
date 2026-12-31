@@ -327,7 +327,7 @@ impl CommandBot {
             .or_else(|| self.leader().then_some(here));
         let selected = match name {
             "allowall" => provider,
-            "help" | "node" | "sidecar" => primary,
+            "help" | "node" | "sidecar" | "model" => primary,
             _ => {
                 let target = self.execution_node(data, channel, gateway).await;
                 let shared = event.as_autocomplete().is_none()
@@ -361,7 +361,9 @@ impl CommandBot {
         let (shared, provider) = (&data.shared, &data.provider);
         let pool = shared.pg_pool.as_ref().ok_or(())?;
         let policy = inherited_settings_parent(channel).map_or(channel, |(parent, _)| parent);
-        let home = cutover::with_boot_channels(|boot| Some(boot?.configured_home(policy.get())?.1));
+        let home = cutover::with_boot_channels(|boot| {
+            Some(boot?.home_for(policy.get(), provider.as_str())?.1)
+        });
         let chosen = actions::node::channel_node_override(pool, provider, channel);
         let host = host_defer_gate::host_decision_of(shared, provider, channel.get());
         let nodes = async {
@@ -451,6 +453,18 @@ impl CommandBot {
             use command_guard::provider_data;
             let data =
                 provider_data(ctx, &self.registry, self.guild, channel, payload, name).await?;
+            let parent =
+                crate::services::channel_roles::config_projection::known_thread_parent(channel)
+                    .map(ChannelId::new)
+                    .unwrap_or(channel);
+            let data = if name == "model" {
+                data
+            } else {
+                data.selected(channel, parent, name == "stop", None)
+                    .await
+                    .map_err(|_| "selected_provider")?
+                    .unwrap_or(data)
+            };
             let route = if picker.is_some() {
                 CommandRoute::Run
             } else {

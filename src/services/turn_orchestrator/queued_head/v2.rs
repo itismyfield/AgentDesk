@@ -714,6 +714,37 @@ impl Owner {
         Ok(true)
     }
 
+    pub fn claim_transfer(&mut self) -> Result<Option<(Front, u64)>, String> {
+        self.recover()?;
+        if self.front_outstanding() || self.snapshot.head_injection.is_some() {
+            return Ok(None);
+        }
+        if self.snapshot.login_wait.is_some() || self.effort_blocks(None) {
+            let mut next = self.snapshot.clone();
+            next.login_wait = None;
+            if let Some(continuation) = next.effort_restart.as_ref().and_then(|e| e.pending())
+                && let Some(index) = next
+                    .items
+                    .iter()
+                    .position(|item| source_admission::same_original(item, &continuation.original))
+            {
+                next.take_cancelled(index);
+            }
+            effort_continue::close_dropped(&mut next, effort_continue::Dropped::All);
+            self.commit(next)?;
+        }
+        let Some(front) = self
+            .front()
+            .filter(|f| crate::services::tui_input::input_key::is_discord_key(f.1.message_id))
+        else {
+            return Ok(None);
+        };
+        self.held = None;
+        self.front_grant = Some(front.clone());
+        let claimed = self.claim_turn(front.1.message_id, &front);
+        Ok(claimed.map(|item| (item, self.claim_number())))
+    }
+
     pub fn grant_number_of(&self, front: &Front) -> Option<u64> {
         let granted = (self.front_grant.as_ref()).is_some_and(|g| is_front(g, front));
         (granted && self.front_claim.is_none()).then_some(self.grant_number)

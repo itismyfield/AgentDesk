@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionTranscript } from "../../api";
-import TurnTranscriptPanel from "./TurnTranscriptPanel";
+import TurnTranscriptPanel, { buildTurnToolCalls } from "./TurnTranscriptPanel";
+import { transcriptEvents } from "./TurnTranscriptModel";
 import { pairTranscriptToolEvents } from "./TurnTranscriptTraceViews";
 
 const getAgentTranscripts = vi.fn();
@@ -78,6 +79,20 @@ it("pairs parallel calls of one tool by span in either result order", () => {
   ).pairedResultForUse);
   expect(pairs("a", "b")).toEqual([2, 3, -1, -1]);
   expect(pairs("b", "a")).toEqual([3, 2, -1, -1]);
+});
+
+it.each([false, true])("keeps one tool card across a live result and the saved turn (failed=%s)", (failed) => {
+  const call = { kind: "tool_use" as const, span_id: "edit-1", tool_name: "Edit", content: "src/a.rs", is_error: false, status: "running" };
+  const outcome = { status: failed ? "error" : "success", is_error: failed };
+  const turn = makeTranscript("edit", "2026-11-28T13:10:00Z", null, { assistant_message: "Editing", events: [call] });
+  const live = { ...turn, status: "running" };
+  const cards = (record: SessionTranscript) => buildTurnToolCalls(record, transcriptEvents(record), trEn);
+  expect(cards(live)[0].status).toBe("running");
+  const result = { ...call, ...outcome, kind: "tool_result" as const, content: "" };
+  const updated = cards({ ...live, events: [...live.events, result] });
+  expect(updated).toHaveLength(1);
+  expect(updated[0].status).toBe(failed ? "failed" : "done");
+  expect(updated).toEqual(cards({ ...turn, events: [{ ...call, ...outcome }] }));
 });
 
 describe("TurnTranscriptPanel trace views & token budget integration", () => {

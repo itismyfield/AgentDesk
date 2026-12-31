@@ -46,7 +46,7 @@ export function buildDefaultDraft(sourceAgent?: Agent | null): WizardDraft {
     agentId: fallbackId,
     name: sourceAgent ? `${sourceAgent.name} Copy` : "",
     nameKo: sourceAgent?.name_ko ? `${sourceAgent.name_ko} Copy` : "",
-    provider: sourceAgent?.cli_provider ?? "codex",
+    provider: sourceAgent?.provider ?? "codex",
     channelId: "",
     promptTemplatePath:
       sourceAgent?.prompt_path ?? "~/.adk/release/config/agents/_shared.prompt.md",

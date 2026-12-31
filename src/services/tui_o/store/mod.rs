@@ -193,24 +193,14 @@ pub struct OStore {
 }
 
 impl OStore {
-    #[cfg(any(test, feature = "test-support"))]
     pub fn open_if_enabled(config: &StoreConfig, runtime_root: &Path) -> io::Result<Option<Self>> {
-        Self::open_for_writer(config, runtime_root, |_| true)
-    }
-
-    pub(crate) fn open_for_writer(
-        config: &StoreConfig,
-        runtime_root: &Path,
-        can_seal: impl FnOnce(u64) -> bool,
-    ) -> io::Result<Option<Self>> {
-        Self::open_checked(config, runtime_root, PARENT_DIR_FSYNC_FLUSHES, can_seal)
+        Self::open_checked(config, runtime_root, PARENT_DIR_FSYNC_FLUSHES)
     }
 
     fn open_checked(
         config: &StoreConfig,
         runtime_root: &Path,
         dir_fsync_flushes: bool,
-        can_seal: impl FnOnce(u64) -> bool,
     ) -> io::Result<Option<Self>> {
         if !config.enabled {
             return Ok(None);
@@ -224,11 +214,11 @@ impl OStore {
         let _sealing = SEALING.lock().unwrap_or_else(PoisonError::into_inner);
         durable::sweep_tmp(&root)?;
         let store = Self { root };
-        store.seal_interrupted_takeover(can_seal);
+        store.seal_interrupted_takeover();
         Ok(Some(store))
     }
 
-    fn seal_interrupted_takeover(&self, can_seal: impl FnOnce(u64) -> bool) {
+    fn seal_interrupted_takeover(&self) {
         let Ok(None) = self.read_era() else { return };
         let Ok(channels) = self.channels_with_init() else {
             return;
@@ -236,9 +226,7 @@ impl OStore {
         let [channel] = channels.into_iter().collect::<Vec<_>>()[..] else {
             return;
         };
-        if !can_seal(channel) {
-            return;
-        }
+
         let origin = self.read_init_origin(channel);
         let Ok(Some(init)) = self.read_init(channel) else {
             return;
@@ -629,7 +617,7 @@ mod windows_tests {
         let config = StoreConfig { enabled: true };
         assert!(!PARENT_DIR_FSYNC_FLUSHES);
         assert_eq!(
-            OStore::open_checked(&config, runtime.path(), PARENT_DIR_FSYNC_FLUSHES, |_| true)
+            OStore::open_checked(&config, runtime.path(), PARENT_DIR_FSYNC_FLUSHES)
                 .err()
                 .map(|error| error.kind()),
             Some(io::ErrorKind::Unsupported)
@@ -717,7 +705,7 @@ mod tests {
     fn enabling_the_store_is_refused_where_directory_fsync_is_a_no_op() {
         let runtime = tempfile::tempdir().unwrap();
         let config = StoreConfig { enabled: true };
-        let refused = OStore::open_checked(&config, runtime.path(), false, |_| true);
+        let refused = OStore::open_checked(&config, runtime.path(), false);
         assert_eq!(
             refused.err().map(|error| error.kind()),
             Some(io::ErrorKind::Unsupported)

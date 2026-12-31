@@ -157,6 +157,7 @@ struct StartupFailure {
 }
 
 struct HostSlot {
+    kind: RuntimeHandoffKind,
     stop: (watch::Sender<bool>, watch::Receiver<bool>),
     generation: u64,
     boot: Option<managed_start::BootPriority>,
@@ -221,11 +222,6 @@ pub struct OwedView {
     pub demand: Demand,
 }
 
-fn accepts_writer(channel: u64) -> bool {
-    !crate::services::tui_o::channel_policy::boot()
-        .is_some_and(|boot| boot.provider_conflict(channel))
-}
-
 fn locked<T>(set: &Mutex<T>) -> MutexGuard<'_, T> {
     set.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -265,7 +261,7 @@ impl Readiness {
         }
     }
 
-    fn claim(self: &Arc<Self>, channel: u64) -> Option<ReadinessClaim> {
+    fn claim(self: &Arc<Self>, channel: u64, kind: RuntimeHandoffKind) -> Option<ReadinessClaim> {
         let mut hosted = locked(&self.hosted);
         if hosted.contains_key(&channel) {
             return None;
@@ -274,6 +270,7 @@ impl Readiness {
         hosted.insert(
             channel,
             HostSlot {
+                kind,
                 stop: watch::channel(false),
                 generation,
                 boot: None,
@@ -290,6 +287,15 @@ impl Readiness {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn claim_for_test(self: &Arc<Self>, channel: u64) -> impl Drop + use<> {
+        self.claim_kind_for_test(channel, RuntimeHandoffKind::ClaudeTui)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn claim_kind_for_test(
+        self: &Arc<Self>,
+        channel: u64,
+        kind: RuntimeHandoffKind,
+    ) -> impl Drop + use<> {
         struct Release(Option<ReadinessClaim>);
         impl Drop for Release {
             fn drop(&mut self) {
@@ -297,8 +303,13 @@ impl Readiness {
             }
         }
         Release(Some(
-            self.claim(channel).expect("channel has no writer claim"),
+            self.claim(channel, kind)
+                .expect("channel has no writer claim"),
         ))
+    }
+
+    pub fn hosted_kind(&self, channel: u64) -> Option<RuntimeHandoffKind> {
+        locked(&self.hosted).get(&channel).map(|slot| slot.kind)
     }
 
     pub fn is_hosted(&self, channel: u64) -> bool {
@@ -335,17 +346,24 @@ impl Readiness {
     }
 
     pub(crate) fn writer_state(&self, channel: u64) -> WriterState {
-        self.writer_state_for(channel, None)
+        self.writer_state_for(channel, None, None)
     }
 
     pub(crate) fn writer_state_for(
         &self,
         channel: u64,
+        kind: Option<RuntimeHandoffKind>,
         expected: Option<&Arc<OwnershipGate>>,
     ) -> WriterState {
         let hosted = locked(&self.hosted);
         let live = locked(&self.live);
         match live.get(&channel) {
+            _ if hosted
+                .get(&channel)
+                .is_some_and(|slot| kind.is_some_and(|k| k != slot.kind)) =>
+            {
+                WriterState::Starting
+            }
             _ if locked(&self.startup_failures).contains_key(&channel) => WriterState::Failed,
             None if hosted.contains_key(&channel) => WriterState::Starting,
             None => WriterState::Absent,
@@ -363,6 +381,10 @@ impl Readiness {
             }
             Some(_) => WriterState::Starting,
         }
+    }
+
+    pub fn accepts_kind(&self, channel: u64, kind: RuntimeHandoffKind) -> bool {
+        self.writer_state_for(channel, Some(kind), None) == WriterState::Ready
     }
 
     pub fn accepts(&self, channel: u64) -> bool {
@@ -909,7 +931,7 @@ pub async fn after_actor_abort_for_test<T, U>(
 ) -> (T, U) {
     let readiness = process_readiness();
     let claim = readiness
-        .claim(channel)
+        .claim(channel, RuntimeHandoffKind::ClaudeTui)
         .expect("fixture channel already hosted");
     assert_eq!(readiness.writer_state(channel), WriterState::Starting);
     let starting = before_start.await;

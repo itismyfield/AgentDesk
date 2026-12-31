@@ -97,6 +97,13 @@ def plan(steps, prompt, default):
         answer = "\n".join(item["answer"] for item in matched)
     return step.get("events", default), answer
 
+if (SCRIPT_PROVIDER, sys.argv[1:]) in (
+    ("claude", ["auth", "status"]),
+    ("codex", ["login", "status"]),
+    ("agy", ["login", "--status"]),
+):
+    raise SystemExit(0)
+
 if PROVIDER == "antigravity":
     if sys.argv[1:] == ["--version"]:
         print("agy 1.2.0")

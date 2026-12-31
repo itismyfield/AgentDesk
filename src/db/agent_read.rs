@@ -4,7 +4,7 @@ macro_rules! agent_rows_query {
     ($clause:literal) => {
         concat!(
             "
-        SELECT a.id, a.name, a.name_ko, a.provider, a.provider_channels, a.avatar_emoji,
+        SELECT a.id, a.name, a.name_ko, a.provider, COALESCE(choice.provider, a.provider) AS cli_provider, a.provider_channels, a.avatar_emoji,
                a.discord_channel_id, a.discord_channel_alt, a.discord_channel_cc, a.discord_channel_cdx,
                a.status, a.sprite_number, a.created_at::text AS created_at,
                (SELECT COUNT(DISTINCT kc.id)::BIGINT FROM kanban_cards kc WHERE kc.assigned_agent_id = a.id AND kc.status = 'done') AS tasks_done,
@@ -19,7 +19,7 @@ macro_rules! agent_rows_query {
                cur.status AS current_session_status,
                cur.runtime_channel_id,
                cur.active_children AS current_active_children
-          FROM agents a
+          FROM agents a ", crate::db::agents::agent_ai_join!(), "
           LEFT JOIN LATERAL (
                 SELECT s.status, COALESCE(s.thread_channel_id::text, s.channel_id) AS runtime_channel_id, COALESCE(s.active_children, 0) AS active_children
                   FROM sessions s

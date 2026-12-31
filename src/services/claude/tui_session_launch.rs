@@ -417,7 +417,10 @@ fi
 
         let configure = |agentdesk: bool, other: bool| {
             let config = root.path().join("config.yaml");
-            std::fs::write(&config, format!(r#"
+            std::fs::write(
+                &config,
+                format!(
+                    r#"
 server: {{}}
 agents:
   - {{id: agentdesk, name: AgentDesk, claude: {{code_mode: {agentdesk}}}, channels: {{claude: '75231'}}}}

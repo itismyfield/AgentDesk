@@ -1382,7 +1382,13 @@ fn prepare_recorded_passes_an_open_autonomous_journal_pg() {
         let relay = (log.0.clone(), log.1.clone());
         let execution = relay.1.execution_nonce;
         let port = (recovery_tests::share(&rig.wire), Delivery, Settled);
-        autonomous::watch(rig.root.clone(), relay, rig.gate.clone(), port);
+        autonomous::watch(
+            rig.root.clone(),
+            relay,
+            rig.gate.clone(),
+            "antigravity",
+            port,
+        );
         let alone = || {
             let states = survey(&rig.root, CHANNEL).unwrap();
             states.into_iter().find(|state| state.autonomous())

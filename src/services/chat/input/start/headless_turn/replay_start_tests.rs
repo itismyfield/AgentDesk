@@ -423,8 +423,8 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
             let result =
                 start_owner_headless(at, channel, ("headless", &context), &mut Some(owner)).await;
             assert_eq!(
-                matches!(&result, Err(HeadlessTurnStartError::Internal(reason))
-                    if reason.contains("resend the original files")),
+                matches!(&result, Err(HeadlessTurnStartError::SetupFailed(reason))
+                    if reason.contains("첨부 파일") && reason.contains("다시 보내")),
                 stage == "uploads",
                 "{stage}: {result:?}"
             );

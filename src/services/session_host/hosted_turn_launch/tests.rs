@@ -346,6 +346,7 @@ impl Rig {
         append(&path, &[said]);
         let path = path.canonicalize().unwrap();
         let spoken = Range {
+            provider: String::new(),
             conversation: id.into(),
             from,
             to: Some(path.metadata().unwrap().len()),

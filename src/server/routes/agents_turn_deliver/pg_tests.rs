@@ -151,6 +151,58 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
     host.mock
         .add_thread(foreign.get(), expert.parse::<u64>().unwrap());
 
+    use crate::db::agents::{channel_ai, finish_switch};
+    use crate::server::routes::agents_turn_target::resolve_agent_turn_target;
+    use ProviderKind::{Claude, Codex};
+    channel_ai(&host.pool, requester.get(), parent.get(), &Claude, None)
+        .await
+        .unwrap();
+    channel_ai(
+        &host.pool,
+        parent.get(),
+        parent.get(),
+        &Claude,
+        Some(&Codex),
+    )
+    .await
+    .unwrap();
+    let pending = delegation_requester(
+        &host.pool,
+        &host.registry,
+        AGENT,
+        true,
+        Some(&parent.to_string()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(pending.provider, Claude);
+    finish_switch(&host.pool, parent.get(), &Claude, &Codex)
+        .await
+        .unwrap();
+    let target = resolve_agent_turn_target(
+        &host.pool,
+        Some(&host.registry),
+        AGENT,
+        None,
+        Some(&requester.to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(target.provider, Claude);
+    assert_eq!(target.logical_channel(), parent.get());
+    channel_ai(
+        &host.pool,
+        parent.get(),
+        parent.get(),
+        &Codex,
+        Some(&Claude),
+    )
+    .await
+    .unwrap();
+    finish_switch(&host.pool, parent.get(), &Codex, &Claude)
+        .await
+        .unwrap();
     let parent_id = discord_turn_id(parent.get(), parent.get() + 10);
     let requester_id = discord_turn_id(requester.get(), requester.get() + 10);
     let other_id = discord_turn_id(other.get(), other.get() + 10);
@@ -580,6 +632,19 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
             .extend(extra.as_object().unwrap().clone());
         let answer = post(&app, &uri, &invalid.to_string()).await;
         assert_eq!(answer.0.as_u16(), code, "{invalid}: {}", answer.1);
+    }
+    {
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        crate::config_live_reload::install(serde_json::from_value(json!({
+            "server": {},
+            "discord": {"bots": {"provider_2": {"provider":"codex"}}},
+            "agents": [{"id":agent, "name":agent, "channels":{"claude":{"id":parent.to_string()}}}]
+        })).unwrap());
+        let mut explicit = request.clone();
+        explicit["provider"] = json!("codex");
+        let (status, body) = post(&app, &uri, &explicit.to_string()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["retryable"], true);
     }
     host.shared.settings.write().await.allowed_channel_ids = vec![other];
     let denied = post(&app, &uri, &request.to_string()).await;
@@ -2048,10 +2113,7 @@ async fn imessage_deleted_thread_retries_only_unverified_reads_pg() {
         "agent":"personal","provider":"codex","channel_id":"701"}});
     accept(&state, &cfg, &changed).await.unwrap();
     let row = read_obligation(&pool, "changed").await.unwrap().unwrap();
-    assert_eq!(
-        row.admission_result.unwrap()["target"]["provider"],
-        "claude"
-    );
+    assert_eq!(row.admission_result.unwrap()["target"]["provider"], "codex");
     for id in ["deleted-thread", "withdrawn"] {
         let withdrawal = json!({"guid":id,"person":7,"retracted":true});
         accept(&state, &cfg, &withdrawal).await.unwrap();

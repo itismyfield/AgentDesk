@@ -5,7 +5,6 @@ use poise::CreateReply;
 
 use super::super::{Error, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::store::tool_card_switch::{
     self, Level, Published, ToolCardSwitch as Display,
 };
@@ -71,21 +70,22 @@ fn provider(ctx: Context<'_>) -> Option<ProviderKind> {
     crate::services::tui_o::cutover::with_boot_channels(|boot| {
         let boot = boot?;
         let channel = ctx.channel_id().get();
-        #[cfg(unix)]
-        if crate::services::agy_acp::plan::allows_input(
-            crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed),
-            &ctx.data().provider,
-        ) && let Some(target) = boot.agy_target(channel)
-            && crate::services::turn_host::recorded_seat(channel, target.logical_channel())
-                .is_some()
+        let provider = &ctx.data().provider;
+        boot.receives(channel).then_some(())?;
+        if crate::services::session_host::surface_policy::mode(provider, channel).ok()?
+            == crate::services::session_host::terminal_choice::Mode::Stream
         {
-            return Some(ProviderKind::Antigravity);
+            if *provider == ProviderKind::Antigravity && !boot.agy_acp_enabled() {
+                return None;
+            }
+            let target = boot.relay_target(channel)?;
+            crate::services::turn_host::recorded_seat(
+                channel,
+                target.logical_channel(),
+                provider.as_str(),
+            )?;
         }
-        match boot.kind(channel)? {
-            RuntimeHandoffKind::ClaudeTui => Some(ProviderKind::Claude),
-            RuntimeHandoffKind::CodexTui => Some(ProviderKind::Codex),
-            _ => None,
-        }
+        Some(provider.clone())
     })
 }
 

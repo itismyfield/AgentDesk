@@ -12,7 +12,7 @@ impl HostedTurn<'_> {
         let parent = crate::services::session_host::thread_host::hosted_parent;
         match plan {
             Some(plan) => Ok(Some((plan, self.child_original()?))),
-            None if parent(self.channel_id)?.is_some() => {
+            None if parent(self.channel_id, "claude")?.is_some() => {
                 Err("child launch requires parent authority".into())
             }
             None => Ok(None),

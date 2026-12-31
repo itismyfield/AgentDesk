@@ -451,7 +451,7 @@ pub async fn codex_compact_token_limit(
     }
     let percent = compact_percent(pg_pool).await.value;
     provider
-        .compact_cli_config(percent, provider.resolve_context_window(model))
+        .compact_cli_config(percent, provider.resolve_context_window(model)?)
         .first()
         .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
 }

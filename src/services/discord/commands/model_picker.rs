@@ -1,9 +1,7 @@
-use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 
 use poise::CreateReply;
 
-use super::super::models::provider_supports_model_override;
 use super::super::{Error, check_auth, formatting::Context};
 use super::config::{
     build_model_picker_components_from_snapshot, build_model_picker_embed_from_snapshot,
@@ -20,20 +18,13 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
     }
 
     let channel_id = ids::channel_id(ctx.channel_id());
-    let provider = &ctx.data().provider;
-
-    if !provider_supports_model_override(provider) {
-        log_info_event!(
-            "discord_command_received",
-            channel_id = channel_id.get(),
-            user_name = %user_name,
-            command = "/model",
-            provider = provider.as_str(),
-            status = "unsupported",
-        );
-        text_reply::say(ctx, "이 채널의 AI는 모델 변경을 지원하지 않아요.").await?;
-        return Ok(());
-    }
+    let selected = ctx
+        .data()
+        .selected_for_command(channel_id, user_id, user_name)
+        .await?;
+    let current = selected.as_ref().unwrap_or(ctx.data());
+    let provider = &current.provider;
+    let can_switch = current.can_switch_ai(channel_id).await.unwrap_or(false);
 
     log_command_received!(
         channel_id.get(),
@@ -42,19 +33,21 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
         provider = provider.as_str()
     );
     let shared = &ctx.data().shared;
-    let snapshot = effective_model_snapshot(shared, channel_id).await;
+    let snapshot = effective_model_snapshot(&current.shared, channel_id).await;
     let override_model = snapshot.override_model.clone();
     let embed = build_model_picker_embed_from_snapshot(
         &snapshot,
         provider,
         override_model.as_deref(),
-        None,
+        (!can_switch).then_some("모델을 선택한 뒤 저장하세요."),
+        can_switch,
     );
     let components = build_model_picker_components_from_snapshot(
         snapshot,
         channel_id,
         provider.clone(),
-        override_model.clone(),
+        override_model,
+        can_switch,
     )
     .await?;
     let posted = ctx
@@ -67,7 +60,7 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
         ids::message_id(posted.id),
         user_id,
         channel_id,
-        override_model,
+        provider.clone(),
     );
     Ok(())
 }
