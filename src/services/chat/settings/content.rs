@@ -43,10 +43,6 @@ impl RoleBinding {
     }
 }
 
-pub fn load_role_prompt(binding: &RoleBinding) -> Option<String> {
-    load_role_prompt_with_status(binding).map(|prompt| prompt.text)
-}
-
 pub(in crate::services::chat) fn load_role_prompt_with_status(
     binding: &RoleBinding,
 ) -> Option<LoadedPrompt> {
@@ -170,7 +166,9 @@ mod role_prompt_cache_tests {
                 .contains_key(&binding.role_id)
         );
         assert_eq!(
-            load_role_prompt(&binding).as_deref(),
+            load_role_prompt_with_status(&binding)
+                .map(|prompt| prompt.text)
+                .as_deref(),
             Some("uncached role content")
         );
         assert!(
@@ -189,11 +187,18 @@ mod role_prompt_cache_tests {
         let path = temp.path().join("role.md");
         fs::write(&path, "v1").unwrap();
 
-        assert_eq!(load_role_prompt(&binding(&path)).as_deref(), Some("v1"));
+        assert_eq!(
+            load_role_prompt_with_status(&binding(&path))
+                .map(|prompt| prompt.text)
+                .as_deref(),
+            Some("v1")
+        );
         fs::write(&path, "v2 with different len").unwrap();
 
         assert_eq!(
-            load_role_prompt(&binding(&path)).as_deref(),
+            load_role_prompt_with_status(&binding(&path))
+                .map(|prompt| prompt.text)
+                .as_deref(),
             Some("v2 with different len")
         );
     }
@@ -365,10 +370,6 @@ fn current_peer_source_fingerprint() -> PeerSourceFingerprint {
         path,
         modified,
     }
-}
-
-pub fn render_peer_agent_guidance(current_role_id: &str) -> Option<String> {
-    Some(peer_directory(current_role_id, true)?.render()?.text)
 }
 
 pub(in crate::services::chat) fn render_secretary_delegation(

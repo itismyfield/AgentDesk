@@ -976,7 +976,7 @@ mod tests {
     #[tokio::test]
     async fn a_partial_transcript_shows_the_receipt_owner_in_either_order_pg() -> Result<()> {
         use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
-        use crate::services::transcript_view::list_transcripts_pg;
+        use crate::services::transcript_view::{TranscriptListOptions, list_transcripts_page_pg};
         use clear_fence_pg_tests::{create_pool, entry};
 
         let (db, pool) = create_pool().await;
@@ -1016,7 +1016,9 @@ mod tests {
                 assert!(save().await?);
             }
         }
-        let rows = list_transcripts_pg(&pool, "reader", 10, None).await?;
+        let rows = list_transcripts_page_pg(&pool, "reader", TranscriptListOptions::full(10, None))
+            .await?
+            .transcripts;
         assert_eq!(rows.len(), 2);
         for row in rows {
             assert_eq!(row.session_key.as_deref(), Some("owner"));
@@ -1030,7 +1032,7 @@ mod tests {
 
     #[tokio::test]
     async fn previous_writer_and_new_writer_share_transcripts_during_upgrade_pg() -> Result<()> {
-        use crate::services::transcript_view::list_transcripts_pg;
+        use crate::services::transcript_view::{TranscriptListOptions, list_transcripts_page_pg};
         use clear_fence_pg_tests::{channel_pairs, create_pool, entry};
 
         let (db, pool) = create_pool().await;
@@ -1092,7 +1094,10 @@ mod tests {
         updated.agent_id = Some("assigned");
         updated.session_key = Some("session");
         assert!(persist_turn_db(Some(&pool), updated).await?);
-        let rows = list_transcripts_pg(&pool, "assigned", 10, None).await?;
+        let rows =
+            list_transcripts_page_pg(&pool, "assigned", TranscriptListOptions::full(10, None))
+                .await?
+                .transcripts;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].turn_id, turn);
         assert_eq!(rows[0].agent_id.as_deref(), Some("assigned"));
@@ -1106,7 +1111,7 @@ mod tests {
         use crate::db::turns::{
             TerminalOutcome, TurnReceipt, measure_turn_receipt, record_turn_receipt,
         };
-        use crate::services::transcript_view::list_transcripts_pg;
+        use crate::services::transcript_view::{TranscriptListOptions, list_transcripts_page_pg};
         use clear_fence_pg_tests::{create_pool, entry};
 
         let (db, pool) = create_pool().await;
@@ -1143,7 +1148,10 @@ mod tests {
             anyhow::Ok(())
         };
         let read = async |turn: &str| -> Result<Option<i64>> {
-            let listed = list_transcripts_pg(&pool, "reader", 10, None).await?;
+            let listed =
+                list_transcripts_page_pg(&pool, "reader", TranscriptListOptions::full(10, None))
+                    .await?
+                    .transcripts;
             let mut listed = listed.into_iter().filter(|view| view.turn_id == turn);
             Ok(listed.next().and_then(|view| view.duration_ms))
         };

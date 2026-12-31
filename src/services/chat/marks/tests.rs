@@ -2125,13 +2125,14 @@ async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
         vec![expected('📬', target.kind.identity_label())]
     );
     assert!(
-        note_intake_turn_started_current(
+        note_intake_turn_started_current_with_attempt(
             &shared,
             target.channel_id,
             target.message_id,
             "reg_7832_started",
         )
         .await
+        .delivered()
     );
     assert_eq!(
         snapshot_reactions(&shared.turn_view_reconciler, target),

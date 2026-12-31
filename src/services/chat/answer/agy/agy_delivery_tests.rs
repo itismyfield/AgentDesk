@@ -3132,13 +3132,17 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
                 .await
                 .unwrap()
                 .unwrap();
-        let listed =
-            adk_runtime::services::transcript_view::list_transcripts_pg(&pool, agent, 10, None)
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|view| view.turn_id == turn_id)
-                .unwrap();
+        let listed = adk_runtime::services::transcript_view::list_transcripts_page_pg(
+            &pool,
+            agent,
+            adk_runtime::services::transcript_view::TranscriptListOptions::full(10, None),
+        )
+        .await
+        .unwrap()
+        .transcripts
+        .into_iter()
+        .find(|view| view.turn_id == turn_id)
+        .unwrap();
         assert_eq!(detail.events, listed.events);
         let uses: Vec<_> = detail
             .events
@@ -3373,9 +3377,14 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
         .await
         .unwrap()
         .unwrap();
-    let list = adk_runtime::services::transcript_view::list_transcripts_pg(&pool, agent, 1, None)
-        .await
-        .unwrap();
+    let list = adk_runtime::services::transcript_view::list_transcripts_page_pg(
+        &pool,
+        agent,
+        adk_runtime::services::transcript_view::TranscriptListOptions::full(1, None),
+    )
+    .await
+    .unwrap()
+    .transcripts;
     assert_eq!(list[0].events, detail.events);
     assert_eq!(serde_json::to_value(&events).unwrap(), detail.events);
     assert!(

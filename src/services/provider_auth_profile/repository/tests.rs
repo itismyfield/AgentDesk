@@ -55,6 +55,7 @@ fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writ
     assert!(
         set_agent_auth_profile_at(&path, "coder", Some("missing"))
             .unwrap_err()
+            .to_string()
             .contains("unknown auth_profile")
     );
     assert_eq!(fs::read(&path).unwrap(), content);

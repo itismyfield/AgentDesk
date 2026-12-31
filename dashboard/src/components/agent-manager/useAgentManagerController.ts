@@ -101,7 +101,7 @@ export function useAgentManagerController({
       await api.updateAgent(agentModal.editAgent.id, {
         name: values.name.trim(),
         name_ko: values.name_ko.trim() || values.name.trim(),
-        cli_provider: values.cli_provider,
+        ...(values.cli_provider === form.cli_provider ? {} : { cli_provider: values.cli_provider }),
         avatar_emoji: values.avatar_emoji,
         personality: values.personality.trim() || null,
         ...(values.prompt_content === form.prompt_content ? {} : { prompt_content: values.prompt_content }),
@@ -115,7 +115,7 @@ export function useAgentManagerController({
     } finally {
       setSaving(false);
     }
-  }, [agentModal.editAgent, form.prompt_content, onAgentsChange]);
+  }, [agentModal.editAgent, form.cli_provider, form.prompt_content, onAgentsChange]);
 
   const handleDeleteAgent = useCallback(async (id: string) => {
     setSaving(true);
