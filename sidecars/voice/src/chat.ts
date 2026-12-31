@@ -63,10 +63,12 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
   }
   async function card(room: string, ref: string, title: string, text: string) {
     const body = { type: 17, components: [{ type: 10, content: `### ${title}\n${text}` }] }
-    const r = await send(room, '', body, createHash('sha256').update(ref).digest('base64url').slice(0, 22))
+    const nonce = createHash('sha256').update(ref).digest('base64url').slice(0, 22)
+    const r = await send(room, '', body, nonce)
     if (!r.ok) throw new Error('voice room unavailable')
-    const { id } = await r.json() as { id: string }
-    db.prepare('INSERT OR IGNORE INTO voice_posts(channel,message) VALUES(?,?)').run(room, id)
+    const { id, channel_id, nonce: receipt } = await r.json() as { id: string; channel_id: string; nonce?: string | null }
+    if (!snowflake(id) || channel_id !== room || receipt != null && receipt !== nonce) throw new Error('invalid voice card receipt')
+    return id
   }
   async function prune() {
     for (const row of db.prepare('SELECT channel,message FROM voice_posts WHERE created<=voice_now()-2592000').all()) {
