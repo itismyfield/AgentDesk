@@ -35,7 +35,7 @@ Repository evidence uses configured logical repository IDs and the existing
 local resolver/origin check. A Windows path is never interpreted as a Mac path.
 Extra executable names may be listed in `cluster.capabilities.tools`; only
 simple executable names are probed, with a maximum of 32 configured tools.
-`tmux` is an optional Unix capability, not a requirement for native process work.
+The readiness probe advertises only the `process` backend. Extra tools do not add backends.
 
 Forwarding checks use the existing pinned `trusted_target` transport, including
 its redirect/proxy/address protections and explicit consent for private HTTP.

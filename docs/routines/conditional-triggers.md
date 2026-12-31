@@ -59,7 +59,7 @@ agentdesk.routines.register({
 });
 ```
 
-Attach the routine with `agent_id`, its locally installed `script_ref`, a schedule (or an explicit next due time), and `wake_on_check: true`. Use `execution_mode: "channel"` for the agent's channel or `"thread"` for a fresh thread. This declaration has no JS tick. Only scheduled execution can run it; the attach API does not accept a shell command and the watch cannot be invoked by run-now or a webhook.
+Attach the routine with `agent_id`, its locally installed `script_ref`, a schedule (or an explicit next due time), and `wake_on_check: true`. Use `execution_mode: "channel"` for the agent's channel or `"thread"` for a fresh thread. This declaration has no JS tick. The check runs through scheduled execution. For an enabled watch resting after a user stop, an authorized run-now request can release the rest and queue the next scheduled check immediately; it does not execute the check directly. The attach API does not accept a shell command, and a webhook cannot run the watch.
 
 Exit 0 sends the registered prompt and bounded stdout as one input. Exit nonzero means no detection; launch failures, timeout and a signal exit are execution errors. Keep credentials out of stdout: detection output is included in the channel input, not in routine diagnostics. No hash-based repeat suppression or extra decision step is applied.
 
