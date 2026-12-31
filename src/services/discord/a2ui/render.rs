@@ -797,7 +797,7 @@ fn render_table(headers: &Value, rows: &Value, markdown: bool) -> Result<String,
         }
         let mut cells = Vec::new();
         for (cell, width) in row.iter().zip(&mut widths) {
-            let s = if grid.is_empty() {
+            let mut s = if grid.is_empty() && !markdown {
                 text(cell)?.to_owned()
             } else {
                 cell.as_str()
@@ -808,6 +808,9 @@ fn render_table(headers: &Value, rows: &Value, markdown: bool) -> Result<String,
                 && (headers.len() != 2 || s.is_ascii())
                 && !s.contains(['\n', '\r', '\t'])
                 && !s.contains("```");
+            if markdown && s.trim().is_empty() {
+                s = "(빈칸)".into();
+            }
             *width = (*width).max(s.width());
             cells.push(s);
         }
@@ -816,14 +819,13 @@ fn render_table(headers: &Value, rows: &Value, markdown: bool) -> Result<String,
     let width = widths.iter().sum::<usize>() + 3 * (headers.len() - 1);
     let mut lines = Vec::new();
     if !fixed || width > 32 {
-        let empty = if markdown { "\u{200b}" } else { "-" };
         for cell in grid.iter_mut().flatten() {
             let value = cell.trim();
-            *cell = if value.is_empty() { empty } else { value }.replace(['\n', '\r'], " ");
+            *cell = if value.is_empty() { "-" } else { value }.replace(['\n', '\r'], " ");
         }
         lines.push(format!("-# {}", grid[0].join(" · ")));
         for row in &grid[1..] {
-            if formatted(&row[0]) || markdown && row[0] == empty {
+            if formatted(&row[0]) {
                 lines.push(row[0].clone());
             } else if markdown {
                 lines.push(format!("**{}**", row[0]));

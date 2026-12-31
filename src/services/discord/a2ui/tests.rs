@@ -302,10 +302,16 @@ fn answer_blocks_smoke() {
     assert_eq!(code, "-# 경로 · 설명\n`src/*.rs`\n원본");
     let inline = answer_blocks("Key | Value\n--- | ---\n`port` | **on**", &[]);
     assert_eq!(inline, "-# Key · Value\n`port`\n**on**");
-    let empty = answer_blocks("| 이름 | 비고 |\n| --- | --- |\n| 가 | |\n| 나 | - |", &[]);
-    assert_eq!(empty, "-# 이름 · 비고\n**가**\n\u{200b}\n**나**\n-");
+    let empty = answer_blocks(
+        "| 이름 | 경로 | 비고 |\n| --- | --- | --- |\n| | src/main.rs | |\n| 나 | | - |",
+        &[],
+    );
+    assert_eq!(
+        empty,
+        "-# 이름 · 경로 · 비고\n**(빈칸)**\nsrc/main.rs · (빈칸)\n**나**\n(빈칸) · -"
+    );
     let ascii = answer_blocks("| A | B |\n|---|---|\n| a\\|b | |", &[]);
-    assert_eq!(ascii, "```\nA   | B\n-------\na|b |  \n```");
+    assert_eq!(ascii, "```\nA   | B     \n------------\na|b | (빈칸)\n```");
     for original in [
         format!("```md\n{table}\n{tasks}\n```"),
         format!("> {}", table.replace('\n', "\n> ")),
