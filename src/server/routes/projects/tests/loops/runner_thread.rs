@@ -547,7 +547,15 @@ async fn resume_thread(fault: Option<StartFault>) {
     crate::services::cluster::node_registry::bootstrap(&config, Some(world.site.pool.clone()))
         .await;
     let writer = start_writer().unwrap();
-    expect_thread_writer(child, &root).await;
+    wait_for_thread_writer(child).await;
+    let policy_parent = OStore::existing(&root)
+        .and_then(|store| store.read_init(child).unwrap())
+        .and_then(|init| init.policy_parent);
+    assert_eq!(
+        (host::channel_accepts(child), policy_parent),
+        (true, Some(PARENT)),
+        "resumed thread must accept input under its parent policy before delivery"
+    );
     let engine = tick_engine(&world, Some(registry.clone()));
     Box::pin(run_worker_until(&world, engine, async {
         if !matches!(fault, Some(StartFault::Adapter)) {
@@ -617,7 +625,7 @@ async fn resume_thread(fault: Option<StartFault>) {
     world.site.close().await;
 }
 
-async fn expect_thread_writer(child: u64, root: &Path) {
+async fn wait_for_thread_writer(child: u64) {
     poll_within(
         async || {
             host::channel_accepts(child)
@@ -629,11 +637,6 @@ async fn expect_thread_writer(child: u64, root: &Path) {
     )
     .await
     .unwrap();
-    let store = OStore::existing(root).unwrap();
-    assert_eq!(
-        store.read_init(child).unwrap().unwrap().policy_parent,
-        Some(PARENT)
-    );
 }
 
 async fn expect_relay_start(world: &World, item: &Value, root: &Path) {
