@@ -1,4 +1,4 @@
-use crate::config::session_hosts::boot::{core_on, has_core_assignment};
+use crate::config::session_hosts::boot::{core_on, has_core_assignment, hosting_request};
 use crate::domain::{ids::ChannelId, provider::ProviderKind};
 use std::sync::OnceLock;
 
@@ -6,7 +6,7 @@ use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
-    resolve_mode(channel, *provider == ProviderKind::Antigravity)
+    resolve_mode(channel, Some(provider))
 }
 
 pub(super) fn project_execution(channel: u64) -> bool {
@@ -17,7 +17,7 @@ pub(crate) fn project_status(channel: u64) -> Option<bool> {
     PROJECT.get().map_or(Some(false), |status| status(channel))
 }
 
-fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
+fn resolve_mode(channel: u64, provider: Option<&ProviderKind>) -> Result<Mode, String> {
     let relation = relation(channel);
     let policy = match relation {
         Relation::Child { parent } if !has_core_assignment(channel, None) => parent,
@@ -28,6 +28,13 @@ fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
         Some(home) => core_on(policy, home).is_none(),
         None => !has_core_assignment(policy, None),
     };
+    let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
+    let screen = match provider {
+        Some(ProviderKind::Antigravity) => false,
+        Some(ProviderKind::Unsupported(_)) => true,
+        _ => hosting_request(provider.map(ProviderKind::as_str), Some(policy))
+            .is_some_and(|r| r.screen),
+    };
     let project = project_execution(channel);
     let choices = choices();
     if let Some(error) = &choices.unread {
@@ -36,12 +43,14 @@ fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
     let saved = |id| choices.modes.get(&id).cloned().unwrap_or(Ok(None));
     let moving = |id| choices.switching.get(&id)?.mode;
     let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
+    let bound =
+        provider != Some(&ProviderKind::Antigravity) && choices.registration(channel).is_some();
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
+    let live = live.or(bound.then_some(Mode::Tui));
     if project {
         return Ok(moving(channel).or(live).unwrap_or(Mode::Stream));
     }
-    let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
-    let default = Mode::running(agy || automatic);
+    let default = Mode::running(automatic || !screen);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
         (_, Relation::Unresolved) => Err("스레드의 부모 채널을 확인하지 못했어요.".into()),
@@ -66,13 +75,13 @@ pub fn current_mode(
 
 pub fn relayed(channel: u64) -> bool {
     let agy = AGY.get().is_some_and(|registered| registered(channel));
-    agy || resolve_mode(channel, false) == Ok(Mode::Stream)
+    agy || resolve_mode(channel, None) == Ok(Mode::Stream)
 }
 
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {
     match provider {
         ProviderKind::Antigravity => true,
-        ProviderKind::Claude | ProviderKind::Codex => relayed(channel),
+        ProviderKind::Claude | ProviderKind::Codex => mode(provider, channel) == Ok(Mode::Stream),
         _ => false,
     }
 }

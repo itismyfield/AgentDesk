@@ -56,6 +56,7 @@ fn refusal(host: TurnHost) -> HostedRefusal {
 
 #[tokio::test]
 async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and_an_unread_row() {
+    choose_screen(CHANNEL);
     let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini"), (7, "mac-book")]);
     let _open = force_admission(Admission::new(true, None));
     let judge = |provider: ProviderKind, channel| async move {
@@ -694,6 +695,7 @@ async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
 
 #[tokio::test]
 async fn unnamed_hosted_requests_respect_admission_before_and_after_binding_pg() {
+    choose_screen(CHANNEL);
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -750,6 +752,6 @@ async fn a_windows_channel_without_a_chosen_mode_answers_in_the_official_way() {
     assert_eq!(mode(&ProviderKind::Claude, child), Ok(Mode::Stream));
     for (channel, assigned) in [(parent, parent), (child, parent), (child, child)] {
         let _elsewhere = force_hosts(Some("win"), &[(assigned, "mac")]);
-        assert_eq!(mode(&ProviderKind::Claude, channel), Ok(Mode::Tui));
+        assert_eq!(mode(&ProviderKind::Claude, channel), Ok(Mode::Stream));
     }
 }

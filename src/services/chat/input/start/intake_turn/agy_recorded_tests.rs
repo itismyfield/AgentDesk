@@ -10,7 +10,7 @@ use crate::services::chat::outbound::bot_http::test_outbound;
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::session_host::{
     HostKind,
-    registry::session_core_rig_tests::{FakeCore, boot_config},
+    registry::session_core_rig_tests::{FakeCore, boot_config, boot_with_runtime},
 };
 use crate::services::tui_o::ownership;
 use std::sync::atomic::Ordering;
@@ -1926,6 +1926,13 @@ async fn recorded_sealed_exit(
 
 #[tokio::test(flavor = "current_thread")]
 async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
+    check_capped_setup(Some(crate::services::agy_acp::MISSING_ADAPTER)).await;
+    check_capped_setup(Some("Claude CLI not found")).await;
+    check_capped_setup(Some("agy recorded placement has another provider")).await;
+    check_capped_setup(Some(
+        "Codex CLI 1.0.0 이상이 필요해요. 지금 버전은 0.1.0이에요.",
+    ))
+    .await;
     check_capped_setup(Some("session_mismatch")).await;
     check_capped_setup(Some("timer_woken")).await;
     check_capped_setup(Some("agy recorded custody held: private relay detail")).await;
@@ -2075,6 +2082,17 @@ async fn check_capped_setup(failure: Option<&str>) {
     let notice = &posted[0];
     assert!(notice.contains("보관") && notice.contains("다시 보내 주세요"));
     assert!(!notice.contains("private relay detail"));
+    match failure {
+        Some(crate::services::agy_acp::MISSING_ADAPTER) => {
+            assert!(notice.contains("통신 프로그램"))
+        }
+        Some("Claude CLI not found") => assert!(notice.contains("CLI를 찾지 못해")),
+        Some("agy recorded placement has another provider") => {
+            assert!(notice.contains("지원하지 않아"))
+        }
+        Some(why) if why.starts_with("Codex CLI") => assert!(notice.contains("CLI 버전")),
+        _ => {}
+    }
     pool.close().await;
     db.drop().await;
 }
@@ -2167,8 +2185,7 @@ async fn attempt_setup(
 }
 
 fn official_channels(run: impl AsyncFn(&Arc<SharedData>, ChannelId, &FakeCore)) {
-    use crate::services::chat::runtime_store::channel_prefs::change_surface;
-    use crate::services::session_host::{terminal_choice::Mode, terminal_switch::restore_choices};
+    use crate::services::session_host::terminal_switch::restore_choices;
     use crate::services::{
         chat::agy_delivery::record_custody_scan, tui_o::channel_policy::BootChannels,
     };
@@ -2180,7 +2197,9 @@ fn official_channels(run: impl AsyncFn(&Arc<SharedData>, ChannelId, &FakeCore)) 
         let host = crate::config::pin_runtime_host_for_test();
         let core = FakeCore::start(HostKind::HerdrCore);
         let name = id.to_string();
-        let mut config = boot_config(("test-node", &name, &provider), core.kind(), &[&core]);
+        let mut config =
+            boot_with_runtime(("test-node", &name, &provider), core.kind(), &[&core], None);
+        let _hosting = crate::services::provider_hosting::ForcedHosting::install(&config);
         let writer = serde_json::json!({"writer": {"channels": [id]}});
         config.tui_o = Some(serde_json::from_value(writer).unwrap());
         let selection = BootChannels::validate(&config).unwrap();
@@ -2196,8 +2215,6 @@ fn official_channels(run: impl AsyncFn(&Arc<SharedData>, ChannelId, &FakeCore)) 
         runtime.block_on(async {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let chosen = change_surface(&pool, id, |saved| saved.mode = Some(Mode::Stream));
-            chosen.await.unwrap();
             restore_choices(&pool).await.unwrap();
             record_custody_scan(host.root.path(), [id]);
             let mut shared =

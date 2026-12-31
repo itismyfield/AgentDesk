@@ -202,8 +202,15 @@ pub fn started_streaming(conversation: &str, path: &Path) -> bool {
     ranges.any(|range| range.from == 0 && range.file.is_some() && range.covers(conversation, path))
 }
 
+impl Choices {
+    pub(super) fn registration(&self, channel: u64) -> Option<&EffortResume> {
+        let intent = self.switching.get(&channel)?.resume.as_ref()?;
+        intent.original.as_ref().map(|_| intent)
+    }
+}
+
 pub fn registration(channel: u64) -> Option<EffortResume> {
-    switch_resume(channel).filter(|intent| intent.original.is_some())
+    choices().registration(channel).cloned()
 }
 
 pub fn note_live(channel: u64, live: Option<(HostKind, Mode)>) {
