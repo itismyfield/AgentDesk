@@ -266,7 +266,7 @@ pub async fn promote(
               AND generation=$3 AND status='active' AND routing_cleanup IS NULL
               AND NOT EXISTS (SELECT FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
                 JOIN projects p ON p.id=i.project_id WHERE r.id=project_handoff_id
-                  AND (p.control='stopping' OR r.state<>'settled' AND r.evidence->'cancel'='true')) FOR SHARE)")
+                  AND (p.control IN ('stopping','stopped') OR r.state<>'settled' AND r.evidence->'cancel'='true')) FOR SHARE)")
         .bind(delivery).bind(target).bind(generation).bind(id.provider()).bind(id.raw_channel_id()).execute(&mut *tx).await?;
     if admitted.rows_affected() != 1 {
         return Ok(false);

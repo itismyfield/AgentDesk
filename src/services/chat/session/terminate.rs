@@ -39,7 +39,7 @@ use adk_runtime::services::session_host::TerminationFence;
 use adk_runtime::services::session_host::host_action_gate::hold_bound_capture::IdleCleanupRefusal;
 use adk_runtime::services::session_host::idle_cleanup::HostedIdleGuard;
 use adk_runtime::services::session_host::registry::{
-    CoreExecution, NotEnded, end_reader, execution_ended, execution_host,
+    CoreExecution, NotEnded, execution_ended, execution_host,
 };
 use futures::FutureExt;
 use sqlx::PgPool;
@@ -247,6 +247,7 @@ pub(super) async fn ended_as(record: &HostedExecution) -> Result<&'static str, T
     use TerminationResult::Indeterminate;
     match execution_ended(record).await {
         Ok(Some(true)) => Ok("session_ended"),
+        Ok(Some(false)) => Err(TerminationResult::ProviderSurvivedClose),
         Ok(None) => Err(Indeterminate("no local endpoint".into())),
         _ => Err(Indeterminate("the session core reports no end".into())),
     }
@@ -272,16 +273,36 @@ async fn relay_ended(record: &HostedExecution) -> bool {
     })
 }
 
-async fn end_core(
-    (record, core): (&HostedExecution, CoreExecution),
+async fn read_end(record: &HostedExecution) -> Result<bool, TerminationResult> {
+    match execution_ended(record).await {
+        Ok(Some(ended)) => Ok(ended),
+        _ => Err(TerminationResult::Indeterminate(
+            "execution unavailable".into(),
+        )),
+    }
+}
+
+async fn end_target(
+    (record, target): (&HostedExecution, Option<Box<CoreExecution>>),
     unsent: UnsentClose,
-    end: fn(&CoreExecution) -> Result<(), NotEnded>,
+    ended: bool,
+    observe_only: bool,
+    idle: bool,
 ) -> Result<(), TerminationResult> {
     use TerminationResult::{Indeterminate, ProviderSurvivedClose, Refused};
-    if record.is_recorded() && !relay_ended(record).await {
+    if !ended && record.is_recorded() && (observe_only || !relay_ended(record).await) {
         unsent.disarm();
         return Err(Indeterminate("the recorded relay still ends".into()));
     }
+    let Some(core) = target else {
+        unsent.disarm();
+        return ended_as(record).await.map(|_| ());
+    };
+    let end: fn(&CoreExecution) -> Result<(), NotEnded> = match idle {
+        _ if observe_only || ended => CoreExecution::end_left,
+        true => |core| core.end_scoped(true),
+        false => CoreExecution::end,
+    };
     let ended = match tokio::task::spawn_blocking(move || end(&core)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(NotEnded::Refused(why))) => return Err(Refused(why)),
@@ -290,7 +311,8 @@ async fn end_core(
         Err(error) => Err(Indeterminate(error.to_string())),
     };
     unsent.disarm();
-    ended
+    ended?;
+    ended_as(record).await.map(|_| ())
 }
 
 const RETIRE_CAS_RETRIES: usize = 3;
@@ -300,6 +322,15 @@ pub async fn retire_confirmed(
     row: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<(), TerminationResult> {
+    retire_observed(pool, row, record, false).await
+}
+
+async fn retire_observed(
+    pool: &PgPool,
+    row: &HostedObservation,
+    record: &HostedExecution,
+    defer_disconnect: bool,
+) -> Result<(), TerminationResult> {
     let (owner, nonce) = (&record.owner, &record.execution_nonce);
     let child_end = adk_runtime::services::tui_o::cutover::with_boot_channels(|boot| {
         boot?.pending_child_end(owner.channel_id.parse().ok()?)
@@ -307,7 +338,11 @@ pub async fn retire_confirmed(
     let mut seen = row.clone();
     let mut retries = 0..RETIRE_CAS_RETRIES;
     let outcome = loop {
-        let outcome = hosted_execution::retire_pg(pool, &seen, owner, nonce).await;
+        let outcome = if defer_disconnect {
+            hosted_execution::retire_before_disconnect_pg(pool, &seen, owner, nonce).await
+        } else {
+            hosted_execution::retire_pg(pool, &seen, owner, nonce).await
+        };
         if outcome != Ok(HostedCasOutcome::Stale) || retries.next().is_none() {
             break outcome;
         }
@@ -454,14 +489,25 @@ pub async fn terminate_explicit_session(
         after,
         proof,
     } = request.into();
-    let resume_retired = after.is_some() && !matches!(&proof, ExplicitProof::Idle(_));
+    let resume_retired = !matches!(&proof, ExplicitProof::Idle(_));
     match terminate_scoped(request, shared, pool, None, resume_retired, proof, None).await {
         Ok((exclusion, wake)) => {
             let result = match after {
                 Some(after) => after(exclusion).await,
                 None => {
+                    let result = if resume_retired {
+                        match exclusion.disconnect_session_keeping_provider(pool).await {
+                            Ok(true) => TerminationResult::Retired,
+                            Ok(false) => {
+                                TerminationResult::Indeterminate("retired session changed".into())
+                            }
+                            Err(why) => TerminationResult::Indeterminate(why),
+                        }
+                    } else {
+                        TerminationResult::Retired
+                    };
                     drop(exclusion);
-                    TerminationResult::Retired
+                    result
                 }
             };
             wake.after_release().await;
@@ -557,6 +603,33 @@ pub async fn require_resume_idle(
     }
 }
 
+fn local_execution(record: &HostedExecution) -> bool {
+    local_node().as_deref() == Some(record.owner.owner_node.as_str())
+        && match &record.location {
+            Some(at) => at.execution_node == record.owner.owner_node,
+            None => record.direct,
+        }
+}
+
+fn close_host(record: &HostedExecution) -> Result<Option<Box<CoreExecution>>, TerminationResult> {
+    if record.direct && record.external().is_none() && local_execution(record) {
+        return Ok(None);
+    }
+    execution_host(record)
+        .map(Some)
+        .ok_or_else(|| TerminationResult::Refused("missing launch evidence".into()))
+}
+
+fn close_fence(
+    record: &HostedExecution,
+    target: Option<&CoreExecution>,
+) -> Result<TerminationFence, adk_runtime::services::session_host::HostedGateRefusal> {
+    match target {
+        Some(core) => core.fence(),
+        None => adk_runtime::services::session_host::host_action_gate::close_direct(record),
+    }
+}
+
 async fn terminate_with_scope(
     request: OperatorTerminate,
     shared: Arc<SharedData>,
@@ -586,11 +659,7 @@ async fn terminate_with_scope(
         || expected.as_ref().is_some_and(|e| e.owner != record.owner)
         || (record.state == HostedState::Retired && !resume_retired)
         || record.owner.discord_token_hash != shared.token_hash
-        || Some(record.owner.owner_node.clone()) != crate::config::session_hosts::local_node()
-        || record
-            .location
-            .as_ref()
-            .is_none_or(|l| l.execution_node != record.owner.owner_node)
+        || !local_execution(record)
     {
         return Err(Refused("execution identity differs".into()));
     }
@@ -725,11 +794,15 @@ async fn terminate_with_scope(
             return Err(Refused("row changed under fence".into()));
         }
         match target {
-            CloseTarget::Retired => {}
+            CloseTarget::Retired => {
+                if !read_end(record).await? {
+                    return Err(Refused("execution identity differs".into()));
+                }
+            }
             CloseTarget::Recorded(target) => {
                 end_recorded(
                     target,
-                    (pool, &row, record),
+                    (pool, record),
                     unsent,
                     proof == ExplicitProof::ConfirmClear,
                     idle,
@@ -747,6 +820,8 @@ async fn terminate_with_scope(
                     },
                 )
                 .await?;
+                let disconnect = expected.as_ref().is_some_and(|e| e.captured_dispatch);
+                retire_observed(pool, &row, record, disconnect).await?;
             }
         }
         Ok::<(), TerminationResult>(())
@@ -807,7 +882,7 @@ async fn terminate_with_scope(
 #[cfg(unix)]
 enum CloseTarget {
     Retired,
-    Recorded(Box<CoreExecution>),
+    Recorded(Option<Box<CoreExecution>>),
 }
 
 fn same_clear_advance(
@@ -846,9 +921,8 @@ impl CloseTarget {
             return Err(Refused("unknown execution".into()));
         };
         let retired = record.state == HostedState::Retired;
-        let target =
-            execution_host(record).ok_or_else(|| Refused("missing launch evidence".into()))?;
-        let shut = || target.fence();
+        let target = close_host(record)?;
+        let shut = || close_fence(record, target.as_deref());
         let fence = match never_started {
             Some(asked) => asked.fence(shared, channel, record, shut).await?,
             None => shut().map_err(|error| Refused(format!("{error:?}")))?,
@@ -987,8 +1061,8 @@ async fn settle_owned_termination(
 }
 
 async fn end_recorded<C, F>(
-    target: Box<CoreExecution>,
-    (pool, row, record): (&PgPool, &HostedObservation, &HostedExecution),
+    target: Option<Box<CoreExecution>>,
+    (pool, record): (&PgPool, &HostedExecution),
     unsent: UnsentClose,
     observe_only: bool,
     idle: Option<(&str, &HostedIdleGuard)>,
@@ -1000,9 +1074,7 @@ where
     F: std::future::Future<Output = bool>,
 {
     use TerminationResult::Refused;
-    let read = end_reader(record).filter(|_| idle.is_some());
-    let ended = tokio::task::spawn_blocking(move || read.is_some_and(|read| read().ended));
-    let ended = ended.await.map_err(|why| Refused(why.to_string()))?;
+    let ended = read_end(record).await?;
     if let Some((shared, channel)) = resume {
         require_resume_idle(shared, channel, &record.execution_nonce).await?;
     }
@@ -1011,15 +1083,17 @@ where
             .await
             .map_err(Refused)?;
     }
-    let end: fn(&CoreExecution) -> Result<(), NotEnded> = match idle {
-        _ if observe_only || ended => CoreExecution::end_left,
-        Some(_) => |core: &CoreExecution| core.end_scoped(true),
-        None => CoreExecution::end,
-    };
-    end_core((record, *target), unsent, end).await?;
+    end_target(
+        (record, target),
+        unsent,
+        ended,
+        observe_only,
+        idle.is_some(),
+    )
+    .await?;
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CLOSE).await;
-    retire_confirmed(pool, row, record).await
+    Ok(())
 }
 
 async fn idle_native_group(
@@ -1111,28 +1185,26 @@ pub(crate) async fn close_execution(
     holds: impl std::future::Future<Output = bool>,
     authority: CloseAuthority,
 ) -> Result<Arc<TerminationFence>, TerminationResult> {
-    use TerminationResult::Refused;
     if !authority.enabled() {
         return Err(TerminationResult::Disabled);
     }
-    let target = execution_host(record);
-    let target = target.ok_or_else(|| Refused("missing launch evidence".into()))?;
-    close_target_execution((record, target), holds).await
+    close_target_execution((record, close_host(record)?), holds).await
 }
 
 async fn close_target_execution(
-    (record, target): (&HostedExecution, Box<CoreExecution>),
+    (record, target): (&HostedExecution, Option<Box<CoreExecution>>),
     holds: impl std::future::Future<Output = bool>,
 ) -> Result<Arc<TerminationFence>, TerminationResult> {
     use TerminationResult::Refused;
-    let fence = Arc::new((target.fence()).map_err(|e| Refused(format!("{e:?}")))?);
+    let fence =
+        Arc::new(close_fence(record, target.as_deref()).map_err(|e| Refused(format!("{e:?}")))?);
     let unsent = UnsentClose(Some(fence.clone()));
     if !holds.await {
         return Err(Refused("row changed under fence".into()));
     }
-    end_core((record, *target), unsent, CoreExecution::end)
-        .await
-        .map(|()| fence)
+    let ended = read_end(record).await?;
+    end_target((record, target), unsent, ended, false, false).await?;
+    Ok(fence)
 }
 
 pub async fn load(pool: &PgPool, key: &str) -> Result<HostedObservation, TerminationResult> {
@@ -1272,21 +1344,15 @@ async fn terminate_unowned_idle(
     };
     if record.state != HostedState::Bound
         || record.execution_nonce != request.execution_nonce
-        || local_node().as_deref() != Some(record.owner.owner_node.as_str())
-        || record
-            .location
-            .as_ref()
-            .is_none_or(|l| l.execution_node != record.owner.owner_node)
+        || !local_execution(record)
     {
         return Err(Refused("execution identity differs".into()));
     }
     let transitions = scope.transitions().map_err(|why| Refused(why.into()))?;
     guard_child_close(pool, &row).await.map_err(Refused)?;
-    let target = execution_host(record).ok_or_else(|| Refused("missing launch evidence".into()))?;
+    let target = close_host(record)?;
     let fence = Arc::new(
-        target
-            .fence()
-            .map_err(|error| Refused(format!("{error:?}")))?,
+        close_fence(record, target.as_deref()).map_err(|error| Refused(format!("{error:?}")))?,
     );
     let unsent = UnsentClose(Some(fence.clone()));
     #[cfg(any(test, feature = "test-support"))]
@@ -1296,7 +1362,7 @@ async fn terminate_unowned_idle(
     }
     end_recorded(
         target,
-        (pool, &row, record),
+        (pool, record),
         unsent,
         false,
         Some((&request.session_key, guard)),
@@ -1304,6 +1370,7 @@ async fn terminate_unowned_idle(
         || scope.unoccupied(),
     )
     .await?;
+    retire_confirmed(pool, &row, record).await?;
     if release_hold(&record.execution_nonce) != HoldRelease::Released {
         return Err(Indeterminate("retired but hold release incomplete".into()));
     }

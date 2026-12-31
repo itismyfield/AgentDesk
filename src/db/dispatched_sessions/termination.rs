@@ -34,6 +34,8 @@ impl ForceKillHosted {
             HostedRecord::Legacy => {}
             HostedRecord::Known(record)
                 if record.state == HostedState::Retired
+                    && (record.on_retired_host()
+                        || !record.direct && record.location.is_none())
                     && record.external().is_none()
                     && self.execution.execution_node.as_ref() == Some(&record.owner.owner_node)
                     && super::hosted_execution::owner_matches_row(
@@ -47,7 +49,8 @@ impl ForceKillHosted {
              WHERE s.id=$1 AND s.session_key=$2 AND s.xmin::text=$3
                AND s.status IN ('idle','turn_active','working')
                AND (s.hosted_execution IS NULL OR (s.status='idle' AND s.active_turn_nonce IS NULL))
-               AND session_idle_status(s, s.hosted_execution)='disconnected'
+               AND CASE WHEN s.hosted_execution IS NULL THEN session_idle_status(s, s.hosted_execution)='disconnected'
+                        ELSE NOT replay_session_held(s.current_replay_receipt_id, s.active_dispatch_id) END
                AND s.active_turn_delivery_outbox_id IS NULL AND COALESCE(s.active_children,0)=0
                AND NOT EXISTS (SELECT FROM sessions child WHERE child.parent_session_id=s.id AND child.closed_at IS NULL)
                AND EXISTS (SELECT FROM projects p JOIN project_items i ON i.project_id=p.id

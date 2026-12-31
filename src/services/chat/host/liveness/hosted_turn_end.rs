@@ -4,7 +4,6 @@ use crate::services::chat::session_termination::{ExecutionEnd, execution_end};
 use crate::services::provider::cancel_token_claude_interrupt::{
     HostedInterruptState, HostedSubmission, HostedTurnStart,
 };
-use crate::services::session_host::registry::retired_ended;
 
 pub(in crate::services::chat) async fn confirmed(
     shared: &SharedData,
@@ -74,11 +73,7 @@ pub(in crate::services::chat) async fn confirmed(
         }
     }
 
-    match record.state {
-        HostedState::Retired => retired_ended(&record).await.then_some(()),
-        HostedState::Bound => (execution_end(*record).await == ExecutionEnd::Ended).then_some(()),
-        HostedState::Pending => None,
-    }
+    (execution_end(*record).await == ExecutionEnd::Ended).then_some(())
 }
 
 fn observed_own_terminal(

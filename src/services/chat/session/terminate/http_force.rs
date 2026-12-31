@@ -74,7 +74,7 @@ where
                 &pool,
                 TerminateScope {
                     expected: Some(expected),
-                    resume_retired: false,
+                    resume_retired: true,
                     proof: ExplicitProof::Recorded,
                     never_started: None,
                     transition,

@@ -53,9 +53,23 @@ pub struct Spec {
 }
 
 impl Spec {
-    pub(crate) fn process(&self) -> Option<ProcessStamp> {
-        let file = open_private(&self.dir.with_file_name(PROCESS)).ok()?;
-        serde_json::from_reader(file).ok()
+    pub(crate) fn process(&self) -> io::Result<Option<ProcessStamp>> {
+        match open_private(&self.dir.with_file_name(PROCESS)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            file => Ok(Some(serde_json::from_reader(file?)?)),
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn children_running(root: &str, nonce: &str) -> io::Result<bool> {
+        let nonce = uuid::Uuid::parse_str(nonce).map_err(|_| invalid("invalid relay nonce"))?;
+        let base = Path::new(root).join("ar").join(nonce.simple().to_string());
+        let child = super::journal::check_directory(&base)
+            .and_then(|_| open_private(&base.join(super::CHILD)));
+        match child {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            file => serde_json::from_reader::<_, tree::OwnedGroup>(file?)?.runs(),
+        }
     }
 
     pub(crate) fn recorded(&self) -> bool {

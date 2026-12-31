@@ -10,6 +10,8 @@ use crate::services::tui_o::{
     channel_policy::BootChannels, cutover, shadow::ShadowProvider, store::OStore, writer::host,
 };
 
+mod direct;
+
 const PARENT: u64 = 4242;
 
 async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
@@ -187,6 +189,18 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
             world.site.get("/projects/remote").await["project"]["control"],
             "stopped"
         );
+        cleanup::advance_pending(pool, provider).await.unwrap();
+        assert!(claim().await.unwrap().is_none());
+        wake_worker(&world).await;
+        assert!(world.quiet());
+        world
+            .site
+            .done(
+                "POST",
+                "/projects/remote/resume",
+                json!({"reason":"입력 재개"}),
+            )
+            .await;
         drop(first);
         let _restart = boot();
         let io = chat::outbound::channel::turn_io(&world.discord.http);
@@ -232,7 +246,6 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         }
         cleanup::advance_pending(pool, provider).await.unwrap();
         assert!(claim().await.unwrap().is_none());
-        wake_worker(&world).await;
         assert!(world.quiet());
         world.site.close().await;
     }

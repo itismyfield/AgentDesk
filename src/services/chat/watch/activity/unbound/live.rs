@@ -263,9 +263,13 @@ async fn ended_elsewhere(
             .location
             .as_ref()?
             .is_at(endpoint.location_fields(), &endpoint.session_name);
-    (moved && session_host::registry::retired_ended(record).await)
-        .then(|| session_host::adopted::endpoint(record))
-        .flatten()
+    (moved
+        && matches!(
+            session_host::registry::execution_ended(record).await,
+            Ok(Some(true))
+        ))
+    .then(|| session_host::adopted::endpoint(record))
+    .flatten()
 }
 impl Snapshot {
     pub async fn collect(
