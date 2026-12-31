@@ -2,7 +2,18 @@ use super::*;
 
 #[tokio::test]
 async fn codex_rejected_setting_and_login_keep_the_first_message_until_new_input() {
+    rejected_inputs(&[(8_834_614, -32602), (8_834_615, -32000)], false).await;
+}
+
+#[tokio::test]
+async fn codex_model_reset_resumes_rejected_message_without_new_input() {
+    rejected_inputs(&[(8_834_616, -32602)], true).await;
+}
+
+async fn rejected_inputs(cases: &[(u64, i32)], reset: bool) {
     use crate::domain::ids::ChannelId;
+    use crate::services::chat::actions::config::update_channel_model_override;
+    use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     use crate::services::chat::{
         agy_delivery::{
             LiveReplay, finish_recorded, producer::failed_recorded, projection::AgyProjection,
@@ -11,13 +22,32 @@ async fn codex_rejected_setting_and_login_keep_the_first_message_until_new_input
     };
     use crate::services::turn_orchestrator::test_support::queue_item;
 
-    let _runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    for (channel, code) in [(8_834_614, -32602), (8_834_615, -32000)] {
+    let runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "CODEX_HOME",
+        runtime.path(),
+    );
+    let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
+    for &(channel, code) in cases {
         within(async {
             let dialect = Dialect::Codex;
             let mut shared = make_shared_data_for_tests();
             Arc::get_mut(&mut shared).unwrap().provider = dialect.provider();
             let destination = ChannelId::new(channel);
+            let save = async |model: Option<String>| {
+                update_channel_model_override(
+                    &shared,
+                    "test-token",
+                    destination,
+                    &shared.provider,
+                    model,
+                )
+                .await
+                .unwrap()
+            };
+            if reset {
+                assert!(save(Some("unavailable".into())).await.is_some());
+            }
             let mailbox = shared.mailbox(destination);
             let context = shared.queue_persistence_context(&shared.provider);
             mailbox
@@ -82,7 +112,7 @@ async fn codex_rejected_setting_and_login_keep_the_first_message_until_new_input
                     .unwrap();
             drop(live);
             let wire = Wire::default();
-            for seconds in [5, 30, 120] {
+            for seconds in [5_u64, 30, 120] {
                 assert!(
                     finish_recorded(
                         root,
@@ -109,10 +139,26 @@ async fn codex_rejected_setting_and_login_keep_the_first_message_until_new_input
             let notices = contents(&wire);
             assert_eq!(notices.len(), 1, "{notices:?}");
             assert_eq!(notices[0].contains("로그인"), code == -32000);
-            assert_eq!(notices[0].contains("설정을 바꾼 뒤"), code == -32602);
-            admit(first + 1, "followup").await;
+            assert_eq!(notices[0].contains("설정을 바꾸면"), code == -32602);
+            let expected = if reset {
+                assert!(save(Some("unavailable".into())).await.is_none());
+                assert!(claim().await.is_none());
+                let wake = Arc::new(tokio::sync::Notify::new());
+                let sent = wake.clone();
+                let previous = set_owner_wake_for_tests(
+                    destination,
+                    Some(Arc::new(move || sent.notify_one())),
+                );
+                assert!(save(None).await.is_some());
+                wake.notified().await;
+                set_owner_wake_for_tests(destination, previous);
+                vec!["reply original"]
+            } else {
+                admit(first + 1, "followup").await;
+                vec!["reply original", "reply followup"]
+            };
             let mut replies = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..expected.len() {
                 let front = claim().await.unwrap();
                 let mut next = start().await;
                 let request = RecordedRequest {
@@ -144,7 +190,7 @@ async fn codex_rejected_setting_and_login_keep_the_first_message_until_new_input
                     .await
                     .unwrap();
             }
-            assert_eq!(replies, ["reply original", "reply followup"]);
+            assert_eq!(replies, expected);
             assert!(claim().await.is_none());
         })
         .await;

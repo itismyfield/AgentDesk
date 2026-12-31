@@ -61,11 +61,7 @@ pub(in crate::services::chat) fn codex_excludes(model: &str, home: Option<&Path>
     let Ok(cache) = codex_home(home).and_then(|home| load_cache(&home)) else {
         return false;
     };
-    !cache.models.is_empty()
-        && !cache.models.iter().any(|entry| entry.slug == model)
-        && !super::CODEX_MODEL_ALIASES
-            .iter()
-            .any(|(_, name)| *name == model)
+    !cache.models.is_empty() && !cache.models.iter().any(|entry| entry.slug == model)
 }
 
 fn read_codex_cache(model: Option<&str>, home: Option<&Path>) -> Result<Option<Model>, String> {

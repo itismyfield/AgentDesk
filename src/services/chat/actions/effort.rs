@@ -21,7 +21,7 @@ pub fn check_saved_model(
         && matches!(provider, ProviderKind::Codex)
         && let Some(model) = model
         && let Ok(home) = super::super::effort_capability::codex_home(channel)
-        && super::super::models::effort::codex_excludes(model, home.as_deref())
+        && crate::services::chat::models::effort::codex_excludes(model, home.as_deref())
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -184,5 +184,7 @@ pub async fn update_channel_effort(
     }
     candidate.try_save_bot_settings(token)?;
     *settings = candidate;
+    drop(settings);
+    super::provider_settings::resume_waiting(shared, channel).await;
     Ok(true)
 }

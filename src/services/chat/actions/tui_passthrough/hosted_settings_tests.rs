@@ -964,7 +964,7 @@ fn codex_effort_saved_during_compaction_keeps_execution_pg() {
             launch.model_for_turn(&provider).as_deref(),
             Some("fixture-model")
         );
-        assert!(matches!(save("o3").await, Deferred));
+        assert!(matches!(save("o3").await, Refused));
         assert!(matches!(save("default").await, Deferred));
         let before = [codex("task_started", "a"), codex("task_complete", "a")];
         let (probe, path) = codex_probe(fx.source_root.path(), &before);

@@ -184,6 +184,21 @@ pub struct ModelChange {
     pub effort_reset: bool,
 }
 
+pub(super) async fn resume_waiting(shared: &Arc<SharedData>, channel: ChannelId) {
+    use crate::services::chat::queue::schedule_deferred_idle_queue_kickoff as kick;
+    let Some(mailbox) = shared.mailbox_peek(channel) else {
+        return;
+    };
+    let resumed = mailbox
+        .v2_request(|slot| slot.as_mut().map_or(Ok(false), |q| q.resume_waiting()))
+        .await;
+    match resumed {
+        Ok(true) => kick(shared.clone(), shared.provider.clone(), channel, "settings"),
+        Ok(false) => {}
+        Err(error) => tracing::warn!(%channel, %error, "queue resume failed"),
+    }
+}
+
 pub async fn update_channel_model_override(
     shared: &Arc<SharedData>,
     token: &str,
@@ -246,17 +261,14 @@ pub async fn update_channel_model_override(
             shared.overrides.model_overrides.remove(&channel_id);
         }
     }
+    let pending = &shared.overrides.model_session_reset_pending;
     if reset {
-        shared
-            .overrides
-            .model_session_reset_pending
-            .insert(channel_id);
+        pending.insert(channel_id);
     } else {
-        shared
-            .overrides
-            .model_session_reset_pending
-            .remove(&channel_id);
+        pending.remove(&channel_id);
     }
+    drop(settings);
+    resume_waiting(shared, channel_id).await;
     Ok(Some(ModelChange { effort_reset }))
 }
 
@@ -307,5 +319,7 @@ pub async fn update_channel_fast_mode(
     }
     candidate.try_save_bot_settings(token)?;
     *settings = candidate;
+    drop(settings);
+    resume_waiting(shared, runtime_channel_id).await;
     Ok(true)
 }

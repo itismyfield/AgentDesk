@@ -596,6 +596,16 @@ impl Owner {
         self.commit(next)
     }
 
+    pub fn resume_waiting(&mut self) -> Result<bool, String> {
+        if self.snapshot.login_wait.is_none() {
+            return Ok(false);
+        }
+        let mut next = self.snapshot.clone();
+        next.login_wait = None;
+        self.commit(next)?;
+        Ok(true)
+    }
+
     pub fn wait_for_login(&mut self, message: u64) -> Result<Option<bool>, String> {
         let Some(front) = self.front().filter(|f| f.1.message_id == message) else {
             return Ok(None);

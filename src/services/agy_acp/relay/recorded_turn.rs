@@ -2606,7 +2606,7 @@ impl Driver<'_> {
                 return self.refusal(&error, method).into();
             }
             PromptFailure::SettingRefused(format!(
-                "{}가 설정을 받지 않아 메시지를 보내지 않았어요. ({setting}) {}\n설정을 바꾼 뒤 새 글을 보내면 대기 중인 글부터 보내요.",
+                "{}가 설정을 받지 않아 메시지를 보내지 않았어요. ({setting}) {}\n설정을 바꾸면 대기 중인 글부터 다시 보내요.",
                 self.dialect.label(),
                 error.message
             ))
