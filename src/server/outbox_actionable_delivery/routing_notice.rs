@@ -41,8 +41,11 @@ pub(super) fn notice(row: &PendingMessageOutboxRow) -> Option<(String, &str)> {
         }
         ("routine-runtime", "routine_run_attention" | "routine_consecutive_failures") => {
             let header = body.strip_prefix("### ").and_then(|s| s.split_once('\n'));
-            let (name, body) = header.unwrap_or(("예약 작업 확인", body));
-            return Some((routine(name), body));
+            let name = header
+                .map(|(name, _)| name.trim())
+                .filter(|s| !s.is_empty());
+            let body = header.map_or(body, |(_, text)| text);
+            return Some((routine(name.unwrap_or("예약 작업 확인")), body));
         }
         ("lifecycle_notifier", "effort.restart_interrupted") => "설정 적용 중",
         _ => return None,

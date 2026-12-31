@@ -418,7 +418,8 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         (Some("codex"), "6553003"),
     ] {
         let saved_thread = "1696981466667000001";
-        let new = new_routine("channel-alert", Some("alert-agent"), Some(saved_thread));
+        let mut new = new_routine("channel-alert", Some("alert-agent"), Some(saved_thread));
+        new.name = format!("날씨\n{}", "가".repeat(90));
         let definition = ExecutionDefinition {
             mode: RoutineExecutionMode::Channel,
             runner: RunnerSpec::quickjs(new.script_ref.as_deref().unwrap()),
@@ -593,7 +594,8 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         check(&expected).await;
         let notices = routine_notices(&pool).await;
         let stopped = notices.last().unwrap();
-        assert!(stopped.starts_with("### channel-alert\n실행에 실패했어요.\n"));
+        let heading = format!("### 날씨 / {}...\n실행에 실패했어요.\n", "가".repeat(75));
+        assert!(stopped.starts_with(&heading), "{stopped}");
         assert!(stopped.ends_with("멈췄어요.\n이 채널에 다시 켜 달라고 쓰면 돼요."));
         assert!(stopped.contains("실패 이유: 예약 조건을"));
     }

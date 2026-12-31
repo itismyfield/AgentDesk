@@ -317,20 +317,18 @@ mod tests {
 
     #[test]
     fn operational_alert_delivery_adds_non_turn_provenance() {
-        for (reason, title) in [
-            ("routine_consecutive_failures", "날씨"),
-            ("routine_run_attention", "알림"),
-            ("routine_paused", "예약 작업 멈춤"),
-            ("routine_paused_stale", "예약 작업 멈춤"),
+        for (reason, content, title) in [
+            ("routine_consecutive_failures", "### 날씨\n본문", "날씨"),
+            ("routine_run_attention", "### 알림\n본문", "알림"),
+            ("routine_run_attention", "###   \n본문", "예약 작업 확인"),
+            ("routine_run_attention", "본문", "예약 작업 확인"),
+            ("routine_paused", "본문", "예약 작업 멈춤"),
+            ("routine_paused_stale", "본문", "예약 작업 멈춤"),
         ] {
             let row = super::PendingMessageOutboxRow {
                 id: 1,
                 target: String::new(),
-                content: if title == "예약 작업 멈춤" {
-                    "본문".into()
-                } else {
-                    format!("### {title}\n본문")
-                },
+                content: content.into(),
                 bot: String::new(),
                 source: "routine-runtime".into(),
                 reason_code: Some(reason.into()),

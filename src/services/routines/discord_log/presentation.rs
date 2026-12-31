@@ -127,11 +127,8 @@ impl RoutineDiscordLogger {
             (RUN_ATTENTION_REASON, "attention", LogDedupe::Persistent)
         } else {
             let ttl = LogDedupe::AlertTtl(CONSECUTIVE_FAILURES_ALERT_TTL_SECS);
-            (
-                CONSECUTIVE_FAILURES_REASON_CODE,
-                "consecutive_failures",
-                ttl,
-            )
+            let reason = CONSECUTIVE_FAILURES_REASON_CODE;
+            (reason, "consecutive_failures", ttl)
         };
         let subject = self
             .run_log_subject(store, routine, run_id, attention)
