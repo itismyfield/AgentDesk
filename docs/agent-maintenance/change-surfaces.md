@@ -460,6 +460,7 @@ reintroducing bespoke clamp expressions.
 <!-- BEGIN GENERATED: GIANT PATHS -->
 Measured giant paths (planning metadata remains manual):
 
+- `src/db/agents.rs`
 - `src/db/postgres.rs`
 - `src/db/projects/runs.rs`
 - `src/domain/pipeline/definition.rs`
@@ -481,6 +482,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/chat/input/start/intake_turn.rs`
 - `src/services/chat/input/start/provider_dispatch/owner_input.rs`
 - `src/services/chat/queue/input_owner/drive.rs`
+- `src/services/chat/queue/input_owner/ingress.rs`
 - `src/services/chat/session/previous.rs`
 - `src/services/chat/session/terminate.rs`
 - `src/services/chat/watch/activity.rs`
