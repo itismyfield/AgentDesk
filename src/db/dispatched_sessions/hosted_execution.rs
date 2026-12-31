@@ -337,32 +337,6 @@ impl HostedLookup {
 
 pub const LIVE: &[&str] = &["pending", "bound"];
 
-pub async fn record_model_switch_pg(
-    pool: &PgPool,
-    record: &HostedExecution,
-    model: &str,
-) -> Result<(), String> {
-    let updated = sqlx::query(
-        "UPDATE sessions SET model = $1
-         WHERE provider = $2 AND discord_token_hash = $3 AND channel_id = $4
-           AND closed_at IS NULL
-           AND hosted_execution->>'state' = 'bound'
-           AND hosted_execution->>'execution_nonce' = $5",
-    )
-    .bind(model)
-    .bind(&record.owner.provider)
-    .bind(&record.owner.discord_token_hash)
-    .bind(&record.owner.channel_id)
-    .bind(&record.execution_nonce)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("record model switch: {error}"))?;
-    if updated.rows_affected() != 1 {
-        return Err("session changed during model switch".into());
-    }
-    Ok(())
-}
-
 pub async fn list_local_rows_pg(
     pool: &PgPool,
     node: &str,

@@ -3,7 +3,7 @@ use std::io::{Read, Seek, SeekFrom};
 use serde_json::Value;
 
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, record_model_switch_pg};
+use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::codex_tui::input::try_with_composer_mutation_lock;
 use crate::services::codex_tui::warm_followup::evidence::LaunchOptionsMismatch;
 use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
@@ -222,9 +222,6 @@ impl TurnSettings<'_> {
                     return Ok(false);
                 }
                 std::thread::sleep(Duration::from_millis(50));
-            }
-            if let Some(model) = switch.model.as_deref() {
-                runtime()?.block_on(record_model_switch_pg(turn.pool, record, model))?;
             }
             evidence::write_snapshot(self.logical, &self.snapshot, nonce)?;
             forget_idle_resume(ports, nonce)?;

@@ -2253,7 +2253,7 @@
   },
   {
     "category": "dispatches",
-    "description": "List open sessions. sessions[].model reflects a confirmed model switch in a live Codex conversation.",
+    "description": "List open sessions. sessions[].model reports the most recent model explicitly requested for a turn. A turn without a model leaves the previous value unchanged.",
     "method": "GET",
     "path": "/api/sessions",
     "subcategory": "sessions"
