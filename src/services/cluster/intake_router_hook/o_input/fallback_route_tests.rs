@@ -316,13 +316,14 @@ impl Drop for ParentMode {
 
 #[tokio::test]
 async fn screen_input_requires_the_target_host_before_custody_pg() {
+    const TARGET: &str = "mac-b";
     let _config = install(|_| {});
     let f = Fixture::new("8486031").await;
-    let _boot = home_boot(&f.channel, Some("mac-b"));
-    let _core = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(8486031, "mac-a")]);
+    let _boot = home_boot(&f.channel, Some(TARGET));
+    let _core = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(8486031, TARGET)]);
     let mode = ParentMode::set(8486031, Mode::Tui);
-    sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{intake_worker,screen_channels}','{}'::jsonb) WHERE instance_id='mac-b'")
-        .execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{intake_worker,screen_channels}','{}'::jsonb) WHERE instance_id=$1")
+        .bind(TARGET).execute(&f.pool).await.unwrap();
     let ctx = home_input(&f.channel);
     assert_eq!(
         try_route_intake(&f.pool, &ctx).await,
@@ -331,12 +332,12 @@ async fn screen_input_requires_the_target_host_before_custody_pg() {
         }
     );
     let claim =
-        || crate::db::intake_outbox::claim_pending_for_target(&f.pool, "mac-b", "claude", "worker");
+        || crate::db::intake_outbox::claim_pending_for_target(&f.pool, TARGET, "claude", "worker");
     assert!(claim().await.unwrap().is_none());
     drop(mode);
     let _stream = ParentMode::set(8486031, Mode::Stream);
     let pending = forwarded(&f, &ctx).await;
-    assert_eq!(row(&f, pending).await.1, "mac-b");
+    assert_eq!(row(&f, pending).await.1, TARGET);
     assert_eq!(claim().await.unwrap().map(|input| input.id), Some(pending));
     f.finish().await;
 }
