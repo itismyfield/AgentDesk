@@ -124,11 +124,24 @@ pub struct StatusSummary {
     pub environment: String,
 }
 
-fn auto_selection_line(
+fn status_ai_lines(
     (enabled, choice): (bool, Option<crate::db::agents::ChannelAssignment>),
-) -> Option<String> {
+    provider: &ProviderKind,
+    display: &str,
+    model: &str,
+    effort: &str,
+) -> (String, String) {
     let Some(choice) = choice else {
-        return enabled.then(|| "오토 · 다음 새 대화에서 모델과 추론 강도를 선택합니다".into());
+        let pending = if enabled {
+            " · 다음 새 대화부터 오토"
+        } else {
+            ""
+        };
+        let display = truncate_chars(display, 50);
+        return (
+            format!("AI {} {display}{effort}{pending}", provider.display_name()),
+            format!("AI: {model}{effort}{pending}"),
+        );
     };
     let reason = match choice.reason.as_str() {
         "selected:하" => "난이도 하",
@@ -150,12 +163,13 @@ fn auto_selection_line(
             truncate_chars(&value.replace(['\n', '\r'], " "), 50)
         }
     };
-    Some(format!(
+    let line = format!(
         "오토 · {} · {} · 추론 강도 {} · {reason}",
         choice.provider.display_name(),
         display(&choice.model),
         display(&choice.effort)
-    ))
+    );
+    (line.clone(), line)
 }
 
 pub async fn build_status_report(
@@ -284,19 +298,11 @@ pub async fn build_status_report(
                 .unwrap_or(channel_id.get());
             crate::db::agents::auto_channel_status(pool, channel_id.get(), parent)
                 .await
-                .ok()
-                .and_then(auto_selection_line)
+                .unwrap_or_default()
         }
-        None => None,
+        None => (false, None),
     };
-    let summary_ai = selection.clone().unwrap_or_else(|| {
-        format!(
-            "AI {} {}",
-            provider.display_name(),
-            truncate_chars(&format!("{display}{effort}"), 50)
-        )
-    });
-    let detail_ai = selection.unwrap_or_else(|| format!("AI: {model}{effort}"));
+    let (summary_ai, detail_ai) = status_ai_lines(selection, provider, display, &model, &effort);
     let environment = format!("{summary_ai}\n작업 폴더 {}", truncate_chars(folder, 36));
     let details = super::session_details::build_session_details(
         tmux_name,
@@ -461,20 +467,48 @@ fn restored(items: Vec<crate::services::turn_orchestrator::PendingQueueItem>) ->
 mod auto_status_tests {
     use super::*;
 
+    fn lines(
+        enabled: bool,
+        choice: Option<crate::db::agents::ChannelAssignment>,
+    ) -> (String, String) {
+        status_ai_lines(
+            (enabled, choice),
+            &ProviderKind::Claude,
+            "Opus",
+            "opus",
+            " · high",
+        )
+    }
+
+    #[test]
+    fn pending_auto_keeps_current_model_and_effort_in_both_status_views() {
+        let (summary, detail) = lines(false, None);
+        assert_eq!(
+            summary,
+            format!("AI {} Opus · high", ProviderKind::Claude.display_name())
+        );
+        assert_eq!(detail, "AI: opus · high");
+        assert_eq!(
+            lines(true, None),
+            (
+                format!("{summary} · 다음 새 대화부터 오토"),
+                format!("{detail} · 다음 새 대화부터 오토"),
+            )
+        );
+    }
+
     #[test]
     fn selection_and_reason_share_one_line() {
-        assert_eq!(auto_selection_line((false, None)), None);
-        let waiting = auto_selection_line((true, None)).unwrap();
-        assert!(waiting.starts_with("오토 · 다음 새 대화"));
-        assert_eq!(waiting.lines().count(), 1);
         let mut choice = crate::db::agents::ChannelAssignment {
             provider: ProviderKind::Claude,
             model: "sonnet".into(),
             effort: "low".into(),
             reason: "selected:중".into(),
         };
+        let (summary, detail) = lines(true, Some(choice.clone()));
+        assert_eq!(summary, detail);
         assert_eq!(
-            auto_selection_line((true, Some(choice.clone()))).unwrap(),
+            summary,
             format!(
                 "오토 · {} · sonnet · 추론 강도 low · 난이도 중",
                 choice.provider.display_name()
@@ -482,7 +516,7 @@ mod auto_status_tests {
         );
         choice.reason = "deadline".into();
         choice.effort = "default".into();
-        let fallback = auto_selection_line((true, Some(choice))).unwrap();
+        let (fallback, _) = lines(true, Some(choice));
         assert_eq!(fallback.lines().count(), 1);
         assert!(fallback.contains("추론 강도 기본값 · 시간 초과로 평소 모델 사용"));
     }

@@ -60,11 +60,13 @@ fn sensitive_message(text: &str) -> bool {
         .unwrap()
     });
     static PASSWORD_VALUE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?i)(?:비밀[\s_-]*번호|비번|암호|패스워드|",
-            r"(?:^|[^a-z0-9])(?:dbpwd?|pwd?|pass|password|passwd|passphrase))",
-            r#"(?:\s*[은는이가을를]\s*[:=]?\s*|\s*['"`]?\s*[:=]\s*|\s+)"#,
-            r#"['"`]?[!-~]{4,}"#,
+        let label = concat!(
+            r"(?:비밀[\s_-]*번호|비번|암호|패스워드|",
+            r"(?:^|[^a-z0-9])(?:dbpwd?|pwd?|password|passwd|passphrase))",
+        );
+        let assignment = r#"\s*(?:[은는이가을를]\s*[:=]?|(?:['"`]\s*)?[:=])\s*"#;
+        Regex::new(&format!(
+            r#"(?i)(?:{label}(?:{assignment}|\s+)|(?:^|[^a-z0-9])pass{assignment})['"`]?[!-~]{{4,}}"#
         ))
         .unwrap()
     });
@@ -96,14 +98,9 @@ fn sensitive_message(text: &str) -> bool {
         ))
         .unwrap()
     });
-    static TERMS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:pass[ \t]+(?:rate|through)|password[ \t]+policy)(?:[ \t]+|$)")
-            .unwrap()
-    });
-    let prose = TERMS.replace_all(text, "technical_term ");
-    crate::domain::tool_summary::contains_credentials(&prose)
+    crate::domain::tool_summary::contains_credentials(text)
         || WEBHOOK.is_match(text)
-        || PASSWORD_VALUE.is_match(&prose)
+        || PASSWORD_VALUE.is_match(text)
         || ASSIGNED_VALUE.is_match(text)
         || KEY_OR_LOGIN.is_match(text)
         || LABEL.is_match(text)
