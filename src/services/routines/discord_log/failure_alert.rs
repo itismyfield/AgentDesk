@@ -16,6 +16,7 @@ pub(super) async fn consecutive_failed_runs(
         FROM routine_runs
         WHERE routine_id = $1
           AND status NOT IN ('running', 'interrupted')
+          AND (created_at, id) <= (SELECT created_at, id FROM routine_runs WHERE id = $4)
         ORDER BY created_at DESC, id DESC
         LIMIT $2
         "#,
@@ -23,6 +24,7 @@ pub(super) async fn consecutive_failed_runs(
     .bind(routine_id)
     .bind(limit)
     .bind(pre_delivery)
+    .bind(run_id)
     .fetch_all(pool)
     .await
     .map_err(|error| anyhow!("count consecutive failed routine runs {routine_id}: {error}"))?;
