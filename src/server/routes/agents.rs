@@ -937,6 +937,19 @@ async fn submit_handoff(
         release.accepted(pool).await.map_err(|_| unavailable())?;
     }
     if let Some(d) = delegation {
+        use crate::services::agents::delegation::{RequestStage, observe_request_stage};
+        if matches!(
+            value["status"].as_str(),
+            Some("accepted" | "queued" | "injected" | "started" | "consumed")
+        ) {
+            observe_request_stage(
+                pool,
+                &[d.origin.id(), d.origin.reference()],
+                worker,
+                RequestStage::Queued,
+            )
+            .await;
+        }
         value["origin_id"] = json!(d.origin.id());
         if forwarded {
             value["channel_id"] = json!(worker.to_string());
