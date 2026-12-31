@@ -2025,15 +2025,6 @@ impl ChannelStore {
         &mut self,
         mailbox: &ChannelMailboxHandle,
         attempt: AttemptId,
-    ) -> Result<(), StoreError> {
-        self.return_input(mailbox, attempt, None).await
-    }
-
-    #[cfg(unix)]
-    pub async fn return_input(
-        &mut self,
-        mailbox: &ChannelMailboxHandle,
-        attempt: AttemptId,
         turn: Option<u64>,
     ) -> Result<(), StoreError> {
         self.commit_event(SettlementEvent::ConfirmNativeRefusal(NativeRefusal {

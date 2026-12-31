@@ -222,7 +222,10 @@ pub async fn recover_head(
         None
     };
     if bootstrap && seen == Some(false) {
-        return store.return_ended(&mailbox, id).await.map_err(store_error);
+        return store
+            .return_ended(&mailbox, id, None)
+            .await
+            .map_err(store_error);
     }
     let delivered = seen == Some(true);
     if !delivered
@@ -341,10 +344,11 @@ async fn restart_inputs(
                             Ok(Some(false))
                         )
                 {
-                    store
-                        .return_ended(&mailbox, id)
-                        .await
-                        .map_err(store_error)?;
+                    if pending {
+                        store.finish_return(&mailbox,&id).await
+                    } else {
+                        store.return_ended(&mailbox,id,None).await
+                    }.map_err(store_error)?;
                     markers.extend(originals);
                     continue;
                 }
@@ -999,51 +1003,7 @@ impl Port {
             .ok_or("native result source missing")?;
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
-        if let Some(episode) = proof.ticket.owning_episode.as_ref()
-            && proof.run.is_some()
-            && observed
-                .evidence
-                .iter()
-                .any(|e| e.stopped_before_generation && e.run == proof.run)
-        {
-            let mut state = owner.lock().await;
-            self.check(&state, &observed, &current, &origin)?;
-            if state.settlement().native_stop_requested(&id) {
-                let mut returns = BTreeMap::new();
-                for (i, e) in observed.evidence.iter().enumerate() {
-                    if !e.stopped_before_generation
-                        || e.run != proof.run
-                        || e.namespace != proof.namespace
-                    {
-                        continue;
-                    }
-                    let checked = source_evidence(&observed, &current, i, &source.target)?;
-                    let peer = attempt(&checked.namespace, &checked.ticket)?;
-                    if let Some((attr, false)) = state.restart_group(&peer, &origin.execution_nonce)
-                    {
-                        returns.insert(
-                            attr.key.identity.primary,
-                            (peer, attr.originals().collect::<Vec<_>>()),
-                        );
-                    }
-                }
-                if !returns.is_empty() {
-                    let channel = ChannelId::new(self.channel);
-                    let mailbox = self.shared.mailbox(channel);
-                    let mut messages = Vec::new();
-                    for (peer, originals) in returns.into_values().rev() {
-                        state
-                            .return_input(&mailbox, peer, Some(episode.user_message_id))
-                            .await
-                            .map_err(store_error)?;
-                        messages.extend(originals);
-                    }
-                    drop(state);
-                    self.shared.mark_returned(channel, messages).await;
-                    return Ok(false);
-                }
-            }
-        }
+        let mut returns = BTreeMap::new();
         let mut joined = Vec::new();
         use crate::services::tui_input::human_frame::history::v2::native::Disposition::Cancelled;
         let ran = proof.disposition.ran();
@@ -1052,8 +1012,6 @@ impl Port {
                 if position == index
                     || other.namespace != proof.namespace
                     || other.run != proof.run
-                    || other.closer_range != proof.closer_range
-                    || other.disposition != proof.disposition
                     || other
                         .ticket
                         .source
@@ -1063,6 +1021,15 @@ impl Port {
                     continue;
                 }
                 let peer = attempt(&other.namespace, &other.ticket)?;
+                if other.stopped_before_generation && proof.ticket.owning_episode.is_some() {
+                    source_evidence(&observed, &current, position, &source.target)?;
+                    returns.insert(other.membership_range, peer.clone());
+                }
+                if other.closer_range != proof.closer_range
+                    || other.disposition != proof.disposition
+                {
+                    continue;
+                }
                 if other.ticket.owning_episode.is_some() {
                     if proof.ticket.owning_episode.is_some() {
                         return Err("ambiguous native run owner".into());
@@ -1118,6 +1085,29 @@ impl Port {
                 .ok_or("native source unbound")?;
             if !ordinals.contains(&bound.ordinal) {
                 return Err("native result source moved".into());
+            }
+            if let Some(episode) = &proof.ticket.owning_episode
+                && !returns.is_empty()
+                && state.settlement().native_stop_requested(&id)
+            {
+                let channel = ChannelId::new(self.channel);
+                let mailbox = self.shared.mailbox(channel);
+                let mut messages = Vec::new();
+                for peer in returns.into_values().rev() {
+                    if let Some((attr, false)) = state.restart_group(&peer, &origin.execution_nonce)
+                    {
+                        messages.extend(attr.originals());
+                        state
+                            .return_ended(&mailbox, peer, Some(episode.user_message_id))
+                            .await
+                            .map_err(store_error)?;
+                    }
+                }
+                if !messages.is_empty() {
+                    drop(state);
+                    self.shared.mark_returned(channel, messages).await;
+                    return Ok(false);
+                }
             }
             state
                 .advance_source(&id, &proof.ticket, current.through.max(proof.range.1))

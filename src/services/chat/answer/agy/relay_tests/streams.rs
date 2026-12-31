@@ -1036,7 +1036,7 @@ async fn steering_waits_for_the_recorded_outcome() {
             assert_eq!(prompt.output.body, "answer");
             assert_eq!(
                 prompt.steered.contains(&404),
-                matches!(expected, Steered::Joined | Steered::Started,None),
+                matches!(expected, Steered::Joined | Steered::Started),
                 "{answer:?}"
             );
         })
@@ -1437,6 +1437,7 @@ fn restarted_turns(restart: Restart) {
             quota::publish("codex", &profile, &data.to_string(), now);
         }
         let source = TranscriptSource {
+            resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key,
             logical_channel: channel,

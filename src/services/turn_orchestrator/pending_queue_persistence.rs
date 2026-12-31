@@ -34,7 +34,7 @@ pub struct PendingQueueItem {
     #[serde(default, skip_serializing_if = "queue_notice_unclaimed")]
     pub(super) queue_notice_claimed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) resumed_from: Option<u64>,
+    pub resumed_from: Option<u64>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at_wall_time_ms: Option<u64>,

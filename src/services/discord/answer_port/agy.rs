@@ -568,6 +568,7 @@ mod tests {
             .unwrap();
         };
         let source = TranscriptSource {
+            resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "acp-projection".into(),
             logical_channel: channel.get(),
@@ -1177,6 +1178,7 @@ mod tests {
         let provider = ProviderKind::Antigravity;
         let channel = 8_340;
         let source = TranscriptSource {
+            resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "acp-cut".into(),
             logical_channel: channel,

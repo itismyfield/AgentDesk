@@ -1187,7 +1187,10 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
                 .await
                 .unwrap();
             assert!(store.restart_group(&attempt, "run").is_some());
-            store.return_ended(&mailbox, attempt.clone()).await.unwrap();
+            store
+                .return_ended(&mailbox, attempt.clone(), None)
+                .await
+                .unwrap();
         } else {
             if matches!(case, "received" | "synthetic_received") {
                 let input = store.settlement().attempt(&attempt).unwrap();

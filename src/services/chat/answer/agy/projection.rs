@@ -410,7 +410,12 @@ impl Projection for AgyProjection {
                 return Err("agy completion transcript was not stored".into());
             }
         }
-        if !steered.is_empty() && (stopped || outcome == crate::db::turns::TerminalOutcome::Failed)
+        let resumed = source
+            .filter(|_| stopped)
+            .map_or(&[][..], |s| s.resumed.as_slice());
+        if !resumed.is_empty()
+            || !steered.is_empty()
+                && (stopped || outcome == crate::db::turns::TerminalOutcome::Failed)
         {
             use crate::services::chat::queue::retained_notice::{ResendInput, excerpt};
             use crate::services::tui_input::human_frame::author_and_body;
@@ -418,10 +423,10 @@ impl Projection for AgyProjection {
                 .await
                 .map_err(|error| error.to_string())?;
             let mut failure = None;
-            for (message, saved) in originals {
-                if !steered.contains(&message) {
-                    continue;
-                }
+            let joined = originals
+                .into_iter()
+                .filter(|(message, _)| steered.contains(message));
+            for (message, saved) in joined.chain(resumed.iter().cloned()) {
                 let (original, _) = original(saved);
                 let (body, input) = if let Some((author, text)) = author_and_body(&original) {
                     let bot = self
