@@ -1162,18 +1162,18 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     let text = "첫 줄 @everyone https://example.org ||숨긴 글||";
     for _ in 0..2 {
         shared
-            .unanswered_input_notice(channel, message, Some(original(text, message)))
+            .unanswered_input_notice(channel, message, Some(original(text, message)), false)
             .await
             .unwrap();
     }
     shared
-        .unanswered_input_notice(channel, message + 1, Some(original("", message + 1)))
+        .unanswered_input_notice(channel, message + 1, Some(original("", message + 1)), false)
         .await
         .unwrap();
     let mut bot = original("명령봇의 글", message + 2);
     bot.author_is_bot = true;
     shared
-        .unanswered_input_notice(channel, message + 2, Some(bot))
+        .unanswered_input_notice(channel, message + 2, Some(bot), false)
         .await
         .unwrap();
     let ids = [message + 3, message + 4];
@@ -1181,7 +1181,7 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     group.source_message_ids = ids.to_vec();
     for id in ids {
         shared
-            .unanswered_input_notice(channel, id, Some(group.clone()))
+            .unanswered_input_notice(channel, id, Some(group.clone()), false)
             .await
             .unwrap();
     }
@@ -1192,7 +1192,7 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     post["content"] = json!("진행 중에 합류한 글");
     f.mock.lock().unwrap().originals.push(post);
     shared
-        .unanswered_input_notice(channel, joined, None)
+        .unanswered_input_notice(channel, joined, None, false)
         .await
         .unwrap();
     let posts = f.mock.lock().unwrap().sent.clone();
@@ -3703,6 +3703,206 @@ const CURRENT_EFFORT: &str = r#"Select Reasoning Level for GPT-6.2 Sol
   enter default · s session · esc back"#;
 
 #[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_menu_inputs_offer_the_original_once_pg() {
+    use crate::domain::human_input::native_source::Source;
+    use crate::services::chat::finish::test_support::native_turn::*;
+    use crate::services::chat::{outbound::test_rest, queue::input_owner::drive::test_clock};
+    use crate::services::session_host::{
+        HostKind::HerdrCore, HostMutation, hosted_turn_launch::tests::Rig, registry::CoreExecution,
+    };
+    use ProviderKind::{Claude, Codex};
+    use poise::serenity_prelude::Permissions;
+    use sha2::{Digest, Sha256};
+
+    let expanded = CLAUDE_DEFAULT.replace(
+        "▸   More models",
+        "▾ More models\n    6. Opus 5.5\n    7. Sonnet 5.5",
+    );
+    let advanced = "  Advanced Reasoning
+  ⚠ Consumes usage limits faster
+
+› 1. Max    For difficult problems when quality matters more than speed · higher usage
+  2. Ultra  For demanding work using multiple agents · highest usage
+
+  enter default · s session · esc back";
+    for (n, (provider, screen, compacting)) in [
+        (Claude, CLAUDE_DEFAULT),
+        (Claude, expanded.as_str()),
+        (Codex, CODEX_MODELS),
+        (Codex, EFFORT),
+        (Codex, advanced),
+        (Codex, ""),
+    ]
+    .into_iter()
+    .map(|(provider, screen)| (provider, screen, false))
+    .chain([(Codex, "", true)])
+    .enumerate()
+    {
+        let channel = 42;
+        let message = 940_000_000_037_583 + n as u64;
+        let rig = Rig::start(HerdrCore, provider.clone(), channel).await;
+        rig.answers();
+        rig.turn().unwrap();
+        let session = rig.conversation();
+        let path = rig.transcript(&session);
+        let root = path.parent().unwrap().join("receipt");
+        std::fs::create_dir_all(&root).unwrap();
+        let prior = std::fs::read(&path).unwrap();
+        let _guard = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut config = crate::config::Config::default();
+        let name = provider.as_str();
+        config.agents = serde_yaml::from_str(&format!(
+            "[{{id: relay, name: Relay, provider: {name}, channels: {{{name}: '41'}}}}]"
+        ))
+        .unwrap();
+        crate::config_live_reload::install(config);
+        let pool = rig.pool.clone();
+        let (http, port, server, mock) = mock_http().await;
+        let http = Arc::new(http);
+        let _rest = test_rest::install(http.clone());
+        mock.lock().unwrap().attachment_pool = Some(pool.clone());
+        let shared = receipt_boot(&pool, &root, provider.clone(), 1, channel).await;
+        let source = Source {
+            origin: Source::origin(
+                receipt_target(&shared, &root, channel).await,
+                name.into(),
+                session,
+                path.clone(),
+            ),
+            file: file_id(&path),
+            offset: prior.len() as u64,
+            binding_watermark: None,
+        };
+        let (id, key) = reserve_receipt(&shared, channel, message, &source, FRAME, true).await;
+        let owner = r3_channel(&shared, channel).await;
+        let input = receipt_fixture(&owner, &id, &root.join("frames.json")).await;
+        let (turn, _token) = b2b_active(&input, &shared).await;
+        let mailbox = shared.mailbox(channel.into());
+        let k = key.clone();
+        mailbox
+            .v2_request(move |slot| slot.as_mut().unwrap().payload_started(&k, 10_000))
+            .await
+            .unwrap();
+        r3_authorized(&shared, channel, &id, &key).await;
+        rig.swallows();
+        let host = CoreExecution::of(&rig.record()).unwrap();
+        let (texts, keys) = {
+            let mut world = rig.core(HerdrCore).world();
+            let pane = &mut world.sessions[0];
+            pane.screen = screen.into();
+            (pane.typed.len(), pane.keys.len())
+        };
+        let sent = tokio::task::block_in_place(|| host.submit(FRAME)).unwrap();
+        assert_eq!(sent.mutation, HostMutation::Confirmed, "case {n}");
+        {
+            let world = rig.core(HerdrCore).world();
+            let pane = &world.sessions[0];
+            assert_eq!(pane.typed.len(), texts + 1, "{n}: {sent:?}");
+            assert_eq!(pane.typed[texts].trim_end(), FRAME);
+            assert_eq!(&pane.keys[keys..], &["enter"]);
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), prior);
+        owner
+            .lock()
+            .await
+            .retain_native_custody(&mailbox, &id)
+            .await
+            .unwrap();
+        let mut capture = SupplyCapture::resume_at(
+            &input,
+            &root.join("writer"),
+            true,
+            source.offset,
+            hex::encode(Sha256::digest(&prior)),
+        );
+        test_clock::pin(channel, 10_000);
+        native_poll(&mut capture, &shared).await;
+        assert!(mock.lock().unwrap().sent.is_empty());
+        if screen.is_empty() {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            if compacting {
+                writeln!(file, "{}", codex_event("task_started", "second")).unwrap();
+                let mut item = codex_event("item_started", "second");
+                item["payload"]["item"] = json!({"type":"ContextCompaction"});
+                writeln!(file, "{item}").unwrap();
+                test_clock::pin(channel, 40_000);
+                native_poll(&mut capture, &shared).await;
+                assert!(
+                    mock.lock().unwrap().sent.is_empty(),
+                    "notice during compaction"
+                );
+                assert!(mailbox.cancel_token().await.unwrap().is_some());
+                writeln!(
+                    file,
+                    "{}",
+                    json!({"type":"compacted","payload":{"message":"summary"}})
+                )
+                .unwrap();
+            }
+            for row in codex_input("second", FRAME) {
+                writeln!(file, "{row}").unwrap();
+            }
+        }
+        test_clock::pin(channel, if compacting { 65_000 } else { 40_000 });
+        native_poll(&mut capture, &shared).await;
+        native_poll(&mut capture, &shared).await;
+        let posts = mock.lock().unwrap().sent.clone();
+        assert!(
+            receipts(&pool, turn)
+                .await
+                .iter()
+                .all(|(_, result)| result.as_deref() != Some("completed"))
+        );
+        assert!(mock.lock().unwrap().inputs.is_empty());
+        if screen.is_empty() {
+            assert!(posts.is_empty(), "{posts:?}");
+        } else {
+            assert_eq!(posts.len(), 1, "case {n}: {posts:?}");
+            assert!(mailbox.cancel_token().await.unwrap().is_none());
+            let card = &posts[0];
+            assert!(
+                card.to_string().contains("전달됐는지 확인하지 못했어요"),
+                "{card}"
+            );
+            let choices = buttons(card);
+            assert_eq!(choices.len(), 1);
+            assert_eq!(choices[0].0, "다시 보내기");
+            shared.settings.write().await.owner_user_id = Some(9);
+            let data = Data {
+                shared: shared.clone(),
+                token: String::new(),
+                provider,
+            };
+            let mut click = click("", 0, 0);
+            click.message.id = 8.into();
+            click.data.custom_id = choices[0].1.clone();
+            click.member.get_or_insert_default().permissions =
+                Some(Permissions::SEND_MESSAGES_IN_THREADS);
+            super::super::local_api::with_scoped_for_tests(port, Some(pool.clone()), async {
+                let press = || select(&http, &click, &data);
+                let (a, b) = tokio::join!(press(), press());
+                assert_ne!(a.unwrap(), b.unwrap());
+                assert!(!press().await.unwrap());
+            })
+            .await;
+            let inputs = mock.lock().unwrap().inputs.clone();
+            assert_eq!(inputs.len(), 1);
+            assert_eq!(inputs[0]["text"], FRAME);
+            assert_eq!(mock.lock().unwrap().sent.len(), 1, "case {n}");
+            assert_eq!(std::fs::read(&path).unwrap(), prior, "case {n}");
+        }
+        drop(shared);
+        server.abort();
+        pool.close().await;
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn codex_effort_replaces_the_model_card_even_after_a_lost_reply_pg() {
     use crate::services::session_host::HostKind::HerdrCore;
@@ -3910,6 +4110,24 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
         "4. Enable Daybreak",
         "5. Give feedback",
     ][..];
+    let medium = EFFORT
+        .replace("GPT-6.2 Sol", "GPT-6.3 Astra")
+        .replace("Fast responses with lighter reasoning", "Short answers")
+        .replace("› 1. Low (default)", "  1. Low")
+        .replace("  2. Medium", "› 2. Medium (default)");
+    let current = medium
+        .replace("GPT-6.3", "GPT-6")
+        .replace("› 2.", "  2.")
+        .replace("  3. High", "› 3. High (current)");
+    let effort = [
+        "1. Low",
+        "2. Medium (default)",
+        "3. High",
+        "4. Extra high",
+        "5. More reasoning…",
+    ];
+    let mut high = effort;
+    high[2] = "3. High (current)";
     for (offset, (provider, screen, labels, description)) in [
         (ProviderKind::Antigravity, AGY_MODELS, agy, "Switch Model"),
         (
@@ -3923,6 +4141,18 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
             CODEX_MODELS,
             gpt,
             "Fast and affordable model for easier tasks.",
+        ),
+        (
+            ProviderKind::Codex,
+            medium.as_str(),
+            &effort[..],
+            "Short answers",
+        ),
+        (
+            ProviderKind::Codex,
+            current.as_str(),
+            &high[..],
+            "Select Reasoning Level for GPT-6 Astra",
         ),
         (
             ProviderKind::Codex,
