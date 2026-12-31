@@ -3708,7 +3708,9 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
     use crate::domain::human_input::native_source::Source;
     use crate::services::chat::finish::test_support::native_turn::*;
     use crate::services::chat::{outbound::test_rest, queue::input_owner::drive::test_clock};
-    use crate::services::session_host::{HostKind::HerdrCore, hosted_turn_launch::tests::Rig};
+    use crate::services::session_host::{
+        HostKind::HerdrCore, HostMutation, hosted_turn_launch::tests::Rig, registry::CoreExecution,
+    };
     use ProviderKind::{Claude, Codex};
     use poise::serenity_prelude::Permissions;
     use sha2::{Digest, Sha256};
@@ -3739,7 +3741,7 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
     {
         let channel = 42;
         let message = 940_000_000_037_583 + n as u64;
-        let mut rig = Rig::start(HerdrCore, provider.clone(), channel).await;
+        let rig = Rig::start(HerdrCore, provider.clone(), channel).await;
         rig.answers();
         rig.turn().unwrap();
         let session = rig.conversation();
@@ -3784,14 +3786,15 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
             .unwrap();
         r3_authorized(&shared, channel, &id, &key).await;
         rig.swallows();
-        rig.prompt = FRAME;
+        let host = CoreExecution::of(&rig.record()).unwrap();
         let (texts, keys) = {
             let mut world = rig.core(HerdrCore).world();
             let pane = &mut world.sessions[0];
             pane.screen = screen.into();
             (pane.typed.len(), pane.keys.len())
         };
-        let sent = rig.turn();
+        let sent = tokio::task::block_in_place(|| host.submit(FRAME)).unwrap();
+        assert_eq!(sent.mutation, HostMutation::Confirmed, "case {n}");
         {
             let world = rig.core(HerdrCore).world();
             let pane = &world.sessions[0];
