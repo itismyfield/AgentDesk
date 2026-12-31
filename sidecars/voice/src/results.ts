@@ -251,14 +251,12 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const group = !!groupQuery
     const current = /^(?:지금|현재)(?:은)?(?:뭐|무엇)(?:를)?하고있(?:어|니|나요)?$/.test(query)
     const subject = groupQuery ? query.slice(0, groupQuery.index) : ''
-    const specific = !!subject && !/^(?:그|아까|방금|내가)?(?:맡긴|부탁한)?(?:일|작업|조사)?(?:들)?(?:은|는)?$/.test(subject)
-    const matches = current ? undefined : group ? specific ? matching(subject) : undefined : matching(text)
-    const keys = specific ? (matches ?? []).flatMap(job => [job.name ?? '', job.to === self ? '' : job.to, ...subjectWords(job)])
-      .map(letters).filter(Boolean).sort((a, b) => b.length - a.length) : []
-    const remainder = keys.reduce((left, key) => left.replaceAll(key, ''), subject)
+    const matches = current ? undefined : matching(group ? subject.replace(/방금|마지막|최근/g, '') : text)
+    const keys = (matches ?? []).flatMap(job => [job.name ?? '', job.to === self ? '' : job.to, ...subjectWords(job)]).map(letters).filter(Boolean)
+    const listed = group ? text.split(/(?<=\S)(?:(?<!결)과|와|이?랑|하고(?!\s*있))\s+|\s(?:그리고|및)\s/).map(letters) : []
     const multiple = collective || /다른일|몇개|어떤일들/.test(query)
     const selected = matches ?? named()
-    const ambiguous = specific && (!matches?.length || !/^(?:과|와|랑|이랑|하고|그리고|및|의|은|는|도|일|작업|조사)*$/.test(remainder))
+    const ambiguous = listed.length > 1 && listed.some(part => !keys.some(key => part.includes(key)))
       || (both ? selected.length !== 2 : !multiple && selected.length > 1)
     return { selected, matches, current, group, ambiguous }
   }
