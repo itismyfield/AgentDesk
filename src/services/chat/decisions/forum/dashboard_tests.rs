@@ -1655,9 +1655,7 @@ async fn decision_dm_failure_never_redirects_and_does_not_hide_forum_success_pg(
             .await
             .unwrap()
     );
-    sqlx::query("UPDATE decision_requests SET closed_at=NOW() WHERE request_id=$1")
-        .bind(historical)
-        .execute(&rig.pool)
+    followup::close(&rig.pool, (historical, CAPABILITY), "요청 취소")
         .await
         .unwrap();
     rig.run_worker().await;
