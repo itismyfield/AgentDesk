@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use super::delegation::DelegationOrigin;
 pub use super::origin_metadata::{MAX_ORIGIN_ID_LEN, metadata_origin_id, metadata_receipt_origins};
 use super::origin_metadata::{ORIGIN_PREFIX, REFERENCE_FIELD, raw_metadata_origin};
-use crate::db::agents::AgentChannelBindings;
+use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
 pub use crate::db::session_transcripts::AnswerAbsenceReason;
 use crate::db::session_transcripts::headless_final_message;
 use crate::db::turns::{OriginReceipt, TerminalOutcome, find_agent_input_receipt};
@@ -212,9 +212,7 @@ pub(super) async fn overdue_reason(
     receipt: Option<&OriginReceipt>,
     missing: bool,
 ) -> anyhow::Result<Option<&'static str>> {
-    use crate::services::cluster::intake_router_hook::{
-        SessionOwnerResolution, resolve_session_owner,
-    };
+    use crate::services::cluster::intake_router_hook as router;
     use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     if receipt.is_some_and(|r| r.terminal_outcome != "completed" || r.retained_reason.is_some()) {
@@ -225,8 +223,7 @@ pub(super) async fn overdue_reason(
     let mut worker = target.id;
     let mut idle = receipt.is_some();
     if receipt.is_none()
-        && let Some(bindings) =
-            crate::db::agents::load_agent_channel_bindings_pg(pool, &origin.worker_agent).await?
+        && let Some(bindings) = load_agent_channel_bindings_pg(pool, &origin.worker_agent).await?
     {
         provider = bindings
             .provider_for_channel(|c| resolve_channel(c) == Some(parent.unwrap_or(worker)))
@@ -247,17 +244,12 @@ pub(super) async fn overdue_reason(
         }
     }
     let channel = worker.to_string();
-    let owner = resolve_session_owner(
-        pool,
-        &provider,
-        &channel,
-        &resolve_self_instance_id_without_config(),
-        super::delegation::lease_ttl(),
-        false,
-    )
-    .await
-    .map_err(anyhow::Error::msg)?;
-    if matches!(owner, SessionOwnerResolution::StaleOwners { .. }) {
+    let local = resolve_self_instance_id_without_config();
+    let ttl = super::delegation::lease_ttl();
+    let owner = router::resolve_session_owner(pool, &provider, &channel, &local, ttl, false)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    if matches!(owner, router::SessionOwnerResolution::StaleOwners { .. }) {
         return Ok(Some("다른 컴퓨터가 소식 없음"));
     }
     let mut nonce = None;
@@ -271,19 +263,15 @@ pub(super) async fn overdue_reason(
         nonce = active.active_turn_nonce;
     }
     let turn = running.as_deref().or(receipt.map(|r| r.turn_id.as_str()));
-    if let Some(turn) = turn && sqlx::query_scalar::<_, bool>(&format!(
-        "SELECT EXISTS (SELECT FROM ({}) choice
-            WHERE card->>'provider'=$2 AND card#>>'{{prompt,nonblocking}}' IS DISTINCT FROM 'true'
-            UNION ALL
-            SELECT FROM decision_requests d WHERE d.closed_at IS NULL
-              AND (d.expires_at IS NULL OR d.expires_at>now())
-              AND NOT EXISTS (SELECT FROM decision_input_events e WHERE e.request_id=d.request_id AND e.kind='selection')
-              AND (EXISTS (SELECT FROM stage_runs r WHERE r.id=d.stage_run_id AND r.evidence->>'turn_id'=$3
-                      AND r.state<>'settled' AND r.revoked_at IS NULL)
-                OR EXISTS (SELECT FROM routine_runs rr WHERE rr.decision_request_id=d.request_id
-                      AND rr.turn_id=$3 AND rr.status='paused')))",
-        crate::db::projects::waiting::OPEN_TURN_CHOICE
-    )).bind(channel).bind(provider).bind(turn).bind(nonce).fetch_one(pool).await? {
+    if let Some(turn) = turn
+        && sqlx::query_scalar::<_, bool>(crate::db::projects::waiting::TURN_HAS_BLOCKING_QUESTION)
+            .bind(channel)
+            .bind(provider)
+            .bind(turn)
+            .bind(nonce)
+            .fetch_one(pool)
+            .await?
+    {
         return Ok(Some("물음이 방치됨"));
     }
     Ok(match (missing, running) {
