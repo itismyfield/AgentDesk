@@ -402,9 +402,7 @@ def changed_checks(base):
     env = {**os.environ, "GITHUB_ACTIONS": "", "TEST_LANE_BASELINE_REF": base}
     with subprocess.Popen(["bash", "scripts/ci-script-checks.sh", "--fast"], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as script:
-        rust = subprocess.check_output(["git", "diff", "--name-only", base, "HEAD", "--",
-                                        "*.rs", "*Cargo.toml", "Cargo.lock"])
-        details = changed_lint(base) if rust else []
+        details = changed_lint(base)
         output = script.communicate()[0].decode(errors="replace")
     print(output)
     if script.returncode:
