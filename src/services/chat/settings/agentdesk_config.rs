@@ -446,7 +446,9 @@ pub fn agent_bot_names(config: &Config) -> HashSet<String> {
             let is_runner_provider_bot = !config.cluster.runtime_profile.is_full()
                 && normalized_provider.as_deref() == Some(normalized_name.as_str())
                 && ProviderKind::from_str(&normalized_name).is_some();
-            let is_provider_alias = if has_single_channel_agent {
+            let is_provider_alias = if has_single_channel_agent
+                && crate::db::agents::channel_switchable(&[], Some(config)) != Some(false)
+            {
                 crate::config::DiscordConfig::PROVIDER_SLOTS.contains(&normalized_name.as_str())
             } else {
                 matches!(normalized_name.as_str(), "provider" | "provider_2")

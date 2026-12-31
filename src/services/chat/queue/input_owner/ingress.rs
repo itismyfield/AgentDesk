@@ -828,12 +828,20 @@ impl SharedData {
             let Some(pool) = &self.pg_pool else {
                 return Ok(false);
             };
+            use crate::db::agents::{channel_owners_on, channel_switchable};
+            if channel_switchable(&[], None) == Some(false) {
+                return Ok(false);
+            }
             let state = channel_snapshot(pool, channel.get()).await?;
             let Some((next, prior)) = selection_from(&state)? else {
                 return Ok(false);
             };
             if let Some(parent) = state["parent"].as_u64().filter(|id| *id != 0) {
                 remember_thread_parent(channel, ChannelId::new(parent));
+            }
+            let parent = state["parent"].as_u64().unwrap_or(channel.get());
+            if channel_switchable(&channel_owners_on(pool, parent).await?, None) == Some(false) {
+                return Ok(false);
             }
             let receiver = self.switch_receiver(channel);
             let owned = || {

@@ -189,7 +189,7 @@ pub async fn start_reserved_headless_turn_admitted(
             .await
             .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
         && bound
-            .sole_channel()
+            .switchable_channel()
             .is_some_and(|id| crate::config::channel_snowflake(id) == Some(target_channel.get()))
     {
         provider = shared.provider.clone();

@@ -343,7 +343,7 @@ impl SharedData {
             Some(ResendInput::Discord) if reference.is_some() => {
                 if let Ok(original) = super::http::human_original(&http, channel, message).await
                     && let Ok((preview, model)) =
-                        original_input(&http, pool, channel, &original, None).await
+                        original_input(&http, channel, &original, None).await
                 {
                     excerpt = preview;
                     Some(model)
@@ -653,7 +653,6 @@ struct Refusal(&'static str);
 
 async fn original_input(
     http: &Http,
-    pool: &PgPool,
     channel: ChannelId,
     original: &poise::serenity_prelude::Message,
     on_press: Option<&Data>,
@@ -679,7 +678,7 @@ async fn original_input(
         }
         return Ok((excerpt, json!({})));
     };
-    let context = build_reply_context(http, Some(pool), channel, original).await;
+    let context = build_reply_context(http, channel, original).await;
     let prompt = render_input_chunks(&[], context, original.content.clone());
     Ok((excerpt, resend_model(prompt, uploads)))
 }
@@ -773,7 +772,7 @@ async fn accept<'a>(
             if !allowed(data, &original.author).await {
                 return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL).into());
             }
-            let (_, model) = original_input(http, pool, t.channel, &original, Some(data)).await?;
+            let (_, model) = original_input(http, t.channel, &original, Some(data)).await?;
             card.surface
                 .apply(&json!({"version":"1.0","updateDataModel":{
                 "surfaceId":card.surface.id(),"value":model}}))?;

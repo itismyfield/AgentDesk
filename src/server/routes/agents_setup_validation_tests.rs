@@ -66,6 +66,7 @@ const AGENT: &str = "setup-golden";
 const CHANNEL: &str = "123456789012345678";
 
 struct Definitions {
+    _switch: Option<crate::config_live_reload::TestLiveGuard>,
     root: TestRuntimeRootGuard,
     db: DispatchPostgresTestDb,
     pool: sqlx::PgPool,
@@ -81,11 +82,18 @@ impl Definitions {
         let pool = await_within(pool, WAIT_CAP).await;
         let state = pg_route_state(pool.clone(), None);
         Self {
+            _switch: None,
             root,
             db,
             pool,
             state,
         }
+    }
+
+    async fn switching(label: &str) -> Self {
+        let mut fixture = Self::open(label).await;
+        fixture._switch = Some(crate::config_live_reload::enable_channel_ai_switch_for_test());
+        fixture
     }
 
     fn path(&self) -> PathBuf {
@@ -157,7 +165,7 @@ async fn renaming_a_switched_agent_keeps_its_configured_ai_pg() {
     use crate::server::routes::agents_turn_target::resolve_agent_turn_target;
     use crate::services::routines::provider_choice::{AgentProviderChannels, ProviderChoice};
     use ProviderKind::{Claude, Codex};
-    let agents = Definitions::open("rename switched").await;
+    let agents = Definitions::switching("rename switched").await;
     agents
         .create(json!({"id": AGENT, "name": "Wizard", "discord_channel_cc": CHANNEL}))
         .await
@@ -515,7 +523,7 @@ async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
     use crate::services::channel_roles::config_projection::{
         find_channel_binding, role_projection_from_channel,
     };
-    let agents = Definitions::open("agent provider").await;
+    let agents = Definitions::switching("agent provider").await;
     let single = json!({"id": AGENT, "name": "Single", "discord_channel_id": CHANNEL});
     agents.create(single).await.unwrap();
     let pair = json!({"id": "pair", "name": "Pair", "discord_channel_cc": "201", "discord_channel_cdx": "202"});

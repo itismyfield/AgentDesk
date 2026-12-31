@@ -1086,14 +1086,16 @@ impl TurnStart<'_> {
             && !reset;
         let resume = agy_resume.as_deref().or(session.session_id.as_deref());
         let parent = self.parent.map_or(channel, |(id, _)| *id);
-        let fixed = match pool {
-            Some(pool) => crate::db::agents::channel_owners_on(pool, parent.get())
-                .await
-                .map_or(true, |owners| {
-                    crate::db::agents::channel_switchable(&owners) == Some(false)
-                }),
-            None => false,
-        };
+        use crate::db::agents::{channel_owners_on, channel_switchable};
+        let fixed = channel_switchable(&[], None) == Some(false)
+            || match pool {
+                Some(pool) => channel_owners_on(pool, parent.get())
+                    .await
+                    .map_or(true, |owners| {
+                        channel_switchable(&owners, None) == Some(false)
+                    }),
+                None => false,
+            };
         let skip_history = self.compact || self.opening;
         let mut recent = if fixed {
             if self.compact {

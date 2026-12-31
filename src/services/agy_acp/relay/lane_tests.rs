@@ -74,20 +74,17 @@ async fn lane_permission_refresh_cannot_extend_or_auto_accept_a_plan() {
     let key = TurnKey::autonomous(808_123.try_into().unwrap(), header.execution_nonce, 1);
     let gate = OwnershipGate::default();
     let epoch = gate.acquired();
-    assert!(begin_display(
-        (Path::new(""), &header, key),
-        (&gate, epoch),
-        None
-    ));
     for (ai, id) in [
         (Dialect::Claude, "exit-plan-bypass"),
         (Dialect::Codex, "implement_plan"),
     ] {
+        let source = (Path::new(""), &header, key);
+        assert!(begin_display(source, (&gate, epoch), ai, None));
         let ask = json!({"options":[{"kind":"allow_once","optionId":id}],
             "toolCall":{"toolCallId":"call","kind":"switch_mode"}});
         let answer = || TurnDisplay::form((&header, epoch), 1, &ask, true, true, ai);
         assert!(matches!(answer(), Some(None)));
-        let shown = recorded_state(808_123).unwrap();
+        let shown = recorded_state_for(808_123, ai.id()).unwrap();
         shown.permission_shown();
         tokio::time::advance(Duration::from_secs(89)).await;
         shown.permission_shown();
@@ -97,7 +94,7 @@ async fn lane_permission_refresh_cannot_extend_or_auto_accept_a_plan() {
         assert_eq!(reply, wire::permission_outcome(None));
         assert!(matches!(answer(), Some(None)));
         assert!(
-            recorded_state(808_123)
+            recorded_state_for(808_123, ai.id())
                 .unwrap()
                 .pick("allow".into(), || {})
                 .is_some()

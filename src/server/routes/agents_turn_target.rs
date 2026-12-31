@@ -455,7 +455,7 @@ pub async fn resolve_agent_turn_target(
     };
 
     let thread = channel_override.filter(|raw| !channel_override_is_allowed(raw, &bindings));
-    if bindings.sole_channel().is_some()
+    if bindings.switchable_channel().is_some()
         && let Some(channel) = thread
             .and_then(|raw| raw.parse::<u64>().ok())
             .filter(|id| *id != 0)

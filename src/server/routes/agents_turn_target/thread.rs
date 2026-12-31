@@ -31,7 +31,7 @@ pub(super) async fn resolve(
         .filter(|id| *id != 0)
         .map(ChannelId::new)
         .ok_or_else(forbidden)?;
-    let requested = provider.filter(|_| bindings.sole_channel().is_some());
+    let requested = provider.filter(|_| bindings.switchable_channel().is_some());
     let candidates: Vec<_> = bindings
         .all_channels()
         .iter()

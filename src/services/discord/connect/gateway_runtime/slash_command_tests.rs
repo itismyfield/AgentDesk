@@ -2301,7 +2301,7 @@ fn default_change_finishes_when_the_previous_bot_is_gone_pg() {
         };
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        change_command_default(&pool, false).await;
+        change_command_default(&pool, true).await;
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let codex = command_runtime_with_registry(pool.clone(), &registry, Codex);
         registry.register("codex".into(), codex.clone()).await;
@@ -2341,17 +2341,29 @@ fn default_change_keeps_existing_thread_choice_only_when_switching_is_enabled_pg
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             change_command_default(&pool, switching).await;
-            let thread = channel_selection(&pool, COMMAND_CHANNEL + 1).await.unwrap();
-            pool.close().await;
-            db.drop().await;
+            let id = COMMAND_CHANNEL;
             assert_eq!(
-                thread,
+                channel_selection(&pool, id).await.unwrap(),
                 if switching {
-                    Some((Claude, None))
-                } else {
                     Some((Codex, Some(Claude)))
+                } else {
+                    Some((Claude, None))
                 }
             );
+            assert_eq!(
+                channel_selection(&pool, id + 1).await.unwrap(),
+                Some((Claude, None))
+            );
+            let thread = crate::db::agents::channel_ai(&pool, id + 1, id, &Claude, None)
+                .await
+                .unwrap();
+            assert_eq!(thread, if switching { Claude } else { Codex });
+            assert_eq!(
+                channel_selection(&pool, id + 1).await.unwrap(),
+                Some((thread, None))
+            );
+            pool.close().await;
+            db.drop().await;
         }
     });
 }
@@ -2778,6 +2790,7 @@ fn split_gateway_receiver_completes_remote_provider_switch_pg() {
         let channel = ChannelId::new(id);
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         bind_command_channel(json!({"id": COMMAND_CHANNEL.to_string(), "tui_hosting":false}));
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
         let cap = Duration::from_secs(2);
         if let Ok(url) = std::env::var(WORKER) {
             let pool = crate::db::postgres::connect_test_pool(&url, "standby")

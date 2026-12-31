@@ -54,15 +54,14 @@ impl AgentChannelBindings {
         }
     }
 
-    pub fn sole_channel(&self) -> Option<&str> {
-        let mut channels = self.channel_values();
-        let first = channels.next()?;
-        channels.all(|id| id == first).then_some(first)
+    pub fn switchable_channel(&self) -> Option<&str> {
+        (channel_switchable(std::slice::from_ref(self), None) == Some(true))
+            .then(|| self.channel_values().next())?
     }
 
     pub fn bound_parent_channel(&self, provider: &ProviderKind) -> Option<String> {
         if provider.is_supported()
-            && let Some(channel) = self.sole_channel()
+            && let Some(channel) = self.switchable_channel()
         {
             return Some(channel.to_owned());
         }
@@ -176,8 +175,10 @@ impl AgentChannelBindings {
     }
 
     pub fn primary_channel(&self) -> Option<String> {
-        if self.selected.is_some() {
-            return self.sole_channel().map(str::to_owned);
+        if self.selected.is_some()
+            && let Some(channel) = self.switchable_channel()
+        {
+            return Some(channel.to_owned());
         }
         self.resolved_primary_provider_kind()
             .and_then(|provider| self.provider_specific_channel(&provider))
@@ -201,7 +202,7 @@ impl AgentChannelBindings {
         matches: impl Fn(&str) -> bool,
     ) -> Option<ProviderKind> {
         if let Some(requested) = requested.filter(|p| p.is_supported())
-            && self.sole_channel().is_some_and(&matches)
+            && self.switchable_channel().is_some_and(&matches)
         {
             return Some(requested.clone());
         }
@@ -210,7 +211,7 @@ impl AgentChannelBindings {
 
     pub fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind> {
         if let Some(selected) = self.previous.as_ref().or(self.selected.as_ref())
-            && self.sole_channel().is_some_and(&matches)
+            && self.switchable_channel().is_some_and(&matches)
         {
             return Some(selected.clone());
         }
@@ -385,13 +386,13 @@ pub async fn upsert_agent_from_config_pg(
         && let Some(target) =
             ProviderKind::from_str(agent.provider).filter(ProviderKind::is_supported)
         && (old != target || matches!(write, DefinitionWrite::SetProvider))
-        && let Some(channel) = before.sole_channel()
+        && let Some(channel) = before.switchable_channel()
         && let Ok(id) = channel.parse::<u64>()
         && id > 0
         && let Some(after) = load_agent_channel_bindings_on(&mut *connection, agent.id)
             .await
             .map_err(|e| e.to_string())?
-        && after.sole_channel() == Some(channel)
+        && after.switchable_channel() == Some(channel)
     {
         change_channel_default(connection, id, old, target)
             .await
@@ -406,55 +407,14 @@ async fn change_channel_default(
     old: ProviderKind,
     target: ProviderKind,
 ) -> Result<()> {
-    set_default_selection(db, id, None, &old, &target).await?;
-    if old != target
-        && !crate::config_live_reload::current()
-            .is_some_and(|config| config.discord.channel_ai_switch)
-    {
-        let threads: Vec<String> = sqlx::query_scalar(
-            "SELECT scope_key FROM kv_meta WHERE setting_name='channel_ai'
-             AND (CASE WHEN setting_name='channel_ai' THEN value::jsonb END)->>'parent' = $1
-             ORDER BY scope_key",
-        )
-        .bind(id.to_string())
-        .fetch_all(&mut *db)
-        .await?;
-        for thread in threads {
-            if let Ok(child) = thread.parse::<u64>()
-                && child != id
-                && child != 0
-            {
-                set_default_selection(db, child, Some(id), &old, &target).await?;
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn set_default_selection(
-    db: &mut PgConnection,
-    id: u64,
-    parent: Option<u64>,
-    old: &ProviderKind,
-    target: &ProviderKind,
-) -> Result<()> {
     let key = id.to_string();
     let address = Setting("channel_ai", &key);
     let saved = address.lock_preference(db).await?;
     let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
-    if let Some(parent) = parent
-        && (state["parent"].as_u64() != Some(parent)
-            || crate::db::dispatched_sessions::hosted_execution::external::thread_is_external_pg(
-                &mut *db, &key,
-            )
-            .await?)
-    {
-        return Ok(());
-    }
     let selected = selection_from(&state)?;
-    let current = selected.as_ref().map_or(old, |s| &s.0);
-    if current != target {
-        choose_channel_ai(&mut state, current, target);
+    let current = selected.as_ref().map_or(&old, |s| &s.0);
+    if current != &target {
+        choose_channel_ai(&mut state, current, &target);
         address.put(&mut *db, &state.to_string(), true).await?;
         wake_switch_receiver(db, id).await?;
     }
@@ -571,6 +531,8 @@ mod tests {
     #[tokio::test]
     async fn only_one_bound_channel_can_switch_and_retain_an_ai_pg() -> Result<()> {
         use ProviderKind::{Claude, Codex};
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         insert_agent_channels_for_tests(&pool, "pair", Some("101"), Some("102")).await;
@@ -701,10 +663,27 @@ mod tests {
 
 use crate::db::postgres::shared_config::Setting;
 
-pub fn channel_switchable(owners: &[AgentChannelBindings]) -> Option<bool> {
+pub fn channel_switchable(
+    owners: &[AgentChannelBindings],
+    config: Option<&crate::config::Config>,
+) -> Option<bool> {
+    let live = crate::config_live_reload::current();
+    if !config
+        .or(live.as_deref())
+        .is_some_and(|c| c.discord.channel_ai_switch)
+    {
+        return Some(false);
+    }
     match owners {
         [] => None,
-        [owner] => Some(owner.sole_channel().is_some()),
+        [owner] => {
+            let mut channels = owner.channel_values();
+            Some(
+                channels
+                    .next()
+                    .is_some_and(|first| channels.all(|id| id == first)),
+            )
+        }
         _ => Some(false),
     }
 }
@@ -837,9 +816,9 @@ pub async fn resolve_channel_ai(
     let saved = address.lock_preference(&mut tx).await?;
     let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
     let owners = channel_owners_on(&mut *tx, parent).await?;
-    let fixed = channel_switchable(&owners) == Some(false);
+    let fixed = channel_switchable(&owners, None) == Some(false);
     let missing = state["provider"].is_null();
-    if missing {
+    if missing && !fixed {
         let parent_key = parent.to_string();
         let inherited = if parent == id {
             None
@@ -860,7 +839,7 @@ pub async fn resolve_channel_ai(
         );
         let key = parent.to_string();
         let provider = match owners.as_slice() {
-            [owner] => owner.provider_for_channel(|id| id == key),
+            [owner] => owner.configured_provider_for_channel(|id| id == key),
             _ => None,
         }
         .unwrap_or_else(|| initial.clone());

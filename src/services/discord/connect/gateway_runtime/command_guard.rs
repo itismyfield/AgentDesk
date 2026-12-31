@@ -548,15 +548,12 @@ impl Data {
         &self,
         channel: ChannelId,
     ) -> Result<bool, Error> {
-        if !crate::config_live_reload::current().is_some_and(|c| c.discord.channel_ai_switch) {
-            return Ok(false);
-        }
         let Some(pool) = &self.shared.pg_pool else {
             return Ok(false);
         };
         let parent = session_runtime::known_thread_parent(channel).unwrap_or(channel.get());
         let owners = crate::db::agents::channel_owners_on(pool, parent).await?;
-        Ok(crate::db::agents::channel_switchable(&owners)
+        Ok(crate::db::agents::channel_switchable(&owners, None)
             .unwrap_or_else(|| settings::single_channel(ChannelId::new(parent))))
     }
 

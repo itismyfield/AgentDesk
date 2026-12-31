@@ -150,25 +150,34 @@ async fn clear_with_audit(
             .await
             .map_err(anyhow::Error::msg)?;
     }
-    let snapshot = shared
-        .observed_mailbox(channel_id)
-        .await
-        .map_err(|_| anyhow::anyhow!("작업 상태를 확인할 수 없습니다."))?;
-    let background = snapshot
-        .as_ref()
-        .is_some_and(|s| s.cancel_token.is_some() && s.active_turn_kind.is_background())
-        || super::super::agy_delivery::autonomous::has_running(id, p);
     let pool = shared
         .pg_pool
         .as_ref()
         .filter(|pool| !pool.is_closed() || audit.is_some() || pending);
-    let idle = snapshot
-        .as_ref()
-        .is_none_or(|s| s.cancel_token.is_none() && s.active_user_message_id.is_none());
-    let checked = {
+    use crate::db::agents::{channel_owners_on, channel_switchable};
+    let checked = channel_switchable(&[], None) != Some(false) && {
+        let snapshot = shared
+            .observed_mailbox(channel_id)
+            .await
+            .map_err(|_| anyhow::anyhow!("작업 상태를 확인할 수 없습니다."))?;
+        let background = snapshot
+            .as_ref()
+            .is_some_and(|s| s.cancel_token.is_some() && s.active_turn_kind.is_background())
+            || super::super::agy_delivery::autonomous::has_running(id, p);
+        let idle = snapshot
+            .as_ref()
+            .is_none_or(|s| s.cancel_token.is_none() && s.active_user_message_id.is_none());
         let mut lookup = std::pin::pin!(async {
-            if let (Some(audit), Some(pool)) = (audit.as_deref(), pool) {
-                clear_audit::check_offline(pool, channel_id, &audit.offline).await?;
+            if let Some(pool) = pool {
+                let parent =
+                    crate::services::channel_roles::config_projection::known_thread_parent(
+                        channel_id,
+                    )
+                    .unwrap_or(id);
+                if channel_switchable(&channel_owners_on(pool, parent).await?, None) == Some(false)
+                {
+                    return Ok(false);
+                }
             }
             #[cfg(unix)]
             let background = if !background

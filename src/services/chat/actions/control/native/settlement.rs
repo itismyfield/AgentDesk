@@ -97,11 +97,7 @@ pub(in super::super) async fn pending_child(
         ) {
             return Ok(true);
         }
-        if idle
-            && crate::config_live_reload::current()
-                .is_some_and(|config| config.discord.channel_ai_switch)
-            && let Some(run) = CoreExecution::of(&host)
-        {
+        if idle && let Some(run) = CoreExecution::of(&host) {
             return run.has_command_session();
         }
         Ok(false)

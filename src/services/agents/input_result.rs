@@ -89,7 +89,7 @@ pub fn origin_channels(
         Some(worker) if worker.own_thread => Vec::new(),
         _ => bindings.all_channels(),
     };
-    let fixed = bindings.sole_channel().is_none().then_some(bindings);
+    let fixed = bindings.switchable_channel().is_none().then_some(bindings);
     let bound = bound.iter().filter_map(|c| resolve_channel(c));
     bound
         .chain(delegated.map(|worker| worker.id))

@@ -154,6 +154,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
     use crate::db::agents::{channel_ai, finish_switch};
     use crate::server::routes::agents_turn_target::resolve_agent_turn_target;
     use ProviderKind::{Claude, Codex};
+    let switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
     channel_ai(&host.pool, requester.get(), parent.get(), &Claude, None)
         .await
         .unwrap();
@@ -483,6 +484,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
     }
     outbox.abort();
     drop((app, scope, tui, hosts));
+    drop(switch);
     host.close().await;
 }
 
@@ -642,6 +644,9 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
         })).unwrap());
         let mut explicit = request.clone();
         explicit["provider"] = json!("codex");
+        let (status, body) = post(&app, &uri, &explicit.to_string()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
         let (status, body) = post(&app, &uri, &explicit.to_string()).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
         assert_eq!(body["retryable"], true);
@@ -2523,7 +2528,10 @@ async fn imessage_deleted_thread_retries_only_unverified_reads_pg() {
         "agent":"personal","provider":"codex","channel_id":"701"}});
     accept(&state, &cfg, &changed).await.unwrap();
     let row = read_obligation(&pool, "changed").await.unwrap().unwrap();
-    assert_eq!(row.admission_result.unwrap()["target"]["provider"], "codex");
+    assert_eq!(
+        row.admission_result.unwrap()["target"]["provider"],
+        "claude"
+    );
     for id in ["deleted-thread", "withdrawn"] {
         let withdrawal = json!({"guid":id,"person":7,"retracted":true});
         accept(&state, &cfg, &withdrawal).await.unwrap();
