@@ -1855,6 +1855,23 @@ mod rotation {
             let answer = f.ask(origin).await;
             assert_eq!(answer["status"], "queued", "{answer}");
         }
+        let notices = async |f: &Rotating, origin: &str| -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT content FROM message_outbox
+                 WHERE reason_code='session_rotation.waiting' AND session_key=$1",
+            )
+            .bind(origin)
+            .fetch_all(&f.host.pool)
+            .await
+            .unwrap()
+        };
+        assert!(f.advance().await);
+        assert!(notices(&f, "rotate-2").await.is_empty());
+        f.elapse_minute();
+        assert!(f.advance().await);
+        let active = notices(&f, "rotate-2").await;
+        assert_eq!(active.len(), 1);
+        assert!(active[0].contains("답변"));
         f.host.shared.restart.legacy_deferred_begin();
         end_turn(&f.host.shared, f.channel).await;
         assert!(f.advance().await);
@@ -1916,23 +1933,23 @@ mod rotation {
             })
             .await
             .unwrap();
-        let notices =
-            "SELECT COUNT(*) FROM message_outbox WHERE reason_code='session_rotation.waiting'";
         assert!(f.advance().await);
-        assert_eq!(f.count(notices).await, 0);
+        let reasons = notices(&f, "rotate-2").await;
+        assert_eq!(reasons.len(), 3);
+        assert!(reasons.iter().any(|text| text.contains("준비")));
+        assert!(reasons.iter().any(|text| text.contains("글")));
+        assert!(notices(&f, "rotate-3").await.is_empty());
+        f.host.shared.restart.legacy_deferred_begin();
+        assert!(f.advance().await);
+        f.host.shared.restart.legacy_deferred_rollback();
         f.elapse_minute();
         assert!(f.advance().await);
         assert_eq!(f.ask("rotate-2").await["status"], "queued");
         assert!(f.advance().await);
-        assert_eq!(f.count(notices).await, 2);
-        assert_eq!(f.count("SELECT COUNT(DISTINCT session_key) FROM message_outbox WHERE reason_code='session_rotation.waiting'").await, 2);
-        let reasons: Vec<String> = sqlx::query_scalar(
-            "SELECT content FROM message_outbox WHERE reason_code='session_rotation.waiting'",
-        )
-        .fetch_all(&f.host.pool)
-        .await
-        .unwrap();
-        assert!(reasons.iter().all(|text| text.contains("글")));
+        assert_eq!(notices(&f, "rotate-2").await.len(), 3);
+        let other = notices(&f, "rotate-3").await;
+        assert_eq!(other.len(), 1);
+        assert!(other[0].contains("글"));
         assert!(mailbox.try_snapshot().await.unwrap().holds_input());
         assert!(queue_texts(&f.host.shared, f.channel).await.is_empty());
         assert_eq!((f.clears().await, f.kept().await), (1, 2));
