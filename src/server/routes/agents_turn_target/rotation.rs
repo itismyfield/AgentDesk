@@ -32,6 +32,8 @@ pub(in crate::server::routes) struct Rotation {
     pub(in crate::server::routes) metadata: Option<serde_json::Value>,
     pub(in crate::server::routes) cleared: bool,
     pub(in crate::server::routes) attempts: u8,
+    #[serde(default)]
+    pub(in crate::server::routes) wait_notified: bool,
     pub(in crate::server::routes) round: uuid::Uuid,
 }
 
@@ -76,18 +78,41 @@ impl Rotation {
             .collect();
         let origin = self.origin();
         let content = format!(
-            "⚠️ 새 세션으로 이어가지 못해 인수인계 글을 보관했어요. 같은 `origin_id`(`{origin}`)로 다시 요청하면 이어서 진행해요. 원인: {error}"
+            "⚠️ 새 세션을 시작하지 못해 인수인계 글을 보관했어요. 같은 요청 번호(`{origin}`)로 다시 요청하면 이어서 진행해요. {error}"
         );
+        let dedupe = format!("{PREFIX}{}:{}", self.scope(), self.round);
+        self.notify(pool, "session_rotation.kept", &content, &dedupe)
+            .await
+    }
+
+    async fn notify_waiting(&self, pool: &PgPool, reason: &str) -> Result<(), String> {
+        let scope = self.scope();
+        let content = format!("새 세션을 시작하려고 1분째 기다리고 있어요. {reason}");
+        let dedupe = format!("{PREFIX}{scope}:waiting");
+        self.notify(pool, "session_rotation.waiting", &content, &dedupe)
+            .await?;
+        patch(pool, &scope, json!({"wait_notified": true}))
+            .await
+            .map(drop)
+    }
+
+    async fn notify(
+        &self,
+        pool: &PgPool,
+        code: &str,
+        content: &str,
+        dedupe: &str,
+    ) -> Result<(), String> {
+        let origin = self.origin();
         let message = OutboxMessage {
             target: &format!("channel:{}", self.channel_id),
-            content: &content,
+            content,
             bot: UtilityBotRole::Notify.alias(),
             source: LIFECYCLE_NOTIFIER_SOURCE,
-            reason_code: Some("session_rotation.kept"),
+            reason_code: Some(code),
             session_key: Some(&origin),
         };
-        let dedupe = format!("{PREFIX}{}:{}", self.scope(), self.round);
-        enqueue_outbox_pg_with_exact_origin(pool, message, &dedupe, None, None, None)
+        enqueue_outbox_pg_with_exact_origin(pool, message, dedupe, None, None, None)
             .await
             .map(drop)
             .map_err(|error| format!("{error:?}"))

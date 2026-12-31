@@ -1627,9 +1627,9 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
     assert!(queue_texts(&host.shared, channel.get()).await.is_empty());
 
     let node = "";
-    let mut unknown = std::collections::HashMap::new();
+    let mut waits = std::collections::HashMap::new();
     let mut advance = async || {
-        let step = rotation::advance::advance_all(&host.registry, &host.pool, node, &mut unknown);
+        let step = rotation::advance::advance_all(&host.registry, &host.pool, node, &mut waits);
         Box::pin(step).await.unwrap()
     };
     let kept = async || -> Vec<String> {
@@ -1704,11 +1704,10 @@ mod rotation {
     use crate::domain::ids::ChannelId;
     use axum::{Router, http::StatusCode};
     use serde_json::{Value, json};
-    use tokio::time::Instant;
 
     use super::{Gate, post, router};
     use crate::domain::provider::ProviderKind;
-    use crate::server::routes::agents_turn_target::rotation::advance::advance_all;
+    use crate::server::routes::agents_turn_target::rotation::advance::{Waiting, advance_all};
     use crate::services::chat::admin_host_guard::tests::api_child;
     use crate::services::chat::input_mailbox_for_test;
     use crate::services::chat::status::test_support::{HeadlessHost, admit_child_thread};
@@ -1722,7 +1721,7 @@ mod rotation {
         host: HeadlessHost,
         app: Router,
         channel: u64,
-        unknown: HashMap<String, Instant>,
+        waits: HashMap<String, Waiting>,
     }
 
     impl Rotating {
@@ -1747,7 +1746,7 @@ mod rotation {
                 host,
                 app,
                 channel,
-                unknown: HashMap::new(),
+                waits: HashMap::new(),
             }
         }
 
@@ -1764,8 +1763,17 @@ mod rotation {
         }
 
         async fn advance(&mut self) -> bool {
-            let step = advance_all(&self.host.registry, &self.host.pool, "", &mut self.unknown);
+            let step = advance_all(&self.host.registry, &self.host.pool, "", &mut self.waits);
             Box::pin(step).await.unwrap()
+        }
+
+        fn elapse_minute(&mut self) {
+            for wait in self.waits.values_mut() {
+                wait.since -= Duration::from_secs(61);
+                if let Some(since) = wait.unknown_since.as_mut() {
+                    *since -= Duration::from_secs(61);
+                }
+            }
         }
 
         async fn count(&self, sql: &'static str) -> i64 {
@@ -1912,12 +1920,12 @@ mod rotation {
             "SELECT COUNT(*) FROM message_outbox WHERE reason_code='session_rotation.waiting'";
         assert!(f.advance().await);
         assert_eq!(f.count(notices).await, 0);
-        for since in f.unknown.values_mut() {
-            *since -= Duration::from_secs(61);
-        }
+        f.elapse_minute();
         assert!(f.advance().await);
+        assert_eq!(f.ask("rotate-2").await["status"], "queued");
         assert!(f.advance().await);
         assert_eq!(f.count(notices).await, 2);
+        assert_eq!(f.count("SELECT COUNT(DISTINCT session_key) FROM message_outbox WHERE reason_code='session_rotation.waiting'").await, 2);
         let reasons: Vec<String> = sqlx::query_scalar(
             "SELECT content FROM message_outbox WHERE reason_code='session_rotation.waiting'",
         )
@@ -2025,9 +2033,7 @@ mod rotation {
         assert_eq!(answer["status"], "queued", "{answer}");
         assert!(f.advance().await);
         assert_eq!((f.clears().await, f.kept().await), (0, 1));
-        for since in f.unknown.values_mut() {
-            *since -= Duration::from_secs(61);
-        }
+        f.elapse_minute();
         assert!(!f.advance().await);
         assert!(!f.advance().await);
         assert_eq!((f.clears().await, f.kept().await), (0, 1));

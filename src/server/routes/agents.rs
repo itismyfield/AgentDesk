@@ -310,6 +310,7 @@ pub async fn start_agent_turn(
         metadata: metadata.clone(),
         cleared: false,
         attempts: 0,
+        wait_notified: false,
         round: uuid::Uuid::new_v4(),
     });
     let start = target

@@ -1,0 +1,23 @@
+stateDiagram-v2
+    [*] --> Channel
+    state "재시작한 채널" as Channel {
+        [*] --> Held
+        state "이전 실행이 보관한 글" as Held
+        state "기존 처리 결과 반영" as Settled
+        Held --> Settled : Recover / 같은 입력과 답변 종료 확인
+        Held --> Held : Recover / 근거 부족 또는 비우기·취소 진행 중
+        --
+        [*] --> Available
+        state "교체 요청 전" as Available
+        Available --> Waiting : Request
+        state "세션 교체 대기" as Waiting
+        Waiting --> Due : Minute / 1분 경과
+        Due --> Posted : Notify / 요청별 한 번
+        Posted --> Waiting : Retry / 저장 전에 재시작
+        Posted --> Told : Remember / 알림 저장
+    }
+    Channel --> Channel : Idle / 진행 중인 답변 종료
+    Channel --> Channel : Ready / 채널 준비
+    Channel --> Started : Start / 교체 요청 있음, 보관한 글 없음, 답변 종료, 채널 준비
+    state "새 세션 시작" as Started
+    Started --> [*]
