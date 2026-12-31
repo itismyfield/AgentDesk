@@ -244,7 +244,7 @@ static FLAGS: LazyLock<CredentialPattern> = LazyLock::new(|| {
 });
 static ASSIGNMENTS: LazyLock<CredentialPattern> = LazyLock::new(|| {
     CredentialPattern::new(
-        r#"\b(?:[a-z0-9_-]*(?:password|passwd|token|secret|database_url|api[_-]?key|private[_-]?key)[a-z0-9_-]*|[a-z0-9_-]+[_-]key|pwd|auth|credentials?|cookie)['"]?[ \t]*[:=][ \t]*"#,
+        r#"\b(?:[a-z0-9_-]*(?:password|passwd|token|secret|database_url|api[_-]?key|private[_-]?key)[a-z0-9_-]*|[a-z0-9_-]+[_-]key|pwd|credentials?|cookie)['"]?[ \t]*[:=][ \t]*"#,
     )
 });
 static POSITIONAL: LazyLock<CredentialPattern> = LazyLock::new(|| {

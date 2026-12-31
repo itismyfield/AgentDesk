@@ -44,9 +44,11 @@ fn gate() -> Option<&'static DecisionGate> {
 fn sensitive_message(text: &str) -> bool {
     static LABEL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?i)비밀번호|비번|암호|패스워드|비밀값|토큰|인증[\s_-]*키|열쇠|",
+            r"(?i)비밀[\s_-]*(?:번호|값|키)|비번|암호|패스워드|시크릿|토큰|열쇠|",
+            r"(?:인증|액세스|보안|개인)[\s_-]*키|",
             r"(?:api|access|private|auth)[\s_-]*(?:key|키)|credential|",
-            r"password|passwd|passphrase|secret|token|bearer|\bpwd?\b",
+            r"password|passwd|passphrase|secret|token|bearer|",
+            r"(?:^|[^a-z0-9])(?:pwd?|pass|auth)(?:$|[^a-z0-9])",
         ))
         .unwrap()
     });
