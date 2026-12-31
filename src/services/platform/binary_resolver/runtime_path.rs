@@ -1,17 +1,5 @@
 use super::*;
 
-static PREPARED_RUNTIME_PATH: OnceLock<OsString> = OnceLock::new();
-
-pub fn prepared_runtime_path() -> Option<&'static OsStr> {
-    if crate::config::test_instance::requested() {
-        return crate::config::test_instance::environment::runtime_path()
-            .ok()
-            .flatten()
-            .map(OsStr::new);
-    }
-    PREPARED_RUNTIME_PATH.get().map(OsString::as_os_str)
-}
-
 pub(super) fn with_wsl_node(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     let node = std::env::var_os("AGENTDESK_WSL_NODE_BIN")
         .map(PathBuf::from)
@@ -33,12 +21,7 @@ pub(super) fn runtime_path_entries() -> Vec<PathBuf> {
         .flatten()
         .filter(|value| !os_value_is_empty(value))
         .flat_map(std::env::split_paths);
-    let entries = with_wsl_node(split.chain(standard_fallback_dirs()));
-
-    if let Some(path) = join_paths_lossy(entries.clone()) {
-        let _ = PREPARED_RUNTIME_PATH.set(path);
-    }
-    entries
+    with_wsl_node(split.chain(standard_fallback_dirs()))
 }
 
 #[cfg(not(windows))]

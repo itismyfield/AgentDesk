@@ -28,9 +28,8 @@ mod streaming_status;
 #[cfg(test)]
 use self::streaming_status::char_count;
 #[allow(unused_imports)]
-pub use {
-    self::streaming_status::build_processing_status_block,
-    crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units},
+pub use crate::domain::message_split::{
+    byte_index_at_discord_message_units, discord_message_units,
 };
 
 #[path = "formatting/delivery.rs"]

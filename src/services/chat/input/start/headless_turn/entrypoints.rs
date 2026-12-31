@@ -225,29 +225,3 @@ async fn start_channel_name(
         (looked_up, None) => looked_up,
     }
 }
-
-pub async fn start_headless_turn(
-    (ctx, shared, token): (&TurnIo, &Arc<SharedData>, &str),
-    channel_id: ChannelId,
-    prompt: &str,
-    request_owner_name: &str,
-    source: Option<&str>,
-    metadata: Option<serde_json::Value>,
-    channel_name_hint: Option<String>,
-) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
-    start_reserved_headless_turn_with_owner(
-        ctx,
-        channel_id,
-        prompt,
-        request_owner_name,
-        UserId::new(1),
-        shared,
-        token,
-        source,
-        metadata,
-        channel_name_hint,
-        None,
-        reserve_headless_turn(),
-    )
-    .await
-}

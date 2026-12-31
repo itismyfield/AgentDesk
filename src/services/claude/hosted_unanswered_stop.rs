@@ -287,9 +287,7 @@ mod tests {
         HostKind,
         registry::{CoreExecution, session_core_rig_tests::FakeCore},
     };
-    use crate::services::tui_turn_state::{
-        TuiTurnState, observe_claude_jsonl_running_turn_state, observe_claude_jsonl_turn_state,
-    };
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
     use std::io::Write;
 
     const NONCE: &str = "00112233445566778899aabbccddee81";
@@ -361,7 +359,7 @@ mod tests {
         settled_map().clear();
         assert_eq!(observe_claude_jsonl_turn_state(&path), TuiTurnState::Idle);
         assert_eq!(
-            observe_claude_jsonl_running_turn_state(&path),
+            or_idle(&path, |_| TuiTurnState::UserSubmitted),
             TuiTurnState::Idle
         );
         assert!(crate::services::claude_tui::readiness::observe(logical, Some(&path)).is_some());

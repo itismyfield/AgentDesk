@@ -103,7 +103,7 @@ pub fn write_tmux_runtime_kind_marker(
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub fn write_tmux_runtime_kind_marker_under_fence(
     fence: &runtime_hint_fence::RuntimeHintFence,
     tmux_session_name: &str,
@@ -115,6 +115,7 @@ pub fn write_tmux_runtime_kind_marker_under_fence(
         .map_err(|e| format!("Failed to write tmux runtime kind marker: {}", e))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn resolve_tmux_runtime_kind_marker(
     tmux_session_name: &str,
 ) -> Option<crate::services::agent_protocol::RuntimeHandoffKind> {

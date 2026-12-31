@@ -12,11 +12,6 @@ pub fn default_codex_sessions_dir() -> Option<PathBuf> {
     default_codex_home().map(|home| home.join("sessions"))
 }
 
-pub fn find_rollout_by_session_id(session_id: &str) -> Option<PathBuf> {
-    let sessions_dir = default_codex_sessions_dir()?;
-    find_rollout_by_session_id_under(&sessions_dir, session_id)
-}
-
 pub fn find_rollout_by_session_id_under(sessions_dir: &Path, session_id: &str) -> Option<PathBuf> {
     if !test_sessions_directory_admitted(sessions_dir) {
         return None;

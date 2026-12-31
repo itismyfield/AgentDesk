@@ -207,31 +207,6 @@ pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
     Ok(message_outbox::insert_or_reuse(tx, row).await?)
 }
 
-pub async fn enqueue_outbox_pg_with_exact_origin(
-    pool: &PgPool,
-    message: OutboxMessage<'_>,
-    dedupe_key: &str,
-    cancel_token: Option<&CancelToken>,
-    origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-    producer_turn_nonce: Option<&str>,
-) -> Result<OutboxEnqueueOutcome, OutboxEnqueueError> {
-    validate_outbox_source(message.source)?;
-    if cancel_requested(cancel_token) {
-        return Ok(OutboxEnqueueOutcome::Cancelled);
-    }
-    let mut tx = pool.begin().await?;
-    let id = enqueue_outbox_pg_with_exact_origin_on_tx(
-        &mut tx,
-        message,
-        dedupe_key,
-        origin,
-        producer_turn_nonce,
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(OutboxEnqueueOutcome::Enqueued { id })
-}
-
 pub async fn enqueue_outbox_pg_with_exact_origin_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,

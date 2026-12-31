@@ -406,6 +406,7 @@ pub fn admit_hosted_command(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn hosted_command_stop(
     shared: &Arc<crate::services::chat::SharedData>,
     provider: &ProviderKind,
