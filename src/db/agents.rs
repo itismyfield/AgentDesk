@@ -18,7 +18,9 @@ pub use channel_common::{
     resolve_agent_channel_for_provider_pg,
 };
 pub(crate) use channel_common::{agent_ai_join, discord_floor_at};
-use channel_common::{channel_provider, fixed_channel_provider, open_channel_session};
+use channel_common::{
+    channel_provider, choose_channel_ai, fixed_channel_provider, open_channel_session,
+};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AgentChannelColumns {
@@ -717,19 +719,6 @@ pub async fn channel_ai(
     change: Option<&ProviderKind>,
 ) -> Result<ProviderKind> {
     resolve_channel_ai(pool, id, parent, initial, change, None).await
-}
-
-fn choose_channel_ai(state: &mut Value, current: &ProviderKind, target: &ProviderKind) {
-    if target != current {
-        let previous = channel_provider(state, "previous").unwrap_or_else(|| current.clone());
-        state["previous"] = if &previous == target {
-            Value::Null
-        } else {
-            previous.as_str().into()
-        };
-    }
-    state["provider"] = target.as_str().into();
-    state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
 }
 
 pub fn record_initial_message(state: &mut Value, id: u64) -> bool {

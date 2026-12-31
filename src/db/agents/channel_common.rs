@@ -495,6 +495,19 @@ pub async fn channel_snapshot(pool: &PgPool, channel: u64) -> Result<Value> {
     Ok(serde_json::from_str(raw.as_deref().unwrap_or("{}"))?)
 }
 
+pub(super) fn choose_channel_ai(state: &mut Value, current: &ProviderKind, target: &ProviderKind) {
+    if target != current {
+        let previous = channel_provider(state, "previous").unwrap_or_else(|| current.clone());
+        state["previous"] = if &previous == target {
+            Value::Null
+        } else {
+            previous.as_str().into()
+        };
+    }
+    state["provider"] = target.as_str().into();
+    state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
+}
+
 pub(super) fn channel_provider(state: &Value, key: &str) -> Option<ProviderKind> {
     state[key]
         .as_str()
