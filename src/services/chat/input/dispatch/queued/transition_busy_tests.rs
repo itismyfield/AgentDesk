@@ -919,6 +919,77 @@ fn routed_original() -> Intervention {
 }
 
 #[tokio::test]
+async fn held_thread_input_starts_once_when_returned_after_catch_up_pg() {
+    use crate::db::intake_outbox as outbox;
+    use crate::services::cluster::intake_router_hook::owner_record::custody;
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let f = Fixture::cold(8_093_341, db, pool.clone(), Some(8_093_340)).await;
+    f.shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .insert(f.channel, session(f.root.path()));
+    let _generation = chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let mut starts = chat::input::boot_probe::observe_turn_starts();
+    let id = stage_routed(&f, "remote", None).await;
+    let raw = routed_original();
+    let observed = chat::mailbox_snapshot(&f.shared, f.channel)
+        .await
+        .claim_observation;
+    let recovered = chat::queue::mailbox_enqueue_observed_intervention(
+        &f.shared,
+        &f.provider,
+        f.channel,
+        raw.clone(),
+        Some(observed),
+    )
+    .await;
+    assert!(recovered.enqueued);
+    let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    let at = (f.provider.clone(), f.channel);
+    let _ = start_owner_front(&f.deps(), at, &raw, "operator".into(), owner).await;
+    let _ = settled.await.unwrap();
+    assert!(starts.try_recv().is_err());
+
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        custody::refresh_stage_on_tx(&mut tx, id, &local, 0, None, 0)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    assert!(
+        custody::promote(&pool, id, &local, None, custody::SwitchReadiness::Wait)
+            .await
+            .unwrap()
+    );
+    let first = outbox::claim_pending_for_target(&pool, &local, f.provider.as_str(), "worker")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.id, id);
+    assert!(
+        outbox::return_claimed_to_pending(&pool, id, "worker")
+            .await
+            .unwrap()
+    );
+    assert_eq!(receive_pending(&f, &local).await.id, id);
+    if !f.items().await.is_empty() {
+        drain_one(&f).await;
+    }
+    assert_eq!(
+        starts.try_recv().ok(),
+        Some((f.channel.get(), raw.message_id.get(), true))
+    );
+    assert!(starts.try_recv().is_err());
+    f.shared.mailboxes.remove_fixture_for_test(f.channel);
+}
+
+#[tokio::test]
 async fn front_start_before_the_worker_proof_leaves_no_open_delivery_pg() {
     use crate::services::cluster::intake_router_hook::owner_record::custody;
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
