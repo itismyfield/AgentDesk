@@ -918,14 +918,100 @@ fn routed_original() -> Intervention {
     raw
 }
 
+async fn move_thread_back(f: &Fixture, parent: u64, local: &str) {
+    use crate::domain::host_observation::HostKind::HerdrCore;
+    use crate::services::chat::actions::{
+        control::IdleClear,
+        node::{choice::NodePickerPending, movement},
+    };
+    use crate::services::cluster::node_registry::force_kill::Authority;
+    use crate::services::session_host::registry::session_core_rig_tests::boot_config;
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+    use serde_json::json;
+    let pool = f.shared.pg_pool.as_ref().unwrap();
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let mut config = boot_config((local, &parent.to_string(), &f.provider), HerdrCore, &[]);
+    config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _allow =
+        crate::services::session_forwarding::loopback_seam::allow_loopback_for_test(address);
+    let origin = format!("http://{address}");
+    Authority::register_for_test(
+        pool,
+        "mac-b",
+        false,
+        json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}),
+    )
+    .await;
+    config.cluster.nodes.insert(
+        "mac-b".into(),
+        crate::config::ClusterNodeConfig {
+            trusted_forward_origin: Some(origin),
+            allow_private_forwarding: true,
+            allow_insecure_http_forwarding: true,
+        },
+    );
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    crate::config_live_reload::install(config);
+    let child = f.channel.get();
+    assert!(cutover::record_thread_child(
+        &crate::domain::channel::ChannelInfo::thread_for_test(child, parent)
+    ));
+    let peer = axum::Router::new().fallback(
+        move |axum::Json(body): axum::Json<serde_json::Value>| async move {
+            assert_eq!(body["idle_family"], json!([parent, child]));
+            axum::Json(json!({"Ok":[null,null]}))
+        },
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+    let pick = NodePickerPending {
+        owner: 42.into(),
+        target_channel_id: parent.into(),
+        revision: 0,
+        operation: uuid::Uuid::new_v4(),
+        provider: f.provider.as_str().into(),
+        updated_at: Instant::now(),
+    };
+    let io = chat::outbound::channel::turn_io(&f.http);
+    let result = movement::apply(
+        IdleClear(&io, &f.shared),
+        &pick,
+        Some(local),
+        false,
+        &mut false,
+    )
+    .await;
+    server.abort();
+    assert!(matches!(
+        result.unwrap(),
+        crate::db::channel_home_preferences::WriteOutcome::Applied(_)
+    ));
+}
+
 #[tokio::test]
 async fn held_thread_input_starts_once_when_returned_after_catch_up_pg() {
     use crate::db::intake_outbox as outbox;
-    use crate::services::cluster::intake_router_hook::owner_record::custody;
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        OwnerIdentity, acquire_owner_in_tx, cleanup, snapshot,
+    };
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let f = Fixture::cold(8_093_341, db, pool.clone(), Some(8_093_340)).await;
+    let local = "mac-a";
+    let _local = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_INSTANCE_ID",
+        local.as_ref(),
+    );
+    let parent = 8_093_340;
+    let snapshot::tests::Fixture { db, pool, .. } =
+        snapshot::tests::Fixture::new(&parent.to_string()).await;
+    let f = Fixture::cold(parent + 1, db, pool.clone(), Some(parent)).await;
+    let mut tx = pool.begin().await.unwrap();
+    let identity = OwnerIdentity::new(f.provider.as_str(), &parent.to_string());
+    acquire_owner_in_tx(&mut tx, &identity, "mac-b")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     f.shared
         .core
         .lock()
@@ -934,7 +1020,7 @@ async fn held_thread_input_starts_once_when_returned_after_catch_up_pg() {
         .insert(f.channel, session(f.root.path()));
     let _generation = chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
     let mut starts = chat::input::boot_probe::observe_turn_starts();
-    let id = stage_routed(&f, "remote", None).await;
+    let id = stage_message(&f, "mac-b", "8092801", None).await;
     let raw = routed_original();
     let observed = chat::mailbox_snapshot(&f.shared, f.channel)
         .await
@@ -954,20 +1040,13 @@ async fn held_thread_input_starts_once_when_returned_after_catch_up_pg() {
     let _ = settled.await.unwrap();
     assert!(starts.try_recv().is_err());
 
-    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let mut tx = pool.begin().await.unwrap();
+    move_thread_back(&f, parent, local).await;
     assert!(
-        custody::refresh_stage_on_tx(&mut tx, id, &local, 0, None, 0)
+        cleanup::advance_pending(&pool, f.provider.as_str())
             .await
             .unwrap()
     );
-    tx.commit().await.unwrap();
-    assert!(
-        custody::promote(&pool, id, &local, None, custody::SwitchReadiness::Wait)
-            .await
-            .unwrap()
-    );
-    let first = outbox::claim_pending_for_target(&pool, &local, f.provider.as_str(), "worker")
+    let first = outbox::claim_pending_for_target(&pool, local, f.provider.as_str(), "worker")
         .await
         .unwrap()
         .unwrap();
@@ -977,7 +1056,7 @@ async fn held_thread_input_starts_once_when_returned_after_catch_up_pg() {
             .await
             .unwrap()
     );
-    assert_eq!(receive_pending(&f, &local).await.id, id);
+    assert_eq!(receive_pending(&f, local).await.id, id);
     if !f.items().await.is_empty() {
         drain_one(&f).await;
     }
