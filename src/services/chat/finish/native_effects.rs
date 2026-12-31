@@ -438,7 +438,7 @@ impl NativeEffectPorts<'_> {
                 && claim.capture().reason == EffectReason::Unanswered
                 && !ops_episode(claim.episode())
             {
-                self.notify_unanswered(&claim, &original).await?
+                Box::pin(self.notify_unanswered(&claim, &original)).await?
             } else {
                 None
             };
