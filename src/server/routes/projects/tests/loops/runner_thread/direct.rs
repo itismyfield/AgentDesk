@@ -8,17 +8,24 @@ use crate::services::cluster::intake_router_hook::owner_record::{cleanup, input_
 
 #[tokio::test]
 async fn stop_before_first_prompt_releases_pending_direct_pg() {
-    stop_direct(false, false).await;
+    Box::pin(stop_direct(false, false, None)).await;
 }
 
 #[tokio::test]
 async fn stop_after_direct_agy_exit_unlocks_project_pg() {
     for interrupted in [false, true] {
-        Box::pin(stop_direct(true, interrupted)).await;
+        Box::pin(stop_direct(true, interrupted, None)).await;
     }
 }
 
-async fn stop_direct(bound: bool, interrupted: bool) {
+#[tokio::test]
+async fn stop_after_direct_agy_exit_with_configured_seat_unlocks_project_pg() {
+    for seat in ["gateway", "worker"] {
+        Box::pin(stop_direct(true, false, Some(seat))).await;
+    }
+}
+
+async fn stop_direct(bound: bool, interrupted: bool, close_seat: Option<&str>) {
     let (node, provider, parent) = ("worker", "antigravity", 4444);
     let world = World::worker_sessions(node).await;
     let (mut world, config) = assigned_stage(world, provider, parent, node).await;
@@ -28,7 +35,8 @@ async fn stop_direct(bound: bool, interrupted: bool) {
     );
     let _agy = crate::services::agy_acp::relay::steering_tests::enable();
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
-    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let boot = BootChannels::validate(&config).unwrap();
+    let _boot = cutover::test_override::force_boot(boot.clone());
     assert!(crate::services::session_host::operation_policy::terminate_enabled());
     world.busy.store(true, Ordering::SeqCst);
     wake_worker(&world).await;
@@ -158,7 +166,52 @@ async fn stop_direct(bound: bool, interrupted: bool) {
         assert!(row().await.disconnected_retired().is_none());
     }
     wake_worker(&world).await;
-    tick().await;
+    if let Some(seat) = close_seat {
+        use crate::services::session_host::{
+            surface_policy::{Relation, force_relation_for_test},
+            thread_host::{PolicyHost, parent_policy},
+        };
+        use chat::session_termination::retired_recovery::check_child_clear;
+        let _closing = crate::config::session_hosts::force_for_test(Some(node), &[(parent, seat)]);
+        boot.install_execution(child, None);
+        let _relation = force_relation_for_test(child, Relation::Child { parent });
+        assert!(
+            matches!(parent_policy(child), PolicyHost::Hosted { endpoint, via_parent: Some(id) }
+            if id == parent && endpoint.execution_node == seat)
+        );
+        let before = row().await;
+        assert!(matches!(&before.record, execution::HostedRecord::Known(r)
+            if r.state == execution::HostedState::Bound && r.direct && r.location.is_none()));
+        assert_eq!(site.get(project).await["project"]["control"], "stopping");
+        let refusal = Err("local owner or endpoint differs".to_owned());
+        assert_eq!(
+            check_child_clear("different-hash", pool, &before).await,
+            refusal
+        );
+        {
+            let _foreign =
+                crate::config::session_hosts::force_for_test(Some("elsewhere"), &[(parent, seat)]);
+            assert_eq!(
+                check_child_clear(&shared.token_hash, pool, &before).await,
+                refusal
+            );
+        }
+        {
+            let other = world.tools.path().join("different-root");
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                &other,
+            );
+            assert_eq!(
+                check_child_clear(&shared.token_hash, pool, &before).await,
+                refusal
+            );
+        }
+        assert_eq!(row().await, before);
+        tick().await;
+    } else {
+        tick().await;
+    }
     let stopped = site.get(project).await["project"].take();
     let segment = crate::services::session_forwarding::encode_path_segment(&key);
     let force = format!("/sessions/{segment}/force-kill");
@@ -166,19 +219,10 @@ async fn stop_direct(bound: bool, interrupted: bool) {
         site.send("POST", &force, json!({"reason":"project stopped"}))
             .await
     };
-    if stopped["control"] != "stopped" {
-        let reply = retry().await;
-        assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.json());
-        assert!(
-            reply.json()["error"]
-                .as_str()
-                .unwrap()
-                .contains("execution identity differs"),
-            "{}",
-            reply.json()
-        );
-        panic!("project did not stop on its own: 409 execution identity differs");
-    }
+    assert_eq!(
+        stopped["control"], "stopped",
+        "project did not stop on its own: {stopped}"
+    );
     assert_eq!(stopped["controls"]["sessions"], 0);
     assert_eq!(
         row().await.disconnected_retired().unwrap().execution_nonce,
