@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Said } from './classify.ts'
-import type { Purpose } from './player.ts'
+import type { Pause, Purpose } from './player.ts'
 import type { Turn } from './listen.ts'
 
 type Line = Said & { ref: string; kind: string; shared: number; title: string | null }
@@ -69,6 +69,10 @@ export function recording(db: DatabaseSync, call: string, generation: number, ch
     missed,
     delegated: (u: Turn) => { db.prepare('UPDATE voice_answers SET reason=6 WHERE ref=?').run(reference(u)) },
     paused: writeSpeech,
+    pause({ startMs, stopMs, reason, pausedMs, resumedMs }: Pause) {
+      db.prepare('INSERT INTO voice_pauses(call,start_ms,stop_ms,reason,paused_ms,resumed_ms) VALUES(?,?,?,?,?,?)')
+        .run(call, startMs, stopMs, reason, pausedMs, resumedMs)
+    },
     heard(text: string, kind: string, refs?: string[], title?: string) {
       if (kind === 'interrupted') db.prepare("UPDATE voice_log SET transcript=rtrim(transcript)||' '||? WHERE ref=?").run(text, prefix + 'reply-' + serial)
       else writeSpeech(text, kind, refs, title)
