@@ -460,32 +460,53 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
             error: None,
         };
         let claim = async || store.claim_run_now(&routine.id).await.unwrap().unwrap();
-        let fail = async |result: Option<Value>| {
+        let fail = async |result: Option<Value>, pause: bool| {
             let run_id = claim().await.run_id;
-            let failed = store.fail_run(&run_id, "fixture failure", result, None);
+            let error = if pause {
+                "fixture failure"
+            } else {
+                "웹 페이지를 열 수 없어요. (HTTP 503)"
+            };
+            let failed = store.fail_run(&run_id, error, result, None);
             assert!(failed.await.unwrap());
             let failed = outcome(&run_id, "failed");
             let logged = logger.log_run_outcome(&store, &failed).await;
             assert_eq!(logged.status, "skipped");
+            if pause {
+                assert!(
+                    store
+                        .pause_routine(&routine.id, Default::default())
+                        .await
+                        .unwrap()
+                );
+            }
             let alert = logger.alert_consecutive_failures(&store, &failed, 3).await;
             assert_ne!(alert.status, "failed", "{:?}", alert.warning);
         };
         let threshold = "routine_consecutive_failures";
         for alerts in [0, 0, 1, 1] {
-            fail(None).await;
+            fail(None, false).await;
             check(&[threshold; 2][..alerts]).await;
         }
         let succeeded = claim().await.run_id;
         let finished = store.finish_run(&succeeded, None, None, None, None);
         assert!(finished.await.unwrap());
         for _ in 0..3 {
-            fail(Some(json!({"delivery": "turn_start"}))).await;
+            fail(Some(json!({"delivery": "turn_start"})), false).await;
             check(&[threshold]).await;
         }
         for alerts in [1, 1, 2] {
-            fail(None).await;
+            fail(None, alerts == 2).await;
             check(&[threshold; 2][..alerts]).await;
         }
+
+        let messages: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox WHERE session_key LIKE $1 AND reason_code = $2 ORDER BY id")
+            .bind(format!("routine:{}:%", routine.id)).bind(threshold).fetch_all(&pool).await.unwrap();
+        let retry = "예약은 켜져 있고 다음 시각에 다시 해요";
+        assert!(messages[0].contains("웹 페이지를 열 수 없어요.") && messages[0].contains(retry));
+        assert!(messages[0].contains("실행 기록") && !messages[0].contains("503"));
+        assert!(!messages[1].contains(retry) && !messages[1].contains("fixture failure"));
+        assert!(store.resume_routine(&routine.id, None).await.unwrap());
 
         let running = claim().await.run_id;
         assert!(

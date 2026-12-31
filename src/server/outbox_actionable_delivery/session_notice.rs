@@ -120,6 +120,7 @@ pub(super) async fn deliver_with_bot(
         delivery_options(row).map_err(|error| ("400 Bad Request", error.to_owned()))?;
     let (correlation_id, semantic_event_id) = row.delivery_ids();
     let title = super::routing_notice::notice_title(row);
+    let title = title.as_deref();
 
     let session = marked.is_some();
     let display = marked.and_then(|(owner, text)| {

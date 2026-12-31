@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use super::agents_turn_deliver::{deliver_turn_input, resume_status};
 use super::agents_turn_target::resolve_agent_turn_target;
-use super::auth::{HumanInputCaller, from_server, is_tailnet_peer};
+use super::auth::{HumanInputCaller, from_peer_server, is_tailnet_peer};
 use super::respond::present;
 use super::{ApiRouter, AppState, protected_api_domain};
 use crate::cluster_join::tailnet_url;
@@ -619,7 +619,8 @@ async fn open_screen(
         return frame(state, peer, headers, sessions, Path(id)).await;
     }
     let forwarded = forwarding::is_forwarded_request(&headers);
-    let device = if forwarded && from_server(&state.config, &headers) {
+    let socket = peer.as_ref().map(|Extension(ConnectInfo(peer))| *peer);
+    let device = if forwarded && from_peer_server(&state, &headers, socket).await {
         None
     } else {
         let peer = direct_peer(&headers, peer)?;
