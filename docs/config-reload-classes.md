@@ -154,7 +154,9 @@ seconds with content comparison, independently of native filesystem notification
 | `tui_o.writer.all_tui` | live | `src/services/tui_o/channel_policy.rs` reconcile_channels |
 | `tui_o.writer.late_adopt` | restart | `src/services/tui_o/channel_policy.rs` install (late_adopt_capable) |
 | `tui_o.writer.dormant_channels` | live | `src/services/tui_o/channel_policy.rs` reconcile_channels |
-| `tui_o.tool_cards.enabled` | live | `src/services/tui_o/store/tool_card_switch.rs` global_enabled (current()) |
+| `tui_o.tool_cards.enabled` | live | `src/services/tui_o/store/tool_card_switch.rs` policy (current()) |
+| `tui_o.tool_cards.default_level` | live | `src/services/tui_o/store/tool_card_switch.rs` policy (current()) |
+| `tui_o.tool_cards.default_thinking` | live | `src/services/tui_o/store/tool_card_switch.rs` policy (current()) |
 | `tui_o.turn` | restart | `src/services/chat/finish/retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
 | `tui_o.alert_channel_id` | restart | `src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot) |
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
