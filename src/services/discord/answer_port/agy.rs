@@ -1084,15 +1084,16 @@ mod tests {
         for _ in 0..2 {
             if grouped {
                 assert_eq!(settled().await, ([].into(), false, false));
-                let queues = chat::mailbox_ops::mailbox_queue_snapshots(&shared).await;
-                let items = &queues[&channel];
-                assert_eq!(items.len(), 2);
-                let followers = mailbox
-                    .v2_request(|slot| Ok(slot.as_ref().unwrap().followers()))
+                assert_eq!(queue(&mailbox).await.len(), 2);
+                let (front, followers) = mailbox
+                    .v2_request(|slot| {
+                        let queue = slot.as_ref().unwrap();
+                        Ok((queue.front().unwrap().1, queue.followers()))
+                    })
                     .await
                     .unwrap();
                 let joined = crate::services::turn_orchestrator::joined_intervention(
-                    items[0].clone(),
+                    front,
                     &followers,
                     (std::time::SystemTime::now(), std::time::Instant::now()),
                 );
