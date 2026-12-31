@@ -1496,7 +1496,8 @@ mod s1a {
             sqlx::query(
                 "INSERT INTO imsg_reply_obligations(origin_id,source,agent_id,channel_id,person_id,
                     request_hash,opened_at,expires_at,execution)
-                 SELECT $1,'external','s1a-agent',$2,200,'v2:cut',now()-interval '3 minutes',now(),$3",
+                 SELECT $1,'external','s1a-agent',$2,200,'v2:cut',now()-interval '3 minutes',
+                    now()-interval '3 minutes'+interval '24 hours',$3",
             )
             .bind(&origin)
             .bind(f.channel.to_string())
