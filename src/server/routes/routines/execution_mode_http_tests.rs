@@ -774,22 +774,26 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     prompt_agent(&pool).await;
-    let mut state = conditional_state(pool.clone(), dir.path());
-    Arc::make_mut(&mut state.config).cluster.enabled = false;
-    let registry = crate::services::chat::outbound::registry::new_registry();
-    let shared = crate::services::chat::make_shared_data_for_tests();
-    registry.register("claude".into(), shared.clone()).await;
+    let boot = async || {
+        let mut state = conditional_state(pool.clone(), dir.path());
+        Arc::make_mut(&mut state.config).cluster.enabled = false;
+        let registry = crate::services::chat::outbound::registry::new_registry();
+        let shared = crate::services::chat::make_shared_data_for_tests();
+        registry.register("claude".into(), shared.clone()).await;
+        state.health_registry = Some(Arc::new(registry));
+        let store = super::helpers::routine_store(&state).unwrap();
+        let app = conditional_router(state);
+        (app, store, shared)
+    };
     let mock = MockDiscord::start().await;
     let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
-    state.health_registry = Some(Arc::new(registry));
-    let store = super::helpers::routine_store(&state).unwrap();
-    let app = conditional_router(state);
     let mut body = json!({"name":"hook","agent_id":"prompt-agent","script_ref":"resume.js","hook":true,"execution_mode":"channel"});
     for scheduled in [false, true] {
         if scheduled {
             body["schedule"] = json!("@every 5m");
             body["name"] = json!("daily");
         }
+        let (app, store, shared) = boot().await;
         let (status, created) = prompt_request(&app, &body).await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
         let id = created["routine"]["id"].as_str().unwrap();
@@ -810,6 +814,8 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             .await
             .unwrap()
             .unwrap();
+        drop((app, store, shared));
+        let (app, store, shared) = boot().await;
         let hook = created["hook"]["path"].as_str().unwrap();
         let (status, _, rejected) =
             conditional_request(&app, "POST", hook, "100.64.0.1:1", "{}").await;
