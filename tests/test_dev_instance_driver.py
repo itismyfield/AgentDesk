@@ -66,13 +66,24 @@ class SwitchTests(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaisesRegex(switch.Failure, reason):
                 self.recall_delivery('codex', '' if fault == 'other-turn' else 'S123 ', '', fault)
 
-    def recall_delivery(self, provider, prefix, gap, fault=None):
+    def test_recall_rejects_numbered_answers_without_a_prefix_before_the_final(self):
+        from tests import dev_instance_switch as switch
+        for progress in ('1. CSV\n2. south', '**1.** CSV\n**2.** south', '1) CSV 2) south'):
+            with self.subTest(progress=progress), self.assertRaisesRegex(switch.Failure, 'duplicate-recall'):
+                self.recall_delivery('codex', '', '\n', recall_progress=progress)
+        self.assertEqual(self.recall_delivery('codex', '', '\n', recall_progress='1. checking'), '23')
+
+    def recall_delivery(self, provider, prefix, gap, fault=None, recall_progress=None):
         from tests import dev_instance_switch as switch
         with mock.patch.object(switch.Switch, 'connect'), mock.patch.object(switch.driver, 'safe_absolute'):
             probe = switch.Switch('fixture')
         probe.channel, probe.bots = '10', {'driver': '11', 'claude': '12', 'codex': '13'}
         final = 'S123 decision next'
         progress = final if fault == 'duplicate' else prefix + 'checking'
+        name, tokens = 'revision', ('decision', 'next')
+        if recall_progress is not None:
+            name, tokens = 'recall', ()
+            progress, final = recall_progress, 'S123 1. CSV\n2. south\n3. same ID'
 
         def reply(mid, text, ref=None):
             return dict(channel_id='10', id=mid, author=dict(id=probe.bots[provider], bot=True),
@@ -91,9 +102,9 @@ class SwitchTests(unittest.TestCase):
         probe.mailbox = lambda owner: dict(channel_id='10', provider=owner)
         with mock.patch.object(switch, 'last_message', None), mock.patch.object(switch.time, 'sleep'), \
                 switch.driver.load_assertions(probe.bots) as probe.relay:
-            probe.question('revision', provider, 'decision next', None, marker='S123', final_tokens=('decision', 'next'))
-            mid = probe.wait_answer('revision')
-            probe.proof('revision', provider)
+            probe.question(name, provider, 'decision next', None, marker='S123', final_tokens=tokens)
+            mid = probe.wait_answer(name)
+            probe.proof(name, provider)
             if fault == 'late':
                 rows.append(reply('24', final))
             probe.audit()
