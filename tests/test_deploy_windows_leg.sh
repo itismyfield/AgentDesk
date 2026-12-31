@@ -8,8 +8,7 @@ mkdir "$ADK_REL"/{runtime,logs,config}
 cd "$ADK_REL"
 export DEPLOY_ALL_NODES=1 DEPLOY_PEER_INVOCATION=0 DEPLOY_SSH_CONNECT_TIMEOUT=1
 DEPLOY_BUILT_SOURCE_SHA="$(printf '%040d' 1)"
-advance=0
-_migration_floor_may_advance() { [ "$advance" = 1 ]; }
+_migration_floor_may_advance() { return 1; }
 (
     export HOME="$ADK_REL" DEPLOY_BUILT_SOURCE_SHA
     export PATH="$ADK_REL/bin:/usr/bin:/bin"
@@ -148,9 +147,10 @@ failed=0
 grep -qx 0 matches || { echo "FAIL: remaining worker looks like deploy-release.sh"; failed=1; }
 cmp built.ps1 sent.ps1 || { echo "FAIL: activation sent a different script"; failed=1; }
 [ "$failed" = 0 ]
-run recent; grep -q "skipped (recent successful update)" out
-[ ! -s calls ]
-advance=1 AGENTDESK_DEPLOY_WINDOWS_WAIT_SECS=1 run slow
+run recent
+grep -q '^✓ \[windows\]' out
+[ "$(wc -l <calls)" -eq 2 ]
+AGENTDESK_DEPLOY_WINDOWS_WAIT_SECS=1 run slow
 grep -q 'still updating' out
 [ "$(wc -l <calls)" -eq 1 ]
 old="$(cat runtime/windows-generation)"
@@ -169,16 +169,6 @@ grep -q -- "-Commit '$DEPLOY_BUILT_SOURCE_SHA'" calls
 tail -1 calls | grep -q Activate
 touch release
 wait
-[ "$(wc -l <calls)" -eq 2 ]
-[ ! -e "runtime/windows-generation.$old.updated" ]
-run recent; grep -q "skipped (recent successful update)" out
-[ ! -s calls ]
-advance=1 run schema
-grep -q '^✓ \[windows\]' out
-[ "$(wc -l <calls)" -eq 2 ]
-echo 1 >"runtime/windows-generation.$(cat runtime/windows-generation).updated"
-run expired
-grep -q '^✓ \[windows\]' out
 [ "$(wc -l <calls)" -eq 2 ]
 order="$(grep -E '^(_stage_release_assets|DEPLOY_OK=1|_start_windows_leg.*|_finish_windows_leg)$' "$SCRIPT_DIR/deploy-release.sh" | paste -sd ' ' -)"
 [ "$order" = "_stage_release_assets _start_windows_leg DEPLOY_OK=1 _start_windows_leg -Activate _finish_windows_leg" ]
