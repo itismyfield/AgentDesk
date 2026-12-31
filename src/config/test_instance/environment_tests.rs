@@ -1169,7 +1169,7 @@ fn keychain_tui_pre_exec_separates_login_home_and_data() {
             resume: false,
         };
         let files =
-            crate::services::claude_tui::session::prepare_claude_tui_launch(&config).unwrap();
+            crate::services::claude_tui::session::prepare_claude_tui_launch_with_continuation_owner(&config, Default::default(), false).unwrap();
         let out = Command::new("/bin/bash")
             .arg(&files.launch_script_path)
             .output()

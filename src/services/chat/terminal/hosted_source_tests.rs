@@ -182,7 +182,7 @@ impl Hosted {
                 model: None,
                 resume: false,
             };
-            let files = crate::services::claude_tui::session::prepare_claude_tui_launch(&config)?;
+            let files = crate::services::claude_tui::session::prepare_claude_tui_launch_with_continuation_owner(&config, Default::default(), false)?;
             Ok(HostedLaunchCommand {
                 cwd: dir.clone(),
                 command: format!("bash {}", files.launch_script_path.display()),

@@ -387,7 +387,7 @@ pub async fn list_transcripts_page_pg(
 }
 
 impl<'a> TranscriptListOptions<'a> {
-    fn full(limit: usize, q: Option<&'a str>) -> Self {
+    pub fn full(limit: usize, q: Option<&'a str>) -> Self {
         Self {
             limit,
             before: None,
@@ -396,19 +396,6 @@ impl<'a> TranscriptListOptions<'a> {
             events: TranscriptEventsMode::Full,
         }
     }
-}
-
-pub async fn list_transcripts_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    limit: usize,
-    q: Option<&str>,
-) -> Result<Vec<TranscriptView>, sqlx::Error> {
-    Ok(
-        list_transcripts_page_pg(pool, agent_id, TranscriptListOptions::full(limit, q))
-            .await?
-            .transcripts,
-    )
 }
 
 pub async fn get_transcript_pg(

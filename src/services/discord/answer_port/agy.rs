@@ -1678,8 +1678,12 @@ mod tests {
             shared.turn_view_reconciler.record_test_reactions(
                 crate::services::chat::outbound::bot_http::test_outbound(http.clone()),
             );
-            let start_view = chat::marks::note_intake_turn_started_current;
-            assert!(start_view(&shared, channel, msg_a, "agy fixture a").await);
+            let start_view = chat::marks::note_intake_turn_started_current_with_attempt;
+            assert!(
+                start_view(&shared, channel, msg_a, "agy fixture a")
+                    .await
+                    .delivered()
+            );
             let lease = TurnLease {
                 revision: NonZeroU64::MIN,
                 key: TurnKey {
@@ -1697,7 +1701,11 @@ mod tests {
                 chat::mailbox_try_start_turn(&shared, channel, token_b.clone(), user, msg_b).await
             );
             chat::bot_runtime::increment_global_active(&shared, "agy fixture b");
-            assert!(start_view(&shared, channel, msg_b, "agy fixture b").await);
+            assert!(
+                start_view(&shared, channel, msg_b, "agy fixture b")
+                    .await
+                    .delivered()
+            );
             AgyProjection(shared.clone())
                 .apply(lease, Effect::ReleaseLease)
                 .await

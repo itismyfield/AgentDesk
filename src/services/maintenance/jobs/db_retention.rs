@@ -590,7 +590,9 @@ mod tests {
         use crate::db::turns::{
             TerminalOutcome, TurnReceipt, measure_turn_receipt, record_turn_receipt,
         };
-        use adk_runtime::services::transcript_view::list_transcripts_pg;
+        use adk_runtime::services::transcript_view::{
+            TranscriptListOptions, list_transcripts_page_pg,
+        };
         use chrono::SubsecRound;
 
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
@@ -636,8 +638,9 @@ mod tests {
             assert!(persist_turn_db(Some(&pool), entry).await.unwrap());
         }
         let durations = async || {
-            let listed = list_transcripts_pg(&pool, "reader", 10, None);
-            let listed = listed.await.unwrap().into_iter();
+            let listed =
+                list_transcripts_page_pg(&pool, "reader", TranscriptListOptions::full(10, None));
+            let listed = listed.await.unwrap().transcripts.into_iter();
             listed.map(|view| view.duration_ms).collect::<Vec<_>>()
         };
         assert_eq!(durations().await, [Some(5_000); 2]);

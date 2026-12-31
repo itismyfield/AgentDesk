@@ -1293,7 +1293,7 @@ async fn assigned_project_thread_waits_before_consuming_and_respects_existing_ow
 #[tokio::test]
 async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg() {
     use crate::services::cluster::node_registry::register_boot_for_tests;
-    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+    use crate::services::codex::{CodexLaunchOptions, tui_option_args};
     let agy = json!({"agent":"lab-agent","provider":"antigravity","model":"gemini-pro"});
     for (node, writer) in [
         ("wsl", codex()),
@@ -1371,10 +1371,11 @@ async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg()
         };
         match turn.provider.as_str() {
             "codex" => {
-                let args = build_codex_tui_args(
+                let args = tui_option_args(
                     &CodexLaunchOptions::new("")
                         .with_model(model.as_deref())
                         .with_reasoning_effort(effort.as_deref()),
+                    false,
                 );
                 assert!(has(&args, "-m", "gpt-6.3-astra"));
                 assert!(has(&args, "-c", r#"model_reasoning_effort="high""#));

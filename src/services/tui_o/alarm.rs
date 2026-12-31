@@ -198,10 +198,6 @@ pub fn health_reasons() -> Vec<String> {
     PROCESS_HEALTH.current_at(Instant::now())
 }
 
-pub fn gateway_resumed(channel: u64) {
-    PROCESS_HEALTH.clear(channel, PAUSED_NO_GATEWAY);
-}
-
 fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
     Some(match alarm {
         WriterAlarm::Blocked { .. } => "blocked",

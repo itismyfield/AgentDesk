@@ -46,7 +46,11 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
                         assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
                         let intents = take_requested_intents_for_test();
                         assert_eq!(intents, vec![TmuxCleanupIntent::PreserveSession], "{case}");
-                        assert_eq!(token.child_pid_value(), Some(fx.pid()), "{case}");
+                        assert_eq!(
+                            token.captured_child_process().map(|process| process.pid),
+                            Some(fx.pid()),
+                            "{case}"
+                        );
                     }
                 }
             }

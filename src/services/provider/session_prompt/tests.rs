@@ -79,7 +79,7 @@ fn system_prompt_records_real_codex_config_and_claude_argv() {
     .unwrap();
     let options = crate::services::codex::CodexLaunchOptions::new("user")
         .with_developer_instructions(Some(&text));
-    let args = crate::services::codex::build_codex_tui_args(&options);
+    let args = crate::services::codex::tui_option_args(&options, false);
     let final_arg = args
         .iter()
         .find_map(|a| a.strip_prefix("developer_instructions="))

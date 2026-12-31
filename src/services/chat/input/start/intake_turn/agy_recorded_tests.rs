@@ -2685,7 +2685,8 @@ async fn check_owned_waiting_inputs() {
     );
 
     use crate::services::chat::{
-        mailbox_finish::mailbox_clear_channel, marks::note_intake_turn_started_current,
+        mailbox_finish::mailbox_clear_channel,
+        marks::note_intake_turn_started_current_with_attempt,
         queue::mailbox_try_start_turn_behind_queue,
     };
     use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
@@ -2714,7 +2715,14 @@ async fn check_owned_waiting_inputs() {
         .turn_view_reconciler
         .record_test_reactions(test_outbound(http.clone()));
     assert!(
-        note_intake_turn_started_current(&shared, channel, message, "agy_v2_actual_start",).await
+        note_intake_turn_started_current_with_attempt(
+            &shared,
+            channel,
+            message,
+            "agy_v2_actual_start",
+        )
+        .await
+        .delivered()
     );
     let visible = || {
         shared
@@ -3698,7 +3706,7 @@ async fn clear_active_prompt(
     };
     use crate::services::chat::{
         actions::clear_channel_session_state,
-        marks::{TurnViewIdentity, TurnViewTarget, note_intake_turn_started_current},
+        marks::{TurnViewIdentity, TurnViewTarget, note_intake_turn_started_current_with_attempt},
     };
     use crate::services::session_host::HostRecovery;
     use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
@@ -3874,7 +3882,14 @@ async fn clear_active_prompt(
         .record_test_reactions(test_outbound(http.clone()));
     crate::services::chat::finish::native_prepare::fixtures::activate(shared, root);
     assert!(
-        note_intake_turn_started_current(shared, channel, original, "active clear fixture").await
+        note_intake_turn_started_current_with_attempt(
+            shared,
+            channel,
+            original,
+            "active clear fixture"
+        )
+        .await
+        .delivered()
     );
     let wire = AcpSink::default();
     let checked = CheckedSink {

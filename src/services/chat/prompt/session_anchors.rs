@@ -307,17 +307,17 @@ mod tests {
         assert!(instructions.contains("[ANCHOR MEMORY]\n- persistent preference"));
         let options = crate::services::codex::CodexLaunchOptions::new("user task")
             .with_developer_instructions(Some(&instructions));
-        for args in [
-            crate::services::codex::build_codex_tui_args(&options),
-            crate::services::codex::build_codex_exec_args(&options),
-        ] {
+        let tui_args = crate::services::codex::tui_option_args(&options, false);
+        let exec_args = crate::services::codex::build_codex_exec_args(&options);
+        for args in [&tui_args, &exec_args] {
             assert!(
                 args.iter()
                     .any(|arg| arg.starts_with("developer_instructions=")
                         && arg.contains("persistent preference"))
             );
-            assert_eq!(args.last().unwrap(), "user task");
         }
+        assert!(!tui_args.iter().any(|arg| arg == "user task"));
+        assert_eq!(exec_args.last().unwrap(), "user task");
     }
 
     #[test]

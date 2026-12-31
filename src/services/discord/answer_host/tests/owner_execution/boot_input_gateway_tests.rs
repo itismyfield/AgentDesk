@@ -1811,7 +1811,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                                 .try_iter()
                                 .filter(|event| {
                                     matches!(event, RootRecoveryDriveEvent::Handoff(id, Err(error))
-                                if *id == f.message && error == input::TRANSIENT_HELD)
+                                if *id == f.message && error == "NotSent(\"intake_transient_held\")")
                                 })
                                 .count();
                             (held >= 2)

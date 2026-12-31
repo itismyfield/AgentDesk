@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::chat::status::{build_public_health_snapshot, role_expected};
-use crate::services::tui_o::alarm::{self, AlarmRouter};
+use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::cutover::test_override;
-use crate::services::tui_o::writer::WriterAlarm;
+use crate::services::tui_o::writer::{AlarmSink, WriterAlarm};
 
 const WRITER_CHANNEL: u64 = 61_325_001;
 const CHANNELS: &[(u64, RuntimeHandoffKind)] = &[(WRITER_CHANNEL, RuntimeHandoffKind::ClaudeTui)];
@@ -213,7 +213,7 @@ async fn public_health_proves_the_tui_gateway_reason_to_the_readiness_predicate(
         &public_body(false, Some(CHANNELS)).await.to_string(),
         false,
     );
-    alarm::gateway_resumed(WRITER_CHANNEL);
+    router.clear_alarm(WRITER_CHANNEL, "paused_no_gateway");
     assert_ready(
         "resumed writer",
         &public_body(false, Some(CHANNELS)).await.to_string(),
@@ -224,7 +224,7 @@ async fn public_health_proves_the_tui_gateway_reason_to_the_readiness_predicate(
         status: 403,
     };
     router.raise_at_for_test(WRITER_CHANNEL, &blocked, Instant::now());
-    alarm::gateway_resumed(WRITER_CHANNEL);
+    router.clear_alarm(WRITER_CHANNEL, "paused_no_gateway");
     assert_ready(
         "blocked writer",
         &public_body(false, Some(CHANNELS)).await.to_string(),
