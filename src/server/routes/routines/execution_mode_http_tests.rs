@@ -1161,12 +1161,15 @@ async fn thread_prompt_lands(
                 )]
             );
         } else {
-            let card: String = sqlx::query_scalar(
+            let cards: Vec<String> = sqlx::query_scalar(
                 "SELECT content FROM message_outbox WHERE reason_code='routine_run_attention'",
             )
-            .fetch_one(&pool)
+            .fetch_all(&pool)
             .await
             .unwrap();
+            let [card] = cards.as_slice() else {
+                panic!("expected one failure card: {cards:?}");
+            };
             assert!(card.contains("‘알림’") && !card.contains("Check the weather"));
             assert_eq!(
                 card.contains("이 채널에 다시 켜 달라고 쓰면 돼요."),
@@ -1174,21 +1177,20 @@ async fn thread_prompt_lands(
             );
             let asks_time = auto_pause && schedule.is_none();
             assert_eq!(card.contains("시각과 함께 써 주세요."), asks_time);
-        }
-        if thread_answer == 503 {
-        } else if auto_pause {
-            assert_eq!(after.pause_reason.as_deref(), Some("failure"));
-            assert!(after.next_due_at.is_none());
-        } else if schedule.is_some() {
-            assert_eq!(after.status, "enabled");
-            assert!(
-                after
-                    .next_due_at
-                    .is_some_and(|due| due > chrono::Utc::now())
-            );
-        } else {
-            assert!(after.next_due_at.is_none());
-            assert_ne!(after.pause_reason.as_deref(), Some("completed"));
+            if auto_pause {
+                assert_eq!(after.pause_reason.as_deref(), Some("failure"));
+                assert!(after.next_due_at.is_none());
+            } else if schedule.is_some() {
+                assert_eq!(after.status, "enabled");
+                assert!(
+                    after
+                        .next_due_at
+                        .is_some_and(|due| due > chrono::Utc::now())
+                );
+            } else {
+                assert!(after.next_due_at.is_none());
+                assert_ne!(after.pause_reason.as_deref(), Some("completed"));
+            }
         }
         assert!(after.in_flight_run_id.is_none());
         assert!(port.starts.lock().unwrap().is_empty() && port.notices.lock().unwrap().is_empty());
