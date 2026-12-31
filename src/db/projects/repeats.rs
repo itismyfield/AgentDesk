@@ -10,7 +10,7 @@ const WHY: &str = "repeat_reason";
 #[derive(sqlx::FromRow)]
 struct Shipped {
     fixes: i64,
-    elsewhere: bool,
+    needs_reason: bool,
     redesigned: bool,
 }
 
@@ -22,14 +22,16 @@ pub(super) async fn unmet(
     if !case.definition.stages.iter().any(|s| s.implements()) {
         return Ok(None);
     }
+    let worked = case.runs.iter().filter(|r| r.worked()).map(|r| r.id);
     let shipped: Vec<Shipped> = sqlx::query_as(
         "WITH same AS (
              SELECT uid, COALESCE(pinned_spec->'acceptance', acceptance) AS acceptance
              FROM project_items
-             WHERE eval IS NULL AND (uid = $1 OR repo = $2 AND issue_number = $3)),
-         history AS (
+             WHERE uid = $1 OR (eval IS NULL AND repo = $2 AND issue_number = $3)),
+         matched AS (
              SELECT r.item_uid, r.id, r.stage_id, r.input, r.executor, r.reserved_at,
-                    r.settled_at, v.definition, want.criterion
+                    r.settled_at, v.definition, want.criterion, r.outcome,
+                    r.outputs IS NOT NULL AS produced
              FROM same JOIN stage_runs r ON r.item_uid = same.uid
              JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
              CROSS JOIN LATERAL jsonb_array_elements(COALESCE((
@@ -40,9 +42,11 @@ pub(super) async fn unmet(
              JOIN (SELECT regexp_replace(value->>'text', '\\s', '', 'g') AS criterion
                    FROM jsonb_array_elements($4)) want
                ON regexp_replace(was->>'text', '\\s', '', 'g') = want.criterion
-             WHERE r.kind = 'work' AND (
+             WHERE r.kind = 'work'),
+         history AS (
+             SELECT * FROM matched r WHERE (
                  (r.executor->>'tool' = 'deploy_release'
-                  AND r.outcome IN ('passed', 'rejected') AND r.outputs IS NOT NULL)
+                  AND r.outcome IN ('passed', 'rejected') AND r.produced)
                  OR (r.executor->>'type' = 'agent' AND r.outcome = 'passed'))),
          fixes AS (
              SELECT criterion, item_uid, MAX(r.settled_at) AS at
@@ -54,7 +58,9 @@ pub(super) async fn unmet(
              SELECT COUNT(*) AS fixes, bool_or(item_uid <> $1) AS elsewhere,
                     MAX(at) AS last_fix, criterion
              FROM fixes GROUP BY criterion)
-         SELECT fixes, elsewhere,
+         SELECT fixes, elsewhere AND NOT EXISTS (
+             SELECT 1 FROM matched m WHERE m.criterion = totals.criterion
+               AND m.id = ANY($5)) AS needs_reason,
              EXISTS (
                  SELECT 1 FROM history made
                  CROSS JOIN LATERAL jsonb_array_elements(made.definition->'stages') design
@@ -78,11 +84,12 @@ pub(super) async fn unmet(
     .bind(&item.repo)
     .bind(item.issue_number)
     .bind(Json(&case.spec.acceptance))
+    .bind(worked.collect::<Vec<_>>())
     .fetch_all(conn)
     .await?;
     let told = item.spec.input[WHY].as_str();
     let told = told.is_some_and(|why| !why.trim().is_empty());
-    if case.runs.is_empty() && !told && shipped.iter().any(|s| s.elsewhere) {
+    if !told && shipped.iter().any(|s| s.needs_reason) {
         return Ok(Some(WaitReason::RepeatReason));
     }
     let needs_design = shipped.iter().any(|s| s.fixes >= 2 && !s.redesigned);

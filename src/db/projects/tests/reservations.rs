@@ -1027,12 +1027,101 @@ async fn held(lab: &Lab, uid: Uuid) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn a_judge_is_evaluated_on_an_already_deployed_criterion_pg() {
+    let lab = repairs().await;
+    let first = repair(&lab, "first", "저장").await;
+    design(&lab, first, 1).await;
+    ship(&lab, first, 1, 9).await;
+    let asked: evals::EvalInput = serde_json::from_value(json!({
+        "stage":"design_review",
+        "candidate":{"agent":"lab-agent","provider":"codex"},
+        "samples":[{"item":{"title":"수리","repo":"org/repo","issue_number":7,
+            "acceptance":[{"id":"done","text":"저장"}]},
+            "reports":{"design":made(json!({"doc":1}))},"expected":"fail"}]
+    }))
+    .unwrap();
+    let batch = evals::create(&lab.pool, &lab.workspaces, "code", asked, ME)
+        .await
+        .unwrap();
+    let uid: Uuid = sqlx::query_scalar("SELECT uid FROM project_items WHERE eval->>'batch' = $1")
+        .bind(batch.to_string())
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let seat = Seat {
+        only: Some(("design_review", "")),
+        seat: true,
+        load: &|_, _, _| Ok(0),
+        ..NO_SEAT
+    };
+    let (plan, runs) = runs::plan(&lab.pool, &lab.workspaces, uid, seat, ME)
+        .await
+        .unwrap();
+    assert!(plan.waiting.is_empty(), "{:?}", plan.waiting);
+    assert_eq!(runs[0].stage_id, "design_review");
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn repeat_reason_precedes_the_first_design_pg() {
     let lab = repairs().await;
     let first = repair(&lab, "first", "저장").await;
     design(&lab, first, 1).await;
     ship(&lab, first, 1, 9).await;
     let again = repair(&lab, "again", "저장").await;
+    assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn answering_a_question_does_not_start_a_repeat_fix_pg() {
+    let lab = repairs().await;
+    let first = repair(&lab, "first", "저장").await;
+    design(&lab, first, 1).await;
+    ship(&lab, first, 1, 9).await;
+    let again = repair(&lab, "again", "저장").await;
+    assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
+    let asked: runs::Asked = serde_json::from_value(json!({
+        "stage":"design", "question":"선행 작업이 끝났나요?",
+        "options":[{"key":"go","label":"진행"},{"key":"stop","label":"중단"}]
+    }))
+    .unwrap();
+    let ask = runs::ask(&lab.pool, &lab.workspaces, again, asked, ME)
+        .await
+        .unwrap();
+    assert!(
+        runs::choose(&lab.pool, &lab.workspaces, ask.id, "go", None, ME)
+            .await
+            .unwrap()
+            .0
+    );
+    assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
+    explain_failure(&lab).await;
+    design(&lab, again, 2).await;
+    lab.start(again, "implement", "").await;
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn changing_to_a_deployed_criterion_after_design_requires_a_reason_pg() {
+    let lab = repairs().await;
+    let first = repair(&lab, "first", "저장").await;
+    design(&lab, first, 1).await;
+    ship(&lab, first, 1, 9).await;
+    let again = repair(&lab, "again", "복구").await;
+    design(&lab, again, 2).await;
+    let revision = lab.view("code", "again").await.item.revision;
+    let change = json!({"acceptance":[{"id":"done","text":"저장"}]});
+    control::patch(
+        &lab.pool,
+        &lab.workspaces,
+        ("code", "again"),
+        revision,
+        change.as_object().unwrap().clone(),
+        ME,
+    )
+    .await
+    .unwrap();
     assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
     lab.close().await;
 }
