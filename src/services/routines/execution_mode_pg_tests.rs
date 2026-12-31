@@ -1662,10 +1662,24 @@ async fn stopped_thread_input_skips_schedules_until_direct_run_pg() {
     .unwrap();
     assert_eq!(outcome.status, "succeeded");
     let origin = bot.starts.lock().unwrap().pop().unwrap().0.origin_id;
+    let overlap = routines.claim_run_now(&row.id).await.unwrap().unwrap();
     let before = Utc::now();
     RoutineStore::stopped_input(&pool, "Asia/Seoul", &origin, 7)
         .await
         .unwrap();
+    let skipped = crate::services::routines::execute_claimed_script_run(
+        &routines,
+        &loader,
+        Some(&bot),
+        overlap,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(skipped.status, "skipped");
+    assert!(bot.starts.lock().unwrap().is_empty());
     let reopened = store(&pool);
     let resting = reopened.get_routine(&row.id).await.unwrap().unwrap();
     let deadline = resting.user_stopped_until.unwrap();

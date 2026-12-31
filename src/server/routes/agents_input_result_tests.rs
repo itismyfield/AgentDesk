@@ -1156,7 +1156,7 @@ async fn remote_delegation(stop: bool) {
     let delegate = async |from: &str, origin: Option<&str>, prompt: &str| {
         let body = serde_json::from_value(json!({
             "from_agent_id":"work", "requester_channel_id":from, "delegation":origin.is_some(),
-            "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin,
+            "parent_turn_id":origin.map(|_| format!("discord:{from}:123")), "prompt":prompt, "origin_id":origin,
             "requester_key":origin.map(|_| "caller key"), "routing_prompt":"choose a worker"
         }))
         .unwrap();
@@ -1269,6 +1269,38 @@ async fn remote_delegation(stop: bool) {
                 .await
                 .iter()
                 .filter(|s| s.contains("another request"))
+                .count(),
+            1
+        );
+        let again = delegate("7340822", None, "next assignment").await;
+        let newer = DelegationOrigin::parse(again["origin_id"].as_str().unwrap()).unwrap();
+        let stopped = with_scoped_for_tests(
+            port,
+            Some(pool.clone()),
+            click_reply(&Loopback, Click::Stop, &newer, &owner),
+        )
+        .await;
+        assert!(stopped.contains("쉬어요"), "{stopped}");
+        let now = chrono::Utc::now().timestamp_millis();
+        let snowflake = ((now - 1_420_070_400_000) as u64) << 22;
+        assert!(
+            adk_chat::services::chat::mailbox_try_start_turn_kinded(
+                &codex,
+                ChannelId::new(7_340_822),
+                Arc::new(crate::services::provider::CancelToken::new()),
+                crate::domain::ids::UserId::new(7),
+                crate::domain::ids::MessageId::new(snowflake),
+                ActiveTurnKind::UserOrAgent
+            )
+            .await
+        );
+        let resumed = delegate("7340822", None, "next assignment").await;
+        assert_ne!(resumed["origin_id"], again["origin_id"]);
+        assert_eq!(
+            queue_texts(&shared, channel)
+                .await
+                .iter()
+                .filter(|s| s.contains("next assignment"))
                 .count(),
             1
         );

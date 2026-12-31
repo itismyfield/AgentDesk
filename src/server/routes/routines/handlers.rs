@@ -380,11 +380,9 @@ pub async fn run_routine_now(
             .filter(|id| *id != 0)
         && let Some(agent) = headers.get("x-agent-id").and_then(|v| v.to_str().ok())
         && let Ok(automations) = Automations::new(&state)
-        && automations
-            .routine_requester(agent, &channel.to_string(), true)
+        && let Ok((_, Some(turn))) = automations
+            .routine_turn(agent, &channel.to_string(), true)
             .await
-            .is_ok()
-        && let Ok(Some(turn)) = automations.channel_turn(channel).await
         && let Some(at) = turn.human_message_at()
     {
         placement.request = RunRequest::Message(at);

@@ -491,19 +491,19 @@ impl RoutineStore {
         &self,
         run_id: &str,
     ) -> Result<bool> {
-        Ok(sqlx::query_scalar(
+        Ok(sqlx::query_scalar(concat!(
             "SELECT EXISTS(SELECT 1 FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
              WHERE rr.id = $1 AND rr.status = 'running' AND rr.action = 'agent'
              AND r.status = 'enabled' AND r.in_flight_run_id = rr.id AND rr.lease_expires_at > clock_timestamp()
-             AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()))",
-        )
+             AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()) AND ", rest_until!(), " IS NULL)"
+        ))
         .bind(run_id)
         .fetch_one(self.pool())
         .await?)
     }
 
     async fn extend_run_lease(&self, run_id: &str, claim_input: bool) -> Result<bool> {
-        let result = sqlx::query(
+        let result = sqlx::query(concat!(
             r#"
             UPDATE routine_runs
             SET lease_expires_at = NOW() + ($2::bigint * INTERVAL '1 second'),
@@ -516,10 +516,9 @@ impl RoutineStore {
               AND EXISTS (
                   SELECT 1 FROM routines r WHERE r.id = routine_runs.routine_id
                   AND r.in_flight_run_id = routine_runs.id
-                  AND (NOT $3 OR (r.status = 'enabled' AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())))
-              )
-            "#,
-        )
+                  AND (NOT $3 OR (r.status = 'enabled' AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+                       AND "#, rest_until!(), " IS NULL)))"
+        ))
         .bind(run_id)
         .bind(RUN_LEASE_SECS)
         .bind(claim_input)

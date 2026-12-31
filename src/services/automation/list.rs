@@ -312,6 +312,15 @@ impl Automations {
         channel: &str,
         require_turn: bool,
     ) -> AppResult<RoutineRequester> {
+        Ok(self.routine_turn(agent, channel, require_turn).await?.0)
+    }
+
+    pub async fn routine_turn(
+        &self,
+        agent: &str,
+        channel: &str,
+        require_turn: bool,
+    ) -> AppResult<(RoutineRequester, Option<LiveInput>)> {
         let bindings = load_agent_channel_bindings_pg(self.store.pool(), agent).await;
         let bindings = bindings.map_err(|error| AppError::database(error.to_string()))?;
         let owned: Vec<u64> = (bindings.iter().flat_map(AgentChannelBindings::all_channels))
@@ -333,12 +342,15 @@ impl Automations {
             .find(|id| owned.contains(id))
             .ok_or_else(unowned)?;
         let user_id = self.turn_user(turn.as_ref()).await.map_err(failed)?;
-        Ok(RoutineRequester {
-            user_id,
-            agent_id: Some(agent.to_string()),
-            channel_id: Some(channel.to_string()),
-            registered_channel: Some(registered),
-        })
+        Ok((
+            RoutineRequester {
+                user_id,
+                agent_id: Some(agent.to_string()),
+                channel_id: Some(channel.to_string()),
+                registered_channel: Some(registered),
+            },
+            turn,
+        ))
     }
 
     pub async fn local_inputs(&self, channel: Option<u64>) -> Result<Vec<LiveInput>> {

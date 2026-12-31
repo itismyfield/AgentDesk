@@ -725,7 +725,18 @@ async fn submit_handoff(
                     .ok()
                     .flatten();
                 terms.requester_user = automations.turn_user(turn.as_ref()).await.ok().flatten();
-                human = turn.as_ref().and_then(|turn| turn.human_message_at());
+                human = turn
+                    .as_ref()
+                    .filter(|turn| {
+                        requested_parent.is_none_or(|parent| {
+                            parent.trim()
+                                == crate::db::turns::discord_turn_id(
+                                    turn.channel_id,
+                                    turn.message_id,
+                                )
+                        })
+                    })
+                    .and_then(|turn| turn.human_message_at());
             }
             release = Some(
                 user_stop::Admission::check(

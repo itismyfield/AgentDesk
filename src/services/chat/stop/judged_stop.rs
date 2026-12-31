@@ -513,49 +513,53 @@ pub(crate) async fn begin_local_stop(
     actor: Option<u64>,
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
     let until = command_deadline(provider).filter(|_| user_command(reason));
-    match command_target(shared, provider, channel, Some(reason), until).await {
-        Err(answer) => (answer.unwrap_or(CommandStop::NoActiveTurn), None),
-        Ok((stop, _, message)) => {
-            let Some((user, pool, message)) = actor
-                .zip(shared.pg_pool.as_ref())
-                .zip(message)
-                .map(|((a, p), m)| (a, p, m))
-            else {
-                return stop_current(stop, reason, until).await;
-            };
-            let origins = crate::services::chat::status::waiting_inputs::input_origins(
-                provider.as_str(),
-                channel.get(),
-            );
-            let result = stop_current(stop, reason, until).await;
-            let confirmed = match &result.0 {
-                CommandStop::Stop(_) | CommandStop::Observed(true) => true,
-                #[cfg(unix)]
-                CommandStop::Hosted(stop) => stop.observation().delivery == "sent",
-                _ => false,
-            };
-            if confirmed {
-                match origins {
-                    Ok(items) => {
-                        let origins: Vec<_> = items
-                            .into_iter()
-                            .filter_map(|(id, origin)| (id == message.get()).then_some(origin))
-                            .collect();
-                        if let Err(error) =
-                            crate::services::automation::stop::user_stopped(pool, user, &origins)
-                                .await
-                        {
-                            tracing::warn!(%channel,%error,"automation stop was not saved");
-                        }
+    let user = actor.zip(shared.pg_pool.as_ref());
+    let origins = user.map(|_| {
+        crate::services::chat::status::waiting_inputs::input_origins(
+            provider.as_str(),
+            channel.get(),
+        )
+    });
+    let (result, message) =
+        match command_target(shared, provider, channel, Some(reason), until).await {
+            Err(answer) => {
+                let message = match &answer {
+                    Some(CommandStop::StoppedBeforeStart(events)) => {
+                        events.first().map(|e| e.intervention.message_id)
                     }
-                    Err(error) => {
-                        tracing::warn!(%channel,%error,"stopped input origin unavailable")
-                    }
+                    _ => None,
+                };
+                ((answer.unwrap_or(CommandStop::NoActiveTurn), None), message)
+            }
+            Ok((stop, _, message)) => (stop_current(stop, reason, until).await, message),
+        };
+    let confirmed = match &result.0 {
+        CommandStop::Stop(_) | CommandStop::Observed(true) | CommandStop::StoppedBeforeStart(_) => {
+            true
+        }
+        #[cfg(unix)]
+        CommandStop::Hosted(stop) => stop.observation().delivery == "sent",
+        _ => false,
+    };
+    if confirmed
+        && let (Some((user, pool)), Some(message), Some(origins)) = (user, message, origins)
+    {
+        match origins {
+            Ok(items) => {
+                let origins: Vec<_> = items
+                    .into_iter()
+                    .filter_map(|(id, origin)| (id == message.get()).then_some(origin))
+                    .collect();
+                if let Err(error) =
+                    crate::services::automation::stop::user_stopped(pool, user, &origins).await
+                {
+                    tracing::warn!(%channel,%error,"automation stop was not saved");
                 }
             }
-            result
+            Err(error) => tracing::warn!(%channel,%error,"stopped input origin unavailable"),
         }
     }
+    result
 }
 
 async fn stop_current(

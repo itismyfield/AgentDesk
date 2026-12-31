@@ -330,6 +330,9 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
     for (user, channel) in [(8, 42), (7, 43)] {
         assert!(press(Click::Stop, user, channel).await.contains("소유자만"));
     }
+    let _ = press(Click::Restart, 8, 42).await;
+    let outside = Actor::for_card_click(None, Some(7), 8, 43, None).with_restart_permission(true);
+    let _ = click_reply(&control, Click::Restart, &origin, &outside).await;
     assert_eq!(count(&control.stops), 0);
     assert!(press(Click::Stop, 7, 42).await.contains("중단했습니다"));
     assert_eq!(*control.stopped.lock().unwrap(), [origin.id()]);
