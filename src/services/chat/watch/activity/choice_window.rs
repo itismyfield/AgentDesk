@@ -162,6 +162,15 @@ fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, u
         ))
         .unwrap()
     });
+    static FALLBACK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^ *(You've hit your usage limit for the current model\. *\n",
+            r" +You can continue with the fallback model until the limit resets\.)\s*\n",
+            r"( *(?:❯ )?1\. Continue with the fallback model *\n *(?:❯ )?2\. Wait until reset *\n)",
+            r"\s*Enter to confirm · Esc to cancel\s*\z"
+        ))
+        .unwrap()
+    });
     static PAUSED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?m)^ *(Session paused *\n\s*\S[^\n]*safeguards flagged this (?:message|session)\.[^\n]*\n",
@@ -209,7 +218,9 @@ fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, u
     });
     let numbered = provider != ProviderKind::Antigravity.as_str();
     let menu = match provider {
-        "claude" if blocked => LIMIT.captures(screen).or_else(|| PAUSED.captures(screen)),
+        "claude" if blocked => [&LIMIT, &FALLBACK, &PAUSED]
+            .into_iter()
+            .find_map(|pattern| pattern.captures(screen)),
         "claude" => CLAUDE.captures(screen),
         "codex" => CODEX.captures(screen).or_else(|| EFFORT.captures(screen)),
         _ if !numbered => AGY.captures(screen),
@@ -317,6 +328,8 @@ impl ChoiceWindow {
                     label,
                     WAIT | CONTINUE
                         | AUTO
+                        | "Continue with the fallback model"
+                        | "Wait until reset"
                         | "Continue automatically"
                         | "Don't continue automatically"
                         | "Do not continue automatically"
