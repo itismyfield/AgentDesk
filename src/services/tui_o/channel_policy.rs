@@ -18,10 +18,12 @@ use crate::services::tui_o::writer::WriterAlarm;
 mod adoption;
 mod agy;
 mod children;
+mod reload;
 #[cfg(any(test, feature = "test-support"))]
 pub use adoption::stored;
 pub use adoption::{Adoption, Candidate, FirstPause, Site};
 pub(crate) use children::RetirementTicket;
+pub(crate) use reload::refresh;
 
 #[derive(Clone, Debug, Default)]
 pub struct BootChannels {
@@ -74,7 +76,7 @@ impl PartialEq for BootChannels {
     }
 }
 
-static BOOT: OnceLock<BootChannels> = OnceLock::new();
+static BOOT: OnceLock<std::sync::RwLock<Arc<BootChannels>>> = OnceLock::new();
 
 impl View {
     fn active(permit: Arc<OwnerPermit>, channel_candidate: Option<Candidate>) -> Self {
@@ -573,12 +575,16 @@ pub fn install(config: &Config) -> Result<()> {
             let root = crate::config::runtime_root();
             let seeded = children::seeded_from_store(candidate.clone(), config, root.as_deref())?;
             seeded.refuse_explicit_off(config)?;
-            BOOT.get_or_init(|| seeded)
+            BOOT.get_or_init(|| std::sync::RwLock::new(Arc::new(seeded)))
         }
     };
     ensure!(
-        installed == &candidate,
-        "tui_o.writer.channels or tui_o.writer.dormant_channels requires a process restart"
+        installed
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            == &candidate,
+        "channel policy already installed with different bindings"
     );
     Ok(())
 }
@@ -586,19 +592,22 @@ pub fn install(config: &Config) -> Result<()> {
 pub fn writer_boot() -> Option<crate::config::runtime_settings::BootWriter> {
     let boot = boot()?;
     Some(crate::config::runtime_settings::BootWriter {
-        selected: boot.selected(),
-        dormant: boot.dormant_channels(),
         late_adopt: boot.late_adopt_capable(),
     })
 }
 
-pub fn boot() -> Option<&'static BootChannels> {
-    BOOT.get()
+pub fn boot() -> Option<Arc<BootChannels>> {
+    Some(
+        BOOT.get()?
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+    )
 }
 
 pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
     fn actual<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
-        evaluate(boot())
+        evaluate(boot().as_deref())
     }
     let access = actual;
     #[cfg(any(test, feature = "test-support"))]

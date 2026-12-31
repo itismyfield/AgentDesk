@@ -74,6 +74,30 @@ pub(crate) fn graceful_fallback_config(path_display: &str, reason: String) -> Co
     Config::default()
 }
 
+pub async fn reconcile_channels<G>(
+    config: &Arc<Config>,
+    idle: impl AsyncFnOnce(std::collections::BTreeSet<u64>) -> Option<G>,
+) -> bool {
+    static APPLIED: tokio::sync::Mutex<std::sync::Weak<Config>> =
+        tokio::sync::Mutex::const_new(std::sync::Weak::new());
+    let Ok(mut applied) = APPLIED.try_lock() else {
+        return false;
+    };
+    if std::ptr::eq(applied.as_ptr(), Arc::as_ptr(config)) {
+        return true;
+    }
+    if !current().is_some_and(|live| Arc::ptr_eq(&live, config)) {
+        return false;
+    }
+    match crate::services::tui_o::channel_policy::refresh(config, idle).await {
+        Ok(false) => return false,
+        Ok(true) => {}
+        Err(error) => tracing::warn!(%error, "keeping previous input channel policy"),
+    }
+    *applied = Arc::downgrade(config);
+    true
+}
+
 pub fn subscribe() -> tokio::sync::watch::Receiver<Option<Arc<Config>>> {
     LIVE_UPDATES
         .get_or_init(|| tokio::sync::watch::channel(None).0)

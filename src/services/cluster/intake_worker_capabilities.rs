@@ -216,6 +216,33 @@ pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn screen_channels(tools: &Value) -> BTreeMap<u64, &'static str> {
+    use crate::config::session_hosts::{boot::core_on, local_node};
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_o::cutover;
+
+    let Some(node) = local_node().filter(|_| cfg!(unix)) else {
+        return BTreeMap::new();
+    };
+    cutover::with_boot_channels(|boot| {
+        let Some(boot) = boot else {
+            return BTreeMap::new();
+        };
+        boot.channels()
+            .iter()
+            .filter_map(|&channel| {
+                let provider = match boot.kind(channel)? {
+                    RuntimeHandoffKind::ClaudeTui => "claude",
+                    RuntimeHandoffKind::CodexTui => "codex",
+                    _ => return None,
+                };
+                let endpoint = core_on(channel, &node)?;
+                (tools[endpoint.host.label()] == true).then_some((channel, provider))
+            })
+            .collect()
+    })
+}
+
 pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     let mut capabilities = base.as_object().cloned().unwrap_or_default();
     capabilities.remove(RUNNING_BUILD_KEY);
@@ -248,12 +275,18 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
         });
         (providers, features)
     };
+    let screens = capabilities
+        .get("execution_readiness")
+        .and_then(|probe| probe.get("tools"))
+        .filter(|tools| tools.is_object())
+        .map(screen_channels);
     capabilities.insert(
         "intake_worker".to_string(),
         json!({
             "enabled": !providers.is_empty(),
             "providers": providers,
             "features": features,
+            "screen_channels": screens,
         }),
     );
     let owner = ROUTING_OWNER.read().unwrap_or_else(|e| e.into_inner());

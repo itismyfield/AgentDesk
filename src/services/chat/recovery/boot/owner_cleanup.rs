@@ -12,10 +12,60 @@ use tokio::time::{self, Instant};
 use tracing::Instrument as _;
 
 pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    spawn_with_tick(shared, provider, TICK);
+    spawn_with_tick(
+        shared,
+        provider,
+        TICK,
+        super::intake::start_worker(shared, provider),
+    );
 }
 
-fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Duration) {
+async fn idle_inputs(
+    shared: &SharedData,
+    channels: std::collections::BTreeSet<u64>,
+) -> Option<Vec<tokio::sync::OwnedRwLockWriteGuard<()>>> {
+    let entries = shared.health_registry()?.provider_entries_snapshot().await;
+    let mut gates = Vec::new();
+    let mut locked = HashSet::new();
+    for entry in entries {
+        for &id in &channels {
+            let gate = entry.shared.dispatch.admission_gate(id);
+            if locked.insert(Arc::as_ptr(&gate) as usize) {
+                gates.push(gate.try_write_owned().ok()?);
+            }
+            if entry
+                .shared
+                .observed_mailbox(ChannelId::new(id))
+                .await
+                .ok()?
+                .is_some_and(|mailbox| mailbox.cancel_token.is_some() || mailbox.holds_input())
+            {
+                return None;
+            }
+        }
+    }
+    Some(gates)
+}
+
+async fn refresh_channel_access(shared: &SharedData, config: &crate::config::Config) {
+    let bots = crate::services::chat::agentdesk_config::resolve_discord_bot_configs(config);
+    if let Some(bot) = bots.into_iter().find(|bot| {
+        bot.provider.as_ref().unwrap_or(&ProviderKind::Claude) == &shared.provider
+            && crate::utils::discord::discord_token_hash(&bot.token) == shared.token_hash
+    }) {
+        let mut settings = shared.settings.write().await;
+        settings.allowed_channel_ids = bot.auth.allowed_channel_ids.unwrap_or_default();
+        settings.require_mention_channel_ids =
+            bot.auth.require_mention_channel_ids.unwrap_or_default();
+    }
+}
+
+fn spawn_with_tick(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    tick: Duration,
+    mut started: bool,
+) {
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
@@ -32,6 +82,7 @@ fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Dura
         async move {
             let mut wake = pg_wakeup::subscribe(&pool, Topic::OwnerControl);
             let mut cadence = ControlCadence::default();
+            let mut applied = std::sync::Weak::new();
             let maintenance = local_control(&shared, &provider);
             tokio::pin!(maintenance);
             loop {
@@ -44,6 +95,18 @@ fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Dura
                 };
                 let busy = !running.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
                 let config = crate::config_live_reload::current();
+                if let Some(config) = &config
+                    && !std::ptr::eq(applied.as_ptr(), Arc::as_ptr(config))
+                    && crate::config_live_reload::reconcile_channels(config, |ids| {
+                        idle_inputs(&shared, ids)
+                    })
+                    .await
+                {
+                    refresh_channel_access(&shared, config).await;
+                    started = started || super::intake::start_worker(&shared, &provider);
+                    applied = Arc::downgrade(config);
+                    cadence.idle = None;
+                }
                 let tui_o = config
                     .as_ref()
                     .map(|config| crate::services::tui_o::channel_policy::tui_o_of(config));
@@ -331,7 +394,7 @@ mod tests {
             .map(&count)
         };
         let tick = Duration::from_millis(500);
-        spawn_with_tick(&shared, &provider, tick);
+        spawn_with_tick(&shared, &provider, tick, true);
         poll_within(
             async || {
                 reads()

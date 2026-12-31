@@ -290,8 +290,6 @@ pub enum Site {
 
 #[derive(Clone, Copy)]
 pub struct BootWriter {
-    pub selected: &'static std::collections::BTreeSet<u64>,
-    pub dormant: &'static std::collections::BTreeSet<u64>,
     pub late_adopt: bool,
 }
 

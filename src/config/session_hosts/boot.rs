@@ -140,7 +140,8 @@ impl BootSessionHosts {
     }
 }
 
-pub(super) static BOOT: OnceLock<BootSessionHosts> = OnceLock::new();
+pub(super) static BOOT: OnceLock<std::sync::RwLock<std::sync::Arc<BootSessionHosts>>> =
+    OnceLock::new();
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -152,7 +153,12 @@ pub fn with_boot<R>(read: impl FnOnce(Option<&BootSessionHosts>) -> R) -> R {
     if let Some(forced) = FORCED.with(|forced| forced.borrow().clone()) {
         return read(Some(&forced));
     }
-    read(BOOT.get())
+    let snapshot = BOOT.get().map(|lock| {
+        lock.read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    });
+    read(snapshot.as_deref())
 }
 
 pub(crate) fn assignment_held(channel: u64) -> bool {

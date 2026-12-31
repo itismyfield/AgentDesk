@@ -314,9 +314,25 @@ fn bound_as_tui(config: &Config, key: &str, channel: u64) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn refresh_bindings(config: &Config) -> Result<()> {
+    if let Some(installed) = BOOT.get() {
+        let mut updated = config.clone();
+        updated.session_hosts = installed
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .config
+            .clone();
+        let next = BootSessionHosts::from_config(&updated)?;
+        *installed
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = std::sync::Arc::new(next);
+    }
+    Ok(())
+}
+
 pub fn install(config: &Config) -> Result<()> {
     let boot = BootSessionHosts::from_config(config)?;
-    let _ = BOOT.set(boot);
+    let _ = BOOT.set(std::sync::RwLock::new(std::sync::Arc::new(boot)));
     Ok(())
 }
 
@@ -381,7 +397,8 @@ pub fn install_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) {
         .expect("forced section");
     drop(forced);
     assert!(
-        BOOT.set(boot).is_ok(),
+        BOOT.set(std::sync::RwLock::new(std::sync::Arc::new(boot)))
+            .is_ok(),
         "the boot section is installed once per process"
     );
 }

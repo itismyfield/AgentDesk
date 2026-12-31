@@ -3,12 +3,12 @@
 use super::*;
 use crate::services::tui_o::cutover::with_boot_channels;
 
-#[test]
-fn boot_membership_survives_reload_until_restart() {
+#[tokio::test]
+async fn live_channel_membership_changes_after_current_input_finishes() {
     const CHILD: &str = "ADK_TEST_WRITER_BOOT_SNAPSHOT_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "services::tui_o::channel_policy::tests::boot_membership_survives_reload_until_restart", "--nocapture"])
+            .args(["--exact", "services::tui_o::channel_policy::tests::live_channel_membership_changes_after_current_input_finishes", "--nocapture"])
             .env(CHILD, "1")
             .env("AGENTDESK_ROOT_DIR", tempfile::tempdir().unwrap().path())
             .output().unwrap();
@@ -23,59 +23,56 @@ fn boot_membership_survives_reload_until_restart() {
     }
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("agentdesk.yaml");
+    use crate::config_live_reload::{self as live, ReloadOutcome};
+    use crate::services::tui_o::cutover::intake_route::worker_required;
+    use RuntimeHandoffKind::{ClaudeTui, CodexTui};
     let write = |channels: &str| {
-        let codex = if channels.contains("42") {
-            "runtime: tui"
-        } else {
-            "tui_hosting: false"
-        };
         std::fs::write(&path, format!(
-            "server: {{}}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {{id: '41', runtime: tui}}\n      codex: {{id: '42', {codex}}}\ntui_o:\n  writer:\n    channels: {channels}\n"
+            "server: {{}}\ncluster: {{enabled: true, instance_id: node, gateway_preferred_instance_id: node}}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n{channels}\ntui_o:\n  writer:\n    all_tui: true\n"
         )).unwrap();
     };
-    write("[41]");
+    let reload = |channels| {
+        write(channels);
+        assert!(matches!(live::reload_from_path(&path, writer_boot),
+            ReloadOutcome::Applied { restart_required } if !restart_required.contains(&"tui_o.writer.channels")));
+        live::current().unwrap()
+    };
+    write("      claude: {id: '41', runtime: tui}");
     let original = crate::config::load_from_path(&path).unwrap();
     install(&original).unwrap();
-    crate::config_live_reload::install(original);
-    write("[42]");
-    for _ in 0..2 {
-        let outcome = crate::config_live_reload::reload_from_path(
-            &path,
-            crate::services::tui_o::channel_policy::writer_boot,
-        );
-        assert!(
-            matches!(outcome, crate::config_live_reload::ReloadOutcome::Applied { restart_required } if restart_required.contains(&"tui_o.writer.channels"))
-        );
-        let snapshot = boot().unwrap();
-        assert!(owns_output(
-            snapshot.channels(),
-            41,
-            Some(RuntimeHandoffKind::ClaudeTui)
-        ));
-        assert!(!owns_output(
-            snapshot.channels(),
-            42,
-            Some(RuntimeHandoffKind::CodexTui)
-        ));
-    }
-    assert!(install(&crate::config::load_from_path(&path).unwrap()).is_err());
-    write("[41]");
-    assert!(
-        matches!(crate::config_live_reload::reload_from_path(&path, crate::services::tui_o::channel_policy::writer_boot), crate::config_live_reload::ReloadOutcome::Applied { restart_required } if !restart_required.contains(&"tui_o.writer.channels"))
+    live::install(original);
+    assert!(!worker_required("codex"));
+    let added = reload(
+        "      claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui, workspace: first}",
     );
-    write("[0]");
+    assert!(live::reconcile_channels(&added, async |_| Some(())).await);
+    assert!(worker_required("codex"));
+    assert_eq!(boot().unwrap().kind(42), Some(CodexTui));
+    let workspace = || {
+        crate::services::channel_roles::resolve_workspace(
+            crate::domain::ids::ChannelId::new(42),
+            None,
+        )
+    };
+    assert_eq!(workspace().as_deref(), Some("first"));
+    let replaced = reload("      claude: {id: '42', runtime: tui, workspace: second}");
+    let gate = Arc::new(tokio::sync::RwLock::new(()));
+    let turn = gate.read().await;
+    let idle = |_: BTreeSet<u64>| std::future::ready(gate.clone().try_write_owned().ok());
+    assert!(!live::reconcile_channels(&replaced, idle).await);
+    assert_eq!(boot().unwrap().kind(42), Some(CodexTui));
+    drop(turn);
+    assert!(live::reconcile_channels(&replaced, idle).await);
+    assert_eq!(boot().unwrap().kind(42), Some(ClaudeTui));
+    assert_eq!(boot().unwrap().kind(41), None);
+    assert!(!worker_required("codex"));
+    assert_eq!(workspace().as_deref(), Some("second"));
+    std::fs::write(&path, "server: {}\ntui_o: {writer: {channels: [0]}}\n").unwrap();
     assert!(matches!(
-        crate::config_live_reload::reload_from_path(
-            &path,
-            crate::services::tui_o::channel_policy::writer_boot
-        ),
-        crate::config_live_reload::ReloadOutcome::Rejected { .. }
+        live::reload_from_path(&path, writer_boot),
+        ReloadOutcome::Rejected { .. }
     ));
-    assert!(owns_output(
-        boot().unwrap().channels(),
-        41,
-        Some(RuntimeHandoffKind::ClaudeTui)
-    ));
+    assert_eq!(boot().unwrap().kind(42), Some(ClaudeTui));
 }
 
 #[test]
