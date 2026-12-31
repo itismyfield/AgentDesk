@@ -80,7 +80,7 @@ async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg()
         world.write(&turn).await;
         assert_eq!(world.steps(provider, provider).await, PASSED);
     }
-    world.channels(json!({"antigravity":"4444"})).await;
+    world.channel("").await;
     world.add("codex", "unchanneled", "초안").await;
     let waiting = world.waits("codex", "unchanneled", "no_candidate").await;
     assert!(world.runs(&waiting).await.is_empty());
@@ -92,9 +92,7 @@ async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg()
             .iter()
             .all(|m| m["by"]["provider"] != "codex")
     );
-    world
-        .channels(json!({"codex":"4343","antigravity":"4444"}))
-        .await;
+    world.channel("4343").await;
     let turn = world.turn().await;
     assert_eq!((&*turn.provider, turn.parent), ("codex", 4343));
     world.write(&turn).await;

@@ -839,7 +839,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             .clone()
             .oneshot(
                 Request::post(format!(
-                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={PROMPT_CLAUDE}"
+                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={PROMPT_CHANNEL}"
                 ))
                 .header("x-agent-id", "prompt-agent")
                 .header("x-agentdesk-restart-key", until.to_rfc3339())

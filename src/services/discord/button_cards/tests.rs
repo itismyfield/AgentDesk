@@ -3756,7 +3756,7 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
         let mut config = crate::config::Config::default();
         let name = provider.as_str();
         config.agents = serde_yaml::from_str(&format!(
-            "[{{id: relay, name: Relay, provider: {name}, channels: {{{name}: '41'}}}}]"
+            "[{{id: relay, name: Relay, provider: {name}, channel: '41'}}]"
         ))
         .unwrap();
         crate::config_live_reload::install(config);
