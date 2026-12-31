@@ -453,9 +453,8 @@ exec "$CLAUDE_CODE_EXECUTABLE""#,
 async fn resume_thread(fault: Option<StartFault>) {
     let (mut world, config) = remote_stage("claude", PARENT).await;
     chat::local_api::init(world.port, Some(world.site.pool.clone()));
-    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
-    let boot = || cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
-    let first = boot();
+    crate::config::session_hosts::install(&config).unwrap();
+    let first = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     world.busy.store(true, Ordering::SeqCst);
     wake_worker(&world).await;
     let path = "/projects/remote";
@@ -492,7 +491,7 @@ async fn resume_thread(fault: Option<StartFault>) {
     .unwrap();
     assert_eq!(world.runs(&item).await[0]["outcome"], "cancelled");
     drop(first);
-    let _restarted = boot();
+    crate::services::tui_o::channel_policy::install(&config).unwrap();
     let root = crate::config::runtime_root().unwrap();
     let _cli = claude_fixture(&root, fault.as_ref());
     let _rest = chat::test_fixtures::rest_for_test(world.discord.http.clone());
@@ -686,9 +685,11 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
     let received = match received {
         Ok(request) => request,
         Err(error) => {
+            use adk_chat::services::chat::input::start::test_support::owner_input::OwnerTurn;
             let invoked = root.join("claude.invoked").try_exists().unwrap();
+            let delivery = OwnerTurn::drive_results(child);
             panic!(
-                "{error}, Claude adapter invoked={invoked}, state={}, outcome={}, reason={}",
+                "{error}, Claude adapter invoked={invoked}, delivery={delivery:?}, state={}, outcome={}, reason={}",
                 run["state"], run["outcome"], run["evidence"]["error"]
             )
         }
