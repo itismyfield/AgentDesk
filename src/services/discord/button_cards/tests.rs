@@ -4896,6 +4896,22 @@ async fn classify_answer(
 
 #[tokio::test]
 async fn answer_buttons_60() {
+    let rules = async |text: &str| {
+        classify_answer(
+            "codex",
+            &ProviderKind::Claude,
+            text,
+            async |_| unreachable!(),
+        )
+        .await
+    };
+    let question = "어느 쪽으로 할까요?";
+    let choices = format!("1. 하나\n2. 둘\n{question}");
+    assert_eq!(rules(&choices).await.unwrap(), ["하나", "둘"]);
+    assert_eq!(rules(question).await, None);
+    for action in ["삭제", "결제", "보내기", "공개"] {
+        assert_eq!(rules(&format!("{action}\n{choices}")).await, None);
+    }
     let rows: Vec<(String, String, String, f64)> =
         serde_json::from_str(include_str!("../../../../tests/fixtures/answers_60.json")).unwrap();
     assert_eq!(rows.len(), 60);
