@@ -4,7 +4,7 @@ use sqlx::PgExecutor;
 use super::*;
 use crate::db::decisions::discussion::{Ending, end_if_decided};
 use crate::db::decisions::requests::{NewRequest, Scope};
-use crate::domain::decision_options;
+use crate::domain::decision_options::{self, Recipient};
 use crate::services::routines::action::DecisionAsk;
 
 const REJECT: &str = "reject";
@@ -58,21 +58,29 @@ impl RoutineStore {
             return Err(anyhow!("decision_post_too_long"));
         }
         let digest = |text: String| hex::encode(Sha256::digest(text));
-        let payload = json!([
-            agent_id,
-            channel_id,
-            request_ref,
-            title,
-            ask.context,
-            options
-        ]);
+        let mut payload = vec![
+            json!(agent_id),
+            json!(channel_id),
+            json!(request_ref),
+            json!(title),
+            json!(ask.context),
+            json!(options),
+        ];
+        let recipient = ask.recipient.as_ref().map(Recipient::value);
+        let direct = matches!(ask.recipient, Some(Recipient::Direct { .. }));
+        if let Some(recipient) = recipient {
+            payload.push(json!({ "recipient": recipient }));
+            if direct {
+                payload.push(json!({ "dm_only": true }));
+            }
+        }
         let decision = NewRequest {
             agent_id,
             logical_channel_id: channel_id,
             target_channel_id: channel_id,
             request_ref: &request_ref,
             idempotency_key: run_id,
-            payload_sha256: &digest(payload.to_string()),
+            payload_sha256: &digest(Value::Array(payload).to_string()),
             capability_sha256: &digest(Uuid::new_v4().to_string()),
             title,
             context: &ask.context,
@@ -83,9 +91,9 @@ impl RoutineStore {
             record_only: true,
             expires_at: Some(ask.expires_at),
             campaign_wait: None,
-            recipient: None,
+            recipient,
             stage_run_id: None,
-            scope: Scope::Forum,
+            scope: if direct { Scope::Dm } else { Scope::Forum },
         };
         self.pause_run(run_id, saved, last_result, Some(&decision))
             .await

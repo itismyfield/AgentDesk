@@ -1020,6 +1020,185 @@ async fn dashboard_member_connects_by_own_dm_and_only_the_owner_manages_users_pg
             .to_string()
             .contains("축소")
     );
+    {
+        use crate::services::routines::{
+            RoutineScriptLoader,
+            store::{NewRoutine, RoutineStore},
+            test_support::run_due_tick,
+        };
+        let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+            Arc::new(rig.pool.clone()),
+            "Asia/Seoul",
+            256 * 1024,
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let loader = RoutineScriptLoader::new().unwrap();
+        let source = r#"agentdesk.routines.register({
+          name: "Private decision",
+          tick(ctx) {
+            if (ctx.trigger?.source === "decision") {
+              return { action: "complete", result: { option:ctx.trigger.option_key } };
+            }
+            return { action:"pause", decision: {
+              title:"Private routine question", context:"fixture",
+              options:[{label:"Continue",key:"continue"},{label:"Stop",key:"reject"}],
+              expiresAt:new Date(Date.parse(ctx.now)+3600000).toISOString(),
+              recipient:{dm_only:"owner"}
+            }};
+          }
+        });"#;
+        let attach = async |name: &str, private: bool| {
+            let path = temp.path().join(format!("{name}.js"));
+            let script = if private {
+                source.to_owned()
+            } else {
+                source.replace(r#"recipient:{dm_only:"owner"}"#, "")
+            };
+            std::fs::write(&path, script).unwrap();
+            let script_ref = loader.load_script(temp.path(), &path).unwrap();
+            store
+                .attach_routine(NewRoutine {
+                    name: name.into(),
+                    agent_id: Some("asker".into()),
+                    script_ref: Some(script_ref),
+                    next_due_at: Some(chrono::Utc::now() - chrono::Duration::minutes(1)),
+                    execution_strategy: "persistent".into(),
+                    max_retries: Some(0),
+                    description: None,
+                    fallback_agent_id: None,
+                    status: None,
+                    is_test: false,
+                    post_prompt: None,
+                    source_message_url: None,
+                    schedule: None,
+                    checkpoint: None,
+                    discord_thread_id: None,
+                    timeout_secs: None,
+                })
+                .await
+                .unwrap();
+        };
+        attach("private-decision", true).await;
+        let tick = || async {
+            run_due_tick(&store, &loader, Some(rig.registry.as_ref()), None, 1, false)
+                .await
+                .unwrap()
+                .1
+        };
+        let paused = tick().await;
+        assert_eq!(paused.len(), 1);
+        assert_eq!(paused[0].status, "paused", "{paused:?}");
+        let request: Uuid =
+            sqlx::query_scalar("SELECT decision_request_id FROM routine_runs WHERE id=$1")
+                .bind(&paused[0].run_id)
+                .fetch_one(&rig.pool)
+                .await
+                .unwrap();
+        let before = rig.mock.lock().unwrap().dm_cards.len();
+        rig.run_worker().await;
+        rig.run_worker().await;
+        {
+            let mock = rig.mock.lock().unwrap();
+            assert_eq!(mock.posts, 0);
+            assert_eq!(mock.dm_cards.len(), before + 1);
+            assert_eq!(mock.dm_recipients.last().unwrap(), &OWNER.to_string());
+        }
+        let card = rig.dm(request).await;
+        assert_eq!(card.scope, "dm");
+        assert!(card.record_only && card.publication.forum_thread_id.is_none());
+        let detail = format!("{INBOX}/{request}");
+        let selection = format!("{detail}/selection");
+        for cookie in ["", session.as_str()] {
+            let list = http(&app, ("GET", INBOX), cookie, Value::Null).await;
+            assert!(
+                !list.body["decisions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["request_id"] == request.to_string())
+            );
+            assert_eq!(
+                http(&app, ("GET", &detail), cookie, Value::Null)
+                    .await
+                    .status,
+                404
+            );
+        }
+        let read = http(&app, ("GET", &detail), &owner, Value::Null).await;
+        assert_eq!(read.status, 200);
+        assert_eq!(
+            http(
+                &app,
+                ("POST", &selection),
+                &owner,
+                json!({"option_ordinal":1})
+            )
+            .await
+            .status,
+            201
+        );
+        assert_ne!(
+            http(
+                &app,
+                ("POST", &selection),
+                &owner,
+                json!({"option_ordinal":2})
+            )
+            .await
+            .status,
+            201
+        );
+        rig.run_worker().await;
+        assert_eq!(store.settle_decision_waits().await.unwrap(), 1);
+        let resumed = tick().await;
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].status, "succeeded", "{resumed:?}");
+        assert_eq!(
+            resumed[0].result_json.as_ref().unwrap()["option"],
+            "continue"
+        );
+        assert_eq!(store.settle_decision_waits().await.unwrap(), 0);
+        assert!(tick().await.is_empty());
+
+        attach("default-decision", false).await;
+        let default = tick().await;
+        assert_eq!(default.len(), 1);
+        assert_eq!(default[0].status, "paused");
+        let before = rig.mock.lock().unwrap().dm_cards.len();
+        rig.run_worker().await;
+        rig.run_worker().await;
+        {
+            let mock = rig.mock.lock().unwrap();
+            assert_eq!(mock.posts, 1);
+            assert_eq!(mock.dm_cards.len(), before);
+        }
+        attach("refused-decision", true).await;
+        let refused = tick().await;
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].status, "paused");
+        rig.mock.lock().unwrap().refuse_dm = true;
+        rig.run_worker().await;
+        rig.run_worker().await;
+        {
+            let mut mock = rig.mock.lock().unwrap();
+            assert_eq!(mock.posts, 1);
+            assert_eq!(mock.dm_cards.len(), before);
+            mock.refuse_dm = false;
+        }
+        assert_eq!(store.settle_decision_waits().await.unwrap(), 1);
+        let (status, reason): (String, String) =
+            sqlx::query_as("SELECT status,result_json->>'reason' FROM routine_runs WHERE id=$1")
+                .bind(&refused[0].run_id)
+                .fetch_one(&rig.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            (status.as_str(), reason.as_str()),
+            ("skipped", "decision_post_failed")
+        );
+        assert_eq!(store.settle_decision_waits().await.unwrap(), 0);
+        assert!(tick().await.is_empty());
+    }
     let moved = rig.api(Some(STRANGER));
     let paired = http(&moved, ("POST", PAIRINGS), "", json!({})).await;
     assert_eq!(paired.status, 201, "{}", paired.body);
@@ -1070,6 +1249,7 @@ impl Rig {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_rolling_workers_recover_dm_and_deliver_only_the_first_pick_pg() {
     let rig = Rig::new().await;
+    rig.mock.lock().unwrap().lose_dm = true;
     let id = rig.legacy_both(json!({})).await;
     let old = sqlx::query(
         "INSERT INTO decision_publications
@@ -1084,7 +1264,6 @@ async fn decision_rolling_workers_recover_dm_and_deliver_only_the_first_pick_pg(
         old.as_database_error().unwrap().code().as_deref(),
         Some("42P10")
     );
-    rig.mock.lock().unwrap().lose_dm = true;
     tokio::join!(rig.run_worker(), rig.run_worker());
     let forum = rig.read(id).await;
     let dm = rig.dm(id).await;
@@ -1128,7 +1307,7 @@ async fn decision_rolling_workers_recover_dm_and_deliver_only_the_first_pick_pg(
     {
         let mock = rig.mock.lock().unwrap();
         assert_eq!((mock.posts, mock.dm_cards.len()), (1, 1));
-        assert_ne!(mock.dm_cards[0]["flags"].as_u64().unwrap() & 4096, 0);
+        assert_eq!(mock.dm_recipients, [OWNER.to_string()]);
     }
     rig.close().await;
 }
@@ -1297,13 +1476,13 @@ async fn decision_recorded_pick_is_delivered_after_its_recipient_is_delisted_pg(
 async fn decision_delisted_before_post_never_redirects_a_dm_pg() {
     let rig = Rig::new().await;
     rig.allow(&[RECIPIENT]).await;
-    let public = rig
-        .legacy_both(json!({"recipient":RECIPIENT.to_string()}))
-        .await;
     let private = rig
         .ask_with(json!({"ref":"r2","recipient":{"dm_only":RECIPIENT.to_string()}}))
         .await;
     rig.allow(&[]).await;
+    let public = rig
+        .legacy_both(json!({"recipient":RECIPIENT.to_string()}))
+        .await;
     rig.run_worker().await;
     for id in [public, private] {
         assert_eq!(
@@ -1443,6 +1622,40 @@ async fn decision_dm_failure_never_redirects_and_does_not_hide_forum_success_pg(
     let both = rig.read(id).await.publication;
     assert_eq!(both.dm_error.as_deref(), Some("decision_dm_forbidden"));
     assert_eq!(both.forum_thread_id.as_deref(), Some("800"));
+    rig.close().await;
+
+    let rig = Rig::new().await;
+    let historical = rig.ask().await;
+    sqlx::query("UPDATE decision_requests SET scope='both' WHERE request_id=$1")
+        .bind(historical)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    rig.run_worker().await;
+    assert_eq!(rig.mock.lock().unwrap().posts, 0);
+    assert!(rig.mock.lock().unwrap().dm_recipients.is_empty());
+    assert!(
+        !requests::claim(&rig.pool, historical, Some(FORUM), None, (12, 13), &[])
+            .await
+            .unwrap()
+    );
+    assert!(
+        !requests::claim(&rig.pool, historical, None, Some(DM), (12, 13), &[])
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE decision_requests SET closed_at=NOW() WHERE request_id=$1")
+        .bind(historical)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    rig.run_worker().await;
+    assert_eq!(rig.read(historical).await.lifecycle, Lifecycle::Closed);
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM decision_publications")
+            .await,
+        0
+    );
     rig.close().await;
 }
 

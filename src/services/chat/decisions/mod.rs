@@ -31,12 +31,7 @@ pub struct Target {
     pub channel_id: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum Recipient {
-    User(String),
-    Direct { dm_only: String },
-}
+pub use crate::domain::decision_options::Recipient;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Ask {

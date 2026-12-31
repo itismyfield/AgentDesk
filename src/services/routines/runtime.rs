@@ -447,14 +447,23 @@ async fn close_action(
                 }
                 Some(ask) => {
                     let asked = async {
-                        let (agent, _, channel) =
+                        let (agent, route, channel) =
                             super::channel_input::agent_channel(store, &claimed).await?;
+                        let mut ask = ask.clone();
+                        if let Some(recipient) = ask.recipient.as_ref() {
+                            let bot = bot_http
+                                .ok_or_else(|| anyhow::anyhow!("decision_bot_unavailable"))?;
+                            ask.recipient = Some(
+                                bot.decision_recipient(route.provider.as_str(), channel, recipient)
+                                    .await?,
+                            );
+                        }
                         let saved = (result_json.clone(), checkpoint);
                         store
                             .pause_for_decision(
                                 &claimed.run_id,
                                 (agent, channel),
-                                ask,
+                                &ask,
                                 saved,
                                 last_result,
                             )
