@@ -135,6 +135,10 @@ pub(super) async fn send(
         .map_err(|_| "offline")?;
     let node = online(&nodes, target)?;
     let caps = &node["capabilities"];
+    let wait = body
+        .idle_family
+        .as_ref()
+        .map_or(75, |ids| 15 + 6 * ids.len() as u64);
     if !direct_relay(node) && caps["execution_readiness"]["os"] != "windows" {
         let ForwardResolution::Forward(peer) = forward::resolve_forward_target_from_nodes(
             &state,
@@ -149,11 +153,25 @@ pub(super) async fn send(
         };
         let path = format!("/api/channels/{channel}/clear");
         let mut request = forward::trusted_request(&state, &peer, reqwest::Method::POST, &path)
-            .map_err(|_| "offline")?;
+            .map_err(|_| "invalid_request")?;
         if let Some(op) = operation {
             request = request.header("x-agentdesk-node-operation", op.to_string());
         }
-        let response = request.json(&body).send().await.map_err(|_| "offline")?;
+        let failure = |error: reqwest::Error| {
+            let (cause, reason) = if error.is_timeout() {
+                ("timeout", "unknown_result")
+            } else if error.is_connect() {
+                ("connect", "offline")
+            } else if error.is_decode() {
+                ("decode", "invalid_reply")
+            } else {
+                ("transport", "unknown_result")
+            };
+            tracing::warn!(cause, "channel control request failed");
+            reason
+        };
+        let request = request.timeout(Duration::from_secs(wait)).json(&body);
+        let response = request.send().await.map_err(failure)?;
         let status = response.status().as_u16();
         let mut values = response.headers().get_all(NODE_DELIVERIES).iter();
         let deliveries = match (values.next(), values.next()) {
@@ -161,7 +179,7 @@ pub(super) async fn send(
             (Some(value), None) => Some(value.to_str().unwrap_or_default().to_owned()),
             _ => Some(String::new()),
         };
-        let value = response.json().await.map_err(|_| "invalid_reply")?;
+        let value = response.json().await.map_err(failure)?;
         return Ok(Reply(status, value, deliveries));
     }
     let has =
@@ -178,10 +196,6 @@ pub(super) async fn send(
         Relation::NotChild => channel.get(),
         Relation::Unresolved => return Err("unresolved"),
     };
-    let wait = body
-        .idle_family
-        .as_ref()
-        .map_or(75, |ids| 15 + 6 * ids.len() as u64);
     let request = Request {
         source: local.into(),
         source_boot: readiness::boot_id(),
