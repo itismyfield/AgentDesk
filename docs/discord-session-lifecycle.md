@@ -169,9 +169,19 @@ one. On Herdr Core the status stayed `idle` with the same timestamp while the me
 structured request arrived. Up and Down moved one row and wrapped at both ends. In a separate
 tmux window, Enter on the current model closed the menu with `Model set to Gemini Neon (Medium)`.
 Choosing a different model was not tried in the live CLI.
-The agy 1.6.6 release notes also name recovery menus titled `Quota limit reached`, `Out of AI credits`
-and `Upgrade to keep going`, with rows such as `Switch model`, `Not now` and `Use AI credits`. Their
-screen layout has not been captured, so AgentDesk does not recognize them.
+agy 1.6.7 shows the same menu with its key hints in lowercase, and the card accepts either spelling.
+In a tmux window, Up and Down still moved one row and Escape closed the menu.
+
+The release notes built into agy 1.6.7 name recovery menus titled `Quota limit reached`, `Out of AI credits`
+and `Upgrade to keep going`, with rows such as `Switch model`, `Not now`, `Use AI credits` and
+`Add AI credits`. They say that credit and upgrade rows can finish loading after the menu opens and that
+`Switch model` is hidden when no other model family is available. The screen layout, status report
+and keys have not been captured, so AgentDesk does not recognize these menus.
+
+No agy menu that waits for a choice after a safety block has been found. The same release notes say
+the turn ends with `The response was blocked by content safety filters.`, and in official mode
+AgentDesk reports that as a failed turn. A safety block has not been observed in screen mode.
+When Auto mode's command safety review asks for approval, that is a tool permission.
 
 Tool permissions cover commands (including dangerous deletions), file access, web and
 network access, and other tools. A batch or subagent can make its own request.
@@ -187,9 +197,9 @@ network access, and other tools. A batch or subagent can make its own request.
 | Enumerated questions in official mode | Cards for numbered questions in supported forms | Cards for supported non-secret fields | Button or selection menu for one supported question | Question and supported alternatives, then one button or a multiple-selection menu to continue. |
 | Free response or unsupported field types | Terminal in screen mode. Supported official forms accept written answers | Terminal in screen mode. Supported official forms accept written answers | Terminal in screen mode. The relay cancels unsupported ACP forms and posts a notice | When a status is available, the notice explains that the options could not be confirmed and directs you to the terminal. |
 | Initial setup, resume from summary, update or unidentified confirmation | Terminal | Terminal | Terminal | A reported setup or confirmation shows the available context and directs you to the terminal. Unreported screens have no card. |
-| Safeguard pause without a structured request | Numbered `Session paused` choices on Herdr Core | Numbered choices after a safety refusal on Herdr Core | Terminal if shown | Pick one visible option for a recognized Claude or Codex menu. Otherwise only reported context is available and you check the safeguard in the terminal. |
+| Safeguard pause without a structured request | Numbered `Session paused` choices on Herdr Core | Numbered choices after a safety refusal on Herdr Core | No waiting menu found. The turn ends with an error | Pick one visible option for a recognized Claude or Codex menu. Otherwise only reported context is available and you check the safeguard in the terminal. |
 | Model switch without a structured request | First numbered `/model` menu on Herdr Core, including Default | Numbered model menu and recognized five-option reasoning menu on Herdr Core | `Switch Model` menu with two to nine models and an empty search field on Herdr Core | Pick one visible option. Other hosts, unrecognized menus and further reasoning options require the terminal. |
-| Usage limit with a choice of how to continue | Numbered choices on Herdr Core to wait, continue automatically or switch models, including the fallback picker | Numbered switch offer or limit increase request on Herdr Core | Terminal for the `Quota limit reached` menu | Pick one visible option for a recognized Claude or Codex menu. Otherwise check the limit and choose in the terminal unless a structured question supplies buttons. |
+| Usage limit with a choice of how to continue | Numbered choices on Herdr Core to wait, continue automatically or switch models, including the fallback picker | Numbered switch offer or limit increase request on Herdr Core | Terminal for the `Quota limit reached` and `Out of AI credits` menus | Pick one visible option for a recognized Claude or Codex menu. Otherwise check the limit and choose in the terminal unless a structured question supplies buttons. |
 | Sign-in, password, account consent, payment or upgrade | Use the provider directly | Use the provider directly | Use the provider directly | Sign-in notices direct you to the provider for account verification. Cards never collect credentials or payment details. |
 
 Permission cards can offer refusal alone if AgentDesk cannot identify a unique one-time
