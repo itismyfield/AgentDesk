@@ -266,6 +266,137 @@ async fn a_changed_setting_waits_for_the_codex_compaction_and_its_message_arrive
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_waits_for_an_open_codex_menu_and_arrives_once_pg() {
+    use super::super::{drive, held_watch};
+    use crate::domain::provider::ProviderKind::Codex;
+    use crate::services::chat::watch::activity::choice_window;
+    use crate::services::session_host::model::{HostKey, HostRefusal, HostStatusObservation};
+    use crate::services::session_host::registry::CoreExecution;
+    use crate::services::session_host::{HostKind, HostMutation, hosted_turn_launch::tests::Rig};
+
+    const TEXT: &str = "메뉴가 열려 있을 때 보낸 글";
+    const MODELS: &str = "Select Model and Effort\n\n\
+        › 1. GPT-6.2 Sol (current)  Fast, go-to model for coding and everyday work.\n  \
+        2. GPT-6 Luna             Fast and affordable model for easier tasks.\n\n  \
+        enter select · esc back";
+    const EFFORT: &str = "Select Reasoning Level for GPT-6.2 Sol\n\n\
+        › 1. Low (default)     Fast responses with lighter reasoning\n  \
+        2. Medium            Balances speed and reasoning depth for everyday tasks\n  \
+        3. High              Greater reasoning depth for complex problems\n  \
+        4. Extra high        Extra high reasoning depth for complex problems\n  \
+        5. More reasoning…   Max and Ultra consume usage limits faster\n\n  \
+        enter default · s session · esc back";
+    let _registry = crate::services::chat::outbound::registry::new_registry();
+    for (menu, restarts, channel) in [(MODELS, false, 9_307_161), (EFFORT, true, 9_307_162)] {
+        let rig = Rig::start(HostKind::HerdrCore, Codex, channel).await;
+        rig.answers();
+        rig.turn().unwrap();
+        let run = rig.record();
+        let core = CoreExecution::of(&run).unwrap();
+        let look = |nonce: &str| {
+            tokio::task::block_in_place(|| {
+                let HostStatusObservation::Reported(status) =
+                    core.host().observe_status(core.session())
+                else {
+                    panic!("the session reports no status");
+                };
+                let question =
+                    choice_window::screen_question(&run, Some(&core), Some(&status)).unwrap();
+                let open = question.is_some();
+                let at = (&run.owner, &run.location);
+                choice_window::observe(channel, at.0, at.1, nonce, false, Some(&status), question);
+                open
+            })
+        };
+        let id = crate::domain::ids::ChannelId::new(channel);
+        let queue =
+            crate::services::turn_orchestrator::pending_queue_file_path(&Codex, "fixture", id)
+                .unwrap();
+        let mut registry = ChannelMailboxRegistry::default();
+        let mut mailbox = registry.handle(id);
+        mailbox
+            .v2_adopt(queue.clone(), "codex/fixture".into())
+            .await
+            .unwrap();
+        let message = channel + 100;
+        let original = serde_json::from_value(json!({
+            "author_id":7,"channel_id":channel,"message_id":message,
+            "source_message_ids":[message],"queued_generation":1,"text":TEXT
+        }))
+        .unwrap();
+        mailbox
+            .v2_admit_ticket(original, "original".into())
+            .await
+            .unwrap();
+        {
+            let mut world = rig.core(HostKind::HerdrCore).world();
+            world.sessions[0].screen = menu.into();
+            world.on_key = Some(Box::new(|session, key| {
+                if key == "esc" {
+                    session.screen.clear();
+                }
+            }));
+        }
+        assert!(look(&run.execution_nonce), "{menu}");
+        let mut attempts = vec![false, true];
+        if restarts {
+            attempts.insert(0, false);
+        }
+        for (number, closed) in attempts.into_iter().enumerate() {
+            if number == 1 && restarts {
+                choice_window::forget_execution(channel, &run.execution_nonce);
+                registry = ChannelMailboxRegistry::default();
+                mailbox = registry.handle(id);
+                mailbox
+                    .v2_adopt(queue.clone(), "codex/fixture".into())
+                    .await
+                    .unwrap();
+                assert!(look(&run.execution_nonce), "{menu}");
+            }
+            if closed {
+                if !restarts {
+                    assert!(look("another-execution"), "{menu}");
+                }
+                let pressed = tokio::task::block_in_place(|| core.press(&[HostKey::Escape]));
+                assert_eq!(pressed.unwrap(), HostMutation::Confirmed, "{menu}");
+                assert!(!look(&run.execution_nonce), "{menu}");
+            }
+            let front = drive::grant_stalled_for_tests(mailbox.clone(), channel)
+                .await
+                .unwrap_or_else(|| panic!("{menu} attempt={number}: no front"));
+            let claim = drive::claim_turn(&mailbox, message, &front)
+                .await
+                .unwrap()
+                .unwrap();
+            let nonce = format!("attempt-{number}");
+            let hook = owned_launch(&mailbox, claim, ("codex".into(), channel), nonce, || {});
+            let guard = owner_input::install_launch(hook);
+            let result = guard.finish(rig.turn(), || "missing owner".into());
+            let typed = rig.core(HostKind::HerdrCore).world().sessions[0].typed[1..].to_vec();
+            assert_eq!(typed.is_empty(), !closed, "{menu}: {typed:?}");
+            assert_eq!(result.is_ok(), closed, "{menu}: {result:?}");
+            if !closed {
+                assert!(held_watch::has_watch(channel), "{menu}");
+                let sent = tokio::task::block_in_place(|| core.submit(TEXT)).unwrap();
+                let waits = HostMutation::Refused(HostRefusal::WaitingForChoice);
+                assert_eq!(sent.mutation, waits, "{menu}");
+            }
+        }
+        let left = drive::grant_stalled_for_tests(mailbox.clone(), channel).await;
+        assert!(left.is_none(), "{menu}");
+        let world = rig.core(HostKind::HerdrCore).world();
+        assert_eq!(world.sessions.len(), 1, "{menu}");
+        let texts: Vec<_> = world.sessions[0].typed[1..]
+            .iter()
+            .map(|text| text.trim_end())
+            .collect();
+        assert_eq!(texts, [TEXT], "{menu}");
+        drop(world);
+        choice_window::forget_execution(channel, "another-execution");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
     use super::super::{drive, notice};
     use crate::domain::ids::ChannelId;
