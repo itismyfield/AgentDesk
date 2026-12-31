@@ -2647,6 +2647,16 @@ fn stopped_turn_returns_only_unread_joined_posts_in_order_pg() {
     });
 }
 
+fn bind_channel(channel: u64, provider: &ProviderKind) {
+    let name = provider.as_str();
+    let mut config = crate::config::Config::default();
+    config.agents = serde_yaml::from_str(&format!(
+        "[{{id: relay, name: Relay, provider: {name}, channels: {{{name}: '{channel}'}}}}]"
+    ))
+    .unwrap();
+    crate::config_live_reload::install(config);
+}
+
 async fn stopped_joined(
     pool: &sqlx::PgPool,
     root: &Path,
@@ -2660,6 +2670,7 @@ async fn stopped_joined(
     };
     let codex = provider == ProviderKind::Codex;
     let channel = crate::test_support::synthetic_channel_id() * 10;
+    bind_channel(channel, &provider);
     let shared = receipt_boot(pool, root, provider, 1, channel).await;
     let discord = MockDiscord::channel_with_first_post_error(channel, false).await;
     let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
@@ -2826,13 +2837,7 @@ async fn switch_notices(case: NoticeCase) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = crate::test_support::synthetic_channel_id() * 10;
-    let name = provider.as_str();
-    let mut config = crate::config::Config::default();
-    config.agents = serde_yaml::from_str(&format!(
-        "[{{id: relay, name: Relay, provider: {name}, channels: {{{name}: '{channel}'}}}}]"
-    ))
-    .unwrap();
-    crate::config_live_reload::install(config);
+    bind_channel(channel, &provider);
     let shared = receipt_boot(&pool, &root, provider, 1, channel).await;
     let (f, _, _owner) = registered_primary(&shared, &root, channel, "dlg:switch").await;
     let _active = b2b_active(&f, &shared).await;
