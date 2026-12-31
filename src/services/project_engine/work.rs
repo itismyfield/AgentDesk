@@ -338,8 +338,13 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
 pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
     let (id, token) = (run.id, run.evidence["token"].as_str().unwrap_or_default());
     let round = open.case.round(run);
+    let lane = open.case.spec.input.get("lane").map(|lane| format!(
+        "{} 레인입니다. 일감 본문의 지시서를 수행하고, 결과 첫 줄 표지를 포함한 전문을 제출 JSON의 measures.lane_output 문자열에 넣으세요. 사용자를 추가하거나 멘션하지 마세요.",
+        lane["role"].as_str().unwrap_or_default()
+    ));
     let head = run.evidence["say"]
         .as_str()
+        .or(lane.as_deref())
         .unwrap_or("프로젝트 엔진이 맡긴 일입니다.");
     format!(
         "{head}\n\n{} ({round}회차)\n\n\

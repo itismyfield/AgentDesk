@@ -15,6 +15,7 @@ type ChannelCheck = dyn Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Syn
 type PostNotice = dyn Fn(u64, RoutineNotice) -> BoxFuture<'static, Result<u64>> + Send + Sync;
 
 pub struct RoutineInputTarget {
+    pub archive: Option<Box<ChannelCheck>>,
     owner: Arc<dyn Send + Sync>,
     open: Box<OpenThread>,
     parent: Box<ReadParent>,
@@ -39,6 +40,7 @@ impl RoutineInputTarget {
         notice: impl Fn(u64, RoutineNotice) -> BoxFuture<'static, Result<u64>> + Send + Sync + 'static,
     ) -> Self {
         Self {
+            archive: None,
             owner,
             open: Box::new(open),
             parent: Box::new(parent),

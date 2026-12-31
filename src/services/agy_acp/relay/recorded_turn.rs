@@ -283,6 +283,7 @@ pub struct TurnDisplay {
     picked: Option<Selection>,
     answers: Option<(u64, Answers)>,
     card_deadline: Option<Instant>,
+    lane_shown: Option<bool>,
     controller: Option<uuid::Uuid>,
     progress: TurnProgress,
     typing_bot: Option<String>,
@@ -395,6 +396,7 @@ fn begin_display(
             .filter(|old| old.execution == header.execution_nonce)
             .and_then(|old| old.answers.clone()),
         card_deadline: None,
+        lane_shown: header.lane_review.map(|_| false),
         controller: None,
         progress: TurnProgress::default(),
         typing_bot: None,
@@ -437,8 +439,10 @@ impl TurnDisplay {
             && let Some(turn) = entries.get_mut(&self.key.destination.get())
             && (turn.key, turn.execution, turn.epoch) == (self.key, self.execution, self.epoch)
             && turn.question == self.question
+            && turn.lane_shown != Some(true)
             && turn.card_deadline.is_some_and(|end| Instant::now() < end)
         {
+            turn.lane_shown = turn.lane_shown.map(|_| true);
             turn.card_deadline = Some(Instant::now() + Duration::from_secs(90));
         }
     }
@@ -469,6 +473,7 @@ impl TurnDisplay {
     fn take_question(&mut self) -> Option<(String, ChoiceRequest, Option<Selection>)> {
         let (_, key, request) = self.question.take()?;
         self.card_deadline = None;
+        self.lane_shown = self.lane_shown.map(|_| false);
         CHOICE_REQUESTS.send_modify(|_| {});
         Some((key, request, self.picked.take()))
     }
@@ -524,7 +529,11 @@ impl TurnDisplay {
                 ..
             } = request
             {
-                let valid = permission && request == wire::approval(p);
+                let valid = permission
+                    && request == wire::approval(p)
+                    && !(header.lane_review.is_some()
+                        && label == "allow"
+                        && p["toolCall"]["kind"] == "switch_mode");
                 let id = if label == "allow" { allow } else { deny };
                 let id = id.as_deref().filter(|_| valid)?;
                 return Some(Some((wire::permission_outcome(Some(id)), notify)));
@@ -535,7 +544,7 @@ impl TurnDisplay {
             picked.insert(key, label);
             if let Some(next) = questions.get(at + 1) {
                 turn.answers = Some((cause, picked));
-                turn.ask(cause, next, dialect);
+                turn.ask(cause, next, dialect, header.lane_review.is_some());
                 let _ = notify.try_send(true);
                 return Some(None);
             }
@@ -557,7 +566,7 @@ impl TurnDisplay {
         let answered = turn.answers_to(cause);
         let next = questions.iter().find(|q| !answered.contains_key(&q.key))?;
         turn.since.get_or_insert_with(chrono::Utc::now);
-        turn.ask(cause, next, dialect);
+        turn.ask(cause, next, dialect, header.lane_review.is_some());
         Some(None)
     }
 
@@ -569,9 +578,9 @@ impl TurnDisplay {
             .unwrap_or_default()
     }
 
-    fn ask(&mut self, cause: u64, asked: &Asked, dialect: Dialect) {
+    fn ask(&mut self, cause: u64, asked: &Asked, dialect: Dialect, lane: bool) {
         self.card_deadline =
-            (dialect == Dialect::Claude).then(|| Instant::now() + QUESTION_SHOW_WITHIN);
+            (lane || dialect == Dialect::Claude).then(|| Instant::now() + QUESTION_SHOW_WITHIN);
         self.question = Some((cause, asked.key.clone(), asked.request.clone()));
         CHOICE_REQUESTS.send_modify(|_| {});
     }
@@ -1529,8 +1538,31 @@ async fn drive(
     let mut resident = session.map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
     let mut setup_done = Some(setup_done);
-    let mode = dialect.permission_mode(request.cswap_account);
+    let lane = launch.header().lane_review;
+    let mode = match (dialect, lane) {
+        (Dialect::Claude, Some(_)) => Some("default"),
+        (Dialect::Codex, Some(true)) => Some("read-only"),
+        (Dialect::Codex, Some(false)) => Some("workspace-write"),
+        _ => dialect.permission_mode(request.cswap_account),
+    };
+    let options = |mut params: Value| {
+        if dialect == Dialect::Claude
+            && let Some(review) = lane
+        {
+            let mut tools = vec!["Bash", "Read", "Write", "AskUserQuestion"];
+            if !review {
+                tools.push("Edit");
+            }
+            params["_meta"]["claudeCode"]["options"] = json!({
+                "tools": tools, "allowDangerouslySkipPermissions": false, "settingSources": []
+            });
+        }
+        params
+    };
     for recover in [false, true] {
+        if lane.is_some() && (recover || missing.is_some()) {
+            return Err("lane session is unavailable".into());
+        }
         let mut fallback = None;
         let mut system = request.system.filter(|system| !system.is_empty());
         let mut fresh = false;
@@ -1556,13 +1588,13 @@ async fn drive(
                 let reply = driver
                     .call_reply(
                         "session/resume",
-                        protocol::resume_session_params(
+                        options(protocol::resume_session_params(
                             dialect,
                             selector,
                             cwd,
                             system.filter(|_| capabilities.system_prompt_append),
                             mode,
-                        ),
+                        )),
                     )
                     .await?;
                 let lost = match &reply {
@@ -1570,6 +1602,7 @@ async fn drive(
                     Err(error) => protocol::resume_rejected(dialect, error, selector),
                 };
                 match reply {
+                    _ if lost && lane.is_some() => return Err("lane resume refused".into()),
                     Err(error) if lost && launch.keeps(selector) => {
                         tracing::warn!(?error, "agy refused a conversation whose files remain");
                         return Err(PromptFailure::Refused(KEPT.into()));
@@ -1592,6 +1625,11 @@ async fn drive(
                     }
                     Ok(result) => {
                         protocol::parse_resume(&result)?;
+                        if lane.is_some()
+                            && result.get("sessionId").is_some_and(|id| id != selector)
+                        {
+                            return Err("lane session changed".into());
+                        }
                         Some((selector.to_owned(), result))
                     }
                     Err(error) => return Err(driver.refusal(&error, "session/resume").into()),
@@ -1604,7 +1642,10 @@ async fn drive(
                 (id, result, false)
             } else {
                 let result = driver
-                    .call("session/new", wire::open_params(dialect, cwd, append, mode))
+                    .call(
+                        "session/new",
+                        options(wire::open_params(dialect, cwd, append, mode)),
+                    )
                     .await?;
                 let id = wire::parse_session_id(&result)?;
                 if resume == Some(id.as_str()) {
@@ -1619,10 +1660,13 @@ async fn drive(
             (id, append.map(wire::system_hash), models, context_lost)
         };
         if let Some(mode) = mode
-            && (!reusing || request.cswap_account.is_some())
+            && (!reusing || request.cswap_account.is_some() || lane.is_some())
             && !models.has_mode(mode)
         {
             return Err("agy did not confirm the requested permission mode".into());
+        }
+        if lane.is_some() && resume.is_some_and(|selector| selector != id) {
+            return Err("lane selector changed".into());
         }
         if !dialect.is_session_id(&id) {
             return Err("agy returned no durable native selector".into());
@@ -2715,7 +2759,8 @@ impl Driver<'_> {
             .filter(|_| permission && matches)
             .map(|prompt| permission_wait(prompt.ownership(), self.authority.1));
         let mut grant = permission && active;
-        let plan = wire::plan_exit(params);
+        let lane = self.header.lane_review.is_some();
+        let plan = wire::plan_exit(params).filter(|_| !lane);
         let source = (&self.header, self.authority.1);
         let reply = match method {
             "session/request_permission"
@@ -2752,7 +2797,10 @@ impl Driver<'_> {
                 rpc::response(id, outcome)
             } else if let Some((answer, _)) = &answer {
                 rpc::response(id, answer.clone())
-            } else if method == "elicitation/create" && self.dialect == Dialect::Agy && matches {
+            } else if method == "elicitation/create"
+                && (lane || self.dialect == Dialect::Agy)
+                && matches
+            {
                 rpc::response(id, json!({"action":"cancel"}))
             } else {
                 rpc::error_response(id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
@@ -3253,6 +3301,44 @@ done"#,
                 .unwrap();
             assert_eq!(relay.accepted("session/new"), 1);
             assert_eq!(relay.accepted("session/prompt"), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lane_permission_refresh_cannot_extend_or_auto_accept_a_plan() {
+        let mut header = Header::new(808_123, Uuid::new_v4(), "fixture".into());
+        header.lane_review = Some(true);
+        let key = TurnKey::autonomous(808_123.try_into().unwrap(), header.execution_nonce, 1);
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        assert!(begin_display(
+            (Path::new(""), &header, key),
+            (&gate, epoch),
+            None
+        ));
+        for (ai, id) in [
+            (Dialect::Claude, "exit-plan-bypass"),
+            (Dialect::Codex, "implement_plan"),
+        ] {
+            let ask = json!({"options":[{"kind":"allow_once","optionId":id}],
+                "toolCall":{"toolCallId":"call","kind":"switch_mode"}});
+            let answer = || TurnDisplay::form((&header, epoch), 1, &ask, true, true, ai);
+            assert!(matches!(answer(), Some(None)));
+            let shown = recorded_state(808_123).unwrap();
+            shown.permission_shown();
+            tokio::time::advance(Duration::from_secs(89)).await;
+            shown.permission_shown();
+            tokio::time::advance(Duration::from_secs(2)).await;
+            assert!(shown.pick("allow".into(), || {}).is_none());
+            assert!(answer().is_none());
+            assert!(matches!(answer(), Some(None)));
+            assert!(
+                recorded_state(808_123)
+                    .unwrap()
+                    .pick("allow".into(), || {})
+                    .is_some()
+            );
+            assert!(answer().is_none());
         }
     }
 

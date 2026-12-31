@@ -91,6 +91,7 @@ impl Drop for RestartHold {
 
 #[derive(Clone)]
 pub struct Candidate {
+    pub lane_review: Option<bool>,
     pub restart: Arc<RestartHold>,
     pub planned_resume: Option<bool>,
     pub channel: ReadyChannel,
@@ -128,6 +129,7 @@ pub fn candidate(
     let restart = RestartHold::new(shared);
     let channel = ready_candidate(shared, provider, destination)?;
     Some(Candidate {
+        lane_review: None,
         restart,
         planned_resume: None,
         channel,
@@ -325,7 +327,13 @@ impl Candidate {
                 compact_percent,
             ),
             input.cwd.to_owned(),
-            ToolPolicy::from_legacy_allowed_tools(input.allowed_tools),
+            match (
+                self.lane_review,
+                ToolPolicy::from_legacy_allowed_tools(input.allowed_tools),
+            ) {
+                (Some(review), ToolPolicy::ProviderDefault) => ToolPolicy::Lane { review },
+                (_, policy) => policy,
+            },
         );
         let (kind, compact_token_limit) = (provider.clone(), input.compact_token_limit);
         let request = tokio::task::spawn_blocking(move || {
@@ -408,6 +416,15 @@ impl Candidate {
                 .map_err(recorded_failure)?;
             (placement, host) = prepared().await.map_err(recorded_failure)?;
             placement.number()?;
+        }
+        if self.lane_review.is_some()
+            && state
+                .input_origin_ids
+                .iter()
+                .any(|s| s.starts_with("project-run:") && s.split(':').count() == 3)
+            && !placement.resumes()
+        {
+            return Err("lane requires the previous provider session".into());
         }
         if self
             .planned_resume

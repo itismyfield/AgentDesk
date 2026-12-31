@@ -162,7 +162,9 @@ fn state_dir(destination: u64) -> Option<PathBuf> {
 pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
     let dialect = Dialect::named(request.provider.as_str())
         .ok_or("this provider has no recorded ACP launch")?;
-    if request.tool_policy != ToolPolicy::ProviderDefault {
+    if request.tool_policy == ToolPolicy::ReadOnly
+        || request.tool_policy.lane_review().is_some() && !dialect.streams()
+    {
         return Err(format!(
             "UnsupportedToolPolicy: {} restricted tool policy is not proven",
             dialect.label()

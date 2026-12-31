@@ -753,6 +753,13 @@ pub async fn item_detail(
     if let (Value::Object(view), Value::Object(card)) = (&mut view, json!(card)) {
         view.extend(card);
     }
+    if view["input"].get("lane").is_some() {
+        view["lane_questions"] = sqlx::query_scalar::<_, Value>(
+            "SELECT COALESCE(jsonb_agg(payload || jsonb_build_object('run',run_id) ORDER BY seq),'[]')
+             FROM project_events WHERE project_id=$1 AND item_uid=$2::text::uuid AND kind='lane_question'"
+        ).bind(project).bind(view["uid"].as_str())
+            .fetch_one(conn).await?;
+    }
     Ok(view)
 }
 

@@ -57,6 +57,9 @@ fn matching_thread<'a>(open: &'a Open, run: &'a Run, by: &Candidate) -> Option<&
     if thread_of(run).is_some() {
         return Some(run);
     }
+    if open.case.spec.input.get("lane").is_some() {
+        return None;
+    }
     let mine = |old: &&Run| {
         let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
         let same = old.agent().is_some_and(|other| {
@@ -165,11 +168,13 @@ async fn opened(
     parent: u64,
     known: Option<u64>,
     name: &str,
+    lane: bool,
 ) -> Result<u64> {
-    if let Some(known) = known
-        && target.reopen_thread(known).await?
-    {
-        return Ok(known);
+    if let Some(known) = known {
+        if target.reopen_thread(known).await? {
+            return Ok(known);
+        }
+        anyhow::ensure!(!lane, "레인 스레드를 다시 열 수 없습니다.");
     }
     target.open_thread(parent, name).await
 }
@@ -513,6 +518,58 @@ impl Engine {
         Ok((!idle).then_some("세션이 아직 작업 중이에요"))
     }
 
+    async fn lane_command(&self, config: &Config, run: &Run, by: &Candidate) -> Result<()> {
+        let e = &run.evidence;
+        let cmd = &e["lane_command"];
+        let turn = cmd["turn"].as_str().context("lane turn")?;
+        let seq = cmd["seq"].as_u64().context("lane sequence")?;
+        let thread = thread_of(run).context("lane thread")?;
+        let active = crate::services::agy_acp::recorded_steering::active(thread)
+            .filter(|seat| seat.lane_turn(turn));
+        let text = cmd["text"].as_str().unwrap_or_default();
+        let op = cmd["lane"].as_str();
+        let ok = if e["turn_id"] != turn {
+            false
+        } else if op == Some("pause") {
+            if active.is_some() {
+                (self.agent_ports.end_turn)(thread)
+                    .await
+                    .map_err(AnyError::msg)?;
+                return Ok(());
+            }
+            if !self.over(run, by).await? {
+                return Ok(());
+            }
+            true
+        } else if op == Some("send") {
+            match active {
+                Some(seat) => seat.steer_lane(turn, seq, text.to_owned()).await?,
+                None => false,
+            }
+        } else {
+            op == Some("resume") && e["paused"] == true
+        };
+        mark(&self.pool, config, run, |next, _| {
+            let fields = &mut next.evidence;
+            if &fields["lane_command"] != cmd {
+                return;
+            }
+            fields["lane_command"] = Value::Null;
+            fields["lane_seq"] = json!(seq);
+            fields["lane_ok"] = json!(ok);
+            if ok && op == Some("pause") {
+                fields["paused"] = json!(true);
+            }
+            if ok && op == Some("resume") {
+                fields["paused"] = json!(false);
+                fields["turn"] = json!(e["turn"].as_u64().unwrap_or_default() + 1);
+                fields["turn_id"] = Value::Null;
+                fields["say"] = json!(text);
+            }
+        })
+        .await
+    }
+
     pub(super) async fn tend_thread(
         &self,
         config: &Config,
@@ -524,6 +581,14 @@ impl Engine {
         let evidence = &run.evidence;
         if evidence["cancel"] == true {
             return self.hush(config, run, by).await;
+        }
+        if evidence["lane_role"].is_string() {
+            if evidence["lane_command"].is_object() {
+                return self.lane_command(config, run, by).await;
+            }
+            if evidence["paused"] == true {
+                return Ok(());
+            }
         }
         if run.excused() || (run.state == State::Reserved && *slots == 0) {
             return Ok(());
@@ -713,6 +778,16 @@ impl Engine {
         let target = bots.input_target(&provider, parent, true).await?;
         let def = &open.case.definition;
         let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
+        let lane = open.case.spec.input.get("lane");
+        if let Some(lane) = lane {
+            anyhow::ensure!(
+                run.kind == Kind::Work
+                    && lane["provider"] == by.provider
+                    && matches!(by.provider.as_str(), "claude" | "codex")
+                    && stage.is_some_and(|s| s.judges().is_none() || lane["role"] == "review"),
+                "레인의 역할, 제공자 또는 작업 단계가 배정과 다릅니다."
+            );
+        }
         let stage = stage.filter(|_| run.kind == Kind::Work && thread_of(run).is_none());
         let tree = if let Some(stage) = stage {
             let id = open.item.repo.clone().context("project repository")?;
@@ -769,7 +844,7 @@ impl Engine {
             })
             .and_then(thread_of);
         let name = work::title(open, &run);
-        let thread = opened(&target, parent, known, &name).await?;
+        let thread = opened(&target, parent, known, &name, lane.is_some()).await?;
         let told = work::feedback(&open.case, &run).len();
         if thread_of(&run) != Some(thread)
             || account.is_some() && run.evidence["project_profile"].is_null()
@@ -780,6 +855,9 @@ impl Engine {
                 }
                 run.evidence["thread_id"] = json!(thread.to_string());
                 run.evidence["parent"] = json!(parent.to_string());
+                if let Some(lane) = lane {
+                    run.evidence["lane_role"] = lane["role"].clone();
+                }
                 if let Some(cwd) = cwd {
                     run.evidence["cwd"] = json!(cwd);
                 }

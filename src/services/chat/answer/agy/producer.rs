@@ -902,6 +902,14 @@ pub async fn prepare_recorded(
         return Err("agy recorded placement changed before approval".into());
     }
     let reattach = resident_launch.is_some();
+    let lane_review = request.tool_policy.lane_review();
+    if screen && lane_review.is_some()
+        || resident_launch
+            .as_ref()
+            .is_some_and(|l| l.header().lane_review != lane_review)
+    {
+        return Err("recorded lane policy mismatch".into());
+    }
     let launch = match resident_launch {
         Some(launch) => launch,
         None => {
@@ -920,8 +928,15 @@ pub async fn prepare_recorded(
                     .endpoint()
                     .map_or("direct", |at| at.config_key.as_str())
                     .to_owned();
-                RelayLaunch::prepare(&root, place, &provider_launch, config_id, &entry)
-                    .map_err(|error| ProduceFailure::from(problem(error)))
+                RelayLaunch::prepare_for_turn(
+                    &root,
+                    place,
+                    &provider_launch,
+                    config_id,
+                    &entry,
+                    lane_review,
+                )
+                .map_err(|error| ProduceFailure::from(problem(error)))
             })
             .await
             .map_err(problem)??

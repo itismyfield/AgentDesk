@@ -42,7 +42,7 @@ fn input_target(http: Arc<Http>, owner: Arc<dyn Send + Sync>) -> RoutineInputTar
     let reopen = http.clone();
     let category = http.clone();
     let notice = http.clone();
-    RoutineInputTarget::new(
+    let mut target = RoutineInputTarget::new(
         owner,
         move |parent, name, private, strict| {
             let http = open.clone();
@@ -118,7 +118,19 @@ fn input_target(http: Arc<Http>, owner: Arc<dyn Send + Sync>) -> RoutineInputTar
             let http = notice.clone();
             Box::pin(async move { post_routine_notice(&http, channel, content).await })
         },
-    )
+    );
+    target.archive = Some(Box::new(move |thread| {
+        let http = http.clone();
+        Box::pin(async move {
+            let thread = ids::sdk_channel(ChannelId::new(thread));
+            let edit = poise::serenity_prelude::EditThread::new()
+                .archived(true)
+                .locked(true);
+            adk_runtime::services::discord_http::admitted(thread.edit_thread(&*http, edit)).await?;
+            Ok(true)
+        })
+    }));
+    target
 }
 
 async fn post_routine_notice(http: &Http, channel: u64, content: RoutineNotice) -> Result<u64> {

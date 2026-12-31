@@ -9,9 +9,19 @@ pub enum ToolPolicy {
     #[default]
     ProviderDefault,
     ReadOnly,
+    Lane {
+        review: bool,
+    },
 }
 
 impl ToolPolicy {
+    pub fn lane_review(self) -> Option<bool> {
+        match self {
+            Self::Lane { review } => Some(review),
+            _ => None,
+        }
+    }
+
     pub fn from_legacy_allowed_tools(allowed_tools: &[String]) -> Self {
         let mut tools = allowed_tools
             .iter()

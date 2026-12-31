@@ -35,6 +35,8 @@ pub struct Header {
     pub config_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane_review: Option<bool>,
     pub wire_version: u16,
     pub log_version: u16,
     pub procedure_version: u16,
@@ -48,6 +50,7 @@ impl Header {
             destination,
             config_id,
             owner_node: None,
+            lane_review: None,
             wire_version: VERSION,
             log_version: VERSION,
             procedure_version: VERSION,

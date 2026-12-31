@@ -1988,6 +1988,7 @@ async fn check_capped_setup(failure: Option<&str>) {
             let candidate = Candidate {
                 restart: RestartHold::new(&shared),
                 planned_resume: None,
+                lane_review: None,
                 channel: ReadyChannel {
                     root: root.path().to_owned(),
                     gate: gate.clone(),
@@ -3090,6 +3091,7 @@ async fn prepare_again(
     let candidate = Candidate {
         restart: RestartHold::new(shared),
         planned_resume: None,
+        lane_review: None,
         channel: ReadyChannel {
             root: root.to_owned(),
             gate: gate.clone(),
@@ -4424,6 +4426,7 @@ async fn failed_start(
         candidate: Candidate {
             restart: RestartHold::new(&shared),
             planned_resume: None,
+            lane_review: None,
             channel: ReadyChannel {
                 root: root.to_owned(),
                 gate: gate.clone(),
