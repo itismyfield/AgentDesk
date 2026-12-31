@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::routines::action::checkpoint;
-use crate::services::routines::{builtin_check, check_window, run_diagnostics, trigger};
+use crate::services::routines::{check_window, run_diagnostics, trigger};
 
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
@@ -45,8 +45,13 @@ pub async fn execute_claimed_script_run(
     };
 
     let state = store.check_state(&claimed.routine_id).await?;
-    if has_runner && builtin_check::recognizes(&claimed.script_ref) {
-        let action = builtin_check::evaluate(&claimed.script_ref, &claimed.name, state).await;
+    if has_runner && crate::services::routines::builtin_check::recognizes(&claimed.script_ref) {
+        let action = crate::services::routines::builtin_check::evaluate(
+            &claimed.script_ref,
+            &claimed.name,
+            state,
+        )
+        .await;
         return finish_tick(claimed, action, None).await;
     }
     let mut script = if has_runner {
@@ -157,7 +162,7 @@ pub async fn execute_claimed_script_run(
                 Ok(items) => automation_inventory = items,
                 Err(error) => warn(error, "routine automation inventory provider failed"),
             }
-            match loader.inventory_refs(builtin_check::available()) {
+            match loader.inventory_refs(crate::services::routines::builtin_check::available()) {
                 Ok(script_refs) => merge_loaded_script_automation_inventory(
                     &mut automation_inventory,
                     script_refs,
@@ -219,13 +224,13 @@ pub(super) async fn fail_tick(
 ) -> Result<Option<RoutineRunOutcome>> {
     let wake = error.downcast_ref::<trigger::WakeFailure>();
     let public_reason = wake.map_or(ROUTINE_TICK_ERROR_PUBLIC_REASON, |e| e.0.as_str());
-    let result_json = json!({
+    let result_json = Some(json!({
         "error": public_reason,
         "reason": wake.map(|_| public_reason),
         "diagnostic_class": public_reason,
         "script_ref": claimed.script_ref,
-    });
-    if error.is::<builtin_check::Unresponsive>() || wake.is_some_and(|failure| failure.1) {
+    }));
+    if wake.is_some_and(|trigger::WakeFailure(_, timed_out)| *timed_out) {
         tracing::warn!(
             routine_run_id = %claimed.run_id,
             routine_script = %claimed.script_ref,
@@ -244,7 +249,7 @@ pub(super) async fn fail_tick(
         .fail_claimed_run(
             &claimed.run_id,
             public_reason,
-            Some(result_json.clone()),
+            result_json.clone(),
             pause_on_terminal_failure,
             None,
             None,
@@ -256,8 +261,13 @@ pub(super) async fn fail_tick(
         CloseOutcome::Closed => {}
     }
     Ok(Some(RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: claimed.routine_id,
+        script_ref: claimed.script_ref,
+        action: "error".to_string(),
+        status: "failed".to_string(),
+        result_json,
         error: Some(public_reason.to_owned()),
-        ..outcome(&claimed, "error", "failed", result_json)
     }))
 }
 

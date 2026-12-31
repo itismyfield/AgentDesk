@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::{
     RoutineAction,
     execution_mode::PROMPT,
-    trigger::{CHECK_OUTPUT_LIMIT, CHECK_TIMEOUT, capture},
+    trigger::{CHECK_OUTPUT_LIMIT, CHECK_TIMEOUT, WakeFailure, capture},
 };
 
 const WEB: &str = "builtin/watch-web";
@@ -200,14 +200,14 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(super) struct Unresponsive(&'static str);
+fn unresponsive(reason: &str) -> WakeFailure {
+    WakeFailure(reason.into(), true)
+}
 
 fn web_error(error: reqwest::Error) -> anyhow::Error {
     match error {
-        e if e.is_timeout() => Unresponsive(WEB_TIMEOUT).into(),
-        e if e.is_connect() => Unresponsive(WEB_OPEN_ERROR).into(),
+        e if e.is_timeout() => unresponsive(WEB_TIMEOUT).into(),
+        e if e.is_connect() => unresponsive(WEB_OPEN_ERROR).into(),
         _ => anyhow!(WEB_OPEN_ERROR),
     }
 }
@@ -219,11 +219,11 @@ async fn fetch_web(mut url: Url) -> Result<Response> {
         let addresses: Vec<_> = tokio::net::lookup_host(target)
             .await
             .map_err(|e| match e.kind() {
-                std::io::ErrorKind::TimedOut => Unresponsive(WEB_TIMEOUT),
-                _ => Unresponsive(WEB_OPEN_ERROR),
+                std::io::ErrorKind::TimedOut => unresponsive(WEB_TIMEOUT),
+                _ => unresponsive(WEB_OPEN_ERROR),
             })?
             .collect();
-        ensure!(!addresses.is_empty(), Unresponsive(WEB_OPEN_ERROR));
+        ensure!(!addresses.is_empty(), unresponsive(WEB_OPEN_ERROR));
         ensure!(addresses.iter().all(|a| public(a.ip())), WEB_PRIVATE);
         let client = Client::builder()
             .no_proxy()
@@ -276,7 +276,7 @@ async fn read_web(
         Ok((status.as_u16(), content))
     })
     .await
-    .map_err(|_| Unresponsive(WEB_TIMEOUT))?
+    .map_err(|_| unresponsive(WEB_TIMEOUT))?
 }
 
 pub(super) async fn evaluate(script: &str, name: &str, state: Value) -> Result<RoutineAction> {
@@ -294,7 +294,7 @@ async fn evaluate_with_fetch(
         return RoutineAction::validate(json!({"action": "agent", "prompt": prompt_text(input)?}));
     }
     let capture_error = |reason: &'static str| match reason {
-        "timeout" => anyhow!(Unresponsive(reason)),
+        "timeout" => anyhow!(unresponsive(WEB_TIMEOUT)),
         _ => anyhow!(reason),
     };
     let mut checkpoint = None;
@@ -425,20 +425,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn web_watch_registration_distinguishes_failures_without_leaking_secrets() {
-        let url = "https://example.org/?key=private-query";
+    async fn stalled_web_watch_is_an_expected_failure() {
         let stalled =
             reqwest::Body::wrap_stream(futures::stream::pending::<std::io::Result<Vec<u8>>>());
-        let state = json!({"check_input":{"url":url,"expect":{"contains":"x"}}});
-        let timeout = evaluate_with_fetch(WEB, "감시", state.clone(), page(200, stalled))
+        let state = json!({"check_input":{"url":"https://example.org/","expect":{"contains":"x"}}});
+        let error = evaluate_with_fetch(WEB, "감시", state, page(200, stalled))
             .await
             .unwrap_err();
-        assert!(timeout.is::<Unresponsive>());
-        assert_eq!(timeout.to_string(), WEB_TIMEOUT);
-        let rejected = evaluate_with_fetch(WEB, "감시", state, page(403, "private-body"))
-            .await
-            .unwrap_err();
-        assert!(!rejected.is::<Unresponsive>());
+        assert!(
+            error
+                .downcast_ref::<crate::services::routines::trigger::WakeFailure>()
+                .is_some_and(|e| e.1)
+        );
+        assert_eq!(error.to_string(), WEB_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn web_watch_registration_distinguishes_failures_without_leaking_secrets() {
+        let url = "https://example.org/?key=private-query";
         let stalled =
             reqwest::Body::wrap_stream(futures::stream::pending::<std::io::Result<Vec<u8>>>());
         let too_large = chunks(vec![b'x'; 2 * 1024 * 1024], vec![b'y']);
