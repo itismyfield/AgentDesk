@@ -3,6 +3,7 @@ import contextlib
 import copy
 import importlib
 import io
+import itertools
 import json
 from pathlib import Path
 import re
@@ -52,6 +53,52 @@ def lifecycle_fixture(channel, mid, provider, ids, prompt):
 
 
 class SwitchTests(unittest.TestCase):
+    def test_recall_waits_for_the_final_answer_after_progress(self):
+        for provider, prefix, gap in [('claude', '', '\n\n'), ('codex', 'S123 ', '')]:
+            with self.subTest(provider=provider):
+                self.assertEqual(self.recall_delivery(provider, prefix, gap), '23')
+
+    def test_recall_rejects_foreign_progress_and_duplicate_answers(self):
+        from tests import dev_instance_switch as switch
+        for fault, reason in [('reference', 'extra-reply'), ('other-turn', 'extra-reply'),
+                              ('unrecorded', 'turn-body-revision'), ('duplicate', 'duplicate-revision'),
+                              ('late', 'duplicate-revision')]:
+            with self.subTest(fault=fault), self.assertRaisesRegex(switch.Failure, reason):
+                self.recall_delivery('codex', '' if fault == 'other-turn' else 'S123 ', '', fault)
+
+    def recall_delivery(self, provider, prefix, gap, fault=None):
+        from tests import dev_instance_switch as switch
+        with mock.patch.object(switch.Switch, 'connect'), mock.patch.object(switch.driver, 'safe_absolute'):
+            probe = switch.Switch('fixture')
+        probe.channel, probe.bots = '10', {'driver': '11', 'claude': '12', 'codex': '13'}
+        final = 'S123 decision next'
+        progress = final if fault == 'duplicate' else prefix + 'checking'
+
+        def reply(mid, text, ref=None):
+            return dict(channel_id='10', id=mid, author=dict(id=probe.bots[provider], bot=True),
+                        message_reference=dict(message_id=ref), content=text, timestamp='2026-01-01T00:00:00Z')
+
+        first = reply('21', progress, '19' if fault == 'reference' else '20')
+        rows = [reply('23', final), first]
+        recorded = final if fault == 'unrecorded' else progress + gap + final
+        turns = [dict(turn_id='discord:10:20', channel_id='10', provider=provider, assistant_message=recorded)]
+        if fault == 'other-turn':
+            turns.append(dict(turn_id='discord:10:19', channel_id='10', provider=provider, assistant_message=progress))
+        probe.client = mock.Mock()
+        probe.client.send_prompt.return_value = '20'
+        probe.client.messages.side_effect = itertools.chain([[first]], itertools.repeat(rows))
+        probe.transcripts = lambda: turns
+        probe.mailbox = lambda owner: dict(channel_id='10', provider=owner)
+        with mock.patch.object(switch, 'last_message', None), mock.patch.object(switch.time, 'sleep'), \
+                switch.driver.load_assertions(probe.bots) as probe.relay:
+            probe.question('revision', provider, 'decision next', None, marker='S123', final_tokens=('decision', 'next'))
+            mid = probe.wait_answer('revision')
+            probe.proof('revision', provider)
+            if fault == 'late':
+                rows.append(reply('24', final))
+            probe.audit()
+            return mid
+
     def test_switch_prepare_seeds_claude_only_if_needed_for_standalone_stages(self):
         from tests import dev_instance_switch as switch
         for stage, warm, seed in [('idle', False, False), ('busy', False, True), ('busy', True, False),

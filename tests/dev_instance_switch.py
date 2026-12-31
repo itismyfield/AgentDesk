@@ -68,6 +68,8 @@ class Switch:
         self.sent = {}
         self.expected = {}
         self.answers = {}
+        self.final_tokens = {}
+        self.progress = {}
         self.commands = {}
         self.rows = {}
         self.times = {}
@@ -108,13 +110,21 @@ class Switch:
         box = self.mailbox(C)
         return box and str(box.get("active_user_message_id")) == msg and box.get("has_cancel_token")
 
-    def bound_session(self, provider, old=None):
+    def binding(self, provider):
         binding = self.get(f"agents/{self.channel}/session-evidence")
         require(binding["channel_id"] == self.channel and binding["agent_id"] == C
                 and binding["provider"] == provider, "selected-provider")
+        return binding
+
+    def bound_session(self, provider, old=None):
+        binding = self.binding(provider)
         sid = binding.get("raw_provider_session_id")
         if sid and sid != old and binding.get("session_key"):
             return sid, binding["session_key"]
+
+    def require_fresh(self, provider):
+        if self.binding(provider)["raw_provider_session_id"]:
+            raise Unobserved("previous-session")
 
     def session(self, provider, old=None):
         return until(lambda: self.bound_session(provider, old), "session-identity", 12)
@@ -126,12 +136,14 @@ class Switch:
         self.after = self.after or msg
         return msg
 
-    def question(self, name, provider, instruction, result, *, marker=None):
+    def question(self, name, provider, instruction, result, *, marker=None, final_tokens=None):
         marker = marker or "S" + word()
         prompt = f"Reply with the joined prefix 'S' + '{marker[1:]}' followed by {instruction}"
         msg = self.send(prompt)
         self.sent[name] = msg
         self.expected[marker] = (name, provider, result)
+        if final_tokens is not None:
+            self.final_tokens[name] = final_tokens
         return msg
 
     def answer_body(self, row):
@@ -201,6 +213,10 @@ class Switch:
                     print(f"answer {name} reply={row['id']} expected={provider} actual={role}", flush=True)
                     raise Failure("wrong-bot")
                 require(int(row["id"]) > int(self.sent[name]), "early-reply")
+                tokens = self.final_tokens.get(name)
+                if (tokens and body.count(marker) == 1 and not any(token in body for token in tokens)
+                        and (name not in self.answers or int(row["id"]) < int(self.answers[name]))):
+                    continue
                 if body.count(marker) != 1 or self.answers.get(name, row["id"]) != row["id"]:
                     if name in ("batch-a", "batch-end") and "batch-a" in self.sent:
                         self.batch_evidence("scan")
@@ -226,13 +242,18 @@ class Switch:
     def audit(self, *, required=(C, X)):
         self.scan()
         require(self.answers.keys() == self.sent.keys(), "missing-reply")
+        if self.final_tokens:
+            turns = self.transcripts()
+            for name in self.final_tokens:
+                self.verify_delivery(name, turns)
         for row in self.rows.values():
             if not self.relay.relay_body(row):
                 continue
             ref = (row.get("message_reference") or {}).get("message_id")
             if ref in self.sent.values():
                 names = [name for name, mid in self.sent.items() if mid == ref]
-                require(row["id"] in [self.answers[name] for name in names], "extra-reply")
+                require(any(row["id"] in (self.answers[name], self.progress.get(name)) for name in names),
+                        "extra-reply")
         for p in self.providers:
             box = self.mailbox(p)
             require((box is not None or p not in required) and not _mailbox_busy_reasons(box or {}), "not-drained")
@@ -256,6 +277,41 @@ class Switch:
             return self.answers.get(name)
         return until(check, "missing-" + name)
 
+    def verify_delivery(self, name, turns):
+        marker, provider = next((m, p) for m, (n, p, _) in self.expected.items() if n == name)
+        msg = self.sent[name]
+        turn = f"discord:{self.channel}:{msg}"
+        found = [t for t in turns if t["turn_id"] == turn]
+        require(len(found) == 1 and found[0]["provider"] == provider and found[0]["channel_id"] == self.channel,
+                "turn-owner-" + name)
+        start = int(msg)
+        end = min((int(mid) for mid in (*self.sent.values(), *self.commands) if int(mid) > start),
+                  default=float("inf"))
+        parts = []
+        for mid in sorted(self.rows, key=int):
+            row = self.rows[mid]
+            if not start < int(mid) < end or not (body := self.answer_body(row)):
+                continue
+            ref = (row.get("message_reference") or {}).get("message_id")
+            require(row["channel_id"] == self.channel and row["author"]["id"] == self.bots[provider]
+                    and ref in (None, msg), "extra-reply")
+            parts.append((mid, body.strip()))
+        require(1 <= len(parts) <= 2 and parts[-1][0] == self.answers[name], "extra-reply")
+        final = parts[-1][1]
+        require(final.count(marker) == 1 and all(token in final for token in self.final_tokens[name]),
+                "turn-body-" + name)
+        others = [t.get("assistant_message") or "" for t in turns if t["turn_id"] != turn]
+        pattern = r"\s*".join(re.escape(body) for _, body in parts)
+        require(re.fullmatch(pattern, found[0]["assistant_message"].strip())
+                and all(marker not in body for body in others), "turn-body-" + name)
+        if len(parts) == 2:
+            mid, progress = parts[0]
+            text = progress.removeprefix(marker).strip()
+            require(text and text != final.removeprefix(marker).strip()
+                    and not any(token in progress for token in self.final_tokens[name]), "duplicate-" + name)
+            require(all(progress not in body for body in others), "extra-reply")
+            self.progress[name] = mid
+
     def proof(self, name, provider, background=False, joined=None):
         global last_message
         last_message = self.sent[name]
@@ -265,6 +321,12 @@ class Switch:
             found = [r for r in turns if r["turn_id"] == turn]
             if not found:
                 return False
+            if name in self.final_tokens:
+                if not self.idle(provider):
+                    return False
+                self.scan()
+                self.verify_delivery(name, turns)
+                return True
             require(len(found) == 1 and found[0]["provider"] == provider and found[0]["channel_id"] == self.channel,
                     "turn-owner-" + name)
             for key in (name, joined) if joined else (name,):
@@ -487,7 +549,14 @@ class Switch:
         folder.mkdir(mode=0o700)
         return folder
 
-    def recall(self, source, target, report):
+    def recall(self, source, target, report, stage):
+        previous = None
+        if stage == RETURN:
+            self.select(target)
+            self.ask("previous", target, f"nothing. Remember our earlier task station_{word()}: "
+                     "prepare a northern station temperature report.", "")
+            previous = self.session(target)
+        self.select(source)
         bundle = "station_" + secrets.token_hex(12)
         folder = self.scratch(bundle)
         marks = [secrets.token_hex(12) for _ in range(10)]
@@ -525,28 +594,35 @@ class Switch:
                       f"Use a file editing tool to change just the comparison in the charging rule under {bundle}/ "
                       f"to include equality at its current threshold. Run python3 {bundle}/check.py once. "
                       "Report the actual failing case and exit status. Do not rerun or fix it. "
-                      f"Conclude with {answers[7]}. Do not repeat earlier markers.", None)
+                      f"Conclude with {answers[7]}. Do not repeat earlier markers.", None,
+                      final_tokens=(marks[3], marks[7]))
         mid = self.wait_answer("revision")
         self.proof("revision", source)
         revision = self.answer_body(self.rows[mid])
-        require(marks[3] in revision and marks[7] in revision, "decision-evidence")
         require(module.read_text() == original.replace(" < ", " <= ") and not check.read_bytes(),
                 "edit-evidence")
         self.choose(source, target)
+        if stage == FRESH:
+            self.require_fresh(target)
         questions = "\n".join(f"{n}. {q}" for n, (q, _) in enumerate(QUESTIONS, 1))
         self.question("recall", target,
                       f"ten short numbered answers for {bundle}, each with its exact marker. "
-                      f"Use only this chat and the edits under {bundle}/. No reruns or other sessions.\n{questions}", None)
+                      f"Use only this chat and the edits under {bundle}/. No reruns or other sessions.\n{questions}",
+                      None, final_tokens=())
         mid = self.wait_answer("recall")
         self.proof("recall", target)
         require(self.selected() == target, "wrong-selection")
+        if stage in (FRESH, RETURN):
+            current = self.session(target)
+            require(previous is None or current == previous, "return-session")
         body = self.answer_body(self.rows[mid]).strip()
         marker = next(m for m, (n, _, _) in self.expected.items() if n == "recall")
         require(body.startswith(marker), "recall-prefix")
         (report / "blind.json").write_text(json.dumps({
             "questions": questions, "response": body[len(marker):].strip(),
             "sha256": digest}, ensure_ascii=False))
-        evidence = {"bundle": bundle, "path_in_reply": module.name in revision,
+        evidence = {"bundle": bundle, "stage": stage, "progress": self.progress,
+                    "path_in_reply": module.name in revision,
                     "function_in_reply": marks[5] in revision, "turns": {}}
         for name, provider in (("revision", source), ("recall", target)):
             turn = f"discord:{self.channel}:{self.sent[name]}"
@@ -807,8 +883,11 @@ def one(instance, stage):
 
 
 DIRECTIONS = ((C, X), (X, G), (G, C), (C, G), (G, X), (X, C))
+FRESH = "e2-fresh-codex-claude"
+RETURN = "e2-return-claude-codex-claude"
 SCENARIOS = {f"{kind}-{a}-{b}": (a, b) for a, b in DIRECTIONS
              for kind in ("switch", "e2") if kind == "e2" or G in (a, b)}
+SCENARIOS.update({FRESH: (X, C), RETURN: (X, C)})
 SCENARIOS.update(e4=(C, X), e8=(C, X))
 QUESTIONS = (
     ("요청받은 보고서의 내용과 파일 형식은?", "충전 경보 이력 CSV {}"),
@@ -844,9 +923,12 @@ def cutover(instance, stage):
             original = probe.selected()
             require(probe.idle(original), "busy-parent")
             if stage.startswith("e2-"):
+                if stage == FRESH and original == target:
+                    probe.require_fresh(target)
                 report = root / "target/tmp/i12551-cutover" / probe.run["nonce"] / stage
                 report.mkdir(parents=True, mode=0o700)
-            probe.select(source)
+            else:
+                probe.select(source)
             phase = stage
             if stage == "e8":
                 probe.siblings()
@@ -854,7 +936,7 @@ def cutover(instance, stage):
                 if stage == "e4":
                     probe.late()
                 elif stage.startswith("e2-"):
-                    probe.recall(source, target, report)
+                    probe.recall(source, target, report, stage)
                 else:
                     probe.switch_once(source, target)
                 time.sleep(3)
