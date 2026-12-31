@@ -218,10 +218,14 @@ async fn persist_context_boundary_tx(
             }
             return Ok(());
         }
+        let auto_changed = crate::db::agents::clear_auto_assignment(&mut state);
         state["floor"] = prior.max(requested).into();
         state["floor_from_input"] = false.into();
         state["read"] = serde_json::Value::Null;
         address.put(&mut **tx, &state.to_string(), true).await?;
+        if auto_changed {
+            crate::db::agents::wake_auto_channel(&mut **tx, channel).await?;
+        }
     }
     if FRESH_CHANNEL
         .try_with(|id| id == channel_id)

@@ -489,6 +489,7 @@ pub(super) async fn handle_text_message(
             owner,
             recorded: recorded_candidate,
             headless: false,
+            auto_conversation: !turn_kind.is_background_trigger(),
             compact: false,
             opening: false,
         };
@@ -912,6 +913,7 @@ pub(super) struct TurnStart<'a> {
     pub owner: Option<OwnerTurn>,
     pub recorded: Option<agy_recorded::Candidate>,
     pub headless: bool,
+    pub auto_conversation: bool,
     pub compact: bool,
     pub opening: bool,
 }
@@ -1274,8 +1276,33 @@ impl TurnStart<'_> {
             session.session_id.is_some(),
             session.prep_started.elapsed().as_millis()
         );
-        let launch = models::launch::turn_launch_settings(shared, channel, role).await;
-        let defaults = launch.model_and_effort(provider).await;
+        let automatic = if self.auto_conversation && !self.opening && session.project.is_none() {
+            match models::launch::auto_assignment_defaults(
+                shared.pg_pool.as_ref(),
+                channel,
+                provider,
+            )
+            .await
+            {
+                Ok(assignment) => assignment,
+                Err(error) => {
+                    return self
+                        .refuse_preparation(Unprepared::Retry(error.to_string()))
+                        .await;
+                }
+            }
+        } else {
+            None
+        };
+        let defaults = match automatic {
+            Some(assignment) => assignment,
+            None => {
+                models::launch::turn_launch_settings(shared, channel, role)
+                    .await
+                    .model_and_effort(provider)
+                    .await
+            }
+        };
         let (model, effort) = match &session.project {
             Some(stage) => stage.launch_settings(defaults),
             None => defaults,

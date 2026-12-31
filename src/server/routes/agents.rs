@@ -200,6 +200,7 @@ pub async fn start_agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
     principal: Option<Extension<crate::api_caller_observability::RequestPrincipal>>,
+    dashboard: Option<Extension<crate::api_caller_observability::DashboardAction>>,
     body: Result<Json<StartAgentTurnBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>, Reply> {
     let Json(body) = body.map_err(|error| fail(StatusCode::BAD_REQUEST, error.body_text()))?;
@@ -221,7 +222,11 @@ pub async fn start_agent_turn(
             }
         });
     let invalid_target = |_: &Reply| not_echoed(0, "invalid_target_or_metadata");
-    let metadata = metadata.inspect_err(invalid_target)?;
+    let mut metadata = metadata.inspect_err(invalid_target)?;
+    if let Some(fields) = metadata.as_mut().and_then(Value::as_object_mut) {
+        fields.remove("auto_conversation");
+        fields.remove("auto_conversation_text");
+    }
     if let Some(refused) = refuse_decision_source(body.source.as_deref(), metadata.as_ref()) {
         return Err(refused);
     }
@@ -275,14 +280,47 @@ pub async fn start_agent_turn(
     .await
     .inspect_err(invalid_target)?;
     let channel_id_num = target.channel_id;
-    if let Some(response) = super::agents_turn_target::check_http_start(
-        &mut target,
-        metadata.as_ref(),
-        &id,
-        channel_override,
-    )
-    .await
-    {
+    let logical_channel = target.logical_channel();
+    let automatic = provider_override.is_none()
+        && (dashboard.is_some()
+            || principal
+                .as_ref()
+                .is_some_and(|p| p.0.auth_strength != AuthStrength::None))
+        && crate::services::chat::models::auto::ordinary_api_source(
+            body.source.as_deref(),
+            metadata.as_ref(),
+        );
+    let (auto_mode, existing_assignment) = if automatic {
+        crate::db::agents::auto_channel_status(pool, channel_id_num, logical_channel)
+            .await
+            .map_err(|_| {
+                fail(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "automatic channel state unavailable",
+                )
+            })?
+    } else {
+        (false, None)
+    };
+    let pick_before_start = auto_mode && !body.new_session;
+    let precheck = if pick_before_start {
+        super::agents_turn_target::check_http_start_permission(
+            &mut target,
+            metadata.as_ref(),
+            &id,
+            channel_override,
+        )
+        .await
+    } else {
+        super::agents_turn_target::check_http_start(
+            &mut target,
+            metadata.as_ref(),
+            &id,
+            channel_override,
+        )
+        .await
+    };
+    if let Some(response) = precheck {
         not_echoed(channel_id_num, "invalid_target_or_metadata");
         return Err(response);
     }
@@ -295,6 +333,12 @@ pub async fn start_agent_turn(
         ));
     };
 
+    if auto_mode || existing_assignment.is_some() {
+        let share_text = dashboard.is_some();
+        let fields = metadata.get_or_insert_with(|| json!({}));
+        fields["auto_conversation"] = true.into();
+        fields["auto_conversation_text"] = share_text.into();
+    }
     let origin = metadata_origin_id(metadata.as_ref());
     let caller = principal
         .and_then(|Extension(principal)| principal.claimed_agent_id)
@@ -313,13 +357,6 @@ pub async fn start_agent_turn(
         notified_reasons: Default::default(),
         round: uuid::Uuid::new_v4(),
     });
-    let start = target
-        .prepare_http_start(registry, body.source, metadata)
-        .await
-        .map_err(|error| {
-            not_echoed(channel_id_num, "runtime_unavailable");
-            start_error(error)
-        })?;
     let success = |turn_id: String, status: &str, cleared: bool| {
         let mut response = json!({"ok":true, "turn_id":turn_id, "status":status, "channel_id":channel_id_num.to_string()});
         if cleared {
@@ -334,22 +371,77 @@ pub async fn start_agent_turn(
             Json(json!({"ok": false, "error": error, "retryable": true})),
         )
     };
-    let _origin_guard = if let Some(origin) = origin {
-        let guard = rotation::STARTS
-            .lock_for(&format!("{channel_id_num}:{origin}"))
-            .lock_owned()
-            .await;
-        let previous = start
-            .previous(pool, &origin)
-            .await
-            .map_err(retryable_error)?;
-        if let Some((turn_id, status)) = previous {
-            return success(turn_id, status, false);
-        }
-        Some(guard)
+    let _origin_guard = if let Some(origin) = origin.as_deref() {
+        Some(
+            rotation::STARTS
+                .lock_for(&format!("{channel_id_num}:{origin}"))
+                .lock_owned()
+                .await,
+        )
     } else {
         None
     };
+    let mut already_accepted = false;
+    if pick_before_start && let Some(origin) = origin.as_deref() {
+        use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
+        let channels = [
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+            ProviderKind::Antigravity,
+        ]
+        .map(|provider| OriginChannel {
+            provider: provider.as_str().into(),
+            channel_id: channel_id_num,
+        });
+        match lookup(pool, &id, origin, &channels)
+            .await
+            .map_err(retryable_error)?
+        {
+            Some(InputResult::Terminal(receipt) | InputResult::Retained(receipt)) => {
+                return success(receipt.turn_id, "started", false);
+            }
+            Some(InputResult::Running { execution_id, .. }) => {
+                return success(execution_id, "started", false);
+            }
+            Some(InputResult::Accepted { .. }) => already_accepted = true,
+            None => {}
+        }
+    }
+    let selected_early = pick_before_start && !already_accepted;
+    let mut start = if selected_early {
+        super::agents_turn_target::prepare_automatic_http_start(
+            pool,
+            registry,
+            &id,
+            channel_id_num,
+            prompt,
+            (body.source.clone(), metadata.clone()),
+        )
+        .await
+        .map_err(|(status, error)| fail(status, error))?
+    } else {
+        target
+            .prepare_http_start(registry, body.source.clone(), metadata.clone())
+            .await
+            .map_err(|error| {
+                not_echoed(channel_id_num, "runtime_unavailable");
+                start_error(error)
+            })?
+    };
+    if let Some(origin) = origin.as_deref() {
+        if let Some((turn_id, status)) = start
+            .previous(pool, origin)
+            .await
+            .map_err(retryable_error)?
+        {
+            return success(turn_id, status, false);
+        }
+        if already_accepted {
+            return Err(retryable_error(
+                "기존 요청의 접수를 확인하고 있어요. 같은 번호로 다시 확인해 주세요.".into(),
+            ));
+        }
+    }
     if let Some(rotation) = rotation {
         let held = start.hold().await.is_some();
         if rotation.defer(pool, held).await.map_err(retryable_error)? {
@@ -365,6 +457,23 @@ pub async fn start_agent_turn(
                 })),
             ));
         }
+    }
+    if automatic
+        && body.new_session
+        && crate::db::agents::auto_channel_mode(pool, channel_id_num, logical_channel)
+            .await
+            .map_err(|error| retryable_error(error.to_string()))?
+    {
+        start = super::agents_turn_target::prepare_automatic_http_start(
+            pool,
+            registry,
+            &id,
+            channel_id_num,
+            prompt,
+            (body.source.clone(), metadata.clone()),
+        )
+        .await
+        .map_err(|(status, error)| fail(status, error))?;
     }
     match Box::pin(start.start(prompt.to_string())).await {
         Ok(outcome) => {

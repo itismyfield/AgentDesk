@@ -58,7 +58,7 @@ impl Rotation {
             Some(channel.as_str()),
         );
         let input = (self.source.clone(), self.metadata.clone());
-        let start = match prepare_start(pool, registry, target, input).await {
+        let mut start = match prepare_start(pool, registry, target, input).await {
             Ok(start) => start,
             Err((status, error)) if status.is_client_error() => {
                 return Ok(failed(error, self.attempts + 1));
@@ -91,6 +91,41 @@ impl Rotation {
         }
         if !patch(pool, &scope, json!({"cleared": true})).await? {
             return Ok(Step::Done);
+        }
+        if self.provider.is_none()
+            && self
+                .metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata["auto_conversation"] == true)
+            && crate::services::chat::models::auto::ordinary_api_source(
+                self.source.as_deref(),
+                self.metadata.as_ref(),
+            )
+        {
+            let target = super::super::resolve_agent_turn_target(
+                pool,
+                Some(registry),
+                &self.agent,
+                None,
+                Some(&channel),
+            )
+            .await
+            .map_err(|(_, body)| body.0.to_string())?;
+            if crate::db::agents::auto_channel_mode(pool, self.channel_id, target.logical_channel())
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                start = super::super::prepare_automatic_http_start(
+                    pool,
+                    registry,
+                    &self.agent,
+                    self.channel_id,
+                    &self.prompt,
+                    (self.source.clone(), self.metadata.clone()),
+                )
+                .await
+                .map_err(|(_, error)| error)?;
+            }
         }
         Ok(match Box::pin(start.start(self.prompt.clone())).await {
             Ok(_) => Step::Done,

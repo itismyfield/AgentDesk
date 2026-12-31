@@ -124,6 +124,60 @@ pub struct StatusSummary {
     pub environment: String,
 }
 
+fn auto_selection_reason(reason: &str) -> &'static str {
+    match reason {
+        "selected:하" => "난이도 하에 맞게 골랐어요.",
+        "selected:중" => "난이도 중에 맞게 골랐어요.",
+        "selected:상" => "난이도 상에 맞게 골랐어요.",
+        "selected:극상" => "난이도 극상에 맞게 골랐어요.",
+        "selected" => "난이도와 사용 가능한 모델에 맞게 골랐어요.",
+        "unavailable" => "판정을 사용할 수 없어 평소 모델로 시작했어요.",
+        "deadline" | "expired" => "판정 시간이 지나 평소 모델로 시작했어요.",
+        "no_candidates" => "사용 가능한 후보가 없어 평소 모델로 시작했어요.",
+        "no_decision" => "판정 답이 없어 평소 모델로 시작했어요.",
+        "no_assignment" => "배정 규칙의 답이 없어 평소 모델로 시작했어요.",
+        _ => "선택 이유를 확인하지 못했어요.",
+    }
+}
+
+async fn model_selection_status(pool: Option<&sqlx::PgPool>, channel: ChannelId) -> String {
+    let Some(pool) = pool else {
+        return "모델 선택 방식 · 수동".into();
+    };
+    let parent = crate::services::chat::session_runtime::known_thread_parent(channel)
+        .unwrap_or(channel.get());
+    let Ok((enabled, assignment)) =
+        crate::db::agents::auto_channel_status(pool, channel.get(), parent).await
+    else {
+        return "모델 선택 방식 · 확인 불가".into();
+    };
+    let mode = match (enabled, assignment.is_some()) {
+        (true, _) => "오토",
+        (false, true) => "수동 (다음 새 대화부터)",
+        (false, false) => "수동",
+    };
+    let mut text = format!("모델 선택 방식 · {mode}");
+    if let Some(assignment) = assignment {
+        let display = |value: &str| {
+            if value.trim().is_empty() || value.eq_ignore_ascii_case("default") {
+                "기본값".to_owned()
+            } else {
+                truncate_chars(value, 50)
+            }
+        };
+        text.push_str(&format!(
+            "\n오토 선택 · {} {} · {}\n고른 이유 · {}",
+            assignment.provider.display_name(),
+            display(&assignment.model),
+            display(&assignment.effort),
+            auto_selection_reason(&assignment.reason),
+        ));
+    } else if enabled {
+        text.push_str(" · 확정된 오토 선택 없음");
+    }
+    text
+}
+
 pub async fn build_status_report(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -244,8 +298,9 @@ pub async fn build_status_report(
     } else {
         missing.into()
     };
+    let selection = model_selection_status(shared.pg_pool.as_ref(), channel_id).await;
     let environment = format!(
-        "AI {} {}\n작업 폴더 {}",
+        "AI {} {}\n작업 폴더 {}\n{selection}",
         provider.display_name(),
         truncate_chars(&format!("{display}{effort}"), 50),
         truncate_chars(folder, 36)
@@ -290,6 +345,7 @@ pub async fn build_status_report(
 - owner: {owner}
 - queue: interventions `{}`, uploads `{}`
 - history: items `{}`, cleared `{cleared}`
+{selection}
 ",
         shared.token_hash,
         count(queued_count),

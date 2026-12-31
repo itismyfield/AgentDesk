@@ -3,6 +3,26 @@ use axum::{Json, Router, routing::post};
 use serde_json::Value;
 
 const MESSAGES: &[(&str, bool)] = &[
+    ("비밀번호가 abcd 야", false),
+    ("비밀번호를 1234 로 바꿔줘", false),
+    ("비밀 번호는 abcd", false),
+    ("비번은 abcd", false),
+    ("비번이 1234", false),
+    ("암호: abcd", false),
+    ("암호를 1234", false),
+    ("패스워드는 abcd", false),
+    ("패스워드가 1234", false),
+    ("pw는 abcd", false),
+    ("pw가 1234", false),
+    ("pw: abcd", false),
+    ("DB_PW = 1234", false),
+    ("비번\n1234", false),
+    ("암호는 'abcd'", false),
+    ("액세스 키: abcd", false),
+    ("인증 키=1234", false),
+    ("token=abcd", false),
+    ("API_KEY = 1234", false),
+    ("private-marker DB_PW=abcd", false),
     ("pw는 hunter2x 야", false),
     ("pw가 hunter2x 인데 접속이 안 돼", false),
     ("DB pw를 hunter2x 로 바꿔줘", false),
@@ -57,6 +77,10 @@ const MESSAGES: &[(&str, bool)] = &[
     ("https://discord.com/api/webhooks/12345/samplehook", false),
     ("토큰은 3만 개를 썼고", true),
     ("암호는 저장하지 않습니다", true),
+    ("암호를 저장하나요?", true),
+    ("암호는 저장되나요?", true),
+    ("토큰 갱신 방법 알려 줘", true),
+    ("비밀번호 저장 위치 알려 줘", true),
     ("- key: channel_id 를 씁니다", true),
     ("auth: 실패한 이유", true),
     ("bypass 변경 abc123 의 author 확인", true),
@@ -77,7 +101,14 @@ async fn answer(Json(body): Json<Value>) -> Json<Value> {
     let key: &str = if options.contains_key("하") {
         assert_eq!(options.len(), 4);
         let context: Value = serde_json::from_str(text).unwrap();
-        assert!(context["채널"].is_string());
+        assert!(matches!(
+            context["채널"].as_str(),
+            Some("개발·업무" | "개인·생활")
+        ));
+        assert_eq!(
+            context.as_object().unwrap().len(),
+            1 + usize::from(context.get("첫 글").is_some())
+        );
         if let Some(message) = context.get("첫 글") {
             assert!(
                 MESSAGES
@@ -147,8 +178,60 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
     let choices = super::super::with_test_claude_catalog_sources(
         file,
         dir.path().join("observations"),
-        || candidates(ChannelId::new(1), &[ProviderKind::Claude]),
+        || {
+            candidates(
+                ChannelId::new(1),
+                &[
+                    ProviderKind::Claude,
+                    ProviderKind::Unsupported("dot".into()),
+                ],
+            )
+        },
     );
+    #[cfg(unix)]
+    {
+        let script = r#"import json, sys
+assert sys.argv[1:] == ["chat", "중"]
+request = json.load(sys.stdin)
+assert set(request) == {"task", "candidates"}
+assert request["task"] is None
+assert "private" + "-marker" not in json.dumps(request)
+assert request["candidates"]
+print(json.dumps(request["candidates"][0]))"#;
+        let command = ["python3", "-c", script].map(str::to_owned);
+        for (agent, input) in [
+            ("family", "private-marker"),
+            ("ch-work", "private-marker 비밀번호가 abcd 야"),
+            ("ch-work", "private-marker 패스워드가 1234 야"),
+        ] {
+            let (level, task) = difficulty(&gate, agent, input).await.unwrap();
+            assert_eq!(level, "중");
+            assert!(task.is_none());
+            let result = assign(
+                &gate,
+                &command,
+                &level,
+                task.as_deref(),
+                choices.clone(),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, choices[0]);
+        }
+    }
+    assert!(matches!(
+        choose_until(
+            ChannelId::new(1),
+            "ch-work",
+            "private-marker",
+            &ProviderKind::Claude,
+            &[ProviderKind::Claude],
+            Instant::now(),
+        )
+        .await,
+        Err(Fallback::Deadline)
+    ));
     let result = assign(
         &gate,
         &[],
@@ -189,5 +272,19 @@ print(json.dumps(choice))"#;
         )
         .await;
         assert_eq!(result, (mode == "offered").then(|| choices[0].clone()));
+    }
+}
+
+#[test]
+fn ordinary_automatic_conversation_excludes_background_and_explicit_sources() {
+    for source in [None, Some("api"), Some("dashboard"), Some("mobile")] {
+        assert!(ordinary_api_source(source, None));
+        for key in ["routine_id", "project_id", "delegation", "voice_call_id"] {
+            let metadata = json!({(key): "fixture", "auto_conversation": true});
+            assert!(!ordinary_api_source(source, Some(&metadata)));
+        }
+    }
+    for source in ["routine", "project", "delegation", "voice", "recovery"] {
+        assert!(!ordinary_api_source(Some(source), None));
     }
 }

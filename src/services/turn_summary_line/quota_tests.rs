@@ -791,7 +791,7 @@ fn default_claude_fills_windows_from_usage_whose_weekly_reset_matches_the_sessio
 
 #[test]
 fn antigravity_footer_requires_both_account_witnesses_and_the_used_model_group() {
-    use super::antigravity::Sample;
+    use super::antigravity::{Sample, has_capacity};
     use crate::services::turn_summary_line::{Footer, Outcome, render};
     use chrono::Duration;
 
@@ -805,6 +805,40 @@ fn antigravity_footer_requires_both_account_witnesses_and_the_used_model_group()
     ];
     let account = "provider-account-a";
     let sample = Sample::observed(Some(account), Some(&buckets), observed).unwrap();
+    assert!(has_capacity(
+        sample
+            .for_prompt(Some(account), Some("gemini-3.8-pro"), observed)
+            .unwrap(),
+        80,
+    ));
+    assert!(!has_capacity(
+        sample
+            .for_prompt(Some(account), Some("claude-sonnet-4-6"), observed)
+            .unwrap(),
+        80,
+    ));
+    let partial = Sample::observed(Some(account), Some(&buckets[..1]), observed).unwrap();
+    assert!(!has_capacity(
+        partial
+            .for_prompt(Some(account), Some("gemini-3.8-pro"), observed)
+            .unwrap(),
+        100,
+    ));
+    let mut exhausted = buckets.clone();
+    exhausted[0]["used"] = json!(100);
+    let exhausted = Sample::observed(Some(account), Some(&exhausted), observed).unwrap();
+    assert!(!has_capacity(
+        exhausted
+            .for_prompt(Some(account), Some("gemini-3.8-pro"), observed)
+            .unwrap(),
+        100,
+    ));
+    assert!(has_capacity(
+        exhausted
+            .for_prompt(Some(account), Some("gpt-5.3"), observed)
+            .unwrap(),
+        100,
+    ));
     let footer = |outcome, model, now| {
         render(
             outcome,

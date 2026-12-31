@@ -451,6 +451,7 @@ async fn unread_after_switch(config_change: bool) -> anyhow::Result<()> {
         owner: None,
         recorded: None,
         headless: false,
+        auto_conversation: false,
         compact: false,
         opening: false,
     };

@@ -74,6 +74,34 @@ pub fn for_prompt(
         .for_prompt(account, model_id, now)
 }
 
+pub(super) fn has_capacity(quota: Quota, danger: u64) -> bool {
+    [quota.five_hour, quota.seven_day]
+        .into_iter()
+        .all(|window| {
+            window.is_some_and(|window| !window.exhausted && u64::from(window.percent) < danger)
+        })
+}
+
+pub fn model_has_capacity(model: &str, danger: u64, now: DateTime<Utc>) -> bool {
+    let profile = crate::services::provider_auth_profile::DEFAULT_PROFILE_ID;
+    for_prompt(Some(profile), Some(model), now).is_some_and(|quota| has_capacity(quota, danger))
+}
+
+pub fn any_model_has_capacity(danger: u64, now: DateTime<Utc>) -> bool {
+    let Ok(cache) = CACHE.try_read() else {
+        return false;
+    };
+    let Some(sample) = &cache.antigravity else {
+        return false;
+    };
+    sample.account == crate::services::provider_auth_profile::DEFAULT_PROFILE_ID
+        && fresh(sample.fetched, now)
+        && [sample.gemini, sample.third_party]
+            .into_iter()
+            .filter_map(|quota| quota.current(now))
+            .any(|quota| has_capacity(quota, danger))
+}
+
 pub async fn for_recorded_prompt(pool: &sqlx::PgPool, model_id: Option<&str>) -> Option<Quota> {
     let model_id = model_id?;
     let profile = crate::services::provider_auth_profile::DEFAULT_PROFILE_ID;

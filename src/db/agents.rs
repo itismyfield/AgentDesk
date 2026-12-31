@@ -1,280 +1,26 @@
-use std::collections::BTreeMap;
-
 use anyhow::Result;
-use sqlx::{PgConnection, PgPool, Postgres, Row as SqlxRow, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
-use crate::db::normalized_opt;
 use crate::domain::provider::ProviderKind;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AgentChannelBindings {
-    pub selected: Option<ProviderKind>,
-    pub previous: Option<ProviderKind>,
-    pub provider: Option<String>,
-    pub provider_channels: BTreeMap<String, String>,
-    pub discord_channel_id: Option<String>,
-    pub discord_channel_alt: Option<String>,
-    pub discord_channel_cc: Option<String>,
-    pub discord_channel_cdx: Option<String>,
-}
-
-impl AgentChannelBindings {
-    pub(crate) fn configured_provider_kind(&self) -> Option<ProviderKind> {
-        self.provider.as_deref().and_then(ProviderKind::from_str)
-    }
-
-    pub(crate) fn retired_provider(&self) -> Option<&'static str> {
-        self.provider
-            .as_deref()
-            .and_then(crate::domain::provider::retired_provider_id)
-    }
-
-    fn mapped_channels(&self) -> impl Iterator<Item = (ProviderKind, &str)> {
-        self.provider_channels.iter().filter_map(|(key, value)| {
-            let kind = ProviderKind::from_str(key).filter(ProviderKind::is_supported)?;
-            let channel = value.trim();
-            (!channel.is_empty()).then_some((kind, channel))
-        })
-    }
-
-    pub fn provider_specific_channel(&self, provider: &ProviderKind) -> Option<String> {
-        if let Some((_, channel)) = self.mapped_channels().find(|(kind, _)| kind == provider) {
-            return Some(channel.to_owned());
-        }
-        match provider {
-            ProviderKind::Claude => self.claude_channel(),
-            ProviderKind::Codex => self.codex_channel(),
-            ProviderKind::Unsupported(_) => None,
-            other if self.configured_provider_kind().as_ref() == Some(other) => {
-                let explicit_claude = normalized_opt(self.discord_channel_cc.as_deref());
-                self.legacy_primary_channel()
-                    .filter(|primary| explicit_claude.as_ref() != Some(primary))
-            }
-            _ => None,
-        }
-    }
-
-    pub fn sole_channel(&self) -> Option<&str> {
-        let mut channels = self.channel_values();
-        let first = channels.next()?;
-        channels.all(|id| id == first).then_some(first)
-    }
-
-    pub fn bound_parent_channel(&self, provider: &ProviderKind) -> Option<String> {
-        if provider.is_supported()
-            && let Some(channel) = self.sole_channel()
-        {
-            return Some(channel.to_owned());
-        }
-        if self.resolved_primary_provider_kind().as_ref() == Some(provider) {
-            return self.primary_channel();
-        }
-        self.provider_specific_channel(provider)
-            .filter(|channel| {
-                self.provider_for_channel(|candidate| candidate == channel)
-                    .as_ref()
-                    == Some(provider)
-            })
-            .or_else(|| self.provider_channels.get(provider.as_str()).cloned())
-    }
-
-    pub fn selected_channel(&self, provider: Option<&str>) -> Option<String> {
-        match provider {
-            Some(name) => ProviderKind::from_str(name)
-                .filter(ProviderKind::is_supported)
-                .and_then(|kind| self.bound_parent_channel(&kind)),
-            None => self.primary_channel(),
-        }
-    }
-
-    pub fn channel_for_provider(&self, provider: Option<&str>) -> Option<String> {
-        match provider.and_then(ProviderKind::from_str) {
-            Some(kind) => self
-                .provider_specific_channel(&kind)
-                .or_else(|| self.legacy_primary_channel()),
-            _ => self.legacy_primary_channel(),
-        }
-    }
-
-    pub(super) fn channel_values(&self) -> impl Iterator<Item = &str> {
-        [
-            self.discord_channel_id.as_deref(),
-            self.discord_channel_alt.as_deref(),
-            self.discord_channel_cc.as_deref(),
-            self.discord_channel_cdx.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .filter(|channel| !channel.is_empty())
-        .chain(self.mapped_channels().map(|(_, channel)| channel))
-    }
-
-    pub fn binds_channel(&self, channel: &str) -> bool {
-        self.channel_values().any(|bound| bound == channel)
-    }
-
-    pub fn all_channels(&self) -> Vec<String> {
-        let mut channels = Vec::new();
-        for channel in self.channel_values() {
-            if !channels.iter().any(|prior| prior == channel) {
-                channels.push(channel.to_owned());
-            }
-        }
-        channels
-    }
-
-    fn claude_channel(&self) -> Option<String> {
-        normalized_opt(self.discord_channel_cc.as_deref())
-            .or_else(|| normalized_opt(self.discord_channel_id.as_deref()))
-    }
-
-    fn codex_channel(&self) -> Option<String> {
-        normalized_opt(self.discord_channel_cdx.as_deref())
-            .or_else(|| normalized_opt(self.discord_channel_alt.as_deref()))
-            .or_else(|| {
-                (self.configured_provider_kind() == Some(ProviderKind::Codex)
-                    && normalized_opt(self.discord_channel_cc.as_deref()).is_none())
-                .then(|| self.legacy_primary_channel())
-                .flatten()
-            })
-    }
-
-    fn legacy_primary_channel(&self) -> Option<String> {
-        normalized_opt(self.discord_channel_id.as_deref())
-            .or_else(|| normalized_opt(self.discord_channel_cc.as_deref()))
-    }
-
-    fn primary_provider_kind(&self) -> Option<ProviderKind> {
-        if self.retired_provider().is_some() {
-            return None;
-        }
-        self.configured_provider_kind()
-            .or_else(crate::config_live_reload::default_channel_provider)
-    }
-
-    pub fn sole_mapped_provider_kind(&self) -> Option<ProviderKind> {
-        let mut mapped = self.mapped_channels();
-        let (kind, channel) = mapped.next()?;
-        (mapped.next().is_none() && self.channel_values().all(|id| id == channel)).then_some(kind)
-    }
-
-    pub fn resolved_primary_provider_kind(&self) -> Option<ProviderKind> {
-        if let Some(selected) = self.previous.as_ref().or(self.selected.as_ref()) {
-            return Some(selected.clone());
-        }
-        if self.retired_provider().is_none()
-            && let Some(kind) = self.sole_mapped_provider_kind()
-        {
-            return Some(kind);
-        }
-        let configured = self.primary_provider_kind()?;
-        let counterparts = configured.preferred_counterparts();
-        std::iter::once(configured)
-            .chain(counterparts)
-            .find(|provider| self.provider_specific_channel(provider).is_some())
-    }
-
-    pub fn primary_channel(&self) -> Option<String> {
-        if self.selected.is_some() {
-            return self.sole_channel().map(str::to_owned);
-        }
-        self.resolved_primary_provider_kind()
-            .and_then(|provider| self.provider_specific_channel(&provider))
-            .or_else(|| self.legacy_primary_channel())
-            .or_else(|| self.codex_channel())
-    }
-
-    pub fn counter_model_channel(&self) -> Option<String> {
-        let provider = self.resolved_primary_provider_kind()?;
-        let primary_channel = self.provider_specific_channel(&provider)?;
-        provider
-            .preferred_counterparts()
-            .into_iter()
-            .find_map(|counterpart| self.provider_specific_channel(&counterpart))
-            .filter(|channel| channel != &primary_channel)
-    }
-
-    pub fn provider_for_request(
-        &self,
-        requested: Option<&ProviderKind>,
-        matches: impl Fn(&str) -> bool,
-    ) -> Option<ProviderKind> {
-        if let Some(requested) = requested.filter(|p| p.is_supported())
-            && self.sole_channel().is_some_and(&matches)
-        {
-            return Some(requested.clone());
-        }
-        self.provider_for_channel(matches)
-    }
-
-    pub fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind> {
-        if let Some(selected) = self.previous.as_ref().or(self.selected.as_ref())
-            && self.sole_channel().is_some_and(&matches)
-        {
-            return Some(selected.clone());
-        }
-        self.configured_provider_for_channel(matches)
-    }
-
-    pub fn configured_provider_for_channel(
-        &self,
-        matches: impl Fn(&str) -> bool,
-    ) -> Option<ProviderKind> {
-        let legacy = [
-            (ProviderKind::Claude, self.discord_channel_cc.as_deref()),
-            (ProviderKind::Codex, self.discord_channel_cdx.as_deref()),
-            (ProviderKind::Codex, self.discord_channel_alt.as_deref()),
-        ]
-        .into_iter()
-        .filter_map(|(kind, channel)| Some((kind, channel?.trim())));
-        let mut owner = None;
-        for (kind, channel) in legacy.chain(self.mapped_channels()) {
-            if !channel.is_empty() && matches(channel) {
-                if owner.as_ref().is_some_and(|prior| prior != &kind) {
-                    return None;
-                }
-                owner = Some(kind);
-            }
-        }
-        owner.or_else(|| {
-            self.discord_channel_id
-                .as_deref()
-                .filter(|c| matches(c.trim()))
-                .and_then(|_| self.primary_provider_kind())
-        })
-    }
-
-    pub fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
-        let configured: Option<serde_json::Value> = row.try_get("provider_channels")?;
-        let provider_channels = configured
-            .as_ref()
-            .and_then(serde_json::Value::as_object)
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| {
-                let channel = value.as_str()?.trim();
-                (!channel.is_empty()).then(|| (key.clone(), channel.to_owned()))
-            })
-            .collect();
-        let choice = |key: &str| {
-            row.try_get::<&str, _>(key)
-                .ok()
-                .and_then(ProviderKind::from_str)
-                .filter(ProviderKind::is_supported)
-        };
-        Ok(Self {
-            selected: choice("selected"),
-            previous: choice("previous_provider"),
-            provider_channels,
-            provider: row.try_get("provider")?,
-            discord_channel_id: row.try_get("discord_channel_id")?,
-            discord_channel_alt: row.try_get("discord_channel_alt")?,
-            discord_channel_cc: row.try_get("discord_channel_cc")?,
-            discord_channel_cdx: row.try_get("discord_channel_cdx")?,
-        })
-    }
-}
+mod auto_channel;
+mod channel_common;
+use auto_channel::manual_channel_mode;
+pub use auto_channel::{
+    AUTO_CHANNEL_WAKE, AutoClaim, AutoRecovery, ChannelAssignment,
+    auto_channel_after_failed_finish, auto_channel_assignment, auto_channel_mode,
+    auto_channel_status, auto_claim_active_on, claim_auto_channel, finish_auto_channel,
+    release_auto_channel_claim, set_auto_channel_mode,
+};
+pub(crate) use auto_channel::{clear_auto_assignment, wake_auto_channel};
+pub use channel_common::{
+    AgentChannelBindings, CHANNEL_AGENTS_SQL, channel_clear_floor, channel_history_floor,
+    channel_owners_on, channel_snapshot, load_agent_channel_bindings_on,
+    load_agent_channel_bindings_pg, load_all_agent_channel_bindings_pg,
+    resolve_agent_channel_for_provider_pg,
+};
+pub(crate) use channel_common::{agent_ai_join, discord_floor_at};
+use channel_common::{channel_provider, open_channel_session};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AgentChannelColumns {
@@ -429,7 +175,9 @@ pub async fn delete_agent_row_pg(
 
 #[cfg(test)]
 mod tests {
+    use super::channel_common::preserve_stored_floor;
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn only_a_first_input_floor_can_move_back_to_a_clear_request() {
@@ -572,6 +320,289 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn automatic_channel_assignment_is_fenced_by_manual_clear_and_expired_claim_pg()
+    -> Result<()> {
+        use crate::db::session_transcripts::{
+            RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
+        };
+        use ProviderKind::{Claude, Codex};
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        insert_agent_channels_for_tests(&pool, "auto-solo", Some("103"), None).await;
+        let assignment = |provider| ChannelAssignment {
+            provider,
+            model: "selected-model".into(),
+            effort: "medium".into(),
+            reason: "selected".into(),
+        };
+        assert!(!auto_channel_mode(&pool, 103, 103).await?);
+        set_auto_channel_mode(&pool, 103, 103, true).await?;
+        let (first, concurrent) = tokio::join!(
+            claim_auto_channel(&pool, 103, 103, &Claude, None),
+            claim_auto_channel(&pool, 103, 103, &Claude, None)
+        );
+        let (claim, clear_generation, agent_id) = match (first?, concurrent?) {
+            (
+                AutoClaim::Claimed {
+                    claim,
+                    clear_generation,
+                    agent_id,
+                    ..
+                },
+                AutoClaim::Pending,
+            )
+            | (
+                AutoClaim::Pending,
+                AutoClaim::Claimed {
+                    claim,
+                    clear_generation,
+                    agent_id,
+                    ..
+                },
+            ) => (claim, clear_generation, agent_id),
+            _ => panic!("exactly one caller must claim the conversation"),
+        };
+        assert!(auto_channel_assignment(&pool, 103).await?.is_none());
+        assert_eq!(
+            channel_ai(&pool, 103, 103, &Claude, Some(&Claude)).await?,
+            Claude
+        );
+        assert!(!auto_channel_mode(&pool, 103, 103).await?);
+        assert!(!finish_auto_channel(&pool, 103, 103, claim, &assignment(Codex)).await?);
+        assert!(matches!(
+            auto_channel_after_failed_finish(
+                &pool,
+                103,
+                103,
+                claim,
+                clear_generation,
+                &agent_id,
+                None
+            )
+            .await?,
+            AutoRecovery::Current
+        ));
+        assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Claude);
+        set_auto_channel_mode(&pool, 103, 103, true).await?;
+        let AutoClaim::Claimed {
+            claim,
+            clear_generation,
+            agent_id,
+            ..
+        } = claim_auto_channel(&pool, 103, 103, &Claude, None).await?
+        else {
+            panic!("manual mode must discard the claim")
+        };
+        release_auto_channel_claim(&pool, 103, 103, claim).await?;
+        let AutoClaim::Expired {
+            claim: recovery, ..
+        } = claim_auto_channel(&pool, 103, 103, &Claude, None).await?
+        else {
+            panic!("an abandoned claim must only admit fallback")
+        };
+        assert!(!finish_auto_channel(&pool, 103, 103, claim, &assignment(Codex)).await?);
+        assert!(matches!(
+            auto_channel_after_failed_finish(
+                &pool,
+                103,
+                103,
+                claim,
+                clear_generation,
+                &agent_id,
+                None
+            )
+            .await?,
+            AutoRecovery::Retry
+        ));
+        let fallback = ChannelAssignment {
+            reason: "deadline".into(),
+            ..assignment(Claude)
+        };
+        assert!(finish_auto_channel(&pool, 103, 103, recovery, &fallback).await?);
+        assert!(matches!(
+            auto_channel_after_failed_finish(&pool, 103, 103, claim, clear_generation, &agent_id, None).await?,
+            AutoRecovery::Assigned(saved) if saved == fallback
+        ));
+        let AutoClaim::Assigned(saved) = claim_auto_channel(&pool, 103, 103, &Codex, None).await?
+        else {
+            panic!("a later input must reuse the fallback")
+        };
+        assert_eq!(saved, fallback);
+        assert!(auto_channel_mode(&pool, 203, 103).await?);
+        let AutoClaim::Claimed { claim, .. } =
+            claim_auto_channel(&pool, 203, 103, &Claude, None).await?
+        else {
+            panic!("a new thread must choose independently")
+        };
+        assert!(finish_auto_channel(&pool, 203, 103, claim, &assignment(Codex)).await?);
+        assert_eq!(
+            auto_channel_assignment(&pool, 203).await?,
+            Some(assignment(Codex))
+        );
+        assert_eq!(auto_channel_assignment(&pool, 103).await?, Some(fallback));
+        record_recent_context_boundary(
+            Some(&pool),
+            "103",
+            &RecentContextBoundary {
+                kind: RecentContextBoundaryKind::Cleared,
+                previous_session: None,
+            },
+        )
+        .await?;
+        assert!(auto_channel_mode(&pool, 103, 103).await?);
+        assert!(auto_channel_assignment(&pool, 103).await?.is_none());
+        let floor = channel_clear_floor(&pool, 103, &channel_snapshot(&pool, 103).await?).await?;
+        assert!(matches!(
+            claim_auto_channel(&pool, 103, 103, &Claude, Some(floor)).await?,
+            AutoClaim::Stale
+        ));
+        let AutoClaim::Claimed {
+            claim,
+            clear_generation,
+            agent_id,
+            ..
+        } = claim_auto_channel(&pool, 103, 103, &Claude, Some(floor.saturating_add(1))).await?
+        else {
+            panic!("a new message must choose after clear")
+        };
+        record_recent_context_boundary(
+            Some(&pool),
+            "103",
+            &RecentContextBoundary {
+                kind: RecentContextBoundaryKind::Cleared,
+                previous_session: None,
+            },
+        )
+        .await?;
+        assert!(!finish_auto_channel(&pool, 103, 103, claim, &assignment(Codex)).await?);
+        set_auto_channel_mode(&pool, 103, 103, false).await?;
+        assert!(matches!(
+            auto_channel_after_failed_finish(
+                &pool,
+                103,
+                103,
+                claim,
+                clear_generation,
+                &agent_id,
+                None
+            )
+            .await?,
+            AutoRecovery::Stale
+        ));
+        assert_eq!(
+            auto_channel_status(&pool, 203, 103).await?,
+            (false, Some(assignment(Codex)))
+        );
+        assert!(set_auto_channel_mode(&pool, 203, 103, false).await?);
+        assert_eq!(auto_channel_status(&pool, 203, 103).await?, (false, None));
+        set_auto_channel_mode(&pool, 203, 103, true).await?;
+        let AutoClaim::Claimed {
+            claim,
+            clear_generation,
+            agent_id,
+            ..
+        } = claim_auto_channel(&pool, 203, 103, &Codex, None).await?
+        else {
+            panic!("new thread should admit its first decision")
+        };
+        sqlx::query(
+            "INSERT INTO sessions(session_key,provider,status,channel_id,raw_provider_session_id)
+            VALUES ('existing-auto-thread','codex','idle','203','existing-thread-native')",
+        )
+        .execute(&pool)
+        .await?;
+        assert!(!finish_auto_channel(&pool, 203, 103, claim, &assignment(Claude)).await?);
+        assert!(matches!(
+            auto_channel_after_failed_finish(
+                &pool,
+                203,
+                103,
+                claim,
+                clear_generation,
+                &agent_id,
+                None
+            )
+            .await?,
+            AutoRecovery::Current
+        ));
+        assert!(!auto_claim_active_on(&pool, &channel_snapshot(&pool, 203).await?).await?);
+        assert!(matches!(
+            claim_auto_channel(&pool, 203, 103, &Codex, None).await?,
+            AutoClaim::Manual
+        ));
+        assert_eq!(channel_ai(&pool, 203, 103, &Codex, None).await?, Codex);
+        assert!(auto_channel_assignment(&pool, 203).await?.is_none());
+        set_auto_channel_mode(&pool, 103, 103, true).await?;
+        sqlx::query(
+            "INSERT INTO intake_outbox (
+                target_instance_id, forwarded_by_instance_id, required_labels, channel_id, user_msg_id,
+                request_owner_id, user_text, turn_kind, agent_id, provider, status, attempt_no
+             ) VALUES ('test-worker','test-leader','[]'::jsonb,'103','queued-auto','test-user',
+                'queued request','standard','auto-solo','claude','pending',1)",
+        ).execute(&pool).await?;
+        assert!(matches!(
+            claim_auto_channel(&pool, 103, 103, &Claude, None).await?,
+            AutoClaim::Manual
+        ));
+        assert!(auto_channel_assignment(&pool, 103).await?.is_none());
+        record_recent_context_boundary(
+            Some(&pool),
+            "103",
+            &RecentContextBoundary {
+                kind: RecentContextBoundaryKind::Cleared,
+                previous_session: None,
+            },
+        )
+        .await?;
+        assert!(matches!(
+            claim_auto_channel(&pool, 103, 103, &Claude, None).await?,
+            AutoClaim::Claimed { .. }
+        ));
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fixed_channels_can_choose_models_but_cannot_change_company_automatically_pg()
+    -> Result<()> {
+        use ProviderKind::{Claude, Codex};
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        insert_agent_channels_for_tests(&pool, "auto-pair", Some("101"), Some("102")).await;
+        set_auto_channel_mode(&pool, 101, 101, true).await?;
+        let AutoClaim::Claimed {
+            claim,
+            provider,
+            fixed,
+            ..
+        } = claim_auto_channel(&pool, 101, 101, &Claude, None).await?
+        else {
+            panic!("a fixed channel can still choose a model")
+        };
+        assert_eq!(provider, Claude);
+        assert!(fixed);
+        let other = ChannelAssignment {
+            provider: Codex,
+            model: "other-model".into(),
+            effort: "high".into(),
+            reason: "selected".into(),
+        };
+        assert!(!finish_auto_channel(&pool, 101, 101, claim, &other).await?);
+        let same = ChannelAssignment {
+            provider: Claude,
+            model: "same-model".into(),
+            ..other
+        };
+        assert!(finish_auto_channel(&pool, 101, 101, claim, &same).await?);
+        assert_eq!(auto_channel_assignment(&pool, 101).await?, Some(same));
+        assert_eq!(channel_ai(&pool, 101, 101, &Claude, None).await?, Claude);
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn provider_channels_antigravity_binding_pg() {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -619,22 +650,6 @@ pub fn channel_switchable(owners: &[AgentChannelBindings]) -> Option<bool> {
     }
 }
 
-pub async fn channel_owners_on<'e>(
-    db: impl sqlx::PgExecutor<'e>,
-    parent: u64,
-) -> Result<Vec<AgentChannelBindings>> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT * FROM {CHANNEL_AGENTS_SQL}"
-    )))
-    .bind(parent.to_string())
-    .fetch_all(db)
-    .await?;
-    Ok(rows
-        .iter()
-        .map(AgentChannelBindings::from_row)
-        .collect::<Result<_, _>>()?)
-}
-
 pub async fn check_channel_choice<'e>(
     db: impl sqlx::PgExecutor<'e>,
     key: &str,
@@ -680,46 +695,6 @@ fn choose_channel_ai(state: &mut Value, current: &ProviderKind, target: &Provide
     }
     state["provider"] = target.as_str().into();
     state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
-}
-
-pub fn channel_history_floor(state: &Value) -> Option<u64> {
-    state["floor"].as_u64().filter(|&floor| floor > 0)
-}
-
-pub(crate) fn discord_floor_at(at: chrono::DateTime<chrono::Utc>) -> u64 {
-    let millis = u64::try_from(at.timestamp_millis() - 1_420_070_400_000).unwrap_or_default();
-    (millis << 22) | ((1 << 22) - 1)
-}
-
-pub async fn channel_clear_floor(
-    db: impl sqlx::PgExecutor<'_>,
-    channel: u64,
-    state: &Value,
-) -> Result<u64> {
-    if (state["floor_from_input"] == false || state["floor_from_input"].is_u64())
-        && let Some(floor) = channel_history_floor(state)
-    {
-        return Ok(floor);
-    }
-    let cleared = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
-        "SELECT cleared_at FROM channel_session_clear_boundaries
-         WHERE channel_id = $1 AND cleared_at > TIMESTAMPTZ 'epoch'",
-    )
-    .bind(channel.to_string())
-    .fetch_optional(db)
-    .await?;
-    Ok(preserve_stored_floor(
-        state,
-        cleared.map_or(0, discord_floor_at),
-    ))
-}
-
-fn preserve_stored_floor(state: &Value, requested: u64) -> u64 {
-    if state["floor_from_input"] == true {
-        requested
-    } else {
-        requested.max(channel_history_floor(state).unwrap_or_default())
-    }
 }
 
 pub fn record_initial_message(state: &mut Value, id: u64) -> bool {
@@ -780,10 +755,13 @@ pub async fn resolve_channel_ai(
     }
     let current = channel_provider(&state, "provider")
         .ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?;
-    if let Some(target) = change {
+    let auto_changed = if let Some(target) = change {
         check_channel_choice(&mut *tx, &key, &state, initial, target).await?;
         choose_channel_ai(&mut state, &current, target);
-    }
+        manual_channel_mode(&mut state)
+    } else {
+        reset && clear_auto_assignment(&mut state)
+    };
     let remember_parent = parent != id && state["parent"].as_u64() != Some(parent);
     if remember_parent {
         state["parent"] = parent.into();
@@ -791,6 +769,9 @@ pub async fn resolve_channel_ai(
     let earlier = message_id.is_some_and(|id| record_initial_message(&mut state, id));
     if change.is_some() || missing || reset || remember_parent || earlier {
         address.put(&mut *tx, &state.to_string(), true).await?;
+    }
+    if auto_changed {
+        wake_auto_channel(&mut *tx, id).await?;
     }
     tx.commit().await?;
     Ok(change.cloned().unwrap_or(current))
@@ -824,10 +805,7 @@ pub async fn update_channel<T>(
 }
 
 pub async fn has_open_session(pool: &PgPool, id: u64, p: &str) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$2 AND closed_at IS NULL
-        AND (NULLIF(BTRIM(claude_session_id),'') IS NOT NULL OR NULLIF(BTRIM(raw_provider_session_id),'') IS NOT NULL
-        OR status IN ('working','turn_active','awaiting_bg')
-        OR (hosted_execution IS NOT NULL AND hosted_execution->>'state' IS DISTINCT FROM 'retired')))").bind(p).bind(id.to_string()).fetch_one(pool).await
+    open_channel_session(pool, id, Some(p)).await
 }
 
 pub async fn background(pool: &PgPool, id: u64, p: &str) -> sqlx::Result<bool> {
@@ -953,13 +931,6 @@ pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u
     .await
 }
 
-pub async fn channel_snapshot(pool: &PgPool, channel: u64) -> Result<Value> {
-    let raw = Setting("channel_ai", &channel.to_string())
-        .read(pool)
-        .await?;
-    Ok(serde_json::from_str(raw.as_deref().unwrap_or("{}"))?)
-}
-
 pub async fn channel_selection(
     pool: &PgPool,
     channel: u64,
@@ -991,13 +962,6 @@ pub fn selection_from(state: &Value) -> Result<Option<(ProviderKind, Option<Prov
     )))
 }
 
-fn channel_provider(state: &Value, key: &str) -> Option<ProviderKind> {
-    state[key]
-        .as_str()
-        .and_then(ProviderKind::from_str)
-        .filter(ProviderKind::is_supported)
-}
-
 pub async fn retire_transferred(
     pool: &PgPool,
     id: u64,
@@ -1016,93 +980,6 @@ pub async fn retire_transferred(
     .execute(pool)
     .await
     .map(drop)
-}
-
-macro_rules! agent_ai_join {
-    () => {
-        " LEFT JOIN LATERAL (
-            SELECT CASE WHEN k.setting_name='channel_ai' THEN k.value::jsonb->>'provider' END AS provider,
-                   CASE WHEN k.setting_name='channel_ai' THEN k.value::jsonb->>'previous' END AS previous_provider
-            FROM kv_meta k
-            WHERE k.setting_name='channel_ai' AND k.scope_key=(
-                SELECT min(id) FROM (
-                    SELECT btrim(unnest(ARRAY[a.discord_channel_id, a.discord_channel_alt,
-                                             a.discord_channel_cc, a.discord_channel_cdx])) AS id
-                    UNION ALL
-                    SELECT btrim(value) FROM jsonb_each_text(
-                        CASE jsonb_typeof(a.provider_channels) WHEN 'object' THEN a.provider_channels END)
-                    WHERE key IN ('claude','codex','antigravity')
-                ) ids WHERE id <> '' HAVING count(DISTINCT id)=1
-            )
-        ) choice ON choice.provider IN ('claude','codex','antigravity') "
-    };
-}
-pub(crate) use agent_ai_join;
-
-macro_rules! agent_bindings_sql {
-    () => {
-        concat!(
-            "SELECT a.id, a.execution_requirements, a.default_execution_node_id, a.preferred_intake_node_labels,
-                    a.provider, a.provider_channels, a.discord_channel_id, a.discord_channel_alt,
-                    a.discord_channel_cc, a.discord_channel_cdx, choice.provider AS selected, choice.previous_provider
-               FROM agents a ",
-            agent_ai_join!()
-        )
-    };
-}
-
-pub const CHANNEL_AGENTS_SQL: &str = concat!("(SELECT agents.*, COALESCE(selected, mapped.provider) AS mapped_provider,
-            COALESCE(selected, mapped.provider,
-                     CASE WHEN $1 IN (discord_channel_cc, discord_channel_id) THEN 'claude'
-                          WHEN $1 IN (discord_channel_cdx, discord_channel_alt) THEN 'codex'
-                     END) AS channel_provider
-       FROM (", agent_bindings_sql!(), ") agents
-      CROSS JOIN LATERAL (
-            SELECT count(*) > 0 AS bound, CASE WHEN count(*) = 1 THEN min(key) END AS provider
-              FROM jsonb_each_text(CASE jsonb_typeof(provider_channels) WHEN 'object' THEN provider_channels END)
-             WHERE btrim(value) = $1
-            ) mapped
-      WHERE mapped.bound
-         OR $1 IN (discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx)
-     ) channel_agents");
-
-pub async fn load_agent_channel_bindings_pg(
-    pool: &PgPool,
-    agent_id: &str,
-) -> Result<Option<AgentChannelBindings>, sqlx::Error> {
-    load_agent_channel_bindings_on(pool, agent_id).await
-}
-
-pub async fn load_agent_channel_bindings_on<'e>(
-    executor: impl sqlx::PgExecutor<'e>,
-    agent_id: &str,
-) -> Result<Option<AgentChannelBindings>, sqlx::Error> {
-    let row = sqlx::query(concat!(agent_bindings_sql!(), " WHERE a.id = $1"))
-        .bind(agent_id)
-        .fetch_optional(executor)
-        .await?;
-
-    row.as_ref().map(AgentChannelBindings::from_row).transpose()
-}
-
-pub async fn load_all_agent_channel_bindings_pg(
-    pool: &PgPool,
-) -> Result<BTreeMap<String, AgentChannelBindings>, sqlx::Error> {
-    let rows = sqlx::query(agent_bindings_sql!()).fetch_all(pool).await?;
-
-    rows.iter()
-        .map(|row| Ok((row.try_get("id")?, AgentChannelBindings::from_row(row)?)))
-        .collect()
-}
-
-pub async fn resolve_agent_channel_for_provider_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    provider: Option<&str>,
-) -> Result<Option<String>, sqlx::Error> {
-    Ok(load_agent_channel_bindings_pg(pool, agent_id)
-        .await?
-        .and_then(|bindings| bindings.channel_for_provider(provider)))
 }
 
 #[cfg(any(test, feature = "test-support"))]
