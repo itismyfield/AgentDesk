@@ -882,6 +882,29 @@ mod recorded_tests {
                 )],
                 ..provider
             };
+            let moved = tmp.path().join("different-working-directory");
+            std::fs::create_dir(&moved).unwrap();
+            for candidate in [
+                super::Launch {
+                    env: vec![("ADK_TEST_LAUNCH_VALUE".into(), "changed".into())],
+                    ..provider.clone()
+                },
+                super::Launch {
+                    env: vec![("ADK_TEST_PROFILE".into(), "changed".into())],
+                    ..provider.clone()
+                },
+                super::Launch {
+                    cwd: moved,
+                    ..provider.clone()
+                },
+            ] {
+                let (inspected, changed) =
+                    RelayLaunch::resident(&root, plan.clone(), &source, &candidate).unwrap();
+                assert!(changed);
+                assert_eq!(inspected.cancel_source().as_deref(), Some(source.as_str()));
+                assert_eq!(inspected.cwd(), provider.cwd.as_path());
+                assert!(!running.is_finished());
+            }
             let (reopened, changed) =
                 RelayLaunch::resident(&root, plan, &source, &provider).unwrap();
             assert!(!changed);
