@@ -4,15 +4,18 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Json;
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::capture::CaptureBackend;
 use super::error::HandoffError::{self, Remote, Unavailable};
-use super::error::remote_error;
+use super::error::{Reply, remote_error};
 
 pub(super) struct Desktop {
     pub driver_bin: Arc<PathBuf>,
@@ -26,33 +29,42 @@ pub const CARDS: &str = "runtime/handoff-cards";
 const DISPLAY: &str = "handoff-display";
 const REPAINT_WINDOW: Duration = Duration::from_millis(150);
 
-pub(super) struct DisplayLink {
-    pub url: String,
-    pub display_id: Option<String>,
+const FAILED: &str = "screen_failed";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Space {
+    #[serde(default)]
+    id: Value,
+    name: String,
+    tab: String,
 }
 
-impl DisplayLink {
-    fn new(url: String, id: Option<&str>) -> Self {
-        let display_id = id.filter(|id| {
-            !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        });
-        Self {
-            url: display_id
-                .map(|id| format!("{url}/display/{id}"))
-                .unwrap_or(url),
-            display_id: display_id.map(str::to_owned),
-        }
-    }
+#[derive(Serialize, Deserialize)]
+pub(super) struct Target {
+    pub title: String,
+    pub pid: i32,
+    pub window_id: u64,
+    pub space: Option<Space>,
 }
 
-async fn tail(bin: &Path, args: &str) -> std::io::Result<()> {
+pub(super) fn failed(ko: &str, en: &str) -> Reply {
+    let body = json!({"error":FAILED, "message":ko, "message_en":en});
+    (StatusCode::SERVICE_UNAVAILABLE, Json(body))
+}
+
+pub(super) fn needs_agent(body: &Value) -> bool {
+    body["error"] == FAILED
+}
+
+async fn tail(bin: &Path, args: &str) -> std::io::Result<String> {
     let mut cmd = Command::new(bin);
     cmd.args(args.split_ascii_whitespace()).kill_on_drop(true);
     let output = timeout(Duration::from_secs(4), cmd.output()).await??;
     output
         .status
         .success()
-        .then_some(())
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
         .ok_or_else(|| std::io::ErrorKind::Other.into())
 }
 
@@ -78,52 +90,232 @@ impl Desktop {
         Ok((url, displays))
     }
 
-    pub async fn display(
+    pub async fn available(&self) -> Result<bool, HandoffError> {
+        let mac = self.backend.macos();
+        match self.remote().await {
+            Err(_) if mac => Ok(false),
+            result => Ok(!result?.1.is_empty() || !mac),
+        }
+    }
+
+    pub async fn check(&self, args: &Value, space: Option<&mut Space>) -> Result<(), Reply> {
+        if self.window(args, false).await.is_none() {
+            return Err(window_missing());
+        }
+        match space {
+            Some(space) => self.space(space, false).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn space(&self, space: &mut Space, open: bool) -> Result<(), Reply> {
+        let unread = || {
+            failed(
+                "ego lite 작업 공간을 읽지 못했어요.",
+                "Could not read the ego lite task space.",
+            )
+        };
+        let name = format!("ego-browser{}", std::env::consts::EXE_SUFFIX);
+        let script = format!("const want = {}, open = {open};\n{SPACE_JS}", json!(space));
+        let mut command = Command::new(self.driver_bin.with_file_name(name));
+        command.args(["nodejs", "-e", &script]).kill_on_drop(true);
+        let output = timeout(Duration::from_secs(8), command.output()).await;
+        let output = output.ok().and_then(Result::ok).ok_or_else(unread)?;
+        let result: Value = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| serde_json::from_str(line.strip_prefix("adk:")?).ok())
+            .ok_or_else(unread)?;
+        match result["fault"].as_str() {
+            None => {
+                space.id = result["id"].clone();
+                Ok(())
+            }
+            Some("duplicate") => Err(failed(
+                "이름이 같은 작업 공간이 둘 이상이에요.",
+                "More than one task space has this name.",
+            )),
+            Some("tab") => Err(failed(
+                "작업하던 탭을 찾지 못했어요.",
+                "Could not find the tab to work in.",
+            )),
+            Some(_) => Err(failed("작업 공간이 닫혔어요.", "The task space is closed.")),
+        }
+    }
+
+    pub async fn show_space(&self, args: &Value, space: &mut Space) -> Result<(), Reply> {
+        self.space(space, true).await?;
+        self.enlarge_space(args).await
+    }
+
+    async fn enlarge_space(&self, _args: &Value) -> Result<(), Reply> {
+        Err(failed(
+            "작업 공간을 크게 열지 못했어요.",
+            "Could not open the task space at full size.",
+        ))
+    }
+
+    async fn front(&self, args: &Value) -> Result<(), Reply> {
+        let front = call(&self.driver_bin, "bring_to_front", args.clone()).await;
+        if front.is_ok_and(|v| v["activated"] == true && v["landed_on_target"] != false) {
+            return Ok(());
+        }
+        let mut ko = "선택한 창을 맨 앞으로 가져오지 못했어요.".to_owned();
+        let mut en = "Could not bring the window to the front.".to_owned();
+        if let Some(top) = self.window(args, true).await
+            && let Some(id) = top["window_id"].as_u64()
+            && top["window_id"] != args["window_id"]
+        {
+            let title = top["title"].as_str().unwrap_or_default();
+            ko.push_str(&format!(" 같은 앱의 앞 창은 {id}번 {title:?}입니다."));
+            en.push_str(&format!(" Window {id} {title:?} is in front of it."));
+        }
+        Err(failed(&ko, &en))
+    }
+
+    pub fn target(&self, hash: &str) -> Option<Target> {
+        let receipt = fs::read_to_string(self.path(CARDS).ok()?.join(hash)).ok()?;
+        serde_json::from_str(receipt.split_once('\n')?.1).ok()
+    }
+
+    pub async fn open(&self, hash: &str) -> Result<Value, Reply> {
+        let mut target = self
+            .target(hash)
+            .ok_or_else(|| HandoffError::Closed.reply())?;
+        let session = format!("handoff-{hash}");
+        let args = json!({"session":session,"pid":target.pid,"window_id":target.window_id});
+        let result = self.arrange(hash, &args, target.space.as_mut()).await;
+        close(&self.driver_bin, &session).await;
+        result
+    }
+
+    async fn arrange(
         &self,
         hash: &str,
-        args: Value,
-    ) -> axum::response::Result<Option<DisplayLink>> {
-        let mac = self.backend.macos();
-        let (url, displays) = match self.remote().await {
-            Err(_) if mac => return Ok(None),
-            result => result?,
+        args: &Value,
+        space: Option<&mut Space>,
+    ) -> Result<Value, Reply> {
+        let no_remote = |_| {
+            failed(
+                "TailRemote가 준비되지 않았어요.",
+                "TailRemote is not ready.",
+            )
         };
-        if mac && !self.backend.mirrored() {
-            if displays.is_empty() || self.path(DISPLAY)?.exists() {
-                return Ok(None);
-            }
-            if virtual_id(&displays).is_none() {
-                return self.isolate(hash, &url, &args).await.map_err(Into::into);
-            }
+        let (url, displays) = self.remote().await.map_err(no_remote)?;
+        self.release_previous(hash, args).await?;
+        if self.window(args, false).await.is_none() {
+            return Err(window_missing());
+        }
+        self.front(args).await?;
+        if let Some(space) = space {
+            self.show_space(args, space).await?;
+        }
+        let mac = self.backend.macos();
+        let own = if mac {
+            self.isolate(hash, &url, &displays, args).await
         } else {
-            let front = call(&self.driver_bin, "bring_to_front", args.clone()).await;
-            if !front.is_ok_and(|v| v["activated"] == true && v["landed_on_target"] != false) {
-                let mut message = "선택한 창을 맨 앞으로 가져오지 못했어요.".to_owned();
-                if let Some(top) = self.window(&args, true).await
-                    && let Some(id) = top["window_id"].as_u64()
-                    && top["window_id"] != args["window_id"]
-                {
-                    let title = top["title"].as_str().unwrap_or_default();
-                    message.push_str(&format!(" 같은 앱의 앞 창은 {id}번 {title:?}입니다."));
-                }
-                return Err(remote_error(&message).into());
+            self.pin(hash, args)?;
+            None
+        };
+        if mac && own.is_none() {
+            let _ = self.restore(Some(hash)).await;
+            if self.arrangement().is_some_and(|info| info["owner"] == hash) {
+                return Err(failed(
+                    "가상 모니터를 정리하지 못했어요.",
+                    "Could not remove the virtual display.",
+                ));
             }
         }
+        self.front(args).await?;
+        let shared = own.is_none();
+        let id = match own {
+            Some(id) => Some(id),
+            None => self.shared_display(args, &displays).await,
+        };
+        let id = id.filter(|id| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+        let id = id.ok_or_else(|| {
+            failed(
+                "창이 있는 모니터를 찾지 못했어요.",
+                "Could not find the display showing the window.",
+            )
+        })?;
+        Ok(json!({"url":format!("{url}/display/{id}"), "shared":shared}))
+    }
+
+    async fn shared_display(&self, args: &Value, displays: &[Value]) -> Option<String> {
         let primary = displays.iter().find(|d| d["primary"] == true);
-        let target = if !mac
+        let target = if !self.backend.macos()
             && displays.len() == 2
             && let Some(main) = primary
-            && let Some(row) = self.window(&args, false).await
+            && let Some(row) = self.window(args, false).await
             && outside(&row["bounds"], main) == Some(true)
         {
             displays.iter().find(|d| d["primary"] == false).or(primary)
         } else {
             primary
         };
-        Ok(Some(DisplayLink::new(
-            url,
-            target.and_then(|d| d["id"].as_str()),
-        )))
+        target?["id"].as_str().map(str::to_owned)
+    }
+
+    async fn release_previous(&self, hash: &str, args: &Value) -> Result<(), Reply> {
+        let Some(info) = self.arrangement() else {
+            return Ok(());
+        };
+        let owner = info["owner"].as_str().unwrap_or_default();
+        if owner == hash {
+            return Ok(());
+        }
+        let mut idle = false;
+        for wait in [0, 1, 1] {
+            sleep(Duration::from_secs(wait)).await;
+            let status = tail(&self.tailremote, "status").await.map_err(|_| {
+                failed(
+                    "TailRemote 연결 상태를 확인하지 못했어요.",
+                    "Could not check the TailRemote sessions.",
+                )
+            })?;
+            idle = status.contains("Sessions: none");
+            if idle {
+                break;
+            }
+        }
+        if !idle {
+            let title = self.target(owner).map(|target| target.title);
+            let ko = title.as_deref().unwrap_or("앞 요청");
+            let en = title.as_deref().unwrap_or("Previous request");
+            let body = json!({"error":"screen_in_use",
+                "message":format!("다른 화면을 쓰는 중이에요. ‘{ko}’ 화면을 닫거나 그 카드의 ‘다 했어요’를 누른 뒤 다시 열어 주세요."),
+                "message_en":format!("Another screen is in use. Close ‘{en}’ or press ‘다 했어요’ (Done) on its card, then open this again.")});
+            return Err((StatusCode::CONFLICT, Json(body)));
+        }
+        if !self.backend.macos() {
+            let _ = self.restore(Some(owner)).await;
+        } else if info["frame"]["window_id"] != args["window_id"] {
+            self.put(&info["frame"]).await;
+        }
+        Ok(())
+    }
+
+    fn pin(&self, hash: &str, args: &Value) -> Result<(), Reply> {
+        let pinned = || {
+            let window = args["window_id"].as_u64()?;
+            if self.arrangement().is_none() {
+                let before = self.backend.placement(window, args["pid"].as_i64()?)?;
+                self.record(&json!({"owner":hash,"pin":before})).ok()?;
+            }
+            self.backend.pin(window).then_some(())
+        };
+        pinned().ok_or_else(|| {
+            failed(
+                "선택한 창을 크게 열지 못했어요.",
+                "Could not maximize the window.",
+            )
+        })
+    }
+
+    async fn put(&self, frame: &Value) {
+        let _ = call(&self.driver_bin, "set_window_frame", frame.clone()).await;
     }
 
     async fn window(&self, args: &Value, front: bool) -> Option<Value> {
@@ -192,99 +384,196 @@ impl Desktop {
         Ok(root.join(name))
     }
 
+    fn arrangement(&self) -> Option<Value> {
+        serde_json::from_slice(&fs::read(self.path(DISPLAY).ok()?).ok()?).ok()
+    }
+
+    fn record(&self, info: &Value) -> Result<(), HandoffError> {
+        crate::services::disk_monitor::atomic_write(&self.path(DISPLAY)?, &info.to_string())
+            .map_err(|_| Unavailable)
+    }
+
+    fn forget_arrangement(&self) -> Option<()> {
+        fs::remove_file(self.path(DISPLAY).ok()?).ok()
+    }
+
+    async fn settle(&self, screens: &Value, window: u64) -> Value {
+        let mut last = Value::Null;
+        for turn in 0..12 {
+            if turn % 6 == 0 {
+                self.backend.remirror(screens);
+            }
+            sleep(Duration::from_millis(250)).await;
+            let now = self.backend.layout(None, window).unwrap_or_default();
+            if now == last && self.backend.screens() == *screens {
+                break;
+            }
+            last = now;
+        }
+        last
+    }
+
+    async fn put_back(&self, frames: &Value, now: &Value, except: &str) {
+        for (window, frame) in frames.as_object().into_iter().flatten() {
+            let listed = !frame["pid"].is_null() && now[window]["pid"] == frame["pid"];
+            if window != except && listed && now[window] != *frame {
+                self.put(frame).await;
+            }
+        }
+    }
+
     async fn isolate(
         &self,
         hash: &str,
         url: &str,
+        displays: &[Value],
         args: &Value,
-    ) -> Result<Option<DisplayLink>, HandoffError> {
-        let failed = Remote("가상 모니터에 선택한 창만 표시할 수 없어 요청을 취소했어요.");
-        let window = args["window_id"].as_u64();
-        let target = window.filter(|w| *w > 0).ok_or(failed)?;
-        let key = target.to_string();
-        let before = self.backend.layout(None, target)?;
-        if before[&key].is_null() {
-            return Ok(None);
+    ) -> Option<String> {
+        let window = args["window_id"].as_u64().filter(|w| *w > 0)?;
+        let key = window.to_string();
+        let add = virtual_id(displays).is_none();
+        let saved = self.arrangement();
+        if saved.is_none() && !add {
+            return None;
         }
+        let before = self.backend.layout(None, window).ok()?;
         if before[&key]["pid"] != args["pid"] {
-            return Err(failed);
+            return None;
         }
-        let path = self.path(DISPLAY)?;
-        let mut receipt = json!({"owner":hash,"frame":before[&key]});
-        let dir = path.parent().ok_or(Unavailable)?;
-        let file = tempfile::NamedTempFile::new_in(dir).map_err(|_| Unavailable)?;
-        serde_json::to_writer(file.as_file(), &receipt).map_err(|_| Unavailable)?;
-        file.persist_noclobber(&path).map_err(|_| Unavailable)?;
-        let add = "display add --width 720 --height 960 --hidpi";
-        if let Err(error) = tail(&self.tailremote, add).await {
+        let mut info =
+            saved.unwrap_or_else(|| json!({"frame":before[&key],"screens":self.backend.screens()}));
+        info["owner"] = json!(hash);
+        if info["frame"]["window_id"] != args["window_id"] {
+            info["frame"] = before[&key].clone();
+        }
+        if add {
+            info["others"] = before;
+        }
+        self.record(&info).ok()?;
+        if add
+            && let Err(error) = tail(
+                &self.tailremote,
+                "display add --width 720 --height 960 --hidpi",
+            )
+            .await
+        {
             if error.kind() != std::io::ErrorKind::TimedOut {
-                let _ = fs::remove_file(&path);
+                self.forget_arrangement();
             }
-            return Err(failed);
+            return None;
         }
-        let displays = self.backend.displays(url).await.unwrap_or_default();
-        let Some(id) = virtual_id(&displays).and_then(|d| d["id"].as_str()) else {
-            let _ = self.restore(Some(hash)).await;
-            return Ok(None);
-        };
-        uuid::Uuid::parse_str(id).map_err(|_| failed)?;
-        receipt["id"] = json!(id);
-        crate::services::disk_monitor::atomic_write(&path, &receipt.to_string())
-            .map_err(|_| failed)?;
-        let current = self.backend.layout(Some(id), target)?;
-        for (win, frame) in before.as_object().ok_or(failed)? {
-            if win != &key && current[win]["pid"] == frame["pid"] && current[win] != *frame {
-                let _ = call(&self.driver_bin, "set_window_frame", frame.clone()).await;
+        let displays = self.backend.displays(url).await.ok()?;
+        let id = virtual_id(&displays)?["id"].as_str()?.to_owned();
+        uuid::Uuid::parse_str(&id).ok()?;
+        info["id"] = json!(id);
+        self.record(&info).ok()?;
+        if !info["others"].is_null() {
+            let now = self.settle(&info["screens"], window).await;
+            self.put_back(&info["others"], &now, &key).await;
+            info.as_object_mut()?.remove("others");
+            self.record(&info).ok()?;
+        }
+        let current = self.backend.layout(Some(&id), window).ok()?;
+        for (other, frame) in current.as_object()? {
+            if other != &key && !frame["pid"].is_null() && overlaps(frame, &current["display"]) {
+                let mut frame = frame.clone();
+                frame["x"] = json!(40);
+                frame["y"] = json!(40);
+                self.put(&frame).await;
             }
         }
         let mut area = current["display"].clone();
         for attr in ["pid", "window_id", "session"] {
             area[attr] = args[attr].clone();
         }
-        call(&self.driver_bin, "set_window_frame", area)
-            .await
-            .map_err(|_| failed)?;
-        let checked = self.backend.layout(Some(id), target)?;
-        if checked["present"] != true
-            || checked["other"] == true
-            || checked[&key]["pid"] != args["pid"]
-        {
-            return Err(failed);
-        }
-        Ok(Some(DisplayLink::new(url.to_owned(), Some(id))))
+        self.put(&area).await;
+        let checked = self.backend.layout(Some(&id), window).ok()?;
+        (checked["present"] == true
+            && checked["other"] != true
+            && checked[&key]["pid"] == args["pid"])
+            .then_some(id)
     }
 
     pub async fn restore(&self, hash: Option<&str>) -> Option<()> {
-        let path = self.path(DISPLAY).ok()?;
-        let info: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        let info = self.arrangement()?;
         let owner = info["owner"].as_str()?;
-        self.backend.macos().then_some(())?;
         hex::decode_to_slice(owner, &mut [0; 32]).ok()?;
-        match hash {
-            Some(id) if id != owner => return None,
-            None if self.path(CARDS).ok()?.join(owner).exists() => return None,
-            _ => {}
+        if hash.is_some_and(|id| id != owner) {
+            return None;
         }
+        if hash.is_none() && self.path(CARDS).ok()?.join(owner).exists() {
+            self.backend.remirror(&info["screens"]);
+            return None;
+        }
+        if !info["pin"].is_null() {
+            self.backend.unpin(&info["pin"]);
+            return self.forget_arrangement();
+        }
+        self.backend.macos().then_some(())?;
+        self.backend.remirror(&info["screens"]);
         let (_, list) = self.remote().await.ok()?;
         let id = info["id"].as_str();
+        let window = info["frame"]["window_id"].as_u64()?;
+        let mut frames = self.backend.layout(id, window).unwrap_or_default();
         match virtual_id(&list) {
             Some(d) if id.is_none_or(|id| d["id"] == id) => {
                 tail(&self.tailremote, "display remove").await.ok()?;
-                let frame = &info["frame"];
-                let key = frame["window_id"].to_string();
-                if let Some(target) = frame["window_id"].as_u64()
-                    && let Ok(now) = self.backend.layout(None, target)
-                    && now[&key]["pid"] == frame["pid"]
-                    && now[&key] != *frame
-                {
-                    let _ = call(&self.driver_bin, "set_window_frame", frame.clone()).await;
-                }
             }
             None if list.is_empty() || (id.is_none() && hash.is_some()) => return None,
             _ => {}
         }
-        fs::remove_file(path).ok()
+        let now = self.settle(&info["screens"], window).await;
+        if let Some(area) = frames.as_object_mut().and_then(|f| f.remove("display")) {
+            frames
+                .as_object_mut()?
+                .retain(|_, frame| !overlaps(frame, &area));
+        }
+        for (key, frame) in info["others"].as_object().into_iter().flatten() {
+            frames[key] = frame.clone();
+        }
+        frames[window.to_string()] = info["frame"].clone();
+        self.put_back(&frames, &now, "").await;
+        self.backend.remirror(&info["screens"]).then_some(())?;
+        self.forget_arrangement()
     }
+}
+
+const SPACE_JS: &str = r#"
+const rows = (await listTaskSpaces()).filter((space) => space.name === want.name);
+let fault = null;
+if (rows.length !== 1) fault = rows.length ? "duplicate" : "missing";
+else if (want.id !== null && want.id !== rows[0].id) fault = "missing";
+else {
+  const delegated = rows[0].ownership === "agentDelegatedToUser";
+  if (open || !delegated) {
+    const task = await (delegated ? takeOverTaskSpace : useTaskSpace)(want.name);
+    const labelled = async () => (await task.tabs()).filter((tab) => tab.label === want.tab);
+    if ((await labelled()).length !== 1) fault = "tab";
+    if (open && !fault) {
+      await task.page(want.tab).cdp("Page.bringToFront");
+      if (!(await labelled())[0]?.active) fault = "tab";
+    }
+    if (open) await task.handOff();
+  }
+}
+console.log("adk:" + JSON.stringify({ id: rows[0]?.id ?? null, fault }));
+"#;
+
+fn window_missing() -> Reply {
+    failed(
+        "작업하던 창을 찾지 못했어요. 창이 닫혔거나 화면 조작 프로그램이 꺼져 있어요.",
+        "The window is gone, or the screen control app is not running.",
+    )
+}
+
+fn overlaps(a: &Value, b: &Value) -> bool {
+    let apart = |at: &str, size: &str| {
+        let edge = |rect: &Value| Some((rect[at].as_f64()?, rect[size].as_f64()?));
+        edge(a)
+            .zip(edge(b))
+            .is_none_or(|((a, aw), (b, bw))| a + aw <= b || b + bw <= a)
+    };
+    !apart("x", "width") && !apart("y", "height")
 }
 
 fn outside(rect: &Value, display: &Value) -> Option<bool> {

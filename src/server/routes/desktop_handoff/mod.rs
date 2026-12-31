@@ -24,16 +24,19 @@ use serde_json::{Value, json};
 
 use super::agents_turn_deliver::{deliver_turn_input, resume_status};
 use super::agents_turn_target::resolve_agent_turn_target;
-use super::auth::{HumanInputCaller, is_tailnet_peer};
+use super::auth::{HumanInputCaller, from_server, is_tailnet_peer};
 use super::respond::present;
 use super::{ApiRouter, AppState, protected_api_domain};
+use crate::cluster_join::tailnet_url;
 use crate::db::postgres::shared_config;
 use crate::server::web_surface::host_allowlist::{interface_ips, matching_origin};
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::pg_wakeup::{Topic, subscribe};
-use crate::services::cluster::session_routing::resolve_worker_api_base_url;
+use crate::services::cluster::{node_registry, session_routing::resolve_worker_api_base_url};
 use crate::services::routines::store::ScreenWaitRef;
+use crate::services::session_forwarding::{self as forwarding, ForwardResolution};
 use error::HandoffError::{self, BadRequest, Closed, Forbidden, NodeNotServing, Unavailable};
+use error::Reply;
 use store::{ResumeTarget, Session, Sessions};
 use tokio::sync::{OwnedMutexGuard, oneshot};
 use tokio::time::Instant;
@@ -116,7 +119,7 @@ fn router_with_capture(
     )
     .merge(
         Router::new()
-            .route("/handoff/{id}/screen", get(frame))
+            .route("/handoff/{id}/screen", get(frame).post(open_screen))
             .route("/handoff/{id}/stream", get(stream))
             .route("/handoff/{id}/input", post(input))
             .route("/handoff/{id}/done", post(done)),
@@ -309,6 +312,7 @@ struct Create {
     human_only: Option<String>,
     #[serde(default)]
     no_thumbnail: bool,
+    space: Option<driver::Space>,
     pid: i32,
     window_id: u64,
     #[serde(default, deserialize_with = "present")]
@@ -333,8 +337,11 @@ async fn create(
     }
     let Json(body) = body.map_err(|_| BadRequest)?;
     if let Some(text) = &body.expect_text
-        && (text.trim().is_empty() || body.channel_id.is_none())
+        && (text.trim().is_empty() || body.channel_id.is_none() || body.space.is_some())
     {
+        return Err(BadRequest);
+    }
+    if body.space.is_some() && body.channel_id.is_none() {
         return Err(BadRequest);
     }
     let reason = handoff_reason(
@@ -408,7 +415,7 @@ async fn create(
         }
         _ => return Err(BadRequest),
     };
-    let (pid, window_id) = (body.pid, body.window_id);
+    let (pid, window_id, mut space) = (body.pid, body.window_id, body.space);
     let (id, hash) = new_secret();
     drop(permit_creation(&state, &sessions).await?);
     let pool = pool.clone();
@@ -430,23 +437,35 @@ async fn create(
         let activate: axum::response::Result<_> = async {
             drop(permit_creation(&state, &sessions).await?);
             let mut args = json!({"session":session.driver,"pid":pid,"window_id":window_id});
-            let remote = if request.is_some() {
-                let _ = desktop.restore(None).await;
-                desktop.display(&hash, args.clone()).await?
+            let mut target = None;
+            let (url, mut footer) = if let Some(request) = &request
+                && desktop.available().await?
+            {
+                desktop.check(&args, space.as_mut()).await?;
+                let base = card_origin(&state, &pool, desktop).await.ok_or(
+                    HandoffError::Remote(
+                        "화면을 열 허브 주소를 찾지 못했어요. 허브가 켜져 있는지 확인해 주세요.",
+                    ),
+                )?;
+                target = Some(driver::Target {
+                    title: card::first_sentence(&request.task).0.to_owned(),
+                    pid,
+                    window_id,
+                    space: space.take(),
+                });
+                (
+                    format!("{base}/handoff/{id}"),
+                    if desktop.backend.macos() {
+                        "TailRemote".into()
+                    } else {
+                        "TailRemote · 다른 창도 함께 보여요".into()
+                    },
+                )
             } else {
-                None
-            };
-            let (url, mut footer) = if remote.is_some() {
-                (id.clone(), "TailRemote · 전체 화면".into())
-            } else {
-                let mut base = base.ok_or(NodeNotServing)?;
-                if let Some(url::Host::Ipv4(ip)) = base.host()
-                    && crate::cluster_join::is_tailnet_ip(ip.into())
-                    && let Some(name) = desktop.backend.tailnet_name().await
-                {
-                    base.set_host(Some(&name)).map_err(|_| Unavailable)?;
+                let base = named_host(base.ok_or(NodeNotServing)?, desktop).await;
+                if let Some(space) = &mut space {
+                    desktop.show_space(&args, space).await?;
                 }
-                let base = base.as_str().trim_end_matches('/');
                 let app = desktop.backend.app_name(pid).await?;
                 session.capture = Some(desktop.backend.check_window(pid, window_id).await?);
                 args["include_accessibility_tree"] = json!(false);
@@ -466,7 +485,7 @@ async fn create(
                     let (expires, deadline) = bound.ok_or(Closed)?;
                     Some((expires, Instant::from_std(deadline)))
                 }
-                ResumeTarget::Human(..) if remote.is_some() => None,
+                ResumeTarget::Human(..) if target.is_some() => None,
                 ResumeTarget::Human(..) => Some((
                     chrono::Utc::now() + chrono::TimeDelta::minutes(10),
                     Instant::now() + std::time::Duration::from_secs(600),
@@ -477,8 +496,8 @@ async fn create(
                 if let Some(text) = body.expect_text {
                     desktop.verify_view(args, text.trim()).await?;
                 }
-                let token = remote.as_ref().map(|_| hash.as_str());
-                let reserved = request.reserve(&state, desktop, token).await?;
+                let remote = target.as_ref().map(|target| (hash.as_str(), target));
+                let reserved = request.reserve(&state, desktop, remote).await?;
                 let card = session.card.insert(reserved);
                 drop(permit_creation(&state, &sessions).await?);
                 let mut preview = None;
@@ -489,28 +508,20 @@ async fn create(
                     if !request.no_thumbnail {
                         preview = desktop.backend.thumbnail(frame);
                     }
-                } else if !request.no_thumbnail
-                    && let Some(id) = remote.as_ref().and_then(|link| link.display_id.as_deref())
-                {
-                    preview = desktop.backend.display_thumbnail(id).await;
                 }
                 if remote.is_some()
                     && let Some(ResumeTarget::Human(agent, payload)) = &session.resume
                 {
-                    let target = json!([agent, payload]);
+                    let node = state.cluster_instance_id.as_deref();
+                    let target = json!([agent, payload, null, node]);
                     let source = key.insert(card.key(&hash));
                     shared_config::remember_handoff_device(&pool, source, target, None)
                         .await
                         .map_err(HandoffError::from)?;
                 }
-                card.publish(
-                    &request,
-                    &url,
-                    remote.as_ref().map(|link| link.url.as_str()),
-                    &footer,
-                    preview,
-                )
-                .await?;
+                let close_id = remote.map(|_| id.as_str());
+                card.publish(&request, &url, close_id, &footer, preview)
+                    .await?;
                 drop(permit_creation(&state, &sessions).await?);
             }
             if deadline.is_some_and(|d| d <= Instant::now()) {
@@ -525,7 +536,6 @@ async fn create(
                 if let Some(key) = key {
                     let _ = shared_config::delete_settings(&pool, &["handoff_device"], &key).await;
                 }
-                let _ = desktop.restore(Some(&hash)).await;
                 session
                     .finish(&desktop.driver_bin, "요청을 취소했어요.")
                     .await;
@@ -562,6 +572,146 @@ fn link_origin(state: &AppState) -> Option<reqwest::Url> {
     let url = reqwest::Url::parse(&resolve_worker_api_base_url(&state.config.cluster)?).ok()?;
     (matches!(url.scheme(), "http" | "https") && !super::is_loopback_host(url.host_str()?))
         .then_some(url)
+}
+
+async fn named_host(mut base: reqwest::Url, desktop: &driver::Desktop) -> String {
+    if let Some(url::Host::Ipv4(ip)) = base.host()
+        && crate::cluster_join::is_tailnet_ip(ip.into())
+        && let Some(name) = desktop.backend.tailnet_name().await
+    {
+        let _ = base.set_host(Some(&name));
+    }
+    base.as_str().trim_end_matches('/').to_owned()
+}
+
+async fn card_origin(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    desktop: &driver::Desktop,
+) -> Option<String> {
+    let cluster = &state.config.cluster;
+    let nodes = node_registry::list_worker_nodes(pool, cluster.lease_ttl_secs).await;
+    let nodes = nodes.unwrap_or_default();
+    let hub = node_registry::online_hub(&nodes)
+        .and_then(|node| node["instance_id"].as_str())
+        .filter(|id| Some(*id) != state.cluster_instance_id.as_deref());
+    match hub {
+        Some(id) => cluster
+            .nodes
+            .get(id)?
+            .trusted_forward_origin
+            .as_deref()
+            .and_then(tailnet_url)
+            .map(|url| url.origin().ascii_serialization()),
+        None => Some(named_host(link_origin(state)?, desktop).await),
+    }
+}
+
+async fn open_screen(
+    state: State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    sessions: Extension<Sessions>,
+    Path(id): Path<String>,
+) -> Result<Response, HandoffError> {
+    let hash = secret_hash(&id).ok_or(Closed)?;
+    if sessions.live().contains_key(&hash) {
+        return frame(state, peer, headers, sessions, Path(id)).await;
+    }
+    let forwarded = forwarding::is_forwarded_request(&headers);
+    if !(forwarded && from_server(&state.config, &headers))
+        && !is_tailnet_peer(Some(direct_peer(&headers, peer)?))
+    {
+        return Err(Forbidden);
+    }
+    let pool = state.pg_pool_ref().ok_or(Unavailable)?;
+    let card = shared_config::remote_handoff(pool, &hash)
+        .await?
+        .ok_or(Closed)?;
+    let context = forwarding::ForwardCallerContext::from(&*state);
+    let local = context.cluster_instance_id.as_deref();
+    let owner = card[3].as_str().or(local);
+    if let Err(refused) = forwarding::enforce_receiver_fence(&headers, owner, local) {
+        return Ok(refused.into_response());
+    }
+    let offline = || {
+        driver::failed(
+            "작업하던 컴퓨터에 연결하지 못했어요. 꺼져 있거나 네트워크가 끊겼어요.",
+            "Could not reach the computer with this window. It may be off or offline.",
+        )
+    };
+    let result = match forwarding::resolve_forward_target(&context, owner, pool).await {
+        ForwardResolution::Local => open_here(state.0.clone(), sessions.0, hash).await,
+        ForwardResolution::Unavailable { .. } => offline(),
+        ForwardResolution::Forward(node) => {
+            let path = format!("/api/handoff/{id}/screen");
+            match forwarding::trusted_request(&context, &node, reqwest::Method::POST, &path) {
+                Ok(request) => {
+                    let request = request.timeout(forwarding::SCREEN_OPEN_TIMEOUT);
+                    let reply =
+                        forwarding::forward_json_response(request, "handoff-screen", &node).await;
+                    if reply.1["may_have_delivered"] == false {
+                        offline()
+                    } else {
+                        reply
+                    }
+                }
+                Err(_) => offline(),
+            }
+        }
+    };
+    let (status, Json(mut body)) = result;
+    if !forwarded && driver::needs_agent(&body) {
+        body["agent_notified"] = json!(ask_to_prepare(&state, &card, &body).await);
+    }
+    Ok((status, Json(body)).into_response())
+}
+
+async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
+    let opening = async move {
+        let _guard = sessions.desktop.cards.lock().await;
+        let _deployment = permit_creation(&state, &sessions)
+            .await
+            .map_err(HandoffError::reply)?;
+        let pool = state.pg_pool_ref().ok_or(Unavailable.reply())?;
+        let card = shared_config::remote_handoff(pool, &hash).await;
+        if card.map_err(|_| Unavailable.reply())?.is_none() {
+            return Err(Closed.reply());
+        }
+        let limit = forwarding::SCREEN_OPEN_TIMEOUT - std::time::Duration::from_secs(3);
+        tokio::time::timeout(limit, sessions.desktop.open(&hash))
+            .await
+            .unwrap_or_else(|_| {
+                Err(driver::failed(
+                    "화면을 준비하는 데 너무 오래 걸렸어요.",
+                    "Preparing the screen took too long.",
+                ))
+            })
+    };
+    match tokio::spawn(opening).await {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)),
+        Ok(Err(refused)) => refused,
+        Err(_) => Unavailable.reply(),
+    }
+}
+
+async fn ask_to_prepare(state: &AppState, card: &Value, failure: &Value) -> bool {
+    let (Some(agent), mut payload) = (card[0].as_str(), card[1].clone()) else {
+        return false;
+    };
+    let reason = failure["message"].as_str().unwrap_or_default();
+    payload["origin_id"] = json!(format!(
+        "handoff:{}",
+        hex::encode(rand::random::<[u8; 32]>())
+    ));
+    payload["text"] = json!(format!(
+        "[도움 요청 · 화면 열기 실패] {reason}\n사용자가 화면을 열지 못했어요. 같은 창과 작업 공간을 다시 준비하면 카드의 ‘화면 열기’가 그대로 됩니다. 창이 바뀌었으면 이 카드를 --close로 닫고 새로 요청해 주세요."
+    ));
+    let raw = payload.to_string().into();
+    let caller = HumanInputCaller::CompletedHandoff;
+    let target = Path(agent.to_owned());
+    let sent = deliver_turn_input(caller, State(state.clone()), target, HeaderMap::new(), raw);
+    resume_status(sent.await, &payload["channel_id"]).0 == "delivered"
 }
 
 async fn frame(
@@ -763,10 +913,11 @@ async fn complete(
                 let claim = shared_config::claim_handoff_device(pool, &key)
                     .await?
                     .ok_or(Closed)?;
-                let (agent, payload, _): (String, Value, String) =
-                    serde_json::from_str(&claim).map_err(|_| Unavailable)?;
+                let mut card: Value = serde_json::from_str(&claim).map_err(|_| Unavailable)?;
+                let agent = card[0].as_str().ok_or(Unavailable)?.to_owned();
+                let payload = card[1].clone();
                 let caller = HumanInputCaller::CompletedHandoff;
-                let target = Path(agent.clone());
+                let target = Path(agent);
                 let headers = HeaderMap::new();
                 let raw = payload.to_string().into();
                 let send =
@@ -774,8 +925,8 @@ async fn complete(
                 let retryable = send.0.is_server_error();
                 let outcome = resume_status(send, &payload["channel_id"]);
                 if retryable && outcome.0 == "failed" {
-                    let original = json!([agent, payload]).to_string();
-                    claim_key.exchange(pool, &claim, &original).await?;
+                    card[2] = Value::Null;
+                    claim_key.exchange(pool, &claim, &card.to_string()).await?;
                     return Err(Unavailable);
                 }
                 if !shared_config::finish_handoff_device(pool, &key, &claim).await? {

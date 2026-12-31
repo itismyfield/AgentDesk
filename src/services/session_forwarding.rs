@@ -22,6 +22,7 @@ pub use trusted_target::loopback_seam;
 use trusted_target::{TrustedForwardTarget, TrustedTargetError};
 
 const FORWARDED_BY_HEADER: &str = "x-agentdesk-forwarded-by";
+pub(crate) const SCREEN_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const SESSION_OWNER_HEADER: &str = "x-agentdesk-session-owner";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

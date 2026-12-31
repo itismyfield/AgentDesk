@@ -141,6 +141,10 @@ fn bearer_matches(headers: &HeaderMap, expected: &str) -> bool {
         .is_some_and(|token| crate::utils::auth::constant_time_token_eq(expected, token))
 }
 
+pub(super) fn from_server(config: &crate::config::Config, headers: &HeaderMap) -> bool {
+    server_token(config).is_some_and(|expected| bearer_matches(headers, expected))
+}
+
 fn dashboard_auth_strength(
     config: &crate::config::Config,
     headers: &HeaderMap,
@@ -243,7 +247,7 @@ fn human_input_caller(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
 ) -> Option<HumanInputCaller> {
-    if server_token(config).is_some_and(|expected| bearer_matches(headers, expected)) {
+    if from_server(config, headers) {
         return Some(HumanInputCaller::ServerToken);
     }
     if !peer?.ip().to_canonical().is_loopback() {

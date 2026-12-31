@@ -585,7 +585,7 @@ if tool == "list_windows":
     sys.exit()
 if tool == "get_window_state":
     if args.get("include_accessibility_tree") and args.get("tree_format") == "elements":
-        page = json.loads(context.with_name("page").read_text()) if context.with_name("foreground").exists() else {}
+        page = json.loads(context.with_name("page").read_text())
         rows = [{"role":"TabItem","title":"결제 승인"},
                 {"role":"AXRadioButton","subrole":"AXTabButton","label":"결제 승인","selected":False}]
         rows.extend(page.pop("elements", []))
@@ -999,8 +999,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 case "$1 $2" in
-"status "|"url ") echo 'Not running'; exit 1;;
-"display add") touch added virtual;;
+"status ") test -f busy && echo 'Sessions: 1' || echo 'Sessions: none';;
+"display add") echo add >> added; touch virtual;;
 "display remove")
     test ! -f fail-remove || exit 1
     rm virtual;;
@@ -1028,7 +1028,10 @@ esac
             let root = tempfile::tempdir().unwrap();
             let dir = root.path();
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+            let _runtime =
+                register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
             let bot = card_bot(&registry).await;
+            let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
             let app = handoff_app(
                 dir,
                 Some(pool.clone()),
@@ -1038,28 +1041,27 @@ esac
             );
             remote_tool(dir);
             std::fs::write(dir.join(case), []).unwrap();
-            if case == "other" {
-                std::fs::write(dir.join("fail-remove"), []).unwrap();
-                let rejected = create_link(&app).await;
-                assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
-                assert!(
-                    json_body(rejected).await["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("선택한 창만")
-                );
-                assert!(bot.every_write().is_empty());
-                assert!(dir.join("virtual").exists());
-                std::fs::write(dir.join("hidden"), []).unwrap();
-                std::fs::remove_file(dir.join("fail-remove")).unwrap();
-            }
             let created = create_link(&app).await;
             assert_eq!(created.status(), StatusCode::CREATED, "{case}");
             let reply = json_body(created).await;
-            assert!(reply["url"].as_str().unwrap().contains("/handoff/"));
+            assert!(bot.every_write().iter().any(|w| w.contains("/handoff/")));
+            if case == "empty" {
+                assert!(reply["url"].as_str().unwrap().contains("/handoff/"));
+                continue;
+            }
+            assert!(!dir.join("added").exists());
+            let id = reply["close_id"].as_str().unwrap();
+            if case == "other" {
+                std::fs::write(dir.join("fail-remove"), []).unwrap();
+                let (status, refused) = open_card(&app, id).await;
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                assert!(refused["url"].is_null());
+                std::fs::remove_file(dir.join("fail-remove")).unwrap();
+            }
+            let (status, opened) = open_card(&app, id).await;
+            assert_eq!((status, &opened["shared"]), (StatusCode::OK, &json!(true)));
             assert!(!dir.join("virtual").exists());
             assert!(!dir.join("handoff-display").exists());
-            assert!(bot.every_write().iter().any(|w| w.contains("/handoff/")));
         }
         drop(_listener);
         pool.close().await;
@@ -1077,7 +1079,7 @@ esac
             status::{hold_busy_channel, queue_texts},
             test_fixtures::rest_for_test,
         };
-        for case in ["local", "restart", "remote", "late", "mac", "mirror"] {
+        for case in ["local", "restart", "remote", "late", "mac"] {
             let root = crate::config::TestRuntimeRootGuard::new();
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
@@ -1110,12 +1112,11 @@ esac
             assert!(queue_texts(&runtime, channel).await.is_empty(), "{case}");
             let busy = hold_busy_channel(&runtime, channel).await;
             let serve = |path: &std::path::Path, owner: &Arc<HealthRegistry>| {
-                let mut capture = if matches!(case, "mac" | "mirror") && path == root.path() {
+                let mut capture = if case == "mac" && path == root.path() {
                     Fake::mac(path)
                 } else {
                     Fake::windows()
                 };
-                capture.mirrored = case == "mirror";
                 capture.no_picture = case == "remote";
                 handoff_app(
                     path,
@@ -1141,21 +1142,13 @@ esac
                     ("missing", "설치"),
                     ("off", "Ready"),
                     ("url", "HTTPS"),
-                    ("activation", "맨 앞"),
-                    ("permission", "Camera permission"),
                 ] {
                     let mut capture = Fake::windows();
                     match case {
                         "no name" => capture.name = None,
                         "missing" => capture.status_code = None,
                         "off" => capture.status_code = Some(StatusCode::SERVICE_UNAVAILABLE),
-                        "url" => capture.name = Some("node-a.example.org"),
-                        _ => {
-                            if case == "permission" {
-                                std::fs::write(root.path().join("permission"), []).unwrap();
-                            }
-                            std::fs::write(root.path().join("bring_to_front.fail"), []).unwrap();
-                        }
+                        _ => capture.name = Some("node-a.example.org"),
                     }
                     let app = handoff_app(
                         root.path(),
@@ -1168,9 +1161,6 @@ esac
                     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{case}");
                     let error = json_body(response).await;
                     assert!(error["message"].as_str().unwrap().contains(why), "{case}");
-                    if case == "permission" {
-                        assert!(error["message"].as_str().unwrap().contains("97"));
-                    }
                     assert!(bot.every_write().is_empty(), "{case}");
                 }
             }
@@ -1186,7 +1176,6 @@ esac
             }
             let display = match case {
                 "mac" => "00000000-0000-4000-8000-000000000001",
-                "mirror" => "00000000-0000-4000-8000-000000000002",
                 _ => "DISPLAY1",
             };
             let hidden = case == "late";
@@ -1196,7 +1185,7 @@ esac
             assert!(result["expires_at"].is_null() && result["close_id"].is_string());
             let writes = bot.requests_for(channel);
             let edit = writes.iter().find(|w| w.contains("화면 열기")).unwrap();
-            assert!(!edit.contains("까지") && !edit.contains("/handoff/"));
+            assert!(!edit.contains("까지"));
             let card = sent.get().unwrap();
             assert_eq!(card["content"], "");
             let hint = "처음 여는 화면이면 위쪽 마우스 모양을 한 번 눌러 꺼 주세요. 그러면 누른 자리가 눌려요.";
@@ -1206,30 +1195,29 @@ esac
                 "{case}"
             );
             assert!(!card["embeds"].to_string().contains("node-a"));
-            assert_eq!(
-                card["embeds"][0]["footer"]["text"],
-                "TailRemote · 전체 화면"
-            );
-            let thumbnail = &card["embeds"][0]["thumbnail"];
-            if case == "remote" || hidden {
-                assert!(thumbnail.is_null() && !edit.contains("window.jpg"));
-            } else {
-                assert_eq!(thumbnail["url"], "attachment://window.jpg");
-                assert!(edit.contains(&format!("thumbnail:{display}")));
-            }
+            assert!(card["embeds"][0]["thumbnail"].is_null() && !edit.contains("window.jpg"));
             let buttons = &card["components"][0]["components"];
+            let id = result["close_id"].as_str().unwrap();
             assert_eq!(
                 buttons[0]["url"],
-                format!("https://node-a.tail1234.ts.net:7443/display/{display}")
+                format!("http://node-a.tail1234.ts.net:8791/handoff/{id}")
             );
-            assert_eq!(root.path().join("added").exists(), case == "mac");
-            assert_eq!(root.path().join("virtual").exists(), case == "mac");
-            if case != "mac" {
-                assert_eq!(
-                    std::fs::read_to_string(root.path().join("foreground")).unwrap(),
-                    "93"
-                );
+            let preview = format!("/api/handoff/{id}/screen");
+            let preview = send(&app, "GET", &preview, TAILNET, &[], Value::Null).await;
+            assert_eq!(preview.status(), StatusCode::GONE);
+            assert!(!root.path().join("foreground").exists());
+            assert!(!root.path().join("added").exists());
+            for _ in 0..2 {
+                let (status, opened) = open_card(&app, id).await;
+                assert_eq!(status, StatusCode::OK, "{case}");
+                let url = format!("https://node-a.tail1234.ts.net:7443/display/{display}");
+                assert_eq!(opened, json!({"url":url,"shared":case != "mac"}));
             }
+            assert_eq!(root.path().join("virtual").exists(), case == "mac");
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("foreground")).unwrap(),
+                "93"
+            );
             assert_eq!(buttons[1]["label"], "다 했어요");
             let custom = buttons[1]["custom_id"].as_str().unwrap();
             let other = tempfile::tempdir().unwrap();
@@ -1277,6 +1265,8 @@ esac
             assert!(!bot.every_write().last().unwrap().contains(hint));
             assert!(!root.path().join("virtual").exists());
             assert!(!root.path().join("handoff-display").exists());
+            let (status, _) = open_card(app.as_ref().or(restarted.as_ref()).unwrap(), id).await;
+            assert_eq!(status, StatusCode::GONE);
             let messages = queue_texts(&runtime, channel).await;
             assert_eq!(messages.len(), 1);
             assert!(messages[0].ends_with("Continue after checking the window."));
@@ -1284,6 +1274,51 @@ esac
             pool.close().await;
             db.drop().await;
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn second_card_takes_over_the_display_and_failure_keeps_the_card_pg() {
+        use crate::services::chat::status::queue_texts;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (app, pool, db, _, (runtime, bot)) = pg_app(dir, Fake::mac(dir)).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        let _busy = crate::services::chat::status::hold_busy_channel(&runtime, 7_896_451).await;
+        remote_tool(dir);
+        let mut body = card_request(false);
+        body["task"] = json!("첫 요청");
+        let first = json_body(post_card(&app, body.clone()).await).await;
+        body["task"] = json!("둘째 요청");
+        let second = json_body(post_card(&app, body).await).await;
+        let ids = [first, second].map(|card| card["close_id"].as_str().unwrap().to_owned());
+
+        std::fs::write(dir.join("bring_to_front.fail"), []).unwrap();
+        let (status, failed) = open_card(&app, &ids[0]).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(failed["agent_notified"], true);
+        let asked = queue_texts(&runtime, 7_896_451).await;
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains(failed["message"].as_str().unwrap()));
+        assert_eq!(open_card(&app, &ids[0]).await.0, StatusCode::OK);
+
+        std::fs::write(dir.join("busy"), []).unwrap();
+        let (status, busy) = open_card(&app, &ids[1]).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(busy["message"].as_str().unwrap().contains("첫 요청"));
+        std::fs::remove_file(dir.join("busy")).unwrap();
+        let read = || -> Value {
+            serde_json::from_slice(&std::fs::read(dir.join("handoff-display")).unwrap()).unwrap()
+        };
+        let before = read();
+        assert_eq!(open_card(&app, &ids[1]).await.0, StatusCode::OK);
+        let after = read();
+        assert_ne!(before["owner"], after["owner"]);
+        assert_eq!(before["frame"], after["frame"]);
+        assert_eq!(std::fs::read_to_string(dir.join("added")).unwrap(), "add\n");
+        assert_eq!(queue_texts(&runtime, 7_896_451).await.len(), 1);
+        drop(app);
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test]
@@ -1886,6 +1921,12 @@ esac
         let create = json!({"agent_id":"agent","channel_id":channel.to_string(),"provider":"claude",
             "pid":41,"window_id":93,"human_only":"verification","resume_prompt":"continue"});
         complete(&app, create, &[], expected).await;
+    }
+
+    async fn open_card(app: &Router, id: &str) -> (StatusCode, Value) {
+        let path = format!("/api/handoff/{id}/screen");
+        let response = send(app, "POST", &path, TAILNET, &[], Value::Null).await;
+        (response.status(), json_body(response).await)
     }
 
     async fn create_link(app: &Router) -> axum::response::Response {

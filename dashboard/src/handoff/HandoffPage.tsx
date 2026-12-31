@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { closed, keys, reply, requestHandoff, sharingEnded, windowClosed, type End, type Frame, type Input } from "./handoffApi";
+import { closed, keys, reply, requestHandoff, say, sharingEnded, windowClosed, type End, type Frame, type Input } from "./handoffApi";
 import "./HandoffPage.css";
 
 type Display = Size & {
@@ -162,11 +162,14 @@ function useZoom({ width, height }: Size) {
 function useHandoff(id: string, finish: (end: End) => void) {
   const [windowStop, setWindowStop] = useState<End>();
   const [frame, setFrame] = useState<Display>();
+  const [blocked, setBlocked] = useState("");
+  const [shared, setShared] = useState(false);
   const [latency, setLatency] = useState<number>();
   const [notice, setNotice] = useState("");
   const [text, setText] = useState("");
   const [sending, setSending] = useState<"input" | "done" | null>(null);
   const submit = useRef<(action: Action) => boolean>(() => false);
+  const reopen = useRef(() => {});
 
   useEffect(() => {
     let stopped = false;
@@ -181,6 +184,7 @@ function useHandoff(id: string, finish: (end: End) => void) {
     let delay = 250;
     let decoding = false;
     let pending: Frame | undefined;
+    let refused = false;
 
     function display(next: Frame) {
       if (decoding) {
@@ -244,14 +248,23 @@ function useHandoff(id: string, finish: (end: End) => void) {
     }
 
     async function connect() {
-      if (document.hidden || stopped || mode === "doneOnly" || current === "done" || opening || socket) return;
+      if (document.hidden || stopped || refused || mode === "doneOnly" || current === "done" || opening || socket) return;
       const request = new AbortController();
       opening = request;
-      const timeout = window.setTimeout(() => request.abort(), 15000);
+      const timeout = window.setTimeout(() => request.abort(), mode === "opening" ? 45000 : 15000);
       try {
         const first = await requestHandoff(id, "screen", request.signal);
         if (opening !== request) return;
         if ("title" in first) return end(first);
+        if ("blocked" in first) {
+          refused = true;
+          return setBlocked(first.blocked);
+        }
+        if ("remote" in first) {
+          setShared(first.shared);
+          timer = window.setTimeout(() => location.replace(first.remote), first.shared ? 1500 : 0);
+          return;
+        }
         if ("closed" in first) return mode === "opening" ? end(first.closed) : stopWindow(sharingEnded);
         if ("windowStopped" in first) return stopWindow(first.windowStopped);
         if (!("blob" in first)) throw new Error();
@@ -332,6 +345,11 @@ function useHandoff(id: string, finish: (end: End) => void) {
       else void run(action);
       return true;
     };
+    reopen.current = () => {
+      refused = false;
+      setBlocked("");
+      void connect();
+    };
     document.addEventListener("visibilitychange", visibility);
     queueMicrotask(visibility);
     return () => {
@@ -342,11 +360,11 @@ function useHandoff(id: string, finish: (end: End) => void) {
     };
   }, [id, finish]);
 
-  return { frame, windowStop, notice, latency, text, setText, sending, submit };
+  return { frame, blocked, shared, reopen, windowStop, notice, latency, text, setText, sending, submit };
 }
 
 function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
-  const { frame, windowStop, notice, latency, text, setText, sending, submit } = useHandoff(id, finish);
+  const { frame, blocked, shared, reopen, windowStop, notice, latency, text, setText, sending, submit } = useHandoff(id, finish);
   const zoom = useZoom(frame ?? noFrame);
   const { image, box, view } = zoom;
   const [marker, setMarker] = useState<Marker>();
@@ -368,6 +386,19 @@ function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
     >
       {sending === "done" ? "완료 전달 중…" : "다 했어요"}
     </button>
+  );
+  if (blocked) return (
+    <main className="handoff">
+      <Bar><button onClick={() => reopen.current()}>{say("화면 열기", "Open screen")}</button></Bar>
+      <Status title={say("화면을 열지 못했어요", "Could not open the screen")} message={blocked} />
+    </main>
+  );
+  if (!frame && !windowStop) return (
+    <main className="handoff">
+      <p role="status">{shared
+        ? say("다른 창도 함께 보여요.", "Other windows are visible too.")
+        : say("화면을 준비하고 있어요. 10초쯤 걸려요.", "Preparing the screen. This takes about 10 seconds.")}</p>
+    </main>
   );
   if (windowStop) return <main className="handoff"><Bar>{done}</Bar><Status {...windowStop} /></main>;
 

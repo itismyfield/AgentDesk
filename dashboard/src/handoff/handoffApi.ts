@@ -14,6 +14,12 @@ export type Frame = {
 export type End = { title: string; message: string };
 export type WindowStop = { windowStopped: End } | { closed: End };
 export type Refusal = { refused: string };
+export type Remote = { remote: string; shared: boolean };
+export type Blocked = { blocked: string };
+
+const korean = navigator.language.toLowerCase().startsWith("ko");
+export const say = (ko: string, en: string) => korean ? ko : en;
+const remoteScreen = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net:7443\/display\/[a-z0-9-]+$/i;
 
 export const reply = '일을 마쳤다면 아이메시지로 "했어"라고 답해 주세요.';
 export function closed(message = reply): End {
@@ -45,15 +51,15 @@ export async function requestHandoff(
   id: string,
   action: "screen" | "done" | Input,
   signal: AbortSignal,
-): Promise<Frame | { accepted: true } | WindowStop | Refusal | End> {
+): Promise<Frame | Remote | Blocked | { accepted: true } | WindowStop | Refusal | End> {
   const endpoint = typeof action === "string" ? action : "input";
   const response = await fetch(`/api/handoff/${id}/${endpoint}`, {
-    method: action === "screen" ? "GET" : "POST",
+    method: "POST",
     mode: "same-origin",
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
-    referrerPolicy: action === "screen" ? "no-referrer" : "same-origin",
+    referrerPolicy: "same-origin",
     signal,
     ...(endpoint === "input" && {
       headers: { "Content-Type": "application/json" },
@@ -71,13 +77,21 @@ export async function requestHandoff(
     };
   }
   const body = await response.json().catch(() => null);
+  if (action === "screen" && status === 200 && remoteScreen.test(body?.url)) {
+    return { remote: body.url, shared: body.shared === true };
+  }
+  if (action === "screen" && ["screen_failed", "screen_in_use", "handoff_restart_pending"].includes(body?.error)) {
+    const told = body.agent_notified === true
+      ? say(" 에이전트에게 다시 준비해 달라고 알렸어요.", " The agent was asked to prepare it again.") : "";
+    return { blocked: say(body.message, body.message_en ?? "Try again after the restart finishes.") + told };
+  }
   if (status === 410) {
     return { closed: closed(typeof body?.message === "string" ? body.message : reply) };
   }
   if (status === 403) {
     return body?.error === "direct_only"
       ? { windowStopped: { title: "맥에서 직접 처리해 주세요", message: "맥에서 해당 창을 열어 직접 입력해 주세요." } }
-      : { title: "접근할 수 없어요", message: "Tailscale에 연결한 뒤 처음 열었던 기기에서 링크를 다시 열어 주세요." };
+      : { title: "접근할 수 없어요", message: say("Tailscale에 연결한 뒤 다시 열어 주세요.", "Connect to Tailscale, then open this again.") };
   }
   if (status === 409 && body?.error === "window_closed") {
     return { windowStopped: windowClosed };
