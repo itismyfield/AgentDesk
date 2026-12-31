@@ -142,7 +142,7 @@ impl BootSessionHosts {
 
 #[derive(Default)]
 pub(crate) struct Hosting {
-    pub(crate) config: super::Config,
+    pub(crate) requests: BTreeMap<String, BTreeMap<Option<u64>, bool>>,
     pub(super) hosts: Option<Arc<BootSessionHosts>>,
 }
 
@@ -150,12 +150,17 @@ pub(crate) static HOSTING: LazyLock<RwLock<Hosting>> = LazyLock::new(Default::de
 
 pub(crate) fn screen_bindings() -> BTreeMap<u64, String> {
     let hosting = HOSTING.read().unwrap_or_else(PoisonError::into_inner);
-    super::super::runtime_validation::agent_bindings(&hosting.config)
-        .map(|(id, provider, channel, _)| {
-            let provider = channel.provider().unwrap_or_else(|| provider.to_owned());
-            (id, provider.trim().to_ascii_lowercase())
-        })
-        .collect()
+    let mut channels = BTreeMap::new();
+    for (provider, requests) in &hosting.requests {
+        for (&id, &enabled) in requests {
+            if let Some(id) = id
+                && enabled
+            {
+                channels.insert(id, provider.clone());
+            }
+        }
+    }
+    channels
 }
 
 #[cfg(any(test, feature = "test-support"))]

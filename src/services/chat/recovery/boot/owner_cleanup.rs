@@ -35,6 +35,15 @@ async fn idle_inputs(
             }
         }
     }
+    use crate::services::tui_o::writer::host;
+    let writers = host::process_readiness();
+    for &id in &channels {
+        if writers.undelivered(id).is_some()
+            && !matches!(host::no_debt(id, &[]).await, Ok((None | Some(0), None)))
+        {
+            return None;
+        }
+    }
     Some(gates)
 }
 
