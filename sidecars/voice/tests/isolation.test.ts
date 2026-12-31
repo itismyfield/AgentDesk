@@ -548,17 +548,25 @@ test('voice_expired_post_delete_limit_does_not_delay_the_next_call', async t => 
   assert.equal(beforeTimeout, 1)
 })
 
-test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t => {
+test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', t =>
+  resultCards(t, ['left', 'left and restarted', 'stopped', 'disconnected', 'expired']))
+
+test('voice_lost_receipt_before_leave_delivers_one_card_to_the_original_room', async t => {
+  for (const ending of ['lost then restarted', 'late then restarted']) await t.test(ending, child => resultCards(child, [ending]))
+})
+
+async function resultCards(t: import('node:test').TestContext, endings: string[]) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const said = t.mock.method(console, 'error', () => {}), waits = () => said.mock.calls.filter(call => /최대 두 시간/.test(String(call.arguments[0]))).length
-  for (const ending of ['left', 'left and restarted', 'stopped', 'disconnected', 'expired']) {
-    const restart = ending === 'left and restarted'
+  for (const ending of endings) {
+    const lost = ending === 'lost then restarted', late = ending === 'late then restarted', restart = ending === 'left and restarted' || lost || late
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
     const original = `/api/v10/channels/${settings.VOICE_CHANNEL_ID}/messages`
     const oldRoom = lab(dir.path)
     type Card = { id: string; channel_id: string; components: unknown }
     const cards: Card[] = []
-    const origins: string[] = []
+    const origins: string[] = [], queried: string[] = [], nonces: string[] = []
+    let savedCard: Response | undefined, cardAttempts = 0
     let finished = false
     const run = async (room = settings.VOICE_CHANNEL_ID) => {
       const f = lab(dir.path, room)
@@ -567,18 +575,32 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
         if (pathname === '/api/agents') return Response.json({ agents: [{ id: 'helper', name: '오비서', peer_keywords: [] }] })
         if (pathname.endsWith('/handoff')) {
           origins.push(body.origin_id)
+          if (lost && origins.length === 1) throw new Error('lost receipt')
           return Response.json({ ok: true, to_agent_id: 'helper', origin_id: body.origin_id })
         }
         if (pathname.endsWith('/input-result')) {
           const origin = searchParams.get('origin_id')!
+          queried.push(origin)
           if (!finished || !origins.includes(origin)) return new Response(null, { status: 404 })
           const previous = origin === origins[0], turn_id = previous ? 'discord:1:2' : 'discord:1:3'
           const final_answer_text = previous ? '보고서는 두 개야.' : '오늘 보고서는 세 개야.'
           return Response.json({ ok: true, contract: 'input-result-v1', origin_id: origin, agent_id: 'helper', channel_id: '1', turn_id, consumption: 'consumed',
             terminal: { outcome: 'completed', status: previous && restart ? 'partial' : 'success', final_answer_boundary: { turn_id }, final_answer_text } })
         }
+        if (lost && body.components) {
+          nonces.push(body.nonce)
+          assert.equal(body.enforce_nonce, true)
+          cardAttempts++
+          if (savedCard) {
+            if (cardAttempts === 2) throw new Error('lost card receipt')
+            return savedCard.clone()
+          }
+        }
         const response = await (pathname === original && body.components ? oldRoom : f).http(url, init)
-        if (body.components && response.ok) cards.push(await response.clone().json() as Card)
+        if (body.components && response.ok) {
+          cards.push(await response.clone().json() as Card)
+          if (lost) { savedCard = response.clone(); throw new Error('lost card receipt') }
+        }
         return response
       }, f.models, () => async function* () { yield { type: 'audio', pcm16: Buffer.alloc(ttsFrameBytes) } })
       return { f, voice: voice! }
@@ -601,10 +623,16 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
     else f.depart()
     await voice.finished
     await setImmediate()
-    assert.equal(waits() - before, ending.startsWith('left') ? 1 : 0)
+    const lingered = waits() - before
     if (restart) await voice.stop()
     await pass()
-    if (ending === 'expired') t.mock.timers.tick(2 * 86_400_000)
+    if (ending === 'expired') t.mock.timers.tick(30 * 86_400_000)
+    if (late) t.mock.timers.tick(2 * 86_400_000)
+    if (lost) {
+      using db = openVoiceDb(dir.path)
+      db.prepare("INSERT INTO voice_requests(ref,owner,channel,room,agent,content,state) VALUES(?,?,?,?,?,?,'accepted')")
+        .run('other-owner', 'different-owner', settings.VOICE_TEXT_CHANNEL_ID, settings.VOICE_CHANNEL_ID, 'helper', 'unrelated')
+    }
     if (ending === 'stopped' || ending === 'disconnected') {
       finished = true
       await pass()
@@ -620,11 +648,18 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
     await pass()
     const expected = ending === 'expired' ? 0 : 1
     assert.equal(cards.length, expected, ending)
+    assert.equal(lingered, ending.startsWith('left') || lost || late ? 1 : 0)
+    if (lost) {
+      assert.equal(cardAttempts, 3)
+      assert.equal(new Set(nonces).size, 1)
+      assert.ok(!queried.includes('other-owner'))
+      assert.equal(queried.filter(ref => ref === origins[0]).length >= 2, true)
+    }
     if (expected) {
       assert.ok(cards[0].channel_id === settings.VOICE_CHANNEL_ID, ending)
       const card = JSON.stringify(cards[0].components)
       assert.match(card, restart ? /오비서한테 맡긴 일이 일부 완료됐어/ : /오비서한테 맡긴 일이 끝났어/)
-      assert.match(card, /보고서 찾아줘.*보고서는 두 개야/)
+      assert.match(card, /보고서 검색.*보고서는 두 개야/)
       if (restart) assert.doesNotMatch(card, /끝났어/)
     }
     if (restart) {
@@ -644,4 +679,4 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
     assert.equal(cards.length, expected)
     assert.deepEqual(cards.map(card => card.id), messages)
   }
-})
+}

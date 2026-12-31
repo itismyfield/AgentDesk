@@ -159,6 +159,7 @@ pub(super) enum Cancellation {
     Recovered,
     Ended,
     Switched,
+    Unconfirmed,
 }
 
 impl ChannelOwner {
@@ -188,7 +189,7 @@ pub(super) async fn settle_unreceived(
         )
     };
     let unanswered = match cancel {
-        None | Some(Cancellation::Discard) => false,
+        None | Some(Cancellation::Discard | Cancellation::Unconfirmed) => false,
         Some(Cancellation::Switched) => true,
         Some(Cancellation::Recovered | Cancellation::Ended) => attr.is_some_and(|a| {
             if a.owning_episode.is_some() {
@@ -212,7 +213,9 @@ pub(super) async fn settle_unreceived(
         proof: None,
         origins,
         confirmed_at: chrono::Utc::now(),
-        reason: if unanswered {
+        reason: if matches!(cancel, Some(Cancellation::Unconfirmed)) {
+            EffectReason::Unconfirmed
+        } else if unanswered {
             EffectReason::Unanswered
         } else {
             EffectReason::Outcome

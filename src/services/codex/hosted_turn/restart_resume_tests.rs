@@ -396,9 +396,45 @@ mod greeting {
                 resumed(Read::Never, &[OFFICIAL, ("unheard", false)]),
             ),
         ];
-        install_ranges(HANDED, Vec::new());
         let accepted: Vec<_> = refused.iter().filter(|(_, it)| it.is_ok()).collect();
         assert!(accepted.is_empty(), "{accepted:?}");
+        assert_eq!(resumed(Read::Never, &[OFFICIAL, OFFICIAL]), Ok(true));
+        let metadata = std::fs::metadata(&path).unwrap();
+        let source = SourceId {
+            session_id: "s1".into(),
+            path: path.clone(),
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+        };
+        use std::io::Write;
+        let boundary = ResumeStart::capture_for_test("on".into(), HANDED, &source, &store).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(
+                format!(
+                    "{}\n",
+                    serde_json::json!({"type": "event_msg", "payload": {"type": "task_complete"}})
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let after_append = ResumeStart::capture_for_test("on".into(), HANDED, &source, &store);
+        assert_eq!(
+            after_append.unwrap_err(),
+            "codex hosted resume: a turn follows the official range"
+        );
+        let shorter = boundary.offset / 2;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(shorter)
+            .unwrap();
+        let after_truncate = ResumeStart::capture_for_test("on".into(), HANDED, &source, &store);
+        assert!(after_truncate.is_err());
+        install_ranges(HANDED, Vec::new());
     }
 
     #[test]
@@ -423,6 +459,72 @@ mod greeting {
         assert_eq!(current, (source, 0));
         assert!(verified_start(CHANNEL, &owner().logical_key, ENDED_NONCE).is_err());
         assert!(verified_start(CHANNEL, "foreign-logical-key", nonce).is_err());
+
+        use crate::services::codex_tui::session::{
+            prove_codex_rollout_by_session_id,
+            source_observation::{
+                CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,
+            },
+        };
+        let workspace = runtime.join(format!("codex-worktree-{}", uuid::Uuid::new_v4()));
+        let first = workspace.join("first");
+        let second = workspace.join("second");
+        let linked = workspace.join("linked");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::os::unix::fs::symlink(&first, &linked).unwrap();
+
+        let native = uuid::Uuid::new_v4().to_string();
+        let home = crate::config::test_instance::environment::provider_home("codex")
+            .unwrap()
+            .unwrap_or_else(|| workspace.join("codex"));
+        let sessions = home.join("sessions");
+        let day = sessions.join("2026/12/18");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = day.join(format!("rollout-{native}.jsonl"));
+        let header = serde_json::json!({
+            "type":"session_meta", "timestamp":now, "payload":{
+                "id":native,"timestamp":now,"source":"cli","cwd":first,"originator":"codex_cli_rs"
+            }
+        });
+        std::fs::write(&rollout, format!("{header}\n")).unwrap();
+        let official = verify_codex_hook_source(
+            &sessions,
+            &CodexHookSourceClaim {
+                session_id: &native,
+                transcript_path: None,
+                expected_source: CodexRolloutSource::Cli,
+            },
+        )
+        .unwrap();
+        let screen = |cwd: &Path| {
+            prove_codex_rollout_by_session_id(Some(&native), cwd.to_str(), Some(&sessions))
+        };
+        for cwd in [&first, &linked] {
+            assert_eq!(
+                screen(cwd).unwrap().canonicalize().unwrap(),
+                official.rollout_path
+            );
+        }
+        assert_eq!(official.rollout_path, rollout.canonicalize().unwrap());
+        assert_eq!(
+            crate::services::codex_tui::rollout_tail::find_rollout_by_session_id_under(
+                &sessions, &native,
+            )
+            .unwrap()
+            .canonicalize()
+            .unwrap(),
+            official.rollout_path
+        );
+
+        let replacement = workspace.join("replacement");
+        std::os::unix::fs::symlink(&second, &replacement).unwrap();
+        std::fs::rename(replacement, &linked).unwrap();
+        assert_eq!(screen(&linked).unwrap_err()["matching_rollouts"], 0);
+        assert_eq!(
+            screen(&first).unwrap().canonicalize().unwrap(),
+            official.rollout_path
+        );
     }
 
     fn launch(row: &HostedRecord, greeting: bool) -> HostedLaunchRequest {
@@ -500,6 +602,19 @@ mod greeting {
             ("restart-operation", &source.path, eof)
         );
         assert_eq!((start.dev, start.ino), (source.dev, source.ino));
+        let original = std::fs::read(&source.path).unwrap();
+        let appended = [
+            original.as_slice(),
+            b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
+        ]
+        .concat();
+        for changed in [appended.as_slice(), &original[..original.len() - 1]] {
+            std::fs::write(&source.path, changed).unwrap();
+            let fresh = launch(&row, true);
+            assert!(!fresh.resume && fresh.resume_start.is_none());
+            assert!(fresh.expected_native_session_id.is_none());
+        }
+        std::fs::write(&source.path, &original).unwrap();
         let after = launch(&row, false);
         assert!(
             !after.resume,

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Said } from './classify.ts'
+import type { Purpose } from './player.ts'
 import type { Turn } from './listen.ts'
 
 type Line = Said & { ref: string; kind: string; shared: number; title: string | null }
@@ -37,6 +38,8 @@ export function recording(db: DatabaseSync, call: string, generation: number, ch
   const insert = db.prepare('INSERT INTO voice_log(ref,call,speaker,transcript,confidence,kind,shared,title) VALUES(?,?,?,?,?,?,?,?)')
   const update = db.prepare('UPDATE voice_log SET transcript=? WHERE ref=?')
   const sound = db.prepare('UPDATE voice_answers SET sound_ms=?-end_ms WHERE ref=? AND sound_ms IS NULL')
+  const missing = db.prepare("UPDATE voice_answers SET audio=? WHERE ref=? AND sound_ms IS NULL AND COALESCE(audio,'cancelled') IN ('cancelled','ready')")
+  const missed = (refs: string[], cause: string) => { for (const ref of refs) missing.run(cause, ref) }
   const response = (kind: string) => kind === 'reply' || kind === 'result'
   let answered = history(db, call).some(l => response(l.kind))
   function writeSpeech(text: string, kind: string, refs?: string[], title?: string) {
@@ -59,10 +62,12 @@ export function recording(db: DatabaseSync, call: string, generation: number, ch
       db.prepare('UPDATE voice_answers SET classified_ms=?,reason=? WHERE ref=?').run(time, reason, ref)
       if (shared && db.prepare('UPDATE voice_log SET shared=? WHERE ref=?').run(shared, ref).changes && !paused && changed) queueMicrotask(changed)
     },
-    first(kind: string, refs: string[]) {
+    first(kind: string, refs: string[], purpose: Purpose) {
       if (response(kind)) answered = true
-      for (const ref of refs) sound.run(Date.now(), ref)
+      if (purpose === 'answer') for (const ref of refs) sound.run(Date.now(), ref)
     },
+    missed,
+    delegated: (u: Turn) => { db.prepare('UPDATE voice_answers SET reason=6 WHERE ref=?').run(reference(u)) },
     paused: writeSpeech,
     heard(text: string, kind: string, refs?: string[], title?: string) {
       if (kind === 'interrupted') db.prepare("UPDATE voice_log SET transcript=rtrim(transcript)||' '||? WHERE ref=?").run(text, prefix + 'reply-' + serial)
@@ -71,4 +76,28 @@ export function recording(db: DatabaseSync, call: string, generation: number, ch
       changed?.()
     },
   }
+}
+
+const exclusions = { 1: 'backchannel', 3: 'notForMe', 5: 'stopSpeaking', 6: 'handoff' } as const
+
+export function answerLatency(rows: { reason?: unknown; sound_ms?: unknown; audio?: unknown }[]) {
+  const excluded = { handoff: 0, backchannel: 0, notForMe: 0, stopSpeaking: 0 }
+  const values: number[] = []
+  const missing = { cancelled: 0, unanswered: 0, rateLimit: 0, external: 0 }
+  for (const row of rows) {
+    const exclusion = exclusions[row.reason as keyof typeof exclusions]
+    if (exclusion) excluded[exclusion]++
+    else if (typeof row.sound_ms === 'number' && row.sound_ms >= 0) values.push(row.sound_ms)
+    else if (row.audio === 'rate-limit') missing.rateLimit++
+    else if (row.audio === 'cancelled' || row.reason == null) missing.cancelled++
+    else if (row.audio === 'external') missing.external++
+    else missing.unanswered++
+  }
+  values.sort((a, b) => a - b)
+  const count = values.length, unheard = Object.values(missing).reduce((sum, n) => sum + n, 0), total = count + unheard
+  const low = values[Math.floor((total - 1) / 2)], high = values[Math.floor(total / 2)]
+  return { count, missing: unheard, reasons: missing, excluded,
+    medianMs: high === undefined ? null : (low + high) / 2,
+    p95Ms: values[Math.ceil(total * .95) - 1] ?? null,
+    verdict: count >= 5 ? 'measured' : '판정 불가' }
 }
