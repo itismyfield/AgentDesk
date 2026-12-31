@@ -680,8 +680,51 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                         append(&[notice, end.clone()]);
                     }
                 }
-                IdleScanCase::External | IdleScanCase::Codex
-                | IdleScanCase::OrdinaryThread | IdleScanCase::LeftOpenBackgroundRow
+                IdleScanCase::OrdinaryThread => {
+                    use adk_runtime::services::tui_turn_state::idle_compaction_tests::{manual_compaction, measured_compaction_tail};
+                    let mut rows = measured_compaction_tail(SID);
+                    rows.insert(0, user.clone());
+                    let start = rows.iter().position(|r| r["subtype"] == "compact_boundary").unwrap();
+                    let at = chrono::Utc::now() - chrono::Duration::minutes(90);
+                    let recent = at + chrono::Duration::minutes(54);
+                    for (index, row) in rows.iter_mut().enumerate() {
+                        row["timestamp"] = json!(if index < start { at } else { recent });
+                    }
+                    let write = |records: &[Value]| {
+                        let text = records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+                        std::fs::write(&path, text + "\n").unwrap();
+                    };
+                    if kind.is_none() {
+                        let mut manual = rows[..start].to_vec();
+                        manual.extend(manual_compaction().into_iter().map(|mut row| {
+                            row["timestamp"] = json!(recent);
+                            row["sessionId"] = json!(SID);
+                            row
+                        }));
+                        let mut unknown = rows.clone();
+                        let notice = rows.iter().position(|r| r["subtype"] == "informational").unwrap();
+                        unknown.insert(notice, json!({"type":"unknown","timestamp":recent,"sessionId":SID}));
+                        let mut continued = rows[..notice].to_vec();
+                        continued.push(json!({"type":"assistant","timestamp":recent,"sessionId":SID,
+                            "message":{"content":"continued"}}));
+                        for (name, records) in [
+                            ("manual", manual.as_slice()),
+                            ("continued", &continued),
+                            ("missing notice", &rows[..notice]),
+                            ("unknown", &unknown),
+                            ("no previous reply", &rows[start..]),
+                            ("boundary only", &rows[..=start]),
+                        ] {
+                            write(records);
+                            let result = manual_cleanup().await;
+                            assert_eq!(result["preserved_reason"], "idle_terminate_refused", "{name}: {result}");
+                            assert!(core.world().sessions[0].live, "{name}");
+                        }
+                    }
+                    write(&rows);
+                    scan.set_hosted_port(Some(registry));
+                }
+                IdleScanCase::External | IdleScanCase::Codex | IdleScanCase::LeftOpenBackgroundRow
                 | IdleScanCase::Budget => scan.set_hosted_port(Some(registry)),
                 IdleScanCase::RepeatedRefusal => {
                     scan.set_hosted_port(Some(registry));
