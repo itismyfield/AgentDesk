@@ -574,20 +574,9 @@ async fn resume_thread(fault: Option<StartFault>) {
         assert_eq!(card["item"]["waiting"]["text"], why);
         assert_eq!(world.runs(&item).await.len(), 2);
         assert!(!root.join("claude.started").try_exists().unwrap());
-        let mailbox = shared.mailbox(child.into());
-        assert!(
-            chat::queue::waiting_inputs::list_waiting_inputs(&mailbox)
-                .await
-                .unwrap()
-                .is_empty()
-        );
         let posts = world.discord.successful_requests_for(child);
         assert_eq!(posts.iter().filter(|body| body.contains(why)).count(), 1);
-        writer.stop_and_join().await.unwrap();
-        world.site.close().await;
-        return;
-    }
-    if matches!(fault, Some(StartFault::Login)) {
+    } else if matches!(fault, Some(StartFault::Login)) {
         poll_within(
             async || {
                 leader.tick(&config).await.unwrap();
@@ -616,6 +605,16 @@ async fn resume_thread(fault: Option<StartFault>) {
                 .filter(|p| p.contains("다시 로그인해야 해요"))
                 .count(),
             1
+        );
+    }
+    if fault.is_some() {
+        assert!(world.quiet());
+        let mailbox = shared.mailbox(child.into());
+        assert!(
+            chat::queue::waiting_inputs::list_waiting_inputs(&mailbox)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
     writer.stop_and_join().await.unwrap();
