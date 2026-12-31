@@ -126,6 +126,7 @@ impl Fixture {
 #[derive(Default)]
 pub(crate) struct Wire {
     store: Option<(sqlx::PgPool, &'static str)>,
+    answers: Mutex<Vec<(i64, Option<i64>)>>,
     titles: Arc<Mutex<Vec<Option<&'static str>>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Arc<Mutex<Vec<(String, u64)>>>,
@@ -201,6 +202,20 @@ impl Transport for Wire {
         self.store
             .as_ref()
             .map(|(pool, provider)| (pool, *provider))
+    }
+
+    fn recorded_answer(
+        &self,
+        _: u64,
+        start: i64,
+        posted: Option<crate::services::tui_o::writer::PostedAnswer>,
+    ) {
+        if let Some(posted) = posted {
+            self.answers
+                .lock()
+                .unwrap()
+                .push((start, posted.through_ms));
+        }
     }
 
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
@@ -3302,6 +3317,101 @@ fn recorded_fixture_log(
         );
         append(Record::Seal, None);
     });
+}
+
+#[tokio::test]
+async fn recorded_start_in_the_same_second_keeps_buttons() {
+    use crate::services::agy_acp::relay::{Header, output::recorded_prompt};
+    use crate::services::tui_o::store::agy_delivery::survey;
+    let second = 1_767_225_600_000i64;
+    let snowflake = |ms: i64| ((second + ms - 1_420_070_400_000) as u64) << 22;
+    let started = chrono::DateTime::from_timestamp_millis(second + 700).unwrap();
+    let transcript = TranscriptSource {
+        resumed: Vec::new(),
+        typing_bot: Some("fixture".into()),
+        session_key: "fixture".into(),
+        logical_channel: 7,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        started_at: started
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
+        prompt_context: None,
+        channel_context: true,
+        default_usage_profile: false,
+        usage_profile_id: None,
+    };
+    for (recover, accepted) in [(false, Some(750)), (true, Some(750)), (true, None)] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+        let lease = turn_lease(7, snowflake(200));
+        recorded_fixture_log(
+            root,
+            &header,
+            lease.key,
+            None,
+            &[],
+            (None, serde_json::json!({"stopReason":"end_turn"})),
+        );
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let mut live = LiveReplay::reserve_recorded(
+            root,
+            &gate,
+            epoch,
+            lease,
+            (header.execution_nonce, &[], Some(&transcript)),
+            None,
+        )
+        .unwrap();
+        let mut prompt = recorded_prompt(&root.join("relay"), &header, lease.key)
+            .unwrap()
+            .unwrap();
+        prompt.accepted_ms = accepted.map(|ms| second + ms);
+        live.capture(root, &prompt.output, prompt.terminal.as_ref())
+            .unwrap();
+        let mut steering = SteeredInputs::default();
+        if recover {
+            steering.joined.insert(snowflake(850));
+        }
+        let plan = live.seal(&prompt, None, steering, None).unwrap();
+        drop(live);
+        let plan = if recover {
+            let state = &survey(root, 7).unwrap()[0];
+            assert!(
+                serde_json::to_value(state).unwrap()["recorded"]
+                    .get("accepted_ms")
+                    .is_none()
+            );
+            Plan::restore(state).unwrap()
+        } else {
+            plan
+        };
+        let wire = Wire::default();
+        assert!(
+            finish_recorded(
+                root,
+                &gate,
+                epoch,
+                &plan,
+                &wire,
+                &Delivery,
+                &Effects::default()
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            wire.answers.lock().unwrap().as_slice(),
+            &[(
+                second + accepted.unwrap_or(200),
+                recover.then_some(second + 850)
+            )]
+        );
+    }
 }
 
 async fn settle_recorded_fixture(

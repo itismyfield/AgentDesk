@@ -63,7 +63,7 @@ pub async fn ask(
     let target = resolve_agent_turn_target(pool, registry, &body.agent_id, hint, channel);
     let target = target.await?;
     let scope = (target.logical_channel(), target.channel_id);
-    if let Some(recipient) = body.recipient() {
+    if let Some(recipient) = body.recipient.as_ref().and_then(|r| r.specified()) {
         let unavailable = || fail(StatusCode::SERVICE_UNAVAILABLE, "decision_bot_unavailable");
         let logical = crate::domain::ids::ChannelId::new(scope.0);
         let bot = registry
@@ -71,21 +71,17 @@ pub async fn ask(
             .shared_for_provider_on_channel(&target.provider, logical)
             .await
             .ok_or_else(unavailable)?;
-        if matches!(&body.recipient, Some(decisions::Recipient::Direct { dm_only }) if dm_only.trim()=="owner")
-        {
-            let owner = bot
-                .settings
-                .read()
+        body.recipient = Some(
+            publication::resolve_recipient(&bot, recipient)
                 .await
-                .owner_user_id
-                .filter(|id| *id != 0)
-                .ok_or_else(unavailable)?;
-            body.recipient = Some(decisions::Recipient::Direct {
-                dm_only: owner.to_string(),
-            });
-        } else if !publication::may_receive(&bot, recipient).await {
-            return Err(fail(StatusCode::FORBIDDEN, "recipient_not_allowed"));
-        }
+                .map_err(|reason| {
+                    if reason == "decision_bot_unavailable" {
+                        unavailable()
+                    } else {
+                        fail(StatusCode::FORBIDDEN, reason)
+                    }
+                })?,
+        );
     }
     let (request_id, created, mut publication) = decisions::store(pool, &body, scope, &capability)
         .await

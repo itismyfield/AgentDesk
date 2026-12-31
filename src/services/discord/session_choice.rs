@@ -1535,6 +1535,8 @@ impl Worker {
         };
         if let Some(raw) = &self.posting {
             shared_config::insert_choice(&self.pool, nonce, raw).await?;
+            super::button_cards::auto::advance(&self.pool, self.channel, chrono::Utc::now())
+                .await?;
             self.posting = None;
         }
         let mut row = Row::load(&self.pool, nonce).await?;

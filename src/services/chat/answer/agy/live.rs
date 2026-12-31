@@ -604,11 +604,13 @@ impl<'a> LiveReplay<'a> {
         steering: SteeredInputs,
         quota: Option<Quota>,
     ) -> Result<Plan, Error> {
-        if self.journal.state().sealed() {
-            return Plan::restore(self.journal.state()).map_err(Into::into);
-        }
         if prompt.ownership() != (self.lease.key, self.execution) {
             return Err(damage("agy prompt differs from activity custody").into());
+        }
+        if self.journal.state().sealed() {
+            let mut plan = Plan::restore(self.journal.state())?;
+            plan.accepted_ms = prompt.accepted_ms;
+            return Ok(plan);
         }
         let Some((last_seq, terminal)) = &prompt.terminal else {
             return Err(Error::Unconfirmed("agy prompt is not terminal".into()));
@@ -782,7 +784,7 @@ impl<'a> LiveReplay<'a> {
                 with_notice(footer, restored, cancelled, outcome == Outcome::Completed)
             },
             members.into_iter().collect(),
-            Some(&prompt.output),
+            Some(prompt),
         )?;
         if restored && dialect.streams() {
             recovery::publish(dialect.id(), self.lease.key.destination.get(), 0);
@@ -842,9 +844,10 @@ impl<'a> LiveReplay<'a> {
         terminal: Terminal,
         footer: String,
         steered: Vec<u64>,
-        output: Option<&TurnOutput>,
+        prompt: Option<&RecordedPrompt>,
     ) -> Result<Plan, Error> {
-        let plan = Plan::record(
+        let output = prompt.map(|p| &p.output);
+        let mut plan = Plan::record(
             Seal {
                 steered,
                 key: self.lease.key,
@@ -878,6 +881,7 @@ impl<'a> LiveReplay<'a> {
             )
         })
         .map_err(damage)?;
+        plan.accepted_ms = prompt.and_then(|p| p.accepted_ms);
         let inputs = output.map_or(&[][..], |o| o.screen_inputs.as_slice());
         self.gate
             .admit(|now| {

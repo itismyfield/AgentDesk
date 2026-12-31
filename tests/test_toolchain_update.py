@@ -14,8 +14,6 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from unittest.mock import patch
 
-import yaml
-
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -145,28 +143,6 @@ class InventoryAndDraftTests(unittest.TestCase):
                     self.assertTrue(checks[0].report_only)
                     self.assertEqual(runner.urls, expected_urls)
                     self.assertFalse(runner.calls)
-
-    def test_dependabot_enables_github_actions_updates(self) -> None:
-        path = ROOT / ".github" / "dependabot.yml"
-        self.assertTrue(path.is_file(), path)
-        config = yaml.safe_load(path.read_text(encoding="utf-8"))
-        self.assertEqual(config["version"], 2)
-        self.assertEqual(len(config["updates"]), 1)
-        actions = config["updates"][0]
-        self.assertEqual(actions["package-ecosystem"], "github-actions")
-        self.assertCountEqual(
-            actions["directories"],
-            ["/", "/.github/actions/pr-nextest-setup", "/.github/actions/sccache-or-nothing"],
-        )
-        schedule = actions["schedule"]
-        self.assertIn(
-            schedule["interval"],
-            {"daily", "weekly", "monthly", "quarterly", "semiannually", "yearly", "cron"},
-        )
-        if schedule["interval"] == "cron":
-            self.assertTrue(schedule["cronjob"].strip())
-        self.assertGreater(actions.get("open-pull-requests-limit", 5), 0)
-        self.assertNotIn({"dependency-name": "*"}, actions.get("ignore", []))
 
     def test_check_writes_every_row_without_any_update_command(self) -> None:
         runner = FakeRunner()

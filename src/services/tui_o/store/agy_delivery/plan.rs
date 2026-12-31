@@ -14,6 +14,7 @@ use crate::utils::format::is_no_reply_only;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
+    pub accepted_ms: Option<i64>,
     pub key: TurnKey,
     pub last_seq: u64,
     pub fingerprint: Hash,
@@ -147,6 +148,9 @@ impl Plan {
 
     pub fn stamp(&self) -> PlanStamp<'_> {
         PlanStamp {
+            accepted: self
+                .accepted_ms
+                .and_then(chrono::DateTime::from_timestamp_millis),
             key: self.key,
             fingerprint: self.fingerprint,
             legacy_fingerprint: self.legacy_fingerprint,
@@ -338,6 +342,7 @@ impl Plan {
             }
         }
         Ok(Self {
+            accepted_ms: None,
             key: seal.key,
             last_seq: seal.last_seq,
             fingerprint: identity.finalize().into(),

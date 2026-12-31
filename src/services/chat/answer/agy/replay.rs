@@ -1,3 +1,4 @@
+use crate::domain::{human_input::is_real_discord_message_id_value, ids::MessageId};
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -25,7 +26,7 @@ use crate::services::tui_o::store::agy_delivery::{
     Attempt, HistoryFloor, Journal, Receipt, Recorded, Stage, State, TurnKey,
 };
 pub use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TranscriptSource, TurnLease};
-use crate::services::tui_o::writer::{DeliveryLease, confirm, deliver};
+use crate::services::tui_o::writer::{DeliveryLease, PostedAnswer, confirm, deliver};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
@@ -140,6 +141,8 @@ pub trait Transport {
         None
     }
     fn bot(&self) -> Option<NonZeroU64>;
+
+    fn recorded_answer(&self, _channel: u64, _start_ms: i64, _posted: Option<PostedAnswer>) {}
 
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
         None
@@ -469,12 +472,41 @@ impl<'a> Replay<'a> {
             Some(Stage::Settle) => {
                 let plan = self.plan;
                 let transcript = state.live.as_ref().and_then(|live| live.transcript.clone());
+                let input_ms = |id| MessageId::new(id).created_at().timestamp_millis();
+                let recorded = plan.stamp().recorded;
+                let start = plan.accepted_ms.or_else(|| {
+                    transcript
+                        .as_ref()
+                        .and_then(transcript_start)
+                        .map(|t| t.timestamp_millis())
+                        .max(lease.key.discord_message().map(input_ms))
+                });
+                if let (Some(start), Some(receipt), Some(body)) =
+                    (start, state.answer_receipt(), plan.done_body())
+                    && receipt.bot == bot
+                    && plan.outcome() == crate::db::turns::TerminalOutcome::Completed
+                {
+                    let joined = recorded
+                        .steered
+                        .iter()
+                        .rfind(|id| is_real_discord_message_id_value(**id));
+                    port.recorded_answer(
+                        lease.key.destination.get(),
+                        start,
+                        Some(PostedAnswer {
+                            id: receipt.message.get(),
+                            text: body.to_owned(),
+                            through_ms: joined.copied().map(input_ms),
+                            origin: recorded.output_origin.clone(),
+                        }),
+                    );
+                }
                 let live = state
                     .live
                     .as_ref()
                     .map(|live| (live.execution_nonce, live.inputs.clone()));
                 let execution = live.as_ref().map(|(execution, _)| *execution);
-                let mut metadata = TranscriptMetadata::recorded(plan.stamp().recorded);
+                let mut metadata = TranscriptMetadata::recorded(recorded);
                 if !plan.body.is_empty() {
                     metadata.answer = state.receipts.first().map(|r| r.message.get());
                 }
@@ -483,7 +515,6 @@ impl<'a> Replay<'a> {
                         if plan.last_seq > 0
                             && let Some((execution, inputs)) = &live
                         {
-                            let recorded = plan.stamp().recorded;
                             let outcome = plan.outcome();
                             let body = plan.done_body();
                             Box::pin(projection.confirm_delivery(

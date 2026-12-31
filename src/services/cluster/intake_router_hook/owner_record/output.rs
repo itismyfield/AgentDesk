@@ -61,6 +61,14 @@ impl Origin {
         Ok(tx.commit().await?)
     }
 
+    pub fn restore_execution(&self, scope: &mut Scope, channel: u64) -> bool {
+        if self.provider != scope.provider || self.channel != channel.to_string() {
+            return false;
+        }
+        let saved = (self.executor.clone(), self.generation);
+        scope.execution.get_or_insert_with(|| saved.clone()) == &saved
+    }
+
     pub fn seal(&self, payload: &str) -> Artifact {
         Artifact {
             origin: Box::new(self.clone()),

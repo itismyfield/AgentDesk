@@ -424,7 +424,7 @@ async fn create(
         let _guard = desktop.cards.lock().await;
         let mut session = Session {
             card: None,
-            driver: format!("handoff-{hash}"),
+            driver: driver::new_session(),
             pid,
             window_id,
             device: None,

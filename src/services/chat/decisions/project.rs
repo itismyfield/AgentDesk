@@ -477,8 +477,11 @@ pub mod settlement {
         }
         let places: Vec<String> = sqlx::query_scalar(
             "SELECT slot.place FROM decision_publication_status s
+             JOIN decision_requests r USING (request_id)
              CROSS JOIN LATERAL (VALUES ('forum',s.forum_state), ('dm',s.dm_state)) slot(place,state)
              WHERE s.request_id=$1 AND slot.state NOT IN ('deleted','post_failed')
+               AND (r.scope <> 'both' OR EXISTS (
+                    SELECT FROM decision_publications p WHERE p.request_id=r.request_id AND p.place=slot.place))
                AND ($2='reply' OR ($2='notice' AND slot.place='forum' AND slot.state='disabled')
                     OR ($2='conclusion' AND slot.place=s.preferred))
              ORDER BY slot.place",

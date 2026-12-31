@@ -92,10 +92,19 @@ pub enum PostOutcome {
 pub const FIRST_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
 pub const LAST_LOOK: std::time::Duration = std::time::Duration::from_secs(30);
 
+pub struct PostedAnswer {
+    pub id: u64,
+    pub text: String,
+    pub through_ms: Option<i64>,
+    pub origin: Option<output::Origin>,
+}
+
 pub trait DiscordPort: Send + Sync + 'static {
     fn bot_id(&self) -> u64;
 
     fn claude_turn_posted(&self, _channel: u64, _refusal: Option<&str>) {}
+
+    fn answer_event(&self, _channel: u64, _start_ms: i64, _posted: Option<PostedAnswer>) {}
 
     fn edit_tool_card(
         &self,

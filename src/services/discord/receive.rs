@@ -541,6 +541,9 @@ pub async fn handle_event(
             if !authorized {
                 return Ok(());
             }
+            if !is_allowed_bot {
+                crate::services::chat::button_cards::auto::received(data.shared.pg_pool.as_ref(), channel_id, original).await;
+            }
             use crate::services::cluster::intake_turn::IntakePromptOrigin;
             let prompt_origin = if is_allowed_bot_sender {
                 IntakePromptOrigin::Unknown

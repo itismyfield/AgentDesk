@@ -33,6 +33,8 @@ use crate::services::{
     session_forwarding::encode_path_segment,
 };
 
+#[path = "button_cards/auto.rs"]
+pub(super) mod auto;
 #[cfg(any(test, all(unix, feature = "test-support")))]
 #[path = "button_cards/fixtures.rs"]
 pub mod fixtures;
@@ -464,7 +466,8 @@ async fn publish_card(
         controls,
         "card posted"
     );
-    Ok(json!({"ok":true,"message_ids":ids,"fallback":fallback}))
+    Ok(json!({"ok":true,"message_ids":ids,"fallback":fallback,
+        "hint":"카드에 있는 내용은 답에 다시 쓰지 말고 카드에 없는 것만 쓴다"}))
 }
 
 async fn eligible(cache: &RuntimeHttpCache, channel: ChannelId, input: u64) -> Option<ClaudeTurn> {
@@ -760,6 +763,11 @@ async fn commit(
                 .to_owned()
         } else if token == continuation_token(t.message.get()) {
             "이어서 진행해 주세요.".to_owned()
+        } else if token == auto::token(t.message.get()) {
+            surface.model()["answers"][card.index]
+                .as_str()
+                .ok_or("missing answer")?
+                .to_owned()
         } else {
             action.to_string()
         };
@@ -915,7 +923,23 @@ async fn project(
         _ => Phase::Live,
     };
     let mut body = json!(surface.card(token, card.revision, phase)?.message);
-    if card.automatic && card.closed {
+    if token == auto::token(card.card_message_id as u64) {
+        let message = adk_runtime::services::discord_http::admitted(http.get_message(
+            poise::serenity_prelude::ChannelId::new(card.channel_id as u64),
+            poise::serenity_prelude::MessageId::new(card.card_message_id as u64),
+        ))
+        .await?;
+        if message.components.iter().any(|row| row.components.iter().any(|control| !matches!(control,
+            ActionRowComponent::Button(b) if json!(b)["custom_id"].as_str().is_some_and(|id| id.starts_with(&format!("a2c:{token}:")))))) {
+            cards::displayed(pool, token, card.revision, true).await?;
+            return Ok(());
+        }
+        body = if card.closed || card.delivery_state != "idle" {
+            json!({"components":[]})
+        } else {
+            json!({"components":body["components"][0]["components"]})
+        };
+    } else if card.automatic && card.closed {
         body = json!({"content":"계정이 바뀌어 자동으로 이어 가요","embeds":[],"components":[]});
     } else if token == continuation_token(card.card_message_id as u64)
         || resend_message(token).is_some() && surface.id() == NOTICE
@@ -963,6 +987,9 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
             let (Some(pool), Some(ctx)) = (&s.pg_pool, bot_http::context(&s.http)) else {
                 break;
             };
+            if let Err(error) = cards::expire_answers(pool, s.provider.as_str()).await {
+                tracing::warn!(%error,"answer expiration deferred");
+            }
             let rows = sqlx::query_as::<_, (String, i64, i64)>(
                 "SELECT card_token,COALESCE(parent_channel_id,channel_id),channel_id
                 FROM discord_chat_cards WHERE provider=$1 AND expires_at>now()

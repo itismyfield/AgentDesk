@@ -1,6 +1,44 @@
 use serde_json::Value;
 use sqlx::{Error, PgPool, Postgres, Transaction};
 
+use crate::db::postgres::shared_config::{Setting, advance_kv_meta_time};
+use chrono::{DateTime, Utc};
+
+pub async fn advance_answer(pool: &PgPool, id: u64, at: DateTime<Utc>) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    let key = id.to_string();
+    let cutoff = Setting("answer_cutoff", &key);
+    if advance_kv_meta_time(&mut *tx, cutoff, &at.to_rfc3339()).await? {
+        let close = sqlx::query(
+            "UPDATE discord_chat_cards SET status='closed',revision=revision+(revision>0)::int,
+            delivery_state=CASE WHEN delivery_state='pending' THEN 'idle' ELSE delivery_state END
+            WHERE channel_id=$1 AND card_token LIKE 'a1157e12a1157e12%' AND status='active'
+            AND (snapshot#>>'{createSurface,dataModel,start}')::timestamptz<$2",
+        );
+        close.bind(id as i64).bind(at).execute(&mut *tx).await?;
+    }
+    tx.commit().await
+}
+
+pub async fn show_answer(pool: &PgPool, token: &str, card: Value) -> Result<bool, Error> {
+    let changed = sqlx::query("UPDATE discord_chat_cards SET revision=1,snapshot=$2
+            WHERE card_token=$1 AND status='active' AND revision=0
+            AND NOT EXISTS(SELECT FROM kv_meta WHERE setting_name='answer_cutoff'
+              AND scope_key=channel_id::text AND value::timestamptz>(snapshot#>>'{createSurface,dataModel,start}')::timestamptz)")
+        .bind(token).bind(card).execute(pool).await?;
+    Ok(changed.rows_affected() == 1)
+}
+
+pub async fn expire_answers(pool: &PgPool, provider: &str) -> Result<(), Error> {
+    let expire = sqlx::query(
+        "UPDATE discord_chat_cards SET status='closed',
+                expires_at=now()+interval '24 hours',revision=revision+(revision>0)::int,delivery_state='idle'
+                WHERE provider=$1 AND status='active' AND card_token LIKE 'a1157e12a1157e12%'
+                AND (expires_at<=now() OR (revision=0 AND created_at<now()-interval '1 minute'))",
+    );
+    expire.bind(provider).execute(pool).await.map(drop)
+}
+
 pub async fn publish(
     pool: &PgPool,
     token: &str,
@@ -13,8 +51,17 @@ pub async fn publish(
         VALUES($1,$2,$3,$4,$5,$6,jsonb_set($7::jsonb,'{createSurface,oneShot}',
             COALESCE($7::jsonb#>'{createSurface,oneShot}','true')),now()+interval '24 hours') ON CONFLICT DO NOTHING")
         .bind(token).bind(channel as i64).bind(parent.map(|id| id as i64))
-        .bind(agent).bind(provider).bind(message as i64).bind(snapshot).execute(pool).await?;
-    Ok(inserted.rows_affected() == 1)
+        .bind(agent).bind(provider).bind(message as i64).bind(&snapshot).execute(pool).await?;
+    if inserted.rows_affected() == 1 || !token.starts_with("a1157e12a1157e12") {
+        return Ok(inserted.rows_affected() == 1);
+    }
+    let retry = sqlx::query("UPDATE discord_chat_cards SET snapshot=$2
+            WHERE card_token=$1 AND revision=0 AND status='active' AND expires_at>now()
+            AND channel_id=$3 AND agent_id=$4 AND provider=$5 AND card_message_id=$6
+            AND snapshot#>>'{createSurface,dataModel,observer}' IS DISTINCT FROM $2::jsonb#>>'{createSurface,dataModel,observer}'")
+        .bind(token).bind(snapshot).bind(channel as i64).bind(agent).bind(provider)
+        .bind(message as i64).execute(pool).await?;
+    Ok(retry.rows_affected() == 1)
 }
 
 pub async fn press(
@@ -71,7 +118,7 @@ pub async fn settle(
         "UPDATE discord_chat_cards SET delivery_state=CASE WHEN $3='idle' AND EXISTS(
                 SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
                 AND admission!='refused') THEN 'unknown' ELSE $3 END,
-            status=CASE WHEN $4 THEN 'closed' ELSE 'active' END,
+            status=CASE WHEN $4 OR card_token LIKE 'a1157e12a1157e12%' AND status='closed' THEN 'closed' ELSE 'active' END,
             displayed_revision=LEAST(displayed_revision,revision-1),pending_payload=COALESCE($5,pending_payload)
             WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND delivery_state=$2",
     )
@@ -128,7 +175,10 @@ pub async fn reopen(
             pending_payload=CASE WHEN pending_payload ? 'auto_continue' THEN
                 jsonb_build_object('restored_notice', COALESCE(pending_payload->>'notice','')) END
             WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND channel_id::text=$2
-            AND provider=$3 AND expires_at>now() AND ($4 OR pending_payload ? 'auto_continue')",
+            AND provider=$3 AND expires_at>now() AND ($4 OR pending_payload ? 'auto_continue')
+            AND (card_token NOT LIKE 'a1157e12a1157e12%' OR status='active' AND NOT EXISTS(
+                SELECT FROM kv_meta WHERE setting_name='answer_cutoff' AND scope_key=channel_id::text
+                AND value::timestamptz>(snapshot#>>'{createSurface,dataModel,start}')::timestamptz))",
     )
     .bind(origin)
     .bind(receipt.channel_id)
