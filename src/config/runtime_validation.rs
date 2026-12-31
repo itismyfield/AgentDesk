@@ -57,25 +57,13 @@ pub fn tui_o_of(config: &Config) -> &TuiOConfig {
     TuiOConfig::or_default(config.tui_o.as_ref())
 }
 
-impl Config {
-    pub(crate) fn configured_channels(&self) -> BTreeSet<u64> {
-        let writer = &tui_o_of(self).writer;
-        if !writer.all_tui() {
-            return writer.channels.clone();
-        }
-        selected_kinds(self, false)
-            .map(|kinds| kinds.into_keys().collect())
-            .unwrap_or_default()
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SelectedChannelKind {
     Tui(RuntimeHandoffKind),
     Agy,
 }
 
-fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, SelectedChannelKind>> {
+fn selected_kinds(config: &Config) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     let writer = &tui_o_of(config).writer;
     if writer.all_tui.is_none() && writer.all_tui() {
         let kinds = all_tui_kinds(config).and_then(|kinds| {
@@ -83,9 +71,7 @@ fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, SelectedC
             Ok(kinds)
         });
         return Ok(kinds.unwrap_or_else(|error| {
-            if warn {
-                tracing::warn!(target: "adk_runtime::services::tui_o::channel_policy", %error, "[tui_o] default writer selection is off on this node");
-            }
+            tracing::warn!(target: "adk_runtime::services::tui_o::channel_policy", %error, "[tui_o] default writer selection is off on this node");
             BTreeMap::new()
         }));
     }
@@ -290,7 +276,7 @@ pub(crate) struct ValidatedWriter {
 }
 
 pub(crate) fn validate_writer(config: &Config) -> Result<ValidatedWriter> {
-    let kinds = selected_kinds(config, true)?;
+    let kinds = selected_kinds(config)?;
     let all_selected: BTreeSet<u64> = kinds.keys().copied().collect();
     let dormant_channels = tui_o_of(config).writer.dormant_channels.clone();
     ensure!(
@@ -314,7 +300,7 @@ pub(crate) fn validate_writer(config: &Config) -> Result<ValidatedWriter> {
 impl ValidatedWriter {
     pub(crate) fn validate_remote_agents(&self, config: &Config) -> Result<()> {
         let remote = &config.remote_agents;
-        remote.validate(config.cluster.enabled)?;
+        remote.validate(config.cluster.enabled, config.discord.owner_id)?;
         for caller in remote
             .callers
             .values()
