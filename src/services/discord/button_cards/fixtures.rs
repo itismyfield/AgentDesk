@@ -65,9 +65,14 @@ pub async fn continuation_edit(pool: &PgPool, channel: u64, message: u64) -> Val
     let discord = MockDiscord::start().await;
     let token = continuation_token(message);
     assert!(
-        resume(pool, &discord.http, &token, &RuntimeHttpCache::default())
-            .await
-            .unwrap()
+        resume(
+            pool,
+            Some(&discord.http),
+            &token,
+            &RuntimeHttpCache::default()
+        )
+        .await
+        .unwrap()
     );
     let [request]: [String; 1] = discord.every_write().try_into().unwrap();
     let mut parts = request.splitn(3, ' ');
@@ -110,9 +115,14 @@ async fn pending_payload(pool: &PgPool, token: &str) -> Value {
 pub async fn press_again(pool: &PgPool, provider: &str, channel: u64, token: &str) {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let discord = MockDiscord::start().await;
-    resume(pool, &discord.http, token, &RuntimeHttpCache::default())
-        .await
-        .unwrap();
+    resume(
+        pool,
+        Some(&discord.http),
+        token,
+        &RuntimeHttpCache::default(),
+    )
+    .await
+    .unwrap();
     let revision =
         sqlx::query_scalar("SELECT displayed_revision FROM discord_chat_cards WHERE card_token=$1")
             .bind(token)
@@ -137,6 +147,24 @@ async fn press(pool: &PgPool, provider: &str, channel: u64, token: &str, revisio
 
 pub async fn press_button(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> bool {
     select(http, i, data).await.unwrap()
+}
+
+pub fn answer_token(message: u64) -> String {
+    auto::token(message)
+}
+
+pub async fn discord_press(
+    pool: &PgPool,
+    provider: &str,
+    (channel, message, user): (u64, u64, &str),
+    (token, revision, index): (&str, i64, usize),
+) -> bool {
+    let mut button = click(token, revision, index);
+    button.channel_id = poise::serenity_prelude::ChannelId::new(channel);
+    button.message.id = poise::serenity_prelude::MessageId::new(message);
+    button.user.id = user.parse().unwrap();
+    let pressed = accept(pool, &button, provider, None, |_, _| true).await;
+    pressed.unwrap().is_some()
 }
 
 pub fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
@@ -349,11 +377,13 @@ mod desk {
             } else {
                 hosted_listing(&name).unwrap().0
             };
+            let provider_root = (provider == ProviderKind::Codex)
+                .then(|| rig.root.path().canonicalize().unwrap());
             let context = serde_json::from_value(json!({
                 "schema":1,"provider":provider.as_str(),"created_at":chrono::Utc::now(),
                 "execution_nonce":nonce,"tmux_session":name,"channel_id":id,
                 "owner_runtime_root":"fixture","host":"desk","expected_native_session_id":"parent",
-                "launch_mode":"fresh","provider_root":null
+                "launch_mode":"fresh","provider_root":provider_root
             }));
             binding_context::PreparedIncarnation::create(context.unwrap()).unwrap();
             let owner = HostedOwner {
@@ -561,6 +591,20 @@ mod desk {
             self.request("PermissionRequest", tool, None, more, true)
         }
 
+        pub fn claude_permission(&mut self, command: &str) -> tokio::task::JoinHandle<Value> {
+            use crate::services::tui_prompt_dedupe::binding_context::{
+                PreparedIncarnation, execution_context,
+            };
+            let mut context = execution_context(self.owner.provider.as_str(), &self.nonce).unwrap();
+            context.provider = "claude".into();
+            context.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
+            let nonce = std::mem::replace(&mut self.nonce, context.execution_nonce.clone());
+            PreparedIncarnation::create(context).unwrap();
+            let asked = self.permission("Bash", json!({"tool_input":{"command":command}}));
+            self.nonce = nonce;
+            asked
+        }
+
         fn request(
             &self,
             kind: &str,
@@ -721,6 +765,16 @@ mod desk {
         }
 
         pub async fn press(&self, id: u64, card: &Value, index: usize) -> bool {
+            self.press_as((77, false), id, card, index).await
+        }
+
+        pub async fn press_as(
+            &self,
+            (user, bot): (u64, bool),
+            id: u64,
+            card: &Value,
+            index: usize,
+        ) -> bool {
             assert!(!buttons(card)[index].2);
             let mut shown = message();
             shown["id"] = json!(id.to_string());
@@ -736,7 +790,7 @@ mod desk {
             let click: ComponentInteraction = serde_json::from_value(json!({
                 "id":"9001","application_id":"99","type":3,"guild_id":"12",
                 "data":{"custom_id":buttons(card)[index].1,"component_type":2},
-                "channel_id":channel,"user":{"id":"77","username":"anyone","discriminator":null},
+                "channel_id":channel,"user":{"id":user.to_string(),"username":"anyone","discriminator":null,"bot":bot},
                 "token":"t","version":1,"locale":"ko","entitlements":[],
                 "authorizing_integration_owners":{},"attachment_size_limit":1,"message":shown
             }))

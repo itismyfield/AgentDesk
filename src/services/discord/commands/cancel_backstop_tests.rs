@@ -519,13 +519,42 @@ async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
             "pending",
             click,
             agent.1,
-            0,
+            (0, None),
             card,
             Some(payload.clone())
         )
         .await
         .unwrap()
     );
+    let mut answers = Vec::new();
+    for message in [second + 3, second + 4] {
+        let token = chat::button_cards::fixtures::answer_token(message);
+        let answer = json!({"origin_id":format!("a2ui:{token}:r1:0"), "text":"네"});
+        let at = (channel.get(), None, message);
+        let shown = json!({"createSurface":{"oneShot":true}});
+        assert!(
+            chat_cards::publish(&pool, &token, at, agent, shown.clone())
+                .await
+                .unwrap()
+        );
+        let click = (channel.get() as i64, message as i64, author.get() as i64);
+        let from = (0, None);
+        assert!(
+            chat_cards::press(
+                &pool,
+                &token,
+                click,
+                agent.1,
+                from,
+                shown,
+                Some(answer.clone())
+            )
+            .await
+            .unwrap()
+        );
+        answers.push((token, answer));
+    }
+    assert!(chat_cards::claim_pending(&pool, "local", &answers[1].1).await);
     let msg = discord_mock::user_message(second + 1, "!stop");
     assert!(
         super::text_commands::handle_text_command(ctx, &msg, &data, channel, "!stop")
@@ -534,6 +563,19 @@ async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
     );
     assert!(!visible(first, '⏳') && visible(second, '📬'));
     assert!(!chat_cards::claim_pending(&pool, "local", &payload).await);
+    for ((token, _), left) in answers
+        .iter()
+        .zip([("closed", "idle"), ("active", "unknown")])
+    {
+        let state: (String, String) = sqlx::query_as(
+            "SELECT status,delivery_state FROM discord_chat_cards WHERE card_token=$1",
+        )
+        .bind(token)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, (left.0.to_owned(), left.1.to_owned()));
+    }
     let mailbox = shared.mailbox(channel);
     let waiting = list_waiting_inputs(&mailbox).await.unwrap();
     assert_eq!(waiting.len(), 1);

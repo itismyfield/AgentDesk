@@ -1342,6 +1342,10 @@ async fn decision_dm_multi_pick_reaches_forum_and_inbox_then_result_pg() {
     rig.run_worker().await;
     let dm = rig.dm(id).await;
     assert_eq!(dm.publication.publication, PublicationState::Disabled);
+    let answered = serde_json::to_value(&dm.publication).unwrap();
+    for field in ["publication", "dm_state", "forum_state"] {
+        assert_eq!(answered[field], "published", "{field}");
+    }
     assert_eq!(dm.dm_message_id.as_deref(), Some("9001"));
     let controls = Rig::card_controls(rig.mock.lock().unwrap().dm_edits.last().unwrap());
     let press = |n: usize| click(&dm, OWNER, controls[n]["custom_id"].as_str().unwrap(), 9001);
