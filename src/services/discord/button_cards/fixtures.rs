@@ -588,11 +588,19 @@ mod desk {
 
     impl Desk<'_> {
         pub async fn hook(&self, kind: &str, tool: &str, id: Option<&str>, more: Value) {
-            self.request(kind, tool, id, more, false).await.unwrap();
+            self.request("claude", kind, tool, id, more, false)
+                .await
+                .unwrap();
+        }
+
+        pub async fn codex_hook(&self, kind: &str, more: Value) {
+            self.request("codex", kind, "", None, more, false)
+                .await
+                .unwrap();
         }
 
         pub fn permission(&self, tool: &str, more: Value) -> tokio::task::JoinHandle<Value> {
-            self.request("PermissionRequest", tool, None, more, true)
+            self.request("claude", "PermissionRequest", tool, None, more, true)
         }
 
         pub fn claude_permission(&mut self, command: &str) -> tokio::task::JoinHandle<Value> {
@@ -611,6 +619,7 @@ mod desk {
 
         fn request(
             &self,
+            provider: &str,
             kind: &str,
             tool: &str,
             id: Option<&str>,
@@ -627,14 +636,14 @@ mod desk {
             let mut payload = json!({"prompt_id":"turn","tool_name":tool,"tool_use_id":id});
             let fields = payload.as_object_mut().unwrap();
             fields.extend(more.as_object().unwrap().clone());
-            let context = execution_context("claude", &self.nonce).unwrap();
+            let context = execution_context(provider, &self.nonce).unwrap();
             let envelope = HookBindingEnvelope {
                 context: CapturedContext::Captured(context.into()),
                 observed: Default::default(),
             };
             let now = chrono::Utc::now();
             let request =
-                axum::http::Request::post(format!("/hooks/claude/{kind}?session_id=parent"))
+                axum::http::Request::post(format!("/hooks/{provider}/{kind}?session_id=parent"))
                     .header("content-type", "application/json")
                     .header(BINDING_HEADER, envelope.encode().unwrap())
                     .header(
