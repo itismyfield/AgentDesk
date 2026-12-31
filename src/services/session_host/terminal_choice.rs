@@ -31,6 +31,8 @@ pub type SavedMode = Result<Option<Mode>, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Range {
+    #[serde(default)]
+    pub provider: String,
     pub conversation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
@@ -50,6 +52,7 @@ impl Range {
 
 #[derive(Clone)]
 pub(super) struct Moving {
+    pub(super) provider: String,
     pub(super) host: HostKind,
     pub(super) resume: Option<EffortResume>,
     pub(super) mode: Option<Mode>,
@@ -62,20 +65,29 @@ pub(super) struct Choices {
     pub(super) homes: HashMap<u64, (i64, Option<String>)>,
     pub(super) saved: HashMap<u64, HostKind>,
     pub(super) switching: HashMap<u64, Moving>,
-    pub(super) live: HashMap<u64, (HostKind, Mode)>,
+    pub(super) live: HashMap<(u64, String), (HostKind, Mode)>,
+    pub(super) selected: HashMap<u64, String>,
     pub(super) modes: HashMap<u64, SavedMode>,
     ranges: HashMap<u64, Vec<Range>>,
     pub(super) unread: Option<String>,
     changes: u64,
 }
 
+impl Choices {
+    pub(super) fn moving_for(&self, id: u64, p: &str) -> Option<&Moving> {
+        self.switching
+            .get(&id)
+            .filter(|m| p.is_empty() || m.provider.is_empty() || m.provider == p)
+    }
+}
 #[derive(Default)]
 pub(crate) struct Restored {
     pub(crate) modes: HashMap<u64, SavedMode>,
     pub(crate) ranges: HashMap<u64, Vec<Range>>,
     pub(super) moving: HashMap<u64, Moving>,
     pub(super) settled: Option<u64>,
-    pub(super) resting: Option<u64>,
+    pub(super) live: Option<HashMap<(u64, String), (HostKind, Mode)>>,
+    pub(crate) selected: HashMap<u64, String>,
 }
 
 impl Restored {
@@ -90,7 +102,10 @@ impl Restored {
         choices.switching.extend(self.moving);
         self.settled
             .map(|channel| choices.switching.remove(&channel));
-        self.resting.map(|channel| choices.live.remove(&channel));
+        choices.selected = self.selected;
+        if let Some(live) = self.live {
+            choices.live = live;
+        }
         true
     }
 }
@@ -156,10 +171,15 @@ pub fn install_ranges(channel: u64, ranges: Vec<Range>) {
     changing().ranges.insert(channel, ranges);
 }
 
-pub fn open_ranges(channel: u64) -> Vec<Range> {
+pub fn open_ranges(channel: u64, provider: &str) -> Vec<Range> {
     let choices = choices();
     let ranges = choices.ranges.get(&channel).into_iter().flatten();
-    ranges.filter(|range| range.to.is_none()).cloned().collect()
+    ranges
+        .filter(|range| {
+            range.to.is_none() && (range.provider.is_empty() || range.provider == provider)
+        })
+        .cloned()
+        .collect()
 }
 
 pub fn streamed(channel: u64, conversation: &str, path: &Path, at: u64) -> bool {
@@ -207,6 +227,11 @@ pub fn registration(channel: u64) -> Option<EffortResume> {
 }
 
 pub fn note_live(channel: u64, live: Option<(HostKind, Mode)>) {
+    note_provider_live(channel, "", live)
+}
+
+pub fn note_provider_live(channel: u64, provider: &str, live: Option<(HostKind, Mode)>) {
+    let channel = (channel, provider.into());
     let mut choices = choices();
     let before = match live {
         Some(live) => choices.live.insert(channel, live),

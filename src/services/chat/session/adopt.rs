@@ -166,7 +166,7 @@ async fn place(
     if cutover::boot_snapshot().is_none_or(|snapshot| {
         let id = parent.id.get();
         snapshot.configured_id().is_none()
-            || snapshot.pane(id, provider.as_str()).is_none()
+            || !snapshot.receives(id)
             || (*provider == ProviderKind::Antigravity && !snapshot.agy_acp_enabled())
     }) {
         return Err(unserved(parent.id));

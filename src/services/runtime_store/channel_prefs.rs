@@ -45,7 +45,7 @@ fn read_surface(value: &str) -> Result<Surface, String> {
     serde_json::from_str(value).map_err(|error| format!("channel mode: {error}"))
 }
 
-async fn save_surface(
+pub(crate) async fn save_surface(
     tx: &mut sqlx::PgConnection,
     channel: u64,
     update: impl FnOnce(&mut Surface),
@@ -97,6 +97,16 @@ pub(crate) async fn restore_surfaces<F: Future<Output = Result<Restored, String>
     loop {
         let seen = changes();
         let mut saved = Restored::default();
+        for (id, raw) in by_channel(pool, "channel_ai").await? {
+            let state = serde_json::from_str(&raw).map_err(|e| format!("channel AI: {e}"))?;
+            if let Some((next, old)) =
+                crate::db::agents::selection_from(&state).map_err(|e| e.to_string())?
+            {
+                saved
+                    .selected
+                    .insert(id, old.unwrap_or(next).as_str().into());
+            }
+        }
         for (channel, read) in surfaces(pool).await? {
             let mode = read.map(|surface| {
                 saved.ranges.insert(channel, surface.ranges);
@@ -112,6 +122,8 @@ pub(crate) async fn restore_surfaces<F: Future<Output = Result<Restored, String>
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalMove {
+    #[serde(default)]
+    pub provider: String,
     pub host: String,
     pub resume: Option<EffortResume>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

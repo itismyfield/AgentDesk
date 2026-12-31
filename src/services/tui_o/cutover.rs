@@ -257,7 +257,7 @@ fn record_read(
             return Err(detail);
         }
     };
-    let kind = snapshot.kind(parent);
+    let kind = snapshot.kinds_for_parent(parent);
     let surface = kind.and_then(|kind| VerifiedSurface::from_discord(read, kind));
     Ok(snapshot.resolve_child(channel, parent, surface))
 }
@@ -314,10 +314,7 @@ fn project_status(id: u64) -> Option<bool> {
 }
 
 pub(crate) fn install_relation() {
-    use crate::services::session_host::surface_policy::{
-        AGY, EXECUTOR, HOME, PANE, PROJECT, RELATION,
-    };
-    let _ = PANE.set(|id, p| with_boot_channels(|boot| boot?.pane(id, p)));
+    use crate::services::session_host::surface_policy::{AGY, EXECUTOR, HOME, PROJECT, RELATION};
     let _ = EXECUTOR.set(intake_route::current_executor);
     let _ = PROJECT.set(project_status);
     let _ = AGY.set(|id| with_boot_channels(|b| b.is_some_and(|b| b.agy_target(id).is_some())));

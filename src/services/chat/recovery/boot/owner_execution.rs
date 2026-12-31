@@ -89,7 +89,7 @@ async fn read_with_deadline<T, E>(
     result
 }
 
-async fn read_mode(
+pub(crate) async fn read_mode(
     pool: &sqlx::PgPool,
     provider: &ProviderKind,
     channel: u64,
@@ -352,7 +352,7 @@ fn local_channels(
         .proactive_channels()
         .into_iter()
         .chain(snapshot.agy_destinations())
-        .filter(|&channel| snapshot.pane(channel, provider.as_str()).is_some())
+        .filter(|&channel| snapshot.receives(channel))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -386,7 +386,7 @@ impl Settled {
         }
         let ready = host::process_readiness();
         if channels.iter().all(|&channel| {
-            snapshot.pane(channel, provider.as_str()) == Some(false)
+            snapshot.pane_provider(channel) != Some(provider.as_str())
                 || ready.is_hosted(channel)
                 || snapshot
                     .execution_for(channel, provider.as_str())
@@ -494,7 +494,7 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
                 if remote {
                     wake(ChannelId::new(channel)).await;
                 }
-                if retire && snapshot.pane(channel, provider.as_str()) == Some(true) {
+                if retire && snapshot.pane_provider(channel) == Some(provider.as_str()) {
                     let _ = tokio::time::timeout(Duration::from_secs(3), readiness.retire(channel))
                         .await;
                 }
@@ -520,7 +520,7 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
                 channel,
                 execution::ReadError::temporary("execution identity changed"),
             );
-            if snapshot.pane(channel, provider.as_str()) == Some(true)
+            if snapshot.pane_provider(channel) == Some(provider.as_str())
                 && tokio::time::timeout(Duration::from_secs(3), readiness.retire(channel))
                     .await
                     .is_err()
