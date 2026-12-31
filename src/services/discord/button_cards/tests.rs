@@ -4942,7 +4942,8 @@ async fn private_and_reserved_questions() {
     assert!(!auto::candidate("결정 포럼에 올렸습니다. 진행할까요?"));
     let f = fixture_for(question()).await;
     let scope = answer_scope(&f.pool, "claude");
-    let start = chrono::Utc::now() - chrono::Duration::minutes(1);
+    let start =
+        chrono::SubsecRound::trunc_subsecs(chrono::Utc::now(), 3) - chrono::Duration::minutes(1);
     let free = async |channel, parent, agent: &str, through| {
         auto::free(&scope, channel, parent, agent, start, through)
             .await
