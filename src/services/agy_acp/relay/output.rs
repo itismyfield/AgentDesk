@@ -100,6 +100,8 @@ pub struct Tool {
     pub(crate) ended: Option<ToolEnd>,
     pub(crate) recorded_status: Option<&'static str>,
     pub(crate) may_still_run: bool,
+    background: bool,
+    agent: Option<String>,
 }
 
 impl Tool {
@@ -665,7 +667,8 @@ impl TurnOutput {
                     _ => false,
                 };
                 child
-                    && (tool.status.as_deref() == Some("in_progress")
+                    && (tool.background
+                        || tool.status.as_deref() == Some("in_progress")
                         || tool.ended.as_ref().is_some_and(|end| end.after_stop))
             });
         let notice = delegated.then(|| turn_summary_line::cancelled_with_delegation(None, true));
@@ -789,6 +792,14 @@ impl TurnOutput {
                     }
                     tool.merge(call, data);
                     tool.merge_stream(&call, data);
+                    tool.background |=
+                        data["_meta"]["claudeCode"]["toolResponse"]["status"] == "async_launched";
+                    if tool.background
+                        && let Some(text) = data["content"][0]["content"]["text"].as_str()
+                        && let Some((_, rest)) = text.split_once("agentId: ")
+                    {
+                        tool.agent = rest.split_whitespace().next().map(str::to_owned);
+                    }
                     if self.dialect == Dialect::Codex
                         && call.title == Some("spawnAgent")
                         && call.kind == Some("other")
@@ -835,6 +846,16 @@ impl TurnOutput {
                         observed_ms,
                         self.dialect.streams() && phase == Phase::AfterStop,
                     );
+                }
+                if phase == Phase::Live
+                    && self.dialect == Dialect::Claude
+                    && tool.name.as_deref() == Some("TaskStop")
+                    && tool.status.as_deref() == Some("completed")
+                    && let Some(stopped) = tool.input.get("task_id").cloned()
+                {
+                    for tool in self.tools.values_mut() {
+                        tool.background &= tool.agent.as_deref() != stopped.as_str();
+                    }
                 }
             }
             SessionUpdate::Plan(entries) => {
@@ -986,11 +1007,17 @@ impl<'a> SessionOutput<'a> {
                     self.turn.claude_quota = quota;
                 }
             }
-            Some(Notification { method, params })
-                if !sent
-                    && method == "session/update"
-                    && !self.turn.dialect.sent_by_subagent(&params["update"]) =>
-            {
+            Some(Notification { method, params }) if !sent && method == "session/update" => {
+                let (dialect, update) = (self.turn.dialect, &params["update"]);
+                if dialect.sent_by_subagent(update) {
+                    if phase == Phase::Live
+                        && let Some(worker) = dialect.handed_back(update)
+                        && let Some(tool) = self.turn.tools.get_mut(worker)
+                    {
+                        tool.background = false;
+                    }
+                    return;
+                }
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
                     Some(tool @ SessionUpdate::Tool(_)) if config_only => {
