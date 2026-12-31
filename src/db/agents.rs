@@ -427,6 +427,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_one_bound_channel_can_switch_and_retain_an_ai_pg() -> Result<()> {
+        use ProviderKind::{Claude, Codex};
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        insert_agent_channels_for_tests(&pool, "pair", Some("101"), Some("102")).await;
+        insert_agent_channels_for_tests(&pool, "solo", Some("103"), None).await;
+        for (channel, expected, other) in [(101, Claude, Codex), (102, Codex, Claude)] {
+            assert_eq!(
+                channel_ai(&pool, channel, channel, &other, None).await?,
+                expected
+            );
+            assert!(
+                channel_ai(&pool, channel, channel, &expected, Some(&other))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                channel_ai(&pool, channel + 100, channel, &expected, Some(&other))
+                    .await
+                    .is_err()
+            );
+        }
+        channel_ai(&pool, 103, 103, &Claude, Some(&Codex)).await?;
+        finish_switch(&pool, 103, &Claude, &Codex).await?;
+        assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Codex);
+        assert_eq!(channel_ai(&pool, 203, 103, &Claude, None).await?, Codex);
+        channel_ai(&pool, 103, 103, &Codex, Some(&Claude)).await?;
+        finish_switch(&pool, 103, &Codex, &Claude).await?;
+        assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Claude);
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn provider_channels_antigravity_binding_pg() {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;

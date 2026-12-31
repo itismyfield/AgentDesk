@@ -211,7 +211,7 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         let scope = output::Scope {
             pool: pool.clone(),
             provider: provider.into(),
-            execution: chat::agy_delivery::projection::execution_of(child),
+            execution: chat::agy_delivery::projection::execution_of(child, provider),
         };
         assert!(
             scope
@@ -666,7 +666,10 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
     let (parent, direct) = tokio::task::spawn_blocking(move || {
         use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};
         let parent = cutover::writer_policy_channel(child);
-        let direct = matches!(recorded_seat(child, parent), Some(RecordedSeat::Direct));
+        let direct = matches!(
+            recorded_seat(child, parent, "claude"),
+            Some(RecordedSeat::Direct)
+        );
         (parent, direct)
     })
     .await

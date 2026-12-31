@@ -410,7 +410,7 @@ mod leader_takeover_tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let other = db.connect_and_migrate().await;
-        seed_agent(&pool, "requester", Some("7000002"), "claude").await;
+        seed_agent(&pool, "requester", Some("7000002"), None).await;
         let mut request = handoff_origin(
             &pool,
             "requester",

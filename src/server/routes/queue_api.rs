@@ -366,8 +366,8 @@ mod cancel_queue_preserve_pg_tests {
         let pool = db.connect_and_migrate().await;
         let channel = ChannelId::new(7_340_941);
         let seed = crate::db::agents::insert_agent_channels_for_tests;
-        seed(&pool, "requester", Some("7340940"), "claude").await;
-        seed(&pool, "worker", Some(&channel.get().to_string()), "claude").await;
+        seed(&pool, "requester", Some("7340940"), None).await;
+        seed(&pool, "worker", Some(&channel.get().to_string()), None).await;
         let handoff = handoff_origin(&pool, "requester", "worker", true, None, None, None);
         let handoff = handoff.await.unwrap();
         let origin = handoff.delegation.unwrap().origin.id();
@@ -468,7 +468,7 @@ mod cancel_queue_preserve_pg_tests {
 
     async fn seed_cancel_target(pool: &sqlx::PgPool, channel_id: u64) {
         let channel = channel_id.to_string();
-        sqlx::query("INSERT INTO agents (id, name, discord_channel_id) VALUES ($1, $1, $2)")
+        sqlx::query("INSERT INTO agents (id, name, discord_channel_cc) VALUES ($1, $1, $2)")
             .bind(format!("agent-{channel_id}"))
             .bind(&channel)
             .execute(pool)
@@ -628,7 +628,7 @@ mod cancel_queue_preserve_pg_tests {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let channel = ChannelId::new(6_813_760);
-        sqlx::query("INSERT INTO agents (id, name, discord_channel_id) VALUES ($1, $1, $2)")
+        sqlx::query("INSERT INTO agents (id, name, discord_channel_cc) VALUES ($1, $1, $2)")
             .bind("agent-sessionless")
             .bind(channel.get().to_string())
             .execute(&pool)
@@ -688,9 +688,10 @@ mod cancel_queue_preserve_pg_tests {
         let agy = ProviderKind::Antigravity;
         let channel = ChannelId::new(9_307_202);
         sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('two-ai', 'two-ai', 'antigravity', $1)",
+            "INSERT INTO agents (id, name, provider, discord_channel_cc, provider_channels)
+             VALUES ('two-ai', 'two-ai', 'claude', '9307201', $1)",
         )
-        .bind(channel.to_string())
+        .bind(serde_json::json!({"claude": "9307201", "antigravity": channel.to_string()}))
         .execute(&pool)
         .await
         .unwrap();

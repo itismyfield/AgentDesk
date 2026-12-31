@@ -287,6 +287,15 @@ impl Readiness {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn claim_for_test(self: &Arc<Self>, channel: u64) -> impl Drop + use<> {
+        self.claim_kind_for_test(channel, RuntimeHandoffKind::ClaudeTui)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn claim_kind_for_test(
+        self: &Arc<Self>,
+        channel: u64,
+        kind: RuntimeHandoffKind,
+    ) -> impl Drop + use<> {
         struct Release(Option<ReadinessClaim>);
         impl Drop for Release {
             fn drop(&mut self) {
@@ -294,7 +303,7 @@ impl Readiness {
             }
         }
         Release(Some(
-            self.claim(channel, RuntimeHandoffKind::ClaudeTui)
+            self.claim(channel, kind)
                 .expect("channel has no writer claim"),
         ))
     }

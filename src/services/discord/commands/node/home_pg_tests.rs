@@ -463,6 +463,7 @@ mod movement_tests {
         if matches!(case, Engine) {
             use chat::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
             let engine = TerminalMove {
+                provider: String::new(),
                 host: HerdrCore.as_str().into(),
                 resume: None,
                 mode: None,
@@ -1274,6 +1275,7 @@ mod movement_tests {
                         &provider,
                         channel.into(),
                         pick.owner,
+                        Vec::new(),
                     )
                     .await
                     .unwrap()
@@ -1810,6 +1812,8 @@ mod movement_tests {
         assert!(outbox::mark_done(pool, delivery, "worker").await.unwrap());
         assert_only_parent_cleared(pool, parent).await;
         let _id = local("mac-b");
+        config.cluster.instance_id = Some("mac-b".into());
+        let host_b = force_config_for_test(&config);
         let fresh = execution::tests::thread_admission(&fixture, parent + 19, "mac-b").await;
         answer(&shared, "mac-b", fresh, || {}).await;
         let waiting = execution::tests::thread_admission(&fixture, parent + 20, "mac-b").await;
@@ -1826,6 +1830,7 @@ mod movement_tests {
         let request = crate::services::cluster::intake_worker::test_executor::request(&late);
         let replay = chat::input::start::worker_replay_admission(&shared, &request, true);
         assert!(replay.await.is_some());
+        drop(host_b);
         drop(_id);
         cleanup::advance_pending(pool, "claude").await.unwrap();
         for id in [waiting, pending] {
@@ -1944,7 +1949,7 @@ mod movement_tests {
             .unwrap_err();
         let at = refused.downcast_ref::<IdleBlock>().unwrap();
         let error = ClearCommand::Slash(2)
-            .run(runtime.0, &shared, &Claude, parent.into(), 42)
+            .run(runtime.0, &shared, &Claude, parent.into(), 42, Vec::new())
             .await
             .err()
             .unwrap();
@@ -2131,7 +2136,7 @@ mod movement_tests {
         assert_eq!(worker.mailbox(channel).snapshot().await.queue_depth(), 1);
         placement(&pool, &pick, parent, B).await;
         let clear = async |cmd: ClearCommand| {
-            cmd.run(&io, &sender, &Claude, channel, pick.owner)
+            cmd.run(&io, &sender, &Claude, channel, pick.owner, Vec::new())
                 .await
                 .unwrap()
         };

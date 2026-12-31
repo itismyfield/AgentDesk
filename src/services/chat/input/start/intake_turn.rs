@@ -1076,45 +1076,73 @@ impl TurnStart<'_> {
             && (session.session_id.is_some() || restarts)
             && !reset;
         let resume = agy_resume.as_deref().or(session.session_id.as_deref());
-        let skip_history = self.compact || self.opening;
-        let history = if !skip_history {
-            crate::services::chat::prompt::ChannelRecentContextManifestInput::unread_in(
-                pool,
-                provider.as_str(),
-                crate::services::chat::outbound::bot_http::bot(&shared.http).as_deref(),
-                channel,
-                (if reset { None } else { resume }, &session.path),
-                (message.get(), &turn.source_message_ids),
-                crate::services::chat::actions::text_command_match::is_text_command,
-            )
-            .await
-        } else {
-            HistoryFloor::prepare_without_message(pool, channel.get())
+        let parent = self.parent.map_or(channel, |(id, _)| *id);
+        let fixed = match pool {
+            Some(pool) => crate::db::agents::channel_owner_on(pool, parent.get())
                 .await
-                .map(|first| (first, None))
+                .map_or(true, |owner| {
+                    owner.is_some_and(|b| b.all_channels().len() > 1)
+                }),
+            None => false,
         };
-        let mut recent = match history {
-            Err(e) => {
-                let reason =
-                    Unprepared::Retry(format!("이전 글 조회 실패로 입력을 보류했습니다. {e}"));
-                return self.refuse_preparation(reason).await;
-            }
-            Ok((first, None)) if !skip_history => {
-                load_channel_recent_context(
+        let skip_history = self.compact || self.opening;
+        let mut recent = if fixed {
+            if self.compact {
+                None
+            } else {
+                crate::services::chat::prompt::load_bound_channel_recent_context(
                     pool,
                     channel,
-                    if first { None } else { resume },
+                    agy_resume.as_deref().or(session.session_id.as_deref()),
                     session.expired,
-                    first,
+                    session.cleared,
                     false,
                     session.dispatch,
-                    !first && (codex_fallback || agy_resume.is_some()),
+                    codex_fallback || agy_resume.is_some(),
                 )
                 .await
             }
-            Ok((_, history)) => history,
+        } else {
+            let history = if !skip_history {
+                crate::services::chat::prompt::ChannelRecentContextManifestInput::unread_in(
+                    pool,
+                    provider.as_str(),
+                    crate::services::chat::outbound::bot_http::bot(&shared.http).as_deref(),
+                    channel,
+                    (if reset { None } else { resume }, &session.path),
+                    (message.get(), &turn.source_message_ids),
+                    crate::services::chat::actions::text_command_match::is_text_command,
+                )
+                .await
+            } else {
+                HistoryFloor::prepare_without_message(pool, channel.get())
+                    .await
+                    .map(|first| (first, None))
+            };
+            match history {
+                Err(e) => {
+                    let reason =
+                        Unprepared::Retry(format!("이전 글 조회 실패로 입력을 보류했습니다. {e}"));
+                    return self.refuse_preparation(reason).await;
+                }
+                Ok((first, None)) if !skip_history => {
+                    load_channel_recent_context(
+                        pool,
+                        channel,
+                        if first { None } else { resume },
+                        session.expired,
+                        first,
+                        false,
+                        session.dispatch,
+                        !first && (codex_fallback || agy_resume.is_some()),
+                    )
+                    .await
+                }
+                Ok((_, history)) => history,
+            }
         };
-        if self.parent.is_none()
+        if !fixed
+            && self.parent.is_none()
             && !skip_history
             && let (Some(input), Some(pool), Some(binding)) = (&mut recent, pool, role)
             && let Err(reason) = input

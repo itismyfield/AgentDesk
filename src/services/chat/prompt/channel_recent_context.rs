@@ -111,6 +111,76 @@ impl ChannelRecentContextManifestInput {
 }
 
 #[allow(clippy::too_many_arguments)]
+pub async fn load_bound_channel_recent_context(
+    pg_pool: Option<&PgPool>,
+    channel_id: ChannelId,
+    session_id: Option<&str>,
+    force_fresh_provider_session: bool,
+    session_was_cleared: bool,
+    scheduled_snapshot: bool,
+    dispatch_profile: DispatchProfile,
+    defer_restart: bool,
+) -> Option<ChannelRecentContextManifestInput> {
+    let recent_pairs = configured_recent_pairs();
+    let blocked = injection_disabled_reason(scheduled_snapshot, recent_pairs, dispatch_profile);
+    if session_id.is_some() {
+        if !defer_restart || blocked.is_some() {
+            let mut disabled = ChannelRecentContextManifestInput::disabled("resumed_session");
+            disabled.allow_launch_previous = blocked.is_none();
+            return Some(disabled);
+        }
+    } else if let Some(reason) = blocked {
+        return Some(ChannelRecentContextManifestInput::disabled(reason));
+    }
+    let deferred = |pairs: &[ChannelTranscriptPair]| {
+        let mut input = ChannelRecentContextManifestInput::disabled("resumed_session");
+        input.allow_launch_previous = true;
+        input.restart_pairs = Some(RestartPairs {
+            fresh: session_id.is_none(),
+            pairs: prepare_pairs(pairs),
+        });
+        Some(input)
+    };
+    let disabled = |reason| {
+        if session_id.is_some() {
+            return deferred(&[]);
+        }
+        Some(ChannelRecentContextManifestInput::disabled(reason))
+    };
+    let Some(pool) = pg_pool else {
+        return disabled("postgres_unavailable");
+    };
+    let channel_id_text = channel_id.get().to_string();
+    let (pairs, boundary) =
+        match fetch_recent_channel_prompt_context(pool, &channel_id_text, recent_pairs).await {
+            Ok(context) => context,
+            Err(error) => {
+                tracing::warn!(
+                    target: "agentdesk.prompt_builder",
+                    channel_id = channel_id.get(),
+                    "failed to load recent channel context: {error}"
+                );
+                return disabled("fetch_failed");
+            }
+        };
+    let kind = boundary.as_ref().map(|boundary| boundary.kind);
+    let previous = boundary.as_ref().and_then(|b| b.previous_session.as_ref());
+    let reason = match (kind, force_fresh_provider_session, session_was_cleared) {
+        (Some(RecentContextBoundaryKind::ContextSevered), _, _) | (None, true, _) => {
+            "context_severed"
+        }
+        (Some(RecentContextBoundaryKind::ResumeFailed), _, _) => "resume_failed",
+        (Some(RecentContextBoundaryKind::Cleared), _, _) | (None, false, true) => "cleared",
+        (None, false, false) => "fresh_session",
+    };
+    if defer_restart && (session_id.is_some() || (reason == "fresh_session" && previous.is_none()))
+    {
+        return deferred(&pairs);
+    }
+    Some(render_recent_context(&pairs, reason, previous))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn load_channel_recent_context(
     pg_pool: Option<&PgPool>,
     channel_id: ChannelId,
@@ -1184,6 +1254,11 @@ mod tests {
         let load = |first| {
             load_channel_recent_context(pg, channel, None, false, first, false, profile, false)
         };
+        for turn in ["extra", "one", "two"] {
+            let mut earlier = entry(turn, "8452", 0);
+            earlier.user_message = turn;
+            assert!(persist_turn_db(pg, earlier).await?);
+        }
         let mut pair = entry("old", "8452", 0);
         pair.user_message = "cleared-walnut";
         assert!(persist_turn_db(pg, pair).await?);
@@ -1204,6 +1279,13 @@ mod tests {
         };
         channel_ai(&pool, 8452, 8452, &Claude, None).await?;
         record_recent_context_boundary(pg, "8452", &boundary).await?;
+        let fixed = load_bound_channel_recent_context(
+            pg, channel, None, false, true, false, profile, false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(fixed.pair_count, 3);
+        assert!(fixed.rendered_context.contains("cleared-claude"));
         channel_ai(&pool, 8452, 8452, &Claude, Some(&Codex)).await?;
         finish_switch(&pool, 8452, &Claude, &Codex).await?;
         let first = HistoryFloor::prepare_without_message(pg, 8452).await?;

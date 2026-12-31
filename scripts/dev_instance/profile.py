@@ -52,6 +52,10 @@ def resolve_profile(profile, features):
     return {**profile, "features": features}
 
 
+def channel_agent(profile, provider):
+    return "claude" if profile["features"].get("project_goals") else provider
+
+
 def validate_profile(profile):
     required = {"schema_version", "name", "bots", "channels", "category_id"}
     human = isinstance(profile, dict) and "human_user" in profile

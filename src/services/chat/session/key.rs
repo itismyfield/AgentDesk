@@ -111,7 +111,11 @@ pub fn derive_adk_session_info(
 
     let base = current_path
         .and_then(path_label)
-        .or_else(|| channel_name.and_then(clean_nonempty))
+        .or_else(|| {
+            channel_name
+                .and_then(clean_nonempty)
+                .map(trim_channel_suffix)
+        })
         .unwrap_or("AgentDesk");
     match user_text.and_then(infer_generic_task_action) {
         Some(action) => format!("{base} {action} 작업 진행 중"),
@@ -320,6 +324,14 @@ fn infer_generic_task_action(input: &str) -> Option<&'static str> {
             .any(|&word| lower.contains(word))
             .then_some(action)
     })
+}
+
+fn trim_channel_suffix(input: &str) -> &str {
+    input
+        .strip_suffix("-cc")
+        .or_else(|| input.strip_suffix("-cdx"))
+        .or_else(|| input.strip_suffix("-ag"))
+        .unwrap_or(input)
 }
 
 fn path_label(path: &str) -> Option<&str> {

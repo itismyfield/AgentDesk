@@ -80,10 +80,12 @@ fn chosen_host(channel: u64, parent: Option<u64>, provider: Option<&str>) -> Opt
     let provider = provider.unwrap_or_default();
     let moving = |id| choices.moving_for(id, provider).map(|m| m.host);
     let saved = |id| choices.saved.get(&id).copied();
-    let live = choices
-        .live
-        .get(&(channel, provider.into()))
-        .map(|entry| entry.0);
+    let live = parent.and_then(|_| {
+        choices
+            .live
+            .get(&(channel, provider.into()))
+            .map(|entry| entry.0)
+    });
     let inherited = || moving(parent?).or(saved(parent?));
     moving(channel)
         .or(live)

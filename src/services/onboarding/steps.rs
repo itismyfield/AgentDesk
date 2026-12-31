@@ -822,7 +822,7 @@ mod tests {
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let draft:OnboardingDraft=serde_json::from_value(json!({
-            "version":1,"provider_bots":[{"provider":"codex","token":"bot"}],"command_token":"utility",
+            "version":1,"provider_bots":[{"provider":"codex","token":"bot"},{"provider":"antigravity","token":"second"},{"provider":"claude","token":"third"}],"command_token":"utility",
             "agents":[{"id":"assistant","prompt":"Help"}],"selected_guild":"123","selected_template":"solo",
             "channel_assignments":[{"agent_id":"assistant","channel_id":"101","channel_name":"help"},{"agent_id":"assistant","channel_id":"102","channel_name":"more"}]
         })).unwrap();

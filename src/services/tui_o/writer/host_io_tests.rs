@@ -28,7 +28,10 @@ pub async fn ready_delivery_writer(
         .unwrap()
         .gate();
     let readiness = process_readiness();
-    let claim = readiness.claim_for_test(channel);
+    let claim = readiness.claim_kind_for_test(
+        channel,
+        cutover::intake_route::provider_kind(&row.provider).unwrap(),
+    );
     let stopping = locked(&readiness.hosted)[&channel].stop.1.clone();
     let (resumed_tx, resumed) = watch::channel(true);
     let owed = OwedView {

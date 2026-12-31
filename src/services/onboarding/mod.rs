@@ -1193,15 +1193,6 @@ mod credential_token_permission_tests {
     }
 }
 
-fn secondary_provider(body: &CompleteBody, provider: &str) -> String {
-    normalized_optional_text(body.provider_provider_2.as_deref()).unwrap_or_else(
-        || match provider {
-            "codex" => "claude".into(),
-            _ => "codex".into(),
-        },
-    )
-}
-
 fn representatives(
     channels: &[ResolvedChannelMapping],
 ) -> impl Iterator<Item = &ResolvedChannelMapping> {
@@ -1580,6 +1571,14 @@ fn validate_complete_request(
     } else {
         validate_unique_roles(body.channels.iter().map(|mapping| mapping.role_id.as_str()))
             .map_err(|error| ctx.bad_request(error))?;
+    }
+    if body.provider_token_2.is_some() != body.provider_provider_2.is_some()
+        || body.provider_token_3.is_some() != body.provider_provider_3.is_some()
+        || (body.provider_token_3.is_some() && body.provider_token_2.is_none())
+    {
+        return Err(
+            ctx.bad_request("Supply each additional provider and its token in order".into())
+        );
     }
     let mut targets = std::collections::BTreeSet::new();
     for mapping in &body.channels {

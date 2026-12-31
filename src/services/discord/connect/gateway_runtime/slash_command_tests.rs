@@ -2254,6 +2254,13 @@ fn command_runtime_with_registry(
 }
 
 async fn receiver_with_codex(pool: &sqlx::PgPool) -> (Data, Arc<status::HealthRegistry>) {
+    crate::db::agents::insert_agent_channels_for_tests(
+        pool,
+        "commands",
+        Some(&COMMAND_CHANNEL.to_string()),
+        None,
+    )
+    .await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut receiver = command_data(pool.clone());
     Arc::get_mut(&mut receiver.shared).unwrap().health_registry = Arc::downgrade(&registry);
