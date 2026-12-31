@@ -5,13 +5,12 @@ use crate::domain::provider::ProviderKind;
 
 mod auto_channel;
 mod channel_common;
+pub(crate) use auto_channel::clear_auto_assignment;
 use auto_channel::manual_channel_mode;
 pub use auto_channel::{
-    AUTO_CHANNEL_WAKE, AutoClaim, AutoPick, ChannelAssignment, ConversationRoute,
-    auto_channel_assignment, auto_channel_mode, auto_channel_status, auto_claim_active_on,
-    claim_auto_channel, set_auto_channel_mode,
+    AutoPick, AutoPlan, ChannelAssignment, ConversationRoute, auto_channel_assignment,
+    auto_channel_mode, auto_channel_status, prepare_auto_channel, set_auto_channel_mode,
 };
-pub(crate) use auto_channel::{clear_auto_assignment, wake_auto_channel};
 pub use channel_common::{
     AgentChannelBindings, CHANNEL_AGENTS_SQL, channel_clear_floor, channel_history_floor,
     channel_owners_on, channel_snapshot, load_agent_channel_bindings_on,
@@ -319,8 +318,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn automatic_channel_assignment_is_fenced_by_manual_clear_and_expired_claim_pg()
-    -> Result<()> {
+    async fn automatic_channel_assignment_first_write_wins_until_manual_or_clear_pg() -> Result<()>
+    {
         use crate::db::session_transcripts::{
             RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
         };
@@ -336,52 +335,53 @@ mod tests {
         };
         assert!(!auto_channel_mode(&pool, 103, 103).await?);
         set_auto_channel_mode(&pool, 103, 103, true).await?;
-        use AutoClaim::{Pending, Pick, Ready};
+        use AutoPlan::{Pick, Ready};
         use ConversationRoute::{Assigned, Current, Stale};
         let (first, concurrent) = tokio::join!(
-            claim_auto_channel(&pool, 103, 103, &Claude, None),
-            claim_auto_channel(&pool, 103, 103, &Claude, None)
+            prepare_auto_channel(&pool, 103, 103, &Claude, None),
+            prepare_auto_channel(&pool, 103, 103, &Claude, None)
         );
-        let pick = match (first?, concurrent?) {
-            (Pick(pick), Pending) | (Pending, Pick(pick)) => pick,
-            _ => panic!("exactly one caller must claim the conversation"),
+        let (Pick(pick), Pick(concurrent)) = (first?, concurrent?) else {
+            panic!("preparing a decision must not reserve the channel")
         };
+        let before = channel_snapshot(&pool, 103).await?;
+        assert!(before.get("auto_claim").is_none());
+        drop(concurrent);
         assert!(auto_channel_assignment(&pool, 103).await?.is_none());
         assert_eq!(
             channel_ai(&pool, 103, 103, &Claude, Some(&Claude)).await?,
             Claude
         );
         assert!(!auto_channel_mode(&pool, 103, 103).await?);
-        assert_eq!(pick.finish(&pool, Some(assignment(Codex))).await?, Current);
+        assert_eq!(pick.finish(&pool, assignment(Codex)).await?, Current);
         assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Claude);
         set_auto_channel_mode(&pool, 103, 103, true).await?;
-        let Pick(pick) = claim_auto_channel(&pool, 103, 103, &Claude, None).await? else {
-            panic!("manual mode must discard the claim")
+        assert_eq!(pick.finish(&pool, assignment(Codex)).await?, Stale);
+        let before = channel_snapshot(&pool, 103).await?;
+        let Pick(abandoned) = prepare_auto_channel(&pool, 103, 103, &Claude, None).await? else {
+            panic!("re-enabling must allow a fresh decision")
         };
-        assert!(!pick.fallback_only);
-        assert_eq!(pick.finish(&pool, None).await?, Stale);
-        let Pick(recovery) = claim_auto_channel(&pool, 103, 103, &Claude, None).await? else {
-            panic!("recover an abandoned pick")
+        drop(abandoned);
+        assert_eq!(channel_snapshot(&pool, 103).await?, before);
+        let Pick(pick) = prepare_auto_channel(&pool, 103, 103, &Claude, None).await? else {
+            panic!("a restarted turn may decide immediately")
         };
-        assert!(recovery.fallback_only);
-        assert_eq!(
-            recovery.finish(&pool, Some(assignment(Codex))).await?,
-            Stale
-        );
-        assert_eq!(pick.finish(&pool, Some(assignment(Codex))).await?, Stale);
+        let Pick(other) = prepare_auto_channel(&pool, 103, 103, &Claude, None).await? else {
+            panic!("a second caller can also decide")
+        };
         let fallback = ChannelAssignment {
             reason: "deadline".into(),
             ..assignment(Claude)
         };
         assert_eq!(
-            recovery.finish(&pool, Some(fallback.clone())).await?,
+            other.finish(&pool, fallback.clone()).await?,
             Assigned(fallback.clone())
         );
         assert_eq!(
-            pick.finish(&pool, Some(assignment(Codex))).await?,
+            pick.finish(&pool, assignment(Codex)).await?,
             Assigned(fallback.clone())
         );
-        let Ready(Assigned(saved)) = claim_auto_channel(&pool, 103, 103, &Codex, None).await?
+        let Ready(Assigned(saved)) = prepare_auto_channel(&pool, 103, 103, &Codex, None).await?
         else {
             panic!("a later input must reuse the fallback")
         };
@@ -393,13 +393,12 @@ mod tests {
         assert_eq!(state["auto_reason"], fallback.reason);
         assert!(state.get("auto_assignment").is_none());
         assert!(auto_channel_mode(&pool, 203, 103).await?);
-        let Pick(thread) = claim_auto_channel(&pool, 203, 103, &Codex, None).await? else {
+        let Pick(thread) = prepare_auto_channel(&pool, 203, 103, &Codex, None).await? else {
             panic!("a new thread must choose independently")
         };
-        assert!(!thread.fallback_only);
         assert_eq!(thread.provider, Claude);
         assert_eq!(
-            thread.finish(&pool, Some(assignment(Codex))).await?,
+            thread.finish(&pool, assignment(Codex)).await?,
             Assigned(assignment(Codex))
         );
         assert_eq!(
@@ -420,11 +419,11 @@ mod tests {
         assert!(auto_channel_assignment(&pool, 103).await?.is_none());
         let floor = channel_clear_floor(&pool, 103, &channel_snapshot(&pool, 103).await?).await?;
         assert!(matches!(
-            claim_auto_channel(&pool, 103, 103, &Claude, Some(floor)).await?,
+            prepare_auto_channel(&pool, 103, 103, &Claude, Some(floor)).await?,
             Ready(Stale)
         ));
         let Pick(pick) =
-            claim_auto_channel(&pool, 103, 103, &Claude, Some(floor.saturating_add(1))).await?
+            prepare_auto_channel(&pool, 103, 103, &Claude, Some(floor.saturating_add(1))).await?
         else {
             panic!("a new message must choose after clear")
         };
@@ -437,9 +436,9 @@ mod tests {
             },
         )
         .await?;
-        assert_eq!(pick.finish(&pool, Some(assignment(Codex))).await?, Stale);
+        assert_eq!(pick.finish(&pool, assignment(Codex)).await?, Stale);
         set_auto_channel_mode(&pool, 103, 103, false).await?;
-        assert_eq!(pick.finish(&pool, Some(assignment(Codex))).await?, Stale);
+        assert_eq!(pick.finish(&pool, assignment(Codex)).await?, Stale);
         assert_eq!(
             auto_channel_status(&pool, 203, 103).await?,
             (false, Some(assignment(Codex)))
@@ -447,7 +446,7 @@ mod tests {
         assert!(set_auto_channel_mode(&pool, 203, 103, false).await?);
         assert_eq!(auto_channel_status(&pool, 203, 103).await?, (false, None));
         set_auto_channel_mode(&pool, 203, 103, true).await?;
-        let Pick(pick) = claim_auto_channel(&pool, 203, 103, &Codex, None).await? else {
+        let Pick(pick) = prepare_auto_channel(&pool, 203, 103, &Codex, None).await? else {
             panic!("new thread should admit its first decision")
         };
         sqlx::query(
@@ -456,10 +455,9 @@ mod tests {
         )
         .execute(&pool)
         .await?;
-        assert_eq!(pick.finish(&pool, Some(assignment(Claude))).await?, Current);
-        assert!(!auto_claim_active_on(&pool, &channel_snapshot(&pool, 203).await?).await?);
+        assert_eq!(pick.finish(&pool, assignment(Claude)).await?, Current);
         assert!(matches!(
-            claim_auto_channel(&pool, 203, 103, &Codex, None).await?,
+            prepare_auto_channel(&pool, 203, 103, &Codex, None).await?,
             Ready(Current)
         ));
         assert_eq!(channel_ai(&pool, 203, 103, &Codex, None).await?, Codex);
@@ -473,7 +471,7 @@ mod tests {
                 'queued request','standard','auto-solo','claude','pending',1)",
         ).execute(&pool).await?;
         assert!(matches!(
-            claim_auto_channel(&pool, 103, 103, &Claude, None).await?,
+            prepare_auto_channel(&pool, 103, 103, &Claude, None).await?,
             Ready(Current)
         ));
         assert!(auto_channel_assignment(&pool, 103).await?.is_none());
@@ -486,10 +484,21 @@ mod tests {
             },
         )
         .await?;
-        assert!(matches!(
-            claim_auto_channel(&pool, 103, 103, &Claude, None).await?,
-            Pick(_)
-        ));
+        let Pick(left) = prepare_auto_channel(&pool, 103, 103, &Claude, None).await? else {
+            panic!("clear must allow a fresh decision even after queued input")
+        };
+        let Pick(right) = prepare_auto_channel(&pool, 103, 103, &Claude, None).await? else {
+            panic!("both callers should reach the decision step")
+        };
+        let (left, right) = tokio::join!(
+            left.finish(&pool, assignment(Claude)),
+            right.finish(&pool, assignment(Codex))
+        );
+        let Assigned(winner) = left? else {
+            panic!("one of the concurrent assignments must win")
+        };
+        assert_eq!(right?, Assigned(winner.clone()));
+        assert_eq!(auto_channel_assignment(&pool, 103).await?, Some(winner));
         pool.close().await;
         db.drop().await;
         Ok(())
@@ -503,7 +512,7 @@ mod tests {
         let pool = db.connect_and_migrate().await;
         insert_agent_channels_for_tests(&pool, "auto-pair", Some("101"), Some("102")).await;
         set_auto_channel_mode(&pool, 101, 101, true).await?;
-        let AutoClaim::Pick(pick) = claim_auto_channel(&pool, 101, 101, &Claude, None).await?
+        let AutoPlan::Pick(pick) = prepare_auto_channel(&pool, 101, 101, &Claude, None).await?
         else {
             panic!("a fixed channel can still choose a model")
         };
@@ -516,7 +525,7 @@ mod tests {
             reason: "selected".into(),
         };
         assert_eq!(
-            pick.finish(&pool, Some(other.clone())).await?,
+            pick.finish(&pool, other.clone()).await?,
             ConversationRoute::Stale
         );
         let same = ChannelAssignment {
@@ -525,7 +534,7 @@ mod tests {
             ..other
         };
         assert_eq!(
-            pick.finish(&pool, Some(same.clone())).await?,
+            pick.finish(&pool, same.clone()).await?,
             ConversationRoute::Assigned(same.clone())
         );
         assert_eq!(auto_channel_assignment(&pool, 101).await?, Some(same));
@@ -688,13 +697,13 @@ pub async fn resolve_channel_ai(
     }
     let current = channel_provider(&state, "provider")
         .ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?;
-    let auto_changed = if let Some(target) = change {
+    if let Some(target) = change {
         check_channel_choice(&mut *tx, &key, &state, initial, target).await?;
         choose_channel_ai(&mut state, &current, target);
-        manual_channel_mode(&mut state)
-    } else {
-        reset && clear_auto_assignment(&mut state)
-    };
+        manual_channel_mode(&mut state);
+    } else if reset {
+        clear_auto_assignment(&mut state);
+    }
     let remember_parent = parent != id && state["parent"].as_u64() != Some(parent);
     if remember_parent {
         state["parent"] = parent.into();
@@ -702,9 +711,6 @@ pub async fn resolve_channel_ai(
     let earlier = message_id.is_some_and(|id| record_initial_message(&mut state, id));
     if change.is_some() || missing || reset || remember_parent || earlier {
         address.put(&mut *tx, &state.to_string(), true).await?;
-    }
-    if auto_changed {
-        wake_auto_channel(&mut *tx, id).await?;
     }
     tx.commit().await?;
     Ok(change.cloned().unwrap_or(current))

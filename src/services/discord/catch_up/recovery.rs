@@ -484,9 +484,6 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         if let Some(pool) = &shared.pg_pool {
             let ready = async {
                 let state = channel_snapshot(pool, channel_id.get()).await?;
-                if crate::db::agents::auto_claim_active_on(pool, &state).await? {
-                    return Ok(false);
-                }
                 let planned = target.as_ref().map_or(provider, |target| &target.provider);
                 Ok::<_, anyhow::Error>(
                     selection_from(&state)?.is_none_or(|(current, _)| &current == planned),

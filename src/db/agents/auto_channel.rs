@@ -1,5 +1,5 @@
 use anyhow::Result;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Row};
 
 use super::channel_common::{
@@ -37,23 +37,17 @@ fn assignment(state: &Value) -> Result<Option<ChannelAssignment>> {
     }))
 }
 
-pub(crate) fn clear_auto_assignment(state: &mut Value) -> bool {
-    if state["auto_claim"].is_null() && state["auto_reason"].is_null() {
-        return false;
+pub(crate) fn clear_auto_assignment(state: &mut Value) {
+    if !state["auto_reason"].is_null() {
+        state["auto_reason"].take();
+        state["model"].take();
+        state["effort"].take();
     }
-    let pending = state["auto_claim"].take();
-    if state["auto_reason"].take().is_null() {
-        return !pending.is_null();
-    }
-    state["model"].take();
-    state["effort"].take();
-    true
 }
 
-pub(super) fn manual_channel_mode(state: &mut Value) -> bool {
-    let changed = state["auto_mode"] != false;
+pub(super) fn manual_channel_mode(state: &mut Value) {
     state["auto_mode"] = false.into();
-    clear_auto_assignment(state) || changed
+    clear_auto_assignment(state);
 }
 
 // A thread inherits the parent's mode, never the parent's running model.
@@ -87,21 +81,7 @@ async fn store(db: &mut PgConnection, id: u64, state: Value) -> Result<()> {
     Setting("channel_ai", &id.to_string())
         .put(&mut *db, &state.to_string(), true)
         .await?;
-    wake_auto_channel(db, id).await?;
     Ok(())
-}
-
-pub const AUTO_CHANNEL_WAKE: &str = "channel-auto";
-
-pub(crate) async fn wake_auto_channel(db: impl sqlx::PgExecutor<'_>, id: u64) -> sqlx::Result<()> {
-    sqlx::query(
-        "SELECT pg_notify('adk_cluster_intake', json_build_array($1::text, $2::text)::text)",
-    )
-    .bind(AUTO_CHANNEL_WAKE)
-    .bind(id.to_string())
-    .execute(db)
-    .await
-    .map(drop)
 }
 
 pub async fn auto_channel_status(
@@ -205,22 +185,6 @@ async fn auto_channel_started(db: &mut PgConnection, id: u64, state: &Value) -> 
     .await?)
 }
 
-pub async fn auto_claim_active_on(
-    db: impl sqlx::PgExecutor<'_>,
-    state: &Value,
-) -> sqlx::Result<bool> {
-    let Some(until) = state["auto_claim"]["expires_ms"]
-        .as_i64()
-        .filter(|until| *until > 0)
-    else {
-        return Ok(false);
-    };
-    sqlx::query_scalar("SELECT $1::bigint > (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint")
-        .bind(until)
-        .fetch_one(db)
-        .await
-}
-
 async fn auto_clear_generation(db: &mut PgConnection, id: u64) -> Result<i64> {
     Ok(sqlx::query_scalar(
         "SELECT COALESCE((SELECT clear_generation FROM channel_session_clear_boundaries WHERE channel_id=$1),0)",
@@ -233,17 +197,15 @@ async fn auto_clear_generation(db: &mut PgConnection, id: u64) -> Result<i64> {
 pub struct AutoPick {
     id: u64,
     parent: u64,
-    token: Value,
+    mode: Value,
     generation: i64,
     pub provider: ProviderKind,
     pub agent: String,
     pub fixed: bool,
-    pub fallback_only: bool,
 }
 
-pub enum AutoClaim {
+pub enum AutoPlan {
     Ready(ConversationRoute),
-    Pending,
     Pick(AutoPick),
 }
 
@@ -260,19 +222,18 @@ fn fixed_provider(
     })
 }
 
-// Discord intake positions are process-local. HTTP may also arrive without an
-// origin key. Serialize just the first pick without holding a connection over RPC.
-pub async fn claim_auto_channel(
+// Take a snapshot only. The caller can drop it without leaving a pending assignment.
+pub async fn prepare_auto_channel(
     pool: &PgPool,
     id: u64,
     parent: u64,
     initial: &ProviderKind,
     message: Option<u64>,
-) -> Result<AutoClaim> {
-    use AutoClaim::*;
+) -> Result<AutoPlan> {
+    use AutoPlan::*;
     use ConversationRoute::*;
     let mut tx = pool.begin().await?;
-    let (mut state, mode, inherited) = locked(&mut tx, id, parent).await?;
+    let (state, mode, inherited) = locked(&mut tx, id, parent).await?;
     if let Some(message) = message
         && message <= channel_clear_floor(&mut *tx, id, &state).await?
     {
@@ -282,106 +243,68 @@ pub async fn claim_auto_channel(
         return Ok(Ready(Assigned(saved)));
     }
     if !mode.is_string() || auto_channel_started(&mut tx, id, &state).await? {
-        if !state["auto_claim"].take().is_null() {
-            store(&mut tx, id, state).await?;
-            tx.commit().await?;
-        }
         return Ok(Ready(Current));
     }
     let Some((agent, owner)) = owner(&mut tx, parent).await? else {
         return Ok(Ready(Current));
     };
-    let generation = auto_clear_generation(&mut tx, id).await?;
-    let old = &state["auto_claim"];
-    if old["mode"] == mode
-        && old["agent"] == agent
-        && auto_claim_active_on(&mut *tx, &state).await?
-    {
-        return Ok(Pending);
-    }
-    let fallback_only = !old.is_null();
     let fixed = fixed_provider(&owner, parent, initial);
     let provider = fixed
         .clone()
         .or_else(|| channel_provider(&state, "provider"))
         .or(inherited)
         .unwrap_or_else(|| initial.clone());
-    let until: i64 =
-        sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint + 4500")
-            .fetch_one(&mut *tx)
-            .await?;
-    let token =
-        json!({"id":uuid::Uuid::new_v4().to_string(),"expires_ms":until,"mode":mode,"agent":agent});
-    state["auto_claim"] = token.clone();
-    state["provider"] = provider.as_str().into();
-    if parent != id {
-        state["parent"] = parent.into()
-    }
-    store(&mut tx, id, state).await?;
-    tx.commit().await?;
     Ok(Pick(AutoPick {
         id,
         parent,
-        token,
-        generation,
+        mode,
+        generation: auto_clear_generation(&mut tx, id).await?,
         provider,
         agent,
         fixed: fixed.is_some(),
-        fallback_only,
     }))
 }
 
 impl AutoPick {
+    // The normal channel preference lock serializes this check and the single write.
     pub async fn finish(
         &self,
         pool: &PgPool,
-        selected: Option<ChannelAssignment>,
+        choice: ChannelAssignment,
     ) -> Result<ConversationRoute> {
         use ConversationRoute::*;
         let mut tx = pool.begin().await?;
         let (mut state, mode, _) = locked(&mut tx, self.id, self.parent).await?;
-        let Some((agent, owner)) = owner(&mut tx, self.parent).await? else {
-            return Ok(Stale);
-        };
-        if self.generation != auto_clear_generation(&mut tx, self.id).await? || agent != self.agent
-        {
+        if self.generation != auto_clear_generation(&mut tx, self.id).await? {
             return Ok(Stale);
         }
         if let Some(saved) = assignment(&state)? {
             return Ok(Assigned(saved));
         }
-        if state["auto_claim"] != self.token {
-            return Ok(if !mode.is_string() { Current } else { Stale });
+        if !mode.is_string() || auto_channel_started(&mut tx, self.id, &state).await? {
+            return Ok(Current);
         }
-        if selected.as_ref().is_some_and(|choice| {
-            !choice.provider.is_supported()
-                || ((self.fixed || self.fallback_only) && choice.provider != self.provider)
-        }) {
+        let Some((agent, owner)) = owner(&mut tx, self.parent).await? else {
+            return Ok(Stale);
+        };
+        let fixed = fixed_provider(&owner, self.parent, &self.provider);
+        if mode != self.mode
+            || agent != self.agent
+            || !choice.provider.is_supported()
+            || self.fixed != fixed.is_some()
+            || fixed.is_some_and(|p| p != choice.provider || p != self.provider)
+        {
             return Ok(Stale);
         }
-        let fixed = fixed_provider(&owner, self.parent, &self.provider);
-        let result = if auto_channel_started(&mut tx, self.id, &state).await? || !mode.is_string() {
-            state["auto_claim"] = Value::Null;
-            Current
-        } else if let Some(choice) = selected
-            && self.token["mode"] == mode
-            && self.fixed == fixed.is_some()
-            && fixed.is_none_or(|p| p == self.provider)
-            && state["provider"] == self.provider.as_str()
-            && auto_claim_active_on(&mut *tx, &state).await?
-        {
-            state["auto_claim"] = Value::Null;
-            state["provider"] = choice.provider.as_str().into();
-            state["model"] = choice.model.clone().into();
-            state["effort"] = choice.effort.clone().into();
-            state["auto_reason"] = choice.reason.clone().into();
-            Assigned(choice)
-        } else {
-            state["auto_claim"]["expires_ms"] = 0.into();
-            Stale
-        };
+        if self.parent != self.id {
+            state["parent"] = self.parent.into();
+        }
+        state["provider"] = choice.provider.as_str().into();
+        state["model"] = choice.model.clone().into();
+        state["effort"] = choice.effort.clone().into();
+        state["auto_reason"] = choice.reason.clone().into();
         store(&mut tx, self.id, state).await?;
         tx.commit().await?;
-        Ok(result)
+        Ok(Assigned(choice))
     }
 }

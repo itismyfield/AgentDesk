@@ -82,14 +82,9 @@ pub async fn start_reserved_headless_turn_admitted(
         let state = crate::db::agents::channel_snapshot(pool, channel_id.get())
             .await
             .map_err(|error| HeadlessTurnStartError::Internal(error.to_string()))?;
-        let pending = crate::db::agents::auto_claim_active_on(pool, &state)
-            .await
-            .map_err(|error| HeadlessTurnStartError::Internal(error.to_string()))?;
-        if pending
-            || (!state["auto_reason"].is_null() && state["provider"] != shared.provider.as_str())
-        {
+        if !state["auto_reason"].is_null() && state["provider"] != shared.provider.as_str() {
             return Err(HeadlessTurnStartError::Conflict(
-                "채널 자동 배정을 확인 중이에요. 같은 요청을 다시 확인해 주세요.".into(),
+                "채널의 자동 배정이 바뀌었어요. 같은 요청을 다시 확인해 주세요.".into(),
             ));
         }
     }

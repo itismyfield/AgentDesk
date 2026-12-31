@@ -1,14 +1,12 @@
 use super::{auto_models, effort_capability};
 pub use crate::db::agents::ConversationRoute;
-use crate::db::agents::{self, AutoClaim, ChannelAssignment};
+use crate::db::agents::{self, AutoPlan, ChannelAssignment};
 use crate::domain::{
     ids::{ChannelId, UserId},
     provider::ProviderKind,
 };
 use crate::services::chat::button_cards::auto::work;
-use crate::services::chat::{
-    models::launch::channel_launch_settings, pg_wakeup, status::HealthRegistry,
-};
+use crate::services::chat::{models::launch::channel_launch_settings, status::HealthRegistry};
 use crate::services::decision_gate::{
     DecisionGate, DecisionRequest, DecisionResult, DecisionValue, Feature, NoAnswerReason,
     Question, Scope, installed,
@@ -394,9 +392,6 @@ async fn choose(
     pick: &agents::AutoPick,
     deadline: Instant,
 ) -> Result<ChannelAssignment, Fallback> {
-    if pick.fallback_only {
-        return Err(Fallback::Deadline);
-    }
     let config = crate::config::snapshot().ok_or(Fallback::Unavailable)?;
     let gate = gate().ok_or(Fallback::Unavailable)?;
     let command = &config.projects.pick_order_command;
@@ -481,49 +476,30 @@ pub async fn resolve_conversation(
     let deadline = now + Duration::from_secs(5);
     let choice = now + CHOICE_BUDGET;
     let (channel, parent) = (input.channel.get(), input.parent.get());
-    let mut wake =
-        pg_wakeup::subscribe_intake(pool, agents::AUTO_CHANNEL_WAKE, &channel.to_string());
     timeout_at(deadline, async {
-        let pick = loop {
-            if !receiver_owned(&input) {
-                return Ok(Stale);
-            }
-            wake.begin_read();
-            let claim =
-                agents::claim_auto_channel(pool, channel, parent, input.usual, input.message_id)
-                    .await?;
-            match claim {
-                AutoClaim::Pick(pick) => break pick,
-                _ if !receiver_owned(&input) => return Ok(Stale),
-                AutoClaim::Ready(route) => return Ok(route),
-                AutoClaim::Pending => {
-                    let retry = now + Duration::from_millis(4625);
-                    anyhow::ensure!(
-                        Instant::now() < retry,
-                        "자동 배정 확인이 끝나지 않았어요. 같은 글을 다시 확인해 주세요."
-                    );
-                    let _ = timeout_at(retry, wake.changed()).await;
-                }
-            }
-        };
         if !receiver_owned(&input) {
-            pick.finish(pool, None).await?;
             return Ok(Stale);
         }
-        let fallback = if pick.fallback_only {
-            deadline - Duration::from_millis(100)
-        } else {
-            choice
+        let plan =
+            agents::prepare_auto_channel(pool, channel, parent, input.usual, input.message_id)
+                .await?;
+        if !receiver_owned(&input) {
+            return Ok(Stale);
+        }
+        let pick = match plan {
+            AutoPlan::Ready(route) => return Ok(route),
+            AutoPlan::Pick(pick) => pick,
         };
         let selected = select_or_usual(
-            usual_assignment(registry, &input, &pick.provider, fallback),
+            usual_assignment(registry, &input, &pick.provider, choice),
             choose(pool, registry, &input, &pick, choice),
             choice,
         )
         .await;
-        let route = pick
-            .finish(pool, receiver_owned(&input).then_some(selected))
-            .await?;
+        if !receiver_owned(&input) {
+            return Ok(Stale);
+        }
+        let route = pick.finish(pool, selected).await?;
         Ok(if receiver_owned(&input) { route } else { Stale })
     })
     .await?
