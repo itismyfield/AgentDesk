@@ -117,11 +117,8 @@ impl ChannelRecentContextManifestInput {
             tail.insert_str(0, &pair);
             count += 1;
         }
-        if !self.rendered_context.is_empty() {
-            self.rendered_context.push_str("\n\n");
-        }
         block.push_str(&tail);
-        self.rendered_context.push_str(&block);
+        self.append_restore_block(&block);
         self.pair_count += count;
         self.audit_reason = format!(
             "channel_history;closed_channel={};pairs={}",

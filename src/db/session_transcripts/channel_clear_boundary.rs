@@ -310,15 +310,27 @@ pub async fn fetch_closed_channel_prompt(
     bound: &[String],
     limit: u64,
 ) -> Result<Option<ClosedChannelPrompt>> {
+    use crate::domain::human_input::{MIN_REAL_DISCORD_MESSAGE_ID, SYNTHETIC_KEY_BASE};
+
     let latest = sqlx::query_scalar::<_, String>(
         "SELECT t.channel_id FROM transcript_records t
          WHERE t.agent_id = $1 AND t.channel_context AND t.channel_id ~ '^[1-9][0-9]*$'
            AND BTRIM(t.user_message) <> '' AND BTRIM(t.assistant_message) <> ''
            AND (t.channel_id = $2 OR t.channel_id <> ALL($3::text[]))
+           AND (t.channel_id <> $2 OR
+                substring(t.turn_id FROM ('^discord:' || $2 || ':([1-9][0-9]{0,18})$'))::numeric
+                    BETWEEN $4::bigint AND $5::bigint)
            AND NOT EXISTS (SELECT FROM turns WHERE turn_id = t.turn_id AND NULLIF(thread_id, '') IS NOT NULL)
            AND NOT EXISTS (SELECT FROM turns_archive WHERE turn_id = t.turn_id AND NULLIF(thread_id, '') IS NOT NULL)
          ORDER BY t.created_at DESC, (t.channel_id = $2) DESC, t.id DESC LIMIT 1",
-    ).bind(agent).bind(target).bind(bound).fetch_optional(pool).await?;
+    )
+    .bind(agent)
+    .bind(target)
+    .bind(bound)
+    .bind(MIN_REAL_DISCORD_MESSAGE_ID as i64)
+    .bind((SYNTHETIC_KEY_BASE - 1) as i64)
+    .fetch_optional(pool)
+    .await?;
     let Some(channel_id) = latest.filter(|id| id != target) else {
         return Ok(None);
     };

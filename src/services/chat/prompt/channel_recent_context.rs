@@ -44,6 +44,18 @@ impl ChannelRecentContextManifestInput {
         }
     }
 
+    fn append_restore_block(&mut self, next: &str) {
+        if let Some(prefix) = self.rendered_context.strip_suffix(RESTORE_END) {
+            let len = prefix.len();
+            self.pair_context_offset = self.pair_context_offset.min(len);
+            self.rendered_context.truncate(len);
+        }
+        if !self.rendered_context.is_empty() && !self.rendered_context.ends_with("\n\n") {
+            self.rendered_context.push_str("\n\n");
+        }
+        self.rendered_context.push_str(next);
+    }
+
     pub(super) fn with_launch_previous(
         &self,
         previous: Option<PreviousProviderSession>,
@@ -60,8 +72,7 @@ impl ChannelRecentContextManifestInput {
             let mut restored =
                 render_bounded_context(restart.pairs.clone(), reason, previous.as_ref());
             if !self.rendered_context.is_empty() {
-                restored.rendered_context.push_str("\n\n");
-                restored.rendered_context.push_str(&self.rendered_context);
+                restored.append_restore_block(&self.rendered_context);
                 restored.pair_count += self.pair_count;
                 restored
                     .audit_reason
