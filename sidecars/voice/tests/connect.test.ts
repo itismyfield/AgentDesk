@@ -1955,6 +1955,26 @@ test('voice_status_of_a_finished_job_is_answered_while_another_runs', async t =>
   assert.deepEqual(f.state.contexts.at(-1)?.tasks.map(task => task.state), ['done'])
 })
 
+for (const [name, request, result] of [
+  ['최근 뉴스 검색', '오비서한테 최근 뉴스 찾아달라고 해 줘', '기사는 다섯 개야.'],
+  ['치과 위치 검색', '오비서한테 치과 위치 찾아달라고 해 줘', '치과는 역 앞이야.'],
+] as const) test('voice_plural_answers_registered_names_containing_time_or_particle_letters ' + name, async t => {
+  const f = await room(t)
+  await f.nameFirst(request, name)
+  await f.nameFirst('서고지기한테 일정 찾아달라고 해 줘', '일정 검색')
+  f.settle(f.state.handoffs[0], result)
+  f.settle(f.state.handoffs[1], '일정은 세 개야.')
+  await f.poll()
+  await f.drain()
+  Object.assign(f.state, { answer: 'status', answerStatus: 503 })
+  const before = f.played.length
+  await f.say(name + '이랑 일정 검색 둘 다 어떻게 됐어?')
+  await f.drain()
+  const heard = f.played.slice(before).join(' ')
+  assert.ok(heard.includes(result), heard)
+  assert.match(heard, /일정은 세 개야/)
+})
+
 test('voice_plural_receipts_and_current_job_are_answered_without_restarting_work', async t => {
   const f = await room(t)
   await f.nameFirst('오비서한테 회의록 찾아달라고 해 줘', '회의록 검색')
@@ -1981,6 +2001,13 @@ test('voice_plural_receipts_and_current_job_are_answered_without_restarting_work
     await f.say(question)
     await f.drain()
     assert.match(f.played.slice(before).join(' '), /회의록은 두 개야.*일정은 세 개야/s, question)
+  }
+  for (const question of ['배송 조회, 환불 조회 둘 다 어떻게 됐어?', '배송 조회와환불 조회 둘 다 어떻게 됐어?', '배송 조회 모두 결과 알려 줘']) {
+    before = f.played.length
+    await f.say(question)
+    await f.drain()
+    assert.equal(f.played.at(-1), '어떤 일이야? 일 이름을 말해 줘.', question)
+    assert.doesNotMatch(f.played.slice(before).join(' '), /회의록은 두 개야|일정은 세 개야/)
   }
   Object.assign(f.state, { answer: 'chat' })
   before = f.played.length
