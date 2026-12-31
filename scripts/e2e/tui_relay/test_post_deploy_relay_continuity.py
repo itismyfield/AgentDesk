@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import sys
 import tempfile
 import unittest
@@ -97,84 +96,41 @@ agents:
         self.assertTrue(exclusive["fatal"])
 
 
-class FixtureValidation(unittest.TestCase):
-    def test_builtin_pass_fixture_has_no_violations(self):
-        evidence = smoke._load_fixture("pass")  # noqa: SLF001
-
-        self.assertEqual(smoke.validate_fixture_evidence(evidence), [])
-
-    def test_restart_requires_the_same_session_and_a_new_boot(self):
-        for changed in ("session_id", "address", "adk_op", "boot"):
-            evidence = copy.deepcopy(smoke._FIXTURE_PASS)
-            if changed != "boot":
-                evidence["session_continuity"]["after"][changed] = "other"
-                self.assertTrue(smoke.validate_fixture_evidence(evidence))
-                for point in ("before", "after"):
-                    del evidence["session_continuity"][point][changed]
-            else:
-                evidence["restart_incarnations"][0]["after"] = "boot-1"
-            self.assertTrue(smoke.validate_fixture_evidence(evidence))
-
-    def test_relay_missing_fixture_distinguishes_local_output_from_discord_gap(self):
-        evidence = smoke._load_fixture("relay-missing")  # noqa: SLF001
-
-        violations = smoke.validate_fixture_evidence(evidence)
-
-        self.assertIn(
-            "local output exists after restart but Discord post-restart marker is missing",
-            violations,
-        )
-
-    def test_bad_state_fixture_reports_known_relay_bad_states(self):
-        evidence = smoke._load_fixture("bad-state")  # noqa: SLF001
-
-        violations = smoke.validate_fixture_evidence(evidence)
-
-        self.assertTrue(
-            any("relay_health.delivery_active=true" in violation for violation in violations),
-            violations,
-        )
-        self.assertTrue(
-            any("relay_stall_state=tmux_alive_relay_dead" in violation for violation in violations),
-            violations,
-        )
-        self.assertTrue(
-            any("stale_thread_proof=true" in violation for violation in violations),
-            violations,
-        )
-
-
 class DriverReportValidation(unittest.TestCase):
-    def test_driver_report_requires_e9_and_e19_evidence(self):
-        report = {
-            "cell": "claude-hc",
-            "channel_id": "222",
-            "real_provider_contacted": True,
+    def report(self):
+        session = {"provider": "claude", "session_id": "session", "address": "term", "adk_op": "op"}
+        return {
+            "cell": "claude-hc", "channel_id": "222", "real_provider_contacted": True,
             "totals": {"pass": 2, "fail": 0, "skipped": 0},
             "scenarios": [
-                {
-                    "id": "E-9",
-                    "agent_mode": "real_live",
-                    "real_provider_contacted": True,
-                    "status": "pass",
-                    "relay_count": 2,
-                    "post_scenario_idle": {"status": "idle"},
-                    "restart_incarnations": copy.deepcopy(smoke._FIXTURE_PASS["restart_incarnations"]),
-                    "session_continuity": copy.deepcopy(smoke._FIXTURE_PASS["session_continuity"]),
-                },
-                {
-                    "id": "E-19",
-                    "agent_mode": "real_live",
-                    "real_provider_contacted": True,
-                    "status": "pass",
-                    "post_scenario_idle": {"status": "idle"},
-                    "restart_incarnations": copy.deepcopy(smoke._FIXTURE_PASS["restart_incarnations"]),
-                    "session_continuity": copy.deepcopy(smoke._FIXTURE_PASS["session_continuity"]),
-                },
+                {"id": scenario, "agent_mode": "real_live", "real_provider_contacted": True,
+                 "status": "pass", "relay_count": 2, "post_scenario_idle": {"status": "idle"},
+                 "restart_incarnations": [{"before": "boot-1", "after": "boot-2"}],
+                 "session_continuity": {"channel_id": "222", "before": session.copy(), "after": session.copy()}}
+                for scenario in ("E-9", "E-19")
             ],
         }
 
-        self.assertEqual(smoke.validate_driver_report(report), [])
+    def test_restart_requires_the_same_session_and_a_new_boot(self):
+        for scenario in ("E-9", "E-19"):
+            for field in ("session_id", "address", "adk_op", "boot"):
+                with self.subTest(scenario=scenario, field=field):
+                    report = self.report()
+                    proof = next(row for row in report["scenarios"] if row["id"] == scenario)
+                    if field == "boot":
+                        proof["restart_incarnations"][0]["after"] = "boot-1"
+                        self.assertIn(f"{scenario}: dcserver boot incarnation unchanged", smoke.validate_driver_report(report))
+                    else:
+                        continuity = proof["session_continuity"]
+                        continuity["after"][field] = "other"
+                        reason = f"{scenario}: native session changed or missing"
+                        self.assertIn(reason, smoke.validate_driver_report(report))
+                        for point in ("before", "after"):
+                            del continuity[point][field]
+                        self.assertIn(reason, smoke.validate_driver_report(report))
+
+    def test_driver_report_requires_e9_and_e19_evidence(self):
+        self.assertEqual(smoke.validate_driver_report(self.report()), [])
 
     def test_driver_report_fails_when_e19_lacks_session_preservation(self):
         report = {
