@@ -35,6 +35,18 @@ pub(super) struct AgentListItem {
     pub(super) current_task_id: Option<String>,
     pub(super) current_thread_channel_id: Option<String>,
     pub(super) peer_keywords: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub(super) last_talk: Option<Option<LastTalk>>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(super) struct LastTalk {
+    pub(super) role: String,
+    pub(super) text: String,
+    pub(super) channel_id: String,
+    pub(super) created_at: String,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

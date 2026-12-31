@@ -44,6 +44,76 @@ async fn assert_list_agents_db_error(pool: Option<sqlx::PgPool>, status: StatusC
 }
 
 #[tokio::test]
+async fn list_agents_last_talk_is_opt_in_and_filters_automated_turns_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(
+        r#"INSERT INTO agents (id, name) VALUES ('quiet','Quiet'), ('auto-only','Auto'), ('past','Past'), ('live','Live');
+           INSERT INTO turns (turn_id, agent_id, channel_id, thread_id, consumed_origin_ids, started_at, finished_at)
+           SELECT id, agent, '42', '43', ARRAY[origin], now() - age, now() - age
+             FROM (VALUES
+               ('older','past','dlg:discord:42:3#delivered',interval '100 days'),
+               ('notice','past','decision-result:1',interval '99 days'),
+               ('job','auto-only','routine:daily:once',interval '1 hour'),
+               ('request','auto-only','dlg:42:0123456789abcdef:worker',interval '2 hours'),
+               ('ref','auto-only','dlg:ref:' || repeat('b',64),interval '3 hours'),
+               ('question','live','discord:42:4',interval '1 minute')
+             ) AS inputs(id,agent,origin,age);
+           INSERT INTO session_transcripts (turn_id,user_message,assistant_message,created_at)
+           SELECT turn_id, 'routine:daily:once', CASE WHEN turn_id = 'question' THEN '' ELSE repeat('한',201) END, finished_at
+             FROM turns;"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    crate::db::turns::archive_turns(&pool, 90).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut state = state(root.path());
+    state.pg_pool = Some(pool.clone());
+    let app = Router::new().nest(
+        "/api",
+        domains::agents::router(state.clone()).with_state(state),
+    );
+    for uri in ["/api/agents", "/api/agents?last_talk=1"] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let agents = body["agents"].as_array().unwrap();
+        if uri == "/api/agents" {
+            assert!(agents.iter().all(|a| a.get("last_talk").is_none()));
+            continue;
+        }
+        let talk = |id: &str| {
+            agents
+                .iter()
+                .find(|a| a["id"] == id)
+                .unwrap()
+                .get("last_talk")
+                .unwrap()
+        };
+        assert!(talk("quiet").is_null());
+        assert!(talk("auto-only").is_null());
+        assert_eq!(talk("past")["role"], "assistant");
+        assert_eq!(talk("past")["text"], "한".repeat(200));
+        assert_eq!(talk("past")["channel_id"], "43");
+        let at = chrono::DateTime::parse_from_rfc3339(talk("past")["created_at"].as_str().unwrap())
+            .unwrap();
+        assert!(at < chrono::Utc::now() - chrono::Duration::days(99));
+        assert_eq!(talk("live")["role"], "user");
+        assert_eq!(talk("live")["text"], "routine:daily:once");
+    }
+    drop(app);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn list_agents_returns_503_without_a_pool() {
     assert_list_agents_db_error(None, StatusCode::SERVICE_UNAVAILABLE).await;
 }
@@ -255,9 +325,12 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    let (_, Json(list)) = agents_crud::list_agents(State(state.clone()))
-        .await
-        .unwrap();
+    let (_, Json(list)) = agents_crud::list_agents(
+        State(state.clone()),
+        axum::extract::Query(Default::default()),
+    )
+    .await
+    .unwrap();
     let list = json!(list);
     for (id, keywords) in [
         ("desk", Value::Null),
