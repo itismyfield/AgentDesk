@@ -1794,15 +1794,10 @@ mod catch_up_recovery_tests {
             };
             let retry_checkpoints = HashMap::from([(channel_id, retry_state)]);
 
-            run_catch_up_sweep(
-                CatchUpDeps::new(
-                    &TestCatchUpDiscordApi::failure(binding_status, fetch_error),
-                    &shared,
-                    &provider,
-                )
-                .with_retry_checkpoints(&retry_checkpoints),
-            )
-            .await;
+            let api = TestCatchUpDiscordApi::failure(binding_status, fetch_error);
+            let mut deps = CatchUpDeps::new(&api, &shared, &provider);
+            deps.retry_checkpoints = &retry_checkpoints;
+            run_catch_up_sweep(deps).await;
 
             let pending = shared
                 .catch_up_retry_pending

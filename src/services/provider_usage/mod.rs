@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn account_selection_follows_the_live_gate_and_never_blocks_a_launch() {
-        use crate::services::provider_auth_profile::fallback::select_for_launch;
+        use crate::services::provider_auth_profile::fallback::launch_account;
         let now = chrono::Utc::now().timestamp();
         let select = |channel, usage: [u64; 3], fetched_at: i64| {
             set_provider_pressure_snapshot(pressure_snapshot_from_payloads(&["a", "b", "c"].map(
@@ -142,9 +142,14 @@ mod tests {
                 },
             )));
             let accounts = ["a".into(), "b".into(), "c".into()];
-            select_for_launch(&ProviderKind::Codex, channel, &accounts, |id| {
-                !profile_deferred(&ProviderKind::Codex, id)
-            })
+            launch_account(
+                &ProviderKind::Codex,
+                channel,
+                &accounts,
+                None,
+                |id| !profile_deferred(&ProviderKind::Codex, id),
+                false,
+            )
             .expect("a launch always gets an account")
         };
         {

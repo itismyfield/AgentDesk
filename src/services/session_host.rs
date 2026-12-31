@@ -62,7 +62,6 @@ pub use hosted::contract::ServerWitness;
 pub use hosted::observe::RestoreUnverified;
 pub(crate) use hosted::observe::process_stamp;
 pub use hosted::pane_probe::START_SLACK;
-pub use idle_cleanup::IdleWorkspaceSweep;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRecovery, HostRefusal,

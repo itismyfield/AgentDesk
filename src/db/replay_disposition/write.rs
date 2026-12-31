@@ -1,5 +1,5 @@
 mod start;
-pub use start::{CanonicalInput, register_or_reuse, register_or_reuse_on_tx};
+pub use start::{CanonicalInput, register_or_reuse_on_tx};
 
 #[derive(Debug)]
 pub enum WriteError {
@@ -27,10 +27,6 @@ pub(super) fn refused(error: sqlx::Error) -> WriteError {
         Some("replay_disposition_fence") => WriteError::Fenced(error.to_string()),
         _ => WriteError::Storage(error),
     }
-}
-
-async fn commit(tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), WriteError> {
-    tx.commit().await.map_err(WriteError::AckUnknown)
 }
 
 pub async fn withhold_owner_loss_on_tx(

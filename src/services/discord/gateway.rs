@@ -15,8 +15,8 @@ use crate::domain::outbound::result::delivery_message_id;
 #[path = "gateway/outbound_messages.rs"]
 mod outbound_messages;
 pub use self::outbound_messages::{
-    ClassifiedOutboundEditError, ClassifiedOutboundPostError, edit_intake_placeholder,
-    edit_outbound_message_classified, send_outbound_message_with_nonce_classified,
+    ClassifiedOutboundEditError, ClassifiedOutboundPostError, edit_outbound_message_classified,
+    send_outbound_message_with_nonce_classified,
 };
 
 pub(super) fn gateway_outbound_message(

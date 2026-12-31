@@ -1,7 +1,6 @@
 use super::super::receipt::ReceiptSnapshot;
-use super::{WriteError, commit, refused};
+use super::{WriteError, refused};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
 
 pub struct CanonicalInput {
     pub request_key: String,
@@ -20,17 +19,6 @@ impl CanonicalInput {
     pub(crate) fn original_hash(&self) -> String {
         hex::encode(Sha256::digest(self.original_text.as_bytes()))
     }
-}
-
-pub async fn register_or_reuse(
-    pool: &PgPool,
-    input: &CanonicalInput,
-    instance: &str,
-) -> Result<ReceiptSnapshot, WriteError> {
-    let mut tx = pool.begin().await.map_err(WriteError::Storage)?;
-    let stored = register_or_reuse_on_tx(&mut tx, input, instance).await?;
-    commit(tx).await?;
-    Ok(stored)
 }
 
 pub async fn register_or_reuse_on_tx(

@@ -6,14 +6,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::session_identity::{SessionIdentity, tmux_name_from_session_key};
 use sqlx::PgPool;
 
-pub struct IdleWorkspaceSweep<'a> {
-    pub logical_key: &'a str,
-    pub current: &'a [(String, String)],
-    pub dispatch_in_flight: bool,
-    pub idle_for: std::time::Duration,
-    pub witness: &'a super::ServerWitness,
-}
-
 #[derive(Clone, Copy)]
 pub struct HostedIdlePolicy {
     pub local_execution_enabled: fn(&HostedExecution) -> bool,

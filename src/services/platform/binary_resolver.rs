@@ -14,7 +14,7 @@ pub(crate) mod resolution;
 mod runtime_path;
 use resolution::finalize_resolution;
 use runtime_path::runtime_path_entries;
-pub use runtime_path::{command_with_path, prepared_runtime_path, runtime_command};
+pub use runtime_path::{command_with_path, runtime_command};
 #[cfg(any(windows, test))]
 mod windows_codex;
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);

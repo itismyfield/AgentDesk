@@ -1,7 +1,7 @@
 #![cfg(unix)]
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Component, Path};
@@ -10,10 +10,6 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub enum StoreError {
     Open,
-    Write,
-    FileSync,
-    Rename,
-    ParentSync,
     Read,
     Permissions,
 }
@@ -176,54 +172,6 @@ impl PrivateDirectory {
         }
         Ok(Some(bytes))
     }
-    pub fn write_atomic(&self, filename: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        self.write_stages(filename, bytes, None)
-    }
-    fn write_stages(
-        &self,
-        filename: &str,
-        bytes: &[u8],
-        fail: Option<u8>,
-    ) -> Result<(), StoreError> {
-        if bytes.len() > 65536 {
-            return Err(StoreError::Write);
-        }
-        let target = name(filename)?;
-        let temporary = name(&format!(".{filename}.{}.tmp", uuid::Uuid::new_v4()))?;
-        let fd = self.directory.as_raw_fd();
-        let result = (|| {
-            let mut file = open_at(
-                fd,
-                &temporary,
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-            )
-            .map_err(|_| StoreError::Open)?;
-            if fail == Some(1) {
-                return Err(StoreError::Write);
-            }
-            file.write_all(bytes).map_err(|_| StoreError::Write)?;
-            if fail == Some(2) {
-                return Err(StoreError::FileSync);
-            }
-            file.sync_all().map_err(|_| StoreError::FileSync)?;
-            if fail == Some(3) {
-                return Err(StoreError::Rename);
-            }
-            // SAFETY: single component names relative to a retained directory descriptor.
-            if unsafe { libc::renameat(fd, temporary.as_ptr(), fd, target.as_ptr()) } != 0 {
-                return Err(StoreError::Rename);
-            }
-            if fail == Some(4) {
-                return Err(StoreError::ParentSync);
-            }
-            self.directory
-                .sync_all()
-                .map_err(|_| StoreError::ParentSync)
-        })();
-        // SAFETY: removes only the unique temporary filename in the retained directory.
-        unsafe { libc::unlinkat(fd, temporary.as_ptr(), 0) };
-        result
-    }
 }
 #[cfg(test)]
 mod tests {
@@ -236,31 +184,20 @@ mod tests {
         (temp, dir)
     }
     #[test]
-    fn failed_writes_preserve_phase_and_remove_secret_temporaries() {
-        let (temp, dir) = directory();
-        for phase in 1..=4 {
-            dir.write_atomic("token", b"old").unwrap();
-            assert!(dir.write_stages("token", b"new", Some(phase)).is_err());
-            assert_eq!(
-                dir.read("token").unwrap().unwrap(),
-                if phase == 4 { b"new" } else { b"old" }
-            );
-            assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
-        }
-    }
-    #[test]
     fn symlink_permissions_and_second_owner_are_rejected() {
         let (temp, dir) = directory();
         let other = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(other.path(), temp.path().join("link")).unwrap();
         assert!(PrivateDirectory::open(&temp.path().join("link")).is_err());
-        std::os::unix::fs::symlink(other.path().join("outside"), temp.path().join("token"))
-            .unwrap();
-        assert!(dir.read("token").is_err());
-        dir.write_atomic("token", b"new").unwrap();
-        assert!(!other.path().join("outside").exists());
+        std::os::unix::fs::symlink(
+            other.path().join("outside"),
+            temp.path().join("linked-token"),
+        )
+        .unwrap();
+        assert!(dir.read("linked-token").is_err());
         let _lock = dir.lock("owner", Duration::ZERO).unwrap();
         assert!(dir.lock("owner", Duration::ZERO).is_err());
+        std::fs::write(temp.path().join("token"), b"new").unwrap();
         std::fs::set_permissions(
             temp.path().join("token"),
             std::fs::Permissions::from_mode(0o644),

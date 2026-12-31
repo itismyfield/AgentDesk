@@ -92,7 +92,9 @@ fn contract_create_naming_and_korean_channel() {
     each(|core| {
         let (host, created) = open(core);
         assert!(host.capabilities().create);
-        let pid = host.execution_pid(at(&*host, &created));
+        let pid = host
+            .processes(at(&*host, &created))
+            .map(|processes| processes.map(|now| now.root));
         assert_eq!(pid, Ok(Some(4_000)));
         let cwd = host.current_working_dir(at(&*host, &created)).unwrap();
         assert_eq!(cwd.as_deref(), Some(Path::new("/work/개발-방")));

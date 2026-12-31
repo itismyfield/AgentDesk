@@ -17,6 +17,17 @@ pub fn check_saved_model(
     (model, cwd): (Option<&str>, Option<&std::path::Path>),
     resetting: bool,
 ) -> io::Result<bool> {
+    if !resetting
+        && matches!(provider, ProviderKind::Codex)
+        && let Some(model) = model
+        && let Ok(home) = super::super::effort_capability::codex_home(channel)
+        && crate::services::chat::models::effort::codex_excludes(model, home.as_deref())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "이 계정의 Codex 목록에 없는 모델이에요. /model에서 다시 골라 주세요.",
+        ));
+    }
     let Some(level) = settings
         .channel_effort_levels
         .get(&channel.to_string())
@@ -173,5 +184,7 @@ pub async fn update_channel_effort(
     }
     candidate.try_save_bot_settings(token)?;
     *settings = candidate;
+    drop(settings);
+    shared.resume_after_settings(channel).await;
     Ok(true)
 }
