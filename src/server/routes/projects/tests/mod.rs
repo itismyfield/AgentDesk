@@ -363,7 +363,12 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
         let item = world.site.get(&format!("/projects/code/items/{id}")).await["item"].take();
         world.runs(&item).await
     };
-    world.add("code", "first", "초안").await;
+    let add = async |id: &str| {
+        let item = json!({"id":id,"title":"초안","priority":"1","level":"high",
+            "acceptance":[{"id":"done","text":"된다"}]});
+        world.site.done("POST", "/projects/code/items", item).await;
+    };
+    add("first").await;
     engine.tick(config).await.unwrap();
     let design = mine("first").await[0]["id"]
         .as_str()
@@ -393,7 +398,7 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
     .await
     .unwrap();
 
-    world.add("code", "second", "초안").await;
+    add("second").await;
     engine.tick(config).await.unwrap();
     let first = mine("first").await;
     let parked = first.iter().find(|run| run["stage_id"] == "make").unwrap();
