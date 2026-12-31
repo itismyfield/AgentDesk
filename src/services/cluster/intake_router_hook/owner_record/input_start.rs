@@ -22,10 +22,9 @@ async fn lock_source(
 ) -> Result<(), sqlx::Error> {
     if input.request_key.starts_with("discord:")
         && !enqueue
-        && let Some(raw) =
-            crate::db::postgres::shared_config::Setting("channel_ai", &input.channel)
-                .lock_preference(tx)
-                .await?
+        && let Some(raw) = crate::db::postgres::shared_config::Setting("channel_ai", &input.channel)
+            .lock_preference(tx)
+            .await?
     {
         let state: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
