@@ -450,31 +450,32 @@ pub fn joined_intervention(
     (wall, instant): (SystemTime, Instant),
 ) -> Intervention {
     let resumed = front.resumed_from.is_some() && !followers.is_empty();
-    let attributed = |input: &Intervention| {
+    let attribute = |input: &mut Intervention| {
+        if !resumed {
+            return;
+        }
         let author = input.author_id.get();
-        let reply = input.reply_context.as_deref().unwrap_or_default();
-        format!("[작성자 {author}]\n{reply}\n{}", input.text)
+        let reply =
+            super::retry_prompt_codec::RetryPromptContext::restore(input.reply_context.take());
+        let body = &input.text;
+        input.text = match reply.raw {
+            Some(quote) => format!("[작성자 {author}]\n{quote}\n{body}"),
+            None => format!("[작성자 {author}]\n{body}"),
+        };
     };
     let mut joined = pending_queue_item_to_intervention(front, wall, instant);
     if !followers.is_empty() {
         joined.source_text_segments = joined.source_text_segments();
-        if resumed {
-            joined.text = attributed(&joined);
-            joined.reply_context = None;
-        }
+        attribute(&mut joined);
     }
     for item in followers {
-        let item = pending_queue_item_to_intervention(item.clone(), wall, instant);
+        let mut item = pending_queue_item_to_intervention(item.clone(), wall, instant);
         joined
             .source_text_segments
             .extend(item.source_text_segments());
         joined.text.push('\n');
-        let body = if resumed {
-            attributed(&item)
-        } else {
-            item.text
-        };
-        joined.text.push_str(&body);
+        attribute(&mut item);
+        joined.text.push_str(&item.text);
         joined.pending_uploads.extend(item.pending_uploads);
         for owner in item.source_message_queued_generations {
             if !joined.source_message_ids.contains(&owner.message_id) {

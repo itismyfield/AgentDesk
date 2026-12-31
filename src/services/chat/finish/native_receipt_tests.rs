@@ -2749,11 +2749,23 @@ async fn stopped_joined(
     native_poll(&mut capture, &shared).await;
     assert_eq!(queue(&mailbox).await, expected);
     if codex {
-        let count = mailbox
-            .v2_request(|slot| Ok(slot.as_ref().unwrap().followers().len()))
+        let (front, followers) = mailbox
+            .v2_request(|slot| {
+                let queue = slot.as_ref().unwrap();
+                Ok((queue.front().unwrap().1, queue.followers()))
+            })
             .await
             .unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(followers.len(), 1);
+        let joined = crate::services::turn_orchestrator::joined_intervention(
+            front,
+            &followers,
+            (std::time::SystemTime::now(), std::time::Instant::now()),
+        );
+        assert!(!joined.text.contains("agentdesk.retry-prompt"));
+        let (_, rest) = joined.text.split_once("first unread").unwrap();
+        assert!(rest.contains("last unread"));
+        crate::services::codex_tui::input::plan_prompt_submit(&joined.text).unwrap();
     }
     assert!(
         !discord

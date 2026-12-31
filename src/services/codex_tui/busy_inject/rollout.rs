@@ -335,7 +335,8 @@ fn scan(
         activity_at: open.activity_at,
         inputs: open.inputs,
         stopped_from: open.generation.stopped_from,
-        inputs_complete: !open.unreadable && !open.compaction,
+        inputs_complete: !open.unreadable
+            && (!open.compaction || open.generation.stopped_from.is_none()),
     })
 }
 

@@ -929,20 +929,24 @@ mod tests {
             let follow = grouped && message == second;
             let same = if follow { &other } else { &same };
             let saved = stopped.then(|| {
+                use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
+                let quote = if follow {
+                    "second quote"
+                } else {
+                    "quoted reply"
+                };
+                let reply = Some(quote.to_owned());
                 let mut input = chat::mailbox_ops::soft_input(
                     message.into(),
                     UserId::new(if follow { 201 } else { 200 }),
                     if follow { "follow-up" } else { "same words" }.into(),
                     Some(&json!({"human_input":{"origin_id":"original"}})),
                     Some("discord"),
-                    Some(
-                        if follow {
-                            "second quote"
-                        } else {
-                            "quoted reply"
-                        }
-                        .into(),
-                    ),
+                    if grouped {
+                        RetryPromptContext::raw(reply).encode()
+                    } else {
+                        reply
+                    },
                 );
                 input.has_reply_boundary = true;
                 input.pending_uploads.push("attachment".into());
@@ -1097,6 +1101,8 @@ mod tests {
                     &followers,
                     (std::time::SystemTime::now(), std::time::Instant::now()),
                 );
+                assert!(!joined.text.contains("agentdesk.retry-prompt"));
+                crate::services::codex_tui::input::plan_prompt_submit(&joined.text).unwrap();
                 let mut text = joined.text.as_str();
                 for part in [
                     "200",

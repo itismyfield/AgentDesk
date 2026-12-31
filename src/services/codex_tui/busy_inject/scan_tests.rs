@@ -132,8 +132,16 @@ fn stopped_inputs_require_a_complete_turn_and_a_known_tool_start() {
     let abort = event(json!({"type":"turn_aborted","turn_id":"t"}));
     let sent = BTreeMap::from([(7, "extra".to_owned()), (8, "missing".to_owned())]);
     let extra = user("extra");
+    let compacted = item("t", "ContextCompaction");
+    let complete = ended("t");
+    let (_dir, path) = temporary(&format!("{before}{extra}{compacted}{complete}"));
+    assert_eq!(
+        returnable_inputs(&path, (0, "open"), &sent, false),
+        Some([8].into())
+    );
     for (rows, expected) in [
         (extra.clone(), Some(true)),
+        (extra.clone() + &compacted, None),
         (
             extra.clone() + &call("function_call_output", "old"),
             Some(true),
