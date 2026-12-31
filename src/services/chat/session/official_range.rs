@@ -75,7 +75,10 @@ fn close(ai: &str, ranges: &mut Vec<Range>, ended: &[(String, Extent)]) {
         let Some((_, extent)) = ended.filter(|_| range.to.is_none()) else {
             return true;
         };
-        let Some((file, length)) = extent.clone().filter(|(_, length)| *length > range.from) else {
+        let Some((file, length)) = extent.clone() else {
+            return range.provider.is_empty();
+        };
+        if length <= range.from {
             return false;
         };
         (range.file, range.to) = (Some(file), Some(length));

@@ -375,7 +375,12 @@ async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
         let candidate = Candidate::new(state).with_fixture_scope(channel);
         let gate = Arc::new(OwnershipGate::default());
         gate.acquired();
-        let claim = Arc::new(Readiness::default()).claim(channel).unwrap();
+        let claim = Arc::new(Readiness::default())
+            .claim(
+                channel,
+                crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+            )
+            .unwrap();
         let (signal, stopping) = watch::channel(false);
         let start = first_init::start(
             &io,

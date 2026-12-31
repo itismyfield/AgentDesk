@@ -83,6 +83,13 @@ async fn unavailable_terminal_preserves_its_screen_and_restores_other_channels()
         assert_eq!(mode(&provider, other), Ok(Mode::Stream));
         assert_eq!(mode(&provider, channel), Ok(Mode::Tui));
         rig.core(host).reachable(true);
+        let next = PROVIDERS.into_iter().find(|p| *p != provider).unwrap();
+        let at = (Some(&rig.pool), &next, channel);
+        let refused = Switch::admit_mode(at, (Mode::Tui, false), None, unopened()).await;
+        assert_eq!(
+            refused.err().as_deref(),
+            Some("앞 AI 의 터미널에서 일이 아직 돌고 있어요. 끝난 뒤 다시 켜 주세요.")
+        );
     }
 }
 

@@ -31,6 +31,79 @@ async fn until(predicate: impl Fn() -> bool) -> bool {
     predicate()
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_restarted_writer_posts_only_the_selected_ai_after_a_screen_switch() {
+    use ShadowProvider::{Claude, Codex};
+    for (old, next, old_kind, kind) in [
+        (Claude, Codex, ClaudeTui, CodexTui),
+        (Codex, Claude, CodexTui, ClaudeTui),
+    ] {
+        let (h, path, source) = switched_over(b"");
+        h.gate.acquired();
+        let ready = Arc::new(Readiness::default());
+        let io = TestIo::over(&h);
+        let event = |provider, seq, source: &SourceId| match provider {
+            Claude => logged(seq, None, source),
+            Codex => bind(seq, None, source),
+        };
+        let first = event(old, 1, &source);
+        p5_log(&root(&h), CHANNEL, &first);
+        let selected = test_override::force_channels(&[(CHANNEL, old_kind)]);
+        let tasks = hosted_as(old, &h, &io, (true, &ready));
+        assert!(until(|| ready.accepts_kind(CHANNEL, old_kind)).await);
+        assert!(!ready.accepts_kind(CHANNEL, kind));
+        ready.retire(CHANNEL).await;
+        for task in tasks {
+            task.await.unwrap();
+        }
+        drop(selected);
+
+        let new_path = path.with_file_name("next.jsonl");
+        std::fs::write(&new_path, b"").unwrap();
+        let new = source_id_for("s2", &new_path).unwrap();
+        let log = [first, event(next, 2, &new)].concat();
+        p5_log(&root(&h), CHANNEL, &log);
+        p5::forget_channel_for_tests(CHANNEL);
+        let _selected = test_override::force_channels(&[(CHANNEL, kind)]);
+        let tasks = hosted_as(next, &h, &io, (true, &ready));
+        assert!(
+            until(|| ready.accepts_kind(CHANNEL, kind)).await,
+            "{:?}",
+            io.alarms.halted()
+        );
+        assert!(!ready.accepts_kind(CHANNEL, old_kind));
+        let log = ChannelBindingLog::new(CHANNEL, next)
+            .native_bindings(CHANNEL)
+            .unwrap();
+        let sources: Vec<_> = log
+            .events()
+            .iter()
+            .filter_map(crate::services::tui_o::writer::binding::bound_source)
+            .collect();
+        assert_eq!(sources, [&new]);
+        let answer = match next {
+            Claude => row("next", "new answer"),
+            Codex => concat!(
+                "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"new\"}}\n",
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"new-answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"new answer\"}]}}\n",
+                "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"new\"}}\n"
+            ).as_bytes().to_vec(),
+        };
+        append(&new_path, &answer);
+        assert!(
+            until(|| h.port.posts().iter().any(|p| p == "new answer")).await,
+            "{:?}",
+            io.alarms.halted()
+        );
+        polls(3).await;
+        assert_eq!(
+            h.port.posts().iter().filter(|p| *p == "new answer").count(),
+            1
+        );
+        abort(tasks);
+    }
+}
+
 async fn rebind(dormant: bool) {
     let config = serde_json::from_value(serde_json::json!({
         "server": {}, "tui_o": {"writer": {"channels": [CHANNEL],

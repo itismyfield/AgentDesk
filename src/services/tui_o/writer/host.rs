@@ -157,6 +157,7 @@ struct StartupFailure {
 }
 
 struct HostSlot {
+    kind: RuntimeHandoffKind,
     stop: (watch::Sender<bool>, watch::Receiver<bool>),
     generation: u64,
     boot: Option<managed_start::BootPriority>,
@@ -260,7 +261,7 @@ impl Readiness {
         }
     }
 
-    fn claim(self: &Arc<Self>, channel: u64) -> Option<ReadinessClaim> {
+    fn claim(self: &Arc<Self>, channel: u64, kind: RuntimeHandoffKind) -> Option<ReadinessClaim> {
         let mut hosted = locked(&self.hosted);
         if hosted.contains_key(&channel) {
             return None;
@@ -269,6 +270,7 @@ impl Readiness {
         hosted.insert(
             channel,
             HostSlot {
+                kind,
                 stop: watch::channel(false),
                 generation,
                 boot: None,
@@ -292,8 +294,13 @@ impl Readiness {
             }
         }
         Release(Some(
-            self.claim(channel).expect("channel has no writer claim"),
+            self.claim(channel, RuntimeHandoffKind::ClaudeTui)
+                .expect("channel has no writer claim"),
         ))
+    }
+
+    pub fn hosted_kind(&self, channel: u64) -> Option<RuntimeHandoffKind> {
+        locked(&self.hosted).get(&channel).map(|slot| slot.kind)
     }
 
     pub fn is_hosted(&self, channel: u64) -> bool {
@@ -330,17 +337,24 @@ impl Readiness {
     }
 
     pub(crate) fn writer_state(&self, channel: u64) -> WriterState {
-        self.writer_state_for(channel, None)
+        self.writer_state_for(channel, None, None)
     }
 
     pub(crate) fn writer_state_for(
         &self,
         channel: u64,
+        kind: Option<RuntimeHandoffKind>,
         expected: Option<&Arc<OwnershipGate>>,
     ) -> WriterState {
         let hosted = locked(&self.hosted);
         let live = locked(&self.live);
         match live.get(&channel) {
+            _ if hosted
+                .get(&channel)
+                .is_some_and(|slot| kind.is_some_and(|k| k != slot.kind)) =>
+            {
+                WriterState::Starting
+            }
             _ if locked(&self.startup_failures).contains_key(&channel) => WriterState::Failed,
             None if hosted.contains_key(&channel) => WriterState::Starting,
             None => WriterState::Absent,
@@ -358,6 +372,10 @@ impl Readiness {
             }
             Some(_) => WriterState::Starting,
         }
+    }
+
+    pub fn accepts_kind(&self, channel: u64, kind: RuntimeHandoffKind) -> bool {
+        self.writer_state_for(channel, Some(kind), None) == WriterState::Ready
     }
 
     pub fn accepts(&self, channel: u64) -> bool {
@@ -904,7 +922,7 @@ pub async fn after_actor_abort_for_test<T, U>(
 ) -> (T, U) {
     let readiness = process_readiness();
     let claim = readiness
-        .claim(channel)
+        .claim(channel, RuntimeHandoffKind::ClaudeTui)
         .expect("fixture channel already hosted");
     assert_eq!(readiness.writer_state(channel), WriterState::Starting);
     let starting = before_start.await;

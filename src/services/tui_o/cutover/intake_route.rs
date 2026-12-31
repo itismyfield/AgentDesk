@@ -157,7 +157,11 @@ fn execution_writer(
         channel,
     ) {
         true => WriterState::Ready,
-        false => host::process_readiness().writer_state_for(channel, Some(&gate)),
+        false => host::process_readiness().writer_state_for(
+            channel,
+            provider_kind(provider),
+            Some(&gate),
+        ),
     };
     Some((permit.generation, state))
 }
@@ -546,7 +550,7 @@ impl Observed {
         });
         Self {
             gateway: ownership::gate(provider).current(),
-            writer: host::process_readiness().writer_state(channel),
+            writer: writer_seen(channel, provider_kind(provider)),
             claim,
         }
     }
@@ -583,9 +587,7 @@ impl Observed {
 }
 
 fn writer_route(provider: &str, channel: u64) -> IntakeRoute {
-    let writer = writer_seen(channel);
-    let seen = Observed::now(provider, channel);
-    if (Observed { writer, ..seen }).runs() {
+    if Observed::now(provider, channel).runs() {
         IntakeRoute::Gateway
     } else {
         writer_unready(channel)
@@ -621,18 +623,18 @@ pub fn startup_failed(provider: &str, channel: u64) -> bool {
         && remote_writer(provider, channel).is_none()
 }
 
-fn writer_seen(channel: u64) -> WriterState {
+fn writer_seen(channel: u64, kind: Option<RuntimeHandoffKind>) -> WriterState {
     #[cfg(any(test, feature = "test-support"))]
     match test_probe::answer(channel) {
         Some(true) => return WriterState::Ready,
         Some(false) => return WriterState::Starting,
         None => {}
     }
-    host::process_readiness().writer_state(channel)
+    host::process_readiness().writer_state_for(channel, kind, None)
 }
 
 pub(super) fn accepts(channel: u64) -> bool {
-    writer_seen(channel) == WriterState::Ready
+    writer_seen(channel, super::owned_kind(channel)) == WriterState::Ready
 }
 
 #[cfg(any(test, feature = "test-support"))]

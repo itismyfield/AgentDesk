@@ -384,10 +384,9 @@ impl Settled {
         {
             return false;
         }
-        let ready = host::process_readiness();
         if channels.iter().all(|&channel| {
             snapshot.pane_provider(channel) != Some(provider.as_str())
-                || ready.is_hosted(channel)
+                || snapshot.writer_aligned(channel)
                 || snapshot
                     .execution_for(channel, provider.as_str())
                     .is_some_and(|view| view.permit.is_err())
@@ -396,7 +395,9 @@ impl Settled {
         }
         let missing = |owned: host::OwnedChannels| {
             owned.into_iter().any(|(channel, _, candidate)| {
-                candidate.is_some() && self.0.contains_key(&channel) && !ready.is_hosted(channel)
+                candidate.is_some()
+                    && self.0.contains_key(&channel)
+                    && !snapshot.writer_aligned(channel)
             })
         };
         !(writers && missing(execution_candidates())
@@ -443,6 +444,9 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
     let readiness = crate::services::tui_o::writer::host::process_readiness();
     let mut changed = Vec::new();
     for channel in channels {
+        if snapshot.pane_provider(channel) == Some(provider.as_str()) {
+            snapshot.align_writer(channel).await;
+        }
         if stable(channel) {
             match snapshot.execution_for(channel, provider.as_str()) {
                 Some(view) if view.permit.is_err() => record_hold(provider.as_str(), channel),

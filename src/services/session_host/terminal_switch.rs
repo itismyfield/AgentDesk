@@ -392,6 +392,15 @@ impl Switch {
         let core = chosen.unwrap_or(now);
         let pool = pool.ok_or("저장소를 열 수 없어요")?;
         let live = live_sessions(pool, &core.execution_node, Some(channel)).await?;
+        if matches!(wanted, Some((Mode::Tui, _)))
+            && live.iter().any(|(_, _, r)| {
+                r.owner.provider != provider.as_str() && running_mode(r) == Mode::Tui
+            })
+        {
+            return Err(
+                "앞 AI 의 터미널에서 일이 아직 돌고 있어요. 끝난 뒤 다시 켜 주세요.".into(),
+            );
+        }
         let running = (live.into_iter())
             .find(|(_, _, record)| record.owner.provider == provider.as_str())
             .filter(|(_, _, record)| !record.is_recorded())

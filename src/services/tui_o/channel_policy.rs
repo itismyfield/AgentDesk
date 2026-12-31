@@ -44,6 +44,7 @@ pub struct BootChannels {
     configured_id: Option<String>,
     candidates: BTreeMap<u64, Candidate>,
     foreign_stores: BTreeMap<u64, Arc<Once>>,
+    recovering: Arc<Mutex<BTreeMap<u64, RuntimeHandoffKind>>>,
     store_root: Option<std::path::PathBuf>,
     execution: Arc<Mutex<BTreeMap<(u64, String), View>>>,
     execution_install: Arc<Mutex<()>>,
@@ -139,6 +140,7 @@ impl BootChannels {
             configured_id,
             candidates: BTreeMap::new(),
             foreign_stores: BTreeMap::new(),
+            recovering: Arc::default(),
             store_root: None,
             execution: Arc::default(),
             execution_install: Arc::default(),
@@ -316,6 +318,9 @@ impl BootChannels {
     }
 
     pub fn kind(&self, channel: u64) -> Option<RuntimeHandoffKind> {
+        if let Some(kind) = self.recovering().get(&channel) {
+            return Some(*kind);
+        }
         let configured = self.kinds.get(&channel).copied();
         let base = configured.or_else(|| Some(self.execution_child(channel)?.ok()?.kind))?;
         Some(crate::services::session_host::surface_policy::writer_kind(channel).unwrap_or(base))
@@ -411,6 +416,37 @@ impl BootChannels {
     pub fn execution(&self, channel: u64) -> Option<View> {
         self.execution_for(channel, self.pane_provider(channel)?)
     }
+    fn recovering(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, RuntimeHandoffKind>> {
+        self.recovering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn writer_aligned(&self, channel: u64) -> bool {
+        let current = super::writer::host::process_readiness().hosted_kind(channel);
+        current.is_some()
+            && current == self.kind(channel)
+            && !self.recovering().contains_key(&channel)
+    }
+
+    pub async fn align_writer(&self, channel: u64) {
+        use super::writer::host;
+        let ready = host::process_readiness();
+        if let Some(generation) = ready.hosted_by(channel)
+            && !self.writer_aligned(channel)
+            && matches!(
+                host::no_debt(channel, &[]).await,
+                Ok((None | Some(0), None))
+            )
+            && ready.hosted_by(channel) == Some(generation)
+        {
+            self.recovering().remove(&channel);
+            if !self.writer_aligned(channel) {
+                ready.retire(channel).await;
+            }
+        }
+    }
+
     pub fn pane_provider(&self, channel: u64) -> Option<&'static str> {
         match self.kind(channel) {
             Some(RuntimeHandoffKind::ClaudeTui) => Some("claude"),
@@ -608,6 +644,24 @@ pub fn install(config: &Config) -> Result<()> {
             let root = crate::config::runtime_root();
             let seeded = children::seeded_from_store(candidate.clone(), config, root.as_deref())?;
             seeded.refuse_explicit_off(config)?;
+            use super::shadow::ShadowProvider;
+            use super::writer::binding::{BindingEvents, BindingLog, BindingRecord};
+            for id in seeded.output_channels() {
+                if let Some(store) = root.as_deref().and_then(super::store::OStore::existing)
+                    && store.read_init(id).ok().flatten().is_some()
+                    && seeded.stored_output_settled(id) != Some(true)
+                    && let Ok(events) = BindingLog.binding_history(id)
+                    && let Some(last) = events.iter().rev().find(|e| {
+                        e.channel_id == id && matches!(e.record, BindingRecord::Bound { .. })
+                    })
+                {
+                    let kind = match last.provider {
+                        ShadowProvider::Claude => RuntimeHandoffKind::ClaudeTui,
+                        ShadowProvider::Codex => RuntimeHandoffKind::CodexTui,
+                    };
+                    seeded.recovering().insert(id, kind);
+                }
+            }
             BOOT.get_or_init(|| std::sync::RwLock::new(Arc::new(seeded)))
         }
     };
@@ -659,6 +713,7 @@ impl BootChannels {
 
     fn retain_running(&mut self, old: &Self, changed: &BTreeSet<u64>) {
         old.children.replace_changed(&self.children, changed);
+        self.recovering = old.recovering.clone();
         self.updates = old.updates.clone();
         self.children = old.children.clone();
         let mut agy = old.agy.clone();

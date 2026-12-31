@@ -1006,11 +1006,12 @@ impl SharedData {
                 )
                 .await?;
             }
-            if refresh().await? {
-                target.owner_wake(channel);
-            } else if prior.is_some() && !notice {
-                return Ok(true);
+            match refresh().await {
+                Ok(false) => return Ok(prior.is_some() && !notice),
+                Err(error) => tracing::warn!(%error, %channel, "channel switch refresh failed"),
+                Ok(true) => {}
             }
+            target.owner_wake(channel);
         }
         Ok(false)
     }
