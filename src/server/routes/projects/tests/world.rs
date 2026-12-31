@@ -455,17 +455,27 @@ impl World {
     }
 
     pub async fn with_lock(lock: SharedTestEnvLockGuard, edit: impl FnOnce(&mut Value)) -> Self {
-        Self::setup(lock, edit, false).await
+        Self::setup(lock, edit, None).await
     }
 
     pub async fn with_sessions() -> Self {
-        Self::setup(acquire_shared_test_env_lock(), |_| (), true).await
+        Self::setup(acquire_shared_test_env_lock(), |_| (), Some("here")).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub async fn worker_sessions(node: &'static str) -> Self {
+        Self::setup(
+            acquire_shared_test_env_lock(),
+            |s| s["workspaces"]["lab"]["nodes"] = json!([node]),
+            Some(node),
+        )
+        .await
     }
 
     async fn setup(
         lock: SharedTestEnvLockGuard,
         edit: impl FnOnce(&mut Value),
-        sessions: bool,
+        sessions: Option<&str>,
     ) -> Self {
         let live = test_live_guard(lock);
         let tools = tempfile::tempdir().unwrap();
@@ -483,7 +493,8 @@ impl World {
         source["server"] = json!({"port": port});
         edit(&mut source);
         let mut site = Site::of(&source).await;
-        let threads = if sessions {
+        let threads = if let Some(node) = sessions {
+            site.state.cluster_instance_id = Some(node.into());
             let (shared, registry) =
                 crate::services::chat::host_teardown_fixture_test_host::runtime(&site.pool).await;
             crate::services::chat::host_teardown_gate::test_support::allow_channels(
@@ -497,7 +508,7 @@ impl World {
             AtomicU64::new(5000)
         };
         install((*site.config).clone());
-        let close = if sessions {
+        let close = if sessions.is_some() {
             post(dispatched_sessions::force_kill_session)
         } else {
             post(close_session)

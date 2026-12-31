@@ -51,11 +51,7 @@ pub async fn recover_ended_with_transition(
     if record.owner != expected.owner
         || record.execution_nonce != request.execution_nonce
         || record.owner.discord_token_hash != shared.token_hash
-        || Some(record.owner.owner_node.clone()) != crate::config::session_hosts::local_node()
-        || record
-            .location
-            .as_ref()
-            .is_none_or(|at| at.execution_node != record.owner.owner_node)
+        || !local_execution(record)
     {
         return Err(Refused("restart execution identity differs".into()));
     }
@@ -63,13 +59,10 @@ pub async fn recover_ended_with_transition(
     let retired = record.state == HostedState::Retired;
     match execution_end((**record).clone()).await {
         ExecutionEnd::Ended => {}
+        ExecutionEnd::ProviderAlive if !retired => return Ok(None),
         ExecutionEnd::ProviderAlive => return Err(TerminationResult::ProviderSurvivedClose),
         ExecutionEnd::Unconfirmed => {
-            return if !retired && registry::execution_alive(record).await {
-                Ok(None)
-            } else {
-                Err(Indeterminate("restart execution end unconfirmed".into()))
-            };
+            return Err(Indeterminate("restart execution end unconfirmed".into()));
         }
     }
     let turn = capture_turn(&shared, &provider, channel)
@@ -83,10 +76,9 @@ pub async fn recover_ended_with_transition(
     {
         return Err(Refused("restart turn changed under transition".into()));
     }
-    let target = execution_host(record).ok_or_else(|| Refused("missing launch evidence".into()))?;
+    let target = close_host(record)?;
     let fence = Arc::new(
-        target
-            .fence()
+        close_fence(record, target.as_deref())
             .map_err(|error| Refused(format!("restart fence: {error:?}")))?,
     );
     let unsent = UnsentClose((!retired).then(|| fence.clone()));
@@ -195,7 +187,7 @@ pub async fn select(
     {
         return Selected::Refused(REFUSED.into());
     }
-    if record.location.is_none() && record.state != HostedState::Retired {
+    if !record.direct && record.location.is_none() && record.state != HostedState::Retired {
         return Selected::Refused(UNPLACED.into());
     }
     let local = crate::config::session_hosts::local_node();
