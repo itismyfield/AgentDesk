@@ -172,9 +172,33 @@ pub async fn resolve_original_bot_http(
 
 pub async fn original_with_parent(
     registry: &HealthRegistry,
+    target: (u64, u64, u64),
+    dedicated: bool,
+    parent: Option<u64>,
+) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
+    original_destination(
+        registry,
+        target,
+        dedicated,
+        parent,
+        serenity::ChannelType::Text,
+    )
+    .await
+}
+
+pub(crate) async fn original_voice_room(
+    registry: &HealthRegistry,
+    target: (u64, u64, u64),
+) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
+    original_destination(registry, target, false, None, serenity::ChannelType::Voice).await
+}
+
+async fn original_destination(
+    registry: &HealthRegistry,
     (channel, guild, bot): (u64, u64, u64),
     dedicated: bool,
     parent: Option<u64>,
+    kind: serenity::ChannelType,
 ) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
     let unavailable = |reason: &str| ("503 Service Unavailable", reason.to_owned());
     let refused = |reason: &str| ("422 Unprocessable Entity", reason.to_owned());
@@ -230,7 +254,7 @@ pub async fn original_with_parent(
                                 )
                                 && verified.parent_id.map(|p| p.get()) == Some(id)
                         }
-                        None => verified.kind == serenity::ChannelType::Text,
+                        None => verified.kind == kind,
                     }
                     && (!dedicated
                         || super::super::settings::direct_role_binding(

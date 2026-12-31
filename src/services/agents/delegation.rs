@@ -1940,7 +1940,11 @@ async fn check_delegations(
         let view = (
             card_status(&state),
             request_stage_label(&state),
-            state["preview"].as_str().unwrap_or_default(),
+            if state["card"]["voice_room"].is_u64() {
+                ""
+            } else {
+                state["preview"].as_str().unwrap_or_default()
+            },
             &state["user_stopped_at"],
             &state["user_released_at"],
         );
