@@ -2673,14 +2673,17 @@ async fn only_a_listed_node_runs_the_tools_of_a_workspace_pg() {
     let queued = world.until(path, "runs", both).await[0].take();
     world.sql(LATE, &queued).await;
 
-    let far = |body: &mut Value| body["project"]["workspace_id"] = json!("far");
+    let far = |body: &mut Value| {
+        body["project"]["workspace_id"] = json!("far");
+        body["pipeline"]["stages"][0]["name"] = json!("원격 작성");
+    };
     world.shaped("far", headless(), far).await;
     world.add("far", "waits", "초안").await;
     let item = world.status("far", "waits", "running").await;
     let run = world.runs(&item).await.pop().unwrap();
     world.sql(LATE, &run).await;
     let item = world.waits("far", "waits", "no_node").await;
-    assert_eq!(item["pending"]["text"], NO_NODE);
+    assert_eq!(item["pending"]["text"], "there 꺼져 있음 · 원격 작성 단계");
     let item = world.status("code", "queued", "running").await;
     let why = item["status_reason"].to_string();
     assert!(!why.contains("no_node"), "{why}");
