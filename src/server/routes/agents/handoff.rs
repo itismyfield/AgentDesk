@@ -43,6 +43,30 @@ pub struct AgentHandoffBody {
     pub supersedes_origin_id: Option<String>,
 }
 
+impl AgentHandoffBody {
+    pub(super) fn take_voice_room(&mut self) -> Result<Option<u64>, Reply> {
+        let Some(room) = self.voice_room_id.take() else {
+            return Ok(None);
+        };
+        if self.delegation == Some(true)
+            && self.expect_reply == Some(false)
+            && self
+                .origin_id
+                .as_deref()
+                .is_some_and(|origin| origin.starts_with("voice-"))
+            && self
+                .requester_key
+                .as_deref()
+                .is_some_and(|key| !key.trim().is_empty())
+            && let Ok(id) = room.parse::<u64>()
+            && id != 0
+        {
+            return Ok(Some(id));
+        }
+        Err(crate::utils::api::bad_request("invalid_voice_room"))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub enum AgentHandoffRequest {

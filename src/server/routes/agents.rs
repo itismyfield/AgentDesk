@@ -560,28 +560,7 @@ async fn submit_handoff(
             (body, Some(requester))
         }
     };
-    let voice_room = body
-        .voice_room_id
-        .take()
-        .map(|room| {
-            room.parse::<u64>()
-                .ok()
-                .filter(|id| {
-                    *id != 0
-                        && body.delegation == Some(true)
-                        && body.expect_reply == Some(false)
-                        && body
-                            .origin_id
-                            .as_deref()
-                            .is_some_and(|origin| origin.starts_with("voice-"))
-                        && body
-                            .requester_key
-                            .as_deref()
-                            .is_some_and(|key| !key.trim().is_empty())
-                })
-                .ok_or_else(|| bad_request("invalid_voice_room"))
-        })
-        .transpose()?;
+    let voice_room = body.take_voice_room()?;
     let routing_prompt = body.routing_prompt.take();
     if body.select_only {
         if to_agent_id.trim() != "auto"

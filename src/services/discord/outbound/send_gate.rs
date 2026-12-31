@@ -186,7 +186,7 @@ pub async fn original_with_parent(
     .await
 }
 
-pub async fn original_voice_room(
+pub(crate) async fn original_voice_room(
     registry: &HealthRegistry,
     target: (u64, u64, u64),
 ) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
