@@ -7,7 +7,7 @@ use crate::domain::message_split::split_with_source_ranges;
 use crate::services::agy_acp::protocol::RecordedToolSpan;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
-pub use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
+pub use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal, hash};
 use crate::services::tui_o::store::{StoreError, damage};
 use crate::services::turn_summary_line::{self, FAILED_MARK, INTERRUPTED_MARK};
 use crate::utils::format::is_no_reply_only;
@@ -69,11 +69,12 @@ impl Plan {
 
     pub fn restore(state: &State) -> Result<Self, StoreError> {
         let (seal, recorded) = state.recorded_source()?;
-        let plan = Plan::record(
+        let plan = Plan::record_with_display(
             seal,
             recorded.output_origin.as_ref(),
             recorded.footer.clone(),
             recorded.usage,
+            recorded.display.clone(),
         )
         .and_then(|plan| {
             plan.with_metadata(
@@ -180,6 +181,16 @@ impl Plan {
         recorded_footer: Option<String>,
         usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> Result<Self, &'static str> {
+        Self::record_with_display(seal, output_origin, recorded_footer, usage, None)
+    }
+
+    pub fn record_with_display(
+        seal: Seal,
+        output_origin: Option<&Origin>,
+        recorded_footer: Option<String>,
+        usage: Option<crate::db::turns::TurnTokenUsage>,
+        mut display: Option<String>,
+    ) -> Result<Self, &'static str> {
         let unsent = seal.last_seq == 0
             && matches!(&seal.terminal, Terminal::Failed)
             && recorded_footer
@@ -253,7 +264,7 @@ impl Plan {
 
         let terminal: Hash = fingerprint.finalize().into();
         identity.update(terminal);
-        let body: Vec<_> = body
+        let mut body: Vec<_> = body
             .into_iter()
             .enumerate()
             .map(|(index, (payload, range))| {
@@ -325,6 +336,18 @@ impl Plan {
             fingerprint.update(piece.payload_hash);
         }
         let legacy_fingerprint: Hash = fingerprint.finalize().into();
+        if let Some(text) = &display {
+            let shown = split_with_source_ranges(text);
+            if !body.is_empty() && body.len() == shown.len() {
+                for (piece, (payload, _)) in body.iter_mut().zip(shown) {
+                    piece.payload_hash = hash(&payload);
+                    piece.output_origin = output_origin.map(|origin| origin.seal(&payload));
+                    piece.payload = payload;
+                }
+            } else {
+                display = None;
+            }
+        }
         identity.update(if recorded_footer.is_some() {
             b"journal-v4"
         } else {
@@ -350,6 +373,7 @@ impl Plan {
             fingerprint: identity.finalize().into(),
             legacy_fingerprint,
             recorded: Recorded {
+                display,
                 steered: seal.steered,
                 terminal: seal.terminal,
                 output_origin: output_origin.cloned(),
@@ -444,8 +468,4 @@ impl Piece {
             reply_to: None,
         }
     }
-}
-
-pub fn hash(text: &str) -> Hash {
-    Sha256::digest(text.as_bytes()).into()
 }

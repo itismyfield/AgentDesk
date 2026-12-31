@@ -102,12 +102,17 @@ impl Setting<'_> {
         changed(pool, query.bind(self.0).bind(self.1).bind(value)).await
     }
 
-    pub async fn exchange(self, pool: &PgPool, expected: &str, value: &str) -> sqlx::Result<bool> {
+    pub async fn exchange(
+        self,
+        db: impl PgExecutor<'_>,
+        expected: &str,
+        value: &str,
+    ) -> sqlx::Result<bool> {
         let query = sqlx::query(
             "UPDATE kv_meta SET value=$4 WHERE setting_name=$1 AND scope_key=$2 AND value=$3",
         );
         let update = query.bind(self.0).bind(self.1).bind(expected).bind(value);
-        changed(pool, update).await
+        changed(db, update).await
     }
 
     pub async fn put_or_merge(
@@ -207,13 +212,6 @@ pub async fn change_choice(
             .delete_value(pool, expected)
             .await
     }
-}
-
-pub async fn rotation_exists(pool: &PgPool, scope: &str) -> sqlx::Result<bool> {
-    let query = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM kv_meta WHERE setting_name='session-rotation' AND scope_key=$1)",
-    );
-    query.bind(scope).fetch_one(pool).await
 }
 
 pub fn routine_observations() -> Statement<'static> {

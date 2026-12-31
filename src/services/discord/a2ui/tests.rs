@@ -279,6 +279,53 @@ fn oversize_surface_posts_fallback() {
 }
 
 #[test]
+fn answer_blocks_smoke() {
+    use super::blocks::answer_blocks;
+    let table = "| 구분 | 값 |\n| --- | --- |\n| 가 | 12 |";
+    let tasks = "- [x] 첫째\n- [ ] 둘째";
+    let source = format!("시작\n\n{table}\n\n{tasks}\n\n이 순서가 맞나요?");
+    let display = answer_blocks(&source, &[]);
+    assert_eq!(
+        display,
+        "시작\n\n-# 구분 · 값\n**가**\n12\n\n✅ 첫째\n⬜ 둘째\n\n이 순서가 맞나요?"
+    );
+    assert_eq!(answer_blocks(&display, &[]), display);
+    let shown = json!({"component":"Table","headers":["구분","값"],"rows":[["가","12"]]});
+    let repeated = format!("{source}\n\n{}", table.replace("12", "34"));
+    assert_eq!(
+        answer_blocks(&repeated, &[shown]),
+        "시작\n\n✅ 첫째\n⬜ 둘째\n\n이 순서가 맞나요?\n\n-# 구분 · 값\n**가**\n34"
+    );
+    let bold = answer_blocks("| 항목 | 상태 |\n| --- | --- |\n| **배포** | 완료 |", &[]);
+    assert_eq!(bold, "-# 항목 · 상태\n**배포**\n완료");
+    let code = answer_blocks("| 경로 | 설명 |\n| --- | --- |\n| `src/*.rs` | 원본 |", &[]);
+    assert_eq!(code, "-# 경로 · 설명\n`src/*.rs`\n원본");
+    let inline = answer_blocks("Key | Value\n--- | ---\n`port` | **on**", &[]);
+    assert_eq!(inline, "-# Key · Value\n`port`\n**on**");
+    let empty = answer_blocks(
+        "| 이름 | 경로 | 비고 |\n| --- | --- | --- |\n| | src/main.rs | |\n| 나 | | - |",
+        &[],
+    );
+    assert_eq!(
+        empty,
+        "-# 이름 · 경로 · 비고\n**(빈칸)**\nsrc/main.rs · (빈칸)\n**나**\n(빈칸) · -"
+    );
+    let ascii = answer_blocks("| A | B |\n|---|---|\n| a\\|b | |", &[]);
+    assert_eq!(ascii, "```\nA   | B     \n------------\na|b | (빈칸)\n```");
+    for original in [
+        format!("```md\n{table}\n{tasks}\n```"),
+        format!("> {}", table.replace('\n', "\n> ")),
+        format!("{table}\n| 부족 |"),
+        format!("{table}\n| 셋 | 4 | 5 |"),
+        format!("{table}\n\n{}", "😀".repeat(2000)),
+        format!("{table}\n\n{}", "- [ ] 준비\n".repeat(41)),
+        "- 일반 목록\n- 다른 항목".to_owned(),
+    ] {
+        assert_eq!(answer_blocks(&original, &[]), original);
+    }
+}
+
+#[test]
 fn korean_two_column_table_uses_mobile_labels() {
     let card=Surface::publication(&json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":super::OPENUI,
         "components":[{"id":"root","component":"Table","headers":["ID","상태"],"rows":[["A","완료"],["항목","OK"]]}]}})).unwrap();
