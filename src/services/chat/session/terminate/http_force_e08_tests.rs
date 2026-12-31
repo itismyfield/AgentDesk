@@ -346,11 +346,25 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
         node.start_with_waiting_input().await;
         let before = node.killed(&rig).await;
         assert_eq!(before.queued, [test_queue::ORIGINAL]);
+        probe_after_capture(Box::new(|| Box::pin(async {
+            let (captured, duplicate) = tokio::sync::oneshot::channel();
+            probe_after_capture(Box::new(move || Box::pin(async move {
+                captured.send(()).unwrap();
+            })));
+            tokio::time::timeout(Duration::from_secs(10), duplicate)
+                .await
+                .expect("both requests captured the active turn")
+                .unwrap();
+        })));
         let (first, second) = tokio::join!(node.kill(), node.kill());
         let mut statuses = [first.0, second.0];
         statuses.sort();
         assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{first:?} {second:?}");
-        let (success, conflict) = if first.0 == StatusCode::OK { (first.1, second.1) } else { (second.1, first.1) };
+        let (success, conflict) = if first.0 == StatusCode::OK {
+            (first.1, second.1)
+        } else {
+            (second.1, first.1)
+        };
         assert_eq!(success["inflight_cleared"], true, "{success}");
         assert_eq!(conflict["termination"]["result"], "refused", "{conflict}");
         let after = node.killed(&rig).await;
