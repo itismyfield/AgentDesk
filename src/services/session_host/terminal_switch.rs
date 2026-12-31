@@ -13,11 +13,9 @@ use tokio::time::{Instant, sleep, timeout};
 use super::model::is_agy_question;
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::surface_policy::{current_mode, mode};
-use super::terminal_choice::{
-    Mode, Moving as Pending, Restored, SwitchInProgress, changing, choices, switch_mode,
-};
+use super::terminal_choice::{Mode, Restored, SwitchInProgress, changing, choices, switch_mode};
 use super::thread_host::{
-    PolicyHost, begin_move, install_choices, local_child_executor, note_live, order, parent_policy,
+    PolicyHost, install_choices, local_child_executor, note_live, order, parent_policy,
     registration, switch_resume, switching,
 };
 use super::thread_launch::{host_of, running_mode};
@@ -141,8 +139,7 @@ async fn read_moves(
             *at == channel && (*now != host || elsewhere)
         };
         if original.is_some() || !live.iter().any(stayed) {
-            let (resume, mode) = (moved.resume, moved.mode);
-            saved.moving.insert(channel, Pending { host, resume, mode });
+            saved.moving.insert(channel, moved.on(host));
         } else if only.is_none() {
             end_terminal_move(pool, channel, None).await?;
         }
@@ -174,8 +171,10 @@ pub async fn forget_conversation(pool: &PgPool, channel: u64) -> Result<(), Stri
         return Ok(());
     };
     clear_move_field(pool, channel, "resume").await?;
-    if switching(channel) == Some(host) {
-        begin_move(channel, host, None, switch_mode(channel));
+    if let Some(moved) = changing().switching.get_mut(&channel)
+        && moved.host == host
+    {
+        moved.resume = None;
     }
     Ok(())
 }
@@ -193,6 +192,7 @@ pub struct Switch {
     open: Option<Opener>,
     pool: PgPool,
     told: Option<String>,
+    was_screen: bool,
     _order: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -206,14 +206,16 @@ pub struct Outcome {
     reply: OnceLock<(&'static str, String)>,
 }
 
-pub struct Moving(Switch, Option<EffortResume>);
+pub struct Moving(Switch, TerminalMove);
 
 impl Moving {
     pub async fn settle(self, ended: bool) {
         let outcome = &self.0.outcome;
         let channel = outcome.channel;
         if ended {
-            begin_move(channel, outcome.host, self.1, outcome.mode);
+            changing()
+                .switching
+                .insert(channel, self.1.on(outcome.host));
             outcome.begun.store(true, Ordering::Release);
             let (Some(open), Some(wanted)) = (self.0.open, outcome.mode) else {
                 return;
@@ -241,6 +243,7 @@ impl Moving {
                 let moved = TerminalMove {
                     host: host.as_str().into(),
                     resume: switch_resume(channel),
+                    was_screen: false,
                     mode: None,
                 };
                 begin_terminal_move(pool, channel, &moved).await
@@ -367,8 +370,9 @@ impl Switch {
         let live = live_sessions(pool, &core.execution_node).await?;
         let running = (live.into_iter())
             .find(|(at, _, record)| *at == channel && record.owner.provider == provider.as_str())
-            .filter(|(_, _, record)| !record.is_recorded())
-            .and_then(|(_, _, record)| CoreExecution::of(&record));
+            .filter(|(_, _, record)| !record.is_recorded());
+        let was_screen = !agy && wanted.is_none() && running.is_some();
+        let running = running.and_then(|(_, _, record)| CoreExecution::of(&record));
         let (host, socket, engine) = (core.host, core.socket_path, core.host.label());
         let (provider, asked) = (provider.clone(), provider.clone());
         let looked = spawn_blocking(move || {
@@ -406,6 +410,7 @@ impl Switch {
             open: None,
             pool: pool.clone(),
             told: looked.await.map_err(|error| error.to_string())??,
+            was_screen,
             _order,
         })
     }
@@ -419,6 +424,7 @@ impl Switch {
             host: self.outcome.host.as_str().into(),
             resume,
             mode: self.outcome.mode,
+            was_screen: self.was_screen,
         };
         let mut saved = json!(moved);
         saved["asked"] = json!({
@@ -427,7 +433,7 @@ impl Switch {
             "at": Utc::now(),
         });
         begin_terminal_move(&self.pool, self.outcome.channel, &saved).await?;
-        Ok(Moving(self, moved.resume))
+        Ok(Moving(self, moved))
     }
 }
 

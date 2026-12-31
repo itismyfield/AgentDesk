@@ -340,6 +340,7 @@ pub(super) async fn bind(
         window.store(&mut *tx, thread).await.map_err(unavailable)?;
     }
     let moved = TerminalMove {
+        was_screen: false,
         host: host.as_str().into(),
         resume: Some(intent),
         mode: None,

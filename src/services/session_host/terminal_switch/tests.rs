@@ -6,7 +6,7 @@ use super::super::hosted_turn_launch::tests::Rig;
 use super::super::model::CreateSpec;
 use super::super::surface_policy::{Relation, force_relation_for_test};
 use super::super::terminal_choice::saved_mode;
-use super::super::thread_host::end_switch;
+use super::super::thread_host::{begin_move, end_switch};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
@@ -114,13 +114,56 @@ async fn red_terminal_switch_indeterminate_recovery_and_minimal_failure() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engine_move_keeps_saved_and_default_official_conversations() {
+    let cases = [Some(Mode::Stream), None].map(|saved| PROVIDERS.map(|p| (p, saved)));
+    for ((provider, saved), channel) in cases.into_iter().flatten().zip(8_834_301..) {
+        let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
+        rig.answers();
+        let id = "019e660d-4859-7522-9cee-8ba7c4e7c745";
+        let resume = rig.talks_officially(id).await;
+        if saved.is_none() {
+            crate::services::provider_hosting::install_provider_hosting_config(
+                &crate::config::Config::default(),
+            );
+            change_surface(&rig.pool, channel, |it| it.mode = None)
+                .await
+                .unwrap();
+        }
+        restore_mode(&rig.pool, channel).await.unwrap();
+        assert_eq!(mode(&provider, channel), Ok(Mode::Stream));
+        let at = (Some(&rig.pool), &provider, channel);
+        let switch = Switch::admit(at, "rex", Some(id.into()), false).await;
+        let switch = switch.unwrap_or_else(|why| panic!("{why}"));
+        switch.begin(Some(resume)).await.unwrap().settle(true).await;
+        assert_eq!(
+            mode(&provider, channel),
+            Ok(Mode::Stream),
+            "{provider:?} {saved:?}"
+        );
+        end_switch(channel, false);
+        restore_choices(&rig.pool).await.unwrap();
+        assert_eq!(mode(&provider, channel), Ok(Mode::Stream));
+        assert_eq!(saved_mode(channel), saved);
+        assert_eq!(switch_mode(channel), None);
+        assert_eq!(switch_resume(channel).unwrap().native_session, id);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_moved_conversation_goes_on_whichever_input_opens_the_new_session() {
     for (provider, channel) in PROVIDERS.into_iter().zip(7_583_361..) {
         let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
         rig.answers();
         assert_eq!(rig.turn(), Ok(()));
         let conversation = rig.conversation();
+        crate::services::provider_hosting::install_provider_hosting_config(
+            &crate::config::Config::default(),
+        );
         moved(&rig, "rex").await;
+        assert_eq!(mode(&provider, channel), Ok(Mode::Tui));
+        end_switch(channel, false);
+        restore_choices(&rig.pool).await.unwrap();
+        assert_eq!(mode(&provider, channel), Ok(Mode::Tui));
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
         assert_eq!(policy_host(channel), Some(HostKind::Rex), "{provider:?}");
@@ -620,6 +663,13 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         let conversation = rig.conversation();
 
+        crate::services::provider_hosting::install_provider_hosting_config(
+            &crate::config::Config::default(),
+        );
+        let thread = channel + 13_069_000;
+        let _child = force_relation_for_test(thread, Relation::Child { parent: channel });
+        assert_eq!(mode(&provider, thread), Ok(Mode::Stream));
+        assert_eq!(mode(&provider, channel), Ok(Mode::Tui));
         drop(changing(&rig, Mode::Stream, None, unopened()).await);
         assert_eq!(restart(&rig).await, (None, Mode::Tui), "{provider:?}");
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
@@ -665,6 +715,7 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
         assert_eq!(restart(&rig).await, (None, Mode::Tui), "{provider:?}");
         assert_eq!(saved_mode(channel), Some(Mode::Tui), "{provider:?}");
+        assert_eq!(mode(&provider, thread), Ok(Mode::Tui));
         let opened = [vec![(false, 2), (false, 0), (true, 1)], vec![]];
         assert_eq!(sessions(&rig), opened, "{provider:?}");
     }
@@ -839,7 +890,23 @@ async fn keeps_its_conversation(provider: ProviderKind, first: u64) {
             if !officially {
                 assert_eq!(rig.turn(), Ok(()), "{case}");
                 conversation = rig.conversation();
+                crate::services::provider_hosting::install_provider_hosting_config(
+                    &crate::config::Config::default(),
+                );
+                assert_eq!(mode(&provider, channel), Ok(Mode::Tui), "{case}");
                 rig.end(HostKind::Rex);
+                assert_eq!(mode(&provider, channel), Ok(Mode::Stream), "{case}");
+                let ids = rig
+                    .row()
+                    .provider_session_ids(&rig.pool)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    ids.raw_provider_session_id.as_ref(),
+                    Some(&conversation),
+                    "{case}"
+                );
             }
             let resume = rig.talks_officially(&conversation).await;
             restore_mode(&rig.pool, channel).await.unwrap();

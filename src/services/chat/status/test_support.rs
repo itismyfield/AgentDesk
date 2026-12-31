@@ -16,7 +16,7 @@ pub fn admit_child_thread(
 ) -> impl Sized {
     use crate::services::hosted_admission::{Admission, force_for_test};
     use crate::services::tui_o::cutover::{intake_route, test_override, with_boot_channels};
-    let boot = test_override::force_channels(&[(parent.get(), kind)]);
+    let boot = test_override::force_channels(&[(parent.get(), kind)]).with_screen();
     let root = crate::config::runtime_root().unwrap();
     let ids = [parent.get(), thread.get()];
     let (store, era) = crate::services::hosted_launch::o_store_for_test(&root, &ids);

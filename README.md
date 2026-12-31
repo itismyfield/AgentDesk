@@ -135,6 +135,9 @@ installation, use the separate [agent setup guide](docs/agent-onboarding.md).
 
 ## Send the first message
 
+If you haven’t chosen a mode for the channel, Claude Code and Codex start
+new conversations using the Agent Client Protocol (ACP).
+
 Open the Discord channel you selected. Mention the **provider bot** and ask a
 short question with a distinctive answer, for example: “What is 17 + 25?”
 Look for **42 from that bot in that conversation, after your question**.
