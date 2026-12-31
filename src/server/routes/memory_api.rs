@@ -33,6 +33,8 @@ pub(crate) fn detect_memory_backend() -> MemoryBackend {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct RecallBody {
+    #[serde(alias = "agent")]
+    pub agent_id: Option<String>,
     pub keywords: Option<Vec<String>>,
     pub text: Option<String>,
     pub workspace: Option<String>,
@@ -61,7 +63,13 @@ pub async fn memory_recall(
     let backend = detect_memory_backend();
 
     if backend == MemoryBackend::Memento {
-        return Ok(memento_recall_unsupported());
+        return Ok(memento_recall::run(&state, body).await);
+    }
+    if body.agent_id.is_some() {
+        return Ok(super::respond::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "memento unavailable",
+        ));
     }
 
     let fragments = local_recall_pg(&state, &body)
@@ -144,21 +152,7 @@ fn validate_memento_remember_scope(body: &RememberBody) -> Option<String> {
     None
 }
 
-fn memento_recall_unsupported() -> Reply {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "ok": false,
-            "error": "memento recall bridge is not implemented on /api/memory/recall",
-            "code": "memento_recall_unsupported",
-            "operation": "recall",
-            "source": MemoryBackend::Memento.as_str(),
-            "detected_backend": MemoryBackend::Memento.as_str(),
-            "local_fallback_available": true,
-            "local_fallback_hint": "set ADK_FORCE_LOCAL_MEMORY=1 to query only PostgreSQL local_memory fallback rows",
-        })),
-    )
-}
+mod memento_recall;
 
 async fn local_recall_pg(state: &AppState, body: &RecallBody) -> Result<Vec<Value>, String> {
     let pool = local_pool(state)?;
@@ -424,6 +418,89 @@ mod request_body_tests {
             health_registry: None,
             cluster_instance_id: None,
         }
+    }
+
+    async fn fake_recall(Json(body): Json<Value>) -> impl axum::response::IntoResponse {
+        let result = if body["method"] == "initialize" {
+            json!({})
+        } else {
+            let args = &body["params"]["arguments"];
+            let fragments = match (
+                body["params"]["name"].as_str(),
+                args["agentId"].as_str(),
+                args["workspace"].as_str(),
+                args["text"].as_str(),
+            ) {
+                (Some("recall"), Some("cobalt"), Some("blue-room"), Some("sample")) => json!([{
+                    "id":"note","content":"value password=fixture-only","topic":"sample",
+                    "type":"fact","keywords":["token=fixture-only"],"createdAt":"date","debug":"fixture-only"
+                }]),
+                (Some("recall"), Some("ochre"), Some("gold-room"), Some("sample")) => json!([]),
+                (_, _, _, Some("slow")) => std::future::pending().await,
+                _ => Value::Null,
+            };
+            json!({"content":[{"type":"text","text":json!({"fragments":fragments}).to_string()}]})
+        };
+        (
+            [("mcp-session-id", "fixture"), ("connection", "close")],
+            Json(json!({"jsonrpc":"2.0","id":body["id"],"result":result})),
+        )
+    }
+
+    #[tokio::test]
+    async fn memento_recall_respects_agent_scope_and_distinguishes_unavailable_pg() {
+        let env = memory_env_guard();
+        let root = tempfile::tempdir().unwrap();
+        env.set("AGENTDESK_ROOT_DIR", root.path());
+        env.remove("ADK_FORCE_LOCAL_MEMORY");
+        let db = MemoryApiPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut config = serde_yaml::to_value(crate::config::Config::default()).unwrap();
+        let mut agents = Vec::new();
+        for (agent, group) in [("cobalt", "blue-room"), ("ochre", "gold-room")] {
+            let channel = uuid::Uuid::new_v4().as_u64_pair().0.to_string();
+            agents.push(json!({"id":agent,"name":agent,"memory_group":group,"channels":{"claude":{"id":channel}}}));
+            sqlx::query("INSERT INTO agents (id,name,provider,discord_channel_id) VALUES ($1,$1,'claude',$2)")
+                .bind(agent).bind(channel).execute(&pool).await.unwrap();
+        }
+        config["agents"] = serde_yaml::to_value(agents).unwrap();
+        let path = crate::runtime_layout::config_file_path(root.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_yaml::to_string(&config).unwrap()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route("/mcp", axum::routing::post(fake_recall));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let state = test_state_with_pg(pool.clone());
+        let recall = |agent: &str, text: &str| {
+            let body=serde_json::from_value(json!({"agent_id":agent,"text":text,"workspace":"gold-room","agentId":"ochre","global":true})).unwrap();
+            memory_recall(State(state.clone()), Json(body))
+        };
+        crate::services::memory::with_memento_test_endpoint(endpoint, async {
+            let (status, Json(found)) = recall("cobalt", "sample").await.unwrap();
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(found["source"], "memento");
+            assert_eq!(found["fragments"][0]["content"], "value password=***");
+            assert_eq!(found["fragments"][0]["created_at"], "date");
+            assert!(!found.to_string().contains("fixture-only"));
+            let (status, Json(empty)) = recall("ochre", "sample").await.unwrap();
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(empty["fragments"], json!([]));
+            assert_eq!(
+                recall("cobalt", "slow").await.unwrap().0,
+                StatusCode::GATEWAY_TIMEOUT
+            );
+            server.abort();
+            let _ = server.await;
+            assert_eq!(
+                recall("cobalt", "sample").await.unwrap().0,
+                StatusCode::BAD_GATEWAY
+            );
+        })
+        .await;
+        drop(state);
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test(flavor = "current_thread")]

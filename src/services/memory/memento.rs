@@ -20,6 +20,7 @@ const MEMENTO_CONTEXT_FULL_TOKEN_BUDGET: u64 = 1_000;
 mod anchor;
 #[cfg(any(test, feature = "test-support"))]
 pub use anchor::load_session_anchor_prompt;
+pub use anchor::session_workspace;
 pub use anchor::{SessionAnchorRequest, load_session_anchor_snapshot};
 #[cfg(all(test, unix))]
 #[path = "memento_instance_tests.rs"]
