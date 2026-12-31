@@ -94,15 +94,17 @@ pub async fn reconcile(pool: &PgPool, provider: &str) -> Result<(), Error> {
     .await?;
     sqlx::query(
         "UPDATE discord_chat_cards c SET displayed_revision=LEAST(c.displayed_revision,c.revision-1),
-           delivery_state=CASE WHEN started.done THEN 'confirmed' ELSE 'unknown' END,
+           delivery_state=CASE WHEN started.done THEN 'confirmed' WHEN started.refused THEN 'pending' ELSE 'unknown' END,
            status=CASE WHEN started.done AND c.pending_payload->>'oneShot'='true' THEN 'closed' ELSE c.status END
          FROM (SELECT o.origin_id,o.admission='admitted' AND o.delivery_confirmed IS TRUE
-                 OR EXISTS(SELECT FROM turns t WHERE t.consumed_origin_ids @> ARRAY[o.origin_id]) AS done
+                 OR EXISTS(SELECT FROM turns t WHERE t.consumed_origin_ids @> ARRAY[o.origin_id])
+                 OR EXISTS(SELECT FROM turns_archive t WHERE t.consumed_origin_ids @> ARRAY[o.origin_id]) AS done,
+                 o.admission='refused' AS refused
                FROM imsg_reply_obligations o JOIN discord_chat_cards p ON p.pending_origin=o.origin_id
                WHERE p.provider=$1 AND p.delivery_state IN ('pending','unknown') AND o.execution='started'
                  AND o.opened_at<now()-interval '2 minutes') started
          WHERE c.pending_origin=started.origin_id AND c.delivery_state IN ('pending','unknown')
-           AND (started.done OR c.delivery_state='pending')",
+           AND (started.done OR c.delivery_state=CASE WHEN started.refused THEN 'unknown' ELSE 'pending' END)",
     )
     .bind(provider)
     .execute(pool)

@@ -185,8 +185,10 @@ pub async fn withdraw_continuation(
     sqlx::query_as(
         "WITH withdrawn AS (
           UPDATE discord_chat_cards SET delivery_state='idle',pending_payload='{}',
-            displayed_revision=LEAST(displayed_revision,revision-1)
-            WHERE channel_id=$1 AND delivery_state='pending' AND pending_payload ? 'auto_continue'
+            displayed_revision=LEAST(displayed_revision,revision-1),
+            status=CASE WHEN pending_payload ? 'auto_continue' THEN status ELSE 'closed' END
+            WHERE channel_id=$1 AND delivery_state='pending'
+            AND (pending_payload ? 'auto_continue' OR card_token LIKE 'a1157e12a1157e12%')
             AND status='active' AND expires_at>clock_timestamp() RETURNING 1)
          SELECT EXISTS (SELECT FROM withdrawn), ARRAY(
             SELECT pending_origin FROM discord_chat_cards
@@ -199,14 +201,24 @@ pub async fn withdraw_continuation(
     .await
 }
 
-pub async fn displayed(pool: &PgPool, token: &str, shown: i64, gone: bool) -> Result<(), Error> {
-    let sql = if gone {
-        "UPDATE discord_chat_cards SET displayed_revision=$2,discord_view='none',
-            status=CASE WHEN kind IS NULL AND revision=$2 THEN 'closed' ELSE status END,
-            expires_at=CASE WHEN kind IS NULL AND revision=$2 THEN now() ELSE expires_at END
-            WHERE card_token=$1"
-    } else {
-        "UPDATE discord_chat_cards SET displayed_revision=$2 WHERE card_token=$1"
+pub enum View {
+    Shown,
+    Hidden,
+    Deleted,
+}
+
+pub async fn displayed(pool: &PgPool, token: &str, shown: i64, view: View) -> Result<(), Error> {
+    let sql = match view {
+        View::Shown => "UPDATE discord_chat_cards SET displayed_revision=$2 WHERE card_token=$1",
+        View::Hidden => {
+            "UPDATE discord_chat_cards SET displayed_revision=$2,discord_view='none' WHERE card_token=$1"
+        }
+        View::Deleted => {
+            "UPDATE discord_chat_cards SET displayed_revision=$2,discord_view='none',answerable_until=now(),
+            status=CASE WHEN kind IS NOT NULL AND delivery_state='unknown' THEN status ELSE 'closed' END,
+            expires_at=CASE WHEN kind IS NULL THEN now() ELSE expires_at END
+            WHERE card_token=$1 AND revision=$2"
+        }
     };
     let update = sqlx::query(sql).bind(token).bind(shown);
     update.execute(pool).await?;

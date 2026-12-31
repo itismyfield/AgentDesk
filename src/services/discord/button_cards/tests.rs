@@ -1527,6 +1527,8 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
         f.recover().await.unwrap();
         if code == Code::BAD_REQUEST {
             f.check("confirmed", 0, "active").await;
+        } else if code == Code::NOT_FOUND {
+            f.check("confirmed", 1, "closed").await;
         } else {
             f.check("confirmed", 1, "active").await;
         }
@@ -1548,7 +1550,7 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
 async fn delivered_card_takes_the_next_answer_while_discord_refuses_edits_pg() {
     for (code, displayed) in [
         (Code::INTERNAL_SERVER_ERROR, [0, 0]),
-        (Code::NOT_FOUND, [1, 2]),
+        (Code::FORBIDDEN, [1, 2]),
     ] {
         let f = fixture().await;
         f.mock.lock().unwrap().patch = Some(code);
@@ -1617,6 +1619,55 @@ fn app_answer_reaches_the_engine_without_a_discord_connection_pg() {
                 assert_eq!(delivered, [1, 1]);
             });
     });
+}
+
+#[tokio::test]
+async fn deleted_original_takes_no_more_answers_but_keeps_the_accepted_one_pg() {
+    for unknown in [false, true] {
+        let f = fixture().await;
+        f.mock.lock().unwrap().patch = Some(Code::NOT_FOUND);
+        assert!(f.press(0, 1).await);
+        if unknown {
+            let body = pending_payload(&f.pool, &f.token).await;
+            assert!(cards::claim_pending(&f.pool, "", &body).await);
+            assert!(f.recover().await.is_err());
+            sqlx::query(
+                "UPDATE discord_chat_cards SET delivery_state='pending',displayed_revision=0",
+            )
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        }
+        f.recover().await.unwrap();
+        assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
+        assert!(!f.press(1, 1).await, "unknown={unknown}");
+        f.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn card_that_could_not_be_stored_is_not_reported_as_posted_pg() {
+    let mut large = question();
+    let nodes = large["createSurface"]["components"].as_array_mut().unwrap();
+    nodes[0]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("body"));
+    nodes.push(json!({"id":"body","component":"Text","text":"가".repeat(4001)}));
+    let plain = json!({"version":"1.0","createSurface":{"surfaceId":"note","catalogId":OPENUI,
+        "components":[{"id":"root","component":"Text","text":"다 끝났어요."}]}});
+    let f = fixture().await;
+    f.pool.close().await;
+    for card in [large, plain] {
+        let at = (ChannelId::new(42), ChannelId::new(41));
+        let agent = ("relay", "claude");
+        let posted = publish(&f.pool, &f.http, at, agent, &card, (None, None)).await;
+        assert!(matches!(
+            posted,
+            Err(PostError::Status(Code::SERVICE_UNAVAILABLE))
+        ));
+    }
+    f.finish().await;
 }
 
 #[tokio::test]

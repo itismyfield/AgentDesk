@@ -1480,10 +1480,15 @@ mod s1a {
     async fn a_card_cut_around_execution_runs_at_most_once_pg() {
         let f = Fixture::create(8_624_522).await;
         let _busy = f.busy().await;
+        let receipt = "INSERT INTO turns(turn_id,channel_id,provider,started_at,finished_at,consumed_origin_ids)
+            VALUES('cut-turn',$1,'claude',now(),now(),ARRAY[$2])";
+        let archived = "INSERT INTO turns_archive(turn_id,channel_id,provider,started_at,finished_at,consumed_origin_ids)
+            VALUES('old-turn',$1,'claude',now(),now(),ARRAY[$2])";
         for (n, execution, receipt, state) in [
-            (6, "reserved", false, "pending"),
-            (7, "started", false, "unknown"),
-            (8, "started", true, "confirmed"),
+            (6, "reserved", None, "pending"),
+            (7, "started", None, "unknown"),
+            (8, "started", Some(receipt), "confirmed"),
+            (9, "started", Some(archived), "confirmed"),
         ] {
             let token = n.to_string().repeat(32);
             let origin = format!("a2ui:{token}:r1:0");
@@ -1505,16 +1510,13 @@ mod s1a {
             .execute(&f.pool)
             .await
             .unwrap();
-            if receipt {
-                sqlx::query(
-                    "INSERT INTO turns(turn_id,channel_id,provider,started_at,finished_at,consumed_origin_ids)
-                     VALUES('cut-turn',$1,'claude',now(),now(),ARRAY[$2])",
-                )
-                .bind(f.channel.to_string())
-                .bind(&origin)
-                .execute(&f.pool)
-                .await
-                .unwrap();
+            if let Some(receipt) = receipt {
+                sqlx::query(receipt)
+                    .bind(f.channel.to_string())
+                    .bind(&origin)
+                    .execute(&f.pool)
+                    .await
+                    .unwrap();
             }
             let before = f.calls.load(Ordering::SeqCst);
             for _ in 0..2 {
@@ -1522,7 +1524,7 @@ mod s1a {
                     .await
                     .unwrap();
             }
-            assert_eq!(card_state(&f, &token).await.1, state, "{execution}");
+            assert_eq!(card_state(&f, &token).await.1, state, "{n} {execution}");
             let sent = f.call(body.clone()).await;
             assert_eq!(f.call(body).await, sent);
             let ran = f.calls.load(Ordering::SeqCst) - before;
@@ -1569,8 +1571,47 @@ mod s1a {
         let before = f.calls.load(Ordering::SeqCst);
         let answered = f.call(body.clone()).await;
         assert_eq!(answered.0, StatusCode::OK, "{}", answered.1);
+        let taken = ("active".to_owned(), "unknown".to_owned());
+        assert_eq!(card_state(&f, &token).await, taken);
         assert_eq!(f.call(body).await, answered);
         assert_eq!(f.calls.load(Ordering::SeqCst) - before, 1);
+        f.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_cut_before_the_card_heard_it_is_replayed_pg() {
+        let f = Fixture::create(8_624_526).await;
+        let token = "a".repeat(32);
+        let body = json!({
+            "text": "답", "author_discord_user_id": "200", "provider": "claude",
+            "channel_id": f.channel.to_string(), "source": "a2ui_card", "oneShot": true,
+            "origin_id": format!("a2ui:{token}:r1:0"),
+        });
+        stored_card(&f, 24, &token, Some(&body)).await;
+        set_human_input_auth_for_tests(&f.shared, Some(100), Vec::new(), false).await;
+        let refused = f.call(body.clone()).await;
+        assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+        let before = f.calls.load(Ordering::SeqCst);
+        sqlx::query(
+            "UPDATE imsg_reply_obligations SET opened_at=opened_at-interval '3 minutes',
+                expires_at=expires_at-interval '3 minutes'",
+        )
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        for left in ["pending", "unknown"] {
+            sqlx::query("UPDATE discord_chat_cards SET delivery_state=$1")
+                .bind(left)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            crate::db::chat_cards::app::reconcile(&f.pool, "claude")
+                .await
+                .unwrap();
+            assert_eq!(card_state(&f, &token).await.1, "pending", "{left}");
+            assert_eq!(f.call(body.clone()).await, refused);
+        }
+        assert_eq!(f.calls.load(Ordering::SeqCst), before);
         f.close().await;
     }
 

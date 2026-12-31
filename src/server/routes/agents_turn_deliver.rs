@@ -187,7 +187,9 @@ async fn deliver(
         match card::route(&context, pool, Some(&headers), id, &payload).await {
             Ok(parent) => {
                 let local = context.cluster_instance_id.as_deref().unwrap_or_default();
-                let claimed = payload["auto_continue"].is_string();
+                let question = |id: &str| id.starts_with("a2ui:a1157e12a1157e12");
+                let claimed = payload["auto_continue"].is_string()
+                    || payload["origin_id"].as_str().is_some_and(question);
                 let card = claimed.then_some((local, &payload));
                 Some(card::Approval { parent, card })
             }

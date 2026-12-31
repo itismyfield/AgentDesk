@@ -1,6 +1,6 @@
 use super::ids;
 use super::models::canonical_known_model;
-use crate::db::chat_cards as cards;
+use crate::db::chat_cards::{self as cards, View};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
@@ -444,21 +444,19 @@ async fn publish_card(
                 dispatch_channel_files(http, id, json!(rendered.message), files).await?
             };
             if !keep(message.id.get()).await {
-                if controls || resend.is_some() {
-                    if resend.is_none()
-                        && let Ok(closed) = surface.card(token, 0, Phase::Disabled)
-                    {
-                        let _ = dispatch_channel_edit(
-                            http,
-                            id,
-                            ids::message_id(message.id),
-                            closed.message,
-                        )
-                        .await;
-                    }
-                    return Err(Code::SERVICE_UNAVAILABLE.into());
+                if controls
+                    && resend.is_none()
+                    && let Ok(closed) = surface.card(token, 0, Phase::Disabled)
+                {
+                    let _ = dispatch_channel_edit(
+                        http,
+                        id,
+                        ids::message_id(message.id),
+                        closed.message,
+                    )
+                    .await;
                 }
-                tracing::warn!(channel = id.get(), "card was not kept for the app");
+                return Err(Code::SERVICE_UNAVAILABLE.into());
             }
             ids.push(message.id.to_string());
         }
@@ -471,7 +469,7 @@ async fn publish_card(
                 return Err(Code::BAD_REQUEST.into());
             };
             if resend.is_none() && !keep(first).await {
-                tracing::warn!(channel = id.get(), "card was not kept for the app");
+                return Err(Code::SERVICE_UNAVAILABLE.into());
             }
         }
     }
@@ -958,7 +956,7 @@ async fn project(
     paused.remove_if(token, |_, activity| activity.signaled());
     if paused.contains_key(token) {
         if card.closed {
-            cards::displayed(pool, token, card.revision, true).await?;
+            cards::displayed(pool, token, card.revision, View::Hidden).await?;
             paused.remove(token);
         }
         return Ok(());
@@ -967,7 +965,7 @@ async fn project(
     let done = card.delivery_state != "pending";
     let shown = card.revision - i64::from(!done);
     if card.discord_view != "card" {
-        return Ok(cards::displayed(pool, token, shown, false).await?);
+        return Ok(cards::displayed(pool, token, shown, View::Shown).await?);
     }
     let phase = match (card.delivery_state.as_str(), &card.refused) {
         ("pending", _) => Phase::Pressed("보내는 중", card.pressed as usize),
@@ -977,7 +975,7 @@ async fn project(
         _ => Phase::Live,
     };
     let Ok(rendered) = surface.card(token, card.revision, phase) else {
-        return Ok(cards::displayed(pool, token, shown, true).await?);
+        return Ok(cards::displayed(pool, token, shown, View::Hidden).await?);
     };
     let mut body = json!(rendered.message);
     if token == auto::token(card.card_message_id as u64) {
@@ -988,13 +986,13 @@ async fn project(
         .await;
         let message = match message {
             Err(e) if done && super::decision_forums::status(&e) == Some(404) => {
-                return Ok(cards::displayed(pool, token, shown, true).await?);
+                return Ok(cards::displayed(pool, token, shown, View::Deleted).await?);
             }
             message => message?,
         };
         if message.components.iter().any(|row| row.components.iter().any(|control| !matches!(control,
             ActionRowComponent::Button(b) if json!(b)["custom_id"].as_str().is_some_and(|id| id.starts_with(&format!("a2c:{token}:")))))) {
-            cards::displayed(pool, token, shown, true).await?;
+            cards::displayed(pool, token, shown, View::Hidden).await?;
             return Ok(());
         }
         body = if card.closed || card.delivery_state != "idle" {
@@ -1022,27 +1020,23 @@ async fn project(
     let id = ChannelId::new(card.channel_id as u64);
     let message = MessageId::new(card.card_message_id as u64);
     let activity = pg_wakeup::subscribe_thread(pool, id.get());
-    let gone = match dispatch_channel_edit(http, id, message, body).await {
-        Ok(_) => false,
+    let view = match dispatch_channel_edit(http, id, message, body).await {
+        Ok(_) => View::Shown,
         Err(e) if super::http::is_archived_thread(&e) => {
             if !card.closed {
                 paused.insert(token.to_owned(), activity);
                 return Ok(());
             }
-            true
+            View::Hidden
         }
-        Err(e)
-            if done
-                && matches!(
-                    (super::decision_forums::status(&e), card.app),
-                    (Some(403 | 404), _) | (Some(400), true)
-                ) =>
-        {
-            true
-        }
+        Err(e) if done => match (super::decision_forums::status(&e), card.app) {
+            (Some(404), _) => View::Deleted,
+            (Some(403), _) | (Some(400), true) => View::Hidden,
+            _ => return Err(e.into()),
+        },
         Err(e) => return Err(e.into()),
     };
-    cards::displayed(pool, token, shown, gone).await?;
+    cards::displayed(pool, token, shown, view).await?;
     Ok(())
 }
 
