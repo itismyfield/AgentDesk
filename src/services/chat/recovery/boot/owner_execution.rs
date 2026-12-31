@@ -444,8 +444,19 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
     let readiness = crate::services::tui_o::writer::host::process_readiness();
     let mut changed = Vec::new();
     for channel in channels {
-        if snapshot.pane_provider(channel) == Some(provider.as_str()) {
-            snapshot.align_writer(channel).await;
+        if snapshot.pane_provider(channel) == Some(provider.as_str())
+            && let Some(generation) = readiness.hosted_by(channel)
+            && !snapshot.writer_aligned(channel)
+            && matches!(
+                host::no_debt(channel, &[]).await,
+                Ok((None | Some(0), None))
+            )
+            && readiness.hosted_by(channel) == Some(generation)
+        {
+            snapshot.finish_writer_recovery(channel);
+            if !snapshot.writer_aligned(channel) {
+                readiness.retire(channel).await;
+            }
         }
         if stable(channel) {
             match snapshot.execution_for(channel, provider.as_str()) {

@@ -429,22 +429,8 @@ impl BootChannels {
             && !self.recovering().contains_key(&channel)
     }
 
-    pub async fn align_writer(&self, channel: u64) {
-        use super::writer::host;
-        let ready = host::process_readiness();
-        if let Some(generation) = ready.hosted_by(channel)
-            && !self.writer_aligned(channel)
-            && matches!(
-                host::no_debt(channel, &[]).await,
-                Ok((None | Some(0), None))
-            )
-            && ready.hosted_by(channel) == Some(generation)
-        {
-            self.recovering().remove(&channel);
-            if !self.writer_aligned(channel) {
-                ready.retire(channel).await;
-            }
-        }
+    pub fn finish_writer_recovery(&self, channel: u64) {
+        self.recovering().remove(&channel);
     }
 
     pub fn pane_provider(&self, channel: u64) -> Option<&'static str> {
