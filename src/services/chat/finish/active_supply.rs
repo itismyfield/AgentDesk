@@ -1366,11 +1366,8 @@ impl Port {
         let unread = state.is_none();
         let ended: Vec<_> = if let Some(record) = record {
             let gone = record.external().is_none()
-                && match record.state {
-                    HostedState::Pending => false,
-                    HostedState::Bound => ended_as(record).await.is_ok(),
-                    HostedState::Retired => true,
-                };
+                && record.state != HostedState::Pending
+                && ended_as(record).await.is_ok();
             let exited = |ticket: &Ticket| {
                 let nonce = ticket.key.execution_nonce();
                 nonce.is_some_and(|nonce| gone || nonce != record.execution_nonce)

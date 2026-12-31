@@ -2,7 +2,7 @@ use super::*;
 use std::fs;
 
 fn reader(root: &Path) -> Arc<dyn Fn() -> Level + Send + Sync> {
-    ToolCardSwitch::Tool.for_root(root, 123, Arc::new(|| true))
+    ToolCardSwitch::Tool.for_root(root, 123)
 }
 
 #[test]
@@ -39,9 +39,9 @@ fn a_thread_follows_its_parents_switch_until_it_has_its_own() {
     remember_thread_parent(ChannelId::new(thread), ChannelId::new(parent));
     for kind in [ToolCardSwitch::Tool, ToolCardSwitch::Thinking] {
         let root = tempfile::tempdir().unwrap();
-        let live = kind.for_root(root.path(), thread, Arc::new(|| true));
+        let live = kind.for_root(root.path(), thread);
         let shown = || {
-            let status = effective(true, &kind.status(root.path(), thread));
+            let status = kind.policy().effective(&kind.status(root.path(), thread));
             assert_eq!(live(), status, "{kind:?}");
             status != Level::Off
         };
@@ -59,6 +59,53 @@ fn a_thread_follows_its_parents_switch_until_it_has_its_own() {
         kind.set(root.path(), thread, true, 456).unwrap();
         assert!(shown());
     }
+}
+
+#[test]
+fn display_defaults_reload_on_open_threads_without_overriding_channel_choices() {
+    use crate::config_live_reload::{ReloadOutcome, reload_from_path, test_live_guard};
+    use crate::services::channel_roles::config_projection::remember_thread_parent;
+    use ToolCardSwitch::{Thinking, Tool};
+
+    let _live = test_live_guard(crate::config::test_env_lock::acquire_shared_test_env_lock());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("agentdesk.yaml");
+    fs::write(&path, "server: {}\ntui_o: {tool_cards: {}}\n").unwrap();
+    crate::config_live_reload::install(crate::config::load_from_path(&path).unwrap());
+    let reload = |fields: &str| {
+        fs::write(
+            &path,
+            format!("server: {{}}\ntui_o:\n  tool_cards: {{{fields}}}\n"),
+        )
+        .unwrap();
+        let outcome = reload_from_path(&path, || None);
+        assert!(
+            matches!(&outcome, ReloadOutcome::Applied { restart_required } if restart_required.is_empty()),
+            "{outcome:?}"
+        );
+    };
+    let (parent, thread, other) = (10_926_031, 10_926_032, 10_926_033);
+    remember_thread_parent(ChannelId::new(thread), ChannelId::new(parent));
+    let levels = |channel| {
+        let tool = Tool.for_root(root, channel);
+        let thinking = Thinking.for_root(root, channel);
+        move || (tool(), thinking())
+    };
+    let subscribed = levels(thread);
+    assert_eq!(subscribed(), (Level::Detail, Level::Detail));
+    reload("default_level: off, default_thinking: false");
+    assert_eq!(subscribed(), (Level::Off, Level::Off));
+    assert_eq!(levels(parent)(), (Level::Off, Level::Off));
+    Tool.set(root, parent, Level::Detail, 456).unwrap();
+    Thinking.set(root, parent, true, 456).unwrap();
+    assert_eq!(subscribed(), (Level::Detail, Level::Detail));
+    assert_eq!(levels(other)(), (Level::Off, Level::Off));
+    reload("enabled: false");
+    assert_eq!(subscribed(), (Level::Off, Level::Detail));
+    reload("default_level: minimal");
+    assert_eq!(levels(other)(), (Level::Minimal, Level::Detail));
+    assert_eq!(subscribed(), (Level::Detail, Level::Detail));
 }
 
 #[test]
@@ -85,7 +132,7 @@ fn an_agy_thread_found_after_a_restart_follows_its_parents_switch() {
         let root = tempfile::tempdir().unwrap();
         kind.set(root.path(), parent, false, 456).unwrap();
         assert!(
-            effective(true, &kind.status(root.path(), thread)) == Level::Off,
+            kind.policy().effective(&kind.status(root.path(), thread)) == Level::Off,
             "{kind:?}"
         );
     }
@@ -93,6 +140,10 @@ fn an_agy_thread_found_after_a_restart_follows_its_parents_switch() {
 
 #[test]
 fn level_persists_across_cache_restart_and_thinking_keeps_the_boolean_schema() {
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let mut live = reader(root);
@@ -118,7 +169,9 @@ fn level_persists_across_cache_restart_and_thinking_keeps_the_boolean_schema() {
     )
     .unwrap();
     assert_eq!(
-        effective(true, &ToolCardSwitch::Thinking.status(root, 123)),
+        ToolCardSwitch::Thinking
+            .policy()
+            .effective(&ToolCardSwitch::Thinking.status(root, 123)),
         Level::Detail
     );
     ToolCardSwitch::Thinking.set(root, 123, false, 456).unwrap();

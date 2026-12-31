@@ -118,6 +118,22 @@ fn recorded_fence(location: &HostedLocation, nonce: &str) -> Arc<ExecutionFence>
     ))
 }
 
+pub fn close_direct(record: &HostedExecution) -> Result<TerminationFence, HostedGateRefusal> {
+    if !record.direct || record.external().is_some() || !record.is_consistent() {
+        return Err(HostedGateRefusal::NoStoredExecution);
+    }
+    let owner = &record.owner;
+    fence_at((
+        owner.owner_node.clone(),
+        owner.discord_token_hash.clone(),
+        String::new(),
+        owner.logical_key.clone(),
+        owner.channel_id.clone(),
+        record.execution_nonce.clone(),
+    ))
+    .exclude_termination()
+}
+
 pub fn close_recorded(
     location: &HostedLocation,
     nonce: &str,

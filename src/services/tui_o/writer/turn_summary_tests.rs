@@ -513,6 +513,17 @@ mod public_translations {
         })
     }
 
+    fn tool_call(provider: ShadowProvider) -> CapturedRecord {
+        record(match provider {
+            ShadowProvider::Claude => {
+                json!({"type":"assistant","uuid":"tool-row","apiBlockIndex":0,"message":{"id":"tool-row","content":[{"type":"tool_use","id":"tool-a","name":"Read","input":{"file_path":"notes"}}]}})
+            }
+            _ => {
+                json!({"type":"response_item","payload":{"type":"function_call","id":"tool-row","call_id":"tool-a","name":"functions.exec_command","arguments":"{}"}})
+            }
+        })
+    }
+
     #[tokio::test]
     async fn native_thoughts_follow_the_channel_switch_and_keep_posted_lines_after_restart() {
         use crate::services::tui_o::shadow::CODEX_REASONING_SUMMARY_VERSION;
@@ -522,8 +533,8 @@ mod public_translations {
         let _config = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
-        install(None);
         for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+            install(None);
             let h = Harness::new();
             let root = h._runtime.path();
             let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -556,7 +567,14 @@ mod public_translations {
             let first = format!("{THINKING_LABEL}첫 생각");
             assert_eq!(h.port.posts(), [first.as_str()], "{provider:?}");
 
-            set(false);
+            crate::config_live_reload::install(
+                serde_json::from_value(json!({
+                    "server": {},
+                    "tui_o": {"tool_cards": {"default_level": "off", "default_thinking": false}}
+                }))
+                .unwrap(),
+            );
+            deliver(&mut derive, &mut writer, &tool_call(provider)).await;
             let work = deliver(&mut derive, &mut writer, &hidden).await;
             let [Derived::Excluded { unit_key, .. }] = work.as_slice() else {
                 panic!("{provider:?} {work:?}");
@@ -634,15 +652,7 @@ mod public_translations {
                         .send(Err(StatusCode::SERVICE_UNAVAILABLE))
                         .unwrap();
                 }
-                let tool = record(match provider {
-                    ShadowProvider::Claude => {
-                        json!({"type":"assistant","uuid":"tool-row","apiBlockIndex":0,"message":{"id":"tool-row","content":[{"type":"tool_use","id":"tool-a","name":"Read","input":{"file_path":"notes"}}]}})
-                    }
-                    _ => {
-                        json!({"type":"response_item","payload":{"type":"function_call","id":"tool-row","call_id":"tool-a","name":"functions.exec_command","arguments":"{}"}})
-                    }
-                });
-                deliver(&mut derive, &mut writer, &tool).await;
+                deliver(&mut derive, &mut writer, &tool_call(provider)).await;
                 deliver(
                     &mut derive,
                     &mut writer,

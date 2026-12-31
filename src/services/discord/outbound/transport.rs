@@ -121,6 +121,7 @@ pub(in crate::services::chat) struct SerenityOutboundClient {
     http: Arc<serenity::Http>,
     slots: Option<Arc<ApiSlots>>,
     reply_required: bool,
+    resend_original: bool,
     embed: Option<serde_json::Value>,
     pub(in crate::services::chat) task_status: Option<&'static str>,
 }
@@ -138,6 +139,7 @@ impl SerenityOutboundClient {
             http,
             slots: None,
             reply_required: false,
+            resend_original: false,
             embed: None,
             task_status: None,
         }
@@ -222,13 +224,18 @@ impl SerenityOutboundClient {
         let reference = reference
             .map(|(channel, message)| parse_reference(channel, message))
             .transpose()?;
-        let message = outbound_text(
+        let mut message = outbound_text(
             content,
             link_preview_flags(None),
             reference,
             self.reply_required,
             nonce,
         );
+        if self.resend_original
+            && let Some((_, id)) = reference
+        {
+            message = message.button(crate::services::chat::http::resend_button(id.get()));
+        }
         self.pace(channel_id).await;
         if let Some(status) = self.task_status {
             let mut payload = task_card(content, status);
@@ -345,6 +352,8 @@ impl OutboundDelivery for SerenityOutboundClient {
             http: self.http.clone(),
             slots: self.slots.clone().filter(|_| policy.paced),
             reply_required: policy.reply_required,
+            resend_original: intent.idempotency.correlation_id
+                == crate::services::message_outbox::forward_exhausted::OWNER_LOSS_RESEND,
             embed: intent.embed.take(),
             task_status: self.task_status,
         };

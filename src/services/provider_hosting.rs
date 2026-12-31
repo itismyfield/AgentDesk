@@ -1,9 +1,9 @@
-use std::sync::{LazyLock, RwLock};
+use crate::config::runtime_settings::{channel_bindings, hosting_requests};
+use crate::config::session_hosts::boot::HOSTING;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::LazyLock;
 
-use crate::config::{
-    AgentChannelConfig, Config, RuntimeMode, channel_effective_tui_request,
-    channel_runtime_mode_explicit, effective_tui_request,
-};
+use crate::config::{Config, RuntimeMode, channel_effective_tui_request, effective_tui_request};
 use crate::domain::provider::ProviderKind;
 
 enum_labels!(
@@ -45,8 +45,6 @@ impl ProviderSessionSelection {
         }
     }
 }
-
-static INSTALLED_CONFIG: LazyLock<RwLock<Config>> = LazyLock::new(Default::default);
 
 #[cfg(any(test, feature = "test-support"))]
 pub static TEST_CONFIG_LOCK: LazyLock<std::sync::Mutex<()>> = LazyLock::new(Default::default);
@@ -114,25 +112,15 @@ pub fn install_provider_hosting_config(config: &Config) {
             );
         }
     }
-    *INSTALLED_CONFIG
+    HOSTING
         .write()
-        .unwrap_or_else(|error| error.into_inner()) = config.clone();
+        .unwrap_or_else(|error| error.into_inner())
+        .requests = hosting_requests(config);
 }
 
 fn unknown_runtime(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
     (!trimmed.is_empty() && RuntimeMode::parse(trimmed).is_none()).then_some(trimmed)
-}
-
-fn channel_bindings(config: &Config) -> impl Iterator<Item = (String, u64, &AgentChannelConfig)> {
-    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
-    bindings.filter_map(|(channel_kind, channel)| {
-        let channel_id = channel.channel_id()?.parse::<u64>().ok()?;
-        let provider_id = channel
-            .provider()
-            .unwrap_or_else(|| channel_kind.to_string());
-        Some((provider_id.trim().to_ascii_lowercase(), channel_id, channel))
-    })
 }
 
 pub fn resolve_provider_session_selection_with_capability(
@@ -150,10 +138,15 @@ pub fn resolve_provider_session_selection_with_channel(
     let channel_id = channel_id.map(crate::services::session_host::surface_policy::policy_channel);
     let provider_id = provider.as_str().to_ascii_lowercase();
     let requested_tui_hosting = {
-        let config = INSTALLED_CONFIG
-            .read()
-            .unwrap_or_else(|error| error.into_inner());
-        installed_tui_request(&config, &provider_id, channel_id)
+        let hosting = HOSTING.read().unwrap_or_else(|error| error.into_inner());
+        hosting
+            .requests
+            .get(&provider_id)
+            .and_then(|requests| requests.get(&channel_id).or_else(|| requests.get(&None)))
+            .copied()
+            .unwrap_or_else(|| {
+                crate::config::runtime_settings::default_provider_tui_hosting(&provider_id)
+            })
     };
     let (driver, fallback_reason) = if !requested_tui_hosting {
         (ProviderSessionDriver::LegacyPrompt, None)
@@ -176,17 +169,6 @@ pub fn resolve_provider_session_selection_with_channel(
         driver,
         fallback_reason,
     }
-}
-
-fn installed_tui_request(config: &Config, provider_id: &str, channel_id: Option<u64>) -> bool {
-    let (mut runtime, mut hosting) = (None, None);
-    for (provider, channel, binding) in channel_bindings(config) {
-        if provider == provider_id && Some(channel) == channel_id {
-            runtime = channel_runtime_mode_explicit(binding).or(runtime);
-            hosting = binding.tui_hosting().or(hosting);
-        }
-    }
-    effective_tui_request(config, provider_id, runtime, hosting)
 }
 
 pub fn any_requested_tui_hosting_driver_available(config: &Config) -> bool {
@@ -227,7 +209,7 @@ pub fn provider_tui_hosting_driver_available(provider: &ProviderKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AgentChannels, AgentDef, ProviderConfig};
+    use crate::config::{AgentChannelConfig, AgentChannels, AgentDef, ProviderConfig};
 
     #[test]
     fn defaults_request_tui_for_claude_and_codex() {

@@ -38,7 +38,11 @@ async fn worker_reconciled(restart: &RestartLifecycle) -> bool {
 }
 
 pub fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    super::owner_cleanup::spawn(shared, provider);
+    let worker = shared.clone();
+    let kind = provider.clone();
+    super::owner_cleanup::spawn(shared, provider, super::owner_cleanup::TICK, move || {
+        start_worker(&worker, &kind)
+    });
     #[cfg(windows)]
     if let Some(pool) = shared.pg_pool.clone() {
         let worker = shared.clone();
@@ -73,6 +77,9 @@ pub fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &Pr
             },
         );
     }
+}
+
+fn start_worker(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
     let intake_routing =
         crate::services::cluster::intake_router_hook::effective_intake_routing_config();
     if intake_routing.worker_consumer_should_spawn()
@@ -151,6 +158,7 @@ pub fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &Pr
                 )
                 .await;
             });
+            return true;
         } else {
             tracing::info!(
                 mode = intake_routing.mode.as_str(),
@@ -165,6 +173,7 @@ pub fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &Pr
             "[intake_worker] intake routing disabled — worker not started"
         );
     }
+    false
 }
 
 #[cfg(test)]

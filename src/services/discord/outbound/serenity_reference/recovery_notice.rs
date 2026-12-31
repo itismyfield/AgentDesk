@@ -10,9 +10,15 @@ pub async fn deliver(
     (target, bot): (&str, &str),
     (content, key): (&str, Option<&str>),
 ) -> Option<(String, String)> {
-    let correlation = match (source, reason?) {
-        (SOURCE, REASON) => CORRELATION,
-        (forward_exhausted::SOURCE, forward_exhausted::REASON) => forward_exhausted::CORRELATION,
+    let (correlation, title) = match (source, reason?) {
+        (SOURCE, REASON) => (CORRELATION, "전달 확인"),
+        (forward_exhausted::SOURCE, forward_exhausted::REASON) => {
+            (forward_exhausted::CORRELATION, "전달 확인")
+        }
+        (
+            forward_exhausted::SOURCE,
+            code @ (forward_exhausted::OWNER_LOSS | forward_exhausted::OWNER_LOSS_RESEND),
+        ) => (code, "다시 보내기"),
         _ => return None,
     };
     let result = async {
@@ -45,7 +51,7 @@ pub async fn deliver(
                 content,
                 correlation.into(),
                 event,
-                Some("전달 확인"),
+                Some(title),
             )
             .await?
             .ok_or_else(|| "refusal notice has no delivery proof".to_string())

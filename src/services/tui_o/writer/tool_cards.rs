@@ -20,7 +20,7 @@ use crate::services::tui_o::store::ledger::{
     prefix,
     tool_cards::{CardEntry, CardState, ReplChange, ReplError, Row, card_key},
 };
-use crate::services::tui_o::store::tool_card_level::Level;
+use crate::services::tui_o::store::tool_card_switch::Level;
 
 pub(super) mod edits;
 use edits::Edits;

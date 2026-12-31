@@ -5,7 +5,7 @@ use tokio::runtime::Handle;
 
 use super::{
     CHANNEL_OWNER, HostedLaunchCommand, HostedLaunchError, HostedLaunchRequest, load_row,
-    relay_inactive, relay_spec, reserve_alone, retire::Scope, retire_own_pending, retire_unsent,
+    relay_inactive, reserve_alone, retire::Scope, retire_own_pending, retire_unsent,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedOwner, HostedState, ProcessStamp,
@@ -74,26 +74,25 @@ pub async fn settle(
 ) -> Result<HostedState, String> {
     let nonce = &record.execution_nonce;
     let observed = record.clone();
-    let (inactive, process, live) = tokio::task::spawn_blocking(move || {
-        let process = match &observed.expected {
-            Some(expected) => Some(expected.root.clone()),
-            None => relay_spec(&observed).and_then(|spec| spec.process()),
-        };
-        let live = process.as_ref().map(registry::process_liveness);
-        relay_inactive(&observed).map(|inactive| (inactive, process, live))
+    let node = crate::config::session_hosts::local_node();
+    let (live, process) = tokio::task::spawn_blocking(move || {
+        let (live, process) = registry::recorded_on(&observed, node.as_deref());
+        if live == HostLiveness::Live && !matches!(relay_inactive(&observed), Ok(false)) {
+            return (live, None);
+        }
+        (live, process)
     })
     .await
-    .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;
-    match (process, live) {
-        (Some(process), Some(HostLiveness::Live)) if !inactive => {
+    match (live, process) {
+        (HostLiveness::Live, Some(process)) => {
             if record.expected.is_none() {
                 record_process(pool, &record.owner, nonce, process).await?;
             }
             return Ok(HostedState::Pending);
         }
-        (_, Some(HostLiveness::DeadOrAbsent)) => {}
-        (None, _) if inactive => quiet?,
+        (HostLiveness::DeadOrAbsent, None) => quiet?,
+        (HostLiveness::DeadOrAbsent, Some(_)) => {}
         _ => return Err(format!("recorded launch {nonce} still holds its channel")),
     }
     if record.expected.is_some() {
