@@ -95,7 +95,7 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         let turn = world.try_turn().unwrap();
         let child = turn.channel;
         let channel = child.to_string();
-        let pool = &world.site.pool;
+        let pool = &world.site.pool.clone();
         ready_input_worker(pool, node, provider).await;
         let kind = ProviderKind::from_str(provider).unwrap();
         let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
