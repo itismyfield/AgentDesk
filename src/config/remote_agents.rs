@@ -52,25 +52,40 @@ pub struct ChannelPublication {
     pub reply_bot_user_id: u64,
 }
 
+const LEGACY_PICKUPS: [&str; 3] = ["pickle", "pickle-b", "muse"];
+
+pub fn pull_services() -> Vec<&'static str> {
+    let mut services = LEGACY_PICKUPS.to_vec();
+    if let Some(boot) = BOOT.get() {
+        services.extend(boot.config.bindings.iter().filter_map(|b| {
+            (b.writer_user_id.is_some() && !LEGACY_PICKUPS.contains(&b.service.as_str()))
+                .then_some(b.service.as_str())
+        }));
+    }
+    services
+}
+
 pub fn is_pull(service: &str) -> bool {
-    matches!(service, "pickle" | "pickle-b" | "muse")
+    pull_services().contains(&service)
 }
 
 impl RemoteBinding {
     pub fn personal(&self) -> bool {
-        self.service == "grokbot" || is_pull(&self.service)
+        self.service == "grokbot" || self.pickup()
+    }
+
+    fn pickup(&self) -> bool {
+        self.writer_user_id.is_some() || LEGACY_PICKUPS.contains(&self.service.as_str())
     }
 
     pub fn admits_writer(&self, author: u64, owner: Option<u64>) -> bool {
-        match self.service.as_str() {
-            "pickle-b" => {
-                self.writer_user_id == Some(author) && owner.is_some_and(|id| id != author)
-            }
-            _ => owner == Some(author),
-        }
+        owner.is_some_and(|id| {
+            self.writer_user_id.unwrap_or(id) == author
+                && (self.service != "pickle-b" || id != author)
+        })
     }
 
-    fn validate_target(&self) -> Result<()> {
+    fn validate_target(&self, owner: Option<u64>) -> Result<()> {
         let service = self.service.as_str();
         ensure!(
             match (service, self.grok_agent.as_deref()) {
@@ -85,25 +100,33 @@ impl RemoteBinding {
             },
             "grokbot needs a fixed agent name"
         );
+        let writer = self.writer_user_id;
+        let bot = self.reply_bot.as_deref();
+        let valid = match service {
+            "grokbot" => writer.is_none() && bot == Some(service),
+            "pickle" | "muse" => (writer.is_none() || writer == owner) && bot == Some(service),
+            "pickle-b" => writer.is_some() && writer != owner && bot == Some("pickle"),
+            _ if writer.is_some() => {
+                let name = service.replace('-', "");
+                service.starts_with(|c: char| c.is_ascii_lowercase())
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                    && !matches!(
+                        name.as_str(),
+                        "dot" | "grok" | "grokbot" | "pickle" | "pickleb" | "muse"
+                    )
+                    && bot.is_some_and(crate::domain::bot_role::is_valid_bot_name)
+            }
+            _ => true,
+        };
         ensure!(
-            self.writer_user_id != Some(0)
-                && self.writer_user_id.is_some() == (service == "pickle-b"),
-            "only the secondary pickup account requires a writer"
+            writer != Some(0) && valid,
+            "invalid remote service, writer or reply bot"
         );
-        if self.personal() {
-            let slot = if service == "pickle-b" {
-                "pickle"
-            } else {
-                service
-            };
-            ensure!(
-                self.reply_bot.as_deref() == Some(slot),
-                "remote channel needs its service reply bot"
-            );
-        }
         if let Some(target) = &self.publication {
             ensure!(
-                is_pull(service)
+                self.pickup()
                     && target.guild_id != 0
                     && target.reply_bot_user_id != 0
                     && target.reply_bot_user_id != self.ingress_bot_user_id,
@@ -155,7 +178,7 @@ impl RemoteAgentsConfig {
             .is_some_and(|agents| agents.iter().any(|allowed| allowed == agent))
     }
 
-    pub(crate) fn validate(&self, cluster_enabled: bool) -> Result<()> {
+    pub(crate) fn validate(&self, cluster_enabled: bool, owner: Option<u64>) -> Result<()> {
         if self.is_empty() {
             return Ok(());
         }
@@ -168,12 +191,15 @@ impl RemoteAgentsConfig {
                     && (cluster_enabled || m.home_node == "single-node")),
             "remote_agents requires one mailbox with separate loopback addresses"
         );
-        ensure!(
-            self.callers
-                .keys()
-                .all(|service| matches!(service.as_str(), CALLABLE_SERVICE | "grokbot" | "pickle")),
-            "remote_agents callers may only name dot, grokbot or pickle"
-        );
+        for service in self.callers.keys() {
+            ensure!(
+                matches!(service.as_str(), CALLABLE_SERVICE | "grokbot" | "pickle")
+                    || self.bindings.iter().any(|b| b.service == *service
+                        && b.pickup()
+                        && owner.is_some_and(|id| b.admits_writer(id, owner))),
+                "remote_agents callers require dot, grokbot or an owner pickup account"
+            );
+        }
         for (principal, agents) in &self.inbound {
             ensure!(
                 principal.len() == 64
@@ -197,13 +223,16 @@ impl RemoteAgentsConfig {
             );
         }
         let mut channels = HashSet::new();
-        let mut targets = HashSet::new();
+        let mut targets = BTreeMap::new();
         for binding in &self.bindings {
-            binding.validate_target()?;
-            ensure!(
-                !binding.personal() || targets.insert((&binding.service, &binding.grok_agent)),
-                "duplicate remote channel target"
-            );
+            binding.validate_target(owner)?;
+            let key = (&binding.service, &binding.grok_agent);
+            if let Some(previous) = targets.insert(key, binding.personal()) {
+                ensure!(
+                    !previous && !binding.personal(),
+                    "duplicate remote channel target"
+                );
+            }
             let channel = binding.channel_id;
             ensure!(
                 channels.insert(channel),
@@ -306,25 +335,50 @@ mod tests {
             {"channel_id":3,"ingress_bot_user_id":6,"reply_bot":"pickle","service":"pickle"},
             {"channel_id":4,"ingress_bot_user_id":6,"reply_bot":"pickle","service":"pickle-b","writer_user_id":8},
             {"channel_id":5,"ingress_bot_user_id":6,"reply_bot":"muse","service":"muse",
-             "publication":{"guild_id":9,"reply_bot_user_id":10}}
+             "publication":{"guild_id":9,"reply_bot_user_id":10}},
+            {"channel_id":6,"ingress_bot_user_id":6,"reply_bot":"reader","service":"field-notes-2","writer_user_id":7},
+            {"channel_id":7,"ingress_bot_user_id":6,"reply_bot":"reader","service":"observer","writer_user_id":8}
         ]);
-        let config = parse(bindings.clone());
-        config.validate(false).unwrap();
+        let mut config = parse(bindings.clone());
+        let owner = Some(7);
+        config
+            .callers
+            .insert("field-notes-2".into(), vec!["reader".into()]);
+        config.validate(false, owner).unwrap();
+        assert!(config.may_call("reader", "field-notes-2"));
+        assert!(!config.may_call("other", "field-notes-2"));
         for (i, b) in config.bindings.iter().enumerate() {
-            assert_eq!(b.admits_writer(7, Some(7)), i != 3);
-            assert_eq!(b.admits_writer(8, Some(7)), i == 3);
+            assert!(b.personal());
+            assert_eq!(b.admits_writer(7, owner), !matches!(i, 3 | 6));
+            assert_eq!(b.admits_writer(8, owner), matches!(i, 3 | 6));
         }
+        for account in ["observer", "pickle-b"] {
+            config.callers.insert(account.into(), vec!["reader".into()]);
+            assert!(config.validate(false, owner).is_err());
+            config.callers.remove(account);
+        }
+        let mut alias = config.bindings[5].clone();
+        alias.channel_id = 8;
+        alias.writer_user_id = None;
+        config.bindings.push(alias);
+        assert!(config.validate(false, owner).is_err());
         for (i, key, value) in [
             (0, "grok_agent", json!("b")),
             (1, "grok_agent", json!(null)),
             (2, "writer_user_id", json!(8)),
             (3, "writer_user_id", json!(null)),
             (4, "reply_bot", json!("pickle")),
+            (5, "service", json!("field_Notes")),
+            (5, "service", json!("grok-bot")),
+            (5, "service", json!("dot")),
+            (5, "service", json!("observer")),
+            (5, "writer_user_id", json!(0)),
+            (5, "reply_bot", json!(null)),
             (1, "publication", bindings[4]["publication"].clone()),
         ] {
             let original = bindings[i][key].take();
             bindings[i][key] = value;
-            assert!(parse(bindings.clone()).validate(false).is_err());
+            assert!(parse(bindings.clone()).validate(false, owner).is_err());
             bindings[i][key] = original;
         }
     }
@@ -337,19 +391,19 @@ mod tests {
         let parse = |value| serde_json::from_value::<RemoteAgentsConfig>(value).unwrap();
         assert!(!parse(serde_json::json!({"mailbox": mailbox})).may_call("asker", "dot"));
         let listed = parse(serde_json::json!({"mailbox": mailbox, "callers": {"dot": ["asker"]}}));
-        listed.validate(true).unwrap();
+        listed.validate(true, None).unwrap();
         assert!(listed.may_call("asker", "dot"));
         assert!(!listed.may_call("stranger", "dot"));
         assert!(!listed.may_call("asker", "grokbot"));
         let grok =
             parse(serde_json::json!({"mailbox": mailbox, "callers": {"grokbot": ["asker"]}}));
-        grok.validate(true).unwrap();
+        grok.validate(true, None).unwrap();
         assert!(grok.may_call("asker", "grokbot"));
         assert!(!grok.may_call("asker", "dot"));
         assert!(!grok.may_call("family", "grokbot"));
         let pickle =
             parse(serde_json::json!({"mailbox": mailbox, "callers": {"pickle": ["reader"]}}));
-        pickle.validate(true).unwrap();
+        pickle.validate(true, None).unwrap();
         assert!(pickle.may_call("reader", "pickle"));
         assert!(!pickle.may_call("reader", "dot"));
         assert!(!listed.may_call("asker", "pickle"));
@@ -357,7 +411,7 @@ mod tests {
             serde_json::json!({"mailbox": mailbox, "callers": {"unknown": ["asker"]}}),
             serde_json::json!({"callers": {"dot": ["asker"]}}),
         ] {
-            assert!(parse(refused).validate(true).is_err());
+            assert!(parse(refused).validate(true, None).is_err());
         }
     }
 }

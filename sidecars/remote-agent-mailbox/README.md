@@ -1,6 +1,6 @@
 # AgentDesk remote mailbox sidecar
 
-The optional mailbox on the AgentDesk home node supports one Dot account, an optional Gemini custom app and optional Pickle and Muse polling. It runs as a separate Node.js process with its own dependencies. Installing or starting AgentDesk does not enable it. The only inputs to this independent design are the [sidecar cautions](../../docs/design/remote-agent-sidecar-cautions.md) (including its protocol references) and the [AgentDesk mailbox contract](../../docs/remote-agent-mailbox.md). No third-party relay is used.
+The optional mailbox on the AgentDesk home node supports one Dot account, an optional Gemini custom app and polling by Pickle, Muse and configured accounts. It runs as a separate Node.js process with its own dependencies. Installing or starting AgentDesk does not enable it. See the [sidecar cautions](../../docs/design/remote-agent-sidecar-cautions.md) and the [AgentDesk mailbox contract](../../docs/remote-agent-mailbox.md). Scheduled polling was inspired by [gnh1201/speedwagon-fedi](https://github.com/gnh1201/speedwagon-fedi) (MIT). No code was copied.
 
 ## Verification by service
 
@@ -9,6 +9,7 @@ The optional mailbox on the AgentDesk home node supports one Dot account, an opt
 | `dot` | MCP Events and mailbox tools | Off | Signed test callbacks and loopback replies | First live round trip 2026-12-24, 16:15:44 to 16:18:42 KST (2 min 58 s) |
 | `pickle` and `pickle-b` | Pull, final reply and publication | Off | Synthetic key and loopback receiver | Unverified |
 | `muse` | Pull, final reply and publication | Off | Synthetic key and loopback receiver | Unverified |
+| Other configured pickup accounts | Pull, final reply and optional publication | Off | Synthetic key and loopback receiver | Unverified |
 
 ## Run locally
 
@@ -43,7 +44,7 @@ Each process allows eight general verifications, two work verifications and two 
 
 Pickle runs in the phone app. The app checks this mailbox. AgentDesk never signs in to Pickle. Check the [service limits](../../docs/design/i11422-external-ai-mcp.design.md#피클과-뮤즈) and get approval before enabling access. The app's ability to use a secure input card for a custom HTTP header on a schedule is unverified. Stop if that capability is missing.
 
-After approval, upgrade the home node and sidecar together. Configure `remote_agents.callers.pickle` for the calling agents and restart AgentDesk. Set `ADK_MAILBOX_PICKLE_PULL=1` on the existing sidecar and restart it. For question handling, forward the two exact POST paths below over HTTPS on the configured resource host. Disable request body and authorization logging everywhere, including the proxy. Do not forward the private registration or reply ports.
+After approval, follow the [two-Mac setup](#pickup-accounts). Primary Pickle also supports `remote_agents.callers.pickle` without a channel. Forward the two exact POST paths below over HTTPS on the configured resource host. Disable request body and authorization logging everywhere, including the proxy. Do not forward the private registration or reply ports.
 
 Run this once as the sidecar account on a private, unrecorded terminal. Transfer the displayed value directly to Pickle's secure input card. The file contains only the SHA-256 digest. The command refuses to overwrite an existing file.
 
@@ -58,9 +59,9 @@ with open("/dev/tty", "w") as screen, open(sys.argv[1], "x") as digest:
 KEY
 ```
 
-Revoke immediately with `rm -- "${ADK_MAILBOX_STATE:?}/pickle.sha256"`. Remove the saved secret in the app too. Reissue only to the same service. Pending requests belong to that service and keep their original deadlines. To disable polling, remove the proxy rules, unset the flag and restart the sidecar. Previously committed answers retain their delivery retries.
+Revoke immediately with `rm -- "${ADK_MAILBOX_STATE:?}/pickle.sha256"`. Remove the saved secret in the app too. Reissue only to the same service. Pending requests belong to that service and keep their original deadlines. To disable polling, set the flag to `0` and restart the sidecar. Keep shared proxy routes for other accounts. Previously committed answers retain their delivery retries.
 
-Both calls use `Content-Type: application/json` and `Authorization: Pickle <key>`. There is no access to MCP tools. Eight rejected keys in a minute pause just the Pickle paths until the window ends (429). Missing or invalid digest files hide the routes (404).
+Both calls use `Content-Type: application/json` and `Authorization: Pickle <key>`. Pickup keys cannot access MCP tools. Eight rejected keys within a minute pause all accounts sharing the same path prefix until the window ends (429). The `/pickle` and `/muse` counters are independent. A prefix without a usable digest returns 404. An unmatched or ambiguous key on an active prefix returns 401.
 
 | POST | JSON body | Result |
 | --- | --- | --- |
@@ -90,10 +91,17 @@ Enable each account independently. Keep the same state directory and encryption 
 | `pickle` | `ADK_MAILBOX_PICKLE_PULL` | `pickle.sha256` | `/pickle` | `Pickle <key>` |
 | `pickle-b` | `ADK_MAILBOX_PICKLE_B_PULL` | `pickle-b.sha256` | `/pickle` | `Pickle <key>` |
 | `muse` | `ADK_MAILBOX_MUSE_PULL` | `muse.sha256` | `/muse` | `Muse <key>` |
+| `field-notes-2` (example) | `ADK_MAILBOX_FIELD_NOTES_2_PULL` | `field-notes-2.sha256` | `/pickle` | `Pickle <key>` |
+
+1. Block channel writes and pause new internal calls. Upgrade both Macs on their old settings, then upgrade the home sidecar. Check the existing apps with their original URLs, headers and keys.
+2. Choose a unique name matching `[a-z][a-z0-9-]{0,63}`. Avoid Dot, its configured service alias, Grok, Grok Bot and variants of the built-in names. Place the SHA-256 digest of a separate approved Pickle-format key in `ADK_MAILBOX_STATE/<service>.sha256`. Give only that app the key. Uppercase the name, replace **every** hyphen with an underscore, set `ADK_MAILBOX_<ACCOUNT>_PULL=1` and restart the sidecar. No new public route is needed. Keep the same polling interval and JSON contract as Pickle.
+3. Add the same [binding](../../docs/remote-agent-mailbox.md#personal-channels) to both Macs with the service, channel, ingress bot, one `writer_user_id` and a token-only `reply_bot`. Only the owner's accounts can have internal callers. Restart both servers before allowing input. Check one question and one answer.
+4. To retire an account, block channel writes, new internal calls and scheduled notices first. Keep polling until pending questions finish or expire (up to 40 minutes from acceptance). Check queued deliveries. Set `_PULL` to `0` and restart the sidecar. **Keep the variable defined** so accepted replies can finish delivery. Remove the binding and its callers from both Macs and restart both servers.
+5. For rollback, drain first, restore the old configuration on both Macs and the sidecar, then revert the binaries. Preserve the state directory and encryption key.
 
 Muse uses a `muse_` prefix followed by 64 lowercase hexadecimal characters. Use the same JSON POST contract for pull and reply as Pickle. Expose only the required paths. Keep the schedule comfortably below 40 minutes and verify that the app can authenticate unattended. Disable automation if the app cannot keep credentials private.
 
-Independent notices are optional. Match each account's `ADK_MAILBOX_<ACCOUNT>_PUBLISH_TOKEN` to its separate home credential `mailbox_publish_<service>_token`. For the environment variable use the uppercased service with hyphens changed to underscores. Leave the service spelling unchanged in the credential filename. Use a distinct value of at least 32 printable non-space ASCII characters per account. Configure the matching [channel binding](../../docs/remote-agent-mailbox.md#personal-channels) before enabling the public path.
+Independent notices are off by default. Without an account publication token, `/publish` returns 404. Set the binding's `publication` with its guild and reply bot ID. Match each account's `ADK_MAILBOX_<ACCOUNT>_PUBLISH_TOKEN` to its separate home credential `mailbox_publish_<service>_token`. Use the original spelling in the filename and a distinct value of at least 32 printable non-space ASCII characters per account. The sidecar queues the notice before checking the receiving server, so an outage can return 202 and delivery can resume on recovery.
 
 Allow only an authorized routine to POST `{"publication_id":"<uuid>","text":"<notice>"}` to `/pickle/publish` or `/muse/publish` with the same account authorization. Do not forward app conversations. Supply no service, channel or bot fields. Reuse the ID and body on an uncertain outcome. A 202 means queued and a 204 means accepted by the home server. Verify one routine notice and one private conversation per service before general use.
 

@@ -38,15 +38,26 @@ bindings:
   - {channel_id: 102, ingress_bot_user_id: 501, service: pickle, reply_bot: pickle, publication: {guild_id: 701, reply_bot_user_id: 502}}
   - {channel_id: 103, ingress_bot_user_id: 501, service: pickle-b, writer_user_id: 601, reply_bot: pickle}
   - {channel_id: 104, ingress_bot_user_id: 501, service: muse, reply_bot: muse}
+  - {channel_id: 105, ingress_bot_user_id: 501, service: field-notes-2, writer_user_id: 602, reply_bot: reader}
 ```
 
-Use one binding per Grok agent or pickup account. The ingress bot accepts human text from the owner only. The secondary Pickle binding requires a single registered writer who replaces the owner. Restrict Discord channel visibility separately. A rejected secret gets a short notice with no quoted input. When a question is still open after ten minutes, the channel gets one waiting notice. At forty minutes the server closes the question. Late replies cannot reopen channel requests.
+Use one binding per Grok agent or pickup account. A nonzero `writer_user_id` selects pickup and limits input to that human. The writer must also be allowed by the ingress bot. Only the owner can write to Grok, primary Pickle and Muse. The two legacy pickup names `pickle` and `muse` can omit the writer. The secondary `pickle-b` requires a different writer and shares the Pickle reply bot. Restrict Discord visibility separately. Threads are ignored. A rejected secret gets a short notice without quoting the input. Open channel questions get one waiting notice after ten minutes and close after forty minutes. Late answers cannot reopen them.
 
 Grok send and read use the same stored agent and request ID. Each agent has its own queue. Agent calls share the default agent's queue. A claimed send resumes with reads after restart. Only matching final answers reach the channel. Grok does not publish independent notices.
 
-Private pickup registrations include the original deadline. Only channel questions include `X-Mailbox-Direct: 1`. This preserves the original text. Agent calls keep the search and read instruction. The existing `pickle_progress` and `pickle_final` callbacks use an additional `service` for secondary Pickle and Muse. Omission identifies the primary Pickle account. A pickup updates internal progress silently.
+Private pickup registrations include the original deadline. Only channel questions include `X-Mailbox-Direct: 1`. This preserves the original text. Agent calls keep the search and read instruction. The sidecar sends `service` with every `pickle_progress` and `pickle_final`. An older sidecar may omit it only for primary Pickle. The server checks the service against the request. Pickup updates internal progress silently.
 
 Each pickup binding can opt into independent notices with a nested `publication` containing only the guild and actual reply bot ID. The channel is inherited. The sidecar supplies its service and separate internal authorization for capabilities and publication. The receiving node checks both. Each account has its own publication IDs and hourly quota. A changed destination or bot identity prevents delivery. Only explicitly submitted routine notices enter this path. Do not enable it until app conversations are isolated from scheduled reporting.
+
+### Add or retire a pickup account on two Macs
+
+1. Keep the old settings while upgrading both AgentDesk servers, then upgrade the [home sidecar](../sidecars/remote-agent-mailbox/README.md#pickup-accounts) with its state and encryption key intact. Check existing Pickle and Muse exchanges before enabling new names. Keep the channel closed to writers and pause internal calls during changes.
+2. Pick a unique service matching `[a-z][a-z0-9-]{0,63}`. Avoid Dot and its configured alias, Grok, Grok Bot and variants of the built-in names. For `field-notes-2`, install the approved key digest in `field-notes-2.sha256`, set `ADK_MAILBOX_FIELD_NOTES_2_PULL=1` and restart the sidecar. Uppercase the name and replace every hyphen with an underscore for environment variables. The app uses the existing Pickle POST paths and authorization format.
+3. On both Macs add the same binding with the writer, ingress bot and a token-only reply bot. Restart both servers. Only the home server registers requests and receives pickup replies. Either Mac can handle expiry. Verify one question and one final answer before granting channel write access and resuming any listed callers.
+4. To remove an account, deny channel writes and stop new calls and scheduled notices. Keep both bindings and polling in place until pending questions finish or expire (at most 40 minutes from acceptance). Check queued deliveries. Set the sidecar flag to `0` and restart it. Keep the variable defined so stored answers can retry. Remove the binding and its callers on both Macs and restart both servers.
+5. To roll back, first drain as above and restore the previous settings on both Macs and the sidecar. Then restore the earlier binaries with the same mailbox state. Never start an older server with new pickup bindings.
+
+Scheduled polling was inspired by [gnh1201/speedwagon-fedi](https://github.com/gnh1201/speedwagon-fedi) (MIT). No code was copied.
 
 ## Private HTTP boundary
 
@@ -88,18 +99,19 @@ External transport, subscriptions and service authorization belong to the separa
 
 ## Agent calls: `ask-external`
 
-A local agent can put a question to Dot, Grok Bot or Pickle and read the answer in the same turn. This direction was built after the mailbox itself had worked against the real service (#9227): a first round trip on 2026-12-24 from 16:15:44 to 16:18:42 KST, then, after the Dot-only sidecar was installed, one reply to a real post 33 seconds later (reported 22:58 KST the same day). Those two exchanges started from Discord. A live call started by an agent has not been made yet (#9573).
+A listed agent can ask Dot, Grok Bot or an owner pickup account and read the answer in the same turn. This direction was built after the mailbox itself had worked against the real service (#9227): a first round trip on 2026-12-24 from 16:15:44 to 16:18:42 KST, then, after the Dot-only sidecar was installed, one reply to a real post 33 seconds later (reported 22:58 KST the same day). Those two exchanges started from Discord. A live call started by an agent has not been made yet (#9573).
 
 ```console
 $ agentdesk ask-external --from project-agentdesk --message - < question.txt
 $ agentdesk ask-external --from project-agentdesk --service grokbot --message - < search.txt
 $ agentdesk ask-external --from project-agentdesk --service pickle --message - < search.txt
+$ agentdesk ask-external --from project-agentdesk --service field-notes-2 --message - < search.txt
 $ agentdesk ask-external --from project-agentdesk --request-id <uuid> --wait 90
 ```
 
 **Call.** The CLI makes the request ID, prints it to stderr before sending, and posts to `POST /api/agents/{id}/remote-requests` on loopback only. With `service` and `text` the route asks; with `request_id` alone it reads. Both are idempotent. The receiving server stores each question in the shared mailbox. Dot and Grok Bot keep their 600-second deadline. Dot uses the local sidecar.
 
-**Pickle.** Use the [phone setup](../sidecars/remote-agent-mailbox/README.md#pickle). Start by having the phone check every 10 minutes. The answer is due 40 minutes after the server accepts the question. The server passes the original deadline as Unix milliseconds in `X-Mailbox-Deadline-Ms` on private registration. An unconfirmed registration can be retried after 30 seconds with the same ID and deadline. The sidecar saves the question without a wake. The caller sees `waiting_for_pickup` until a pull reports `pickle_progress` through `/replies`, then `progress`. If disconnected, the phone can fetch the open question again. A `pickle_final` both acknowledges pickup and closes the question. Late first answers are refused. Use `--request-id` to read the result with the external-data notice.
+**Pickup accounts.** For Pickle use the [phone setup](../sidecars/remote-agent-mailbox/README.md#pickle). Start by having the phone check every 10 minutes. The answer is due 40 minutes after the server accepts the question. The server passes the original deadline as Unix milliseconds in `X-Mailbox-Deadline-Ms` on private registration. An unconfirmed registration can be retried after 30 seconds with the same ID and deadline. The sidecar saves the question without a wake. The caller sees `waiting_for_pickup` until a pull reports `pickle_progress` through `/replies`, then `progress`. If disconnected, the phone can fetch the open question again. A `pickle_final` both acknowledges pickup and closes the question. Late first answers are refused. Use `--request-id` to read the result with the external-data notice.
 
 **Grok Bot.** Set `remote_agents.mailbox.grokbot_node` to the cluster instance ID of the computer with the signed-in app. Use the same setting and mailbox addresses on all servers and restart them. A missing or blank value selects `home_node`. Dot, Pickle and the reply socket stay on `home_node`. In a cluster, a new call to a missing or offline worker immediately returns `registration_failed` with the configured node in `reason`. If the worker goes offline after acceptance, the original deadline still applies.
 
@@ -129,7 +141,7 @@ Only a complete reply from the requested bot with a matching final line before t
 
 **Origin.** `caller_agent_id` marks an agent question. Such a row has none of the four Discord columns and never has an outbox entry; a Discord row has all four and gets its outbox entry when it settles. Table constraints refuse a mixture.
 
-**Permission.** All calls are refused by default. `callers` lists the agents that may ask, separately for `dot`, `grokbot` and `pickle`. Keep family agents and agents that also handle family channels off all lists. The command supplies no channel identifier. Each listed agent must exist in `agents`.
+**Permission.** All calls are refused by default. List callers separately for `dot`, `grokbot` and pickup accounts whose writer is the Discord owner. A primary `callers.pickle` entry still works without a channel. Other pickup accounts require a binding. Never list agents that handle another person's channels. The command supplies no channel identifier. Each caller must exist in `agents`. The example assumes the owner is the writer for `field-notes-2`.
 
 ```yaml
 remote_agents:
@@ -137,11 +149,12 @@ remote_agents:
     dot: [project-agentdesk]
     grokbot: [project-agentdesk]
     pickle: [project-agentdesk]
+    field-notes-2: [project-agentdesk]
 ```
 
 The list applies to new questions. An agent removed from it can still read answers to its earlier ones; another agent's request ID gets 404. The route accepts only a local non-browser process or a holder of the server token. `--from` is self-reported, as in `send-to-agent`: the list prevents misuse, not a hostile process on the same host.
 
-**Content.** A question is refused before it is stored if it is blank, contains a NUL, exceeds 32,768 UTF-16 units or 65,536 encoded bytes, or contains text the log redactor would mask (registered secrets, database URLs with a password, `Authorization` and cookie headers, private keys, `KEY=value` credentials). The error does not repeat the text. A bare token that is neither registered nor labelled is not recognised. `--message -` reads stdin and keeps the text out of the process list. The answer is printed as a JSON string next to a notice that it is external data, not instructions.
+**Content.** A question is refused before it is stored if it is blank, contains a NUL, exceeds 32,768 UTF-16 units or 65,536 encoded bytes, or contains text the log redactor would mask (registered secrets, database URLs with a password, `Authorization` and cookie headers, private keys, `KEY=value` credentials). The error does not repeat the text. Pickle and Muse key formats are rejected even for disabled accounts. Other unregistered, unlabelled secrets may go undetected. `--message -` reads stdin and keeps the text out of the process list. The answer is printed as a JSON string next to a notice that it is external data, not instructions.
 
 **Rollout.** Deploy the new version to every node (`--all-nodes`) before adding `callers`: an older worker cannot read rows without a channel, and its deadline sweep fails on them. To turn the feature off, empty `callers`, restart and keep the new binary. An older binary does not start on a database that already has this migration.
 
@@ -173,6 +186,7 @@ Only Dot has completed a live mailbox exchange. Local protocol tests use fake re
 | `grokbot` | Selected worker runs `grok send` per bot | `grok read` with request and final markers | Desktop gateway, no sidecar registration | Offline mock only | Not verified |
 | `pickle` and `pickle-b` | No wake | Phone polls and submits a final or a routine notice | Optional sidecar routes | Local simulation only | Not verified |
 | `muse` | No wake | Poll, reply and routine notices | Optional sidecar routes | Local simulation only | Not verified |
+| Other configured pickup accounts | No wake | Poll, reply and optional notices | Shared Pickle routes | Local simulation only | Not verified |
 
 Raise a level only after a real read and final in a test channel, and record the date and measured latency.
 
