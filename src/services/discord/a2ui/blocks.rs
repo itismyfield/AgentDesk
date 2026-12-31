@@ -142,7 +142,7 @@ pub(crate) fn answer_blocks(text: &str, shown: &[Value]) -> String {
                 }
                 count += 1;
                 output.push_str(&text[copied..span.start - prefix.trim_start().len()]);
-                output.push_str(if done { "☑" } else { "☐" });
+                output.push_str(if done { "✅" } else { "⬜" });
                 copied = span.end;
             }
             _ => {}

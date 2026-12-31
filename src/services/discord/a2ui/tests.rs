@@ -287,14 +287,14 @@ fn answer_blocks_smoke() {
     let display = answer_blocks(&source, &[]);
     assert_eq!(
         display,
-        "시작\n\n-# 구분 · 값\n**가**\n12\n\n☑ 첫째\n☐ 둘째\n\n이 순서가 맞나요?"
+        "시작\n\n-# 구분 · 값\n**가**\n12\n\n✅ 첫째\n⬜ 둘째\n\n이 순서가 맞나요?"
     );
     assert_eq!(answer_blocks(&display, &[]), display);
     let shown = json!({"component":"Table","headers":["구분","값"],"rows":[["가","12"]]});
     let repeated = format!("{source}\n\n{}", table.replace("12", "34"));
     assert_eq!(
         answer_blocks(&repeated, &[shown]),
-        "시작\n\n☑ 첫째\n☐ 둘째\n\n이 순서가 맞나요?\n\n-# 구분 · 값\n**가**\n34"
+        "시작\n\n✅ 첫째\n⬜ 둘째\n\n이 순서가 맞나요?\n\n-# 구분 · 값\n**가**\n34"
     );
     let bold = answer_blocks("| 항목 | 상태 |\n| --- | --- |\n| **배포** | 완료 |", &[]);
     assert_eq!(bold, "-# 항목 · 상태\n**배포**\n완료");

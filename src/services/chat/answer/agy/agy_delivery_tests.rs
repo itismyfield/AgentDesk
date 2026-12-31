@@ -703,7 +703,7 @@ fn answer_display_restores_both_pieces_and_keeps_the_original_journal_readable()
     let (root, lease) = (fixture.root.path(), fixture.lease);
     let middle = "A line of regular text.\n".repeat(95);
     let raw = format!("| 항목 | 값 |\n|---|---|\n| 가 | 1 |\n\n{middle}\n- [x] 끝");
-    let shown = format!("-# 항목 · 값\n**가**\n1\n\n{middle}\n☑ 끝");
+    let shown = format!("-# 항목 · 값\n**가**\n1\n\n{middle}\n✅ 끝");
     let seal = || Seal {
         steered: Vec::new(),
         key: lease.key,

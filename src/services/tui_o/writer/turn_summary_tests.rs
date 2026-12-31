@@ -54,7 +54,7 @@ async fn final_answer_projects_both_pieces_from_one_display() {
     use super::reply_anchor::ReplyRef;
     let middle = "A line of regular text.\n".repeat(95);
     let raw = format!("| 항목 | 값 |\n|---|---|\n| 가 | 1 |\n\n{middle}\n- [x] 끝");
-    let shown = format!("-# 항목 · 값\n**가**\n1\n\n{middle}\n☑ 끝");
+    let shown = format!("-# 항목 · 값\n**가**\n1\n\n{middle}\n✅ 끝");
     let row = record(
         json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer",
         "id":"answer","content":[{"type":"output_text","text":raw}]}}),
