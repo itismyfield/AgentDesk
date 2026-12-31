@@ -491,6 +491,24 @@ pub(super) async fn delete_agent(
     Ok((StatusCode::OK, Json(AgentDeleteResponse { ok: true })))
 }
 
+async fn session_model(state: &AppState, row: &sqlx::postgres::PgRow) -> Option<String> {
+    let text = |key: &str| row.try_get::<Option<String>, _>(key).ok().flatten();
+    let recorded = text("model");
+    let node = text("instance_id");
+    if node.is_some() && node != state.cluster_instance_id {
+        return recorded;
+    }
+    let channel = text("runtime_channel_id").and_then(|id| id.parse().ok());
+    let channel = channel.filter(|id| *id != 0);
+    let (Some(registry), Some(channel), Some(provider)) =
+        (state.health_registry.as_ref(), channel, text("provider"))
+    else {
+        return recorded;
+    };
+    let current = registry.session_model(crate::domain::ids::ChannelId::new(channel), &provider);
+    current.await.unwrap_or(recorded)
+}
+
 pub(super) async fn list_sessions(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<SessionListResponse>)> {
@@ -509,9 +527,14 @@ pub(super) async fn list_sessions(
             Vec::new()
         });
     let local_instance_id = state.cluster_instance_id.as_deref();
+    let mut models = Vec::with_capacity(rows.len());
+    for row in &rows {
+        models.push(session_model(&state, row).await);
+    }
     let sessions = rows
         .iter()
-        .map(|row| {
+        .zip(models)
+        .map(|(row, model)| {
             let text = |key: &str| row.try_get::<Option<String>, _>(key).ok().flatten();
             let instance_id = text("instance_id");
             let owner = session_routing::session_owner_routing_status(
@@ -531,7 +554,7 @@ pub(super) async fn list_sessions(
                 status: presence_status(status.as_deref(), busy)
                     .map(Into::into)
                     .or(status),
-                model: text("model"),
+                model,
                 tokens: row.try_get::<i64, _>("tokens").unwrap_or(0),
                 cwd: text("cwd"),
                 last_heartbeat: text("last_heartbeat"),

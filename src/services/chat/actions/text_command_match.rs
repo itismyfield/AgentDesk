@@ -1,7 +1,8 @@
 use crate::domain::host_observation::hosted_kinds;
 use crate::domain::provider::ProviderKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, poise::ChoiceParameter)]
+#[serde(rename_all = "kebab-case")]
 pub enum TuiMode {
     #[name = "on"]
     On,

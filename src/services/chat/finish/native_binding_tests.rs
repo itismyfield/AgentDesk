@@ -842,6 +842,11 @@ async fn a_front_that_may_have_been_sent_is_never_listed_or_cancelled_as_waiting
         assert!(!matches!(f.phase().await, AttemptPhase::Abandoned { .. }));
         f.keyed().await;
         assert!(f.phase().await.may_have_sent(), "bound={bound}");
+        let unanswered = waiting_inputs::unanswered_inputs(&f.shared, &provider, channel).await;
+        let unanswered: Vec<_> = (unanswered.unwrap().iter())
+            .map(|input| (input.message_id, input.source))
+            .collect();
+        assert_eq!(unanswered, [(f.key.identity.primary, "sent")]);
     }
 }
 

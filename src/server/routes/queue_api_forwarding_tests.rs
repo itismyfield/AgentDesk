@@ -157,6 +157,43 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn sessions_show_a_changed_codex_model_before_the_next_turn_pg() {
+    use crate::domain::{ids::ChannelId, provider::ProviderKind};
+    use crate::services::chat::status::register_inject_runtime_for_provider;
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(7_849_848);
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, channel_id, instance_id, model, last_heartbeat)
+         VALUES ('codex-model', 'codex', 'idle', $1, 'holder-a', 'gpt-before', NOW())",
+    )
+    .bind(channel.get().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    let shared = register_inject_runtime_for_provider(
+        &registry,
+        &[channel.get()],
+        Some(pool.clone()),
+        ProviderKind::Codex,
+    )
+    .await;
+    (shared.overrides.model_overrides).insert(channel, "gpt-after".into());
+    for (node, model) in [("holder-a", "gpt-after"), ("holder-b", "gpt-before")] {
+        let config = crate::config::Config::default();
+        let app = app_with(config, Some(pool.clone()), Some(registry.clone()), node);
+        let (status, body) = call_queued_inputs(&app, "GET", "/sessions", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["sessions"][0]["model"], model, "{node} {body}");
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn http_cancel_reaches_disconnected_live_acp_pg() {
     recorded_cancel_case(crate::domain::provider::ProviderKind::Antigravity).await;

@@ -4,6 +4,7 @@ use crate::domain::outbound::intent::direct_intent;
 use crate::services::chat::actions::{
     ClearCommand,
     channel_settings::{ChannelSetting, SettingResult, Target},
+    tuimode::api_mode,
 };
 use crate::services::chat::models::settings::set_model;
 use crate::services::chat::queue::input_owner::ingress;
@@ -120,9 +121,16 @@ impl HealthRegistry {
     pub async fn channel_settings(
         &self,
         channel: ChannelId,
-        setting: ChannelSetting,
+        setting: Option<ChannelSetting>,
     ) -> Result<(ProviderKind, SettingResult), ChannelClearError> {
-        let (_, shared) = self.channel_runtime(channel, None).await?;
+        for runtime in self.provider_runtimes().await {
+            if let Some(io) = runtime.turn_io()
+                && ingress::command_thread(&io, channel).await.is_ok()
+            {
+                break;
+            }
+        }
+        let (io, shared) = self.channel_runtime(channel, None).await?;
         let provider = shared.settings_provider(channel, &shared.provider).await;
         if provider != shared.provider {
             return Err(ChannelClearError::Runtime(
@@ -139,8 +147,10 @@ impl HealthRegistry {
             channel,
         };
         let result = match setting {
-            ChannelSetting::Effort(value) => target.set_effort(&value).await,
-            ChannelSetting::Model(value) => set_model(target, value).await,
+            None => api_mode(target, io, None).await,
+            Some(ChannelSetting::Mode(mode)) => api_mode(target, io, Some(mode)).await,
+            Some(ChannelSetting::Effort(value)) => target.set_effort(&value).await,
+            Some(ChannelSetting::Model(value)) => set_model(target, value).await,
         };
         Ok((provider, result))
     }

@@ -92,6 +92,62 @@ pub async fn loaded_waiting_inputs(
     list_waiting_inputs(&mailbox).await
 }
 
+#[cfg(unix)]
+async fn received_attempts(
+    shared: &SharedData,
+    channel_id: ChannelId,
+) -> Result<std::collections::HashSet<String>, String> {
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return Ok(Default::default());
+    };
+    let Some(owner) = owners.existing(channel_id.get()).await? else {
+        return Ok(Default::default());
+    };
+    let store = owner.lock().await;
+    let received = (store.settlement().attempts())
+        .filter(|(_, attempt)| attempt.phase.receipts().is_some())
+        .filter_map(|(_, attempt)| Some(attempt.attribution.as_ref()?.key.attempt.nonce.clone()));
+    Ok(received.collect())
+}
+
+pub async fn unanswered_inputs(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> Result<Vec<WaitingInput>, String> {
+    let mailbox = load_waiting_queue(shared, provider, channel_id).await?;
+    let mut inputs = list_waiting_inputs(&mailbox).await?;
+    let sent = mailbox
+        .v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .map_or_else(Vec::new, |owner| owner.sent_awaiting_receipt()))
+        })
+        .await?;
+    if sent.is_empty() {
+        return Ok(inputs);
+    }
+    #[cfg(unix)]
+    let received = received_attempts(shared, channel_id).await?;
+    #[cfg(not(unix))]
+    let received = std::collections::HashSet::<String>::new();
+    let running = mailbox.snapshot().await.active_user_message_id;
+    let sent = sent.into_iter().filter(|(item, nonce)| {
+        !received.contains(nonce) && running.map(|id| id.get()) != Some(item.message_id)
+    });
+    inputs.extend(sent.map(|(item, _)| WaitingInput {
+        source: "sent",
+        ..WaitingInput::new(
+            item.author_id,
+            item.message_id,
+            item.created_at_wall_time_ms,
+            item.text,
+            false,
+        )
+    }));
+    Ok(inputs)
+}
+
 pub async fn record_cancelled(
     pool: Option<&sqlx::PgPool>,
     channel_id: ChannelId,

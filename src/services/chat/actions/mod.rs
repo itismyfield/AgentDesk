@@ -82,7 +82,7 @@ mod tool_call;
 #[path = "../../discord/commands/tui_passthrough.rs"]
 pub mod tui_passthrough;
 #[path = "../../discord/commands/tuimode.rs"]
-mod tuimode;
+pub(in crate::services::chat) mod tuimode;
 #[path = "../../discord/commands/usage_footer.rs"]
 mod usage_footer;
 
@@ -135,6 +135,7 @@ pub mod channel_settings {
     pub enum ChannelSetting {
         Model(String),
         Effort(String),
+        Mode(super::text_command_match::TuiMode),
     }
 
     #[derive(serde::Serialize)]
@@ -256,4 +257,4 @@ pub use restart::{probe_restart_seed_admitted_for_tests, probe_restart_seed_for_
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use restart::{restart_channel_for_tests, switch_mode_for_tests, switch_terminal_for_tests};
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use tuimode::native::admit_with as admit_mode_for_tests;
+pub use tuimode::{api_mode_for_tests, native::admit_with as admit_mode_for_tests};

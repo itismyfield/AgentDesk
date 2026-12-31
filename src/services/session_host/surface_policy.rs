@@ -34,7 +34,7 @@ pub(super) fn project_execution(channel: u64) -> bool {
     project_status(channel) == Some(true)
 }
 
-pub(crate) fn project_status(channel: u64) -> Option<bool> {
+pub fn project_status(channel: u64) -> Option<bool> {
     PROJECT.get().map_or(Some(false), |status| status(channel))
 }
 

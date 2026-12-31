@@ -148,8 +148,12 @@ pub async fn handle_text_command(
         Some(Kept(TextCommand::TuiMode(mode))) => {
             super::tuimode::answer(
                 data,
-                (ctx, channel_id, &msg.author),
-                msg.id.get(),
+                (
+                    &turn_io(&provider_http(&data.shared.http, ctx)),
+                    channel_id,
+                    (ids::user_id(msg.author.id), &msg.author.name),
+                ),
+                (msg.id.get(), false),
                 mode,
                 std::future::ready(Ok(())),
                 say,

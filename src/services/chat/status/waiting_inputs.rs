@@ -4,7 +4,7 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::automation::list::{LiveInput, LiveInputKind, LiveInputs};
 use crate::services::chat::queue::waiting_inputs::{
     WaitingInput, adopt_waiting_queue, list_waiting_inputs, load_waiting_queue,
-    loaded_waiting_inputs,
+    loaded_waiting_inputs, unanswered_inputs,
 };
 use crate::services::chat::queue::{
     CancelledInput, cancel_queued_with_audit, mailbox_cancel_all_waiting,
@@ -22,18 +22,7 @@ fn nothing_kept(shared: &SharedData, channel_id: ChannelId) -> bool {
     present == Some(0) && shared.mailboxes.peek(channel_id).is_none()
 }
 
-async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool {
-    if nothing_kept(shared, channel_id) {
-        return false;
-    }
-    let inputs = loaded_waiting_inputs(shared, &shared.provider, channel_id).await;
-    !matches!(inputs, Ok(inputs) if inputs.is_empty())
-}
-
 async fn holds_clear_targets(shared: &SharedData, channel_id: ChannelId) -> bool {
-    if nothing_kept(shared, channel_id) {
-        return false;
-    }
     let Ok((mailbox, adopted)) = adopt_waiting_queue(shared, &shared.provider, channel_id).await
     else {
         return true;
@@ -47,6 +36,13 @@ async fn holds_clear_targets(shared: &SharedData, channel_id: ChannelId) -> bool
         read_channel_queue(&shared.provider, &shared.token_hash, channel_id),
         Ok(None)
     )
+}
+
+#[derive(Clone, Copy)]
+enum Holds {
+    Unanswered,
+    Cancelable,
+    ClearTarget,
 }
 
 pub enum WaitingInputsError {
@@ -212,7 +208,7 @@ impl HealthRegistry {
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,
-        clear_all: bool,
+        holds: Holds,
     ) -> Result<Option<(String, Arc<SharedData>)>, WaitingInputsError> {
         let mut names: Vec<String> = (self.provider_entries_snapshot().await)
             .into_iter()
@@ -232,12 +228,18 @@ impl HealthRegistry {
             let Some(shared) = shared else {
                 continue;
             };
-            let holds = if clear_all {
-                holds_clear_targets(&shared, channel_id).await
-            } else {
-                holds_waiting_state(&shared, channel_id).await
+            if nothing_kept(&shared, channel_id) {
+                continue;
+            }
+            let provider = &shared.provider;
+            let nothing = match holds {
+                Holds::Unanswered => (unanswered_inputs(&shared, provider, channel_id).await)
+                    .map(|inputs| inputs.is_empty()),
+                Holds::Cancelable => (loaded_waiting_inputs(&shared, provider, channel_id).await)
+                    .map(|inputs| inputs.is_empty()),
+                Holds::ClearTarget => Ok(!holds_clear_targets(&shared, channel_id).await),
             };
-            if holds {
+            if nothing != Ok(true) {
                 holders.push((name, shared));
             }
         }
@@ -255,12 +257,12 @@ impl HealthRegistry {
         provider: Option<&str>,
     ) -> Result<(Option<String>, Vec<WaitingInput>), WaitingInputsError> {
         let runtime = self
-            .waiting_input_runtime(channel_id, provider, false)
+            .waiting_input_runtime(channel_id, provider, Holds::Unanswered)
             .await?;
         let Some((name, shared)) = runtime else {
             return Ok((None, Vec::new()));
         };
-        let inputs = loaded_waiting_inputs(&shared, &shared.provider, channel_id).await;
+        let inputs = unanswered_inputs(&shared, &shared.provider, channel_id).await;
         let inputs = inputs.map_err(WaitingInputsError::Unreadable)?;
         Ok((Some(name), inputs))
     }
@@ -271,9 +273,12 @@ impl HealthRegistry {
         provider: Option<&str>,
         target: Option<QueuedCancelTarget>,
     ) -> Result<WaitingCancelReport, WaitingInputsError> {
-        let clear_all = target.is_none();
+        let holds = match &target {
+            Some(_) => Holds::Cancelable,
+            None => Holds::ClearTarget,
+        };
         let runtime = self
-            .waiting_input_runtime(channel_id, provider, clear_all)
+            .waiting_input_runtime(channel_id, provider, holds)
             .await?;
         let Some((name, shared)) = runtime else {
             return Ok(WaitingCancelReport {

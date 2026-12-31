@@ -269,6 +269,17 @@ impl Owner {
             .collect()
     }
 
+    pub fn sent_awaiting_receipt(&self) -> Vec<(PendingQueueItem, String)> {
+        let head = self.snapshot.head_injection.iter();
+        let head = head.filter(|_| attempted(self) > 0);
+        let held = self.snapshot.retained_inputs.iter();
+        let held = held.filter(|entry| entry.native_held());
+        head.chain(held.map(|entry| &entry.input))
+            .filter_map(|input| Some((input, &input.attempt.as_ref()?.nonce)))
+            .flat_map(|(input, nonce)| input.members().map(|item| (item.clone(), nonce.clone())))
+            .collect()
+    }
+
     pub fn complete_claimed_locally(
         &mut self,
         claimed: (&Front, u64),

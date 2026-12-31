@@ -72,7 +72,11 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
 
     #[cfg(unix)]
     {
-        use crate::services::chat::{Data, actions::tuimode, terminal::relay_e2e::discord_mock};
+        use crate::services::chat::{
+            Data,
+            actions::{channel_settings::SettingOutcome, tuimode},
+            terminal::relay_e2e::discord_mock,
+        };
         use crate::services::cluster::intake_router_hook::{
             IntakeRouterDecision, IntakeRoutingMode, pg_tests::ctx_for_channel, try_route_intake,
         };
@@ -81,7 +85,7 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
         mock.add_thread(thread, parent);
         let (proxy, gateway, server) = discord_mock::start(mock).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
-        let user =
+        let user: poise::serenity_prelude::User =
             serde_json::from_value(discord_mock::discord_user_json(101, "person", false)).unwrap();
         let data = Data {
             shared: shared.clone(),
@@ -107,10 +111,14 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
             .bind(&scope).execute(&pool).await.unwrap();
         let before = saved_mode(thread);
         let replies = std::sync::Mutex::new(Vec::new());
-        tuimode::answer(
+        let outcome = tuimode::answer(
             &data,
-            (&ctx, ChannelId::new(thread), &user),
-            99,
+            (
+                &crate::services::chat::outbound::channel::turn_io(&ctx.http),
+                ChannelId::new(thread),
+                (crate::services::chat::ids::user_id(user.id), &user.name),
+            ),
+            (99, false),
             Some(tuimode::TuiMode::Off),
             async { Ok(()) },
             |reply| {
@@ -120,6 +128,7 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
         )
         .await
         .unwrap();
+        assert!(matches!(outcome, Some(SettingOutcome::Refused)));
         let replies = replies.into_inner().unwrap();
         assert!(
             matches!(replies.as_slice(), [reply] if reply.contains("컴퓨터 `other`가 맡은 채널")),

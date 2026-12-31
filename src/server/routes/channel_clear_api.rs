@@ -98,11 +98,26 @@ pub async fn channel_settings(
     Path(id): Path<String>,
     body: Result<Json<ChannelSetting>, JsonRejection>,
 ) -> Result<Reply, Reply> {
+    let (channel, setting) = channel_request(&id, body)?;
+    apply_setting(&state, channel, Some(setting)).await
+}
+
+pub async fn read_channel_mode(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Reply, Reply> {
+    apply_setting(&state, respond::channel_id(&id)?, None).await
+}
+
+async fn apply_setting(
+    state: &AppState,
+    channel: ChannelId,
+    setting: Option<ChannelSetting>,
+) -> Result<Reply, Reply> {
     if !state.config.cluster.runtime_profile.is_full() {
         return Err(refusal(StatusCode::FORBIDDEN, "Full server required"));
     }
-    let (channel, setting) = channel_request(&id, body)?;
-    let registry = super::channel_registry(&state)?;
+    let registry = super::channel_registry(state)?;
     let result = registry.channel_settings(channel, setting).await;
     let (provider, (outcome, notice)) =
         result.map_err(|error| channel_error(error, "channel has no provider binding"))?;

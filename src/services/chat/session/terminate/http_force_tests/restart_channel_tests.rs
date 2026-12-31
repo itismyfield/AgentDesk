@@ -665,7 +665,11 @@ fn terminal_waits_for_first_input_and_keeps_both_waiting_messages_pg() {
 
 #[test]
 fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
-    use crate::services::chat::actions::{control::clear_audit::failure_reply, while_switching};
+    use crate::services::chat::actions::{
+        api_mode_for_tests, channel_settings::SettingOutcome, control::clear_audit::failure_reply,
+        text_command_match::TuiMode, while_switching,
+    };
+    use crate::services::session_host::terminal_choice::switch_mode;
     let name = "restart_channel_tests::clear_and_an_overlapping_mode_change_explain_the_switch_in_progress";
     let Some((rig, cores, runtime, _root)) = terminal_child(name, None) else {
         return;
@@ -695,6 +699,14 @@ fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
         .await;
         let refusal = "세션 전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.";
         assert_eq!(replies, [refusal, refusal]);
+        let io = turn_io(&Arc::new(serenity::Http::new("")));
+        let data = data(&node);
+        let asked = api_mode_for_tests(&data, io, channel(), TuiMode::Off);
+        let (outcome, notice) = asked.await;
+        assert!(matches!(outcome, SettingOutcome::Deferred), "{notice}");
+        assert!(test_turn::active(shared, channel()).await.is_some());
+        assert!(cores[0].world().sessions[0].live);
+        assert_eq!(switch_mode(CHANNEL), None);
         node.finish().await;
     });
 }

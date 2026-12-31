@@ -2253,7 +2253,7 @@
   },
   {
     "category": "dispatches",
-    "description": "List sessions",
+    "description": "List open sessions. model is the model selected for the session's next answer, so a model change is visible at once; a running answer keeps the model it started with. null means the provider default. Project sessions and sessions on another node report the model recorded at their last turn start.",
     "method": "GET",
     "path": "/api/sessions",
     "subcategory": "sessions"
@@ -4037,7 +4037,7 @@
   },
   {
     "category": "queue",
-    "description": "List the waiting mailbox inputs of a channel: the same inputs the /cancel-queued autocomplete offers (message_id, author_kind user|bot|synthetic, queued_at_ms, source queued|retained). Read-only.",
+    "description": "List the inputs of a channel that no answer has picked up yet. source is queued or retained for the inputs the /cancel-queued autocomplete offers, and sent for an input already handed to the AI whose receipt is not confirmed, for example while the AI waits for delegated work. A sent input cannot be cancelled here. count includes all three. The input of the running turn is not listed. Read-only.",
     "example": {
       "request": {
         "path": {
@@ -4190,7 +4190,36 @@
   },
   {
     "category": "queue",
-    "description": "Set one channel override on the Full server. Send exactly one of model or effort as a string. Use default to remove that override. The channel binding selects the provider, including a thread's parent binding. Only the target channel changes. Discord validation and the same session policy apply, including automatic effort reset for a model change. A running turn is never interrupted. HTTP 200 reports applied, deferred (saved for a later turn or launch), or unchanged. A refusal returns 409 and an unconfirmed save or application returns 500. The notice explains timing or failure. Use this route with agentdesk api POST or the dashboard.",
+    "description": "Read how one channel or thread answers, through the same status /tuimode shows. notice names the current mode and whether it was set here, inherited from the parent channel or is the default. Changes nothing. Full server only.",
+    "example": {
+      "request": {
+        "path": {
+          "id": "1311000000000000002"
+        }
+      },
+      "response": {
+        "channel_id": "1311000000000000002",
+        "notice": "지금 모드: 화면 모드 (부모 채널을 따름).",
+        "outcome": "unchanged",
+        "provider": "claude"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Discord channel or thread ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/settings"
+  },
+  {
+    "category": "queue",
+    "description": "Set one channel override on the Full server. Send exactly one of model, effort or mode as a string. For model and effort, use default to remove that override. mode runs the same checks and switch as /tuimode: on answers through the terminal screen, off through the official protocol, and on-new starts a new Antigravity conversation. An idle mode change can take up to two minutes. While an answer is running, a mode change returns deferred, waits for that answer to end, then switches and posts the result in the channel; a waiting change is dropped by a server restart or replaced by a newer mode request. The channel binding selects the provider, including a thread's parent binding. Only the target channel changes. Discord validation and the same session policy apply, including automatic effort reset for a model change. A running turn is never interrupted. HTTP 200 reports applied, deferred (saved for a later turn or launch), or unchanged. A refusal returns 409 and an unconfirmed save or application returns 500. The notice explains timing or failure. Use this route with agentdesk api POST or the dashboard.",
     "example": {
       "request": {
         "body": {
@@ -4212,7 +4241,7 @@
     "method": "POST",
     "params": {
       "effort": {
-        "description": "Supported effort level or default. Mutually exclusive with model.",
+        "description": "Supported effort level or default. Mutually exclusive with model and mode.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -4223,8 +4252,14 @@
         "required": true,
         "type": "string"
       },
+      "mode": {
+        "description": "on, off or on-new. Mutually exclusive with model and effort. A mode the channel cannot use returns 409 with the reason.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "model": {
-        "description": "Model selector or default. Mutually exclusive with effort.",
+        "description": "Model selector or default. Mutually exclusive with effort and mode.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -6880,7 +6915,7 @@
         "type": "string"
       },
       "recipient": {
-        "description": "Discord user ID the post mentions and takes answers from; must be the owner or in the posting bot's allowed_user_ids. Omitted: the owner",
+        "description": "Discord user ID the post mentions and takes answers from, or {\"dm_only\": \"owner\"} or {\"dm_only\": \"<user ID>\"} to send the request privately by DM. The user must be the owner or in the posting bot's allowed_user_ids, otherwise 403 recipient_not_allowed. Omitted: the owner, in the forum",
         "location": "body",
         "required": false,
         "type": "string"
@@ -7684,6 +7719,27 @@
       }
     },
     "path": "/api/projects/{id}/sync",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "List the roles, actions and models that can be chosen for an unsaved pipeline draft. Saves nothing. Needs a user session or a registered `X-Agent-Id`. An oversized or malformed draft returns pipeline_draft.",
+    "method": "POST",
+    "params": {
+      "definition": {
+        "description": "Pipeline draft being edited.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      },
+      "workspace_id": {
+        "description": "Workspace whose tools are offered.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/pipeline/options",
     "subcategory": "projects"
   },
   {

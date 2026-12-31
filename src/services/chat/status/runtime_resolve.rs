@@ -214,6 +214,31 @@ pub async fn resolve_intake_worker_runtime(
     Ok(IntakeWorkerRuntime { shared, token })
 }
 
+impl HealthRegistry {
+    pub async fn session_model(
+        &self,
+        channel: ChannelId,
+        provider: &str,
+    ) -> Option<Option<String>> {
+        use crate::services::chat::models::launch::resolve_model_for_turn;
+        use crate::services::session_host::surface_policy::project_status;
+        if project_status(channel.get()) != Some(false) {
+            return None;
+        }
+        let provider = ProviderKind::from_str(provider)?;
+        let shared = match self.all_shared_for_provider(&provider).await.as_slice() {
+            [only] => only.clone(),
+            many => {
+                find_direct_channel_shared(many, channel, &provider)
+                    .await
+                    .ok()??
+                    .0
+            }
+        };
+        Some(resolve_model_for_turn(&shared, channel, &provider).await)
+    }
+}
+
 pub(super) async fn find_waiting_channel_shared(
     registry: &HealthRegistry,
     channel_id: ChannelId,
