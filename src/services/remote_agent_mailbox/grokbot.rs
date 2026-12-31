@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::process::{configure_child_process_group, output_within};
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 use store::MAX_REPLY_UTF16;
 use tokio::time;
@@ -49,9 +49,22 @@ async fn invoke(
     question: Option<&Wake>,
     timeout: Duration,
 ) -> Result<Response, WakeResult> {
-    let (mut command, prompt) = invocation(id, agent, question);
+    let (command, prompt) = invocation(id, agent, question);
+    let output = execute(command, prompt, timeout).await?;
+    match output.status.code() {
+        Some(0) => serde_json::from_slice(&output.stdout).map_err(|_| WakeResult::Unknown),
+        Some(2) => Err(WakeResult::Rejected),
+        _ => Err(WakeResult::Unknown),
+    }
+}
+
+async fn execute(
+    mut command: Command,
+    prompt: Option<String>,
+    timeout: Duration,
+) -> Result<Output, WakeResult> {
     configure_child_process_group(&mut command);
-    let output = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         std::thread::scope(|scope| {
             let mut child = command
                 .stdout(Stdio::piped())
@@ -77,12 +90,7 @@ async fn invoke(
         })
     })
     .await
-    .map_err(|_| WakeResult::Unknown)??;
-    match output.status.code() {
-        Some(0) => serde_json::from_slice(&output.stdout).map_err(|_| WakeResult::Unknown),
-        Some(2) => Err(WakeResult::Rejected),
-        _ => Err(WakeResult::Unknown),
-    }
+    .map_err(|_| WakeResult::Unknown)?
 }
 
 async fn send(wake: &Wake, agent: &str) -> WakeResult {
@@ -193,7 +201,126 @@ pub(super) async fn poll(
     };
     tokio::select! {
         () = background => (),
+        () = notices(pool) => (),
         () = poll_agents(pool,mailbox,reads,fallback) => (),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Notice {
+    pub(super) agent: String,
+    pub(super) id: String,
+    pub(super) timestamp_ms: i64,
+    #[serde(flatten)]
+    pub(super) body: Body,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Body {
+    Text(String),
+    Form(Form),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Form {
+    Widget,
+    UserForm,
+}
+
+impl Body {
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Form(Form::Widget) => "선택·확인 양식: 개인 정보가 있어 앱에만 남겼어요",
+            Self::Form(Form::UserForm) => "입력 양식: 개인 정보가 있어 앱에만 남겼어요",
+        }
+    }
+}
+
+pub(super) struct Feed {
+    pub(super) agent: String,
+    pub(super) scope: String,
+    pub(super) target: remote_agents::Publication,
+}
+
+async fn read_notices(feeds: &[Feed]) -> (Vec<Notice>, bool) {
+    let mut command = Command::new("grok");
+    command.args(["notices", "--json"]).stdin(Stdio::null());
+    for feed in feeds {
+        command.args(["--agent", &feed.agent]);
+    }
+    let Ok(output) = execute(command, None, Duration::from_secs(45)).await else {
+        return (Vec::new(), false);
+    };
+    match serde_json::from_slice(&output.stdout) {
+        Ok(notices) => (notices, output.status.success()),
+        Err(_) => (Vec::new(), false),
+    }
+}
+
+pub(super) async fn publish_notices(
+    pool: &PgPool,
+    feeds: &[Feed],
+    starts: &[DateTime<Utc>],
+    notices: &[Notice],
+    handled: &mut HashSet<Uuid>,
+) -> Result<(), Error> {
+    for (feed, start) in feeds.iter().zip(starts) {
+        for notice in notices.iter().filter(|notice| notice.agent == feed.agent) {
+            let text = notice.body.text();
+            let key = format!("{}:{}", feed.scope, notice.id);
+            let id = Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes());
+            if notice.timestamp_ms < start.timestamp_millis()
+                || matches!(text.trim(), "204" | "새 일 없음")
+                || handled.contains(&id)
+            {
+                continue;
+            }
+            match store::publish(pool, &feed.scope, &feed.target, id, text).await {
+                Ok(()) => (),
+                Err(Error::Busy) => break,
+                Err(Error::Storage) => return Err(Error::Storage),
+                Err(_) => tracing::warn!("grokbot notice refused"),
+            }
+            handled.insert(id);
+        }
+    }
+    Ok(())
+}
+
+async fn notices(pool: &PgPool) {
+    let feeds: Vec<_> = remote_agents::grokbot_publications()
+        .into_iter()
+        .map(|(agent, scope, target)| Feed {
+            agent: agent.to_owned(),
+            scope,
+            target,
+        })
+        .collect();
+    let scopes: Vec<_> = feeds.iter().map(|feed| feed.scope.clone()).collect();
+    let mut handled = HashSet::new();
+    let mut failing = false;
+    let mut minute = time::interval(Duration::from_secs(60));
+    minute.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+    loop {
+        minute.tick().await;
+        let failed = match store::publication_starts(pool, &scopes).await {
+            Ok(starts) if starts.is_empty() => return std::future::pending().await,
+            Ok(starts) => {
+                let (notices, complete) = read_notices(&feeds).await;
+                let published =
+                    publish_notices(pool, &feeds, &starts, &notices, &mut handled).await;
+                !complete || published.is_err()
+            }
+            Err(_) => true,
+        };
+        if failed && !failing {
+            tracing::warn!("grokbot notices unavailable");
+        }
+        failing = failed;
     }
 }
 
