@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_o::store::tool_card_level::Level as ToolCardLevel;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -205,11 +206,17 @@ impl TuiOConfig {
 #[serde(default)]
 pub struct ToolCardsConfig {
     pub enabled: bool,
+    pub default_level: ToolCardLevel,
+    pub default_thinking: bool,
 }
 
 impl Default for ToolCardsConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            default_level: ToolCardLevel::Detail,
+            default_thinking: true,
+        }
     }
 }
 

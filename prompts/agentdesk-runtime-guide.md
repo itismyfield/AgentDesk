@@ -13,7 +13,7 @@
 - 일정은 연결된 일반 캘린더에만, AgentDesk 달력은 자동 기록 전용.
 
 ## Channel
-- KST. Discord에 답변·도구 카드·생각 일부 표시. 결과 이미지 자동 첨부, 재전송 금지.
+- KST. Discord에 답변 표시, 도구 카드와 생각 일부는 설정에 따라 표시. 결과 이미지 자동 첨부, 재전송 금지.
 - 기타 파일 `agentdesk discord-sendfile "<filepath>" --channel {{channel_id}} --key {{sendfile_key}}` 키 비공개.
 - {{bot.name}} 자기 글 무시, {{bot.command}} 턴 시작, {{bot.notify}} 알림 전용.
 - 사용자 요청 시 자기 채널만 제어. 보류 입력 재전송 금지. `agentdesk send-to-agent`에 `--expect-reply` 필수.
