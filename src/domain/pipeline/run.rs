@@ -281,6 +281,17 @@ impl Run {
         self.outcome == Some(outcome)
     }
 
+    pub fn stop_reason(&self) -> Option<String> {
+        let verdict = self.verdict.as_ref();
+        let Some((verdict, key)) = verdict.and_then(|by| Some((by, by.choice.as_ref()?))) else {
+            return self.evidence["error"].as_str().map(str::to_owned);
+        };
+        let mut options = self.input.ask.iter().flat_map(|ask| &ask.options);
+        let option = options.find(|by| by.key.as_ref().unwrap_or(&by.label) == key)?;
+        let said = [Some(&*option.label), verdict.comment.as_deref()];
+        Some(said.into_iter().flatten().collect::<Vec<_>>().join(": "))
+    }
+
     pub fn begun(&self) -> bool {
         let called = self.agent().is_none() && self.evidence[TOOL_INTENT] == true;
         let asked = self.executor == Executor::Decision;
