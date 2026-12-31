@@ -241,12 +241,6 @@ pub struct LandingRules {
 }
 
 impl WorkspaceConfig {
-    pub fn landing_for(&self, tool: &str) -> Option<&LandingRules> {
-        self.landing_rules
-            .as_ref()
-            .filter(|rules| rules.tools.contains(tool))
-    }
-
     pub fn tool_hash(&self, name: &str) -> Option<String> {
         let mut tool = serde_json::to_value(self.tools.get(name)?).ok()?;
         tool.as_object_mut()?.remove("params");

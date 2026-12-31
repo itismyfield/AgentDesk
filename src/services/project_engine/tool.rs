@@ -432,7 +432,7 @@ fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Com
 }
 
 fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), String> {
-    let Some(rules) = run.executor.tool().and_then(|tool| by.landing_for(tool)) else {
+    let Some(rules) = run.executor.landing_rules(by) else {
         return Ok(());
     };
     let declared = open.case.spec.input.get("landing_metrics");

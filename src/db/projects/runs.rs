@@ -477,16 +477,13 @@ impl Open {
             if run.state == State::Settled && known.get(&run.id).is_some_and(|old| old.open()) {
                 record_thread_host(conn, run).await?;
             }
-            let hash = self.workspace.as_ref().and_then(|by| tag(by, run));
-            if let Some(hash) = hash.filter(|_| !known.contains_key(&run.id)) {
+            if !known.contains_key(&run.id)
+                && let Some(by) = &self.workspace
+                && let Some(hash) = tag(by, run)
+            {
                 run.evidence[TOOL_HASH] = json!(hash);
                 if self.case.spec.input["landing_metrics"].is_null()
-                    && let Some(tool) = run.executor.tool()
-                    && self
-                        .workspace
-                        .as_ref()
-                        .and_then(|by| by.landing_for(tool))
-                        .is_some()
+                    && run.executor.landing_rules(by).is_some()
                 {
                     run.evidence["landing_metrics"] = json!("unknown");
                 }
