@@ -118,6 +118,8 @@ async fn node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_l
 }
 
 struct RuntimeRoot {
+    #[cfg(unix)]
+    _providers: [crate::config::TestEnvVarGuard; 3],
     _live: crate::config_live_reload::TestLiveGuard,
     root: tempfile::TempDir,
     previous: Option<std::ffi::OsString>,
@@ -136,6 +138,18 @@ impl RuntimeRoot {
         config.data.dir = root.path().join("data");
         crate::config_live_reload::install(config);
         Self {
+            #[cfg(unix)]
+            _providers: [
+                "AGENTDESK_CLAUDE_PATH",
+                "AGENTDESK_CODEX_PATH",
+                "AGENTDESK_AGY_PATH",
+            ]
+            .map(|key| {
+                crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                    key,
+                    std::path::Path::new("/bin/true"),
+                )
+            }),
             _live: live,
             root,
             previous,
@@ -610,11 +624,23 @@ mod movement_tests {
         agy_family(Handback::Forwarded).await;
     }
 
+    #[tokio::test]
+    async fn logged_out_destination_keeps_the_original_agy_family_pg() {
+        agy_family(Handback::LoggedOut).await;
+    }
+
+    #[tokio::test]
+    async fn slow_login_check_leaves_time_for_the_move_pg() {
+        agy_family(Handback::SlowLogin).await;
+    }
+
     enum Handback {
         Local,
         Retired,
         Interrupted,
         Forwarded,
+        LoggedOut,
+        SlowLogin,
     }
 
     async fn agy_family(mode: Handback) {
@@ -956,6 +982,59 @@ mod movement_tests {
                 let report = report.await.unwrap();
                 assert!(report.confirmed(), "{report:?}");
                 drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
+            }
+            if matches!(mode, Handback::LoggedOut | Handback::SlowLogin) {
+                use crate::services::session_forwarding::loopback_seam;
+                use axum::{Json, Router};
+                let io = turn_io(&http);
+                let idle = IdleClear(&io, &shared);
+                let slow = matches!(mode, Handback::SlowLogin);
+                let attempt = async |reply: serde_json::Value, cleared: &mut bool| {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let address = listener.local_addr().unwrap();
+                    let _allow = loopback_seam::allow_loopback_for_test(address);
+                    let mut sender = config.clone();
+                    peer(&mut sender, &pool, B, &format!("http://{address}")).await;
+                    crate::config_live_reload::install(sender);
+
+                    let app = Router::new().fallback(
+                        async move |Json(request): Json<serde_json::Value>| {
+                            assert_eq!(request["provider"], "antigravity");
+                            assert_eq!(request["idle_family"], json!([]));
+                            if slow {
+                                tokio::time::pause();
+                                tokio::time::advance(Duration::from_secs(8)).await;
+                                tokio::time::resume();
+                            }
+                            Json(reply)
+                        },
+                    );
+                    tokio::select! {
+                        done = movement::apply(idle, &pick, next, false, cleared) => done,
+                        error = axum::serve(listener, app) => panic!("{error:?}"),
+                    }
+                };
+                let result = attempt(json!({"logged_in":false}), &mut cleared).await;
+                if slow {
+                    assert!(matches!(result, Ok(WriteOutcome::Applied(_))), "{result:?}");
+                    pool.close().await;
+                    db.drop().await;
+                    return;
+                }
+                let at = result.unwrap_err().downcast::<IdleBlock>().unwrap();
+                assert_eq!(at.reason, "login_required");
+                assert!(!cleared && core.world().sessions.iter().any(|s| s.live));
+                assert!(
+                    channel_node_override(&pool, &provider, child.into())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                let legacy = attempt(json!({}), &mut cleared).await;
+                assert!(matches!(legacy, Ok(WriteOutcome::Applied(_))), "{legacy:?}");
+                pool.close().await;
+                db.drop().await;
+                return;
             }
             let result = movement::apply(
                 IdleClear(&turn_io(&http), &shared),
@@ -2099,6 +2178,33 @@ mod movement_tests {
         ready(NODE, boot_id()).await;
         ready(B, boot_id()).await;
         let _listener = pg_wakeup::listening_for_tests(&pool).await;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cli = _root.root.path().join("claude");
+            let script = "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.6.4 && exit 0\n[ \"$*\" = 'auth status' ] && exit 1\nexit 2\n";
+            std::fs::write(&cli, script).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let _cli =
+                TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &cli);
+            assert_eq!(rejection(move_back().await.unwrap_err()), "login_required");
+            let destination = "desk-c";
+            ready(destination, boot_id()).await;
+            let receive = async {
+                let mut wake = pg_wakeup::subscribe(&pool, Topic::ChannelControl);
+                tokio::time::timeout(Duration::from_secs(5), wake.changed())
+                    .await
+                    .unwrap();
+                consume(&pool, &registry, destination, TOKEN, "claude")
+                    .await
+                    .unwrap();
+            };
+            let mut cleared = false;
+            let select = movement::apply(idle, &pick, Some(destination), true, &mut cleared);
+            let ((), result) = tokio::join!(biased; receive, select);
+            assert_eq!(rejection(result.unwrap_err()), "login_required");
+            assert!(!cleared);
+            placement(&pool, &pick, parent, B).await;
+        }
         let serve = async |restart: Option<&str>| {
             let mut wake = pg_wakeup::subscribe(&pool, Topic::ChannelControl);
             tokio::time::timeout(Duration::from_secs(5), wake.changed())

@@ -13,7 +13,7 @@
 | NewPost | `turn_orchestrator/queued_head/v2/source_admission.rs:737,813`, `turn_orchestrator/queued_head/v2.rs:577,638` | 새 접수로 순번이 바뀌면 앞 글부터 다시 시도한다. 뒤 글을 앞 글에 합치지 않는다. |
 | Prompt | `cluster/intake_router_hook/owner_record/input_start.rs:55`, `agy_acp/relay/recorded_turn.rs:727,1402`, `chat/answer/agy/producer.rs:1474`, `cluster/intake_router_hook/owner_record/output.rs:35,133` | 공식 통신은 전송 직전에 소유 세대와 원문을 다시 확인하고 미시작 증거를 없앤다. 이후 전송이 불확실하면 이관을 막는다. |
 | Finish | `chat/answer/agy/replay.rs:550`, `chat/answer/agy/plan.rs:77`, `chat/session/idle_cleanup.rs:463` | 전달 종료와 완료 답변의 복원 가능성을 검사한다. |
-| Check | `chat/actions/move_node.rs:129,251,281,335,449`, `turn_orchestrator/queued_head/v2.rs:538` | 첫 데이터베이스 요청 전에 부모의 접수를 잠근다. 스레드 중 독립된 접수 경로는 해당 소유권을 잠그기 전에 추가로 잠근다. 앞 글의 실행 권한이 없는지, 미시작 영수증의 원문·출처·소유 세대가 맞는지 읽어서 대조한다. |
+| Check | `chat/actions/move_node.rs:582-635`, `turn_orchestrator/queued_head/v2.rs:538` | 선택한 컴퓨터에서 AI 로그인이 필요하다고 확인되면 접수를 잠그거나 대화를 종료하지 않고 AI 이름을 표시한다. 로그인됐거나 확인할 수 없으면 부모의 접수를 잠근다. 스레드 중 독립된 접수 경로는 해당 소유권을 잠그기 전에 추가로 잠근다. 앞 글의 실행 권한이 없는지, 미시작 영수증의 원문·출처·소유 세대가 맞는지 읽어서 대조한다. |
 | Confirm | `chat/actions/move_node.rs:226`, `chat/actions/control.rs:274,369`, `chat/actions/control/native/settlement.rs:668,729`, `turn_orchestrator/queued_head/v2/clear.rs:360`, `chat/session/idle_cleanup.rs:383` | 모든 대상의 전달과 실행 종료를 확인한다. 대화 비우기의 취소 대상에서 대기 원문과 이미 안내한 보관 기록을 빼고 비우기 뒤에도 대기열이 같은지 확인한다. |
 | Return | `chat/actions/move_node.rs:501-553`, `cluster/intake_router_hook/owner_record/plan.rs:186`, `src/db/channel_home_preferences.rs:56` | 부모·스레드의 종료 증거를 대조한다. 이전 세대의 미전송 글과 새 소유자·배정을 같은 트랜잭션으로 확정한다. 접수 완료 행 중 이전 컴퓨터가 실제 대기열에서 대조한 전달 번호만 다시 배정한다. 검증된 행이 하나라도 빠지면 트랜잭션을 취소한다. |
 | Release | `chat/actions/move_node.rs:147,157,192,554`, `turn_orchestrator/queued_head/v2.rs:551` | 로컬은 커밋 뒤, 원격은 호출자의 소유권 잠금이 풀리고 같은 배정 요청의 커밋을 읽은 뒤 이전 사본을 놓는다. 다음 배정으로 요청 번호가 바뀌었으면 각 전달 번호의 소유 세대가 실제로 전진했는지 확인한다. 저장소 조회가 실패하면 250밀리초 뒤에 다시 확인하고, 또 실패하면 750밀리초 뒤에 마지막으로 확인한다. 커밋 증거가 없거나 대기열이 바뀌었으면 삭제하지 않는다. |
@@ -26,7 +26,8 @@
 
 | 진입점 | 경로와 역할 |
 |---|---|
-| 명시 선택·자동 선택 | `discord/connect/gateway_runtime.rs:263` → `discord/commands/node.rs:82,155` → `chat/actions/node/choice.rs:173` → `chat/actions/move_node.rs:431`. 기본 컴퓨터, 온라인 상태, 명령 수신 가능 여부를 확인한다. |
+| 명시 선택·자동 선택 | `discord/connect/gateway_runtime.rs:263` → `discord/commands/node.rs:91,170-246` → `chat/actions/node/choice.rs:173` → `chat/actions/move_node.rs:582`. 기본 컴퓨터, 온라인 상태, 명령 수신 가능 여부를 확인한다. |
+| 로그인 확인 | `chat/actions/channel_control.rs:39-106,153-166`, `chat/actions/channel_control/receiver.rs:27-43`, `platform/binary_resolver.rs:1231-1257`. 대상 컴퓨터가 기존 로그인 명령을 실행한다. 원격이면 HTTP 또는 윈도우 채널 제어로 빈 목록을 보낸다. 구판은 이 목록으로 대화를 종료할 수 없다. 종료값 1이면 이동을 거절한다. 대상의 확인은 4초, 원격 요청은 7초까지 기다린다. 응답에 로그인 값이 없거나 시간이 지나면 기존 이동 절차를 따른다. |
 | 부모와 스레드 | `chat/actions/move_node.rs:51,129,449`, `chat/state/parts.rs:247`, `tui_o/channel_policy/children.rs:489`, `chat/input/dispatch/writer_hold.rs:16`. 부모와 같은 접수 잠금을 쓰는 스레드는 중복을 제거하고 독립된 잠금도 함께 잡는다. |
 | 원격 수신 | `session_forwarding.rs:307,610`, `src/server/routes/channel_clear_api.rs:45,78`, `chat/actions/move_node.rs:370,192,417-425`. 송신자·수신자와 가족 구성을 재검사한다. 대기 글을 가진 수신자는 배정 요청 번호가 없으면 거절한다. 성공 응답은 기존 본문과 채널별 전달 번호를 담은 x-agentdesk-node-deliveries 헤더를 보낸다. 구판은 대기 글이 있으면 거절하므로 헤더 없는 성공 응답은 빈 목록으로 처리한다. 이 경우 접수가 완료된 행은 옮기지 않는다. 헤더가 중복되거나 해석할 수 없으면 이전을 확정하지 않는다. |
 | hc·rex와 공식 통신 | `chat/actions/control/native/settlement.rs:404,444,729`, `chat/actions/control.rs:274,369`. 화면은 실행과 창을 확인하고 기록형 실행은 두 경로 모두 전달 완료와 릴레이 종료를 확인한다. |
@@ -36,4 +37,4 @@
 
 ## 검증 경계
 
-두 글과 첫 글 취소, 소유권 이전 한 번, 최대 한 번의 재시작을 탐색한다. Ordered는 순서·중복·유실·취소 글의 재등장, Fenced는 전송 중 이동과 증거 없는 이전, Once는 인증 안내 횟수, Preserved는 이전 확정 전의 접수 상태와 안내 기록 보존을 검사한다. Refuse, Timeout, Restart는 진행 중인 확인을 포기할 수 있다. AdvancePending과 이전 사본 해제는 커밋 뒤 어느 순서로도 진행할 수 있다. proof는 고정하며 새 컴퓨터는 로그인됐다고 가정한다. 실제 게시 실패, 커밋 직후 이전 컴퓨터가 꺼졌을 때 사본 삭제 시점, 최종 도착 시한은 모델의 증명 범위 밖이다.
+두 글과 첫 글 취소, 소유권 이전 한 번, 최대 한 번의 재시작을 탐색한다. Ordered는 순서·중복·유실·취소 글의 재등장, Fenced는 전송 중 이동과 증거 없는 이전, Once는 인증 안내 횟수, Preserved는 이전 확정 전의 접수 상태와 안내 기록 보존을 검사한다. Refuse, Timeout, Restart는 진행 중인 확인을 포기할 수 있다. AdvancePending과 이전 사본 해제는 커밋 뒤 어느 순서로도 진행할 수 있다. proof는 고정한다. Check마다 대상 컴퓨터의 로그인 상태를 다시 선택한다. 로그인이 필요하면 Fenced가 기존 소유자와 열린 접수 상태를 확인한다. 확인할 수 없으면 이전 후 로그인 여부를 두 경우 모두 탐색한다. 실제 게시 실패, 커밋 직후 이전 컴퓨터가 꺼졌을 때 사본 삭제 시점, 최종 도착 시한은 모델의 증명 범위 밖이다.

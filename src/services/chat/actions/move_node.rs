@@ -516,10 +516,7 @@ async fn clear(
     pick: &NodePickerPending,
 ) -> IdleResult {
     let shared = runtime.1;
-    let local = crate::config::session_hosts::local_node().unwrap_or_else(
-        crate::services::cluster::node_registry::resolve_self_instance_id_without_config,
-    );
-    if old == local {
+    if old == channel_control::local_node() {
         return targets.run(runtime, &pick.owner.to_string()).await;
     }
     let channel = pick.target_channel_id;
@@ -603,6 +600,18 @@ pub async fn apply(
             blocked("agy_registration")
         );
     }
+    let default = default_home(parent).context("home unknown")?;
+    let target = next.unwrap_or(&default);
+    let login = channel_control::destination_login(
+        pool,
+        &shared.token_hash,
+        target,
+        &shared.provider,
+        pick.target_channel_id,
+        pick.operation,
+    )
+    .await;
+    ensure!(login != Some(false), blocked("login_required"));
     let mut targets = IdleTargets::default();
     targets.lock(runtime, &[parent])?;
     let mut tx = pool.begin().await?;
@@ -618,8 +627,10 @@ pub async fn apply(
     if home.as_ref().map_or(0, |h| h.revision) != pick.revision {
         return Ok(WriteOutcome::Conflict(home));
     }
-    let default = default_home(parent).context("home unknown")?;
-    let target = next.unwrap_or(&default);
+    ensure!(
+        default_home(parent).as_ref() == Some(&default),
+        blocked("home")
+    );
     let old = owner
         .as_ref()
         .map(|o| o.owner_instance_id.as_str())
