@@ -62,6 +62,31 @@ fn policy_host(channel: u64, provider: &ProviderKind) -> Option<HostKind> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unavailable_terminal_preserves_its_screen_and_restores_other_channels() {
+    for (provider, channel) in PROVIDERS.into_iter().zip(12_551_601..) {
+        let host = HostKind::HerdrCore;
+        let rig = Rig::start(host, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()));
+        let other = channel + 10;
+        for id in [channel, other] {
+            change_surface(&rig.pool, id, |s| s.mode = Some(Mode::Stream))
+                .await
+                .unwrap();
+        }
+        rig.core(host).reachable(false);
+        assert!(!matches!(
+            super::super::registry::execution_ended(&rig.record()).await,
+            Ok(Some(_))
+        ));
+        restore_choices(&rig.pool).await.unwrap();
+        assert_eq!(mode(&provider, other), Ok(Mode::Stream));
+        assert_eq!(mode(&provider, channel), Ok(Mode::Tui));
+        rig.core(host).reachable(true);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn red_terminal_switch_indeterminate_recovery_and_minimal_failure() {
     for (provider, channel) in PROVIDERS.into_iter().zip(7_583_301..) {
         let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;

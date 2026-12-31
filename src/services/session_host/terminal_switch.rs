@@ -130,12 +130,9 @@ async fn live_sessions(
             && let Some(host) = host_of(&r)
             && let Ok(id) = r.owner.channel_id.parse()
             && only.is_none_or(|ch| id == ch)
+            && !matches!(super::registry::execution_ended(&r).await, Ok(Some(true)))
         {
-            match super::registry::execution_ended(&r).await {
-                Ok(Some(false)) => live.push((id, host, r)),
-                Ok(Some(true)) => (),
-                _ => return Err(format!("cannot confirm live execution for {id}")),
-            }
+            live.push((id, host, r));
         }
     }
     Ok(live)
