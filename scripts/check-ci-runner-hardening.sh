@@ -41,7 +41,7 @@ verify_helper_hash scripts/ci/reuse_pr_sweep.py df4e0cc36fb7a81282fb64b59a2a4e8f
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 1a787fdae9c352db20f46edb4d602bce341634fe8c29a6842967f0a4c495864b || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb b2702bd22c7e652221438bba0a95a22895df74a17f560c97251a53d1402eaf98 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb b923b9b4b974b302e2692540f3f1b94aa9867de73b272340204b8609cea145a9 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh cf38cf8f298501870089a816ff90701ad7f1ba36877788653a16c8db8bcf2906 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py fbaa5f48bc22a18a8f3fd95802712ce98011eed040eb1b86518a98e09d75b1b5 || exit 1
@@ -717,7 +717,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "c051dea899f443973cc6c089b8b6ec88d3b08dba785b2e206746567754dd54ed",
+    "job_sha256" => "d5d88261b273a11192f7c37220513a78ee9283b42553fd6561b9fff451996441",
     "cargo_steps" => {
       "cargo check" => {
         "commands" => ["cargo check --workspace --all-targets"],
@@ -731,11 +731,11 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "9881cc227503570c46a203f52e8a63a3f6f2f4517bc63a8a8c0b445c5a024795",
+    "job_sha256" => "579332511dac32b6a64428569d8b5a84d2cb5c74cbbac3b83a70b36034dbcc8e",
     "cargo_steps" => {
       "Writer namespace exact Windows targets" => {
         "commands" => ["./scripts/ci/run-writer-namespace-windows-targets.sh"],
-        "timeout_minutes" => 60,
+        "timeout_minutes" => 50,
         "if_condition" => "runner.os == 'Windows'",
       },
       "Compare Windows Rust test sources with the nextest list" => {
@@ -756,8 +756,8 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => %w[changes rust_build],
     "if" => built_gate,
     "runs_on" => "ubuntu-24.04",
-    "job_timeout_minutes" => 50,
-    "job_sha256" => "95bc2efbdd8136f926a92c8f388fb5684a9d7070ef40430f505415117395bbc7",
+    "job_timeout_minutes" => 45,
+    "job_sha256" => "f3b50c76e6b7ccf539721d4aed1556535b3e034d31ba34ee0a52e4db36ceeed5",
     "cargo_steps" => {
       "Verify archive and plan" => {
         "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker 0 --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-0.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -783,8 +783,8 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(relay_gate),
     "runs_on" => "ubuntu-24.04",
-    "job_sha256" => "debe5390204f9776d82aaaef42f1d2ade1296d22fd975178729760e65bdc4e69",
-    "job_timeout_minutes" => 80,
+    "job_sha256" => "c624600d894b01d3176e892bfac17a68919f20d7659d17ac54dfd07dd0081ec7",
+    "job_timeout_minutes" => 50,
     "cargo_steps" => {
       "Fetch Cargo dependencies" => {
         "commands" => ["cargo fetch --locked"],
@@ -792,7 +792,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
       },
       "Require relay-authority mutations to be killed" => {
         "commands" => ["bash scripts/run_relay_authority_mutations.sh"],
-        "timeout_minutes" => 75,
+        "timeout_minutes" => 35,
       },
     },
   },
