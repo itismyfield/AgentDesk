@@ -878,6 +878,12 @@ async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
     for id in ["chosen", "expired", "closed"] {
         let path = format!("/projects/code/items/{id}");
         let item = world.site.get(&path).await["item"].take();
+        let why = match id {
+            "chosen" => "중단",
+            "expired" => "결정 기한이 지났어요.",
+            _ => "고르지 않고 닫았어요.",
+        };
+        assert_eq!(item["status_reason"]["stopped"], why, "{id}");
         if id == "chosen" {
             assert!(item["waiting"].is_null());
             assert_eq!(item["phases"][0]["kind"], "user_stopped");
@@ -3796,6 +3802,9 @@ async fn idle_guard_pending_deadline_survives_stop_and_resume_pg() {
     assert!(request.context.contains("정규 공개") && !request.context.contains("since"));
     world.decide(&run, Some("stop")).await;
     idle_tick(&world).await;
+    let stopped = world.site.get(path).await["item"].take();
+    assert_eq!(stopped["status"], "failed");
+    assert_eq!(stopped["status_reason"]["stopped"], "중단");
     world
         .site
         .done(
@@ -3804,6 +3813,8 @@ async fn idle_guard_pending_deadline_survives_stop_and_resume_pg() {
             json!({"action":"reopen","reason":"다시 확인"}),
         )
         .await;
+    let reopened = world.site.get(path).await["item"].take();
+    assert!(reopened["status_reason"]["stopped"].is_null());
     idle_tick(&world).await;
     idle_tick(&world).await;
     let reopened = world.turn().await;

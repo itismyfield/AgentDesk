@@ -486,9 +486,11 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/session_choice.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/project_engine/planner.rs`
+- `src/services/tui_o/store/agy_delivery.rs`
 - `src/services/tui_o/store/ledger.rs`
 - `src/services/tui_o/writer/deliver.rs`
 - `src/services/tui_o/writer/input_facts.rs`
+- `src/services/tui_o/writer/pieces.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/turn_orchestrator.rs`

@@ -8,6 +8,7 @@ from itertools import chain
 from pathlib import Path
 
 COMMAND = "cargo clippy --workspace --all-targets --features adk-base/test-support -- -W clippy::all"
+TRANSPORT_COMMAND = COMMAND.replace(" -- -W", " --message-format=json -- -W")
 
 
 def measure(text):
@@ -59,7 +60,7 @@ def main():
     args = parser.parse_args()
     report = dict(valid=False, diff_gate="FAIL", sha=os.getenv("GITHUB_SHA"), runner=os.getenv("RUNNER_OS"),
                   source="ci-pr lint" if os.getenv("GITHUB_EVENT_NAME") == "pull_request" else "ci-main lint", command=COMMAND,
-                  transport_command=COMMAND.replace(" -- -W", " --message-format=json -- -W"))
+                  transport_command=TRANSPORT_COMMAND)
     try:
         report.update(toolchain())
         if __package__:
