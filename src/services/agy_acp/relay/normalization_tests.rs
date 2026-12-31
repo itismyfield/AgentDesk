@@ -1501,7 +1501,9 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     log.append(&[status(json!(null)), chunk("agent_message_chunk", "later")]);
     let mut replay = super::output::Segments::open(&log.relay.dir, &log.relay.header).unwrap();
     replay.advance(false).unwrap();
-    let resumed = footer(&replay.current.unwrap().output, None, five);
+    let segment = replay.current.unwrap();
+    assert!(segment.accepted_ms.is_some());
+    let resumed = footer(&segment.output, None, five);
     assert!(
         resumed.contains("\n-# 7d 24% (") && !resumed.contains("Fable"),
         "{resumed}"

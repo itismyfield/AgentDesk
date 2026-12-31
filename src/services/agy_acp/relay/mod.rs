@@ -198,16 +198,17 @@ impl State {
                 update["sessionUpdate"] == "tool_call_update"
                     && super::wire::tool_open(false, update["status"].as_str()) == Some(false)
             });
+        let kind = update.and_then(|u| u["sessionUpdate"].as_str());
+        let tool = tool_ended || kind == Some("tool_call");
         let observed_ms = (matches!(record, Record::Accepted { .. })
-            || tool_ended
-            || update.is_some_and(|update| {
-                update["sessionUpdate"] == "tool_call"
-                    || self.idle.dialect() == super::dialect::Dialect::Codex
-                        && update["sessionUpdate"] == "subagent_update"
-            }))
+            || tool
+            || kind == Some("subagent_update")
+                && self.idle.dialect() == super::dialect::Dialect::Codex
+            || matches!(kind, Some("agent_message_chunk" | "agent_thought_chunk"))
+                && !self.idle.has_open_prompt())
         .then(|| chrono::Utc::now().timestamp_millis());
         if agy
-            && observed_ms.is_some()
+            && tool
             && let Record::Inbound { tool_images, .. } = &mut record
             && let Some(frame) = &frame
         {

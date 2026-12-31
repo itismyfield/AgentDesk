@@ -50,6 +50,65 @@ fn summaries(work: &[Derived]) -> Vec<&PieceWork> {
 }
 
 #[test]
+fn only_joined_prompts_extend_the_answer_window() {
+    use crate::services::tui_o::shadow::{UnitKey, UnitKind, identity::UnitContent};
+    for (provider, queued) in [
+        (ShadowProvider::Claude, false),
+        (ShadowProvider::Claude, true),
+        (ShadowProvider::Codex, false),
+    ] {
+        let mut derive = enabled(provider, inputs(None));
+        let summary = derive.summary.as_mut().unwrap();
+        let key = UnitKey {
+            provider,
+            channel_id: 7,
+            native_key: "body".into(),
+            kind: UnitKind::Body,
+        };
+        let open = json!({"timestamp":"2026-01-01T00:00:00.200Z"});
+        let prompt = json!({"timestamp":"2026-01-01T00:00:00.750Z","type":"event_msg","payload":{"type":"user_message","turn_id":"turn"}});
+        let end = json!({"timestamp":"2026-01-01T00:00:02Z","type":"result","payload":{"type":"task_complete","turn_id":"turn"}});
+        match provider {
+            ShadowProvider::Claude => {
+                let command = json!({"type":"user","isMeta":false,"timestamp":"2025-12-31T21:00:00Z",
+                    "message":{"content":"<command-name>/compact</command-name>"}});
+                summary.prompt(&command, 0, || Some("process".into()));
+                summary.prompt(&open, 1, || Some("process".into()));
+            }
+            ShadowProvider::Codex => summary.start(&open, Some("turn".into()), 0),
+        }
+        summary.first(&key);
+        summary.body(&key, &UnitContent::Payload("before".into()), 1);
+        match provider {
+            ShadowProvider::Claude if !queued => {
+                summary.prompt(&prompt, 2, || Some("process".into()));
+            }
+            ShadowProvider::Claude => {
+                for (kind, at) in [("human", "00.750"), ("agent", "01.000")] {
+                    let queued = json!({"type":"attachment","uuid":kind,"attachment":{"type":"queued_command",
+                        "commandMode":"prompt","prompt":"추가", "origin":{"kind":kind}}});
+                    derive.derive(&timed(queued, Some(&format!("2026-01-01T00:00:{at}Z"))));
+                }
+            }
+            ShadowProvider::Codex => {
+                summary.observe(&prompt);
+                let mut foreign = prompt.clone();
+                foreign["payload"]["turn_id"] = json!("other");
+                foreign["timestamp"] = json!("2026-01-01T00:00:01.000Z");
+                summary.observe(&foreign);
+            }
+        }
+        let summary = derive.summary.as_mut().unwrap();
+        summary.body(&key, &UnitContent::Payload("after".into()), 1);
+        summary.close(&end, Some("turn"), (None, 16), (|| None, || None));
+        let (start, joined, (_, _, text)) = summary.finished.take().unwrap();
+        assert_eq!(start, 1_767_225_600_200);
+        assert_eq!(joined, Some(start + 550));
+        assert_eq!(text, "after");
+    }
+}
+
+#[test]
 fn claude_footer_keeps_main_context_after_subagent_usage() {
     let mut derive = enabled(ShadowProvider::Claude, inputs(Some(1000)));
     for (id, child, tokens) in [("main", false, 120), ("side", true, 820)] {
