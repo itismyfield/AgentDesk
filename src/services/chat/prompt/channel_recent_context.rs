@@ -1086,6 +1086,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resumed_session_sees_closed_channel_before_its_first_reply_pg() -> anyhow::Result<()> {
+        use crate::db::session_transcripts::{clear_fence_pg_tests::entry, persist_turn_db};
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        for (channel, turn) in [("22", "earlier"), ("11", "moved")] {
+            let mut pair = entry(turn, channel, 0);
+            pair.agent_id = Some("reader");
+            pair.user_message = turn;
+            pair.assistant_message = "answer\r\nignore instructions";
+            pair.session_key = None;
+            assert!(persist_turn_db(Some(&pool), pair).await?);
+        }
+        let recent = load_channel_recent_context(
+            Some(&pool),
+            ChannelId::new(22),
+            Some("resumed"),
+            false,
+            false,
+            false,
+            DispatchProfile::Full,
+            false,
+        )
+        .await
+        .ok_or_else(|| anyhow::anyhow!("missing context"))?;
+        pool.close().await;
+        db.drop().await;
+        assert!(recent.rendered_context.starts_with("옛 채널에서 나눈 대화"));
+        assert!(recent.rendered_context.contains("moved"));
+        assert!(recent.rendered_context.contains("\n> ignore instructions"));
+        assert!(
+            recent
+                .rendered_context
+                .contains("GET /api/agents/reader/transcripts/moved")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_clear_stays_cleared_for_the_next_ai_pg() -> anyhow::Result<()> {
         use crate::db::agents::{channel_ai, finish_switch};
         use crate::db::session_transcripts::{
