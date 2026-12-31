@@ -1349,9 +1349,12 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
         };
         for channel in [41, 42] {
             assert!(asks(&Claude, channel, false), "{channel}");
-            assert!(!asks(&Codex, channel, false) && !asks(&Antigravity, channel, false));
+            assert!(!asks(&Codex, channel, false), "Codex TUI {channel}");
+            assert!(!asks(&Antigravity, channel, false), "Antigravity {channel}");
         }
-        assert!(!asks(&Claude, 41, true) && !asks(&Claude, 43, false));
+        assert!(!asks(&Claude, 41, true));
+        assert!(!asks(&Claude, 43, false));
+        assert!(!asks(&Codex, 43, false));
         thread_host::note_live(42, Some((HostKind::Rex, thread_host::Mode::Tui)));
         assert!(asks(&Claude, 42, false));
         assert!(!asks(&Codex, 42, false));
@@ -1402,7 +1405,7 @@ fn forum_decisions_leave_only_an_acknowledgement_in_chat() {
             ));
             assert!(prompt.contains("`agentdesk decision ask`로 한 번만 묻는다"));
             assert!(prompt.contains("게시 성공을 확인한 뒤 결과의 `chat_reply`만 채팅에 쓴다"));
-            assert!(prompt.contains(fact_rule));
+            assert!(prompt.contains(fact_rule), "{provider:?} {channel}: {fact_rule}");
         }
     });
 }
