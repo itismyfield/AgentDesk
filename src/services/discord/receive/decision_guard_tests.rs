@@ -124,7 +124,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         return;
     }
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    route_tests::current_thread().block_on(async {
+    route_tests::current_thread().block_on(Box::pin(async {
         let database = TestPostgresDb::create().await;
         let pool = database.connect_and_migrate().await;
         let (_, gateway_url, gateway) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
@@ -521,8 +521,11 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         delivery.init_bot_tokens().await;
         crate::config_live_reload::install(rebound.clone());
         publish_runtime_registry(&delivery);
+        let drain = async |owner: &str| {
+            Box::pin(crate::server::outbox_worker::drain_message_outbox_once(&outbox_pool,&delivery,owner)).await;
+        };
         for owner in ["initial","successor"] {
-            crate::server::outbox_worker::drain_message_outbox_once(&outbox_pool,&delivery,owner).await;
+            drain(owner).await;
         }
         rebound.discord.bots.remove("answer_a");
         let unavailable = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -582,7 +585,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         interrupted(&pool,&delivery,"missing-history").await;
         assert_eq!(posts.lock().unwrap().len(),7);
         expose.store(true,std::sync::atomic::Ordering::SeqCst);
-        crate::server::outbox_worker::drain_message_outbox_once(&outbox_pool,&delivery,"restored").await;
+        drain("restored").await;
         {
             use crate::domain::outbound::alert_origin::{strip_operational_alert_origin,encode_origin_marker};
             let posts=posts.lock().unwrap();
@@ -611,13 +614,12 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let large = "😀".repeat(4000);
         let held=uuid::Uuid::new_v4();
         assert_eq!(publish(held,&large).send().await.unwrap().status(),StatusCode::NO_CONTENT);
-        use crate::server::outbox_worker::drain_message_outbox_once as drain;
         expose.store(false,SeqCst);
         crate::server::mailbox_fixture::stop_before_post(&pool).await;
         sqlx::query("UPDATE remote_agent_delivery_batches SET started_at=now()-interval '121 seconds' WHERE publication_id=$1")
             .bind(held).execute(&pool).await.unwrap();
         for _ in 0..5 {
-            drain(&outbox_pool,&delivery,"past-window").await;
+            drain("past-window").await;
             sqlx::query("UPDATE message_outbox SET next_attempt_at=now() WHERE status='pending'")
                 .execute(&pool).await.unwrap();
         }
@@ -632,7 +634,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         refuse.store(false,SeqCst);
         lose_ack.store(true,SeqCst);
         interrupted(&pool,&delivery,"ack-lost-on-retry").await;
-        drain(&outbox_pool,&delivery,"short-restart").await;
+        drain("short-restart").await;
         let recovered:Vec<String>=sqlx::query_scalar("SELECT content FROM message_outbox WHERE reason_code='remote_agent.publish' AND status='sent' AND content='recover after refusal'")
             .fetch_all(&pool).await.unwrap();
         let visible=posts.lock().unwrap().iter().filter(|p|p["content"].as_str().unwrap().contains("recover after refusal")).count();
@@ -670,11 +672,8 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let answer_pull = async |request, kind, text: &str| {
             assert_eq!(client.post(format!("http://{reply_address}/replies")).json(&json!({"request_id":request,"kind":kind,"service":"demo-pull","text":text})).send().await.unwrap().status(),StatusCode::NO_CONTENT);
         };
-        let pull_drain = async || {
-            crate::server::outbox_worker::drain_message_outbox_once(&outbox_pool,&delivery,"pull-display").await;
-        };
         let request=pull_request(100,"pickup one").await;
-        pull_drain().await;
+        drain("pull-display").await;
         let receipt=pull.get()+1000;
         {
             let ops=pull_ops.lock().unwrap();
@@ -687,14 +686,14 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         for _ in 0..2 {
             answer_pull(request,"pickle_progress","pickup confirmed").await;
         }
-        pull_drain().await;
+        drain("pull-display").await;
         {
             let ops=pull_ops.lock().unwrap();
             assert_eq!(ops.iter().filter(|(method,_,_)|method=="POST").count(),1);
             assert!(ops.iter().any(|(method,path,body)|method=="PATCH" && path.ends_with(&receipt.to_string()) && body["content"].as_str().unwrap().contains("가져갔어요")));
         }
         answer_pull(request,"pickle_final","first answer").await;
-        pull_drain().await;
+        drain("pull-display").await;
         {
             let ops=pull_ops.lock().unwrap();
             assert_eq!(ops.iter().filter(|(method,_,_)|method=="POST").count(),2);
@@ -702,8 +701,8 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         }
         let raced=pull_request(101,"pickup two").await;
         answer_pull(raced,"pickle_final","second answer").await;
-        pull_drain().await;
-        pull_drain().await;
+        drain("pull-display").await;
+        drain("pull-display").await;
         {
             let ops=pull_ops.lock().unwrap();
             assert_eq!(ops.iter().filter(|(method,_,_)|method=="POST").count(),3);
@@ -739,6 +738,6 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         gateway.abort();
         pool.close().await;
         database.drop().await;
-    });
+    }));
     drop(root);
 }
