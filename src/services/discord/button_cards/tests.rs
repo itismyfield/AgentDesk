@@ -1129,14 +1129,21 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
 #[cfg(unix)]
 #[tokio::test]
 async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_restart_pg() {
+    resend_after_restart("claude").await;
+    resend_after_restart("codex").await;
+}
+
+#[cfg(unix)]
+async fn resend_after_restart(default_provider: &str) {
     use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
     use poise::serenity_prelude::Permissions;
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _guard = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let mut config = crate::config::Config::default();
-    config.agents =
-        serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: '41'}]")
-            .unwrap();
+    config.agents = serde_yaml::from_str(&format!(
+        "[{{id: relay, name: Relay, provider: {default_provider}, channel: '41'}}]"
+    ))
+    .unwrap();
     crate::config_live_reload::install(config);
     let mut f = fixture().await;
     let _rest = test_rest::install(f.http.clone());
@@ -1267,6 +1274,7 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     let sent = f.mock.lock().unwrap().inputs.clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["channel_id"], "42");
+    assert_eq!(sent[0]["provider"], "claude");
     assert_eq!(sent[0]["text"], format!("{file}\n\nreply to 456\n\n{text}"));
     let done = f.mock.lock().unwrap().edits.last().unwrap().clone();
     assert!(done.to_string().contains("다시 보냈어요") && buttons(&done).is_empty());

@@ -50,9 +50,7 @@ pub async fn pending_continuation(pool: &PgPool, channel: u64, message: u64) -> 
         interaction: None,
         automatic: Some((message - 1, token.clone(), notice.clone())),
     };
-    let accepted = accept(pool, trigger, "claude", None, bound(&ProviderKind::Claude))
-        .await
-        .unwrap();
+    let accepted = accept(pool, trigger, "claude", None, bound).await.unwrap();
     assert_eq!(accepted.as_deref(), Some(token.as_str()));
     let card = pending_payload(pool, &token).await;
     assert_eq!(card["notice"], notice);

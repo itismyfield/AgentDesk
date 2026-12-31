@@ -665,7 +665,10 @@ async fn expect_relay_start(world: &World, item: &Value, child: u64, root: &Path
     let (parent, direct) = tokio::task::spawn_blocking(move || {
         use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};
         let parent = cutover::writer_policy_channel(child);
-        let direct = matches!(recorded_seat(child, parent), Some(RecordedSeat::Direct));
+        let direct = matches!(
+            recorded_seat(child, parent, "claude"),
+            Some(RecordedSeat::Direct)
+        );
         (parent, direct)
     })
     .await

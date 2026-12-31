@@ -710,6 +710,7 @@ async fn refresh<G>(
 ) -> Result<bool> {
     let Some(old) = boot() else { return Ok(false) };
     let mut next = BootChannels::validate(config)?;
+    next.agy_acp_enabled = old.agy_acp_enabled;
     ensure!(
         old.configured_id == next.configured_id,
         "node identity changed"
