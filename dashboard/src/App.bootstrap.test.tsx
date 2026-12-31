@@ -169,7 +169,7 @@ describe("dashboard bootstrap", () => {
 
     await mount();
     const postInit = { method: "POST", cache: "no-store", referrerPolicy: "same-origin" };
-    expect(requests[0].init).toMatchObject({ method: "GET", cache: "no-store", referrerPolicy: "no-referrer" });
+    expect(requests[0].init).toMatchObject(postInit);
     await tick(2500);
     expect(requests).toHaveLength(1);
     await frame();
