@@ -11,11 +11,49 @@ use std::sync::Mutex;
 use tokio::time::{self, Instant};
 use tracing::Instrument as _;
 
-pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    spawn_with_tick(shared, provider, TICK);
+async fn idle_inputs(
+    registry: &status::HealthRegistry,
+    channels: std::collections::BTreeSet<u64>,
+) -> Option<Vec<tokio::sync::OwnedRwLockWriteGuard<()>>> {
+    let entries = registry.provider_entries_snapshot().await;
+    let mut gates = Vec::new();
+    let mut locked = HashSet::new();
+    for entry in entries {
+        for &id in &channels {
+            let gate = entry.shared.dispatch.admission_gate(id);
+            if locked.insert(Arc::as_ptr(&gate) as usize) {
+                gates.push(gate.try_write_owned().ok()?);
+            }
+            if entry
+                .shared
+                .observed_mailbox(ChannelId::new(id))
+                .await
+                .ok()?
+                .is_some_and(|mailbox| mailbox.cancel_token.is_some() || mailbox.holds_input())
+            {
+                return None;
+            }
+        }
+    }
+    use crate::services::tui_o::writer::host;
+    let writers = host::process_readiness();
+    for &id in &channels {
+        if writers.undelivered(id).is_some()
+            && !matches!(host::no_debt(id, &[]).await, Ok((None | Some(0), None)))
+        {
+            return None;
+        }
+    }
+    Some(gates)
 }
 
-fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Duration) {
+pub(super) fn spawn(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    tick: Duration,
+    start_worker: impl Fn() -> bool + Send + 'static,
+) {
+    let mut started = start_worker();
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
@@ -32,6 +70,7 @@ fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Dura
         async move {
             let mut wake = pg_wakeup::subscribe(&pool, Topic::OwnerControl);
             let mut cadence = ControlCadence::default();
+            let mut applied = std::sync::Weak::new();
             let maintenance = local_control(&shared, &provider);
             tokio::pin!(maintenance);
             loop {
@@ -44,6 +83,32 @@ fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Dura
                 };
                 let busy = !running.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
                 let config = crate::config_live_reload::current();
+                if let Some(config) = &config
+                    && !std::ptr::eq(applied.as_ptr(), Arc::as_ptr(config))
+                    && let Some(registry) = shared.health_registry()
+                    && crate::services::tui_o::channel_policy::reconcile_channels(config, |ids| {
+                        idle_inputs(&registry, ids)
+                    })
+                    .await
+                {
+                    let bots = crate::services::chat::agentdesk_config::resolve_discord_bot_configs(
+                        config,
+                    );
+                    if let Some(bot) = bots.into_iter().find(|bot| {
+                        bot.provider.as_ref().unwrap_or(&ProviderKind::Claude) == &shared.provider
+                            && crate::utils::discord::discord_token_hash(&bot.token)
+                                == shared.token_hash
+                    }) {
+                        let mut settings = shared.settings.write().await;
+                        settings.allowed_channel_ids =
+                            bot.auth.allowed_channel_ids.unwrap_or_default();
+                        settings.require_mention_channel_ids =
+                            bot.auth.require_mention_channel_ids.unwrap_or_default();
+                    }
+                    started = started || start_worker();
+                    applied = Arc::downgrade(config);
+                    cadence.idle = None;
+                }
                 let tui_o = config
                     .as_ref()
                     .map(|config| crate::services::tui_o::channel_policy::tui_o_of(config));
@@ -120,7 +185,7 @@ fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Dura
     );
 }
 
-const TICK: Duration = Duration::from_secs(2);
+pub(super) const TICK: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 const EXTERNAL_SETTLE: Duration = Duration::from_secs(10);
 const MAX_PRESSURE_SKIPS: u32 = 3;
@@ -331,7 +396,7 @@ mod tests {
             .map(&count)
         };
         let tick = Duration::from_millis(500);
-        spawn_with_tick(&shared, &provider, tick);
+        spawn(&shared, &provider, tick, || true);
         poll_within(
             async || {
                 reads()
@@ -596,7 +661,7 @@ mod tests {
             .lock(ChannelId::new(channel))
             .lock_owned()
             .await;
-        spawn(shared, &ProviderKind::Claude);
+        spawn(shared, &ProviderKind::Claude, TICK, || true);
         tokio::time::sleep(Duration::from_secs(15)).await;
         let busy = fx.row().await;
         assert!(matches!(
@@ -682,7 +747,7 @@ mod tests {
             crate::services::chat::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
         let row = fx.row().await;
         sqlx::query("UPDATE intake_session_owners SET routing_cleanup_deadline=NOW()-INTERVAL '1 second' WHERE id=$1").bind(row.id).execute(&fx.pool).await.unwrap();
-        spawn(&shared, &ProviderKind::Claude);
+        spawn(&shared, &ProviderKind::Claude, TICK, || true);
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if cutover::boot_snapshot()
