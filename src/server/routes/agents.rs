@@ -182,12 +182,17 @@ pub async fn agent_turn(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
-    let (status, bindings) = load_agent_turn_status_pg(pool, &id, turn_busy)
-        .await
-        .map_err(lookup_error)?;
+    let (status, turn_presence) = load_agent_turn_status_pg(
+        pool,
+        &id,
+        turn_busy,
+        super::agents_turn_target::turn_presence,
+    )
+    .await
+    .map_err(lookup_error)?;
     Ok(ok(json!(AgentTurnResponse {
         status,
-        turn_presence: super::agents_turn_target::turn_presence(&bindings, &id),
+        turn_presence,
     })))
 }
 
