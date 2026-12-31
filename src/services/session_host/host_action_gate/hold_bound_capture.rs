@@ -170,9 +170,7 @@ impl IdleCleanupRefusal {
     fn needs_fresh_probe(self) -> bool {
         matches!(
             self,
-            ClaudeChildPending
-                | CodexChildPending
-                | ClaudeBackgroundUnknown
+            ClaudeBackgroundUnknown
                 | CodexBackgroundUnknown
                 | RecheckWitness
                 | RecheckNonce

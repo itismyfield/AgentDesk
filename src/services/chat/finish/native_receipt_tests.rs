@@ -613,7 +613,7 @@ async fn native_completion_commits_its_origin_before_releasing_the_turn_pg() {
     let interrupt = token.prepare_hosted_interrupt(ProviderKind::Claude, &hosted);
     let stopped = {
         let _switch = Switch::on();
-        begin_user_stop(&shared, &ProviderKind::Claude, turn.channel_id, "!stop").await
+        begin_user_stop(&shared, &ProviderKind::Claude, turn.channel_id, "!stop", 7).await
     };
     assert!(
         matches!(stopped, CommandStop::NoActiveTurn),

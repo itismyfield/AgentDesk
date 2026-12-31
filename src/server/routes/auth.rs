@@ -232,6 +232,37 @@ pub async fn auth_middleware(
         )
             .into_response();
     }
+    let mut req = req;
+    let forwarded = crate::services::session_forwarding::is_forwarded_request(&headers);
+    let operator = if forwarded {
+        strength == AuthStrength::ServerAdmin
+            && headers
+                .get("x-agentdesk-dashboard-action")
+                .is_some_and(|v| v == "1")
+    } else if strength == AuthStrength::None {
+        req.extensions()
+            .get::<crate::api_caller_observability::SameOriginDashboard>()
+            .is_some()
+    } else {
+        headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|origin| {
+                (is_loopback_peer(peer)
+                    && crate::utils::loopback_url::is_loopback_url(
+                        origin,
+                        Some(state.config.server.port),
+                    ))
+                    || (strength == AuthStrength::ServerAdmin
+                        && headers
+                            .get("sec-fetch-site")
+                            .is_some_and(|v| v == "same-origin"))
+            })
+    };
+    if operator && !headers.contains_key("x-agent-id") && !headers.contains_key("x-channel-id") {
+        req.extensions_mut()
+            .insert(crate::api_caller_observability::DashboardAction);
+    }
     run_with_request_principal(req, next, strength).await
 }
 

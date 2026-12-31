@@ -126,6 +126,9 @@ impl RoutineStore {
         let Some(owner) = lock_owner(tx, run, true).await? else {
             return Ok(None);
         };
+        if self.rest_deadline(tx, &owner).await?.is_some() {
+            return Ok(None);
+        }
         let recovered: Option<ScreenClaim> = sqlx::query_as(
             "SELECT rr.screen_generation, rr.screen_checkpoint, rr.screen_quiet_until, false AS absolute,
                  COALESCE(rr.run_spec->>'source'='hook',false) AS hook, r.schedule, r.next_due_at, rr.started_at, clock_timestamp() AS observed
