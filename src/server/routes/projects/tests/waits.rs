@@ -1564,18 +1564,21 @@ async fn verifier_without_a_test_situation_asks_then_checks_the_same_work_pg() {
     world.shaped("code", thread(), |body| {
         body["pipeline"]["roles"] = json!({
             "verifier":[thread()],
-            "verify":[{"agent":"lab-agent","provider":"codex"}]
+            "verify":[codex_thread()]
         });
         body["pipeline"]["stages"] = json!([
             {"id":"make","name":"완료 기록","run":{"agent":"verifier","brief":"초안"},"outputs":{"doc":"data"}},
             {"id":"verify","name":"확인","judges":"make","run":{"agent":"verify","brief":"확인"},"criteria":"acceptance"}
         ]);
+        world::commits(body);
     }).await;
     let server = world.serve(SOON);
+    let repo = world.repository();
     world.add("code", "fix", "초안").await;
     let make = world.turn().await;
     assert!(!make.prompt.contains("verification.setup"));
-    assert!(world.write(&make).await.get("verification").is_none());
+    assert!(world.work(&make).await.get("verification").is_none());
+    report_commit(&world, &make).await;
     let verify = world.turn().await;
     assert!(verify.prompt.contains("verification.setup"));
     let mut task = world.work(&verify).await;
@@ -1590,7 +1593,9 @@ async fn verifier_without_a_test_situation_asks_then_checks_the_same_work_pg() {
     let again = world.turn().await;
     let next = world.work(&again).await;
     assert_eq!(next["stage"]["id"], "verify");
-    assert_eq!(next["inputs"]["make"]["doc"], task["inputs"]["make"]["doc"]);
+    let commit = &task["inputs"]["make"]["commit"];
+    assert!(!commit.is_null());
+    assert_eq!(&next["inputs"]["make"]["commit"], commit);
     let evidence = json!({"id":"done","pass":true,"reason":"시험 기기로 초안을 열어 확인"});
     world
         .report(&again, json!({"status":"ok","criteria":[evidence]}))
@@ -1604,6 +1609,7 @@ async fn verifier_without_a_test_situation_asks_then_checks_the_same_work_pg() {
             "verify passed"
         ]
     );
+    drop(repo);
     world.close(server).await;
 }
 
