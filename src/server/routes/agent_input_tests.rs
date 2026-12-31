@@ -1090,7 +1090,7 @@ esac
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn mac_handoff_falls_back_and_reclaims_failed_display_pg() {
+    async fn mac_handoff_refuses_shared_display_and_retries_pg() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let _listener = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
@@ -1101,7 +1101,7 @@ esac
             None,
         )
         .await;
-        for case in ["empty", "hidden", "other", "front-lost"] {
+        for case in ["empty", "hidden", "other", "front-lost", "virtual"] {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path();
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -1136,14 +1136,20 @@ esac
                 std::fs::remove_file(dir.join("fail-remove")).unwrap();
             }
             let (status, opened) = open_card(&app, id).await;
-            if case == "front-lost" {
-                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-                assert!(dir.join("added").exists());
-            } else {
-                assert_eq!((status, &opened["shared"]), (StatusCode::OK, &json!(true)));
-            }
-            assert!(!dir.join("virtual").exists());
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{case}");
+            assert!(opened["url"].is_null() && opened["shared"].is_null());
+            assert_eq!(dir.join("virtual").exists(), case == "virtual");
             assert!(!dir.join("handoff-display").exists());
+            if case == "other" {
+                std::fs::remove_file(dir.join(case)).unwrap();
+                std::fs::write(dir.join("display-id"), "screen_A:2").unwrap();
+                let (status, opened) = open_card(&app, id).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(
+                    opened,
+                    json!({"url":"https://node-a.tail1234.ts.net:7443/display/screen_A%3A2","shared":false})
+                );
+            }
         }
         drop(_listener);
         pool.close().await;

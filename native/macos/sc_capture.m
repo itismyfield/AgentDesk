@@ -1,6 +1,5 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
-#import <ColorSync/ColorSync.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
@@ -9,24 +8,6 @@ extern uint32_t adk_capture_pixels(double, double, double);
 extern void adk_capture_frame(void *, const void *, size_t, uint32_t, uint32_t);
 extern void adk_capture_failed(void *, bool);
 extern void adk_capture_release(void *);
-
-static CGDirectDisplayID display_id(const char *display) {
-    NSString *identifier = [NSString stringWithUTF8String:display];
-    if ([identifier isEqualToString:@"virtual"]) {
-        CGDirectDisplayID match = kCGNullDirectDisplay;
-        for (NSScreen *screen in NSScreen.screens) {
-            if (![screen.localizedName isEqualToString:@"TailRemote Display"]) continue;
-            if (match) return kCGNullDirectDisplay;
-            match = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-        }
-        return match;
-    }
-    CFUUIDRef uuid = CFUUIDCreateFromString(NULL, (__bridge CFStringRef)identifier);
-    if (!uuid) return kCGNullDirectDisplay;
-    CGDirectDisplayID screen = CGDisplayGetDisplayIDFromUUID(uuid);
-    CFRelease(uuid);
-    return screen;
-}
 
 API_AVAILABLE(macos(12.3))
 @interface ADKCapture : NSObject <SCStreamOutput, SCStreamDelegate>
@@ -193,14 +174,13 @@ void adk_capture_stop(void *handle) {
     }
 }
 
-char *adk_window_list(bool terminal, bool titles, const char *display, uint64_t target) {
+char *adk_window_list(bool terminal, bool titles, CGDirectDisplayID screen, uint64_t target) {
     @autoreleasepool {
         if (titles && !CGPreflightScreenCaptureAccess()) return NULL;
         CGRect area = CGRectZero;
         NSMutableDictionary *frames = [NSMutableDictionary dictionary];
-        if (display) {
-            CGDirectDisplayID screen = display_id(display);
-            if (!screen || CGDisplayIsMain(screen) || !CGDisplayIsActive(screen)) return NULL;
+        if (screen) {
+            if (CGDisplayIsMain(screen) || !CGDisplayIsActive(screen)) return NULL;
             area = CGDisplayBounds(screen);
             frames[@"display"] = @{@"x":@(area.origin.x), @"y":@(area.origin.y),
                                    @"width":@(area.size.width), @"height":@(area.size.height)};
@@ -226,7 +206,7 @@ char *adk_window_list(bool terminal, bool titles, const char *display, uint64_t 
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds], &r)) return NULL;
             frames[wid.stringValue] = @{@"pid":pid, @"window_id":wid, @"x":@(r.origin.x), @"y":@(r.origin.y),
                                         @"width":@(r.size.width), @"height":@(r.size.height)};
-            if (display && CGRectIntersectsRect(area, r))
+            if (screen && CGRectIntersectsRect(area, r))
                 frames[wid.unsignedLongLongValue == target ? @"present" : @"other"] = @YES;
         }
         id result = target ? (id)frames : rows;

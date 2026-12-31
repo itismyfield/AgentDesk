@@ -186,7 +186,16 @@ pub(in crate::server::routes) mod fixture {
         fn pin(&self, _: u64) -> bool {
             self.windows
         }
-        fn layout(&self, id: Option<&str>, target: u64) -> Result<Value, HandoffError> {
+        async fn virtual_screen(&self) -> Option<u32> {
+            let path = self.monitor.as_ref()?;
+            path.exists().then(|| {
+                std::fs::read_to_string(path.with_file_name("added"))
+                    .unwrap()
+                    .lines()
+                    .count() as u32
+            })
+        }
+        fn layout(&self, id: Option<u32>, target: u64) -> Result<Value, HandoffError> {
             let path = self.monitor.as_ref().unwrap();
             if path.with_file_name("hidden").exists() {
                 return Ok(json!({}));
@@ -198,7 +207,13 @@ pub(in crate::server::routes) mod fixture {
                 frames["93"] = serde_json::from_slice(&frame).unwrap();
             }
             if let Some(id) = id {
-                assert_eq!(id, "virtual");
+                assert_eq!(
+                    id as usize,
+                    std::fs::read_to_string(path.with_file_name("added"))
+                        .unwrap()
+                        .lines()
+                        .count()
+                );
                 assert!(path.exists());
                 frames["display"] = json!({"x":1200,"y":0,"width":720,"height":960});
                 frames["present"] = json!(frames["93"]["x"] == 1200);
@@ -213,7 +228,9 @@ pub(in crate::server::routes) mod fixture {
                 let mut screens =
                     vec![json!({"id":"00000000-0000-4000-8000-000000000002","primary":true})];
                 if path.exists() {
-                    screens.push(json!({"id":"virtual","name":"TailRemote Display",
+                    let id = std::fs::read_to_string(path.with_file_name("display-id"))
+                        .unwrap_or_else(|_| "virtual".into());
+                    screens.push(json!({"id":id,"name":"TailRemote Display",
                         "pixelWidth":720,"pixelHeight":960,"virtual":true,"primary":false}));
                 }
                 if path.with_file_name("empty").exists() {

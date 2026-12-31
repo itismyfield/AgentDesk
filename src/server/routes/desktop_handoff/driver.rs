@@ -331,47 +331,35 @@ impl Desktop {
         url: &str,
         displays: &[Value],
     ) -> Result<Value, Reply> {
-        let own = if self.backend.macos() {
-            self.isolate(hash, url, displays, args)
-                .await
-                .inspect_err(|reason| {
-                    tracing::warn!(
-                        reason = *reason,
-                        "handoff virtual display unavailable, falling back to shared display"
-                    );
-                })
-                .ok()
-        } else {
+        let shared = !self.backend.macos();
+        let id = if shared {
             self.pin(hash, args)?;
-            None
-        };
-        if self.backend.macos() && own.is_none() {
-            let _ = self.restore(Some(hash)).await;
-            if self.arrangement().is_some_and(|info| info["owner"] == hash) {
-                return Err(failed(
-                    "가상 모니터를 정리하지 못했어요.",
-                    "Could not remove the virtual display.",
-                ));
-            }
-        }
-        self.front(args).await?;
-        let shared = own.is_none();
-        let id = match own {
-            Some(id) => Some(id),
-            None => self
-                .shared_display(args, displays)
+            self.front(args).await?;
+            self.shared_display(args, displays)
                 .await
-                .map_err(screen_error)?,
+                .map_err(screen_error)?
+                .filter(|id| {
+                    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+                .ok_or_else(|| {
+                    failed(
+                        "창이 있는 모니터를 찾지 못했어요.",
+                        "Could not find the display showing the window.",
+                    )
+                })?
+        } else {
+            let id = self.isolate(hash, url, displays, args).await.map_err(|reason| {
+                tracing::warn!(reason, "handoff virtual display unavailable");
+                failed(
+                    "가상 모니터에 요청한 창만 띄우지 못했으니 ‘화면 열기’를 다시 눌러 주세요.",
+                    "Please tap Open screen again because the requested window could not be isolated on the virtual display.",
+                )
+            })?;
+            self.front(args).await?;
+            url::form_urlencoded::byte_serialize(id.as_bytes())
+                .collect::<String>()
+                .replace('+', "%20")
         };
-        let id = id.filter(|id| {
-            !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        });
-        let id = id.ok_or_else(|| {
-            failed(
-                "창이 있는 모니터를 찾지 못했어요.",
-                "Could not find the display showing the window.",
-            )
-        })?;
         Ok(json!({"url":format!("{url}/display/{id}"), "shared":shared}))
     }
 
@@ -381,8 +369,7 @@ impl Desktop {
         displays: &[Value],
     ) -> Result<Option<String>, HandoffError> {
         let primary = displays.iter().find(|d| d["primary"] == true);
-        let target = if !self.backend.macos()
-            && displays.len() == 2
+        let target = if displays.len() == 2
             && let Some(main) = primary
             && outside(&self.window(args, false).await?["bounds"], main) == Some(true)
         {
@@ -577,9 +564,14 @@ impl Desktop {
             .filter(|w| *w > 0)
             .ok_or("invalid window id")?;
         let key = window.to_string();
-        let add = virtual_id(displays).is_none();
+        let existing = virtual_id(displays);
+        let add = existing.is_none();
         let saved = self.arrangement();
-        if saved.is_none() && !add {
+        if let Some(display) = existing
+            && saved
+                .as_ref()
+                .is_none_or(|info| !info["id"].is_null() && info["id"] != display["id"])
+        {
             return Err("unowned virtual display");
         }
         let before = self
@@ -596,6 +588,7 @@ impl Desktop {
             info["frame"] = before[&key].clone();
         }
         if add {
+            info["id"] = Value::Null;
             info["others"] = before;
         }
         self.record(&info)
@@ -617,11 +610,13 @@ impl Desktop {
             .displays(url)
             .await
             .map_err(|_| "display status unavailable")?;
-        let id = virtual_id(&displays)
-            .and_then(|d| d["id"].as_str())
-            .ok_or("missing virtual display id")?;
-        if id != "virtual" && uuid::Uuid::parse_str(id).is_err() {
-            return Err("invalid virtual display id");
+        let display = virtual_id(&displays).ok_or("missing virtual display")?;
+        let id = display["id"].as_str().ok_or("missing virtual display id")?;
+        if display["primary"] == true || displays.iter().filter(|d| d["id"] == id).count() != 1 {
+            return Err("ambiguous or primary display");
+        }
+        if matches!(id, "" | "." | "..") {
+            return Err("missing display path segment");
         }
         info["id"] = json!(id);
         self.record(&info)
@@ -635,9 +630,14 @@ impl Desktop {
             self.record(&info)
                 .map_err(|_| "cannot save display arrangement")?;
         }
+        let screen = self
+            .backend
+            .virtual_screen()
+            .await
+            .ok_or("virtual screen not found")?;
         let current = self
             .backend
-            .layout(Some(id), window)
+            .layout(Some(screen), window)
             .map_err(|_| "virtual display layout unavailable")?;
         for (other, frame) in current.as_object().ok_or("invalid display layout")? {
             if other != &key && !frame["pid"].is_null() && overlaps(frame, &current["display"]) {
@@ -654,7 +654,7 @@ impl Desktop {
         self.put(&area).await;
         let checked = self
             .backend
-            .layout(Some(id), window)
+            .layout(Some(screen), window)
             .map_err(|_| "virtual display layout unavailable")?;
         if checked["other"] == true {
             return Err("another window on virtual display");
@@ -685,7 +685,8 @@ impl Desktop {
         let (_, list) = self.remote().await.ok()?;
         let id = info["id"].as_str();
         let window = info["frame"]["window_id"].as_u64()?;
-        let mut frames = self.backend.layout(id, window).unwrap_or_default();
+        let screen = self.backend.virtual_screen().await;
+        let mut frames = self.backend.layout(screen, window).unwrap_or_default();
         if let Some(area) = frames.as_object_mut().and_then(|f| f.remove("display")) {
             frames
                 .as_object_mut()?
