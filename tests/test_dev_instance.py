@@ -869,6 +869,35 @@ for name in ('claude-agent-acp', 'codex-acp'):
             with self.assertRaisesRegex(InstanceError, "inherited database"):
                 child_environment(manifest, {key: ""})
 
+    def test_live_config_reload_accepts_only_display_default_changes(self):
+        display = {"tool_cards": {"default_level": "off", "default_thinking": False}}
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                self.instance_id = str(uuid.uuid4())
+                selected = profile()
+                if enabled:
+                    selected["features"]["config_hot_reload"] = True
+                manifest = self.prepare(selected)
+                path = self.base / self.instance_id / "config/agentdesk.yaml"
+                original = read_json(path)
+                self.assertIs(original["config_hot_reload"], enabled)
+
+                def check(tui_o, accepted, **other):
+                    path.write_text(json.dumps({**original, **other, "tui_o": {**original["tui_o"], **tui_o}}))
+                    if accepted:
+                        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+                    else:
+                        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+                            validate(self.base, self.instance_id, {})
+
+                check(display, enabled)
+                check({"tool_cards": {"default_level": "off"}}, enabled)
+                check({}, True)
+                check({"tool_cards": {"enabled": False}}, False)
+                check({"tool_cards": {**display["tool_cards"], "enabled": False}}, False)
+                check(display, False, config_hot_reload=not enabled)
+                check(display, False, server={**original["server"], "port": 1})
+
     def test_manifest_config_and_receipt_tampering_cannot_change_targets(self):
         self.prepare()
         root = self.base / self.instance_id
