@@ -7,9 +7,8 @@ use sqlx::PgPool;
 use tokio::time::Instant;
 
 use super::super::prepare_start;
-use super::{DEFERRED, PREFIX, Rotation, STARTS, patch};
+use super::{DEFERRED, MAX_ATTEMPTS, PREFIX, Rotation, STARTS, patch};
 use crate::db::postgres::shared_config::{Setting, delete_settings};
-use crate::db::session_transcripts::SESSION_ROTATION_ATTEMPTS as MAX_ATTEMPTS;
 use crate::services::chat::status::{HealthRegistry, RotationHold};
 
 const RECHECK: Duration = Duration::from_secs(2);
@@ -39,7 +38,7 @@ impl Waiting {
 
 enum Step {
     Done,
-    Waits(RotationHold),
+    Waits(RotationHold, Option<String>),
     Failed { error: String, attempts: u8 },
 }
 
@@ -51,7 +50,6 @@ impl Rotation {
         wait: &mut Waiting,
     ) -> Result<Step, String> {
         let scope = self.scope();
-        let key = format!("{PREFIX}{scope}");
         let failed = |error: String, attempts: u8| Step::Failed { error, attempts };
         let channel = self.channel_id.to_string();
         let target = (
@@ -65,10 +63,7 @@ impl Rotation {
             Err((status, error)) if status.is_client_error() => {
                 return Ok(failed(error, self.attempts + 1));
             }
-            Err((_, error)) => {
-                tracing::debug!(key, error, "session rotation target is not ready");
-                return Ok(Step::Waits(RotationHold::NotReady));
-            }
+            Err((_, error)) => return Err(error),
         };
         if start.previous(pool, &self.origin()).await?.is_some() {
             return Ok(Step::Done);
@@ -86,7 +81,7 @@ impl Rotation {
                     MAX_ATTEMPTS,
                 ));
             }
-            return Ok(Step::Waits(reason));
+            return Ok(Step::Waits(reason, None));
         }
         if !self.cleared {
             if let Err(error) = Box::pin(start.clear(&self.actor)).await {
@@ -149,12 +144,14 @@ pub(in crate::server) async fn advance_all(
             .await
             .unwrap_or_else(|error| {
                 tracing::debug!(key, error, "session rotation will be tried again");
-                Step::Waits(RotationHold::NotReady)
+                Step::Waits(RotationHold::NotReady, Some(error))
             });
         let settled = match step {
-            Step::Waits(reason) => {
+            Step::Waits(reason, cause) => {
                 if let Some((reason, message)) = wait.message(reason)
-                    && let Err(error) = rotation.notify_waiting(pool, reason, message).await
+                    && let Err(error) = rotation
+                        .notify_waiting(pool, reason, message, &value, cause.as_deref())
+                        .await
                 {
                     tracing::warn!(key, error, "session rotation notice pending");
                 }
