@@ -1016,6 +1016,27 @@ async fn held(lab: &Lab, uid: Uuid) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn repeat_reason_precedes_the_first_design_pg() {
+    let lab = repairs().await;
+    let first = repair(&lab, "first", "저장").await;
+    design(&lab, first, 1).await;
+    ship(&lab, first, 1, 9).await;
+    let again = repair(&lab, "again", "저장").await;
+    assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
+    lab.close().await;
+}
+
+async fn explain_failure(lab: &Lab) {
+    let revision = lab.view("code", "again").await.item.revision;
+    let why = json!({"input":{"repeat_reason":"다시 켠 뒤의 처리를 빠뜨렸다"}});
+    let why = why.as_object().unwrap().clone();
+    let at = ("code", "again");
+    control::patch(&lab.pool, &lab.workspaces, at, revision, why, ME)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_second_item_for_a_deployed_criterion_starts_after_saying_why_the_first_fix_failed_pg() {
     let lab = repairs().await;
     let first = repair(&lab, "first", "알림이 온다").await;
@@ -1025,15 +1046,9 @@ async fn a_second_item_for_a_deployed_criterion_starts_after_saying_why_the_firs
     design(&lab, other, 2).await;
     lab.start(other, "implement", "").await;
     let again = repair(&lab, "again", "알림이  온다").await;
-    design(&lab, again, 3).await;
     assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
-    let revision = lab.view("code", "again").await.item.revision;
-    let why = json!({"input":{"repeat_reason":"다시 켠 뒤의 알림을 빠뜨렸다"}});
-    let why = why.as_object().unwrap().clone();
-    let at = ("code", "again");
-    control::patch(&lab.pool, &lab.workspaces, at, revision, why, ME)
-        .await
-        .unwrap();
+    explain_failure(&lab).await;
+    design(&lab, again, 3).await;
     lab.start(again, "implement", "").await;
     lab.close().await;
 }
@@ -1075,15 +1090,17 @@ async fn review_of_another_criterion_cannot_unlock_a_fix_pg() {
 }
 
 #[tokio::test]
-async fn a_new_design_does_not_supply_the_missing_reason_pg() {
+async fn after_two_deployments_a_new_item_needs_a_reason_before_design_pg() {
     let lab = repairs().await;
     let a = repair(&lab, "first", "저장").await;
     design(&lab, a, 1).await;
     ship(&lab, a, 1, 1).await;
     ship(&lab, a, 2, 9).await;
     let b = repair(&lab, "again", "저장").await;
-    design(&lab, b, 2).await;
     assert_eq!(held(&lab, b).await, [json!("repeat_reason")]);
+    explain_failure(&lab).await;
+    design(&lab, b, 2).await;
+    lab.start(b, "implement", "").await;
     lab.close().await;
 }
 
