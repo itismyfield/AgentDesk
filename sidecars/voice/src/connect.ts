@@ -230,13 +230,13 @@ export function connectVoice(input: Binding, ports: Ports) {
       const active = await instruction.foreground
       if (!valid() || play.signal.aborted) return
       const selected = work.targets(u.text)
-      const askingStatus = instruction.intent === 'status' || instruction.intent === 'chat' && selected.length > 0 && /어떻게 됐|어디까지|결과|끝났|다 됐|일 상태/.test(u.text)
+      const askingStatus = instruction.intent === 'status'
       const tasks = work.tasks(active, askingStatus ? instruction.receipts : undefined, u.text)
       if (askingStatus && selected.length > 1 && !open && !/모두|전부|다른 일|몇 개|어떤 일들/.test(u.text))
         return await say('어떤 일이야? 일 이름을 말해 줘.', 'reply', play)
       const status = askingStatus && !open ? statusText(tasks) : undefined
       if (status && tasks.length === 1 && work.tell(mine, selected)) return
-      if (status && (!tasks.some(task => task.to !== undefined) || tasks.length === 1))
+      if (status && (!tasks.some(task => task.to !== undefined) || tasks.length === 1 && tasks[0].state !== 'done'))
         return await say(status, 'reply', play)
       const lines = log.read()
       const text = lines.filter(l => asked.includes(l.ref)).map(l => l.text).join('\n')
