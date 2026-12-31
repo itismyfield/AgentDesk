@@ -1900,3 +1900,87 @@ async fn review_screenshot_in_one_issue_keeps_sibling_sync_pg() {
     );
     site.close().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_item_merged_elsewhere_resumes_at_merge_and_is_rebuilt_only_after_verification_fails_pg()
+{
+    let world = world::World::with(|source| {
+        source["workspaces"]["lab"]["tools"]["merge"] = json!({"argv": ["worker.py"]});
+    })
+    .await;
+    let server = world.serve(world::SOON);
+    let score = json!([{"measure": "score", "op": ">=", "value": 1}]);
+    world.shaped("code", world::headless(), |body| {
+        body["pipeline"]["release_after"] = json!("merge");
+        body["pipeline"]["stages"] = json!([
+            {"id": "make", "name": "구현", "run": {"tool": "write"}, "outputs": {"doc": "data"}},
+            {"id": "review", "name": "리뷰", "judges": "make", "pass": score,
+             "run": {"tool": "check", "with": {"word": "초안"}}},
+            {"id": "land", "name": "착지", "needs": ["make"], "run": {"tool": "land"}, "outputs": {"pr": "data"}},
+            {"id": "ci", "name": "CI", "judges": "land", "needs": ["make"], "pass": score,
+             "run": {"tool": "check", "with": {"word": "CI"}}, "on_fail": "make"},
+            {"id": "merge", "name": "합치기", "needs": ["make", "land"], "run": {"tool": "merge"},
+             "outputs": {"main": "data"}},
+            {"id": "verify", "name": "실물 확인", "judges": "merge", "needs": ["make"], "pass": score,
+             "run": {"tool": "check", "with": {"word": "실물"}}, "on_fail": "make"},
+        ]);
+    }).await;
+    let pull = |n: i64| json!({"status": "ok", "outputs": {"pr": {"number": n, "url": format!("https://github.com/Owner/Repo/pull/{n}")}}});
+    world.answers("land-fix", &pull(12));
+    world.answers(
+        "merge-fix",
+        &json!({"status": "ok", "outputs": {"main": 1}}),
+    );
+    world.flag("land-fix.hold");
+    world.add("code", "fix", "초안").await;
+    world.called("land-fix", 1).await;
+    world.flag("write-fix.hold");
+    world.lift("land-fix.hold");
+    world.called("write-fix", 2).await;
+    let stop = json!({"mode": "immediate", "reason": "점검"});
+    world.site.done("POST", "/projects/code/stop", stop).await;
+    let stopped = |project: &Value| project["control"] == "stopped";
+    world.until("/projects/code", "project", stopped).await;
+    world.lift("write-fix.hold");
+    let merged = |query: &str, _: &dyn Fn(&str) -> String| match query.contains("subIssues") {
+        true => page(&[], ""),
+        false => {
+            json!({"u0": {"url": "https://github.com/Owner/Repo/pull/12", "state": "MERGED"}})
+        }
+    };
+    world.site.hub(merged).await;
+    assert_eq!(
+        world.site.item("fix").await["pull_request"]["state"],
+        "merged"
+    );
+    world.answers("land-fix", &pull(13));
+    world.flag("merge-fix.hold");
+    let resume = json!({"reason": "계속"});
+    world
+        .site
+        .done("POST", "/projects/code/resume", resume)
+        .await;
+    world.called("merge-fix", 1).await;
+    assert_eq!(world.calls("write-fix").len(), 2);
+    world.lift("merge-fix.hold");
+    let steps = world.steps("code", "fix").await;
+    let begun = [
+        "make rejected",
+        "review passed",
+        "land passed",
+        "ci failed",
+        "make cancelled",
+    ];
+    let adopted = ["merge passed", "verify failed"];
+    let rebuilt = [
+        "make passed",
+        "review passed",
+        "land passed",
+        "ci passed",
+        "merge passed",
+        "verify passed",
+    ];
+    assert_eq!(steps, [&begun[..], &adopted, &rebuilt].concat());
+    world.close(server).await;
+}
