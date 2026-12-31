@@ -153,7 +153,7 @@ pub(super) async fn from_peer_server(
     if server_token(&state.config).is_some() {
         return from_server(&state.config, headers);
     }
-    match peer.and_then(|peer| tailnet_peer::behind_local_proxy(peer, headers)) {
+    match peer {
         Some(peer) => tailnet_peer::from_registered_node(state.into(), peer, headers).await,
         None => false,
     }
