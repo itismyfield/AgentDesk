@@ -123,7 +123,7 @@ Pass `requester_channel_id` when an agent turn registers a routine. It must be a
 
 For a specific reminder, use `GET /api/routines?agent_id=ID&caller_channel_id=123` during the active Discord turn. Use the full routine ID with `POST /api/routines/{id}/detach?agent_id=ID&caller_channel_id=123` to cancel it and clear the next due time. Use `POST /api/routines/{id}/pause?agent_id=ID&caller_channel_id=123` to keep that time for resumption. Both operations check the recorded agent, channel or thread, and requester user. A bot turn without an identified user can cancel only its agent’s own userless registrations in the same thread. Keep the scope parameters if a request fails.
 
-For one-shot prompts up to 80 characters after trimming, the default start notice is one line without the prompt. Set `post_prompt` to `true` to display the prompt. The agent still receives the full input.
+On creation, `post_prompt` defaults to `false` for one-shot prompts of 80 characters or fewer after trimming and to `true` otherwise. Set it to `true` to use the routine name on the Discord card. With `false`, a one-shot prompt uses the title `알림`. The agent receives the full input either way.
 
 `GET /api/automations` lists watches, schedules, routines, delegations, running turns and queued inputs of every node. `complete: false` means a node in `sources` did not answer. Add `caller_channel_id` and `requester=me` to see only what the person behind the current turn started.
 
