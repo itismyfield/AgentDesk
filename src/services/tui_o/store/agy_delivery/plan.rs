@@ -9,7 +9,7 @@ use crate::services::cluster::intake_router_hook::owner_record::output::{Artifac
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
 pub use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
 use crate::services::tui_o::store::{StoreError, damage};
-use crate::services::turn_summary_line::{self, CANCELLED_MARK, FAILED_MARK, INTERRUPTED_MARK};
+use crate::services::turn_summary_line::{self, FAILED_MARK, INTERRUPTED_MARK};
 use crate::utils::format::is_no_reply_only;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,7 +56,7 @@ fn shows_failure(footer: &str) -> bool {
 fn shows_stop(footer: &str) -> bool {
     footer.starts_with("-# ⏹ 중단")
         || footer.starts_with("-# 중단했습니다")
-        || footer.starts_with(CANCELLED_MARK)
+        || footer.starts_with("답변을 멈췄어요. 실행 중이던 명령은")
         || footer.starts_with("답변을 멈췄어요. 따로 하실 일은 없어요.")
 }
 

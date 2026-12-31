@@ -845,6 +845,8 @@ pub(super) struct TurnStart<'a> {
     pub opening: bool,
 }
 
+const RETURNED_AFTER_STOP: &str = "[자동 재전송 안내] 앞의 일은 사용자가 멈췄습니다. 아래 글이 이어서 하라고 하지 않으면 앞의 일을 다시 시작하지 마세요.";
+
 pub(super) struct PromptContext {
     pub trigger: Option<String>,
     pub reply: Option<String>,
@@ -960,10 +962,17 @@ impl TurnStart<'_> {
             }
             _ => None,
         };
-        let reply = match (context.reply, starter) {
-            (Some(reply), Some(starter)) => Some(format!("{reply}\n\n{starter}")),
-            (reply, starter) => reply.or(starter),
-        };
+        let returned_after_stop = self
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.claim().front().1.resumed_from.is_some());
+        let parts: Vec<_> = returned_after_stop
+            .then(|| RETURNED_AFTER_STOP.to_owned())
+            .into_iter()
+            .chain(context.reply)
+            .chain(starter)
+            .collect();
+        let reply = (!parts.is_empty()).then(|| parts.join("\n\n"));
         let restarts = self
             .owner
             .as_ref()

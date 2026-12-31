@@ -40,6 +40,7 @@ pub(crate) enum NoKeyQueueDebt {
     Refused(String),
     Interrupted,
     Restart,
+    Resumed(u64),
 }
 
 impl NoKeyQueueDebt {
