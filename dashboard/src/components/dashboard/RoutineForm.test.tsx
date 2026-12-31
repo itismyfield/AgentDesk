@@ -105,7 +105,6 @@ describe("RoutineForm labels and helper text accessibility", () => {
       expect(label).not.toBeNull();
     }
 
-    // Schedule label excludes the live preview and stays stable as the user types.
     const scheduleLabel = container.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(scheduleInput.id)}"]`)!;
     expect(scheduleLabel.textContent).toBe("Schedule · leave blank for manual runs");
     expect(scheduleLabel.contains(scheduleInput)).toBe(false);
@@ -126,14 +125,12 @@ describe("RoutineForm labels and helper text accessibility", () => {
     expect(scheduleHint?.textContent).not.toBe("Manual run");
     expect(scheduleHint?.textContent).toContain("09:00");
 
-    // Script reference links to its sibling helper paragraph via aria-describedby.
     const scriptRefHintId = scriptRefInput.getAttribute("aria-describedby");
     expect(scriptRefHintId).toBeTruthy();
     const scriptRefHint = document.getElementById(scriptRefHintId!);
     expect(scriptRefHint?.tagName).toBe("P");
     expect(scriptRefHint?.textContent).toBe("Built-in checks use the initial name as their instruction.");
 
-    // Conditional descriptions are omitted in create mode (no dangling references).
     expect(descTextarea.hasAttribute("aria-describedby")).toBe(false);
     expect(modeSelect.hasAttribute("aria-describedby")).toBe(false);
   });
@@ -182,7 +179,6 @@ describe("RoutineForm labels and helper text accessibility", () => {
     const descTextarea = container.querySelector<HTMLTextAreaElement>('textarea[name="description"]')!;
     expect(descTextarea.hasAttribute("aria-describedby")).toBe(false);
 
-    // Edit-mode run mode hint is still present and linked.
     const modeSelect = container.querySelector<HTMLSelectElement>('select[name="execution_mode"]')!;
     const modeHintId = modeSelect.getAttribute("aria-describedby");
     expect(modeHintId).toBeTruthy();
