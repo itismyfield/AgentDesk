@@ -64,19 +64,30 @@ pub(super) struct Requester {
     pub reused: Option<ThreadWorker>,
 }
 
-fn addressed(text: &str, name: &str) -> bool {
-    let key = name
+fn addressed(text: &str, name: &str, alias: bool) -> Option<String> {
+    let key: String = name
         .chars()
         .filter(|c| c.is_alphanumeric())
-        .map(|c| regex::escape(&c.to_string()))
+        .flat_map(char::to_lowercase)
+        .collect();
+    if key.is_empty() || !alias && key.chars().count() == 1 {
+        return None;
+    }
+    let spoken = key
+        .chars()
+        .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(r"[\s_-]*");
-    if key.is_empty() {
-        return false;
-    }
     regex::Regex::new(&format!(
-        r"(?i)(?:^\s*{key}(?:님|씨|야|아)?\s*[.,!?]|(?:^|[^\pL\pN]){key}\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?:\s|$)|\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)))"
-    )).is_ok_and(|pattern| pattern.is_match(text))
+        r"(?i)(?:^\s*{spoken}(?:님|씨|야|아)?\s*[.,!?]|(?:^|[^\pL\pN]){spoken}\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?:[^서]|$)|\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)))"
+    )).is_ok_and(|pattern| pattern.is_match(text)).then_some(key)
+}
+
+fn domains(fields: &[String]) -> impl Iterator<Item = &str> {
+    fields
+        .iter()
+        .map(String::as_str)
+        .filter(|k| !k.starts_with("호칭:"))
 }
 
 pub(super) async fn pick_agent(
@@ -123,7 +134,7 @@ pub(super) async fn pick_agent(
                     .try_get::<&str, _>("name_ko")
                     .or_else(|_| row.try_get("name"))
                     .unwrap_or(id);
-                json!({"id":id, "name":name, "peer_keywords":keywords})
+                json!({"id":id, "name":name, "peer_keywords":domains(keywords).collect::<Vec<_>>()})
             })
             .collect();
         ok(json!({"ok":false,"reason":"undecided","candidates":peers}))
@@ -131,21 +142,32 @@ pub(super) async fn pick_agent(
     if masked_text(&input_text) != input_text {
         return Err(undecided("masked", None));
     }
-    let mut named = candidates.iter().filter(|(id, fields, row)| {
-        std::iter::once(*id)
+    let mut hits = Vec::new();
+    for (id, fields, row) in &candidates {
+        let names = std::iter::once(*id)
             .chain(row.try_get::<&str, _>("name_ko").ok())
             .chain(row.try_get::<&str, _>("name").ok())
-            .chain(
-                fields
-                    .iter()
-                    .filter_map(|field| field.strip_prefix("호칭:")),
-            )
-            .any(|name| addressed(&input_text, name))
+            .map(|name| (name, false));
+        let aliases = fields
+            .iter()
+            .filter_map(|field| field.strip_prefix("호칭:").map(|alias| (alias, true)));
+        for (name, alias) in names.chain(aliases) {
+            if let Some(key) = addressed(&input_text, name, alias) {
+                hits.push((*id, key));
+            }
+        }
+    }
+    let mut named = hits.iter().filter(|(_, key)| {
+        !hits
+            .iter()
+            .any(|(_, other)| other != key && other.contains(key.as_str()))
     });
-    if let Some((id, _, _)) = named.next() {
-        if named.next().is_some() {
+    if let Some((id, _)) = named.next() {
+        if named.any(|(other, _)| other != id) {
+            record("ambiguous", None);
             return Err(ok(json!({"ok":false,"reason":"unlisted","ambiguous":true})));
         }
+        record("named", None);
         return Ok((*id).to_owned());
     }
     let gate = installed().ok_or_else(|| undecided(OffReason::NotInstalled.as_str(), None))?;
@@ -157,12 +179,7 @@ pub(super) async fn pick_agent(
         ),
     ];
     for (index, (_, fields, _)) in candidates.iter().enumerate() {
-        let keywords = fields
-            .iter()
-            .filter(|k| !k.starts_with("호칭:"))
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let keywords = domains(fields).collect::<Vec<_>>().join(", ");
         let description = if keywords.is_empty() {
             "분야 미지정".into()
         } else {

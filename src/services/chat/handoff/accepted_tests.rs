@@ -95,7 +95,7 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(json!([
         {"id":"secretary","name":"Secretary","kind":"secretary","channels":{"claude":{"id":desk.to_string()}}},
-        {"id":"expert","name":"Expert","peer_keywords":["회의록"],"channels":{"claude":{"id":worker.to_string()}}},
+        {"id":"expert","name":"Expert","peer_keywords":["호칭:달연못","호칭:모래","호칭:푸른섬","호칭:별","회의록"],"channels":{"claude":{"id":worker.to_string()}}},
         {"id":"no-inbox","name":"No Inbox","peer_keywords":["회의록"]},
         {"id":"hidden","name":"Hidden","peer_directory":false},
         {"id":"other","name":"Other","kind":"secretary"}
@@ -241,6 +241,46 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
             .iter()
             .all(|item| item["text"].as_str().unwrap().contains("앞 대화"))
     );
+    let mut directory = (*state.config).clone();
+    let second = directory
+        .agents
+        .iter_mut()
+        .find(|a| a.id == "hidden")
+        .unwrap();
+    second.peer_directory = true;
+    second.peer_keywords = vec!["호칭:모래".into(), "호칭:섬".into()];
+    crate::config_live_reload::install(directory);
+    let before = crate::services::decision_gate::usage()["calls"].clone();
+    for (text, expected) in [
+        (
+            "달연못한테 찾아 줘",
+            json!({"ok":true,"to_agent_id":"expert"}),
+        ),
+        (
+            "푸른 섬한테 찾아 줘",
+            json!({"ok":true,"to_agent_id":"expert"}),
+        ),
+        ("별한테 찾아 줘", json!({"ok":true,"to_agent_id":"expert"})),
+        (
+            "모래한테 찾아 줘",
+            json!({"ok":false,"reason":"unlisted","ambiguous":true}),
+        ),
+    ] {
+        let request = json!({
+            "from_agent_id":"secretary","requester_channel_id":desk.to_string(),
+            "select_only":true,"routing_prompt":text,"requester_key":"call key","expect_reply":false
+        });
+        let (status, Json(reply)) = Box::pin(agent_handoff(
+            State(state.clone()),
+            Path("auto".into()),
+            Default::default(),
+            Json(serde_json::from_value(request).unwrap()),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reply, expected);
+    }
+    assert_eq!(crate::services::decision_gate::usage()["calls"], before);
     server.abort();
     outbox.abort();
     drop((tui, hosts));

@@ -114,11 +114,11 @@ async function generate(scope: VoiceScope, u: Utterance, settings: ModelConfig, 
 }
 
 function claimsDelivery(text: string) {
-  return /맡(?:길(?!까)|겼|긴|기겠|기로|겨|깁)|해둘게|처리했|전해(?:뒀|놨|줄|드릴)|전했|넘겨(?:뒀|놨|줄)|(?:위임|전달|접수|배정|의뢰|요청|부탁)(?:을|를)?(?:해|했|할|하겠|됐|완료|넣)|(?:보냈|보낼|보내겠|넘겼|넘길|시켰|시킬|진행할|처리할|내가직접할)/.test(text.replace(/[^가-힣]/g, ''))
+  return /맡(?:길(?:게|거|예정)|겼|기겠|겨(?:뒀|놨|줄|드릴)|깁)|(?:위임|전달|접수|배정|의뢰)(?:을|를)?(?:했|할게|하겠|됐|완료|해뒀|해놨)|(?:보냈어|넘겼어|넘길게|시켰어|내가직접할게)/.test(text.replace(/[^가-힣]/g, ''))
 }
 
 export async function answer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: VoiceTransport,
-  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: Context = {}, onText?: () => void, draft?: Draft, receipt = '접수한 일은 확인되지 않아.'): Promise<AnswerResult> {
+  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: Context = {}, onText?: () => void, draft?: Draft, receipt?: string): Promise<AnswerResult> {
   const start = performance.now(), generation = new AbortController()
   const cancellation = requestSignal ? AbortSignal.any([generation.signal, requestSignal]) : generation.signal
   const timing: { firstTextMs?: number; firstClipMs?: number; requests: number; rejected: number } = { requests: 0, rejected: 0 }
@@ -144,13 +144,17 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
       timing.firstTextMs = performance.now() - start
       onText?.()
     }
-    const segment = split && !first ? firstOfMany(partial) : undefined
-    if (segment?.trim() && !claimsDelivery(segment)) {
+    const segment = split && receipt === undefined && !first ? firstOfMany(partial) : undefined
+    if (segment?.trim()) {
       prefix = segment
       first = speak(prefix)
     }
   }, draft)
-  const text = claimsDelivery(generated) ? prefix + receipt : generated
+  const text = receipt !== undefined && claimsDelivery(generated) ? receipt : generated
+  if (completed && split && receipt !== undefined && text === generated) {
+    prefix = firstOfMany(text) ?? ''
+    if (prefix) first = speak(prefix)
+  }
   if (!completed) generation.abort()
   const previous = first && await first
   if (previous && 'error' in previous) return { text, completed, usage, ...timing, audio: previous.error }

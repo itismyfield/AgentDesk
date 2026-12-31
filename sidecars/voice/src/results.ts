@@ -155,7 +155,11 @@ const adverb = '(?:그럼|그러면|그런데|근데|그래서|그리고|그래|
 const entrusted = '(?:\\S*(?:긴|킨|던|된|낸|는|은|나온|끝난|중인)|(?:부탁|요청|지시|의뢰|말|얘기|이야기|시작)?한)'
 const everything = new RegExp(`^(?:${adverb}(?:\\s+|$))*(?:(?:(?:(?:${adverb}|\\S*(?:한테|에게|까지|부터|에서|에|랑|라고|하고|돌고|진행))\\s+)*${entrusted}|그|이|내)?\\s*(?:거|것|일|작업|조사|결과)들?(?:이?랑|[은는을를이가도의과])?)?$`, 'u')
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const declined = /말고|(?:하지|보내지|맡기지)\s*(?:마|말)|아니(?:야|고|라)|취소|됐어|[?？]\s*$/
+const recipientPattern = (name: string) => new RegExp(
+  `^\\s*(?:${adverb}[\\s,，]+)*${name}(?:님|씨)?(?:한테|에게|께|이?야|으?로|이|가)?` +
+  '(?:\\s*(?:맡겨|맡길게|부탁해|부탁할게|시켜|해\\s*달라고\\s*해|해|보내)(?:\\s*(?:줘|줄래|주세요|봐))?)?[\\s.!?？]*$', 'u')
+export const possibleRecipient = recipientPattern('[\\p{L}\\p{N}_-]{1,16}')
+const declined = /말고|(?:하지|보내지|맡기지)\s*(?:마|말)|아니(?:야|고|라)|취소|됐어|(?<!줄래)[?？]\s*$/
 
 export function namesOf(agent: Agent) {
   const aliases = agent.peer_keywords?.filter(k => k.startsWith('호칭:')).map(k => k.slice(3).trim()) ?? []
@@ -167,9 +171,8 @@ export function called(text: string, agents: Agent[], answering = false) {
   const heard = text.normalize('NFKC').toLowerCase()
   const hits = agents.flatMap(agent => namesOf(agent).flatMap(name => {
     const key = letters(name), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
-    const address = new RegExp(answering
-      ? `^\\s*(?:${adverb}\\s+)*${spoken}(?:님|씨)?(?:한테|에게|께|이?야|으?로)?(?:\\s*(?:맡겨|부탁해|해|보내)\\s*줘?)?[\\s.!]*$`
-      : `${spoken}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?!서)|\\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\\p{L}\\p{N}]))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'u')
+    const address = answering ? recipientPattern(spoken)
+      : new RegExp(`${spoken}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?!서)|\\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\\p{L}\\p{N}]))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'u')
     return (key.length > 1 || key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name)) && address.test(heard) ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))
