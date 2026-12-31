@@ -17,6 +17,11 @@ async fn seed(pool: &sqlx::PgPool) {
         .execute(pool).await.unwrap();
 }
 
+async fn disconnect(pool: &sqlx::PgPool, key: &str) {
+    sqlx::query("UPDATE sessions SET status = 'disconnected', claude_session_id = NULL, raw_provider_session_id = NULL WHERE session_key = $1")
+        .bind(key).execute(pool).await.unwrap();
+}
+
 #[tokio::test]
 async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     use crate::domain::provider::ProviderKind;
@@ -41,7 +46,7 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    crate::services::agents::query::mark_session_disconnected_pg(&pool, &key).await;
+    disconnect(&pool, &key).await;
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await
         .unwrap()
@@ -69,7 +74,7 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
             .0;
         assert_eq!(body.raw_provider_session_id.as_deref(), Some(native_id));
     }
-    crate::services::agents::query::mark_session_disconnected_pg(&pool, &key).await;
+    disconnect(&pool, &key).await;
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await
         .unwrap()

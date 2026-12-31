@@ -109,7 +109,11 @@ fn a_native_end_is_only_the_latest_turns_own() {
     ];
     for (case, contents, expected) in cases {
         let (_dir, path) = temporary(&contents);
-        assert_eq!(read_native_end(&path), expected, "{case}");
+        assert_eq!(
+            read_latest_turn(&path).map_or(NativeEnd::Unknown, |read| read.end),
+            expected,
+            "{case}"
+        );
     }
 }
 

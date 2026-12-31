@@ -42,14 +42,6 @@ impl<'a, A: CatchUpDiscordApi + ?Sized> CatchUpDeps<'a, A> {
         }
     }
 
-    pub(super) fn with_retry_checkpoints(
-        mut self,
-        retry_checkpoints: &'a HashMap<ChannelId, CatchUpRetryState>,
-    ) -> Self {
-        self.retry_checkpoints = retry_checkpoints;
-        self
-    }
-
     pub(super) fn with_pending_retry_channels(
         mut self,
         pending_retry_channels: &'a HashSet<ChannelId>,
