@@ -1849,13 +1849,11 @@ fn restarted_turns(restart: Restart) {
                     let card: Value =
                         serde_json::from_str(notice.splitn(3, ' ').nth(2).unwrap()).unwrap();
                     assert_eq!(card["message_reference"]["message_id"], message.to_string());
-                    let button = &card["components"][0]["components"][0];
-                    assert_eq!(button["label"], "다시 보내기", "{card}");
-                    assert_ne!(button["disabled"], true, "{card}");
+                    let buttons = crate::services::chat::button_cards::fixtures::buttons(&card);
                     assert!(
-                        button["custom_id"]
-                            .as_str()
-                            .is_some_and(|id| !id.is_empty()),
+                        buttons.iter().any(|(label, id, disabled)| {
+                            label == "다시 보내기" && !id.is_empty() && !*disabled
+                        }),
                         "{card}"
                     );
                     assert!(notice.contains(body), "{notice}");
