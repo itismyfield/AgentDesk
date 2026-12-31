@@ -31,9 +31,7 @@ pub async fn clear_channel(
         return Err(refusal(StatusCode::BAD_REQUEST, "reason is required"));
     }
     let registry = super::channel_registry(&state)?;
-    let caller = principal
-        .and_then(|Extension(principal)| principal.claimed_agent_id)
-        .unwrap_or_else(|| "anonymous".into());
+    let actor = api_actor(principal);
     let local = state.cluster_instance_id.as_deref();
     if body.idle_family.is_some() || body.discord_actor.is_some() {
         use crate::services::session_forwarding;
@@ -50,7 +48,6 @@ pub async fn clear_channel(
     let operation = headers
         .get("x-agentdesk-node-operation")
         .and_then(|s| s.to_str().ok()?.parse().ok());
-    let actor = format!("api:{caller}");
     let ControlReply(status, body, deliveries) =
         receive(registry, channel_id, &body, &actor, operation, local, None).await;
     let status = StatusCode::from_u16(status).map_err(|_| unavailable())?;
@@ -85,9 +82,7 @@ pub async fn channel_settings(
     Path(id): Path<String>,
     body: Result<Json<ChannelSetting>, JsonRejection>,
 ) -> Result<Reply, Reply> {
-    if !state.config.cluster.runtime_profile.is_full() {
-        return Err(refusal(StatusCode::FORBIDDEN, "Full server required"));
-    }
+    require_full(&state)?;
     let (channel, setting) = channel_request(&id, body)?;
     let registry = super::channel_registry(&state)?;
     let result = registry.channel_settings(channel, setting).await;
@@ -104,4 +99,60 @@ pub async fn channel_settings(
         body["error"] = notice.into();
     }
     Ok((status, Json(body)))
+}
+
+fn require_full(state: &AppState) -> Result<(), Reply> {
+    if !state.config.cluster.runtime_profile.is_full() {
+        return Err(refusal(StatusCode::FORBIDDEN, "Full server required"));
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadMode {
+    tui: Option<bool>,
+    #[serde(default)]
+    confirm_new: bool,
+}
+
+pub async fn thread_mode(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    principal: Option<Extension<RequestPrincipal>>,
+    body: Result<Json<ThreadMode>, JsonRejection>,
+) -> Result<Reply, Reply> {
+    require_full(&state)?;
+    let (channel, request) = channel_request(&id, body)?;
+    let registry = super::channel_registry(&state)?;
+    let actor = api_actor(principal);
+    #[cfg(not(unix))]
+    {
+        let _ = (registry, channel, request.tui, request.confirm_new, actor);
+        Err(refusal(
+            StatusCode::NOT_IMPLEMENTED,
+            "Windows에서는 화면 모드를 쓸 수 없어요.",
+        ))
+    }
+    #[cfg(unix)]
+    {
+        let (provider, mode, notice) = registry
+            .thread_mode(channel, request.tui, request.confirm_new, &actor)
+            .await
+            .map_err(|error| channel_error(error, "channel has no provider binding"))?;
+        let mode = mode.ok_or_else(|| refusal(StatusCode::CONFLICT, notice.clone()))?;
+        Ok((
+            StatusCode::OK,
+            Json(
+                json!({"channel_id":channel.to_string(), "provider":provider.as_str(), "mode":mode, "notice":notice}),
+            ),
+        ))
+    }
+}
+
+fn api_actor(principal: Option<Extension<RequestPrincipal>>) -> String {
+    let caller = principal
+        .and_then(|Extension(principal)| principal.claimed_agent_id)
+        .unwrap_or_else(|| "anonymous".into());
+    format!("api:{caller}")
 }

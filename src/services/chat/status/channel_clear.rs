@@ -1,6 +1,7 @@
 use super::runtime_resolve::resolve_direct_channel_runtime;
 use super::{ChannelId, HealthRegistry, ProviderKind};
 use crate::domain::outbound::intent::direct_intent;
+use crate::services::chat::Data;
 use crate::services::chat::actions::{
     ClearCommand,
     channel_settings::{ChannelSetting, SettingResult, Target},
@@ -9,6 +10,8 @@ use crate::services::chat::models::settings::set_model;
 use crate::services::chat::queue::input_owner::ingress;
 use crate::services::chat::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::chat::shared_state::TurnIo;
+#[cfg(unix)]
+use crate::services::session_host::terminal_choice::Mode;
 use std::sync::Arc;
 
 #[derive(Debug, serde::Serialize)]
@@ -114,12 +117,11 @@ impl HealthRegistry {
             .map_err(ChannelClearError::Runtime)
     }
 
-    pub async fn channel_settings(
+    async fn settings_runtime(
         &self,
         channel: ChannelId,
-        setting: ChannelSetting,
-    ) -> Result<(ProviderKind, SettingResult), ChannelClearError> {
-        let (_, shared) = self.channel_runtime(channel, None).await?;
+    ) -> Result<(TurnIo, Data), ChannelClearError> {
+        let (io, shared) = self.channel_runtime(channel, None).await?;
         let provider = shared.settings_provider(channel, &shared.provider).await;
         if provider != shared.provider {
             return Err(ChannelClearError::Runtime(
@@ -130,9 +132,58 @@ impl HealthRegistry {
             shared.http.cached_bot_token.get().ok_or_else(|| {
                 ChannelClearError::Runtime("channel credentials unavailable".into())
             })?;
+        let token = token.clone();
+        Ok((
+            io,
+            Data {
+                shared,
+                provider,
+                token,
+            },
+        ))
+    }
+
+    #[cfg(unix)]
+    pub async fn thread_mode(
+        &self,
+        channel: ChannelId,
+        enabled: Option<bool>,
+        confirm_new: bool,
+        actor: &str,
+    ) -> Result<(ProviderKind, Option<Mode>, String), ChannelClearError> {
+        use crate::services::chat::actions::tuimode::{TuiMode, apply};
+        let (io, data) = self.settings_runtime(channel).await?;
+        let mode = enabled.map(|on| match (on, confirm_new) {
+            (false, _) => TuiMode::Off,
+            (true, true) => TuiMode::OnNew,
+            (true, false) => TuiMode::On,
+        });
+        let by = (
+            uuid::Uuid::new_v4().to_string(),
+            "POST /api/channels/{id}/mode",
+            actor,
+        );
+        let notice = std::sync::Mutex::new(String::new());
+        let say = |text| {
+            *notice.lock().unwrap() = text;
+            std::future::ready(Ok(()))
+        };
+        let result = apply(&data, (io, channel, None), by, mode, async { Ok(()) }, say)
+            .await
+            .map_err(|e| ChannelClearError::Runtime(e.to_string()))?;
+        Ok((data.provider, result, notice.into_inner().unwrap()))
+    }
+
+    pub async fn channel_settings(
+        &self,
+        channel: ChannelId,
+        setting: ChannelSetting,
+    ) -> Result<(ProviderKind, SettingResult), ChannelClearError> {
+        let (_, data) = self.settings_runtime(channel).await?;
+        let (shared, token, provider) = (data.shared, data.token, data.provider);
         let target = Target {
             shared: &shared,
-            token,
+            token: &token,
             channel,
         };
         let result = match setting {

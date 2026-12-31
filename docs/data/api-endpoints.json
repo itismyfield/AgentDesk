@@ -4239,6 +4239,50 @@
     "path": "/api/channels/{id}/settings"
   },
   {
+    "category": "queue",
+    "description": "On a Full Unix server, POST {} to read a bound Discord thread's mode or set tui to true (screen) or false (official stream). Only this thread changes. The owner checks and switch policy match /tuimode. A parent channel, active answer, concurrent switch or missing consent returns 409 with error. For an old agy conversation that cannot continue, send confirm_new=true with tui=true only if starting a new conversation is acceptable. During a switch the notice identifies the target. Mode is tui or stream.",
+    "example": {
+      "request": {
+        "body": {
+          "tui": true
+        },
+        "path": {
+          "id": "1311000000000000002"
+        }
+      },
+      "response": {
+        "channel_id": "1311000000000000002",
+        "mode": "tui",
+        "notice": "다음 글부터 화면 모드로 답해요.",
+        "provider": "claude"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "confirm_new": {
+        "description": "Consent to start a new agy conversation",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
+      "id": {
+        "description": "Discord thread ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "tui": {
+        "description": "Enable screen mode. Omit to query the current mode.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      }
+    },
+    "path": "/api/channels/{id}/mode"
+  },
+  {
     "category": "ops",
     "description": "Read-only snapshot of a channel's session, mailbox and relay state. Core fields (#964): provider, attached, tmux_session, last_relay_offset, last_relay_ts_ms, last_capture_offset, unread_bytes, desynced (unread bytes left at least 30s after the last relay), reconnect_count, has_pending_queue. unread_bytes is nullable and null means UNMEASURED, never 0: the transcript end could not be read (no bound transcript, or a failed stat on it), so folding null to 0 reads an unknown tail as a drained one. #1133 enriched diagnostics (omitted when source is absent): watcher_owner_channel_id, tmux_session_alive (whether the session's execution is alive), mailbox_active_user_msg_id. #4408 phase-2 (I1, omitted when unknown): bound_output_path and bound_session_id expose the transcript path / provider session of the session's runtime binding, so an out-of-band watchdog can compare the server's asserted selector against its own growth-aware transcript pick. Returns 404 when no session, relay coordinate or mailbox engagement exists for the channel.",
     "example": {
