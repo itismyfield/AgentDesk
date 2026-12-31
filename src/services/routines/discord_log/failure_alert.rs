@@ -37,7 +37,7 @@ pub(super) async fn failure_streak(
     .await
 }
 
-pub fn failure_reason(error: Option<&str>) -> &'static str {
+pub fn failure_reason(error: Option<&str>, unknown: &'static str) -> &'static str {
     use super::super::builtin_check::{WEB_OPEN_ERROR, WEB_PRIVATE, WEB_TIMEOUT};
     match error {
         Some(error) if error.starts_with(WEB_OPEN_ERROR) => WEB_OPEN_ERROR,
@@ -46,6 +46,6 @@ pub fn failure_reason(error: Option<&str>) -> &'static str {
         Some(super::super::loader::ROUTINE_TICK_ERROR_PUBLIC_REASON) => {
             "예약 조건을 확인하지 못했어요."
         }
-        _ => "예약 실행을 시작하거나 마치지 못했어요.",
+        _ => unknown,
     }
 }
