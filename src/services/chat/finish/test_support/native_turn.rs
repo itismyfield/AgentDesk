@@ -825,12 +825,21 @@ pub fn slot_rows(transcript: &mut File) {
 }
 
 pub fn absorption_before_close(transcript: &mut File, text: &str) {
+    absorbed_command(transcript, text);
+    writeln!(
+        transcript,
+        "{}",
+        answer("own-answer", "the absorbed answer")
+    )
+    .unwrap();
+}
+
+pub fn absorbed_command(transcript: &mut File, text: &str) {
     for row in [
         json!({"type":"queue-operation", "operation":"enqueue", "sessionId":"native", "content":text}),
         json!({"type":"queue-operation", "operation":"remove", "sessionId":"native", "content":text,
             "reason":"absorbed_mid_turn"}),
         command(text),
-        answer("own-answer", "the absorbed answer"),
     ] {
         writeln!(transcript, "{row}").unwrap();
     }
