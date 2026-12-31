@@ -1049,7 +1049,6 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
           ADK_TEST_HC_BIN: ${{ steps.setup.outputs.hc-bin }}
         run: bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }} scope
@@ -1116,7 +1115,6 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
           ADK_TEST_HC_BIN: ${{ steps.setup.outputs.hc-bin }}
         run: bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }}
@@ -1163,7 +1161,6 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SCOPE_RESULT: ${{ needs.rust_scope.result }}
           FULL_RESULT: ${{ needs.rust_tests.result }}
         run: |
@@ -1281,7 +1278,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py b5708248090f5448ca14e3466a35216fdb384ff91df816dd3bbc636be34f789c
-          pin scripts/check-ci-runner-hardening.sh ea4d59523335e0c03c805c9b7dd0d02b44902b3eacc6d3e0f660e191bbd31707
+          pin scripts/check-ci-runner-hardening.sh de81b6258eb9f5192c9f086119c7fc279361c5291c2ab902977f3d42d4a60939
           scripts/check-ci-runner-hardening.sh
       - name: Mark cancelled run
         id: cancellation
