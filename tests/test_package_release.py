@@ -891,15 +891,15 @@ class ReleasePackagingTests(unittest.TestCase):
         }.items():
             path = cls.seed / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            path.write_bytes(text.encode("utf-8"))
         for relative in runtime_assets.runtime_assets(ROOT):
             path = cls.seed / relative
             if relative in {"routines", "skills"} or (ROOT / relative).is_dir():
                 path = path / "contract-fixture.dat"
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
-                path.write_text("runtime fixture\n", encoding="utf-8")
-        for relative in ("scripts/runtime-assets.txt", "scripts/install_runtime_assets.py"):
+                path.write_bytes(b"runtime fixture\n")
+        for relative in (".gitattributes", "scripts/runtime-assets.txt", "scripts/install_runtime_assets.py"):
             shutil.copyfile(ROOT / relative, cls.seed / relative)
         for relative in packaging.WSL_ACP:
             (cls.seed / relative).parent.mkdir(parents=True, exist_ok=True)
