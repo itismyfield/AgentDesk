@@ -1,6 +1,6 @@
 use super::ids;
 use super::models::canonical_known_model;
-use crate::db::chat_cards as cards;
+use crate::db::chat_cards::{self as cards, View};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
@@ -9,6 +9,7 @@ use crate::services::chat::queue::retained_notice::ResendInput;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::turn_summary_line::quota::claude_account_changed;
 use axum::http::StatusCode as Code;
+use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
     ModalInteraction, User,
@@ -33,6 +34,8 @@ use crate::services::{
     session_forwarding::encode_path_segment,
 };
 
+#[path = "button_cards/app.rs"]
+pub mod app;
 #[path = "button_cards/auto.rs"]
 pub(super) mod auto;
 #[cfg(any(test, all(unix, feature = "test-support")))]
@@ -116,6 +119,7 @@ pub async fn post(
     id: ChannelId,
     card: &Value,
     bot: Option<&str>,
+    until: Option<DateTime<Utc>>,
 ) -> Result<Value, PostError> {
     let parent = logical(registry, id).await.ok_or(Code::FORBIDDEN)?;
     let (agent, provider) = binding(parent).ok_or(Code::FORBIDDEN)?;
@@ -135,7 +139,7 @@ pub async fn post(
             .ok_or(Code::SERVICE_UNAVAILABLE)?,
     };
     let target = (agent.as_str(), provider.as_str());
-    let result = publish(pool, &http, (id, parent), target, card, bot).await;
+    let result = publish(pool, &http, (id, parent), target, card, (bot, until)).await;
     if let Err(error) = &result {
         let reason = match error {
             PostError::Invalid(_) => "invalid_card",
@@ -159,7 +163,7 @@ async fn publish(
     channels: (ChannelId, ChannelId),
     target: (&str, &str),
     card: &Value,
-    bot: Option<&str>,
+    bot: (Option<&str>, Option<DateTime<Utc>>),
 ) -> Result<Value, PostError> {
     let token = uuid::Uuid::new_v4().simple().to_string();
     publish_card(pool, http, channels, target, card, &token, bot).await
@@ -365,7 +369,7 @@ impl SharedData {
             (&agent, provider.as_str()),
             &card,
             &token,
-            None,
+            (None, None),
         )
         .await
         .map(drop)
@@ -380,11 +384,15 @@ async fn publish_card(
     (agent, provider): (&str, &str),
     card: &Value,
     token: &str,
-    bot: Option<&str>,
+    (bot, until): (Option<&str>, Option<DateTime<Utc>>),
 ) -> Result<Value, PostError> {
-    let surface = Surface::publication(card).map_err(PostError::Invalid)?;
-    let mut ids = Vec::new();
     let resend = resend_message(token);
+    let surface = match resend {
+        Some(_) => Surface::publication(card),
+        None => Surface::posted(card),
+    };
+    let surface = surface.map_err(PostError::Invalid)?;
+    let mut ids = Vec::new();
     let send = async |mut body: Value| {
         if let Some(message) = resend {
             body["nonce"] = json!(format!("resend{message:016x}"));
@@ -401,13 +409,30 @@ async fn publish_card(
     };
     let rendered = surface.card(token, 0, Phase::Live);
     let fallback = rendered.is_err();
-    let mut controls = false;
+    let all = surface.unbounded(token, 0).map_err(PostError::Invalid)?;
+    let controls = !all.controls.is_empty();
+    if controls && bot.is_some_and(|name| !bot_http::bot_names_match(provider, name)) {
+        return Err(PostError::InteractiveBotMismatch);
+    }
+    let keep = async |message: u64| {
+        let shown = resend.is_none().then_some(cards::Shown {
+            kind: if controls { "card" } else { "view" },
+            view: if fallback { "text" } else { "card" },
+            until,
+        });
+        let at = (id.get(), (parent != id).then_some(parent.get()), message);
+        let kept = cards::keep(
+            pool,
+            token,
+            at,
+            (agent, provider),
+            surface.snapshot(),
+            shown,
+        );
+        matches!(kept.await, Ok(true))
+    };
     match rendered {
         Ok(rendered) => {
-            controls = !rendered.controls.is_empty();
-            if controls && bot.is_some_and(|name| !bot_http::bot_names_match(provider, name)) {
-                return Err(PostError::InteractiveBotMismatch);
-            }
             let message = if rendered.charts.is_empty() {
                 send(json!(rendered.message)).await?
             } else {
@@ -418,32 +443,20 @@ async fn publish_card(
                 }
                 dispatch_channel_files(http, id, json!(rendered.message), files).await?
             };
-            let required = controls || resend.is_some();
-            if required || !surface.tables().is_empty() {
-                let parent = (parent != id).then_some(parent.get());
-                let at = (id.get(), parent, message.id.get());
-                let inserted = cards::record_publication(
-                    pool,
-                    token,
-                    at,
-                    (agent, provider),
-                    surface.snapshot(),
-                    required,
-                );
-                if !matches!(inserted.await, Ok(true)) && required {
-                    if resend.is_none()
-                        && let Ok(closed) = surface.card(token, 0, Phase::Disabled)
-                    {
-                        let _ = dispatch_channel_edit(
-                            http,
-                            id,
-                            ids::message_id(message.id),
-                            closed.message,
-                        )
-                        .await;
-                    }
-                    return Err(Code::SERVICE_UNAVAILABLE.into());
+            if !keep(message.id.get()).await {
+                if controls
+                    && resend.is_none()
+                    && let Ok(closed) = surface.card(token, 0, Phase::Disabled)
+                {
+                    let _ = dispatch_channel_edit(
+                        http,
+                        id,
+                        ids::message_id(message.id),
+                        closed.message,
+                    )
+                    .await;
                 }
+                return Err(Code::SERVICE_UNAVAILABLE.into());
             }
             ids.push(message.id.to_string());
         }
@@ -452,8 +465,11 @@ async fn publish_card(
                 let body = json!({"content":content,"allowed_mentions":{"parse":[]}});
                 ids.push(send(body).await?.id.to_string());
             }
-            if ids.is_empty() {
+            let Some(first) = ids.first().and_then(|id| id.parse().ok()) else {
                 return Err(Code::BAD_REQUEST.into());
+            };
+            if resend.is_none() && !keep(first).await {
+                return Err(Code::SERVICE_UNAVAILABLE.into());
             }
         }
     }
@@ -464,7 +480,7 @@ async fn publish_card(
         provider,
         message_ids = ?ids,
         fallback,
-        controls,
+        controls = controls && !fallback,
         "card posted"
     );
     Ok(json!({"ok":true,"message_ids":ids,"fallback":fallback,
@@ -518,8 +534,8 @@ pub(super) async fn auto_continue(
         .await
         .inspect_err(|error| tracing::warn!(%error, "automatic continuation unavailable"))
         .ok()??;
-    let http = bot_http::bot(&shared.http)?;
-    tokio::spawn(async move { resume(&pool, &http, &token, &shared.http).await });
+    let http = bot_http::bot(&shared.http);
+    tokio::spawn(async move { resume(&pool, http.as_deref(), &token, &shared.http).await });
     Some(())
 }
 
@@ -551,6 +567,21 @@ struct Active<'a> {
     index: usize,
     parent: u64,
     surface: Surface,
+    request: Option<&'a str>,
+    late: Option<String>,
+}
+
+fn late(asked_at: DateTime<Utc>, question: Option<&str>) -> Option<String> {
+    let old = Utc::now() - asked_at > chrono::Duration::days(1);
+    old.then(|| {
+        let at = asked_at
+            .with_timezone(&chrono::Local)
+            .format("%-m월 %-d일 %H:%M");
+        match question.and_then(auto::question) {
+            Some(question) => format!("{at}에 올린 질문에 대한 답이에요.\n> {question}"),
+            None => format!("{at}에 올린 카드에 대한 답이에요."),
+        }
+    })
 }
 
 async fn load<'a>(
@@ -577,10 +608,11 @@ async fn load<'a>(
         );
         cards::renew_notice(pool, token, revision, at, provider, NOTICE).await?;
     }
-    let row = sqlx::query_as::<_, (String, i64, Value)>(
-        "SELECT agent_id,COALESCE(parent_channel_id,channel_id),snapshot
+    let row = sqlx::query_as::<_, (String, i64, Value, DateTime<Utc>, Option<String>)>(
+        "SELECT agent_id,COALESCE(parent_channel_id,channel_id),snapshot,created_at,question
         FROM discord_chat_cards WHERE card_token=$1 AND revision=$2 AND status='active'
-        AND channel_id=$3 AND card_message_id=$4 AND provider=$5 AND displayed_revision=revision
+        AND channel_id=$3 AND card_message_id=$4 AND provider=$5
+        AND (answerable_until IS NULL OR answerable_until>now())
         AND expires_at>now() AND delivery_state IN ('idle','confirmed')",
     )
     .bind(token)
@@ -590,8 +622,8 @@ async fn load<'a>(
     .bind(provider)
     .fetch_optional(pool)
     .await?;
-    let Some((_, parent, snapshot)) =
-        row.filter(|(agent, parent, _)| enabled(*parent as u64, agent))
+    let Some((_, parent, snapshot, asked_at, question)) =
+        row.filter(|(agent, parent, ..)| enabled(*parent as u64, agent))
     else {
         return Ok(None);
     };
@@ -601,6 +633,8 @@ async fn load<'a>(
         index,
         parent: parent as u64,
         surface: Surface::publication(&snapshot)?,
+        request: None,
+        late: late(asked_at, question.as_deref()),
     }))
 }
 
@@ -759,6 +793,10 @@ async fn commit(
     let user = i64::try_from(t.user)?;
     let channel = i64::try_from(t.channel.get())?;
     let payload = if let Some(action) = action {
+        let late = |text: String| match &card.late {
+            Some(note) => format!("{note}\n\n{text}"),
+            None => text,
+        };
         let text = if resend_message(token).is_some() {
             surface.model()["input"]
                 .as_str()
@@ -767,12 +805,10 @@ async fn commit(
         } else if token == continuation_token(t.message.get()) {
             "이어서 진행해 주세요.".to_owned()
         } else if token == auto::token(t.message.get()) {
-            surface.model()["answers"][card.index]
-                .as_str()
-                .ok_or("missing answer")?
-                .to_owned()
+            let answer = surface.model()["answers"][card.index].as_str();
+            late(answer.ok_or("missing answer")?.to_owned())
         } else {
-            action.to_string()
+            late(action.to_string())
         };
         let mut payload = json!({
             "origin_id":format!("{origin}:{token}:r{}:{}",card.revision+1,card.index),
@@ -793,7 +829,8 @@ async fn commit(
     };
     let at = (channel, t.message.get() as i64, user);
     let snapshot = surface.snapshot();
-    let won = cards::press(pool, token, at, provider, card.revision, snapshot, payload).await?;
+    let from = (card.revision, card.request);
+    let won = cards::press(pool, token, at, provider, from, snapshot, payload).await?;
     Ok(won.then(|| token.to_owned()))
 }
 
@@ -811,11 +848,13 @@ struct Card {
     delivery_state: String,
     pressed: i32,
     refused: Option<String>,
+    app: bool,
+    discord_view: String,
 }
 
 async fn resume(
     pool: &PgPool,
-    http: &Http,
+    http: Option<&Http>,
     token: &str,
     cache: &RuntimeHttpCache,
 ) -> Result<bool, Error> {
@@ -824,7 +863,7 @@ async fn resume(
         status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
         delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
         pending_payload->>'refused' AS refused, COALESCE(pending_payload ? 'auto_continue',false) AS automatic,
-        pending_payload->>'restored_notice' AS restored_notice
+        pending_payload->>'restored_notice' AS restored_notice,kind IS NOT NULL AS app,discord_view
         FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision<revision AND expires_at>now()")
         .bind(token).fetch_optional(pool)
     };
@@ -832,7 +871,9 @@ async fn resume(
         return Ok(true);
     };
     let edit = async |card: &Card| {
-        if let Err(error) = project(pool, http, token, card, cache).await {
+        if let Some(http) = http
+            && let Err(error) = project(pool, http, token, card, cache).await
+        {
             tracing::warn!(%error,"card edit deferred");
         }
     };
@@ -847,15 +888,19 @@ async fn resume(
             let agent = encode_path_segment(&card.agent_id);
             let path = format!("/api/agents/{agent}/turn/deliver");
             let post = super::local_api::post_card_input(&path, &body);
-            let (response, ()) = tokio::join!(post, edit(&card));
-            let response = response?;
-            let status = response.status().as_u16();
-            let result: Value = response.json().await?;
-            if result["remote"] != true {
-                for previous in ["pending", "unknown"] {
-                    settle(pool, &body, status, &result, previous).await?;
+            let sent = async {
+                let response = post.await?;
+                let status = response.status().as_u16();
+                let result: Value = response.json().await?;
+                if result["remote"] != true {
+                    for previous in ["pending", "unknown"] {
+                        settle(pool, &body, status, &result, previous).await?;
+                    }
                 }
-            }
+                Ok::<_, Error>(())
+            };
+            let (sent, ()) = tokio::join!(sent, edit(&card));
+            sent?;
         }
         let Some(current) = read().await?.filter(|c| c.revision == card.revision) else {
             return Ok(true);
@@ -911,13 +956,17 @@ async fn project(
     paused.remove_if(token, |_, activity| activity.signaled());
     if paused.contains_key(token) {
         if card.closed {
-            cards::displayed(pool, token, card.revision, true).await?;
+            cards::displayed(pool, token, card.revision, View::Hidden).await?;
             paused.remove(token);
         }
         return Ok(());
     }
     let surface = Surface::publication(&card.snapshot)?;
     let done = card.delivery_state != "pending";
+    let shown = card.revision - i64::from(!done);
+    if card.discord_view != "card" {
+        return Ok(cards::displayed(pool, token, shown, View::Shown).await?);
+    }
     let phase = match (card.delivery_state.as_str(), &card.refused) {
         ("pending", _) => Phase::Pressed("보내는 중", card.pressed as usize),
         ("unknown", _) => Phase::Pressed("전달 여부 미확인", card.pressed as usize),
@@ -925,16 +974,25 @@ async fn project(
         (_, Some(reason)) => Phase::Refused(reason),
         _ => Phase::Live,
     };
-    let mut body = json!(surface.card(token, card.revision, phase)?.message);
+    let Ok(rendered) = surface.card(token, card.revision, phase) else {
+        return Ok(cards::displayed(pool, token, shown, View::Hidden).await?);
+    };
+    let mut body = json!(rendered.message);
     if token == auto::token(card.card_message_id as u64) {
         let message = adk_runtime::services::discord_http::admitted(http.get_message(
             poise::serenity_prelude::ChannelId::new(card.channel_id as u64),
             poise::serenity_prelude::MessageId::new(card.card_message_id as u64),
         ))
-        .await?;
+        .await;
+        let message = match message {
+            Err(e) if done && super::decision_forums::status(&e) == Some(404) => {
+                return Ok(cards::displayed(pool, token, shown, View::Deleted).await?);
+            }
+            message => message?,
+        };
         if message.components.iter().any(|row| row.components.iter().any(|control| !matches!(control,
             ActionRowComponent::Button(b) if json!(b)["custom_id"].as_str().is_some_and(|id| id.starts_with(&format!("a2c:{token}:")))))) {
-            cards::displayed(pool, token, card.revision, true).await?;
+            cards::displayed(pool, token, shown, View::Hidden).await?;
             return Ok(());
         }
         body = if card.closed || card.delivery_state != "idle" {
@@ -962,19 +1020,23 @@ async fn project(
     let id = ChannelId::new(card.channel_id as u64);
     let message = MessageId::new(card.card_message_id as u64);
     let activity = pg_wakeup::subscribe_thread(pool, id.get());
-    let gone = match dispatch_channel_edit(http, id, message, body).await {
-        Ok(_) => false,
+    let view = match dispatch_channel_edit(http, id, message, body).await {
+        Ok(_) => View::Shown,
         Err(e) if super::http::is_archived_thread(&e) => {
             if !card.closed {
                 paused.insert(token.to_owned(), activity);
                 return Ok(());
             }
-            true
+            View::Hidden
         }
-        Err(e) if done && matches!(super::decision_forums::status(&e), Some(403 | 404)) => true,
+        Err(e) if done => match (super::decision_forums::status(&e), card.app) {
+            (Some(404), _) => View::Deleted,
+            (Some(403), _) | (Some(400), true) => View::Hidden,
+            _ => return Err(e.into()),
+        },
         Err(e) => return Err(e.into()),
     };
-    cards::displayed(pool, token, card.revision - i64::from(!done), gone).await?;
+    cards::displayed(pool, token, shown, view).await?;
     Ok(())
 }
 
@@ -987,11 +1049,17 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
             let (Some(s), Some(r)) = (shared.upgrade(), registry.upgrade()) else {
                 break;
             };
-            let (Some(pool), Some(ctx)) = (&s.pg_pool, bot_http::context(&s.http)) else {
-                break;
-            };
+            let Some(pool) = &s.pg_pool else { break };
+            let http = bot_http::context(&s.http).map(|ctx| &*ctx.http);
+            let offline = crate::config_live_reload::current().is_some_and(|c| c.mobile.cards)
+                && !s.bot_connected.load(Ordering::SeqCst)
+                && !s.restart.shutting_down.load(Ordering::Acquire)
+                && s.restart.recovery_started_at.elapsed().as_secs() > 60;
             if let Err(error) = cards::expire_answers(pool, s.provider.as_str()).await {
                 tracing::warn!(%error,"answer expiration deferred");
+            }
+            if let Err(error) = cards::app::reconcile(pool, s.provider.as_str()).await {
+                tracing::warn!(%error,"card delivery check deferred");
             }
             let rows = sqlx::query_as::<_, (String, i64, i64)>(
                 "SELECT card_token,COALESCE(parent_channel_id,channel_id),channel_id
@@ -1014,12 +1082,12 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
             }
             for (token, parent, channel) in rows {
                 let id = ChannelId::new(parent as u64);
-                if s.delivery_ready(ChannelId::new(channel as u64))
+                if (offline || s.delivery_ready(ChannelId::new(channel as u64)))
                     && channel_has_agent_binding(id, None)
                     && r.shared_for_provider_on_channel(&s.provider, id)
                         .await
                         .is_some_and(|bot| Arc::ptr_eq(&s, &bot))
-                    && let Err(error) = resume(pool, &ctx.http, &token, &s.http).await
+                    && let Err(error) = resume(pool, http, &token, &s.http).await
                 {
                     tracing::warn!(%error,"card recovery deferred");
                 }
@@ -1044,8 +1112,13 @@ struct Form {
     selections: serde_json::Map<String, Value>,
 }
 
-fn form(card: &Active<'_>, id: &str) -> Result<Option<Form>, Error> {
-    let mut rendered = card.surface.card(card.token, card.revision, Phase::Live)?;
+fn form(
+    surface: &Surface,
+    token: &str,
+    revision: i64,
+    id: &str,
+) -> Result<Option<Form>, SurfaceError> {
+    let mut rendered = surface.unbounded(token, revision)?;
     let Some(Control::Modal {
         mut data,
         close,
@@ -1075,7 +1148,33 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
     let Some(card) = load(pool, &t, "a2m", provider.as_str(), bound(provider)).await? else {
         return Ok(None);
     };
-    Ok(form(&card, t.id)?.map(|form| json!({"type":9,"data":form.data})))
+    Ok(form(&card.surface, card.token, card.revision, t.id)?
+        .map(|form| json!({"type":9,"data":form.data})))
+}
+
+fn fill(form: Form, mut values: serde_json::Map<String, Value>) -> Option<(Option<Value>, bool)> {
+    let fields = form.data["components"].as_array()?;
+    if fields.len() != values.len() || values.values().any(|value| !value.is_string()) {
+        return None;
+    }
+    for row in fields {
+        let field = &row["components"][0];
+        let id = field["custom_id"].as_str()?;
+        let value = values.get_mut(id)?;
+        if field["required"] == true && value == "" {
+            return None;
+        }
+        if form.numbers.iter().any(|n| n == id) {
+            let raw = value.as_str().unwrap_or_default().trim();
+            *value = if raw.is_empty() && field["required"] != true {
+                Value::Null
+            } else {
+                modal_number(raw)?
+            };
+        }
+    }
+    values.extend(form.selections);
+    Some((Some(Value::Object(values)), form.close))
 }
 
 fn modal_number(value: &str) -> Option<Value> {
@@ -1122,7 +1221,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     let Some(card) = load(pool, &t, "a2m", provider, bound(&data.provider)).await? else {
         return Ok(false);
     };
-    let Some(form) = form(&card, t.id)? else {
+    let Some(form) = form(&card.surface, card.token, card.revision, t.id)? else {
         return Ok(false);
     };
     let mut values = serde_json::Map::new();
@@ -1139,36 +1238,13 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
             return Ok(false);
         }
     }
-    let fields = form.data["components"].as_array().ok_or("invalid form")?;
-    if fields.len() != values.len() {
+    let Some(action) = fill(form, values) else {
         return Ok(false);
-    }
-    for row in fields {
-        let field = &row["components"][0];
-        let id = field["custom_id"].as_str().ok_or("missing field")?;
-        let Some(value) = values.get_mut(id) else {
-            return Ok(false);
-        };
-        if field["required"] == true && value == "" {
-            return Ok(false);
-        }
-        if form.numbers.iter().any(|n| n == id) {
-            let raw = value.as_str().unwrap_or_default().trim();
-            *value = if raw.is_empty() && field["required"] != true {
-                Value::Null
-            } else if let Some(number) = modal_number(raw) {
-                number
-            } else {
-                return Ok(false);
-            };
-        }
-    }
-    values.extend(form.selections);
-    let action = (Some(Value::Object(values)), form.close);
+    };
     let Some(token) = commit(pool, t, provider, card, "a2ui-modal", action).await? else {
         return Ok(false);
     };
-    resume(pool, http, &token, &data.shared.http).await
+    resume(pool, Some(http), &token, &data.shared.http).await
 }
 
 pub(super) async fn modal_submit(
@@ -1214,7 +1290,7 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
     else {
         return Ok(false);
     };
-    resume(pool, http, &token, &data.shared.http).await
+    resume(pool, Some(http), &token, &data.shared.http).await
 }
 
 pub(super) async fn component(
