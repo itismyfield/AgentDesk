@@ -696,9 +696,10 @@ pub async fn recorded_request(
     pool: &PgPool,
     origin: &DelegationOrigin,
     worker: u64,
-) -> Result<DelegationTerms, String> {
-    let (action, terms): (String, sqlx::types::Json<DelegationTerms>) = sqlx::query_as(
-        "SELECT action, detail FROM audit_logs WHERE entity_type=$1 AND entity_id=$2 ORDER BY id LIMIT 1",
+) -> Result<Value, String> {
+    let (action, state): (String, Value) = sqlx::query_as(
+        "SELECT action, detail || jsonb_build_object('start',extract(epoch FROM timestamp)::bigint)
+         FROM audit_logs WHERE entity_type=$1 AND entity_id=$2 ORDER BY id LIMIT 1",
     )
     .bind(TARGET_AUDIT_TYPE)
     .bind(origin.reference())
@@ -708,7 +709,7 @@ pub async fn recorded_request(
     if recorded_target(&action) != Some(worker) {
         return Err("delegation target changed".into());
     }
-    Ok(terms.0)
+    Ok(state)
 }
 
 pub async fn keep_accept_card(
@@ -1401,6 +1402,7 @@ async fn finish(
     else {
         return Ok(None);
     };
+    let completed = root.terminal_outcome == "completed";
     let mut work = Work {
         mixed: state["mixed"] == true || other_input(origin, &root.consumed_origin_ids),
         ..Default::default()
@@ -1523,6 +1525,9 @@ async fn finish(
     let phase = if hidden { "partial" } else { result.status };
     let body = masked_text(text.trim());
     let mut done = json!({"done":at,"phase":phase,"preview":preview(&body),"overdue":false});
+    if completed && !hidden && result.status != "retained" {
+        done["progress_step"] = json!(RequestStage::Processed as i64);
+    }
     if !body.is_empty() && done["preview"] != body {
         done["result"] = json!(clip(&body, CARD_TEXT_LIMIT).0);
     } else if body.is_empty()
@@ -1549,6 +1554,175 @@ async fn finish(
     Ok(Some(done))
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[repr(i64)]
+pub enum RequestStage {
+    Posted = 1,
+    Queued,
+    Received,
+    Read,
+    Processed,
+}
+
+impl RequestStage {
+    fn from_number(number: i64) -> Option<Self> {
+        Some(match number {
+            1 => Self::Posted,
+            2 => Self::Queued,
+            3 => Self::Received,
+            4 => Self::Read,
+            5 => Self::Processed,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Posted => "올림",
+            Self::Queued => "줄 섬",
+            Self::Received => "받음",
+            Self::Read => "읽음",
+            Self::Processed => "처리함",
+        }
+    }
+
+    fn advice(self) -> &'static str {
+        match self {
+            Self::Posted => "전달을 기다려요.",
+            Self::Queued => "앞 일이 끝나면 전달돼요.",
+            Self::Received => "담당 세션이 글을 받았어요.",
+            Self::Read => "담당 세션이 글을 처리하고 있어요.",
+            Self::Processed => "따로 하실 일은 없어요.",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Posted => "posted",
+            Self::Queued => "queued",
+            Self::Received => "received",
+            Self::Read => "read",
+            Self::Processed => "processed",
+        }
+    }
+}
+
+pub fn request_stage(state: &Value) -> Option<RequestStage> {
+    let saved = RequestStage::from_number(state["progress_step"].as_i64().unwrap_or_default());
+    let posted = (!state["card"]["id"].is_null()).then_some(RequestStage::Posted);
+    let finished = (!state["done"].is_null()
+        && state["phase"] == "success"
+        && state["missing"] != true
+        && state["mixed"] != true)
+        .then_some(RequestStage::Processed);
+    saved.max(posted).max(finished)
+}
+
+pub fn request_stage_label(state: &Value) -> &'static str {
+    request_stage(state).map_or("확인 중", RequestStage::label)
+}
+
+async fn advance_stage(
+    pool: &PgPool,
+    key: &str,
+    worker: u64,
+    stage: RequestStage,
+) -> Result<bool, String> {
+    sqlx::query("WITH changed AS (
+        UPDATE audit_logs SET detail=detail || jsonb_build_object('progress_step',$3::bigint,'dirty',true)
+        WHERE id=(SELECT id FROM audit_logs WHERE entity_type='delegation_target' AND entity_id=$1 ORDER BY id LIMIT 1)
+          AND action=$2 AND COALESCE((detail->>'progress_step')::bigint,0)<$3
+        RETURNING id) SELECT pg_notify('adk_delegation_result','') FROM changed")
+        .bind(key).bind(format!("{TARGET_PREFIX}{worker}")).bind(stage as i64)
+        .fetch_optional(pool).await.map(|r|r.is_some()).map_err(|e|e.to_string())
+}
+
+pub async fn observe_request_stage(
+    pool: &PgPool,
+    inputs: &[String],
+    channel: u64,
+    stage: RequestStage,
+) {
+    for raw in delegations_of(inputs) {
+        let Ok(Some(d)) = recorded_delegation(pool, raw).await else {
+            continue;
+        };
+        let key = d.origin.reference();
+        let Some(target) = d.channel else { continue };
+        if !inputs.contains(&key) {
+            continue;
+        }
+        if channel != target.id {
+            if target.own_thread {
+                continue;
+            }
+            let bindings =
+                crate::db::agents::load_agent_channel_bindings_pg(pool, &d.origin.worker_agent)
+                    .await;
+            if !bindings.is_ok_and(|b| {
+                b.is_some_and(|b| {
+                    b.all_channels()
+                        .iter()
+                        .any(|c| resolve_channel(c) == Some(channel))
+                })
+            }) {
+                continue;
+            }
+        }
+        if let Err(error) = advance_stage(pool, &key, target.id, stage).await {
+            tracing::warn!(%error,"delegation stage unavailable");
+        }
+    }
+}
+
+async fn observe_queued_stage(
+    pool: &PgPool,
+    d: &RecordedDelegation,
+) -> Result<Option<RequestStage>, String> {
+    let Some(target) = d.channel else {
+        return Ok(None);
+    };
+    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, &d.origin.worker_agent)
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(bindings) = bindings else {
+        return Ok(None);
+    };
+    let channels = origin_channels(&bindings, Some(target));
+    let key = d.origin.reference();
+    let result = lookup(pool, &d.origin.worker_agent, &key, &channels).await?;
+    let Some(stage) = super::input_result::observed_request_stage(result.as_ref()) else {
+        return Ok(None);
+    };
+    Ok(advance_stage(pool, &key, target.id, stage)
+        .await?
+        .then_some(stage))
+}
+
+pub async fn request_progress(
+    pool: &PgPool,
+    agent: &str,
+    origin_id: &str,
+) -> Result<Option<Value>, String> {
+    let Some(d) = recorded_delegation(pool, origin_id)
+        .await?
+        .filter(|d| d.origin.worker_agent == agent && d.channel.is_some())
+    else {
+        return Ok(None);
+    };
+    if let Err(error) = observe_queued_stage(pool, &d).await {
+        tracing::debug!(%error,"delegation stage not confirmed");
+    }
+    let state: Value = sqlx::query_scalar("SELECT detail FROM audit_logs WHERE entity_type='delegation_target' AND entity_id=$1 ORDER BY id LIMIT 1")
+        .bind(d.origin.reference()).fetch_one(pool).await.map_err(|e|e.to_string())?;
+    Ok(Some(
+        json!({"stage":request_stage(&state).map(RequestStage::key),
+        "label":request_stage_label(&state),"disposition":state["phase"],
+        "overdue":state["overdue"]==true,
+        "user_stopped":!state["user_stopped_at"].is_null() && state["user_released_at"].is_null()}),
+    ))
+}
+
 pub fn card_status(state: &Value) -> (&'static str, &'static str, &'static str) {
     let quiet = "따로 하실 일은 없어요.";
     let check = "작업 내용을 확인해 주세요.";
@@ -1571,8 +1745,11 @@ pub fn card_status(state: &Value) -> (&'static str, &'static str, &'static str) 
             "진행 중",
             "약속한 시간까지 끝나지 않았어요. 작업을 확인해 주세요.",
         ),
-        None if state["preview"].is_string() => ("위임 진행", "진행 중", quiet),
-        None => ("접수", "진행 중", quiet),
+        None => (
+            request_stage_label(state),
+            "진행 중",
+            request_stage(state).map_or("전달 여부를 확인하고 있어요.", RequestStage::advice),
+        ),
     }
 }
 
@@ -1613,10 +1790,20 @@ async fn check_delegations(
         else {
             continue;
         };
-        let origin = d.origin;
-        if origin.reference() != key {
+        if d.origin.reference() != key {
             continue;
         }
+        if state["done"].is_null() && request_stage(&state) < Some(RequestStage::Read) {
+            match observe_queued_stage(pool, &d).await {
+                Ok(Some(stage)) => {
+                    state["progress_step"] = json!(stage as i64);
+                    state["dirty"] = json!(true);
+                }
+                Ok(None) => {}
+                Err(error) => tracing::debug!(%error,"delegation stage not confirmed"),
+            }
+        }
+        let origin = d.origin;
         if state["done"].is_null()
             || state["missing"] == true
                 && state["phase"] == "partial"
@@ -1671,6 +1858,7 @@ async fn check_delegations(
         }
         let view = (
             card_status(&state),
+            request_stage_label(&state),
             state["preview"].as_str().unwrap_or_default(),
             &state["user_stopped_at"],
             &state["user_released_at"],

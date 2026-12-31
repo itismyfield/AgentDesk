@@ -46,6 +46,19 @@ pub(super) async fn delegation_progress(
     inputs: &[String],
     prompt: &RecordedPrompt,
 ) {
+    if prompt.completed()
+        && prompt.accepted_ms.is_some()
+        && prompt.screen_pending.is_none()
+        && !prompt.followup
+    {
+        crate::services::agents::delegation::observe_request_stage(
+            pool,
+            inputs,
+            prompt.ownership().0.destination.get(),
+            crate::services::agents::delegation::RequestStage::Read,
+        )
+        .await;
+    }
     crate::services::agents::delegation::progress(
         pool,
         inputs,
