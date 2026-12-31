@@ -2292,8 +2292,12 @@ fn official_first_input_after_boot_has_no_tui_effect_pg() {
         assert_eq!(*started.lock().unwrap(), [first.get()]);
         assert!(core.world().sessions.is_empty());
         shared.settings.write().await.allowed_tools = vec!["Read".into()];
-        let ready =
-            crate::services::chat::agy_delivery::official_ready(shared, channel.get()).await;
+        let ready = crate::services::chat::agy_delivery::official_ready(
+            &provider,
+            channel.get(),
+            &shared.settings,
+        )
+        .await;
         assert_eq!(
             ready.unwrap_err(),
             crate::services::agy_acp::RESTRICTED_TOOLS

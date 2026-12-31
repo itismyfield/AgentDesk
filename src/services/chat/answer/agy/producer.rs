@@ -942,12 +942,13 @@ pub async fn prepare_recorded(
 }
 
 pub async fn official_ready(
-    shared: &crate::services::chat::SharedData,
+    provider: &ProviderKind,
     channel: u64,
+    settings: &tokio::sync::RwLock<crate::services::chat::DiscordBotSettings>,
 ) -> Result<(), String> {
-    let provider = shared.provider.clone();
+    let provider = provider.clone();
     let tools =
-        agy_acp::ToolPolicy::from_legacy_allowed_tools(&shared.settings.read().await.allowed_tools);
+        agy_acp::ToolPolicy::from_legacy_allowed_tools(&settings.read().await.allowed_tools);
     tokio::task::spawn_blocking(move || {
         let request = for_discord_turn(
             (provider.clone(), Some(channel)),

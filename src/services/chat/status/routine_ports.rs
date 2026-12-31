@@ -195,7 +195,7 @@ impl RoutineBotHttpPort for HealthRegistry {
                 &provider,
             )
             .await?;
-            official_ready(&owner, thread).await
+            official_ready(&provider, thread, &owner.settings).await
         })
     }
 
@@ -334,7 +334,7 @@ pub(super) async fn start_routine_turn(
         None => {
             if crate::services::session_host::surface_policy::uses_relay(&provider, channel.get()) {
                 use crate::services::chat::agy_delivery::official_ready;
-                official_ready(start.shared(), channel.get())
+                official_ready(&provider, channel.get(), &start.shared().settings)
                     .await
                     .map_err(anyhow::Error::msg)?;
             }

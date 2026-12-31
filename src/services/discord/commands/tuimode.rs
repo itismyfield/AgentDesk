@@ -225,7 +225,7 @@ pub(in crate::services::chat) mod native {
         let (shared, provider) = (&data.shared, &data.provider);
         let adopted = ingress::adopt_command(shared, channel).await?;
         if current_mode(provider, channel.get(), old)? != wanted && wanted == Mode::Stream {
-            official_ready(shared, channel.get()).await?;
+            official_ready(provider, channel.get(), &shared.settings).await?;
         }
         let conversation = known_conversation(data, channel).await;
         let fresh = adopted && !old && conversation.is_none();
