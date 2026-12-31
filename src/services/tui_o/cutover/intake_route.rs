@@ -173,9 +173,7 @@ pub fn worker_required(provider: &str) -> bool {
                     .channels()
                     .iter()
                     .chain(boot.agy_channels())
-                    .any(|&id| {
-                        boot.pane(id, provider).is_some() && boot.site(id) == &super::Site::Home
-                    })
+                    .any(|&id| boot.receives(id) && boot.site(id) == &super::Site::Home)
         })
     })
 }
@@ -217,7 +215,7 @@ fn matches_provider(boot: &super::BootChannels, provider: &str, channel: u64) ->
     if provider == "antigravity" && boot.kind(channel).is_none() {
         return boot.agy_acp_enabled();
     }
-    boot.pane(channel, provider).is_some()
+    boot.receives(channel)
 }
 
 pub(super) fn matches_target(boot: &super::BootChannels, provider: &str, channel: u64) -> bool {
@@ -345,19 +343,6 @@ fn route_parsed_with(
         Some(channel) if super::child_dormant(channel) => IntakeRoute::Hold(format!(
             "O thread {channel} store is retired until its next input is placed"
         )),
-        Some(channel)
-            if super::with_boot_channels(|b| {
-                b.is_some_and(|b| b.pane(channel, provider) == Some(false))
-            }) =>
-        {
-            if prelaunch_reserved(channel) && provider != "claude" {
-                IntakeRoute::Unselected
-            } else if relay_admits(provider, channel) {
-                IntakeRoute::Gateway
-            } else {
-                writer_unready(channel)
-            }
-        }
         Some(channel) => match super::managed_kind(channel) {
             Some(kind) => judge(provider, channel, kind),
             None if provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui)
@@ -457,14 +442,12 @@ fn judge_with(
     kind: RuntimeHandoffKind,
     accept: impl FnOnce() -> IntakeRoute,
 ) -> IntakeRoute {
-    if provider_kind(provider) != Some(kind) {
-        return IntakeRoute::Hold(format!(
+    let ai = crate::domain::provider::ProviderKind::from_str_or_unsupported(provider);
+    match super::mode(&ai, channel) {
+        Ok(super::Mode::Tui) if provider_kind(provider) == Some(kind) => accept(),
+        Ok(super::Mode::Tui) => IntakeRoute::Hold(format!(
             "O channel {channel} is {kind:?}, not provider {provider}"
-        ));
-    }
-    let kind = crate::domain::provider::ProviderKind::from_str_or_unsupported(provider);
-    match super::mode(&kind, channel) {
-        Ok(super::Mode::Tui) => accept(),
+        )),
         Ok(super::Mode::Stream) if relay_admits(provider, channel) => IntakeRoute::Gateway,
         _ => writer_unready(channel),
     }

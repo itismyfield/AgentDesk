@@ -38,8 +38,7 @@ pub struct BootChannels {
     dormant_channels: BTreeSet<u64>,
     late_adopt_capable: bool,
     turn: crate::services::tui_o::turn_mode::TurnConfig,
-    kinds: BTreeMap<u64, RuntimeHandoffKind>,
-    routes: BTreeMap<(u64, String), bool>,
+    pub(super) kinds: BTreeMap<u64, RuntimeHandoffKind>,
     fallback_site: Site,
     sites: BTreeMap<u64, Site>,
     configured_id: Option<String>,
@@ -101,13 +100,7 @@ impl View {
     }
 }
 
-pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
-        "codex" => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
-    }
-}
+pub use crate::services::session_host::surface_policy::provider_kind;
 
 impl BootChannels {
     pub fn validate(config: &Config) -> Result<Self> {
@@ -119,19 +112,10 @@ impl BootChannels {
             configured_id,
             sites,
         } = validate_writer(config)?;
-        let mut routes = BTreeMap::new();
-        for (&id, kind) in &kinds {
-            for p in ["claude", "codex", "antigravity"] {
-                let pane =
-                    matches!(kind, SelectedChannelKind::Tui(k) if Some(*k) == provider_kind(p));
-                routes.insert((id, p.into()), pane);
-            }
-        }
         let (agy, kinds) = agy::AgySelection::project(kinds);
         let channels = kinds.keys().copied().collect::<BTreeSet<_>>();
         Ok(Self {
             updates: Arc::default(),
-            routes,
             agy_acp_enabled: config.agy_acp.enabled,
             selected: channels.clone(),
             agy,
@@ -333,7 +317,8 @@ impl BootChannels {
 
     pub fn kind(&self, channel: u64) -> Option<RuntimeHandoffKind> {
         let configured = self.kinds.get(&channel).copied();
-        configured.or_else(|| Some(self.execution_child(channel)?.ok()?.kind))
+        let base = configured.or_else(|| Some(self.execution_child(channel)?.ok()?.kind))?;
+        Some(crate::services::session_host::surface_policy::writer_kind(channel).unwrap_or(base))
     }
 
     pub fn site(&self, channel: u64) -> &Site {
@@ -426,7 +411,7 @@ impl BootChannels {
     pub fn execution(&self, channel: u64) -> Option<View> {
         self.execution_for(channel, self.pane_provider(channel)?)
     }
-    fn pane_provider(&self, channel: u64) -> Option<&'static str> {
+    pub fn pane_provider(&self, channel: u64) -> Option<&'static str> {
         match self.kind(channel) {
             Some(RuntimeHandoffKind::ClaudeTui) => Some("claude"),
             Some(RuntimeHandoffKind::CodexTui) => Some("codex"),
@@ -434,10 +419,9 @@ impl BootChannels {
             _ => None,
         }
     }
-    pub fn pane(&self, channel: u64, provider: &str) -> Option<bool> {
-        self.routes
-            .get(&(self.writer_policy_channel(channel), provider.into()))
-            .copied()
+    pub fn receives(&self, channel: u64) -> bool {
+        let policy = self.writer_policy_channel(channel);
+        self.selected.contains(&policy) || self.agy_selected(policy)
     }
     pub fn execution_for(&self, channel: u64, provider: &str) -> Option<View> {
         self.executions().get(&(channel, provider.into())).cloned()
@@ -710,6 +694,7 @@ async fn refresh<G>(
 ) -> Result<bool> {
     let Some(old) = boot() else { return Ok(false) };
     let mut next = BootChannels::validate(config)?;
+    next.agy_acp_enabled = old.agy_acp_enabled;
     ensure!(
         old.configured_id == next.configured_id,
         "node identity changed"

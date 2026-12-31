@@ -70,8 +70,8 @@ async fn live_channel_membership_changes_after_current_input_finishes() {
     assert!(reconcile_channels(&replaced, idle).await);
     assert_eq!(boot().unwrap().kind(42), Some(ClaudeTui));
     assert_eq!(boot().unwrap().kind(41), None);
-    assert_eq!(boot().unwrap().pane(41, "codex"), None);
-    assert_eq!(boot().unwrap().pane(42, "codex"), Some(false));
+    assert!(!boot().unwrap().receives(41));
+    assert!(boot().unwrap().receives(42));
     assert!(worker_required("codex"));
     assert_eq!(workspace().as_deref(), Some("second"));
     assert!(!crate::config::session_hosts::boot::screen_bindings().contains_key(&41));

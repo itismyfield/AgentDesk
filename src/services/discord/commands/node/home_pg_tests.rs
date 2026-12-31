@@ -463,6 +463,7 @@ mod movement_tests {
         if matches!(case, Engine) {
             use chat::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
             let engine = TerminalMove {
+                provider: String::new(),
                 host: HerdrCore.as_str().into(),
                 resume: None,
                 mode: None,

@@ -818,7 +818,7 @@ async fn submit_handoff(
         }
     }
     let restart_body = (!forwarded && delegation.is_some() && card_id.is_none()).then(|| json!({
-        "from_agent_id": body.from_agent_id, "prompt": body.prompt, "channel_kind": body.channel_kind,
+        "from_agent_id": body.from_agent_id, "prompt": body.prompt,
         "prefix": body.prefix, "expect_reply": body.expect_reply, "message_kind": body.message_kind,
         "requester_channel_id":requester.terms.requester_channel.to_string(),"delegation":true
     }));

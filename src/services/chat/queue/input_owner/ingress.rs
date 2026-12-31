@@ -868,8 +868,20 @@ impl SharedData {
                 )
             })
         };
+        let refresh = || async {
+            crate::services::chat::connect::owner_execution::read_mode(pool, &next, channel.get())
+                .await
+                .map_err(|e| e.reason)?;
+            Ok::<_, Error>(
+                channel_selection(pool, channel.get()).await? == Some((next.clone(), None)),
+            )
+        };
         if notice && prior.is_none() {
-            if next == self.provider && !owned() && self.mailbox_peek(channel).is_some() {
+            if next == self.provider
+                && !owned()
+                && self.mailbox_peek(channel).is_some()
+                && refresh().await?
+            {
                 let target = self.channel_runtime(channel, &next).await?;
                 crate::services::chat::queue_dispatch::kickoff::wake_owner(
                     &target.shared,
@@ -994,7 +1006,7 @@ impl SharedData {
                 )
                 .await?;
             }
-            if channel_selection(pool, channel.get()).await? == Some((next, None)) {
+            if refresh().await? {
                 target.owner_wake(channel);
             } else if prior.is_some() && !notice {
                 return Ok(true);

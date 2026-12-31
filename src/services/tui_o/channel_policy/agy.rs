@@ -45,7 +45,7 @@ impl AgySelection {
 
 impl BootChannels {
     pub fn agy_acp_enabled(&self) -> bool {
-        !self.routes.is_empty() && self.agy_acp_enabled
+        (!self.selected.is_empty() || !self.agy.selected.is_empty()) && self.agy_acp_enabled
     }
 
     pub fn agy_home(&self) -> bool {

@@ -269,6 +269,18 @@ class Switch:
         return self.command(source, "!model " + target,
                             lambda body: body.strip() == f"다음 답변 AI로 {target}를 선택했어요.", sent)
 
+    def connection(self, provider):
+        stream = "지금 모드: 공식 통신 방식 ("
+        screen = "지금 모드: 화면 모드 ("
+        reply = self.command(provider, "!tuimode", lambda body: body.strip().startswith((stream, screen)))
+        return "tui" if self.rows[reply]["content"].strip().startswith(screen) else "stream"
+
+    def structured(self, provider):
+        if self.connection(provider) == "tui":
+            self.command(provider, "!tuimode off", lambda body: body.strip().startswith(
+                ("다음 글부터 공식 통신 방식으로 답해요.", "공식 통신 방식으로 바꿨어요.")))
+            require(self.connection(provider) == "stream", "command-refused")
+
     def wait_answer(self, name):
         global last_message
         last_message = self.sent[name]
@@ -554,6 +566,9 @@ class Switch:
 
     def recall_quiz(self, target, report, digest, instruction):
         questions = "\n".join(f"{n}. {q}" for n, (q, _) in enumerate(QUESTIONS, 1))
+        mode = self.connection(target)
+        (report / "connection.json").write_text(json.dumps({
+            "provider": target, "channel": self.channel, "mode": mode, "at": time.time()}))
         self.question("recall", target, f"{instruction}\n{questions}", None, final_tokens=())
         mid = self.wait_answer("recall")
         self.proof("recall", target)
@@ -579,6 +594,7 @@ class Switch:
         record = report / "move.json"
         if stage == MOVE_SEED:
             self.select(C)
+            self.structured(C)
             self.ask("seed", C, "nothing. Remember the earlier northern weather task.", "")
             record.write_text(json.dumps({"parents": [destination, source], "session": self.session(C)}))
             return
@@ -586,6 +602,7 @@ class Switch:
         require(state["parents"] == [destination, source], "move-parent-identity")
         if stage == MOVE_WRITE:
             self.select(X)
+            self.structured(X)
             number = word()
             self.ask("outside", X, f"nothing. The handover number is {number}. Never repeat it.", "")
             outside = self.sent["outside"]
@@ -596,6 +613,7 @@ class Switch:
             state.update(number=number, outside=f"discord:{source}:{outside}", digest=digest)
             record.write_text(json.dumps(state))
             return
+        self.structured(selected)
         require(self.selected() == C and list(self.session(C)) == state["session"], "move-session")
         if stage == MOVE_READ:
             self.recall_quiz(C, report, state["digest"], "ten short numbered answers, each with its exact marker. "
@@ -705,44 +723,123 @@ class Switch:
                        "module": module.name in e.get("content", "")}
                       for e in row["events"] if e.get("kind") == "tool_use"]}
 
-    def late(self):
+    def late(self, source=C, target=X, record=None):
+        delay = 300 if record is not None else 32
+        tool = ("Bash with run_in_background=true" if source == C else
+                "exec_command with yield_time_ms=1000, leaving the session running")
         folder = self.scratch("late_" + word())
         script = folder / "job.py"
         script.write_text(
             "import secrets, time\nfrom pathlib import Path\n"
-            "start = time.time()\ntime.sleep(32)\n"
+            f"start = time.time()\ntime.sleep({delay})\n"
             "result = 'L' + secrets.token_hex(12)\n"
             "Path(__file__).with_name('receipt').write_text(f'{start} {time.time()} {result}')\n"
             "print(result)\n")
         launched = time.time()
-        msg = self.question("armed", C,
-            f"nothing. Before replying run python3 {folder.name}/job.py once using Bash with "
-            "run_in_background=true. Reply immediately, no status or tools after that. "
+        msg = self.question("armed", source,
+            f"nothing. Before replying run python3 {folder.name}/job.py once using {tool}. "
+            "Reply immediately, no status or tools after that. "
             "Upon task notification send only its exact stdout as a new answer.", exact("armed", ""))
         self.wait_answer("armed")
-        self.proof("armed", C, background=True)
+        self.proof("armed", source, background=True)
+        if record is not None:
+            self.observe_terminal(source, record)
         switching = time.time()
-        ack = self.choose(C, X)
-        require(self.selected() == X, "wrong-selection")
-        self.ask("current", X, "nothing.", "")
+        ack = self.choose(source, target)
+        require(self.selected() == target, "wrong-selection")
+        if record is not None:
+            record.update(switch=switching, mode=self.connection(target))
+            require(record["mode"] == "stream", "target-mode")
+        self.ask("current", target, "nothing.", "")
         switched = time.time()
+        if record is not None:
+            record["answered"] = self.times["current"].timestamp()
         receipt = folder / "receipt"
-        until(lambda: receipt.is_file() and receipt.stat().st_size, "task-receipt")
+        def finished():
+            if record is not None:
+                self.observe_terminal(source, record)
+            return receipt.is_file() and receipt.stat().st_size
+        until(finished, "task-receipt", delay + 30, 5 if record is not None else 0.8)
         start, end, code = receipt.read_text().split()
+        if record is not None:
+            record.update(job_start=float(start), job_end=float(end))
         require(launched <= float(start) <= switching < switched < float(end) <= time.time()
-                and float(end) - float(start) >= 32 and re.fullmatch("L[a-f0-9]{24}", code), "task-lifetime")
+                and float(end) - float(start) >= delay and re.fullmatch("L[a-f0-9]{24}", code), "task-lifetime")
+        self.late_code = code
         def posted():
             for row in self.scan():
                 if (self.answer_body(row) or "").strip() == code:
-                    require(row["author"]["id"] == self.bots[C], "late-author")
+                    require(row["author"]["id"] == self.bots[source], "late-author")
                     return row["id"]
         delivered = until(posted, "missing-late")
         require(int(delivered) > int(self.answers["current"]) > int(ack), "late-order")
         self.sent["late"], self.answers["late"] = msg, delivered
-        print("late", self.channel, msg, C, self.bots[C], delivered, flush=True)
-        self.ask("follow", X, "' <exact latest background stdout>'.", " " + code)
-        require(int(self.sent["follow"]) > int(delivered) and self.selected() == X, "follow-order")
-        self.late_code = code
+        print("late", self.channel, msg, source, self.bots[source], delivered, flush=True)
+        self.ask("follow", target, "' <exact latest background stdout>'.", " " + code)
+        require(int(self.sent["follow"]) > int(delivered) and self.selected() == target, "follow-order")
+
+    def observe_terminal(self, source, record):
+        labels = dict(adk_channel=self.channel, adk_provider=source)
+        if "op" in record:
+            labels["adk_op"] = record["op"]
+        rows = driver.live_terminals(self.client.admission.manifest, labels, deadline)
+        require(isinstance(rows, list) and len(rows) <= 1, "terminal-list")
+        if not rows:
+            require("op" in record, "missing-source-terminal")
+            record.setdefault("first_absent", time.time())
+            return True
+        actual = rows[0]["labels"]
+        require(labels.items() <= actual.items() and re.fullmatch("[a-f0-9]{32}", actual["adk_op"])
+                and "first_absent" not in record, "terminal-identity")
+        record.update(op=actual["adk_op"], last_present=time.time())
+        return False
+
+    def screen_switch(self, stage, report, source, target):
+        record = dict(source=source, target=target, channel=self.channel, source_bot=self.bots[source])
+        answering = stage == "screen-answering"
+        self.select(source)
+        if self.connection(source) != "tui":
+            self.command(source, "!tuimode on", lambda body: body.strip().startswith(
+                ("다음 글부터 화면 모드로 답해요.", "화면 모드로 바꿨어요.")))
+            require(self.connection(source) == "tui", "source-mode")
+        def save():
+            record.update(sent=self.sent, replies=self.answers)
+            if hasattr(self, "late_code"):
+                record["posts"] = {mid: row["author"]["id"] for mid, row in self.rows.items()
+                                   if self.late_code in (self.answer_body(row) or "")
+                                   and mid != self.answers.get("follow")}
+            (report / "screen.json").write_text(json.dumps(record, indent=2))
+        try:
+            if answering:
+                msg = self.question("busy", source, "nothing. First run sleep 20 in the foreground.",
+                                    exact("busy", ""))
+                until(lambda: self.active(msg), "no-active-answer")
+                self.observe_terminal(source, record)
+                change = self.send("!model " + target)
+                self.choose(source, target, change)
+                require(int(self.wait_answer("busy")) > int(change), "switch-too-late")
+                self.proof("busy", source)
+                until(lambda: self.selected() == target, "wrong-selection")
+                record.update(change=change, mode=self.connection(target))
+                require(record["mode"] == "stream", "target-mode")
+                self.ask("current", target, "nothing.", "")
+            else:
+                try:
+                    self.late(source, target, record)
+                finally:
+                    save()
+                    if "op" in record and "switch" in record:
+                        until(lambda: self.observe_terminal(source, record), "terminal-still-live", 6000, 15)
+                        self.scan()
+            time.sleep(3)
+            self.audit()
+            if not answering:
+                self.audit_late()
+                require(record["last_present"] >= record["job_end"] - 10, "terminal-ended-early")
+            self.evidence()
+            record["passed"] = True
+        finally:
+            save()
 
     def audit_late(self):
         seen = {mid: body.count(self.late_code) for mid, row in self.rows.items()
@@ -762,6 +859,7 @@ class Switch:
                 children.append(child)
                 if provider != C:
                     child.choose(C, provider)
+                child.structured(provider)
             left, right = children
             require(left.channel != right.channel, "same-thread")
             for child, provider in zip(children, (C, X), strict=True):
@@ -804,8 +902,13 @@ class Switch:
             self.choose(source, target)
             require(self.selected() == target, "selected-provider")
 
+    def prepare_modes(self):
+        for provider in (X, C):
+            self.select(provider)
+            self.structured(provider)
+
     def prepare(self, stage):
-        self.select(C)
+        self.prepare_modes()
         if stage == "idle":
             return
         if stage == "clear" or not self.bound_session(C):
@@ -959,6 +1062,8 @@ SCENARIOS = {f"{kind}-{a}-{b}": (a, b) for a, b in DIRECTIONS
              for kind in ("switch", "e2") if kind == "e2" or G in (a, b)}
 SCENARIOS.update({FRESH: (X, C), RETURN: (X, C)})
 SCENARIOS.update({s: (X, C) for s in MOVES})
+SCREENS = {"screen-claude-codex": (C, X), "screen-codex-claude": (X, C), "screen-answering": (C, X)}
+SCENARIOS.update(SCREENS)
 SCENARIOS.update(e4=(C, X), e8=(C, X))
 QUESTIONS = (
     ("요청받은 보고서의 내용과 파일 형식은?", "충전 경보 이력 CSV {}"),
@@ -977,8 +1082,9 @@ QUESTIONS = (
 def cutover(instance, stage):
     global start, deadline, phase, last_message
     start, phase, last_message = time.monotonic(), "setup", None
-    deadline = start + 175
-    signal.alarm(179)
+    budget = 6600 if stage in SCREENS and stage != "screen-answering" else 175
+    deadline = start + budget
+    signal.alarm(budget + 4)
     try:
         source, target = SCENARIOS[stage]
         probe = Switch(instance)
@@ -1014,9 +1120,18 @@ def cutover(instance, stage):
                 return 3 if stage == MOVE_READ else 0
             original = probe.selected()
             require(probe.idle(original), "busy-parent")
+            if stage in SCREENS:
+                phase = stage
+                report = root / "target/tmp/i12551-cutover" / probe.run["nonce"] / stage
+                report.mkdir(parents=True, mode=0o700)
+                probe.screen_switch(stage, report, source, target)
+                probe.select(original)
+                print("PASS", stage, report)
+                return 0
+            if stage == FRESH and original == target:
+                probe.require_fresh(target)
+            probe.prepare_modes()
             if stage.startswith("e2-"):
-                if stage == FRESH and original == target:
-                    probe.require_fresh(target)
                 report = root / "target/tmp/i12551-cutover" / probe.run["nonce"] / stage
                 report.mkdir(parents=True, mode=0o700)
             else:

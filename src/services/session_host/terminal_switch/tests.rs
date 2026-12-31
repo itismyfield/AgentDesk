@@ -4,9 +4,9 @@ use tokio::task::block_in_place;
 
 use super::super::hosted_turn_launch::tests::Rig;
 use super::super::model::CreateSpec;
-use super::super::surface_policy::{Relation, force_relation_for_test};
+use super::super::surface_policy::{Relation, force_relation_for_test, note_provider_live};
 use super::super::terminal_choice::{note_live, saved_mode};
-use super::super::thread_host::end_switch;
+use super::super::thread_host::{begin_move, end_switch};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
@@ -371,8 +371,8 @@ fn switching_ai_and_ending_the_relay_preserve_the_original_screen() {
     use ProviderKind::{Claude, Codex};
 
     for (channel, kind, owner, other) in [
-        (12_551_171, ClaudeTui, Claude, Codex),
-        (12_551_172, CodexTui, Codex, Claude),
+        (12_551_171, CodexTui, Claude, Codex),
+        (12_551_172, ClaudeTui, Codex, Claude),
     ] {
         let _channels = force_channels(&[(channel, kind)]);
         saved_mode_for_test(channel, Some(Mode::Stream));
@@ -384,10 +384,24 @@ fn switching_ai_and_ending_the_relay_preserve_the_original_screen() {
         note_provider_live(channel, other.as_str(), Some((HostKind::Rex, Mode::Stream)));
         assert_eq!(mode(&other, channel), Ok(Mode::Stream));
         assert_eq!(mode(&owner, channel), Ok(Mode::Tui));
+        assert_eq!(
+            super::super::surface_policy::writer_kind(channel),
+            super::super::surface_policy::provider_kind(owner.as_str())
+        );
         note_provider_live(channel, other.as_str(), None);
         assert_eq!(mode(&owner, channel), Ok(Mode::Tui));
         note_provider_live(channel, owner.as_str(), None);
         assert_eq!(mode(&owner, channel), Ok(Mode::Stream));
+        super::super::thread_host::begin_for(
+            channel,
+            HostKind::Rex,
+            None,
+            Some(Mode::Tui),
+            other.as_str().into(),
+        );
+        assert_eq!(mode(&other, channel), Ok(Mode::Tui));
+        assert_eq!(mode(&owner, channel), Ok(Mode::Stream));
+        end_switch(channel, false);
         saved_mode_for_test(channel, None);
     }
 }

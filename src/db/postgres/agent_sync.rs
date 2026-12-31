@@ -45,24 +45,26 @@ pub async fn sync_agents_from_config_pg(
         && configured.get("claude").copied().flatten() == Some(destination.as_str())
         && previous.get("claude").and_then(|b| b.bound_channel()) == Some(source.as_str())
     {
-        let (prefix, suffix) = include_str!("../../../scripts/operations/i12551/prepare.sql")
-            .split(';')
-            .find(|sql| sql.trim_start().starts_with("INSERT INTO public.kv_meta"))
-            .and_then(|sql| sql.split_once("public.i12551_before"))
-            .ok_or("missing handover preparation")?;
-        let result = sqlx::QueryBuilder::<Postgres>::new(prefix)
-            .push("(SELECT id, discord_channel_id, ")
-            .push_bind(destination.as_str())
-            .push("::text AS keep_id, NULL::text AS discord_channel_alt, NULL::text AS discord_channel_cc,
-                   NULL::text AS discord_channel_cdx, NULL::jsonb AS provider_channels
-                   FROM agents WHERE id = 'claude' AND current_database()::text = ")
-            .push_bind(format!("adktest_{}", instance.instance_id.replace('-', "")))
-            .push(")")
-            .push(suffix)
-            .build()
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| format!("prepare test move: {e}"))?;
+        let result = sqlx::query(
+            "INSERT INTO public.kv_meta (setting_name, scope_key, value)
+             SELECT 'i12551_handover', b.keep_id || ':' || b.id,
+                    jsonb_build_object('moved_at', statement_timestamp(), 'sources', jsonb_agg(DISTINCT btrim(v)))::text
+             FROM (SELECT id, discord_channel_id, $1::text AS keep_id,
+                          NULL::text AS discord_channel_alt, NULL::text AS discord_channel_cc,
+                          NULL::text AS discord_channel_cdx, NULL::jsonb AS provider_channels
+                   FROM agents WHERE id = 'claude' AND current_database()::text = $2) b
+             CROSS JOIN LATERAL (
+                 VALUES (b.discord_channel_id), (b.discord_channel_alt), (b.discord_channel_cc), (b.discord_channel_cdx)
+                 UNION ALL SELECT value FROM jsonb_each_text(b.provider_channels)
+             ) AS bindings(v)
+             WHERE btrim(v) <> b.keep_id AND btrim(v) ~ '^[1-9][0-9]*$'
+             GROUP BY b.id, b.keep_id",
+        )
+        .bind(destination.as_str())
+        .bind(format!("adktest_{}", instance.instance_id.replace('-', "")))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("prepare test move: {e}"))?;
         if result.rows_affected() != 1 {
             return Err("missing test move source".into());
         }

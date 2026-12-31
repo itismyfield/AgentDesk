@@ -71,7 +71,10 @@ fn provider(ctx: Context<'_>) -> Option<ProviderKind> {
         let boot = boot?;
         let channel = ctx.channel_id().get();
         let provider = &ctx.data().provider;
-        if !boot.pane(channel, provider.as_str())? {
+        boot.receives(channel).then_some(())?;
+        if crate::services::session_host::surface_policy::mode(provider, channel).ok()?
+            == crate::services::session_host::terminal_choice::Mode::Stream
+        {
             if *provider == ProviderKind::Antigravity && !boot.agy_acp_enabled() {
                 return None;
             }

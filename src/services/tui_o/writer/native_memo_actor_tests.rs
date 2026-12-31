@@ -666,6 +666,7 @@ async fn official_round_trips(channel: u64, provider: ShadowProvider, began: Beg
     } else {
         append(&path, &turn(provider, "official-0", true));
         ranges.push(Range {
+            provider: String::new(),
             conversation: source.session_id.clone(),
             file: Some(path.canonicalize().unwrap()),
             from: 0,
@@ -687,6 +688,7 @@ async fn official_round_trips(channel: u64, provider: ShadowProvider, began: Beg
     for round in 0..3 {
         if round > 0 {
             ranges.push(Range {
+                provider: String::new(),
                 conversation: source.session_id.clone(),
                 file: Some(path.canonicalize().unwrap()),
                 from: end(),

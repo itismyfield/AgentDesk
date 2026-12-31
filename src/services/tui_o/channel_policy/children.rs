@@ -412,6 +412,13 @@ impl BootChannels {
 
     pub(super) fn execution_child(&self, channel: u64) -> Option<Result<Child, ChildHeld>> {
         self.with_entry(channel, |entry| entry.read())?
+            .map(|child| {
+                child.map(|mut c| {
+                    c.kind = crate::services::session_host::surface_policy::writer_kind(channel)
+                        .unwrap_or(c.kind);
+                    c
+                })
+            })
     }
 
     pub(crate) fn unresolved_child(&self, channel: u64) -> Option<Candidate> {

@@ -412,7 +412,6 @@ fn default_provider_changes_preserve_the_pane_store_across_restarts() {
         ] {
             let boot = boot(provider);
             assert_eq!(boot.kind(channel), Some(kind));
-            assert_eq!(boot.pane(channel, provider), Some(true));
             for id in [channel, child, PEER_PANE] {
                 assert_eq!(
                     boot.output_candidate(id).unwrap().peek(),

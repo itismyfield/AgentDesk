@@ -513,6 +513,11 @@ pub async fn update_channel<T>(
     let out = change(&mut state);
     setting.put(&mut *tx, &state.to_string(), true).await?;
     if switching && state["previous"].is_null() {
+        let mode = Setting("channel_pref:tuimode", &key);
+        let raw = mode.lock_preference(&mut tx).await?;
+        let mut surface: Value = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
+        surface["mode"] = "stream".into();
+        mode.put(&mut *tx, &surface.to_string(), false).await?;
         wake_switch_receiver(&mut *tx, id).await?;
     }
     tx.commit().await?;

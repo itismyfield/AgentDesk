@@ -46,7 +46,22 @@ pub fn begin_switch(channel: u64, host: HostKind, resume: Option<EffortResume>) 
 }
 
 pub fn begin_move(channel: u64, host: HostKind, resume: Option<EffortResume>, mode: Option<Mode>) {
-    let moving = Moving { host, resume, mode };
+    begin_for(channel, host, resume, mode, String::new());
+}
+
+pub fn begin_for(
+    channel: u64,
+    host: HostKind,
+    resume: Option<EffortResume>,
+    mode: Option<Mode>,
+    provider: String,
+) {
+    let moving = Moving {
+        host,
+        resume,
+        mode,
+        provider,
+    };
     changing().switching.insert(channel, moving);
 }
 
@@ -60,11 +75,15 @@ pub fn switching_to(channel: u64, mode: Mode) -> Option<HostKind> {
     target.mode.is_none_or(|m| m == mode).then_some(target.host)
 }
 
-fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
+fn chosen_host(channel: u64, parent: Option<u64>, provider: Option<&str>) -> Option<HostKind> {
     let choices = choices();
-    let moving = |id| choices.switching.get(&id).map(|m| m.host);
+    let provider = provider.unwrap_or_default();
+    let moving = |id| choices.moving_for(id, provider).map(|m| m.host);
     let saved = |id| choices.saved.get(&id).copied();
-    let live = parent.and_then(|_| choices.live.get(&channel).map(|entry| entry.0));
+    let live = choices
+        .live
+        .get(&(channel, provider.into()))
+        .map(|entry| entry.0);
     let inherited = || moving(parent?).or(saved(parent?));
     moving(channel)
         .or(live)
@@ -211,7 +230,7 @@ fn policy_for(
     };
     let node = configured.as_ref().map(|endpoint| &endpoint.execution_node);
     let runs_here = node.is_none_or(|node| local_node().as_ref() == Some(node));
-    let chosen = chosen_host(channel, via_parent).filter(|_| runs_here);
+    let chosen = chosen_host(channel, via_parent, provider).filter(|_| runs_here);
     let mut endpoint = match (chosen, configured) {
         (None, None) => return PolicyHost::Unconfigured,
         (None, Some(endpoint)) => endpoint,

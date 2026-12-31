@@ -171,7 +171,7 @@ pub(super) async fn recovery_fence(
     provider: &ProviderKind,
     channel: u64,
 ) -> Option<(Arc<OwnershipGate>, u64)> {
-    if snapshot.pane(channel, provider.as_str()).is_some() {
+    if snapshot.receives(channel) {
         return fence(snapshot, provider, channel);
     }
     if *provider != ProviderKind::Antigravity
@@ -189,7 +189,7 @@ pub(super) async fn recovery_fence(
     }
     let parent =
         crate::services::session_host::surface_policy::VerifiedSurface::checked_parent(&read)?;
-    snapshot.pane(parent, provider.as_str())?;
+    snapshot.receives(parent).then_some(())?;
     if snapshot.agy_target(parent).is_some() {
         snapshot.record_agy_thread(&read).then_some(())?;
     } else {

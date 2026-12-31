@@ -776,7 +776,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
     let shared = crate::services::chat::make_shared_data_for_tests();
     registry.register("claude".into(), shared.clone()).await;
     let mock = MockDiscord::start().await;
-    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CHANNEL, false));
     state.health_registry = Some(Arc::new(registry));
     let store = super::helpers::routine_store(&state).unwrap();
     let app = conditional_router(state);
@@ -838,7 +838,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
         let run_now = |agent: &'static str| {
             app.clone().oneshot(
                 Request::post(format!(
-                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={PROMPT_CLAUDE}"
+                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={PROMPT_CHANNEL}"
                 ))
                 .header("x-agent-id", agent)
                 .body(Body::from("{}"))
@@ -854,7 +854,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
         assert!(
             adk_chat::services::chat::mailbox_try_start_turn_kinded(
                 &shared,
-                PROMPT_CLAUDE.into(),
+                PROMPT_CHANNEL.into(),
                 Arc::new(crate::services::provider::CancelToken::new()),
                 crate::domain::ids::UserId::new(7),
                 crate::domain::ids::MessageId::new(snowflake),
