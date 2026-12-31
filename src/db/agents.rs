@@ -464,6 +464,20 @@ mod tests {
             Some(Claude)
         );
         assert_eq!(channel_owners_on(&pool, 103).await?, [bound]);
+        let listed = crate::db::agent_read::load_agent_row(&pool, "solo")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            sqlx::Row::try_get::<String, _>(&listed, "provider")?,
+            "codex"
+        );
+        let status =
+            crate::db::dispatched_sessions::load_agent_status_payload_pg(&pool, "solo", "absent")
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(status["cli_provider"], "codex");
         assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Codex);
         assert_eq!(channel_ai(&pool, 203, 103, &Claude, None).await?, Codex);
         channel_ai(&pool, 103, 103, &Codex, Some(&Claude)).await?;
