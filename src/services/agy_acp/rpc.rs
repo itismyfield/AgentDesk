@@ -4,6 +4,7 @@ use super::protocol::{ErrorClass, classify_error, session_in_use};
 
 pub(super) const AUTH_REQUIRED: i64 = -32000;
 pub(super) const RESOURCE_NOT_FOUND: i64 = -32002;
+pub(super) const QUOTA_EXCEEDED: i64 = -32003;
 pub(super) const METHOD_NOT_FOUND: i64 = -32601;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

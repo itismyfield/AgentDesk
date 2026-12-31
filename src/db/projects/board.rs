@@ -149,6 +149,9 @@ pub struct ProjectControls {
     external: i64,
     graph_denied: Option<String>,
     edit_denied: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    waiting_reason: Option<String>,
     can_start: bool,
     can_resume: bool,
     stop_modes: Vec<StopMode>,
@@ -545,9 +548,38 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
     Ok(json!({"project":project,"items":items}))
 }
 
+async fn stopping_reason(
+    conn: &mut PgConnection,
+    project: &super::Project,
+    sessions: i64,
+) -> ProjectResult<Option<String>> {
+    if project.control != Control::Stopping {
+        return Ok(None);
+    }
+    let why = sqlx::query_scalar::<_, Option<String>>(concat!(
+        "SELECT COALESCE((SELECT ", super::phases::stop_line!(), "
+             FROM project_items i JOIN stage_runs r ON r.item_uid=i.uid
+             JOIN project_pipeline_revisions v ON v.id=r.pipeline_revision_id
+             CROSS JOIN LATERAL (SELECT COALESCE((SELECT s->>'name' FROM jsonb_array_elements(v.definition->'stages') s
+                 WHERE s->>'id'=r.stage_id),r.stage_id) AS name) stage
+             LEFT JOIN worker_nodes node ON node.instance_id=COALESCE(r.node_id,r.evidence->>'waiting_node')
+             WHERE i.project_id=$1 AND r.state<>'settled'
+             ORDER BY COALESCE(r.evidence->'node_offline'='true',false) DESC, (r.state='unknown') DESC,
+                 r.reserved_at,r.id LIMIT 1),
+             CASE WHEN $2::bigint>0 THEN '세션이 끝났는지 확인하지 못했어요' END)
+         WHERE ", super::phases::overdue_stop!("$1")
+    ))
+    .bind(&project.id)
+    .bind(sessions)
+    .fetch_optional(conn)
+    .await?;
+    Ok(why.flatten())
+}
+
 async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<ProjectControls> {
     let project = super::find(conn, id).await?;
     let activity = Activity::read(conn, id).await?;
+    let waiting_reason = stopping_reason(conn, &project, activity.sessions).await?;
     let quiet = activity.quiet().is_ok();
     let can_resume = project.control == Control::Stopped && quiet;
     let event_seq =
@@ -589,6 +621,7 @@ async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<Pro
         external: activity.external,
         graph_denied: denied(activity.edit(&project, true)),
         edit_denied: denied(activity.edit(&project, false)),
+        waiting_reason,
         can_start: project.status == ProjectStatus::Planned
             && project.control == Control::Running
             && quiet,

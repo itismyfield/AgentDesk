@@ -7,10 +7,10 @@ use std::sync::LazyLock;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension};
 
-use super::rpc::{AUTH_REQUIRED, RpcError};
+use super::rpc::{AUTH_REQUIRED, QUOTA_EXCEEDED, RpcError};
 use super::session_files::{managed_path, open_read_only};
 use super::wire::StopReason;
-use crate::domain::provider_error::FailureCause;
+use crate::domain::provider_error::{FailureCause, has_account_quota_marker};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use regex::Regex;
@@ -276,14 +276,16 @@ pub(super) fn prompt_failure(
         Ok(_) => None,
         Err(error) => {
             let reached_model = step.is_some_and(|step| step.reached_model);
-            media_failure(&error.message, reached_model).or_else(|| {
-                (error.code == AUTH_REQUIRED).then(|| TurnFailure {
+            media_failure(&error.message, reached_model).or_else(|| match error.code {
+                AUTH_REQUIRED => Some(TurnFailure {
                     code: Some(UNAUTHENTICATED.into()),
                     ..TurnFailure::new(
                         FailureClass::PermissionError,
                         "Sign in to the provider, then retry this turn.",
                     )
-                })
+                }),
+                code => (code == QUOTA_EXCEEDED || has_account_quota_marker(&error.message))
+                    .then(|| TurnFailure::new(FailureClass::UsageLimit, &error.message)),
             })
         }
     }

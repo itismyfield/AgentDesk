@@ -414,7 +414,13 @@ impl Projection for AgyProjection {
                 };
                 if let Err(error) = self
                     .0
-                    .unanswered_notice(ChannelId::new(channel), message, excerpt(body), input)
+                    .unanswered_notice(
+                        ChannelId::new(channel),
+                        message,
+                        excerpt(body),
+                        input,
+                        false,
+                    )
                     .await
                 {
                     failure.get_or_insert(error);

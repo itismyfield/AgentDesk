@@ -1171,6 +1171,15 @@ async fn stopping_reconciles_an_already_issued_external_handle_without_starting_
         let stop = json!({"mode":mode,"reason":"대사"});
         let accepted = world.site.done("POST", "/projects/deploy/stop", stop).await;
         assert_eq!(accepted["project"]["control"], "stopping");
+        sqlx::query("UPDATE project_events SET created_at=now()-interval '11 minutes' WHERE project_id='deploy' AND kind='project_stopping'")
+            .execute(&world.site.pool).await.unwrap();
+        let item = world.site.get("/projects/deploy/items/fix").await["item"].take();
+        assert_eq!(item["pending"]["text"], "착지 단계가 끝나기를 기다려요");
+        let project = world.site.get("/projects/deploy").await["project"].take();
+        assert_eq!(
+            project["controls"]["waiting_reason"],
+            item["pending"]["text"]
+        );
         world.lift("land-fix.answer");
         world.sql(DUE, run).await;
         let server = world.serve(SOON);
@@ -2895,6 +2904,14 @@ async fn project_wait_owner_reports_a_lost_assigned_node_once_pg() {
     world.node = "here";
     let leader = tick_engine(&world, Some(world.bots()));
     leader.tick(&config).await.unwrap();
+    sqlx::query("INSERT INTO worker_nodes (instance_id, hostname) VALUES ('there', '작업용 컴퓨터') ON CONFLICT (instance_id) DO UPDATE SET hostname=EXCLUDED.hostname")
+        .execute(&world.site.pool).await.unwrap();
+    let item = world.site.get("/projects/code/items/lost").await["item"].take();
+    assert_eq!(
+        item["pending"]["text"],
+        "작업용 컴퓨터 꺼져 있음 · 구현 단계"
+    );
+    assert_ne!(item["status"], "failed");
     let now = Utc::now();
     check_waits(&world, now + TimeDelta::minutes(4)).await;
     assert!(world.quiet());

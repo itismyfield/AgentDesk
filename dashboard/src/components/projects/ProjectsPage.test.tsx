@@ -42,7 +42,7 @@ const options = () => ({
   stages: server.stages.map(s => choice(String(s.id), String(s.name))),
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
-const server = { graphDenied: null as string | null, timeline: null as object[] | null, items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null };
+const server = { stop: null as Project["control"] | null, stopReason: undefined as string | undefined, graphDenied: null as string | null, timeline: null as object[] | null, items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null };
 let calls: Call[] = [];
 let root: Root;
 let container: HTMLDivElement;
@@ -51,8 +51,8 @@ function project(): Project {
   const count = (stage: string) => server.items.filter((item) => item.board_stage === stage).length;
   const board = [{ id: "$todo", name: "시작 전", kind: "todo" }, ...server.stages.map(({ id, name }) => ({ id: String(id), name: String(name), kind: "active" })), { id: "$done", name: "끝남", kind: "done" }];
   return projectFixture({
-    board, pipeline_revision: server.revision, stage_counts: board.map(({ id }) => ({ board_stage: id, count: count(id) })),
-    controls: { event_seq: 1, sessions: 0, unknown: 0, external: 0, unsettled: 0, edit_denied: null, graph_denied: server.graphDenied,
+    board, ...(server.stop && {control: server.stop}), pipeline_revision: server.revision, stage_counts: board.map(({ id }) => ({ board_stage: id, count: count(id) })),
+    controls: { event_seq: 1, sessions: 0, unknown: 0, external: 0, unsettled: 0, edit_denied: null, graph_denied: server.graphDenied, waiting_reason: server.stopReason,
       can_resume: false, can_start: false, stop_modes: [], tasks: [] },
   });
 }
@@ -119,7 +119,7 @@ const show = (connected = true, entry = "/projects?id=p1") => act(async () => ro
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
-  Object.assign(server, { graphDenied: null, timeline: null, items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null });
+  Object.assign(server, { stop: null, stopReason: undefined, graphDenied: null, timeline: null, items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
@@ -147,6 +147,24 @@ it("opens a legacy campaign bookmark at the list without taking control of a sam
   expect(container.textContent).not.toContain("프로젝트 제어");
   expect(document.querySelector('[data-testid="project-item"]')).toBeNull();
   expect(calls.every(({ method, path }) => method === "GET" && !path.startsWith("/api/projects/p1"))).toBe(true);
+});
+
+it("shows the current stop blocker on the project page and removes it after stopping", async () => {
+  const reason = "작업용 컴퓨터 꺼져 있음 · 구현 단계의 응답을 기다려요";
+  server.items = [];
+  server.stop = "stopping";
+  await act(async () => { await client.invalidateQueries({ queryKey: projectKey("p1") }); });
+  await settle();
+  expect(container.textContent).not.toContain(reason);
+  server.stopReason = reason;
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  await settle();
+  expect(container.textContent).toContain(reason);
+  server.stop = "stopped";
+  server.stopReason = undefined;
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  await settle();
+  expect(container.textContent).not.toContain(reason);
 });
 
 it("shows the issue and line when only part of a project synced", async () => {
