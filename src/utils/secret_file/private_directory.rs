@@ -189,14 +189,15 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(other.path(), temp.path().join("link")).unwrap();
         assert!(PrivateDirectory::open(&temp.path().join("link")).is_err());
-        std::os::unix::fs::symlink(other.path().join("outside"), temp.path().join("token"))
-            .unwrap();
-        assert!(dir.read("token").is_err());
-        std::fs::remove_file(temp.path().join("token")).unwrap();
-        std::fs::write(temp.path().join("token"), b"new").unwrap();
-        assert!(!other.path().join("outside").exists());
+        std::os::unix::fs::symlink(
+            other.path().join("outside"),
+            temp.path().join("linked-token"),
+        )
+        .unwrap();
+        assert!(dir.read("linked-token").is_err());
         let _lock = dir.lock("owner", Duration::ZERO).unwrap();
         assert!(dir.lock("owner", Duration::ZERO).is_err());
+        std::fs::write(temp.path().join("token"), b"new").unwrap();
         std::fs::set_permissions(
             temp.path().join("token"),
             std::fs::Permissions::from_mode(0o644),
