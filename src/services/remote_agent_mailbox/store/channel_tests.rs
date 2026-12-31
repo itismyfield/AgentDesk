@@ -292,3 +292,64 @@ async fn scoped_publication_once_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn grok_notices_start_at_enable_and_survive_restart_once_pg() {
+    use crate::services::remote_agent_mailbox::grokbot::{Feed, Notice, publish_notices};
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let feed = |agent: &str, channel_id| Feed {
+        agent: agent.into(),
+        scope: format!("grokbot:{agent}"),
+        target: remote_agents::Publication {
+            channel_id,
+            guild_id: 10,
+            reply_bot_user_id: 30,
+        },
+    };
+    let feeds = [feed("first", 21), feed("second", 22)];
+    let scopes = feeds.each_ref().map(|feed| feed.scope.clone());
+    let enabled = publication_starts(&pool, &scopes).await.unwrap();
+    let start = enabled[0].timestamp_millis();
+    let notice = |agent: &str, id: &str, timestamp_ms, text: &str| Notice {
+        agent: agent.into(),
+        id: id.into(),
+        timestamp_ms,
+        text: text.into(),
+    };
+    let mut notices = vec![
+        notice("first", "a", start - 1, "before enabling"),
+        notice("first", "b", start + 1, "one"),
+        notice("first", "c", start + 1, "two"),
+        notice("first", "d", start + 2, "204"),
+        notice("first", "e", start + 2, "새 일 없음"),
+        notice(
+            "second",
+            "b",
+            enabled[1].timestamp_millis() + 1,
+            "204 found",
+        ),
+    ];
+    for _boot in 0..2 {
+        let starts = publication_starts(&pool, &scopes).await.unwrap();
+        assert_eq!(starts, enabled);
+        publish_notices(&pool, &feeds, &starts, &notices, &mut HashSet::new())
+            .await
+            .unwrap();
+        notices.push(notice("first", "f", start + 3, "while down"));
+    }
+    let expected = [
+        (21, "one"),
+        (21, "two"),
+        (22, "204 found"),
+        (21, "while down"),
+    ]
+    .map(|(channel, text)| (format!("channel:{channel}"), text.to_owned()));
+    assert_eq!(posted(&pool).await, expected);
+    publication_starts(&pool, &scopes[1..]).await.unwrap();
+    let again = publication_starts(&pool, &scopes).await.unwrap();
+    assert!(again[0] > enabled[0]);
+    assert_eq!(again[1], enabled[1]);
+    pool.close().await;
+    db.drop().await;
+}

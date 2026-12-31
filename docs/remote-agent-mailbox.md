@@ -34,7 +34,7 @@ Upgrade all server nodes and the [sidecar](../sidecars/remote-agent-mailbox/READ
 
 ```yaml
 bindings:
-  - {channel_id: 101, ingress_bot_user_id: 501, service: grokbot, grok_agent: sample, reply_bot: grokbot}
+  - {channel_id: 101, ingress_bot_user_id: 501, service: grokbot, grok_agent: sample, reply_bot: grokbot, publication: {guild_id: 701, reply_bot_user_id: 503}}
   - {channel_id: 102, ingress_bot_user_id: 501, service: pickle, reply_bot: pickle, publication: {guild_id: 701, reply_bot_user_id: 502}}
   - {channel_id: 103, ingress_bot_user_id: 501, service: pickle-b, writer_user_id: 601, reply_bot: pickle}
   - {channel_id: 104, ingress_bot_user_id: 501, service: muse, reply_bot: muse}
@@ -43,11 +43,13 @@ bindings:
 
 Use one binding per Grok agent or pickup account. A nonzero `writer_user_id` selects pickup and limits input to that human. The writer must also be allowed by the ingress bot. Only the owner can write to Grok, primary Pickle and Muse. The two legacy pickup names `pickle` and `muse` can omit the writer. The secondary `pickle-b` requires a different writer and shares the Pickle reply bot. Restrict Discord visibility separately. Threads are ignored. A rejected secret gets a short notice without quoting the input. Open channel questions get one waiting notice after ten minutes and close after forty minutes. Late answers cannot reopen them.
 
-Grok send and read use the same stored agent and request ID. Each agent has its own queue. Agent calls share the default agent's queue. A claimed send resumes with reads after restart. Only matching final answers reach the channel. Grok does not publish independent notices.
+Grok send and read use the same stored agent and request ID. Each agent has its own queue. Agent calls share the default agent's queue. A claimed send resumes with reads after restart. Only matching final answers reach the channel.
+
+A Grok binding with a nested `publication` also posts what that bot writes in turns it started itself, such as scheduled jobs. The selected Grok worker runs `grok notices` once a minute for all enabled bots together. Install a tool version with that command first. Only completed text messages qualify. Questions typed in the app or channel, `ask-external` calls, turns with another bot, order and address forms, and messages that say only `204` or `새 일 없음` are not posted as notices. Each message has a fixed ID, so reading it again cannot post it twice. Each bot has its own hourly quota, and messages over the limit are tried again a minute later. The first check after enabling stores a start marker in `remote_agent_delivery_batches`. Earlier messages are never posted. Messages written while the server was down are posted after it returns if they are still among the 500 most recent transcript entries. The marker uses one unit of the first hour's quota. Removing `publication` and restarting clears the marker, so enabling it again starts fresh. A message over 8,000 UTF-16 units or containing a recognised secret is refused with a log line that omits its text.
 
 Private pickup registrations include the original deadline. Only channel questions include `X-Mailbox-Direct: 1`. This preserves the original text. Agent calls keep the search and read instruction. The sidecar sends `service` with every `pickle_progress` and `pickle_final`. An older sidecar may omit it only for primary Pickle. The server checks the service against the request. Pickup updates internal progress silently.
 
-Each pickup binding can opt into independent notices with a nested `publication` containing only the guild and actual reply bot ID. The channel is inherited. The sidecar supplies its service and separate internal authorization for capabilities and publication. The receiving node checks both. Each account has its own publication IDs and hourly quota. A changed destination or bot identity prevents delivery. Only explicitly submitted routine notices enter this path. Do not enable it until app conversations are isolated from scheduled reporting.
+Each pickup binding can opt into submitted notices with a nested `publication` containing only the guild and actual reply bot ID. The channel is inherited. The sidecar supplies its service and separate internal authorization for capabilities and publication. The receiving node checks both. Each account has its own publication IDs and hourly quota. A changed destination or bot identity prevents delivery. Only explicitly submitted routine notices enter this path. Do not enable it until app conversations are isolated from scheduled reporting.
 
 ### Add or retire a pickup account on two Macs
 
