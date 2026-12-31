@@ -18,24 +18,6 @@ pub(super) fn discord_bot_tokens(old: &Config, new: &Config, _: BootWriterReader
             .any(|(name, bot)| new.get(name).is_none_or(|next| next.token != bot.token))
 }
 
-pub(super) fn tui_o_writer_channels(old: &Config, new: &Config, boot: BootWriterReader) -> bool {
-    boot()
-        .map(|boot| boot.selected.clone())
-        .unwrap_or_else(|| old.configured_channels())
-        != new.configured_channels()
-}
-
-pub(super) fn tui_o_writer_dormant_channels(
-    old: &Config,
-    new: &Config,
-    boot: BootWriterReader,
-) -> bool {
-    boot()
-        .map(|boot| boot.dormant.clone())
-        .unwrap_or_else(|| writer(old).dormant_channels.clone())
-        != writer(new).dormant_channels
-}
-
 pub(super) fn tui_o_writer_late_adopt(old: &Config, new: &Config, boot: BootWriterReader) -> bool {
     let capable = boot()
         .map(|boot| boot.late_adopt)

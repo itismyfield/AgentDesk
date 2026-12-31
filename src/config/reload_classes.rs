@@ -18,7 +18,6 @@ enum_labels!(
 pub enum Detect {
     Value,
     Custom(fn(&Config, &Config, BootWriterReader) -> bool),
-    Covered,
 }
 
 pub struct FieldReload {
@@ -74,7 +73,6 @@ pub fn changed_non_live(
             }
             (Detect::Value, Err(_)) => true,
             (Detect::Custom(changed), _) => changed(old, new, boot),
-            (Detect::Covered, _) => false,
         })
         .collect()
 }
