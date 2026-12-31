@@ -136,8 +136,9 @@ macro_rules! listed {
                              COALESCE(NULLIF(node.hostname, ''), node.instance_id, r.node_id, r.evidence->>'waiting_node', '담당 컴퓨터') || ' 꺼져 있음 · ' ||
                              stage.name || ' 단계'
                          END AS offline_wait,
-                         ' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
-                             AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"') || '부터 멈췄어요 · ' || d.why AS delay,
+                         COALESCE(' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
+                             AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"') || '부터 멈췄어요 · ',
+                             CASE WHEN r.started_at IS NULL THEN ' 단계를 시작하지 못했어요 · ' END) || d.why AS delay,
                          max(COALESCE(r.started_at, r.reserved_at))
                              FILTER (WHERE y.why IS DISTINCT FROM 'seat') OVER () AS since,
                          jsonb_agg(jsonb_build_object(
@@ -172,7 +173,9 @@ macro_rules! listed {
                              WHERE v.id=r.pipeline_revision_id AND s->>'id'=r.stage_id),r.stage_id) AS name) stage
                      CROSS JOIN LATERAL (SELECT COALESCE(r.evidence->>'recheck_block', CASE
                          WHEN r.check_after IS NULL AND r.evidence->>'recheck_at' IS NOT NULL AND r.evidence->>'error_at' IS NOT NULL
-                         THEN '에이전트를 다시 부르지 못했어요' END) AS why) d
+                         THEN '에이전트를 다시 부르지 못했어요'
+                         WHEN r.started_at IS NULL AND r.evidence->>'error_at' IS NOT NULL
+                         THEN r.evidence->>'error' END) AS why) d
                      CROSS JOIN LATERAL (SELECT CASE
                          WHEN r.state = 'unknown' THEN 'unknown'
                          WHEN q.prompt IS NOT NULL THEN 'user_reply'
