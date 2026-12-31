@@ -24,6 +24,7 @@ roles:
     - {agent: project-agentdesk, provider: claude}
 stages:
   - id: design
+    level: [high, top, 상, 극상]
     name: 설계
     optional: true
     run: {agent: designer, brief: "일감과 현재 main을 읽고 깨진 불변식, 고칠 자리, 지울 코드, 시험 계획을 적은 설계서를 낸다."}

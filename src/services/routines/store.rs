@@ -124,7 +124,7 @@ use super::execution_mode::{ExecutionDefinition, ProviderChoice};
 pub const ROUTINE_RUN_LEASE_SECS: u64 = 30 * 60;
 const RUN_LEASE_SECS: i64 = ROUTINE_RUN_LEASE_SECS as i64;
 pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
-    "대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 이력과 오류를 확인해 주세요.";
+    "대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 기록과 오류를 확인해 주세요.";
 
 pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";

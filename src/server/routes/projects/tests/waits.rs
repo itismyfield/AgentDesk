@@ -1558,6 +1558,62 @@ async fn a_turn_that_ends_without_a_report_is_asked_once_pg() {
 }
 
 #[tokio::test]
+async fn verifier_without_a_test_situation_asks_then_checks_the_same_work_pg() {
+    let mut world = World::open().await;
+    world.channels(json!({"codex":"4343"})).await;
+    world.shaped("code", thread(), |body| {
+        body["pipeline"]["roles"] = json!({
+            "verifier":[thread()],
+            "verify":[codex_thread()]
+        });
+        body["pipeline"]["stages"] = json!([
+            {"id":"make","name":"완료 기록","run":{"agent":"verifier","brief":"초안"},"outputs":{"doc":"data"}},
+            {"id":"verify","name":"확인","judges":"make","run":{"agent":"verify","brief":"확인"},"criteria":"acceptance"}
+        ]);
+        world::commits(body);
+    }).await;
+    let server = world.serve(SOON);
+    let repo = world.repository();
+    world.add("code", "fix", "초안").await;
+    let make = world.turn().await;
+    assert!(!make.prompt.contains("verification.setup"));
+    assert!(world.work(&make).await.get("verification").is_none());
+    report_commit(&world, &make).await;
+    let verify = world.turn().await;
+    assert!(verify.prompt.contains("verification.setup"));
+    let mut task = world.work(&verify).await;
+    let mut blocked = task["verification"]["blocked"].take();
+    assert_eq!(blocked["status"], "needs_decision");
+    let reason = "연결할 시험 기기가 없습니다. 준비한 뒤 다시 확인할까요?";
+    blocked["question"] = json!(reason);
+    world.report(&verify, blocked).await;
+    let question = world.question("code", "fix").await;
+    assert_eq!(question["input"]["ask"]["question"], reason);
+    world.decide(&question, Some("retry")).await;
+    let again = world.turn().await;
+    let next = world.work(&again).await;
+    assert_eq!(next["stage"]["id"], "verify");
+    let commit = &task["inputs"]["make"]["commit"];
+    assert!(!commit.is_null());
+    assert_eq!(&next["inputs"]["make"]["commit"], commit);
+    let evidence = json!({"id":"done","pass":true,"reason":"시험 기기로 초안을 열어 확인"});
+    world
+        .report(&again, json!({"status":"ok","criteria":[evidence]}))
+        .await;
+    assert_eq!(
+        world.steps("code", "fix").await,
+        [
+            "make passed",
+            "verify needs_decision",
+            "verify granted",
+            "verify passed"
+        ]
+    );
+    drop(repo);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_turn_may_ask_a_person_and_look_again_later_pg() {
     let mut world = World::open().await;
     let server = world.serve(SOON);
