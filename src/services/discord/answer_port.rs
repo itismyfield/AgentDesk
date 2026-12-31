@@ -20,6 +20,7 @@ use crate::services::chat::outbound::repost::{
     RepostHttp, UNSENT_LIMIT, Unsupported, acquire_output, create_message, wire_client,
 };
 use crate::services::tui_o::repost::send::{AttemptGuard, WireOutcome};
+use crate::services::tui_o::writer::PostedAnswer;
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome, SeenMessage, confirm};
 
@@ -194,15 +195,15 @@ async fn owner_guarded(
 }
 
 impl DiscordPort for GatewayPort {
-    fn answer_event(&self, channel: u64, start_ms: i64, posted: Option<(u64, &str)>) {
+    fn answer_event(&self, channel: u64, start_ms: i64, posted: Option<PostedAnswer>) {
         if let Some(owner) = self.owner.clone() {
-            super::super::button_cards::auto::observe(
-                owner,
-                self.http.clone(),
-                channel,
-                start_ms,
-                posted,
-            );
+            use super::super::button_cards::auto::attach;
+            let http = self.http.clone();
+            tokio::spawn(async move {
+                if let Err(error) = attach(owner, &http, channel, start_ms, posted).await {
+                    tracing::warn!(channel,%error,"answer buttons skipped");
+                }
+            });
         }
     }
 

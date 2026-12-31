@@ -1,5 +1,6 @@
 #[path = "agy/recovery.rs"]
 pub mod recovery;
+use crate::services::tui_o::writer::PostedAnswer;
 use std::num::NonZeroU64;
 
 use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
@@ -81,7 +82,7 @@ fn post_result(outcome: PostOutcome, action: &str) -> Post {
 }
 
 impl Transport for GatewayPort {
-    fn recorded_answer(&self, channel: u64, start_ms: i64, posted: Option<(u64, &str)>) {
+    fn recorded_answer(&self, channel: u64, start_ms: i64, posted: Option<PostedAnswer>) {
         self.answer_event(channel, start_ms, posted);
     }
 

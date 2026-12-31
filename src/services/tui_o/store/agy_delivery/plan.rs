@@ -14,7 +14,6 @@ use crate::utils::format::is_no_reply_only;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
-    pub accepted_ms: Option<i64>,
     pub key: TurnKey,
     pub last_seq: u64,
     pub fingerprint: Hash,
@@ -77,6 +76,7 @@ impl Plan {
         )
         .and_then(|plan| {
             plan.with_metadata(
+                recorded.accepted_ms,
                 recorded.model.clone(),
                 recorded.tool_spans.clone(),
                 recorded.thoughts.clone(),
@@ -339,12 +339,12 @@ impl Plan {
             }
         }
         Ok(Self {
-            accepted_ms: None,
             key: seal.key,
             last_seq: seal.last_seq,
             fingerprint: identity.finalize().into(),
             legacy_fingerprint,
             recorded: Recorded {
+                accepted_ms: None,
                 steered: seal.steered,
                 terminal: seal.terminal,
                 output_origin: output_origin.cloned(),
@@ -361,10 +361,20 @@ impl Plan {
 
     pub fn with_metadata(
         mut self,
+        accepted_ms: Option<i64>,
         model: Option<String>,
         tool_spans: Vec<RecordedToolSpan>,
         thoughts: Vec<usize>,
     ) -> Result<Self, &'static str> {
+        if let Some(ms) = accepted_ms {
+            self.fingerprint = Sha256::new()
+                .chain_update(self.fingerprint)
+                .chain_update(b"agy-accepted-ms-v1")
+                .chain_update(ms.to_be_bytes())
+                .finalize()
+                .into();
+            self.recorded.accepted_ms = Some(ms);
+        }
         if let Some(model) = &model {
             let mut identity = Sha256::new();
             identity.update(self.fingerprint);

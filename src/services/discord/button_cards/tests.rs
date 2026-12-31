@@ -4897,13 +4897,113 @@ async fn private_and_reserved_questions() {
             assert_eq!(answer.is_some(), allowed, "{agent} {text}");
         }
     }
+    let local = auto::classify(
+        "family-trip",
+        "1. 바다\n2. 산\n골라 주세요.",
+        async |_| panic!("private decision"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(local, ["바다", "산"]);
+    assert!(
+        auto::classify(
+            "family-trip",
+            "밖으로 보냅니다.\n1. 바다\n2. 산\n골라 주세요.",
+            async |_| panic!("private decision")
+        )
+        .await
+        .is_none()
+    );
     assert!(!auto::candidate("결정 포럼에 올렸습니다. 진행할까요?"));
     let f = fixture_for(question()).await;
     let scope = answer_scope(&f.pool, "claude");
     let start = chrono::Utc::now() - chrono::Duration::minutes(1);
-    assert!(!auto::free(&scope, 42, 41, "relay", start).await.unwrap());
-    assert!(auto::free(&scope, 43, 41, "relay", start).await.unwrap());
-    assert!(auto::free(&scope, 42, 41, "another", start).await.unwrap());
+    sqlx::query("INSERT INTO decision_requests(request_id,requester_agent_id,logical_channel_id,target_channel_id,
+        request_ref,idempotency_key,payload_sha256,capability_sha256,title,context)
+        VALUES($1,'relay','41','44','fixture','key','hash','cap','질문','설명')")
+        .bind(uuid::Uuid::new_v4()).execute(&f.pool).await.unwrap();
+    assert!(
+        !auto::free(&scope, 44, 41, "relay", start, start)
+            .await
+            .unwrap()
+    );
+    assert!(
+        auto::free(&scope, 44, 40, "relay", start, start)
+            .await
+            .unwrap()
+    );
+    assert!(
+        auto::free(&scope, 44, 41, "other", start, start)
+            .await
+            .unwrap()
+    );
+    let joined = start + chrono::Duration::seconds(10);
+    auto::advance(&f.pool, 45, joined).await.unwrap();
+    assert!(
+        !auto::free(&scope, 45, 41, "relay", start, start)
+            .await
+            .unwrap()
+    );
+    assert!(
+        auto::free(&scope, 45, 41, "relay", start, joined)
+            .await
+            .unwrap()
+    );
+    auto::advance(&f.pool, 45, joined + chrono::Duration::milliseconds(1))
+        .await
+        .unwrap();
+    assert!(
+        !auto::free(&scope, 45, 41, "relay", start, joined)
+            .await
+            .unwrap()
+    );
+    sqlx::query(
+        "INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation)
+        VALUES('claude','46','local',8)",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let mut original = scope.clone();
+    original.execution = Some(("local".into(), 8));
+    let origin = original.execution_origin(46).unwrap();
+    let mut restored = scope.clone();
+    assert!(
+        !auto::free(&restored, 46, 41, "relay", start, start)
+            .await
+            .unwrap()
+    );
+    assert!(!origin.restore_execution(&mut restored, 47));
+    assert!(origin.restore_execution(&mut restored, 46));
+    assert!(
+        auto::free(&restored, 46, 41, "relay", start, start)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE intake_session_owners SET generation=9 WHERE raw_channel_id='46'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(
+        !auto::free(&restored, 46, 41, "relay", start, start)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !auto::free(&scope, 42, 41, "relay", start, start)
+            .await
+            .unwrap()
+    );
+    assert!(
+        auto::free(&scope, 43, 41, "relay", start, start)
+            .await
+            .unwrap()
+    );
+    assert!(
+        auto::free(&scope, 42, 41, "another", start, start)
+            .await
+            .unwrap()
+    );
     crate::db::postgres::shared_config::insert_choice(
         &f.pool,
         "pending",
@@ -4911,7 +5011,11 @@ async fn private_and_reserved_questions() {
     )
     .await
     .unwrap();
-    assert!(!auto::free(&scope, 43, 41, "relay", start).await.unwrap());
+    assert!(
+        !auto::free(&scope, 43, 41, "relay", start, start)
+            .await
+            .unwrap()
+    );
     assert!(
         accept(&f.pool, &f.click(0, 1), "claude", None, |_, _| false)
             .await
@@ -4948,6 +5052,36 @@ async fn answer_fixture() -> Fixture {
 
 #[tokio::test]
 async fn first_answer_wins() {
+    for claimed in [false, true] {
+        let f = answer_fixture().await;
+        assert!(f.press(0, 0).await);
+        let body: Value = sqlx::query_scalar("SELECT pending_payload FROM discord_chat_cards")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        if claimed {
+            assert!(cards::claim_pending(&f.pool, "local", &body).await);
+        }
+        auto::advance(&f.pool, 42, chrono::Utc::now())
+            .await
+            .unwrap();
+        assert!(!cards::claim_pending(&f.pool, "local", &body).await);
+        cards::settle(
+            &f.pool,
+            body["origin_id"].as_str(),
+            if claimed { "unknown" } else { "pending" },
+            "idle",
+            false,
+            Some(json!({})),
+        )
+        .await
+        .unwrap();
+        f.recover().await.unwrap();
+        f.check("idle", 2, "closed").await;
+        assert!(f.mock.lock().unwrap().inputs.is_empty());
+        assert!(!f.press(2, 0).await);
+        f.finish().await;
+    }
     let f = answer_fixture().await;
     let mut other = f.click(0, 1);
     other.user.id = poise::serenity_prelude::UserId::new(10);
@@ -5017,7 +5151,12 @@ fn answer_delivery_smoke() {
                     f.mock.lock().unwrap().originals.push(original);
                     let text=format!("{}\n이 순서가 맞나요?", "가".repeat(2100));
                     let port=GatewayPort::new(f.http.clone(),99).with_owner_scope(answer_scope(&f.pool,provider));
-                    let posted=Some((id,text.as_str()));
+                    if index == 0 {
+                        let mut pending=auto::snapshot(&[], start);
+                        pending["createSurface"]["dataModel"]["observer"]=json!("prior-process");
+                        assert!(cards::publish(&f.pool,&auto::token(id),(42,Some(41),id),("relay",provider),pending).await.unwrap());
+                    }
+                    let posted=Some(crate::services::tui_o::writer::PostedAnswer {id,text,through_ms:None,origin:None});
                     if index==0 || provider=="antigravity" {
                         RecordedPort::bind(port).recorded_answer(42,start.timestamp_millis(),posted);
                     } else {

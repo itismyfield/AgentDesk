@@ -35,9 +35,11 @@ pub struct SummaryInputs {
     pub context_window: Option<u64>,
 }
 
+pub(super) type FinishedAnswer = (i64, Option<i64>, (UnitKey, u32, String));
+
 pub(super) struct TurnSummaryRun {
     pub(super) starting: Option<i64>,
-    pub(super) finished: Option<(i64, (UnitKey, u32, String))>,
+    pub(super) finished: Option<FinishedAnswer>,
     turn_marks: Box<[Box<str>]>,
     disposed: Disposed,
     context_window: Option<u64>,
@@ -54,6 +56,7 @@ pub(super) struct TurnSummaryRun {
 
 #[derive(Default)]
 struct Turn {
+    through_ms: Option<i64>,
     answer: Option<(UnitKey, u32, String)>,
     claude_children: crate::services::claude_tui::activity::Children,
     stopped_with_children: bool,
@@ -256,15 +259,18 @@ impl TurnSummaryRun {
         }
         let execution_nonce = execution();
         let mut work = Vec::new();
+        if let Some(turn) = &mut self.open
+            && execution_nonce.is_some()
+            && turn.execution_nonce == execution_nonce
+        {
+            turn.through_ms = timestamp(value).map(|t| t.timestamp_millis());
+            turn.answer = None;
+            return work;
+        }
         if let Some(turn) = &self.open
             && let Some(first) = &turn.first
         {
-            if turn
-                .execution_nonce
-                .as_ref()
-                .zip(execution_nonce.as_ref())
-                .is_none_or(|(before, now)| before == now)
-            {
+            if turn.execution_nonce.is_none() || execution_nonce.is_none() {
                 return work;
             }
             let mut unit_key = first.clone();
@@ -385,11 +391,16 @@ impl TurnSummaryRun {
         }
         match payload["type"].as_str() {
             Some("error") => turn.failure = Some(FailureEvidence::Diagnostic(FailureCause::Other)),
-            Some("token_count") if turn.info.source == self.current_source => {
+            Some("token_count" | "user_message") if turn.info.source == self.current_source => {
                 if payload["turn_id"]
                     .as_str()
                     .is_some_and(|id| turn.id.as_deref() != Some(id))
                 {
+                    return;
+                }
+                if payload["type"] == "user_message" {
+                    turn.through_ms = timestamp(value).map(|t| t.timestamp_millis());
+                    turn.answer = None;
                     return;
                 }
                 let info = &payload["info"];
@@ -551,7 +562,9 @@ impl TurnSummaryRun {
         key.native_key.push_str(TURN_SUMMARY_SUFFIX);
         let completed = outcome == Outcome::Completed;
         if completed && let Some(start) = turn.info.started {
-            self.finished = turn.answer.map(|a| (start.timestamp_millis(), a));
+            self.finished = turn
+                .answer
+                .map(|a| (start.timestamp_millis(), turn.through_ms, a));
         }
         let quota = if self.provider == ShadowProvider::Codex
             && completed

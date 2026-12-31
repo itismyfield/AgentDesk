@@ -11,32 +11,28 @@ pub async fn advance_answer(
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     let key = channel.to_string();
-    if advance_kv_meta_time(
-        &mut *tx,
-        Setting("answer_cutoff", &key),
-        &start.to_rfc3339(),
-    )
-    .await?
-    {
-        sqlx::query("UPDATE discord_chat_cards SET status='closed',revision=revision+(revision>0)::int
+    let cutoff = Setting("answer_cutoff", &key);
+    if advance_kv_meta_time(&mut *tx, cutoff, &start.to_rfc3339()).await? {
+        sqlx::query(
+            "UPDATE discord_chat_cards SET status='closed',revision=revision+(revision>0)::int,
+            delivery_state=CASE WHEN delivery_state='pending' THEN 'idle' ELSE delivery_state END
             WHERE channel_id=$1 AND card_token LIKE 'a1157e12a1157e12%' AND status='active'
-            AND delivery_state='idle' AND (snapshot#>>'{createSurface,dataModel,start}')::timestamptz<$2")
-            .bind(channel as i64).bind(start).execute(&mut *tx).await?;
+            AND (snapshot#>>'{createSurface,dataModel,start}')::timestamptz<$2",
+        )
+        .bind(channel as i64)
+        .bind(start)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await
 }
 
 pub async fn show_answer(pool: &PgPool, token: &str, card: Value) -> Result<bool, Error> {
-    let changed = sqlx::query(
-        "UPDATE discord_chat_cards SET revision=1,snapshot=$2
+    let changed = sqlx::query("UPDATE discord_chat_cards SET revision=1,snapshot=$2
             WHERE card_token=$1 AND status='active' AND revision=0
             AND NOT EXISTS(SELECT FROM kv_meta WHERE setting_name='answer_cutoff'
-              AND scope_key=channel_id::text AND value::timestamptz>(snapshot#>>'{createSurface,dataModel,start}')::timestamptz)",
-    )
-    .bind(token)
-    .bind(card)
-    .execute(pool)
-    .await?;
+              AND scope_key=channel_id::text AND value::timestamptz>(snapshot#>>'{createSurface,dataModel,start}')::timestamptz)")
+        .bind(token).bind(card).execute(pool).await?;
     Ok(changed.rows_affected() == 1)
 }
 
@@ -123,7 +119,7 @@ pub async fn settle(
         "UPDATE discord_chat_cards SET delivery_state=CASE WHEN $3='idle' AND EXISTS(
                 SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
                 AND admission!='refused') THEN 'unknown' ELSE $3 END,
-            status=CASE WHEN $4 THEN 'closed' ELSE 'active' END,
+            status=CASE WHEN $4 OR card_token LIKE 'a1157e12a1157e12%' AND status='closed' THEN 'closed' ELSE 'active' END,
             displayed_revision=LEAST(displayed_revision,revision-1),pending_payload=COALESCE($5,pending_payload)
             WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND delivery_state=$2",
     )

@@ -750,7 +750,7 @@ impl<'a> LiveReplay<'a> {
         if cancelled && let Some(pending) = &prompt.screen_pending {
             members.extend(pending);
         }
-        let mut plan = self.save_seal(
+        let plan = self.save_seal(
             *last_seq,
             terminal,
             if silent {
@@ -760,8 +760,8 @@ impl<'a> LiveReplay<'a> {
             },
             members.into_iter().collect(),
             Some(&prompt.output),
+            prompt.accepted_ms,
         )?;
-        plan.accepted_ms = prompt.accepted_ms;
         if restored && dialect.streams() {
             recovery::publish(dialect.id(), self.lease.key.destination.get(), 0);
         }
@@ -806,12 +806,12 @@ impl<'a> LiveReplay<'a> {
         if !self.cards().is_empty() {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, footer, Vec::new(), None)
+        self.save_seal(0, Terminal::Failed, footer, Vec::new(), None, None)
     }
 
     pub(super) fn seal_interrupted(&mut self, notice: &str) -> Result<Plan, Error> {
         let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
-        self.save_seal(1, Terminal::Failed, footer, Vec::new(), None)
+        self.save_seal(1, Terminal::Failed, footer, Vec::new(), None, None)
     }
 
     fn save_seal(
@@ -821,6 +821,7 @@ impl<'a> LiveReplay<'a> {
         footer: String,
         steered: Vec<u64>,
         output: Option<&TurnOutput>,
+        accepted_ms: Option<i64>,
     ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
@@ -848,6 +849,7 @@ impl<'a> LiveReplay<'a> {
                 })
                 .unwrap_or_default();
             plan.with_metadata(
+                accepted_ms,
                 output
                     .and_then(|o| o.model.as_ref())
                     .map(|model| model.id.clone()),

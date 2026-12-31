@@ -77,11 +77,14 @@ pub(super) async fn classify(
             Regex::new(r"(?:할까요|맞나요|될까요|볼까요|드릴까요|괜찮나요|좋을까요)[?？]?$")
                 .unwrap()
         });
-        return (SINGLE.is_match(text.trim())
-            && !DANGER.is_match(text)
-            && text.matches(['?', '？']).count() <= 1
-            && numbered(text).is_none())
-        .then(yes_no);
+        if DANGER.is_match(text) || text.matches(['?', '？']).count() > 1 {
+            return None;
+        }
+        if text.contains("골라") || text.contains("선택해") || text.contains("번호로 알려")
+        {
+            return numbered(text);
+        }
+        return (SINGLE.is_match(text.trim()) && numbered(text).is_none()).then(yes_no);
     }
     let body = json!({"format":"choice","state":text,
     "question":"이 답을 받은 사용자가 지금 어떻게 답하면 되는가?","options":[
@@ -129,6 +132,7 @@ pub(super) async fn free(
     parent: u64,
     agent: &str,
     start: DateTime<Utc>,
+    through: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT NOT EXISTS(
         SELECT FROM discord_chat_cards c WHERE c.channel_id=$1 AND c.agent_id=$2 AND c.created_at>=$3
@@ -141,12 +145,12 @@ pub(super) async fn free(
           AND value::jsonb->>'channel'=$1::bigint::text AND value::jsonb->>'provider'=$5
           AND value::jsonb->>'state'<>'closed')
         AND NOT EXISTS(SELECT FROM kv_meta WHERE setting_name='answer_cutoff'
-          AND scope_key=$1::bigint::text AND value::timestamptz>$3)
+          AND scope_key=$1::bigint::text AND value::timestamptz>$8)
         AND NOT EXISTS(SELECT FROM intake_session_owners WHERE raw_channel_id=$1::bigint::text
           AND provider=$5 AND status='active' AND (owner_instance_id,generation) IS DISTINCT FROM ($6::text,$7::bigint))")
         .bind(channel as i64).bind(agent).bind(start).bind(parent.to_string()).bind(&scope.provider)
         .bind(scope.execution.as_ref().map(|x| &x.0)).bind(scope.execution.as_ref().map(|x| x.1))
-        .fetch_one(&scope.pool).await
+        .bind(through).fetch_one(&scope.pool).await
 }
 
 pub(super) fn snapshot(answers: &[String], start: DateTime<Utc>) -> Value {
@@ -168,36 +172,30 @@ pub(super) fn snapshot(answers: &[String], start: DateTime<Utc>) -> Value {
         "surfaceId":"answer","oneShot":true,"dataModel":{"start":start,"answers":answers},"components":nodes}})
 }
 
-pub(in crate::services::chat) fn observe(
-    scope: Scope,
-    http: Arc<Http>,
-    channel: u64,
-    start_ms: i64,
-    posted: Option<(u64, &str)>,
-) {
-    let Some(start) = DateTime::from_timestamp_millis(start_ms) else {
-        return;
-    };
-    let posted = posted.map(|(message, text)| (message, text.to_owned()));
-    tokio::spawn(async move {
-        if let Err(error) = attach(scope, &http, channel, start, posted).await {
-            tracing::warn!(channel,%error,"answer buttons skipped");
-        }
-    });
-}
-
-async fn attach(
-    scope: Scope,
+pub(in crate::services::chat) async fn attach(
+    mut scope: Scope,
     http: &Arc<Http>,
     channel: u64,
-    start: DateTime<Utc>,
-    posted: Option<(u64, String)>,
+    start_ms: i64,
+    posted: Option<crate::services::tui_o::writer::PostedAnswer>,
 ) -> Result<(), Error> {
-    let pool = &scope.pool;
-    advance(pool, channel, start).await?;
-    let Some((message, text)) = posted.filter(|(_, t)| candidate(t)) else {
+    let start = DateTime::from_timestamp_millis(start_ms).ok_or("invalid turn start")?;
+    advance(&scope.pool, channel, start).await?;
+    let Some(post) = posted.filter(|p| candidate(&p.text)) else {
         return Ok(());
     };
+    if let Some(origin) = post.origin
+        && !origin.restore_execution(&mut scope, channel)
+    {
+        return Ok(());
+    }
+    let pool = &scope.pool;
+    let message = post.id;
+    let through = post
+        .through_ms
+        .and_then(DateTime::from_timestamp_millis)
+        .unwrap_or(start)
+        .max(start);
     let id = ChannelId::new(channel);
     let parent = match session_runtime::known_thread_parent(id) {
         Some(parent) => parent.into(),
@@ -208,8 +206,11 @@ async fn attach(
             .ok_or("unknown thread")?,
     };
     let (agent, provider) = binding(parent).ok_or("unbound answer")?;
-    let available = || free(&scope, channel, parent.get(), &agent, start);
+    let available = || free(&scope, channel, parent.get(), &agent, start, through);
     let token = token(message);
+    static OBSERVER: LazyLock<uuid::Uuid> = LazyLock::new(uuid::Uuid::new_v4);
+    let mut pending = snapshot(&[], through);
+    pending["createSurface"]["dataModel"]["observer"] = json!(*OBSERVER);
     if provider.as_str() != scope.provider
         || MessageId::new(message).created_at() < Utc::now() - chrono::Duration::hours(24)
         || !available().await?
@@ -218,17 +219,22 @@ async fn attach(
             &token,
             (channel, (parent != id).then_some(parent.get()), message),
             (&agent, provider.as_str()),
-            snapshot(&[], start),
-        )
-        .await?
+            pending.clone(),
+        ).await? && sqlx::query("UPDATE discord_chat_cards SET snapshot=$2
+            WHERE card_token=$1 AND revision=0 AND status='active' AND expires_at>now()
+            AND channel_id=$3 AND agent_id=$4 AND provider=$5 AND card_message_id=$6
+            AND snapshot#>>'{createSurface,dataModel,observer}' IS DISTINCT FROM $2::jsonb#>>'{createSurface,dataModel,observer}'")
+            .bind(&token).bind(pending).bind(channel as i64).bind(&agent).bind(&scope.provider)
+            .bind(message as i64).execute(pool).await?.rows_affected()==0
     {
         return Ok(());
     }
-    if let Some(answers) = classify(&agent, &text, super::super::local_api::answer_choice).await
+    if let Some(answers) =
+        classify(&agent, &post.text, super::super::local_api::answer_choice).await
         && available().await?
         && binding(parent) == Some((agent, provider))
     {
-        let card = snapshot(&answers, start);
+        let card = snapshot(&answers, through);
         Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
         if cards::show_answer(pool, &token, card).await? {
             resume(pool, http, &token, &Default::default()).await?;
