@@ -28,7 +28,7 @@ const MESSAGES: &[(&str, bool)] = &[
     ("mysql -u root -pvQ8tmzR", false),
     ("서버 비번은 sampleword 야", false),
     ("cookie=vQ8tmzR", false),
-    ("op://vault/item/field", false),
+    ("op://<vault>/<item>/<field>", false),
     ("https://example.org/?key=vQ8tmzR", false),
     ("https://example.org/?sig=vQ8tmzR", false),
     ("비밀번호 hunter2x 로 접속해서 로그 봐줘", false),
