@@ -4,6 +4,8 @@ use super::{AgentHandoffChannelKindArg, DoctorProfileArg, ReportProvider};
 
 #[derive(Args)]
 pub(crate) struct DcserverArgs {
+    #[arg(long, hide = true, conflicts_with = "token")]
+    pub(crate) check_schema: bool,
     /// Bot token (defaults to configured Discord bots or AGENTDESK_TOKEN env)
     pub(crate) token: Option<String>,
 }

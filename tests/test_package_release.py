@@ -167,9 +167,12 @@ class ReleasePackagingTests(unittest.TestCase):
             return ""
         if cmd == "agentdesk":
             self.assertEqual(args[1:3], ("api", "GET"))
+            blocked = self.fault == "schema-ahead" and not self.restarts
             path = args[3]
             if path == "/api/health/detail":
                 self.assertNotIn("AGENTDESK_API_URL", kwargs["env"])
+                if blocked:
+                    raise subprocess.CalledProcessError(1, args)
                 busy = self.fault in ("boot-build", "advance", "rollout") and "turn" not in self.events
                 if self.fault == "late-turn" and "sync" in self.events and "turn" not in self.events:
                     busy = True
@@ -191,11 +194,11 @@ class ReleasePackagingTests(unittest.TestCase):
                     self.events.append("agreed")
             nodes = [dict(instance_id=name, status="online" if sha else "offline", running_build=dict(source_sha=sha))
                      for name, sha in zip(("mac1", "mac2"), pair)]
-            blocked = self.fault == "schema-ahead" and not self.restarts
-            online = not stopped and not blocked and self.fault != "boot-unregistered"
+            stale = blocked and "wait" in self.events
+            online = not stopped and not stale and self.fault != "boot-unregistered"
             nodes.append(dict(instance_id="wsl", status="online" if online else "offline",
                               capabilities={"startup_failure": "schema_ahead"} if blocked else {},
-                              active_session_count=int(blocked), running_build=self.build))
+                              active_session_count=int(stale), running_build=self.build))
             return dict(nodes=nodes)
         if cmd == "systemctl":
             if args[2] == "daemon-reload":
@@ -292,6 +295,10 @@ class ReleasePackagingTests(unittest.TestCase):
         def command(args, **kwargs):
             if Path(args[0]).name in {"node", "bash"}:
                 return execute(args, **kwargs)
+            if args[1:] == ("dcserver", "--check-schema"):
+                installed = Path(args[0]).read_bytes() == b"old executable"
+                ahead = fault == "schema-advanced" or (installed and fault in ("boot-schema-ahead", "schema-ahead"))
+                return subprocess.CompletedProcess(args, 0, stdout="schema_ahead" if ahead else "compatible")
             result = self.wsl_call(args, **kwargs)
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(result))
 
@@ -672,6 +679,22 @@ class ReleasePackagingTests(unittest.TestCase):
         self.run_wsl("schema-ahead")
         self.assertEqual(self.restarts, [self.head])
         self.assertFalse(self.status.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_builds_before_starting_when_database_is_ahead(self):
+        self.wsl_fixture()
+        self.run_wsl("boot-schema-ahead")
+        self.assertEqual(self.restarts, [self.head])
+        self.assertEqual(self.build["source_sha"], self.head)
+        self.assertFalse(self.status.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_keeps_serving_when_candidate_is_behind_database(self):
+        self.wsl_fixture()
+        self.run_wsl("schema-advanced", "schema ahead of candidate")
+        self.assertFalse(self.restarts)
+        self.assertEqual(self.installed.read_bytes(), b"old executable")
+        self.assertEqual(self.build["source_sha"], self.old)
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_retries_each_new_target(self):
