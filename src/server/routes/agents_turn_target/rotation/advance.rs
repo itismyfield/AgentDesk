@@ -102,30 +102,16 @@ impl Rotation {
                 self.metadata.as_ref(),
             )
         {
-            let target = super::super::resolve_agent_turn_target(
+            start = super::super::prepare_automatic_http_start(
                 pool,
-                Some(registry),
+                registry,
                 &self.agent,
-                None,
-                Some(&channel),
+                self.channel_id,
+                &self.prompt,
+                (self.source.clone(), self.metadata.clone()),
             )
             .await
-            .map_err(|(_, body)| body.0.to_string())?;
-            if crate::db::agents::auto_channel_mode(pool, self.channel_id, target.logical_channel())
-                .await
-                .map_err(|error| error.to_string())?
-            {
-                start = super::super::prepare_automatic_http_start(
-                    pool,
-                    registry,
-                    &self.agent,
-                    self.channel_id,
-                    &self.prompt,
-                    (self.source.clone(), self.metadata.clone()),
-                )
-                .await
-                .map_err(|(_, error)| error)?;
-            }
+            .map_err(|(_, error)| error)?;
         }
         Ok(match Box::pin(start.start(self.prompt.clone())).await {
             Ok(_) => Step::Done,

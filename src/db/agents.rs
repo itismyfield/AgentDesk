@@ -7,10 +7,9 @@ mod auto_channel;
 mod channel_common;
 use auto_channel::manual_channel_mode;
 pub use auto_channel::{
-    AUTO_CHANNEL_WAKE, AutoClaim, AutoRecovery, ChannelAssignment,
-    auto_channel_after_failed_finish, auto_channel_assignment, auto_channel_mode,
-    auto_channel_status, auto_claim_active_on, claim_auto_channel, finish_auto_channel,
-    release_auto_channel_claim, set_auto_channel_mode,
+    AUTO_CHANNEL_WAKE, AutoClaim, AutoPick, ChannelAssignment, ConversationRoute,
+    auto_channel_assignment, auto_channel_mode, auto_channel_status, auto_claim_active_on,
+    claim_auto_channel, set_auto_channel_mode,
 };
 pub(crate) use auto_channel::{clear_auto_assignment, wake_auto_channel};
 pub use channel_common::{
@@ -337,29 +336,14 @@ mod tests {
         };
         assert!(!auto_channel_mode(&pool, 103, 103).await?);
         set_auto_channel_mode(&pool, 103, 103, true).await?;
+        use AutoClaim::{Pending, Pick, Ready};
+        use ConversationRoute::{Assigned, Current, Stale};
         let (first, concurrent) = tokio::join!(
             claim_auto_channel(&pool, 103, 103, &Claude, None),
             claim_auto_channel(&pool, 103, 103, &Claude, None)
         );
-        let (claim, clear_generation, agent_id) = match (first?, concurrent?) {
-            (
-                AutoClaim::Claimed {
-                    claim,
-                    clear_generation,
-                    agent_id,
-                    ..
-                },
-                AutoClaim::Pending,
-            )
-            | (
-                AutoClaim::Pending,
-                AutoClaim::Claimed {
-                    claim,
-                    clear_generation,
-                    agent_id,
-                    ..
-                },
-            ) => (claim, clear_generation, agent_id),
+        let pick = match (first?, concurrent?) {
+            (Pick(pick), Pending) | (Pending, Pick(pick)) => pick,
             _ => panic!("exactly one caller must claim the conversation"),
         };
         assert!(auto_channel_assignment(&pool, 103).await?.is_none());
@@ -368,73 +352,56 @@ mod tests {
             Claude
         );
         assert!(!auto_channel_mode(&pool, 103, 103).await?);
-        assert!(!finish_auto_channel(&pool, 103, 103, claim, &assignment(Codex)).await?);
-        assert!(matches!(
-            auto_channel_after_failed_finish(
-                &pool,
-                103,
-                103,
-                claim,
-                clear_generation,
-                &agent_id,
-                None
-            )
-            .await?,
-            AutoRecovery::Current
-        ));
+        assert_eq!(pick.finish(&pool, Some(assignment(Codex))).await?, Current);
         assert_eq!(channel_ai(&pool, 103, 103, &Claude, None).await?, Claude);
         set_auto_channel_mode(&pool, 103, 103, true).await?;
-        let AutoClaim::Claimed {
-            claim,
-            clear_generation,
-            agent_id,
-            ..
-        } = claim_auto_channel(&pool, 103, 103, &Claude, None).await?
-        else {
+        let Pick(pick) = claim_auto_channel(&pool, 103, 103, &Claude, None).await? else {
             panic!("manual mode must discard the claim")
         };
-        release_auto_channel_claim(&pool, 103, 103, claim).await?;
-        let AutoClaim::Expired {
-            claim: recovery, ..
-        } = claim_auto_channel(&pool, 103, 103, &Claude, None).await?
-        else {
-            panic!("an abandoned claim must only admit fallback")
+        assert!(!pick.fallback_only);
+        assert_eq!(pick.finish(&pool, None).await?, Stale);
+        let Pick(recovery) = claim_auto_channel(&pool, 103, 103, &Claude, None).await? else {
+            panic!("recover an abandoned pick")
         };
-        assert!(!finish_auto_channel(&pool, 103, 103, claim, &assignment(Codex)).await?);
-        assert!(matches!(
-            auto_channel_after_failed_finish(
-                &pool,
-                103,
-                103,
-                claim,
-                clear_generation,
-                &agent_id,
-                None
-            )
-            .await?,
-            AutoRecovery::Retry
-        ));
+        assert!(recovery.fallback_only);
+        assert_eq!(
+            recovery.finish(&pool, Some(assignment(Codex))).await?,
+            Stale
+        );
+        assert_eq!(pick.finish(&pool, Some(assignment(Codex))).await?, Stale);
         let fallback = ChannelAssignment {
             reason: "deadline".into(),
             ..assignment(Claude)
         };
-        assert!(finish_auto_channel(&pool, 103, 103, recovery, &fallback).await?);
-        assert!(matches!(
-            auto_channel_after_failed_finish(&pool, 103, 103, claim, clear_generation, &agent_id, None).await?,
-            AutoRecovery::Assigned(saved) if saved == fallback
-        ));
-        let AutoClaim::Assigned(saved) = claim_auto_channel(&pool, 103, 103, &Codex, None).await?
+        assert_eq!(
+            recovery.finish(&pool, Some(fallback.clone())).await?,
+            Assigned(fallback.clone())
+        );
+        assert_eq!(
+            pick.finish(&pool, Some(assignment(Codex))).await?,
+            Assigned(fallback.clone())
+        );
+        let Ready(Assigned(saved)) = claim_auto_channel(&pool, 103, 103, &Codex, None).await?
         else {
             panic!("a later input must reuse the fallback")
         };
         assert_eq!(saved, fallback);
+        let state = channel_snapshot(&pool, 103).await?;
+        assert_eq!(state["provider"], "claude");
+        assert_eq!(state["model"], fallback.model);
+        assert_eq!(state["effort"], fallback.effort);
+        assert_eq!(state["auto_reason"], fallback.reason);
+        assert!(state.get("auto_assignment").is_none());
         assert!(auto_channel_mode(&pool, 203, 103).await?);
-        let AutoClaim::Claimed { claim, .. } =
-            claim_auto_channel(&pool, 203, 103, &Claude, None).await?
-        else {
+        let Pick(thread) = claim_auto_channel(&pool, 203, 103, &Codex, None).await? else {
             panic!("a new thread must choose independently")
         };
-        assert!(finish_auto_channel(&pool, 203, 103, claim, &assignment(Codex)).await?);
+        assert!(!thread.fallback_only);
+        assert_eq!(thread.provider, Claude);
+        assert_eq!(
+            thread.finish(&pool, Some(assignment(Codex))).await?,
+            Assigned(assignment(Codex))
+        );
         assert_eq!(
             auto_channel_assignment(&pool, 203).await?,
             Some(assignment(Codex))
@@ -454,14 +421,10 @@ mod tests {
         let floor = channel_clear_floor(&pool, 103, &channel_snapshot(&pool, 103).await?).await?;
         assert!(matches!(
             claim_auto_channel(&pool, 103, 103, &Claude, Some(floor)).await?,
-            AutoClaim::Stale
+            Ready(Stale)
         ));
-        let AutoClaim::Claimed {
-            claim,
-            clear_generation,
-            agent_id,
-            ..
-        } = claim_auto_channel(&pool, 103, 103, &Claude, Some(floor.saturating_add(1))).await?
+        let Pick(pick) =
+            claim_auto_channel(&pool, 103, 103, &Claude, Some(floor.saturating_add(1))).await?
         else {
             panic!("a new message must choose after clear")
         };
@@ -474,21 +437,9 @@ mod tests {
             },
         )
         .await?;
-        assert!(!finish_auto_channel(&pool, 103, 103, claim, &assignment(Codex)).await?);
+        assert_eq!(pick.finish(&pool, Some(assignment(Codex))).await?, Stale);
         set_auto_channel_mode(&pool, 103, 103, false).await?;
-        assert!(matches!(
-            auto_channel_after_failed_finish(
-                &pool,
-                103,
-                103,
-                claim,
-                clear_generation,
-                &agent_id,
-                None
-            )
-            .await?,
-            AutoRecovery::Stale
-        ));
+        assert_eq!(pick.finish(&pool, Some(assignment(Codex))).await?, Stale);
         assert_eq!(
             auto_channel_status(&pool, 203, 103).await?,
             (false, Some(assignment(Codex)))
@@ -496,13 +447,7 @@ mod tests {
         assert!(set_auto_channel_mode(&pool, 203, 103, false).await?);
         assert_eq!(auto_channel_status(&pool, 203, 103).await?, (false, None));
         set_auto_channel_mode(&pool, 203, 103, true).await?;
-        let AutoClaim::Claimed {
-            claim,
-            clear_generation,
-            agent_id,
-            ..
-        } = claim_auto_channel(&pool, 203, 103, &Codex, None).await?
-        else {
+        let Pick(pick) = claim_auto_channel(&pool, 203, 103, &Codex, None).await? else {
             panic!("new thread should admit its first decision")
         };
         sqlx::query(
@@ -511,24 +456,11 @@ mod tests {
         )
         .execute(&pool)
         .await?;
-        assert!(!finish_auto_channel(&pool, 203, 103, claim, &assignment(Claude)).await?);
-        assert!(matches!(
-            auto_channel_after_failed_finish(
-                &pool,
-                203,
-                103,
-                claim,
-                clear_generation,
-                &agent_id,
-                None
-            )
-            .await?,
-            AutoRecovery::Current
-        ));
+        assert_eq!(pick.finish(&pool, Some(assignment(Claude))).await?, Current);
         assert!(!auto_claim_active_on(&pool, &channel_snapshot(&pool, 203).await?).await?);
         assert!(matches!(
             claim_auto_channel(&pool, 203, 103, &Codex, None).await?,
-            AutoClaim::Manual
+            Ready(Current)
         ));
         assert_eq!(channel_ai(&pool, 203, 103, &Codex, None).await?, Codex);
         assert!(auto_channel_assignment(&pool, 203).await?.is_none());
@@ -542,7 +474,7 @@ mod tests {
         ).execute(&pool).await?;
         assert!(matches!(
             claim_auto_channel(&pool, 103, 103, &Claude, None).await?,
-            AutoClaim::Manual
+            Ready(Current)
         ));
         assert!(auto_channel_assignment(&pool, 103).await?.is_none());
         record_recent_context_boundary(
@@ -556,7 +488,7 @@ mod tests {
         .await?;
         assert!(matches!(
             claim_auto_channel(&pool, 103, 103, &Claude, None).await?,
-            AutoClaim::Claimed { .. }
+            Pick(_)
         ));
         pool.close().await;
         db.drop().await;
@@ -571,30 +503,31 @@ mod tests {
         let pool = db.connect_and_migrate().await;
         insert_agent_channels_for_tests(&pool, "auto-pair", Some("101"), Some("102")).await;
         set_auto_channel_mode(&pool, 101, 101, true).await?;
-        let AutoClaim::Claimed {
-            claim,
-            provider,
-            fixed,
-            ..
-        } = claim_auto_channel(&pool, 101, 101, &Claude, None).await?
+        let AutoClaim::Pick(pick) = claim_auto_channel(&pool, 101, 101, &Claude, None).await?
         else {
             panic!("a fixed channel can still choose a model")
         };
-        assert_eq!(provider, Claude);
-        assert!(fixed);
+        assert_eq!(pick.provider, Claude);
+        assert!(pick.fixed);
         let other = ChannelAssignment {
             provider: Codex,
             model: "other-model".into(),
             effort: "high".into(),
             reason: "selected".into(),
         };
-        assert!(!finish_auto_channel(&pool, 101, 101, claim, &other).await?);
+        assert_eq!(
+            pick.finish(&pool, Some(other.clone())).await?,
+            ConversationRoute::Stale
+        );
         let same = ChannelAssignment {
             provider: Claude,
             model: "same-model".into(),
             ..other
         };
-        assert!(finish_auto_channel(&pool, 101, 101, claim, &same).await?);
+        assert_eq!(
+            pick.finish(&pool, Some(same.clone())).await?,
+            ConversationRoute::Assigned(same.clone())
+        );
         assert_eq!(auto_channel_assignment(&pool, 101).await?, Some(same));
         assert_eq!(channel_ai(&pool, 101, 101, &Claude, None).await?, Claude);
         pool.close().await;

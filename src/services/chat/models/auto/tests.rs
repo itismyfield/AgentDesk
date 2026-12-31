@@ -113,7 +113,7 @@ async fn answer(Json(body): Json<Value>) -> Json<Value> {
     let options = question["criteria"].as_object().unwrap();
     let text = body["input"][0]["text"].as_str().unwrap();
     assert!(!body.to_string().contains("private-marker"));
-    let key: &str = if options.contains_key("하") {
+    let key = {
         assert_eq!(options.len(), 4);
         let context: Value = serde_json::from_str(text).unwrap();
         assert!(matches!(
@@ -135,21 +135,6 @@ async fn answer(Json(body): Json<Value>) -> Json<Value> {
         } else {
             "중"
         }
-    } else {
-        assert_eq!(text, "하");
-        assert!(options.values().any(|v| v == "claude standard low"));
-        assert!(options.values().all(|v| {
-            let row = v.as_str().unwrap().to_lowercase();
-            row.starts_with("claude ")
-                && !["haiku", "luna", "helium", "alias"]
-                    .iter()
-                    .any(|s| row.contains(*s))
-        }));
-        options
-            .iter()
-            .find(|(_, v)| *v == "claude sonnet low")
-            .unwrap()
-            .0
     };
     let probabilities: serde_json::Map<String, Value> = options
         .keys()
@@ -175,9 +160,26 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
     let cases = MESSAGES
         .iter()
         .map(|&(input, send)| ("ch-work", input, send));
-    for (agent, input, send) in cases.chain([
+    let private_roles = [
         ("family", "private-marker", false),
+        ("family-abc", "private-marker", false),
+        ("personal-desk", "private-marker", false),
+        ("personal-obiseo", "private-marker", false),
+        ("ch-SECRETARY", "private-marker", false),
+        ("ch-obiseo", "private-marker", false),
+        ("ch-생활", "private-marker", false),
+        ("ch-가족", "private-marker", false),
+        ("ch-비서", "private-marker", false),
+        ("secretary", "private-marker", false),
+        ("ch-reviewer", "private-marker", false),
+        ("ch-demo-reviewer", "private-marker", false),
+        ("ch-family", "private-marker", false),
+        ("ch-assistant", "private-marker", false),
+        ("ch-life", "private-marker", false),
+        ("ch-체험단", "private-marker", false),
         ("life", "private-marker", false),
+    ];
+    for (agent, input, send) in cases.chain(private_roles).chain([
         ("ch-work", long.as_str(), false),
         ("ch-work", distant.as_str(), false),
     ]) {
@@ -204,6 +206,22 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
             )
         },
     );
+    assert!(
+        choices
+            .iter()
+            .any(|row| row == &["claude", "standard", "low"])
+    );
+    assert!(choices.iter().all(|row| {
+        row[0] == "claude"
+            && !["haiku", "luna", "helium", "alias"]
+                .iter()
+                .any(|s| row[1].to_lowercase().contains(*s))
+    }));
+    assert!(
+        choices
+            .iter()
+            .any(|row| row == &["claude", "sonnet", "low"])
+    );
     #[cfg(unix)]
     {
         let path = dir.path().join("chat.py");
@@ -214,57 +232,48 @@ assert set(request) == {"task", "candidates"}
 assert request["task"] == ("간단한 요약" if sys.argv[2] == "하" else None)
 assert "private-marker" not in json.dumps(request)
 assert request["candidates"]
-print(json.dumps(request["candidates"][0]))"#;
+choice = ["claude", "sonnet", "low"]
+assert choice in request["candidates"]
+print(json.dumps(choice))"#;
         std::fs::write(&path, script).unwrap();
         let command = ["python3", path.to_str().unwrap()].map(str::to_owned);
-        for (agent, input, send) in [
-            ("family", "private-marker", false),
-            ("life", "private-marker", false),
+        for (agent, input, send) in private_roles.into_iter().chain([
             ("ch-work", "private-marker 비밀번호가 abcd 야", false),
             ("ch-work", "private-marker 패스워드가 1234 야", false),
             ("ch-work", "private-marker key=a2bC", false),
             ("ch-work", "private-marker 계정: demo / a2bC", false),
             ("ch-work", "간단한 요약", true),
-        ] {
+        ]) {
             let (level, task) = difficulty(&gate, agent, input).await.unwrap();
             assert_eq!(level, if send { "하" } else { "중" });
             assert!(task.as_deref() == send.then_some(input));
             let result = assign(
-                &gate,
                 &command,
                 &level,
                 task.as_deref(),
-                choices.clone(),
+                &choices,
                 Instant::now() + Duration::from_secs(5),
             )
             .await
             .unwrap();
-            assert_eq!(result, choices[0]);
+            assert_eq!(result, ["claude", "sonnet", "low"]);
         }
     }
     assert!(matches!(
-        choose_until(
-            ChannelId::new(1),
-            "ch-work",
-            "private-marker",
-            &ProviderKind::Claude,
-            &[ProviderKind::Claude],
-            Instant::now(),
-        )
-        .await,
+        assign(&[], "하", None, &choices, Instant::now()).await,
         Err(Fallback::Deadline)
     ));
-    let result = assign(
-        &gate,
-        &[],
-        "하",
-        Some("간단한 요약"),
-        choices,
-        Instant::now() + Duration::from_secs(2),
-    )
-    .await
-    .unwrap();
-    assert_eq!(result, ["claude", "sonnet", "low"]);
+    assert!(matches!(
+        assign(
+            &[],
+            "하",
+            Some("간단한 요약"),
+            &choices,
+            Instant::now() + Duration::from_secs(2)
+        )
+        .await,
+        Err(Fallback::NoAssignment)
+    ));
     server.abort();
 }
 
@@ -312,11 +321,11 @@ async fn missing_invalid_or_late_decision_keeps_usual_model_within_five_seconds(
             std::future::ready(usual.clone()),
             async {
                 let (difficulty, _) = difficulty(&gate, "ch-work", "간단한 요약").await?;
-                Ok(Selection {
+                Ok(ChannelAssignment {
                     provider: ProviderKind::Claude,
                     model: "opus".into(),
                     effort: "high".into(),
-                    difficulty,
+                    reason: format!("selected:{difficulty}"),
                 })
             },
             start + CHOICE_BUDGET,

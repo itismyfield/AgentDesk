@@ -371,7 +371,7 @@ pub async fn prepare_automatic_http_start(
         .await
         .map_err(|(status, body)| (status, body.0.to_string()))?;
     if let Some((status, body)) =
-        check_http_start_permission(&mut target, input.1.as_ref(), agent, Some(&channel)).await
+        check_http_start(&mut target, input.1.as_ref(), agent, Some(&channel), false).await
     {
         return Err((status, body.0.to_string()));
     }
@@ -425,7 +425,7 @@ async fn prepare_resolved(
     (source, metadata): (Option<String>, Option<serde_json::Value>),
 ) -> Result<HttpStart, (StatusCode, String)> {
     if let Some((status, body)) =
-        check_http_start(&mut target, metadata.as_ref(), agent, channel).await
+        check_http_start(&mut target, metadata.as_ref(), agent, channel, true).await
     {
         return Err((status, body.0.to_string()));
     }
@@ -575,23 +575,14 @@ pub fn start_metadata(
         .map_err(|error| target_error(StatusCode::BAD_REQUEST, error))
 }
 
-pub async fn check_http_start_permission(
+pub async fn check_http_start(
     target: &mut AgentTurnTarget,
     metadata: Option<&serde_json::Value>,
     agent: &str,
     raw: Option<&str>,
+    wait_for_output: bool,
 ) -> Option<(StatusCode, Json<serde_json::Value>)> {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    check_http_start_permission_until(target, metadata, agent, raw, deadline).await
-}
-
-async fn check_http_start_permission_until(
-    target: &mut AgentTurnTarget,
-    metadata: Option<&serde_json::Value>,
-    agent: &str,
-    raw: Option<&str>,
-    deadline: tokio::time::Instant,
-) -> Option<(StatusCode, Json<serde_json::Value>)> {
     let thread = target.thread.as_mut()?;
     let raw = raw.unwrap_or_default();
     if thread.archived_or_locked {
@@ -619,22 +610,9 @@ async fn check_http_start_permission_until(
             "thread input cannot select a separate execution",
         ));
     }
-    None
-}
-
-pub async fn check_http_start(
-    target: &mut AgentTurnTarget,
-    metadata: Option<&serde_json::Value>,
-    agent: &str,
-    raw: Option<&str>,
-) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    if let Some(refused) =
-        check_http_start_permission_until(target, metadata, agent, raw, deadline).await
-    {
-        return Some(refused);
+    if !wait_for_output {
+        return None;
     }
-    let thread = target.thread.as_mut()?;
     let ready = tokio::time::timeout_at(deadline, thread.wait_start_ready())
         .await
         .unwrap_or(Err("thread_output_unready"));

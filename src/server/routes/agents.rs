@@ -303,24 +303,15 @@ pub async fn start_agent_turn(
         (false, None)
     };
     let pick_before_start = auto_mode && !body.new_session;
-    let precheck = if pick_before_start {
-        super::agents_turn_target::check_http_start_permission(
-            &mut target,
-            metadata.as_ref(),
-            &id,
-            channel_override,
-        )
-        .await
-    } else {
-        super::agents_turn_target::check_http_start(
-            &mut target,
-            metadata.as_ref(),
-            &id,
-            channel_override,
-        )
-        .await
-    };
-    if let Some(response) = precheck {
+    if let Some(response) = super::agents_turn_target::check_http_start(
+        &mut target,
+        metadata.as_ref(),
+        &id,
+        channel_override,
+        !pick_before_start,
+    )
+    .await
+    {
         not_echoed(channel_id_num, "invalid_target_or_metadata");
         return Err(response);
     }
@@ -384,15 +375,13 @@ pub async fn start_agent_turn(
     let mut already_accepted = false;
     if pick_before_start && let Some(origin) = origin.as_deref() {
         use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
-        let channels = [
-            ProviderKind::Claude,
-            ProviderKind::Codex,
-            ProviderKind::Antigravity,
-        ]
-        .map(|provider| OriginChannel {
-            provider: provider.as_str().into(),
-            channel_id: channel_id_num,
-        });
+        let channels: Vec<_> = crate::domain::provider::provider_catalog()
+            .iter()
+            .map(|entry| OriginChannel {
+                provider: entry.id.into(),
+                channel_id: channel_id_num,
+            })
+            .collect();
         match lookup(pool, &id, origin, &channels)
             .await
             .map_err(retryable_error)?
@@ -407,8 +396,7 @@ pub async fn start_agent_turn(
             None => {}
         }
     }
-    let selected_early = pick_before_start && !already_accepted;
-    let mut start = if selected_early {
+    let prepare_auto = async || {
         super::agents_turn_target::prepare_automatic_http_start(
             pool,
             registry,
@@ -418,7 +406,10 @@ pub async fn start_agent_turn(
             (body.source.clone(), metadata.clone()),
         )
         .await
-        .map_err(|(status, error)| fail(status, error))?
+        .map_err(|(status, error)| fail(status, error))
+    };
+    let mut start = if pick_before_start && !already_accepted {
+        prepare_auto().await?
     } else {
         target
             .prepare_http_start(registry, body.source.clone(), metadata.clone())
@@ -464,16 +455,7 @@ pub async fn start_agent_turn(
             .await
             .map_err(|error| retryable_error(error.to_string()))?
     {
-        start = super::agents_turn_target::prepare_automatic_http_start(
-            pool,
-            registry,
-            &id,
-            channel_id_num,
-            prompt,
-            (body.source.clone(), metadata.clone()),
-        )
-        .await
-        .map_err(|(status, error)| fail(status, error))?;
+        start = prepare_auto().await?;
     }
     match Box::pin(start.start(prompt.to_string())).await {
         Ok(outcome) => {

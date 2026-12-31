@@ -86,8 +86,7 @@ pub async fn start_reserved_headless_turn_admitted(
             .await
             .map_err(|error| HeadlessTurnStartError::Internal(error.to_string()))?;
         if pending
-            || (!state["auto_assignment"].is_null()
-                && state["provider"] != shared.provider.as_str())
+            || (!state["auto_reason"].is_null() && state["provider"] != shared.provider.as_str())
         {
             return Err(HeadlessTurnStartError::Conflict(
                 "채널 자동 배정을 확인 중이에요. 같은 요청을 다시 확인해 주세요.".into(),
