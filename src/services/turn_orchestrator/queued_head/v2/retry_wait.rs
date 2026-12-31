@@ -173,7 +173,23 @@ impl Owner {
         self.retry_claimed(claim, cause, now, None)
     }
 
-    pub fn retry_claimed(
+    /// Report the first committed setup wait for this input. A timer wake
+    /// disarms the wait but does not start another notification episode.
+    pub fn retry_setup_claimed(
+        &mut self,
+        claim: (&Front, u64),
+        now: u64,
+        reason: Option<&'static str>,
+    ) -> Result<bool, String> {
+        let announced = self
+            .snapshot
+            .retry_wait()
+            .is_some_and(|wait| holds(wait, claim.0) && wait.cause == RetryCause::AcpSetup);
+        let entered = self.retry_claimed(claim, RetryCause::AcpSetup, now, reason)?;
+        Ok(!announced && entered.is_some())
+    }
+
+    fn retry_claimed(
         &mut self,
         (front, number): (&Front, u64),
         cause: RetryCause,

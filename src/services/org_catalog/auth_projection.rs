@@ -1,4 +1,5 @@
 use super::document::OrgSchema;
+use crate::domain::provider::ProviderKind;
 use crate::services::provider_auth_profile::{ProviderAuthProfileDef, fallback::FallbackPolicy};
 use std::collections::HashMap;
 
@@ -64,12 +65,28 @@ impl From<&OrgSchema> for AuthCatalogSnapshot {
     }
 }
 
+pub(super) fn other_provider<'a>(
+    id: &str,
+    provider: Option<&str>,
+    profiles: Option<&'a HashMap<String, ProviderAuthProfileDef>>,
+) -> Option<&'a str> {
+    let actual = &profiles?.get(id.trim())?.provider;
+    (ProviderKind::from_str(actual)? != ProviderKind::from_str(provider?)?).then_some(actual)
+}
+
 pub fn configured_auth_profile<'a>(
     channel: Option<&'a str>,
     agent: Option<&'a str>,
+    provider: Option<&str>,
+    profiles: Option<&HashMap<String, ProviderAuthProfileDef>>,
 ) -> Option<&'a str> {
     let input = crate::domain::provider_auth_profile::ProfileOverrides::new(channel, agent);
-    input.channel.or(input.agent)
+    // A channel pin still takes precedence when switching. Only a known foreign
+    // profile yields to the turn provider's primary. Unknown IDs must fail resolution.
+    input
+        .channel
+        .or(input.agent)
+        .filter(|id| other_provider(id, provider, profiles).is_none())
 }
 
 pub fn provider_primary_profile(

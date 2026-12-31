@@ -185,6 +185,7 @@ pub async fn enqueue(
         _ if reason == "readiness_cap: first_screen_closed" => "확인 창이 닫혀 글을 전달하지 못했어요. 새 글로 다시 보내 주세요.".into(),
         _ if entry["disposition"] == "opaque_unsent" => "일부 글은 이미 접수돼 나머지를 보관했어요. 중복 실행을 막으려면 필요한 새 부분을 따로 보내 주세요.".into(),
         _ if reason == "readiness_cap: restricted_tools" => format!("{} 글은 보관했어요. 관리자에게 실행 방식을 확인한 뒤 다시 보내 주세요.", crate::services::agy_acp::RESTRICTED_TOOLS),
+        _ if reason == "readiness_cap: auth_profile" => "선택한 AI의 계정 설정을 확인할 수 없어 글을 보관했어요. 계정 설정을 확인한 뒤 다시 보내 주세요.".into(),
         _ if reason == "readiness_cap: adapter_missing" => "공식 통신 프로그램이 없어서 글을 보관했어요. 설치한 뒤 다시 보내 주세요.".into(),
         _ if reason == "readiness_cap: node_required" => "공식 통신에 Node.js 22 이상이 필요해서 글을 보관했어요. 설치한 뒤 다시 보내 주세요.".into(),
         _ if reason == "readiness_cap: unsupported_provider" => "이 AI는 공식 통신을 지원하지 않아 글을 보관했어요. 지원하는 AI를 선택한 뒤 다시 보내 주세요.".into(),

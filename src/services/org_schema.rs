@@ -72,7 +72,7 @@ pub fn spawn_auth_overlay(
     spawn_auth_overlay_for_context(provider, channel_id, agent_id.as_deref())
 }
 
-fn configured_launch_profile(
+pub(crate) fn configured_launch_profile(
     schema: Option<&AuthCatalogSnapshot>,
     provider: &ProviderKind,
     channel_id: Option<u64>,
@@ -107,16 +107,21 @@ fn configured_launch_profile(
             .find(|input| input.channel_id.is_none() && input.agent_id == id)
             .and_then(|input| input.agent_profile.clone())
     });
-    configured_auth_profile(channel_profile.as_deref(), agent_profile.as_deref())
-        .map(str::to_string)
-        .or_else(|| {
-            schema.map(|schema| {
-                crate::services::org_catalog::provider_primary_profile(
-                    Some(&schema.primary_profiles),
-                    Some(provider.as_str()),
-                )
-            })
+    configured_auth_profile(
+        channel_profile.as_deref(),
+        agent_profile.as_deref(),
+        Some(provider.as_str()),
+        schema.map(|schema| &schema.profiles),
+    )
+    .map(str::to_string)
+    .or_else(|| {
+        schema.map(|schema| {
+            crate::services::org_catalog::provider_primary_profile(
+                Some(&schema.primary_profiles),
+                Some(provider.as_str()),
+            )
         })
+    })
 }
 
 type LaunchParts = (ProviderAuthOverlay, Option<(u64, FallbackPolicy)>);
@@ -607,15 +612,21 @@ pub fn api_agent_identity(
         .or(db_provider)
         .and_then(ProviderKind::from_str)
         .unwrap_or_else(|| ProviderKind::Unsupported(db_provider.unwrap_or("unknown").to_string()));
-    let effective_profile =
-        configured_auth_profile(None, def.and_then(|def| def.auth_profile.as_deref()))
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                schema
-                    .as_ref()
-                    .map(|schema| provider_primary_profile(schema, Some(provider.as_str())))
-                    .unwrap_or_else(|| "default".to_string())
-            });
+    let effective_profile = configured_auth_profile(
+        None,
+        def.and_then(|def| def.auth_profile.as_deref()),
+        Some(provider.as_str()),
+        schema
+            .as_ref()
+            .and_then(|s| s.provider_auth_profiles.as_ref()),
+    )
+    .map(str::to_string)
+    .unwrap_or_else(|| {
+        schema
+            .as_ref()
+            .map(|schema| provider_primary_profile(schema, Some(provider.as_str())))
+            .unwrap_or_else(|| "default".to_string())
+    });
     identity_from_parts(
         agent_id,
         def.map(|def| def.display_name.clone())

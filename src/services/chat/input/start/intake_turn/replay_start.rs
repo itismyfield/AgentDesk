@@ -11,7 +11,6 @@ pub enum OwnedEnd {
     HandOff,
     NextTurn,
     Cancelled,
-    SetupFailed(String),
     Deferred(&'static str),
 }
 
@@ -221,7 +220,13 @@ pub async fn settle_owner_setup(
         SetupError::Failed(why) if crate::services::agy_acp::login_required(&why) => {
             owner.settle(OwnedEnd::NextTurn).await
         }
-        SetupError::Failed(why) => owner.settle(OwnedEnd::SetupFailed(why)).await,
+        SetupError::Failed(why) => {
+            if let Some(body) = owner.setup_failed(why).await
+                && let Err(error) = (replay.send)(channel, body).await
+            {
+                tracing::warn!(channel_id = channel.get(), %error, "setup retry notice failed");
+            }
+        }
     }
     release.arm(hold);
 }

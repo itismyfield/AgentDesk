@@ -278,22 +278,13 @@ pub(crate) fn awaiting_first_evidence(node: &Value, provider: &str, reasons: &[S
 }
 
 pub(crate) fn expected_auth_profile(provider: &str, channel: &str, agent: &str) -> String {
-    let bindings = crate::services::provider_auth_profile::queries::list_profile_bindings();
-    bindings
-        .iter()
-        .find(|b| b.provider == provider && b.channel_id.as_deref() == Some(channel))
-        .or_else(|| {
-            bindings
-                .iter()
-                .find(|b| b.provider == provider && b.agent_id == agent && b.channel_id.is_none())
-        })
-        .map(|b| b.profile_id.clone())
-        .or_else(|| {
-            crate::services::provider_auth_profile::queries::provider_auth_primary_profiles()
-                .get(provider)
-                .cloned()
-        })
-        .unwrap_or_else(|| "default".into())
+    crate::services::org_schema::configured_launch_profile(
+        crate::services::org_catalog::load_runtime_auth_catalog().as_ref(),
+        &crate::domain::provider::ProviderKind::from_str_or_unsupported(provider),
+        channel.parse().ok(),
+        (!agent.is_empty()).then_some(agent),
+    )
+    .unwrap_or_else(|| "default".into())
 }
 
 pub(crate) fn input_auth_profile(row: &IntakeOutboxRow) -> String {

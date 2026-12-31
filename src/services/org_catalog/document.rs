@@ -88,6 +88,38 @@ fn validate_org_schema(schema: &OrgSchema) -> Result<(), String> {
         .provider_auth_profiles
         .as_ref()
         .unwrap_or(&empty_catalog);
+    let validate_pin = |provider: Option<&str>, id: Option<&str>| {
+        if let (Some(provider), Some(id)) = (provider, id)
+            && let Some(actual) =
+                super::auth_projection::other_provider(id, Some(provider), Some(catalog))
+        {
+            return Err(format!(
+                "auth_profile '{id}' belongs to '{actual}', configured provider is '{provider}'"
+            ));
+        }
+        Ok(())
+    };
+    for agent in schema.agents.values() {
+        validate_pin(agent.provider.as_deref(), agent.auth_profile.as_deref())?;
+    }
+    if let Some(channels) = &schema.channels {
+        let named = channels
+            .by_name
+            .as_ref()
+            .and_then(|names| names.mappings.as_ref());
+        for binding in channels
+            .by_id
+            .iter()
+            .chain(named)
+            .flat_map(|map| map.values())
+        {
+            let provider = binding
+                .provider
+                .as_deref()
+                .or_else(|| schema.agents.get(&binding.agent)?.provider.as_deref());
+            validate_pin(provider, binding.auth_profile.as_deref())?;
+        }
+    }
     for (name, policy) in &schema.provider_auth_fallbacks {
         let provider = crate::services::provider_auth_profile::intern_provider(name)
             .map_err(|error| error.to_string())?;
