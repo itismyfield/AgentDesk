@@ -725,7 +725,7 @@ async fn connect_device(lab: &Lab, member: Option<&str>, presser: u64, session_h
         Some(true)
     );
     assert!(matches!(
-        device::press(&lab.pool, &button.hash, presser, true)
+        device::press(&lab.pool, device::PairingFor::Browser, &button.hash, presser, true)
             .await
             .unwrap(),
         device::Press::Decided
