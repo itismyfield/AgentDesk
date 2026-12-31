@@ -2312,7 +2312,9 @@ async fn sessions_show_the_latest_model_reported_for_a_codex_turn_pg() {
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
     let app = domains::runtime::router(state.clone()).with_state(state);
-    let api = axum::Router::new().nest("/api", app.clone());
+    let api = axum::Router::new()
+        .nest("/api", app.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
