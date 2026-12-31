@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 pub const OPENUI: &str = "https://openui.com/catalogs/channels";
 pub(crate) const TEXT_LIMIT: usize = 4000;
-const COMPONENT_LIMIT: usize = 40;
+pub(super) const COMPONENT_LIMIT: usize = 40;
 
 static IMAGE_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -774,6 +774,15 @@ fn openui_text(surface: &Surface, node: &Value) -> Result<String, SurfaceError> 
 }
 
 pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceError> {
+    render_table(headers, rows, false)
+}
+
+pub(super) fn markdown_table(headers: &Value, rows: &Value) -> Result<String, SurfaceError> {
+    render_table(headers, rows, true)
+}
+
+fn render_table(headers: &Value, rows: &Value, markdown: bool) -> Result<String, SurfaceError> {
+    let formatted = |cell: &str| markdown && cell.contains(['*', '_', '`', '~', '[', '<', '\\']);
     let headers = components(headers)?;
     if headers.is_empty() {
         return Err(SurfaceError("missing table headers"));
@@ -788,16 +797,20 @@ pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceErro
         }
         let mut cells = Vec::new();
         for (cell, width) in row.iter().zip(&mut widths) {
-            let s = if grid.is_empty() {
+            let mut s = if grid.is_empty() && !markdown {
                 text(cell)?.to_owned()
             } else {
                 cell.as_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| cell.to_string())
             };
-            fixed &= (headers.len() != 2 || s.is_ascii())
+            fixed &= !formatted(&s)
+                && (headers.len() != 2 || s.is_ascii())
                 && !s.contains(['\n', '\r', '\t'])
                 && !s.contains("```");
+            if markdown && s.trim().is_empty() {
+                s = "(빈칸)".into();
+            }
             *width = (*width).max(s.width());
             cells.push(s);
         }
@@ -812,8 +825,14 @@ pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceErro
         }
         lines.push(format!("-# {}", grid[0].join(" · ")));
         for row in &grid[1..] {
-            let first = row[0].replace('\\', r"\\").replace('*', r"\*");
-            lines.push(format!("**{first}**"));
+            if formatted(&row[0]) {
+                lines.push(row[0].clone());
+            } else if markdown {
+                lines.push(format!("**{}**", row[0]));
+            } else {
+                let first = row[0].replace('\\', r"\\").replace('*', r"\*");
+                lines.push(format!("**{first}**"));
+            }
             if row.len() > 1 {
                 lines.push(row[1..].join(" · "));
             }

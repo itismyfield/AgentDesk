@@ -195,6 +195,15 @@ async fn owner_guarded(
 }
 
 impl DiscordPort for GatewayPort {
+    async fn answer_display(
+        &self,
+        channel: u64,
+        turn: Option<(i64, i64)>,
+        text: &str,
+    ) -> Option<String> {
+        super::super::button_cards::auto::display(self.owner.as_ref(), channel, turn, text).await
+    }
+
     fn answer_event(&self, channel: u64, start_ms: i64, posted: Option<PostedAnswer>) {
         if let Some(owner) = self.owner.clone() {
             use super::super::button_cards::auto::attach;
