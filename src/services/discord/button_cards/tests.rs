@@ -396,8 +396,16 @@ async fn owned_delete_follows_card_answerability_pg() {
     ] {
         let f = fixture().await;
         let mut card = question();
+        let nodes = card["createSurface"]["components"].as_array_mut().unwrap();
+        nodes[0]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("form"));
+        nodes.push(
+            json!({"id":"form","component":"Modal","title":"의견","label":"입력",
+            "fields":[{"id":"comment","label":"내용","value":"초안"}]}),
+        );
         if split {
-            let nodes = card["createSurface"]["components"].as_array_mut().unwrap();
             nodes[0]["children"]
                 .as_array_mut()
                 .unwrap()

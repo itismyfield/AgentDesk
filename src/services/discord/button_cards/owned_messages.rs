@@ -16,7 +16,7 @@ fn discord_error(error: serenity::Error) -> Refusal {
 }
 
 fn awaiting_input(value: &Value, stored: Option<&str>) -> bool {
-    let live = |id: &str| stored.is_none_or(|card| !id.starts_with(card));
+    let live = |id: &str| stored.is_none() || id.split(':').nth(1) != stored;
     match value {
         Value::Array(values) => values.iter().any(|value| awaiting_input(value, stored)),
         Value::Object(fields) => {
@@ -54,7 +54,7 @@ pub(super) async fn delete_verified(
                        WHERE r.closed_at IS NULL AND (p.forum_message_id=$1 OR p.dm_message_id=$1))
              OR COALESCE(c.status='active' AND c.expires_at>NOW() AND c.kind IS DISTINCT FROM 'view'
                          AND (c.answerable_until IS NULL OR c.answerable_until>NOW()),FALSE),
-                CASE WHEN c.kind IS NOT NULL THEN 'a2c:'||c.card_token||':' END
+                CASE WHEN c.kind IS NOT NULL THEN c.card_token END
          FROM (SELECT) one LEFT JOIN discord_chat_cards c ON c.card_message_id=$2"
     ).bind(message_id).bind(message.get() as i64)
         .fetch_one(pool).await.map_err(|_| (Code::SERVICE_UNAVAILABLE, "card_state_unavailable"))?;
