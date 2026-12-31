@@ -787,7 +787,7 @@ if [ -z "$ARCHIVE" ] || [ -z "$LATEST_TAG" ]; then
     info "Building dashboard..."
     bash scripts/check-dashboard-toolchain.sh "$PWD"
     bash scripts/install-dashboard-dependencies.sh "$PWD/dashboard"
-    (cd dashboard && npm run build)
+    (cd dashboard && npm run lint && npm run build)
     if [ ! -f "dashboard/dist/index.html" ]; then
       fail "Dashboard build completed without dashboard/dist/index.html"
     fi

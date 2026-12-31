@@ -17,6 +17,7 @@ export interface ModalProps {
   hideHeader?: boolean;
   ariaLabel?: string;
   closeLabel?: string;
+  returnFocusTo?: HTMLElement | null;
 }
 
 const SIZE_CLASS: Record<NonNullable<ModalProps["size"]>, string> = {
@@ -38,11 +39,12 @@ export function Modal({
   hideHeader = false,
   ariaLabel,
   closeLabel,
+  returnFocusTo,
 }: ModalProps) {
   const { t } = useI18n();
   const accessibleTitle = getOverlayAccessibleTitle(title, ariaLabel, "Modal");
   const hasDescription = Boolean(description?.trim());
-  const returnFocus = useReturnFocus(open);
+  const returnFocus = useReturnFocus(open, returnFocusTo);
   const resolvedCloseLabel =
     closeLabel ?? t({ ko: "닫기", en: "Close", ja: "閉じる", zh: "关闭" });
 
