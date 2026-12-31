@@ -778,7 +778,9 @@ async fn script_without_a_schedule_consumes_its_due_time_only_on_success_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg() {
+    use crate::services::automation::list::Automations;
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+    use crate::services::routines::{Routines, store::RunRequest};
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("resume.js");
     std::fs::write(&script, r#"agentdesk.routines.register({name:"resume",metadata:{hook:true},tick(ctx){
@@ -797,22 +799,23 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
         registry.register("claude".into(), shared.clone()).await;
         state.health_registry = Some(Arc::new(registry));
         let store = super::helpers::routine_store(&state).unwrap();
-        let app = conditional_router(state);
-        (app, store, shared)
+        let app = conditional_router(state.clone());
+        (app, store, shared, state)
     };
     let mock = MockDiscord::start().await;
-    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
     let mut body = json!({"name":"hook","agent_id":"prompt-agent","script_ref":"resume.js","hook":true,"execution_mode":"channel"});
     for scheduled in [false, true] {
+        let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
         if scheduled {
             body["schedule"] = json!("@every 5m");
             body["name"] = json!("daily");
         }
-        let (app, store, shared) = boot().await;
+        let (app, store, shared, state) = boot().await;
         let (status, created) = prompt_request(&app, &body).await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
         let id = created["routine"]["id"].as_str().unwrap();
         let run = store.claim_run_now(id).await.unwrap().unwrap();
+        let stopped_run = run.run_id.clone();
         crate::services::routines::execute_claimed_script_run(
             &store,
             &loader,
@@ -824,13 +827,17 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
         .await
         .unwrap()
         .unwrap();
-        let origin = port.starts.lock().unwrap().pop().unwrap().origin_id;
+        let origin = {
+            let mut starts = port.starts.lock().unwrap();
+            assert_eq!(starts.len(), 1);
+            starts.pop().unwrap().origin_id
+        };
         let until = RoutineStore::stopped_input(&pool, "Asia/Seoul", &origin, 7)
             .await
             .unwrap()
             .unwrap();
-        drop((app, store, shared));
-        let (app, store, shared) = boot().await;
+        drop((app, store, shared, state));
+        let (app, store, shared, state) = boot().await;
         let hook = created["hook"]["path"].as_str().unwrap();
         let (status, _, rejected) =
             conditional_request(&app, "POST", hook, "100.64.0.1:1", "{}").await;
@@ -839,27 +846,27 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             rejected.to_string().contains("사용자가 멈춘 일"),
             "{rejected}"
         );
-        if !scheduled {
-            continue;
-        }
         let path = format!("/api/routines/{id}");
-        let (status, _, updated) = conditional_request(
-            &app,
-            "PATCH",
-            &path,
-            "100.64.0.1:1",
-            r#"{"name":"done","schedule":"@every 7m"}"#,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{updated}");
-        let due = store
-            .get_routine(id)
-            .await
-            .unwrap()
-            .unwrap()
-            .next_due_at
-            .unwrap();
-        assert!(due >= until && due < until + chrono::Duration::minutes(7));
+        if scheduled {
+            let (status, _, updated) = conditional_request(
+                &app,
+                "PATCH",
+                &path,
+                "100.64.0.1:1",
+                r#"{"name":"done","schedule":"@every 7m"}"#,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{updated}");
+            let due = store
+                .get_routine(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .next_due_at
+                .unwrap();
+            assert!(due >= until && due < until + chrono::Duration::minutes(7));
+            assert!(store.claim_due_runs(1).await.unwrap().is_empty());
+        }
         let guarded = app
             .clone()
             .oneshot(
@@ -905,19 +912,80 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             run_now("other").await.unwrap().status(),
             StatusCode::CONFLICT
         );
+        let before = store.list_runs(id, 10).await.unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].id, stopped_run);
         assert_eq!(
-            run_now("prompt-agent").await.unwrap().status(),
-            StatusCode::OK
-        );
-        assert!(
             store
                 .get_routine(id)
                 .await
                 .unwrap()
                 .unwrap()
-                .user_stopped_until
-                .is_none()
+                .user_stopped_until,
+            Some(until)
         );
+        assert!(port.starts.lock().unwrap().is_empty());
+        let resumed_run = if scheduled {
+            let response = run_now("prompt-agent").await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let resumed: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 128 * 1024).await.unwrap())
+                    .unwrap();
+            assert_eq!(resumed["outcome"]["routine_id"], id);
+            assert_eq!(resumed["outcome"]["action"], "complete");
+            assert_eq!(resumed["outcome"]["status"], "succeeded");
+            resumed["outcome"]["run_id"].as_str().unwrap().to_owned()
+        } else {
+            let (_, turn) = Automations::new(&state)
+                .unwrap()
+                .routine_turn("prompt-agent", &PROMPT_CLAUDE.to_string(), true)
+                .await
+                .unwrap();
+            let at = turn.unwrap().human_message_at().unwrap();
+            let routines = Routines::new(
+                Arc::new(pool.clone()),
+                &state.config.routines,
+                Some(&port),
+                state.cluster_instance_id.as_deref(),
+            );
+            let mut placement = routines.run_now_placement(id).await.unwrap();
+            placement.request = RunRequest::Message(at);
+            let resumed = routines
+                .run_now(id, &placement, Default::default())
+                .await
+                .unwrap();
+            assert_eq!(resumed.routine_id, id);
+            assert_eq!(resumed.action, "agent");
+            assert_eq!(resumed.status, "succeeded");
+            assert_eq!(
+                resumed.result_json.unwrap()["completion_evidence"],
+                "input_enqueued"
+            );
+            let starts = port.starts.lock().unwrap();
+            assert_eq!(starts.len(), 1);
+            assert_eq!(starts[0].channel_id, PROMPT_CLAUDE);
+            assert_eq!(starts[0].parent_channel_id, PROMPT_CLAUDE);
+            assert_eq!(starts[0].provider, "claude");
+            assert_eq!(starts[0].prompt, "Review notes");
+            assert_eq!(
+                starts[0].origin_id,
+                format!("routine:{id}:run:{}", resumed.run_id)
+            );
+            resumed.run_id
+        };
+        let runs = store.list_runs(id, 10).await.unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_ne!(resumed_run, stopped_run);
+        let released = runs.iter().find(|run| run.id == stopped_run).unwrap();
+        assert!(released.result_json.as_ref().unwrap()["user_released_at"].is_string());
+        let resumed = runs.iter().find(|run| run.id == resumed_run).unwrap();
+        assert_eq!(resumed.status, "succeeded");
+        let active = store.get_routine(id).await.unwrap().unwrap();
+        assert!(active.user_stopped_until.is_none());
+        if scheduled {
+            assert!(active.next_due_at.unwrap() < until);
+        }
+        crate::services::chat::status::end_turn(&shared, PROMPT_CLAUDE).await;
     }
     pool.close().await;
     db.drop().await;
