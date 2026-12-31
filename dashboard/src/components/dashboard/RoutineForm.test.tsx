@@ -1,0 +1,242 @@
+// @vitest-environment happy-dom
+
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { routineDefaults } from "../../../tests/routineDefaults";
+import type { RoutineRecord } from "../../api/routines";
+import type { TFunction } from "./model";
+
+const api = vi.hoisted(() => ({
+  createRoutine: vi.fn(),
+  editRoutine: vi.fn(),
+}));
+
+vi.mock("../../api/routines", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api/routines")>();
+  return {
+    ...actual,
+    createRoutine: api.createRoutine,
+    editRoutine: api.editRoutine,
+  };
+});
+
+vi.mock("../../contexts/WorkspaceContext", () => ({
+  useWorkspaceAgents: () => [
+    { id: "agent-1", name: "Alpha", name_ko: "알파" },
+  ],
+}));
+
+import { RoutineForm } from "./RoutineForm";
+
+const koT: TFunction = (translations) => translations.ko;
+const enT: TFunction = (translations) => translations.en;
+
+function makeRoutine(overrides: Partial<RoutineRecord> = {}): RoutineRecord {
+  return {
+    id: "rt-1",
+    agent_id: null,
+    ...routineDefaults,
+    script_ref: "terms.js",
+    name: "아침 용어 기록",
+    description: "매일 아침 9시에 새 용어를 기록해요.",
+    script_description: "기본 스크립트 설명",
+    effective_execution_mode: "thread",
+    status: "enabled",
+    schedule: "0 9 * * *",
+    next_due_at: null,
+    last_run_at: null,
+    last_result: null,
+    checkpoint: null,
+    discord_thread_id: null,
+    in_flight_run_id: null,
+    created_at: "2026-11-01T00:00:00Z",
+    updated_at: "2026-11-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function setNativeInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+describe("RoutineForm labels and helper text accessibility", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    api.createRoutine.mockReset();
+    api.editRoutine.mockReset();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = "";
+  });
+
+  it("associates explicit labels and helper descriptions in create mode and keeps schedule label stable while typing", async () => {
+    await act(async () => {
+      root.render(
+        <RoutineForm language="en" t={enT} onCancel={vi.fn()} onSaved={vi.fn()} />,
+      );
+    });
+
+    const nameInput = container.querySelector<HTMLInputElement>('input[name="name"]')!;
+    const descTextarea = container.querySelector<HTMLTextAreaElement>('textarea[name="description"]')!;
+    const scriptRefInput = container.querySelector<HTMLInputElement>('input[name="script_ref"]')!;
+    const modeSelect = container.querySelector<HTMLSelectElement>('select[name="execution_mode"]')!;
+    const agentSelect = container.querySelector<HTMLSelectElement>('select[name="agent_id"]')!;
+    const scheduleInput = container.querySelector<HTMLInputElement>('input[name="schedule"]')!;
+    const isTestCheckbox = container.querySelector<HTMLInputElement>('input[name="is_test"]')!;
+
+    const controls = [nameInput, descTextarea, scriptRefInput, modeSelect, agentSelect, scheduleInput, isTestCheckbox];
+    const ids = controls.map((el) => el.id);
+    expect(ids.every((id) => id.length > 0)).toBe(true);
+    expect(new Set(ids).size).toBe(controls.length);
+
+    for (const control of controls) {
+      const label = container.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(control.id)}"]`);
+      expect(label).not.toBeNull();
+    }
+
+    // Schedule label excludes the live preview and stays stable as the user types.
+    const scheduleLabel = container.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(scheduleInput.id)}"]`)!;
+    expect(scheduleLabel.textContent).toBe("Schedule · leave blank for manual runs");
+    expect(scheduleLabel.contains(scheduleInput)).toBe(false);
+    expect(scheduleLabel.querySelector('[aria-live="polite"]')).toBeNull();
+
+    const scheduleHintId = scheduleInput.getAttribute("aria-describedby");
+    expect(scheduleHintId).toBeTruthy();
+    const scheduleHint = document.getElementById(scheduleHintId!);
+    expect(scheduleHint).not.toBeNull();
+    expect(scheduleHint?.getAttribute("aria-live")).toBe("polite");
+    expect(scheduleHint?.textContent).toBe("Manual run");
+
+    await act(async () => {
+      setNativeInputValue(scheduleInput, "0 9 * * *");
+    });
+
+    expect(scheduleLabel.textContent).toBe("Schedule · leave blank for manual runs");
+    expect(scheduleHint?.textContent).not.toBe("Manual run");
+    expect(scheduleHint?.textContent).toContain("09:00");
+
+    // Script reference links to its sibling helper paragraph via aria-describedby.
+    const scriptRefHintId = scriptRefInput.getAttribute("aria-describedby");
+    expect(scriptRefHintId).toBeTruthy();
+    const scriptRefHint = document.getElementById(scriptRefHintId!);
+    expect(scriptRefHint?.tagName).toBe("P");
+    expect(scriptRefHint?.textContent).toBe("Built-in checks use the initial name as their instruction.");
+
+    // Conditional descriptions are omitted in create mode (no dangling references).
+    expect(descTextarea.hasAttribute("aria-describedby")).toBe(false);
+    expect(modeSelect.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("links edit-only run mode hint and script_description helper via aria-describedby without polluting labels", async () => {
+    const routine = makeRoutine({ script_description: "매일 아침 용어를 정리해요." });
+    await act(async () => {
+      root.render(
+        <RoutineForm routine={routine} language="ko" t={koT} onCancel={vi.fn()} onSaved={vi.fn()} />,
+      );
+    });
+
+    const descTextarea = container.querySelector<HTMLTextAreaElement>('textarea[name="description"]')!;
+    const modeSelect = container.querySelector<HTMLSelectElement>('select[name="execution_mode"]')!;
+
+    const modeLabel = container.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(modeSelect.id)}"]`)!;
+    expect(modeLabel.textContent).toBe("실행 방식");
+    expect(modeLabel.contains(modeSelect)).toBe(false);
+
+    const modeHintId = modeSelect.getAttribute("aria-describedby");
+    expect(modeHintId).toBeTruthy();
+    const modeHint = document.getElementById(modeHintId!);
+    expect(modeHint).not.toBeNull();
+    expect(modeHint?.textContent).toBe("바꾸면 다음 실행부터 적용돼요.");
+    expect(modeLabel.contains(modeHint)).toBe(false);
+
+    const descLabel = container.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(descTextarea.id)}"]`)!;
+    expect(descLabel.textContent).toBe("언제 무엇을 해 주나요?");
+
+    const descHintId = descTextarea.getAttribute("aria-describedby");
+    expect(descHintId).toBeTruthy();
+    const descHint = document.getElementById(descHintId!);
+    expect(descHint?.tagName).toBe("P");
+    expect(descHint?.textContent).toContain("설명을 비우면 표시할 문구");
+    expect(descHint?.textContent).toContain("매일 아침 용어를 정리해요.");
+  });
+
+  it("omits aria-describedby on description in edit mode when script_description is empty", async () => {
+    const routine = makeRoutine({ script_description: null });
+    await act(async () => {
+      root.render(
+        <RoutineForm routine={routine} language="en" t={enT} onCancel={vi.fn()} onSaved={vi.fn()} />,
+      );
+    });
+
+    const descTextarea = container.querySelector<HTMLTextAreaElement>('textarea[name="description"]')!;
+    expect(descTextarea.hasAttribute("aria-describedby")).toBe(false);
+
+    // Edit-mode run mode hint is still present and linked.
+    const modeSelect = container.querySelector<HTMLSelectElement>('select[name="execution_mode"]')!;
+    const modeHintId = modeSelect.getAttribute("aria-describedby");
+    expect(modeHintId).toBeTruthy();
+    expect(document.getElementById(modeHintId!)?.textContent).toBe("Applies from the next run.");
+  });
+
+  it("generates unique IDs when create and edit forms are mounted concurrently", async () => {
+    const routine = makeRoutine();
+    await act(async () => {
+      root.render(
+        <>
+          <RoutineForm language="en" t={enT} onCancel={vi.fn()} onSaved={vi.fn()} />
+          <RoutineForm routine={routine} language="en" t={enT} onCancel={vi.fn()} onSaved={vi.fn()} />
+        </>,
+      );
+    });
+
+    const elementsWithId = Array.from(container.querySelectorAll<HTMLElement>("[id]"));
+    const ids = elementsWithId.map((el) => el.id);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("preserves FormData submission in create mode", async () => {
+    const savedRecord = { routine: makeRoutine({ name: "새 루틴" }) };
+    api.createRoutine.mockResolvedValue(savedRecord);
+    const onSaved = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <RoutineForm language="ko" t={koT} onCancel={vi.fn()} onSaved={onSaved} />,
+      );
+    });
+
+    container.querySelector<HTMLInputElement>('input[name="name"]')!.value = "새 루틴";
+    container.querySelector<HTMLTextAreaElement>('textarea[name="description"]')!.value = "매일 아침 확인해요.";
+    container.querySelector<HTMLInputElement>('input[name="script_ref"]')!.value = "check.js";
+    await act(async () => {
+      setNativeInputValue(container.querySelector<HTMLInputElement>('input[name="schedule"]')!, "0 9 * * *");
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    });
+
+    expect(api.createRoutine).toHaveBeenCalledWith({
+      name: "새 루틴",
+      description: "매일 아침 확인해요.",
+      is_test: false,
+      script_ref: "check.js",
+      schedule: "0 9 * * *",
+      execution_mode: "script",
+      agent_id: null,
+    });
+    expect(onSaved).toHaveBeenCalledWith(savedRecord);
+  });
+});
