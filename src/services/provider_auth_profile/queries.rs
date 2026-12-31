@@ -60,7 +60,7 @@ pub(crate) fn list_profile_bindings_from_snapshot(
             let explicit = configured_auth_profile(
                 input.channel_profile.as_deref(),
                 input.agent_profile.as_deref(),
-                Some(&provider),
+                input.channel_id.is_some().then_some(provider.as_str()),
                 Some(&snapshot.profiles),
             );
             let profile_id = explicit.map(str::to_string).unwrap_or_else(|| {

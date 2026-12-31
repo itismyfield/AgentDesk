@@ -763,6 +763,7 @@ mod tests {
         use crate::services::org_catalog::{
             RegistrationDocument, load_runtime_document_at, read_auth_catalog_at,
         };
+        use crate::services::provider_auth_profile::queries::list_profile_bindings_from_snapshot;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("org.yaml");
         let doc = r#"
@@ -817,6 +818,13 @@ channels:
         for (id, agent) in [(61018515, "good"), (61018516, "bad")] {
             assert!(launch(id, agent).unwrap_err().contains("foreign"));
         }
+        let bindings = list_profile_bindings_from_snapshot(catalog);
+        assert!(bindings.iter().any(|b| {
+            b.channel_id.is_none()
+                && b.agent_id == "bad"
+                && b.is_explicit
+                && b.profile_id == "foreign"
+        }));
     }
 
     #[test]
