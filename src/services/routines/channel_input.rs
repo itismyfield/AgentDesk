@@ -165,15 +165,7 @@ async fn post_routine_card(
     detection: Option<&str>,
 ) -> Value {
     let result = async {
-        let (description, started): (Option<String>, chrono::DateTime<chrono::Utc>) =
-            sqlx::query_as(
-                "SELECT r.description, rr.started_at FROM routines r
-              JOIN routine_runs rr ON rr.routine_id=r.id WHERE rr.id=$1 AND r.id=$2",
-            )
-            .bind(&claimed.run_id)
-            .bind(&claimed.routine_id)
-            .fetch_one(store.pool())
-            .await?;
+        let (description, started) = store.run_card_details(claimed).await?;
         let redact = |text: &str| crate::utils::redact::redact_known_secrets(text);
         let card = RoutineNotice::Card(RoutineCardNotice {
             pool: store.pool().clone(),
