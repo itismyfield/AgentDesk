@@ -111,11 +111,11 @@ pub(super) fn token(id: u64) -> String {
 }
 
 pub(in crate::services::chat) async fn received(
-    shared: &SharedData,
+    pool: Option<&PgPool>,
     channel: ChannelId,
     input: MessageId,
 ) {
-    if let Some(pool) = &shared.pg_pool
+    if let Some(pool) = pool
         && crate::domain::human_input::is_real_discord_message_id_value(input.get())
         && let Err(error) = advance(pool, channel.get(), input.created_at()).await
     {
