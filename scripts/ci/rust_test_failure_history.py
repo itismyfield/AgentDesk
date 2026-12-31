@@ -228,7 +228,7 @@ def log_lines(raw):
             yield LOG_TIME.sub("", ANSI.sub("", line)).strip()
 
 
-def rust_log(raw):
+def rust_log(raw, *, passed=("PASS",)):
     cases, observed, failed, statuses = {}, 0, 0, defaultdict(dict)
     binary = "agentdesk"
     in_nextest = False
@@ -242,7 +242,7 @@ def rust_log(raw):
         elif match := NEXTEST.fullmatch(line):
             retry, status, flaky_try, _, seconds, crate, name = match.groups()
             n = int(retry or flaky_try or 1)
-            statuses[crate, name][n] = ("passed" if flaky_try or status == "PASS" else "failed", float(seconds))
+            statuses[crate, name][n] = ("passed" if flaky_try or status in passed else "failed", float(seconds))
         elif match := NEXT_SUMMARY.fullmatch(line):
             in_nextest = False
             observed += int(match[1]) + int(match[2] or 0)
@@ -276,7 +276,134 @@ def rust_log(raw):
     return cases, sha, observed > 0 and failed == named_failed
 
 
+def changed_base(head):
+    import pr_comparison_history as history
+
+    main = history.git("rev-parse", "--verify", "--quiet", "origin/main", ok=(0, 1))
+    if not main:
+        history.git("fetch", "--quiet", "--no-tags", "--depth=2", "origin", history.MAIN, head)
+        main = history.git("rev-parse", "origin/main")
+    bases = history.git("merge-base", "--all", main, head, ok=(0, 1)).split()
+    if not history.merge_bases_are_final(main, head, bases):
+        bases = history.fetch_merge_bases(main, head)
+    if not bases:
+        raise ValueError("origin/main merge-base unavailable")
+    return bases[0]
+
+
+def changed_spans(path, hunks):
+    import pg_test_classifier as pg
+    from rust_module_scope import TESTISH
+
+    source = path.read_text("utf-8")
+    clean = pg.strip_rust(source)
+
+    def touched(start, end):
+        first = 1 + clean.count("\n", 0, start)
+        last = first + clean.count("\n", start, end)
+        return any(n <= last and n + size > first if size else first <= n < last for n, size in hunks)
+
+    module = any(touched(m.start, m.end) for m in pg._module_ranges(source, clean)
+                 if m.is_test or TESTISH.search(m.name))
+    changed = set()
+    for match in pg._ATTR_FN.finditer(clean):
+        opening = pg._function_body_opening(clean, match.end())
+        if opening is None or not touched(match.start(), pg._matching_brace(clean, opening)):
+            continue
+        if pg._TEST_ATTR.search(match["attrs"]):
+            fn = clean.rindex("fn", match.start(), match.start("name"))
+            changed.add((match["name"], 1 + clean.count("\n", 0, fn)))
+        elif pg._CFG_TEST.search(match["attrs"]):
+            module = True
+    return changed, module
+
+
+def changed_tests():
+    import pr_nextest
+    import rust_test_sources as src
+    from rust_module_scope import TESTISH
+
+    repo, head = Path.cwd(), os.environ["GITHUB_SHA"]
+    hunks = pr_nextest._changed_hunks(repo, changed_base(head), head)
+    if not hunks:
+        return
+    spans = {}
+    for package, (manifest, root) in src.workspace_lib_roots(repo).items():
+        directory = manifest.parent
+        inv = src.walk(root, repo, manifest_dir=directory)
+        features = src.default_features(directory)
+        selected = set()
+        for name, sites in inv.tests.items():
+            for site, cfgs in sites:
+                path, line = site.rsplit(":", 1)
+                if path not in hunks or any(src.cfg_holds(c, "linux", features) is False for c in cfgs):
+                    continue
+                if src._ignored_on(inv.ignores.get(site, ()), "linux", features):
+                    continue
+                file = repo / path
+                if path not in spans:
+                    spans[path] = changed_spans(file, hunks[path])
+                changed, module = spans[path]
+                external = any(TESTISH.search("::".join(m)) for m in inv.modules[file])
+                external = external or any("test" in c for chain in inv.file_cfgs[file] for c in chain)
+                if (name.rsplit("::", 1)[-1], int(line)) in changed or (not changed and (module or external)):
+                    selected.add(name)
+        if selected:
+            yield package, selected
+
+
+def nextest_output(cmd, expr):
+    output = bytearray()
+    with subprocess.Popen([*cmd, "-E", expr], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as run:
+        for line in run.stdout:
+            print(line.decode(errors="replace"), end="", flush=True)
+            output.extend(line)
+    return run, output
+
+
+def dispatch_report(report, selection, rc, ran, details, test_rc):
+    log = "\n".join(details)
+    print(log)
+    report.write_text(json.dumps(dict(rc=rc, ran=ran, log=log, selection=selection, test_rc=test_rc,
+                                      sha=os.getenv("GITHUB_SHA"), run=os.getenv("GITHUB_RUN_ID")), ensure_ascii=False))
+    return rc
+
+
+def failure_detail(lines, name):
+    reason = next((lines[i + 1] for i, line in enumerate(lines[:-1])
+                   if f"'{name}'" in line and "panicked at" in line), "단언 출력 없음")
+    return f"시험 실패 {name} {reason[:240]}"
+
+
+def run_changed(cmd, report):
+    ran, build, details = 0, 0, []
+    for package, names in changed_tests():
+        expr = nextest_ci.default_filter((package, name) for name in names)
+        run, output = nextest_output([*cmd, "--profile", "ci", "-p", package, "--lib"], expr)
+        code = run.returncode
+        cases, _, complete = rust_log(output, passed=("PASS", "LEAK"))
+        lines = list(log_lines(output))
+        ran += len(cases)
+        if code not in (0, 4, 100):
+            build = code
+            details.append(next((line[:240] for line in lines if line.startswith("error")), f"nextest rc={code}"))
+            break
+        missing = names - {name for _, name in cases}
+        details.extend(f"이름 불일치 {n}" for n in sorted(missing))
+        details.extend(failure_detail(lines, name) for (_, name), (status, _) in cases.items() if status == "failed")
+        if code or not complete:
+            details.append(f"nextest rc={code}")
+    if not ran and not details:
+        return dispatch_report(report, "--changed", 0, 0, ["고를 시험 없음"], 0)
+    verdict = "빌드 실패" if build else "시험 실패" if details else "모두 통과"
+    return dispatch_report(report, "--changed", int(bool(details)), ran, [f"{verdict} · 실행 {ran}개", *details], build)
+
+
 def run_red(selection, report):
+    cmd = ["cargo", "nextest", "run", "--color", "never", "--status-level", "pass",
+           "--test-threads", "1", "--no-fail-fast", "--no-tests=pass", "--retries", "0"]
+    if selection == "--changed":
+        return run_changed(cmd, report)
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("-p", "--package")
     target = parser.add_mutually_exclusive_group()
@@ -288,8 +415,6 @@ def run_red(selection, report):
     args = parser.parse_args(selection.replace(",", " ").split())
     if not all(re.fullmatch(r"\w+(?:::\w+)*", name) for name in args.names):
         parser.error("expected Rust test names")
-    cmd = ["cargo", "nextest", "run", "--color", "never", "--status-level", "pass",
-           "--test-threads", "1", "--no-fail-fast", "--no-tests=pass", "--retries", "0"]
     for flag, value in [("-p", args.package), ("--test", args.test), ("--bin", args.bin)]:
         if value is not None:
             if not re.fullmatch(r"\w[\w-]*", value):
@@ -298,15 +423,11 @@ def run_red(selection, report):
     if args.lib:
         cmd.append("--lib")
     terms = [f"test(={name})" if args.exact else f"test(/(^|::){name}$/)" for name in args.names]
-    output = bytearray()
-    with subprocess.Popen([*cmd, "-E", " | ".join(terms)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as run:
-        for line in run.stdout:
-            print(line.decode(errors="replace"), end="", flush=True)
-            output.extend(line)
+    run, output = nextest_output(cmd, " | ".join(terms))
     cases, _, complete = rust_log(output)
+    lines = list(log_lines(output))
     missing = [n for n in args.names if not any(name == n or (not args.exact and name.endswith("::" + n))
                                                 for _, name in cases)]
-    lines = list(log_lines(output))
     failures = sum(status == "failed" for status, _ in cases.values())
     build = run.returncode not in (0, 4, 100)
     verdict = "빌드 실패" if build else "시험 실패" if failures or missing or not complete else "모두 통과"
@@ -317,19 +438,13 @@ def run_red(selection, report):
         details.extend(f"이름 불일치 {n}" for n in missing)
         for (_, name), (status, _) in cases.items():
             if status == "failed":
-                reason = next((lines[i + 1] for i, line in enumerate(lines[:-1])
-                               if f"'{name}'" in line and "panicked at" in line), "단언 출력 없음")
-                details.append(f"시험 실패 {name} {reason[:240]}")
+                details.append(failure_detail(lines, name))
             else:
                 details.append(f"수정 전인데 통과 {name}")
     expected = run.returncode == 100 and complete and not missing and failures == len(cases) > 0
     rc = 0 if expected else 4 if not build and not cases else 1
     details.append(f"STEP_RC_RED{'' if expected else '_FAIL'}={run.returncode}")
-    log = "\n".join(details)
-    print(log)
-    report.write_text(json.dumps(dict(rc=rc, ran=len(cases), log=log, selection=selection, test_rc=run.returncode if build else 0,
-                                      sha=os.getenv("GITHUB_SHA"), run=os.getenv("GITHUB_RUN_ID")), ensure_ascii=False))
-    return rc
+    return dispatch_report(report, selection, rc, len(cases), details, run.returncode if build else 0)
 
 
 def read_junit(raw, job, worker):

@@ -13,7 +13,7 @@ vi.mock("./app/useDashboardSocket", () => ({
 
 import App from "./App";
 import { beginAuthentication } from "./api/authState";
-import { OverlayProvider } from "./components/common/overlay";
+import { ToastProvider } from "./components/common/overlay/ToastProvider";
 
 async function settle() {
   for (let i = 0; i < 10; i += 1) {
@@ -54,9 +54,9 @@ describe("dashboard bootstrap", () => {
       root.render(
         <QueryClientProvider client={client}>
           <MemoryRouter initialEntries={["/"]}>
-            <OverlayProvider>
+            <ToastProvider>
               <Dashboard />
-            </OverlayProvider>
+            </ToastProvider>
           </MemoryRouter>
         </QueryClientProvider>,
       );
