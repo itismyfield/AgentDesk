@@ -324,25 +324,27 @@ fn precedence_tables_in_readme_and_adr_match_the_key_table() {
     let root = std::path::Path::new(crate::runtime_layout::REPO_ROOT);
     let rendered = render_precedence_table();
     let write = std::env::var_os("ADK_WRITE_SETTINGS_PRECEDENCE_DOC").is_some();
-    for doc in ["README.md", "docs/adr-settings-precedence.md"] {
-        let path = root.join(doc);
-        let text = std::fs::read_to_string(&path).unwrap();
-        let (Some(begin), Some(end)) = (text.find(DOC_BEGIN), text.find(DOC_END)) else {
-            panic!("{doc} has no generated precedence block");
-        };
-        assert!(
-            begin < end,
-            "{doc}: generated block markers are out of order"
-        );
-        let block = &text[begin..end + DOC_END.len()];
-        if write && block != rendered {
-            std::fs::write(&path, text.replacen(block, &rendered, 1)).unwrap();
-            continue;
-        }
-        assert!(
-            block == rendered,
-            "{doc} precedence table is stale; regenerate with \
-             ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo nextest run --lib services::settings::resolve::"
-        );
+    let doc = "docs/adr-settings-precedence.md";
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    assert!(readme.contains(&format!("]({doc}#keys-resolved-through-settingsresolve)")));
+    assert!(!readme.contains(DOC_BEGIN) && !readme.contains(DOC_END));
+    let path = root.join(doc);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (Some(begin), Some(end)) = (text.find(DOC_BEGIN), text.find(DOC_END)) else {
+        panic!("{doc} has no generated precedence block");
+    };
+    assert!(
+        begin < end,
+        "{doc}: generated block markers are out of order"
+    );
+    let block = &text[begin..end + DOC_END.len()];
+    if write && block != rendered {
+        std::fs::write(&path, text.replacen(block, &rendered, 1)).unwrap();
+        return;
     }
+    assert!(
+        block == rendered,
+        "{doc} precedence table is stale; regenerate with \
+         ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo nextest run --lib services::settings::resolve::"
+    );
 }
