@@ -285,6 +285,37 @@ fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, u
     Some((question, at))
 }
 
+fn agy_trust(screen: &str) -> Option<(&str, usize)> {
+    static SCREEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?m)^Accessing workspace: *\n\s*(/[^\n]*?) *\n\s*",
+            r"Do you trust the contents of this project\? *\n\s*",
+            r"Antigravity CLI requires permission to read, edit, and execute files here\. *\n\s*?\n",
+            r"([> ]) Yes, I trust this folder *\n([> ]) No, exit *\n\s*",
+            r"↑/↓ navigate · enter confirm *(?:\s*\n {20,}\S[^\n]*)?\s*\z"
+        ))
+        .unwrap()
+    });
+    let seen = SCREEN.captures(screen)?;
+    let cursor = match (&seen[2], &seen[3]) {
+        (">", " ") => 0,
+        (" ", ">") => 1,
+        _ => return None,
+    };
+    Some((seen.get(1)?.as_str(), cursor))
+}
+
+fn cursor_keys(cursor: usize, target: usize) -> Vec<HostKey> {
+    let step = if target < cursor {
+        HostKey::Up
+    } else {
+        HostKey::Down
+    };
+    let mut keys = vec![step; target.abs_diff(cursor)];
+    keys.push(HostKey::Enter);
+    keys
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChoiceWindow {
     pub first_screen: bool,
@@ -297,15 +328,35 @@ pub struct ChoiceWindow {
 }
 
 impl ChoiceWindow {
+    pub fn is_agy(&self) -> bool {
+        self.owner.provider == ProviderKind::Antigravity.as_str()
+    }
+
     pub fn folder_trust(&self) -> bool {
         self.record.as_ref().is_some_and(|r| {
             r.kind == Some(BlockedKind::Permission)
                 && (r.status_id.as_deref() == Some("startup/trust")
-                    || (self.owner.provider == "claude"
-                        || self.owner.provider == ProviderKind::Antigravity.as_str())
-                        && r.status_id.is_none()
-                        && r.says("trust this folder"))
+                    || r.status_id.is_none()
+                        && ((self.owner.provider == "claude" || self.is_agy())
+                            && r.says("trust this folder")
+                            || self.is_agy() && r.says("Trust this folder?")))
         })
+    }
+
+    pub fn agy_trust_keys(
+        &self,
+        core: &CoreExecution,
+        trust: bool,
+    ) -> Result<Option<Vec<HostKey>>, HostError> {
+        let Some(dir) = core.working_dir().filter(|_| self.is_agy()) else {
+            return Ok(None);
+        };
+        let screen = core.host().visible_screen(core.session())?;
+        Ok(screen
+            .as_deref()
+            .and_then(agy_trust)
+            .filter(|(folder, _)| dir.to_str() == Some(*folder))
+            .map(|(_, cursor)| cursor_keys(cursor, usize::from(!trust))))
     }
 
     pub fn claude_dialog(&self) -> bool {
@@ -370,15 +421,7 @@ impl ChoiceWindow {
             if question.input == QuestionInput::Number {
                 return HostKey::digit(number).map(|key| vec![key]);
             }
-            let target = number.checked_sub(1)?;
-            let step = if target < cursor {
-                HostKey::Up
-            } else {
-                HostKey::Down
-            };
-            let mut keys = vec![step; target.abs_diff(cursor)];
-            keys.push(HostKey::Enter);
-            Some(keys)
+            Some(cursor_keys(cursor, number.checked_sub(1)?))
         }))
     }
 
