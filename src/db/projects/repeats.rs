@@ -22,6 +22,7 @@ pub(super) async fn unmet(
     if !case.definition.stages.iter().any(|s| s.implements()) {
         return Ok(None);
     }
+    let worked = case.runs.iter().filter(|r| r.worked()).map(|r| r.id);
     let shipped: Vec<Shipped> = sqlx::query_as(
         "WITH same AS (
              SELECT uid, COALESCE(pinned_spec->'acceptance', acceptance) AS acceptance
@@ -83,7 +84,7 @@ pub(super) async fn unmet(
     .bind(&item.repo)
     .bind(item.issue_number)
     .bind(Json(&case.spec.acceptance))
-    .bind(case.runs.iter().filter(|r| r.worked()).map(|r| r.id).collect::<Vec<_>>())
+    .bind(worked.collect::<Vec<_>>())
     .fetch_all(conn)
     .await?;
     let told = item.spec.input[WHY].as_str();
