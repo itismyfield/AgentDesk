@@ -36,6 +36,8 @@ pub struct AgentHandoffBody {
     pub message_kind: Option<crate::domain::agent_handoff::HandoffMessageKind>,
     pub interrupt_policy: Option<crate::domain::agent_handoff::InterruptPolicy>,
     pub requester_channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_room_id: Option<String>,
     pub requester_key: Option<String>,
     pub next_check_at: Option<String>,
     pub supersedes_origin_id: Option<String>,

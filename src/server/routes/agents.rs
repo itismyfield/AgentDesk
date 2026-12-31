@@ -560,6 +560,28 @@ async fn submit_handoff(
             (body, Some(requester))
         }
     };
+    let voice_room = body
+        .voice_room_id
+        .take()
+        .map(|room| {
+            room.parse::<u64>()
+                .ok()
+                .filter(|id| {
+                    *id != 0
+                        && body.delegation == Some(true)
+                        && body.expect_reply == Some(false)
+                        && body
+                            .origin_id
+                            .as_deref()
+                            .is_some_and(|origin| origin.starts_with("voice-"))
+                        && body
+                            .requester_key
+                            .as_deref()
+                            .is_some_and(|key| !key.trim().is_empty())
+                })
+                .ok_or_else(|| bad_request("invalid_voice_room"))
+        })
+        .transpose()?;
     let routing_prompt = body.routing_prompt.take();
     if body.select_only {
         if to_agent_id.trim() != "auto"
@@ -828,7 +850,7 @@ async fn submit_handoff(
             remote = Some((context, owner));
         }
     }
-    let restart_body = (!forwarded && delegation.is_some() && card_id.is_none()).then(|| json!({
+    let restart_body = (!forwarded && delegation.is_some() && card_id.is_none() && voice_room.is_none()).then(|| json!({
         "from_agent_id": body.from_agent_id, "prompt": body.prompt, "channel_kind": body.channel_kind,
         "prefix": body.prefix, "expect_reply": body.expect_reply, "message_kind": body.message_kind,
         "requester_channel_id":requester.terms.requester_channel.to_string(),"delegation":true
@@ -956,7 +978,19 @@ async fn submit_handoff(
             value["channel_id"] = json!(worker.to_string());
         } else {
             use crate::services::chat::delegation_card::accept_card;
-            let card = accept_card(pool, registry, &d, worker, card_id, thread_parent).await;
+            let card = accept_card(
+                pool,
+                registry,
+                &d,
+                worker,
+                card_id,
+                thread_parent,
+                voice_room,
+            )
+            .await;
+            if let Some(room) = voice_room {
+                value["voice_room_id"] = json!(room.to_string());
+            }
             value["accept_card"] = match card {
                 Ok(message_id) => {
                     if let Some(body) = restart_body
