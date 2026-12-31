@@ -314,42 +314,6 @@ fn bound_as_tui(config: &Config, key: &str, channel: u64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn channel_bindings(
-    config: &Config,
-) -> impl Iterator<Item = (String, u64, &super::AgentChannelConfig)> {
-    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
-    bindings.filter_map(|(channel_kind, channel)| {
-        let channel_id = channel.channel_id()?.parse::<u64>().ok()?;
-        let provider_id = channel
-            .provider()
-            .unwrap_or_else(|| channel_kind.to_string());
-        Some((provider_id.trim().to_ascii_lowercase(), channel_id, channel))
-    })
-}
-
-pub(crate) fn hosting_requests(config: &Config) -> BTreeMap<String, BTreeMap<Option<u64>, bool>> {
-    let mut requests = BTreeMap::<String, BTreeMap<Option<u64>, bool>>::new();
-    for key in config.providers.keys() {
-        let provider = key.trim().to_ascii_lowercase();
-        let default = super::effective_tui_request(config, &provider, None, None);
-        requests.entry(provider).or_default().insert(None, default);
-    }
-    let mut bindings = BTreeMap::new();
-    for (provider, channel, binding) in channel_bindings(config) {
-        let (runtime, hosting) = bindings.entry((provider, channel)).or_insert((None, None));
-        *runtime = super::channel_runtime_mode_explicit(binding).or(*runtime);
-        *hosting = binding.tui_hosting().or(*hosting);
-    }
-    for ((provider, channel), (runtime, hosting)) in bindings {
-        let enabled = super::effective_tui_request(config, &provider, runtime, hosting);
-        requests
-            .entry(provider)
-            .or_default()
-            .insert(Some(channel), enabled);
-    }
-    requests
-}
-
 pub(crate) fn refresh_bindings(config: &Config) -> Result<()> {
     let hosts = HOSTING
         .read()
@@ -368,7 +332,7 @@ pub(crate) fn refresh_bindings(config: &Config) -> Result<()> {
     let mut hosting = HOSTING
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    hosting.requests = hosting_requests(config);
+    hosting.requests = super::runtime_settings::hosting_requests(config);
     hosting.hosts = next;
     Ok(())
 }

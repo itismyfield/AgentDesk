@@ -1,4 +1,5 @@
-use crate::config::session_hosts::{boot::HOSTING, channel_bindings, hosting_requests};
+use crate::config::runtime_settings::{channel_bindings, hosting_requests};
+use crate::config::session_hosts::boot::HOSTING;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::LazyLock;
 
