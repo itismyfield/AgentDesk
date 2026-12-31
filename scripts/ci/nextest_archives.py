@@ -24,10 +24,14 @@ import time
 import tomllib
 import xml.etree.ElementTree as ET
 
+from nextest_removal import PlanError
+
 ROOT_STEM = "lib-tests"
 UPPER_MANIFESTS = "crates/adk-upper-*/Cargo.toml"
 JUNIT_COUNTS = ("tests", "failures", "errors", "skipped")
 COLD_ENV = "ADK_CI_COLD_BUILD"
+PUSH_WORKFLOW = "ci-main-build.yml"
+PUSH_REUSE_SECONDS = 600
 HWM_LIMIT_BYTES = 10 * 1024 ** 3
 SCCACHE_NAMES = ("sccache", "sccache.exe")
 SCCACHE_STATS_TIMEOUT_SECONDS = 15
@@ -174,6 +178,70 @@ def _cold_cargo(argv):
     return {"exit_code": cargo.returncode, "compiled_crates": compiled, "hwm_bytes": usage.ru_maxrss * 1024}
 
 
+def base_identity(ci, plan_path, rid, sha, head):
+    base = ci.load_plan(plan_path)
+    identity = base["identity"]
+    if ("pr_scope" in base or identity["sha"] != sha or identity["run_id"] != str(rid)
+            or any(identity[k] != head[k] for k in ("scope", "rust", "nextest", "build"))):
+        raise PlanError("CI Main plan does not match the base run or build")
+    return identity
+
+
+def push_runs(repo, sha, timeout):
+    endpoint = f"repos/{repo}/actions/workflows/{PUSH_WORKFLOW}/runs?branch=main&head_sha={sha}&per_page=20"
+    for run in json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=timeout))["workflow_runs"]:
+        rid = run["id"]
+        if (run["event"] == "push" and run["head_branch"] == "main"
+                and run["path"] == f".github/workflows/{PUSH_WORKFLOW}" and run["head_sha"] == sha
+                and (run["repository"] or {}).get("full_name") == repo
+                and (run["head_repository"] or {}).get("full_name") == repo and type(rid) is int and rid > 0):
+            yield run
+
+
+def remaining(deadline, limit):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise PlanError("CI Main Build reuse deadline reached")
+    return min(seconds, limit)
+
+
+def successful_pushes(repo, sha, deadline):
+    attempted = set()
+    while True:
+        pending = False
+        for run in push_runs(repo, sha, remaining(deadline, 30)):
+            if run["status"] in ("queued", "in_progress", "requested", "waiting", "pending"):
+                pending = True
+            elif run["status"] == "completed" and run["conclusion"] == "success" and run["id"] not in attempted:
+                attempted.add(run["id"])
+                yield run["id"]
+        if not pending:
+            return
+        time.sleep(remaining(deadline, 10))
+
+
+def download(repo, sha, temp):
+    deadline = time.monotonic() + PUSH_REUSE_SECONDS
+    for rid in successful_pushes(repo, sha, deadline):
+        folder = temp / str(rid)
+        if subprocess.run(["gh", "run", "download", str(rid), "--repo", repo, "--name", "nextest-plan",
+                           "--dir", str(folder)], timeout=remaining(deadline, 90)).returncode == 0:
+            return rid, folder / "plan/plan.json"
+    raise PlanError(f"no downloadable CI Main nextest-plan for base {sha}")
+
+
+def verified_archives(ci, plan_path, identity):
+    archives = plan_archives(identity)
+    if (archives[0] != {"file": "lib-tests.tar.zst", "sha256": identity["archive_sha256"]}
+            or len({a["file"] for a in archives}) != len(archives)):
+        raise PlanError("unexpected base archive list")
+    for archive in archives:
+        if (not re.fullmatch(r"lib-tests(?:-[\w.-]+)?\.tar\.zst", archive["file"])
+                or ci._sha256_file(plan_path.parent.parent / archive["file"]) != archive["sha256"]):
+            raise PlanError("base archive digest or name mismatch")
+    return archives
+
+
 def _reuse_push(ci, sha, out, groups, context):
     env = os.environ
     repo = env.get("GITHUB_REPOSITORY")
@@ -182,17 +250,15 @@ def _reuse_push(ci, sha, out, groups, context):
             or env.get("GITHUB_REF") != "refs/heads/main" or env.get("GITHUB_RUN_ATTEMPT") != "1"
             or env.get("GITHUB_JOB") != "rust_build" or not sha or env.get("GITHUB_SHA") != sha):
         return None
-    from nextest_base_rerun import base_identity, download, verified_archives
-
     try:
         with tempfile.TemporaryDirectory(dir=out.parent) as directory:
-            rid, path = download(repo, sha, Path(directory), push_only=True)
+            rid, path = download(repo, sha, Path(directory))
             head = {"scope": "linux-lib",
                     "rust": subprocess.check_output(["rustc", "--version"], text=True).split()[1],
                     "nextest": subprocess.check_output(["cargo-nextest", "nextest", "--version"], text=True).split()[1],
                     "build": {"target": "x86_64-unknown-linux-gnu", "features": ["default"], "cargo_profile": "test",
                               "nextest_profile": "ci", "options": sorted(f"{k}={v}" for k, v in context["profile"].items())}}
-            identity = base_identity(ci, path, rid, sha, head, set())
+            identity = base_identity(ci, path, rid, sha, head)
             archives = verified_archives(ci, path, identity)
             if [a["file"] for a in archives] != [f"{stem}.tar.zst" for stem, _ in groups]:
                 raise ci.PlanError("push archive set differs from the workspace")
