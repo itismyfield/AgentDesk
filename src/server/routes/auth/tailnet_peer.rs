@@ -11,6 +11,19 @@ pub(in crate::server::routes) fn is_tailnet_peer(peer: Option<SocketAddr>) -> bo
     }
 }
 
+pub(super) fn behind_local_proxy(
+    peer: SocketAddr,
+    headers: &axum::http::HeaderMap,
+) -> Option<SocketAddr> {
+    let mut sources = headers.get_all("x-forwarded-for").iter();
+    let Some(source) = sources.next() else {
+        return Some(peer);
+    };
+    let proxied = peer.ip().to_canonical().is_loopback() && sources.next().is_none();
+    let source = source.to_str().ok().filter(|_| proxied)?;
+    Some(SocketAddr::new(source.parse().ok()?, 0))
+}
+
 pub(in crate::server::routes) async fn from_registered_node(
     caller: crate::services::session_forwarding::ForwardCallerContext,
     peer: SocketAddr,
