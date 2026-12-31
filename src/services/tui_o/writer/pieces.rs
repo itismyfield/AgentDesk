@@ -76,7 +76,37 @@ pub(super) fn owed_coord_key(item: &Derived) -> Option<(&UnitKey, Option<u32>)> 
 #[derive(Clone, Copy)]
 enum UnitProjection {
     Record(u32),
+    Final(u32, Option<i64>),
     PhysicalEnd(u32),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FinalAnswer {
+    pub(super) turn: Option<(i64, i64)>,
+    pub(super) raw: String,
+    version: u32,
+}
+
+impl FinalAnswer {
+    pub(super) fn project(&self, index: u32, display: String) -> Option<String> {
+        let split = |text| split_payload(&UnitContent::Payload(text), self.version).0;
+        let original = split(self.raw.clone());
+        if display.trim().is_empty() {
+            return (index == 0 && original.len() == 1).then(String::new);
+        }
+        let pieces = split(display);
+        let index = index as usize;
+        if pieces.len() != original.len()
+            || pieces
+                .iter()
+                .zip(original)
+                .enumerate()
+                .any(|(i, (shown, raw))| i != index && *shown != raw)
+        {
+            return None;
+        }
+        pieces.into_iter().nth(index).map(|(payload, _)| payload)
+    }
 }
 
 pub(super) struct Disposed {
@@ -557,14 +587,22 @@ impl UnitDeriver {
                             Some(without_uploads(bodies, uploads.map(|(_, reads)| reads)))
                         })
                         .flatten();
-                    out.extend(self.unit(
-                        unit_key,
-                        content,
-                        meta,
-                        failed,
-                        UnitProjection::Record(identity_version),
-                        bodies,
-                    ));
+                    let projection = if kind == UnitKind::Body
+                        && match self.provider {
+                            ShadowProvider::Codex => {
+                                value["payload"]["phase"] == "final_answer"
+                                    || value["payload"]["item"]["phase"] == "final_answer"
+                            }
+                            ShadowProvider::Claude => value["message"]["stop_reason"] == "end_turn",
+                        } {
+                        UnitProjection::Final(
+                            identity_version,
+                            super::turn_summary::timestamp(&value).map(|t| t.timestamp_millis()),
+                        )
+                    } else {
+                        UnitProjection::Record(identity_version)
+                    };
+                    out.extend(self.unit(unit_key, content, meta, failed, projection, bodies));
                     if (kind == UnitKind::Tool || value["payload"]["phase"] == "commentary")
                         && let Some(summary) = &mut self.summary
                     {
@@ -808,9 +846,11 @@ impl UnitDeriver {
         images: Option<Vec<ImageBody>>,
     ) -> Vec<Derived> {
         let identity_version = match projection {
-            UnitProjection::Record(version) | UnitProjection::PhysicalEnd(version) => version,
+            UnitProjection::Record(version)
+            | UnitProjection::Final(version, _)
+            | UnitProjection::PhysicalEnd(version) => version,
         };
-        let normal = matches!(projection, UnitProjection::Record(_))
+        let normal = !matches!(projection, UnitProjection::PhysicalEnd(_))
             && !matches!(content, UnitContent::PayloadIfStarted(_));
         if self.cards.is_some()
             && unit_key.kind == UnitKind::Tool
@@ -900,6 +940,23 @@ impl UnitDeriver {
             });
             return out;
         }
+        let answer = match (&content, projection) {
+            (UnitContent::Payload(text), UnitProjection::Final(version, end_ms))
+                if text.contains(['|', '[']) && text.encode_utf16().count() <= 4000 =>
+            {
+                let start_ms = self
+                    .summary
+                    .as_ref()
+                    .and_then(|run| run.info()?.started)
+                    .map(|at| at.timestamp_millis());
+                Some(Arc::new(FinalAnswer {
+                    turn: start_ms.zip(end_ms),
+                    raw: text.clone(),
+                    version,
+                }))
+            }
+            _ => None,
+        };
         let (pieces, labelled) = split_payload(&content, identity_version);
         if normal && let Some(run) = &mut self.summary {
             run.body(&unit_key, &content, pieces.len());
@@ -917,7 +974,7 @@ impl UnitDeriver {
                         Some(ReplyRef::Thinking(None, labelled && index == 0))
                     }
                     UnitContent::Progress(_) => Some(ReplyRef::Progress(None)),
-                    _ => None,
+                    _ => answer.clone().map(|a| ReplyRef::Answer(None, a)),
                 },
             })
         };
@@ -934,7 +991,9 @@ fn bind_replies(items: &mut [Derived], source: &SourceId, range: std::ops::Range
                 range: range.clone(),
             };
             match &mut piece.reply {
-                Some(ReplyRef::Thinking(at, _) | ReplyRef::Progress(at)) => *at = Some(coord),
+                Some(
+                    ReplyRef::Thinking(at, _) | ReplyRef::Progress(at) | ReplyRef::Answer(at, _),
+                ) => *at = Some(coord),
                 reply => *reply = Some(ReplyRef::At(coord)),
             }
         }

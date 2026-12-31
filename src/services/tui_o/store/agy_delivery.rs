@@ -88,6 +88,8 @@ fn is_zero(bytes: &usize) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recorded {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steered: Vec<u64>,
     pub terminal: Terminal,

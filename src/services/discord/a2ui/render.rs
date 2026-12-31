@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 pub const OPENUI: &str = "https://openui.com/catalogs/channels";
 pub(crate) const TEXT_LIMIT: usize = 4000;
-const COMPONENT_LIMIT: usize = 40;
+pub(super) const COMPONENT_LIMIT: usize = 40;
 
 static IMAGE_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(

@@ -1,3 +1,4 @@
+mod blocks;
 mod chart;
 pub(crate) mod command;
 mod fallback;
@@ -13,6 +14,8 @@ pub(crate) use render::TEXT_LIMIT;
 pub use render::{Control, DiscordMessage, OPENUI, Phase, RenderedSurface};
 
 pub const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+
+pub(crate) use blocks::answer_blocks;
 
 fn overflow(mut items: Vec<Value>) -> Value {
     for item in &mut items {

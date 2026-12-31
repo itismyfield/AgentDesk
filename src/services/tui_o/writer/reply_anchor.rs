@@ -21,6 +21,7 @@ pub struct Coord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplyRef {
     At(Coord),
+    Answer(Option<Coord>, Arc<super::pieces::FinalAnswer>),
     Progress(Option<Coord>),
     Thinking(Option<Coord>, bool),
     Fixed(u64),

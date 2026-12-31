@@ -69,11 +69,12 @@ impl Plan {
 
     pub fn restore(state: &State) -> Result<Self, StoreError> {
         let (seal, recorded) = state.recorded_source()?;
-        let plan = Plan::record(
+        let plan = Plan::record_with_display(
             seal,
             recorded.output_origin.as_ref(),
             recorded.footer.clone(),
             recorded.usage,
+            recorded.display.clone(),
         )
         .and_then(|plan| {
             plan.with_metadata(
@@ -178,6 +179,16 @@ impl Plan {
         recorded_footer: Option<String>,
         usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> Result<Self, &'static str> {
+        Self::record_with_display(seal, output_origin, recorded_footer, usage, None)
+    }
+
+    pub fn record_with_display(
+        seal: Seal,
+        output_origin: Option<&Origin>,
+        recorded_footer: Option<String>,
+        usage: Option<crate::db::turns::TurnTokenUsage>,
+        mut display: Option<String>,
+    ) -> Result<Self, &'static str> {
         let unsent = seal.last_seq == 0
             && matches!(&seal.terminal, Terminal::Failed)
             && recorded_footer
@@ -218,13 +229,25 @@ impl Plan {
                 fingerprint.update(conversation.as_bytes());
                 fingerprint.update(sha256);
                 let rest = body.get(*posted..).ok_or("invalid agy posted offset")?;
-                let pieces = if *version == DONE_SPLIT_VERSION
+                let mut pieces = if *version == DONE_SPLIT_VERSION
                     && (rest.trim().is_empty() || is_no_reply_only(rest))
                 {
                     Vec::new()
                 } else {
                     split_with_source_ranges(rest)
                 };
+                if let Some(text) = &display {
+                    let shown = split_with_source_ranges(text);
+                    if text.trim().is_empty() {
+                        pieces.clear();
+                    } else if pieces.len() == shown.len() {
+                        for ((payload, _), (rendered, _)) in pieces.iter_mut().zip(shown) {
+                            *payload = rendered;
+                        }
+                    } else {
+                        display = None;
+                    }
+                }
                 (pieces, *posted, DONE_FOOTER)
             }
             Terminal::Done { .. } => return Err("invalid or unsupported agy Done"),
@@ -348,6 +371,7 @@ impl Plan {
             fingerprint: identity.finalize().into(),
             legacy_fingerprint,
             recorded: Recorded {
+                display,
                 steered: seal.steered,
                 terminal: seal.terminal,
                 output_origin: output_origin.cloned(),

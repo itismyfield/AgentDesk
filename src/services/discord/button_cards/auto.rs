@@ -178,6 +178,55 @@ pub(super) fn snapshot(answers: &[String], start: DateTime<Utc>) -> Value {
         "surfaceId":"answer","oneShot":true,"dataModel":{"start":start,"answers":answers},"components":nodes}})
 }
 
+pub(in crate::services::chat) async fn display(
+    scope: Option<&Scope>,
+    channel: u64,
+    turn: Option<(i64, i64)>,
+    text: &str,
+) -> Option<String> {
+    use super::super::a2ui::{TEXT_LIMIT, answer_blocks};
+    if !(text.contains('|') || text.contains('[')) || text.encode_utf16().count() > TEXT_LIMIT {
+        return None;
+    }
+    let mut shown = Vec::new();
+    if text.contains('|')
+        && text.contains('-')
+        && let Some(scope) = scope
+        && let Some((start_ms, end_ms)) = turn
+        && start_ms > 0
+        && end_ms >= start_ms
+    {
+        let start = DateTime::<Utc>::from_timestamp_millis(start_ms)?;
+        let end = DateTime::<Utc>::from_timestamp_millis(end_ms)?;
+        let query = sqlx::query_as::<_, (Value, i64, String)>(
+            "SELECT snapshot,COALESCE(parent_channel_id,channel_id),agent_id
+             FROM discord_chat_cards WHERE channel_id=$1 AND provider=$2 AND created_at BETWEEN $3 AND $4
+             AND card_token NOT LIKE 'a1157e12a1157e12%' AND displayed_revision=revision
+             AND revision=0 AND card_message_id>0",
+        )
+        .bind(channel as i64)
+        .bind(&scope.provider)
+        .bind(start)
+        .bind(end)
+        .fetch_all(&scope.pool);
+        for (snapshot, parent, agent) in timeout(Duration::from_millis(100), query)
+            .await
+            .ok()?
+            .ok()?
+        {
+            if let Some((bound, provider)) = binding(ChannelId::new(parent as u64))
+                && bound == agent
+                && provider.as_str() == scope.provider
+                && let Ok(surface) = Surface::publication(&snapshot)
+            {
+                shown.extend(surface.tables());
+            }
+        }
+    }
+    let display = answer_blocks(text, &shown);
+    (display != text).then_some(display)
+}
+
 pub(in crate::services::chat) async fn attach(
     mut scope: Scope,
     http: &Arc<Http>,
