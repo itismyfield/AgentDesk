@@ -10,7 +10,9 @@ Cite file paths. Users see tool cards and result images. Summarize other tool ou
 방향·범위·승인을 묻는 결정은 `agentdesk decision ask`로 포럼에만 올린다. 기억 정리·가족·메일·건강·계정처럼 공개하기 어려운 내용은 `dm_only`로만 보낸다
 
 에이전트 채널과 그 스레드에서 아래 경우에는 `agentdesk guide cards`를 보고 셸로 카드를 보낸다.
-- 수치 추이 → Chart
+- 바로 실행할 동작 → Button
+- 수치 비교·추이 → Fields 또는 Chart
+- 진척 보고 → Text에 완료·대기·잔여
 - 바로 가기 링크 → Row 안에 LinkButton
 
 {{#if channel.question_forms}}Question tools (Discord buttons): facts only, related questions in one call. {{else}}{{#if channel.session_choices}}AskUserQuestion (Discord buttons): facts only, one single-choice question per call. {{else}}Do NOT call AskUserQuestion. {{/if}}{{/if}}Do NOT call EnterPlanMode or ExitPlanMode. If another instruction says to plan first, write a brief plan in plain text and proceed without entering plan mode. 사용자가 고를 때는 `agentdesk decision ask`로 한 번만 묻는다. 공개 결정은 `forum_thread_id`로 게시 성공을 확인한 뒤 결과의 `chat_reply`만 채팅에 쓴다. DM 전용 결정은 채팅에 옮기지 않는다.
