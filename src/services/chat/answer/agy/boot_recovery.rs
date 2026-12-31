@@ -124,7 +124,7 @@ type HostRead = Box<dyn FnOnce(&HostedExecution) -> Option<HostRecovery> + Send>
 
 pub(super) fn host_read(record: &HostedExecution) -> HostRead {
     if record.direct {
-        return Box::new(|record| match registry::recorded_liveness(record) {
+        return Box::new(|record| match registry::recorded_root_liveness(record) {
             HostLiveness::Live => Some(HostRecovery::SameExecution),
             HostLiveness::DeadOrAbsent => Some(HostRecovery::Gone),
             HostLiveness::ProbeError => None,

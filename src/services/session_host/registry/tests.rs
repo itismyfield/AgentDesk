@@ -18,6 +18,54 @@ fn each_record(check: impl Fn(&FakeCore, &HostedExecution)) {
 }
 
 #[test]
+fn retired_direct_launch_checks_the_process_even_without_a_spec() {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut owner = test_support::owner("7583403");
+    owner.runtime_root = root.path().to_str().unwrap().into();
+    let nonce = "0198f3c27b1c7a10b5e2d4c6a8f01235";
+    let mut record = test_support::pending(&owner, nonce);
+    record.launch = None;
+    record.direct = true;
+    record.source_ref.initial_source = Some("test-relay".into());
+    assert!(record.is_consistent());
+    let node = Some(owner.owner_node.as_str());
+    assert_eq!(recorded_on(&record, node).0, HostLiveness::ProbeError);
+    record.state = HostedState::Retired;
+    assert_eq!(recorded_on(&record, node).0, HostLiveness::DeadOrAbsent);
+
+    let base = root.path().join("ar").join(nonce);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&base)
+        .unwrap();
+    let path = base.join("process.json");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    serde_json::to_writer(file, &process_stamp(std::process::id()).unwrap()).unwrap();
+    assert_eq!(recorded_on(&record, node).0, HostLiveness::Live);
+    std::fs::write(path, b"{").unwrap();
+    assert_eq!(recorded_on(&record, node).0, HostLiveness::ProbeError);
+}
+
+#[test]
+fn retired_execution_with_a_process_still_checks_the_core() {
+    each_record(|core, record| {
+        let mut record = record.clone();
+        record.state = HostedState::Retired;
+        assert_eq!(recorded_liveness(&record), HostLiveness::Live);
+        core.world().sessions[0].end(Some(0));
+        assert_eq!(recorded_liveness(&record), HostLiveness::DeadOrAbsent);
+    });
+}
+
+#[test]
 fn a_session_whose_program_reports_work_or_a_question_does_not_rest() {
     each(|core, running| {
         for (status, rests) in [

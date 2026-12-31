@@ -189,7 +189,7 @@ async fn recover_inner(
             ..
         }
     ) {
-        if !registry::retired_ended(record).await {
+        if !matches!(registry::execution_ended(record).await, Ok(Some(true))) {
             return held("retired child end unconfirmed".into());
         }
     }
@@ -251,7 +251,7 @@ pub async fn close_expired_bound(
         return Err("expired_hosted_termination_disabled");
     }
     guard_child_close(pool, row).await.map_err(|_| not_closed)?;
-    let fence = close_target_execution((record, target), row_held)
+    let fence = close_target_execution((record, Some(target)), row_held)
         .await
         .map_err(|_| not_closed)?;
     let retirement = retire_confirmed(pool, row, record).await;

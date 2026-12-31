@@ -339,15 +339,12 @@ pub async fn move_relay(
     setup: bool,
     phase: MovePhase,
 ) -> Result<(), &'static str> {
-    use crate::services::hosted_launch::relay_inactive;
     if record.source_ref.initial_source.is_none() || !agy_custody_settled(record, setup).await {
         return Err("custody");
     }
     let check = phase == MovePhase::Check;
     let end = async {
-        if relay_ended_for_move(record).await
-            || !record.direct && matches!(relay_inactive(record), Ok(true))
-        {
+        if relay_ended_for_move(record).await {
             return Ok(());
         }
         let ready = if check {
@@ -377,23 +374,19 @@ pub async fn move_relay(
 }
 
 async fn relay_ended_for_move(record: &HostedExecution) -> bool {
-    use crate::services::agy_acp::relay::launch::retention_status;
-    if registry::agy_process_ended(record) {
-        return true;
+    match registry::execution_ended(record).await {
+        Ok(Some(true)) => true,
+        Ok(Some(false)) => {
+            let record = record.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::services::hosted_launch::relay_spec(&record)
+                    .is_some_and(|spec| matches!(spec.released_for_move(record.direct), Ok(true)))
+            })
+            .await
+            .unwrap_or(false)
+        }
+        _ => false,
     }
-    if !record.direct {
-        return false;
-    }
-    let record = record.clone();
-    let released = move || {
-        crate::services::hosted_launch::relay_spec(&record)?;
-        let source = record.source_ref.initial_source.as_deref()?;
-        let (_, dir) = source.split_once(':')?;
-        let base = std::path::Path::new(dir).parent()?;
-        let (channel, released) = retention_status(base, &Default::default()).ok()?;
-        Some(released && channel.to_string() == record.owner.channel_id)
-    };
-    matches!(tokio::task::spawn_blocking(released).await, Ok(Some(true)))
 }
 
 pub async fn end_agy_relay(record: &HostedExecution, setup: bool) -> Result<IdleRelay, String> {

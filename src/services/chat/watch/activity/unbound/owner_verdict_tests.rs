@@ -103,11 +103,20 @@ async fn unavailable_thread_owner_still_degrades_health_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn retired_direct_thread_clears_only_the_observed_conversation_pg() {
+    retired_thread_on_hub(71_343_814, false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn hub_keeps_confirmed_end_after_presence_expires_pg() {
+    retired_thread_on_hub(71_343_816, true).await;
+}
+
+async fn retired_thread_on_hub(id: u64, active_owner: bool) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, bind_pg, install_pending_pg, load_hosted_execution_pg,
         record_launch_evidence_pg, retire_turn_pg, test_support,
     };
-    let (id, parent) = (71_343_814, 71_343_815);
+    let parent = id + 1;
     let mut rig = Rig::new(parent, false, false).await;
     let channel = ChannelId::new(id);
     crate::services::chat::session_runtime::remember_thread_parent_for_tests(channel, rig.channel);
@@ -197,6 +206,26 @@ async fn retired_direct_thread_clears_only_the_observed_conversation_pg() {
         .restore_provider_session(Some("previous-hub-session".into()));
     execution::tests::admission(pool, "claude", id, &owner.owner_node).await;
     let _channels = route_thread(&rig, parent).await;
+    if active_owner {
+        node_registry::publish_presence_for_tests(pool, &rig.config)
+            .await
+            .unwrap();
+        let nodes = node_registry::list_worker_nodes(pool, 60).await.unwrap();
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node["instance_id"] == owner.owner_node && node["status"] == "online")
+        );
+        assert_eq!(
+            node_registry::channel_presence(pool, &owner.owner_node, id, 60)
+                .await
+                .unwrap(),
+            None
+        );
+        let follower = LiveSupervisor::new(hub, provider, id);
+        observe(&follower, id, "idle").await;
+        return;
+    }
     sqlx::query(
         "UPDATE intake_session_owners SET status='released'
          WHERE provider=$1 AND raw_channel_id=$2 AND owner_instance_id=$3 AND status='active'",

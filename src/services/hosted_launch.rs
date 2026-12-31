@@ -596,6 +596,10 @@ pub async fn retire_own_pending(
 }
 
 pub fn relay_spec(record: &HostedExecution) -> Option<Spec> {
+    read_relay_spec(record).ok().flatten()
+}
+
+pub(crate) fn read_relay_spec(record: &HostedExecution) -> std::io::Result<Option<Spec>> {
     let owner = &record.owner;
     let identity = (
         owner.runtime_root.as_str(),
@@ -604,8 +608,6 @@ pub fn relay_spec(record: &HostedExecution) -> Option<Spec> {
     );
     let source = record.source_ref.initial_source.as_deref();
     RelayLaunch::owned_spec(identity, source, &owner.channel_id)
-        .ok()
-        .flatten()
 }
 
 pub fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {

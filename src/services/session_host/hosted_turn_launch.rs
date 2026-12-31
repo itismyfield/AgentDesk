@@ -580,7 +580,7 @@ impl<'a> Place<'a> {
         }
         let mut state = record.state;
         if state != HostedState::Retired
-            && CoreExecution::of(record).is_some_and(|core| core.gone())
+            && registry::recorded_liveness(record) == super::HostLiveness::DeadOrAbsent
         {
             let retired = registry::retire(self.pool, &row, Scope::Ended);
             match self.runtime.block_on(retired) {
