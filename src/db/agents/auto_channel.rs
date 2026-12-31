@@ -4,7 +4,7 @@ use sqlx::{PgConnection, PgPool, Row};
 
 use super::channel_common::{
     AgentChannelBindings, channel_clear_floor, channel_owner_rows, channel_provider,
-    channel_snapshot, open_channel_session,
+    channel_snapshot, fixed_channel_provider, open_channel_session,
 };
 use crate::db::postgres::shared_config::Setting;
 use crate::domain::provider::ProviderKind;
@@ -238,7 +238,7 @@ pub async fn prepare_auto_channel(
     let Some((agent, owner)) = owner(&mut tx, parent).await? else {
         return Ok(Ready(Current));
     };
-    let fixed = super::fixed_channel_provider(&[owner], parent, initial);
+    let fixed = fixed_channel_provider(&[owner], parent, initial);
     let provider = fixed
         .clone()
         .or_else(|| channel_provider(&state, "provider"))
@@ -276,7 +276,7 @@ impl AutoPick {
         let Some((agent, owner)) = owner(&mut tx, self.parent).await? else {
             return Ok(Stale);
         };
-        let fixed = super::fixed_channel_provider(&[owner], self.parent, &self.provider);
+        let fixed = fixed_channel_provider(&[owner], self.parent, &self.provider);
         if mode != self.mode
             || agent != self.agent
             || !choice.provider.is_supported()

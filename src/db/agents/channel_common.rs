@@ -4,7 +4,6 @@ use anyhow::Result;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 
-use super::channel_switchable;
 use crate::db::{normalized_opt, postgres::shared_config::Setting};
 use crate::domain::provider::ProviderKind;
 
@@ -227,7 +226,7 @@ impl AgentChannelBindings {
         self.provider_for_binding(matches, || self.primary_provider_kind())
     }
 
-    pub(super) fn provider_for_binding(
+    fn provider_for_binding(
         &self,
         matches: impl Fn(&str) -> bool,
         default: impl FnOnce() -> Option<ProviderKind>,
@@ -372,6 +371,46 @@ pub async fn resolve_agent_channel_for_provider_pg(
     Ok(load_agent_channel_bindings_pg(pool, agent_id)
         .await?
         .and_then(|bindings| bindings.channel_for_provider(provider)))
+}
+
+pub fn channel_switchable(
+    owners: &[AgentChannelBindings],
+    config: Option<&crate::config::Config>,
+) -> Option<bool> {
+    let live = crate::config_live_reload::current();
+    if !config
+        .or(live.as_deref())
+        .is_some_and(|c| c.discord.channel_ai_switch)
+    {
+        return Some(false);
+    }
+    match owners {
+        [] => None,
+        [owner] => {
+            let mut channels = owner.channel_values();
+            Some(
+                channels
+                    .next()
+                    .is_some_and(|first| channels.all(|id| id == first)),
+            )
+        }
+        _ => Some(false),
+    }
+}
+
+pub(super) fn fixed_channel_provider(
+    owners: &[AgentChannelBindings],
+    parent: u64,
+    initial: &ProviderKind,
+) -> Option<ProviderKind> {
+    (channel_switchable(owners, None) == Some(false)).then(|| {
+        let key = parent.to_string();
+        match owners {
+            [owner] => owner.provider_for_binding(|id| id == key, || None),
+            _ => None,
+        }
+        .unwrap_or_else(|| initial.clone())
+    })
 }
 
 pub async fn channel_owners_on<'e>(

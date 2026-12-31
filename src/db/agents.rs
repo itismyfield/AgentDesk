@@ -13,12 +13,12 @@ pub use auto_channel::{
 };
 pub use channel_common::{
     AgentChannelBindings, CHANNEL_AGENTS_SQL, channel_clear_floor, channel_history_floor,
-    channel_owners_on, channel_snapshot, load_agent_channel_bindings_on,
+    channel_owners_on, channel_snapshot, channel_switchable, load_agent_channel_bindings_on,
     load_agent_channel_bindings_pg, load_all_agent_channel_bindings_pg,
     resolve_agent_channel_for_provider_pg,
 };
 pub(crate) use channel_common::{agent_ai_join, discord_floor_at};
-use channel_common::{channel_provider, open_channel_session};
+use channel_common::{channel_provider, fixed_channel_provider, open_channel_session};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AgentChannelColumns {
@@ -682,46 +682,6 @@ mod tests {
 }
 
 use crate::db::postgres::shared_config::Setting;
-
-pub fn channel_switchable(
-    owners: &[AgentChannelBindings],
-    config: Option<&crate::config::Config>,
-) -> Option<bool> {
-    let live = crate::config_live_reload::current();
-    if !config
-        .or(live.as_deref())
-        .is_some_and(|c| c.discord.channel_ai_switch)
-    {
-        return Some(false);
-    }
-    match owners {
-        [] => None,
-        [owner] => {
-            let mut channels = owner.channel_values();
-            Some(
-                channels
-                    .next()
-                    .is_some_and(|first| channels.all(|id| id == first)),
-            )
-        }
-        _ => Some(false),
-    }
-}
-
-fn fixed_channel_provider(
-    owners: &[AgentChannelBindings],
-    parent: u64,
-    initial: &ProviderKind,
-) -> Option<ProviderKind> {
-    (channel_switchable(owners, None) == Some(false)).then(|| {
-        let key = parent.to_string();
-        match owners {
-            [owner] => owner.provider_for_binding(|id| id == key, || None),
-            _ => None,
-        }
-        .unwrap_or_else(|| initial.clone())
-    })
-}
 
 pub async fn check_channel_choice<'e>(
     db: impl sqlx::PgExecutor<'e>,
