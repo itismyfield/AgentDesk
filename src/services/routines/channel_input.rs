@@ -76,12 +76,17 @@ pub(super) async fn deliver(
         } else {
             requested.unwrap_or(parent)
         };
-        let (origin_id, _) = store
+        let (origin_id, one_shot) = store
             .input_origin(claimed, provider, parent, channel)
             .await?;
         let prompt = match source_message_url {
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),
             _ => prompt,
+        };
+        let name = if !post_prompt && one_shot && claimed.script_ref == super::execution_mode::PROMPT {
+            "알림"
+        } else {
+            &claimed.display_name
         };
         result["prompt_post"] = post_routine_card(
             store,
@@ -90,7 +95,7 @@ pub(super) async fn deliver(
             claimed,
             (agent_id, provider, parent, channel),
             &origin_id,
-            detection.filter(|_| post_prompt),
+            (name, detection.filter(|_| post_prompt)),
         )
         .await;
         let outcome = bot_http
@@ -162,7 +167,7 @@ async fn post_routine_card(
     claimed: &ClaimedRoutineRun,
     (agent_id, provider, parent, channel): (&str, &str, u64, u64),
     origin_id: &str,
-    detection: Option<&str>,
+    (name, detection): (&str, Option<&str>),
 ) -> Value {
     let result = async {
         let (description, started) = store.run_card_details(claimed).await?;
@@ -174,7 +179,7 @@ async fn post_routine_card(
             agent_id: agent_id.to_owned(),
             provider: provider.to_owned(),
             parent,
-            name: compact_multiline(&redact(&claimed.display_name), 80),
+            name: compact_multiline(&redact(name), 80),
             description: description
                 .as_deref()
                 .map(|text| compact_multiline(&redact(text), 180))
