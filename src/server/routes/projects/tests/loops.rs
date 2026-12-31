@@ -26,7 +26,9 @@ async fn lane_uses_the_completed_turn_and_finishes_archiving_a_deleted_thread_pg
     for provider in ["claude", "codex"] {
         check_lane(provider, "REVIEW_DONE\n조건을 확인했습니다.").await;
     }
-    check_lane("codex", "NO_REPLY").await;
+    for case in ["NO_REPLY", "timeout", "deny"] {
+        check_lane("codex", case).await;
+    }
 }
 
 async fn check_lane(provider: &str, output: &str) {
@@ -75,7 +77,7 @@ async fn check_lane(provider: &str, output: &str) {
         .await;
     let db = world.site.pool.clone();
     let pool = &db;
-    let finish = async |turn: &world::Turn| {
+    let finish = async |turn: &world::Turn, outcome: TerminalOutcome| {
         let receipt = TurnReceipt {
             turn_id: &turn.origin,
             channel_id: &turn.channel.to_string(),
@@ -84,16 +86,52 @@ async fn check_lane(provider: &str, output: &str) {
             session_key: None,
             started_at: None,
             consumed_origin_ids: &[turn.origin.clone()],
-            outcome: TerminalOutcome::Completed,
+            outcome,
             confirmed_at: Utc::now(),
         };
         record_turn_receipt(pool, &receipt).await.unwrap();
     };
-    finish(&first).await;
+    finish(&first, TerminalOutcome::Completed).await;
     let turn = world.turn().await;
     assert_eq!(turn.channel, first.channel);
     assert!(turn.prompt.contains("누락된 항목도 확인하세요."));
     assert!(!turn.prompt.contains("agentdesk project"));
+    let timeout = output == "timeout";
+    let denied = output == "deny";
+    let save =
+        async |turn: &world::Turn,
+               body: &str,
+               events: &[crate::db::session_transcripts::SessionTranscriptEvent]| {
+            persist_turn_db(
+                Some(pool),
+                PersistSessionTranscript {
+                    turn_id: &turn.origin,
+                    session_key: None,
+                    channel_id: Some(&turn.channel.to_string()),
+                    provider: Some(&turn.provider),
+                    agent_id: Some("lab-agent"),
+                    user_message: &turn.prompt,
+                    assistant_message: body,
+                    events,
+                    duration_ms: None,
+                    turn_started_at_millis: None,
+                },
+            )
+            .await
+            .unwrap();
+        };
+    let expired = [crate::db::session_transcripts::SessionTranscriptEvent::permission_timeout()];
+    let turn = if timeout {
+        save(&turn, "", &expired).await;
+        finish(&turn, TerminalOutcome::Failed).await;
+        let next = world.turn().await;
+        assert_eq!(next.channel, turn.channel);
+        assert_ne!(next.origin, turn.origin);
+        assert!(next.prompt.contains("답이 없어 거절됐다. 거절된 일은 하지 않고, 다른 방법이나 다른 도구로 돌려서도 하지 않는다. 남은 지시를 이어 하고, 못 한 것을 결과에 적는다"));
+        next
+    } else {
+        turn
+    };
     world.deleted.store(turn.channel, Ordering::SeqCst);
     let mut stream = TurnOutput::default();
     stream.dialect = Dialect::named(&turn.provider).unwrap();
@@ -112,35 +150,34 @@ async fn check_lane(provider: &str, output: &str) {
         "title":"Read", "status":"completed"
     }));
     let events = TranscriptMetadata::completed_events_for_test(&stream);
-    persist_turn_db(
-        Some(pool),
-        PersistSessionTranscript {
-            turn_id: &turn.origin,
-            session_key: None,
-            channel_id: Some(&turn.channel.to_string()),
-            provider: Some(&turn.provider),
-            agent_id: Some("lab-agent"),
-            user_message: &turn.prompt,
-            assistant_message: &stream.body,
-            events: &events,
-            duration_ms: None,
-            turn_started_at_millis: None,
-        },
-    )
-    .await
-    .unwrap();
+    let outcome = if timeout {
+        save(&turn, "", &expired).await;
+        TerminalOutcome::Failed
+    } else if denied {
+        TerminalOutcome::Cancelled
+    } else {
+        save(&turn, &stream.body, &events).await;
+        TerminalOutcome::Completed
+    };
     let archived = async || {
         events::list(pool, "code", Some("lane_archived"), 0)
             .await
             .unwrap()
     };
     assert!(archived().await.is_empty());
-    finish(&turn).await;
+    finish(&turn, outcome).await;
     let done = world.until(&path, "run", |r| r["state"] == "settled").await;
-    if output == "NO_REPLY" {
+    if output == "NO_REPLY" || timeout || denied {
         let item = world.status("code", "audit", "failed").await;
         assert_eq!(item["status_reason"]["error"], done["evidence"]["error"]);
-        assert_eq!(done["evidence"]["error"], "레인의 최종 답변이 없습니다.");
+        assert_eq!(
+            done["evidence"]["error"],
+            if timeout {
+                "권한 요청에 두 번째로 답이 없어 레인을 멈췄습니다."
+            } else {
+                "레인의 최종 답변이 없습니다."
+            }
+        );
     } else {
         assert_eq!(done["verdict"]["report"]["measures"]["lane_output"], output);
         assert_eq!(done["verdict"]["report"]["outputs"]["doc"], "REVIEW_DONE");

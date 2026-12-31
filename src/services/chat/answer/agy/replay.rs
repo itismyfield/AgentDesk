@@ -173,6 +173,7 @@ pub(super) fn transcript_start(source: &TranscriptSource) -> Option<chrono::Date
 pub struct TranscriptMetadata<'a> {
     pub(super) model: Option<&'a str>,
     pub(super) final_start: Option<usize>,
+    pub(super) permission_timeout: bool,
     pub(super) answer: Option<u64>,
     pub(super) events: Vec<SessionTranscriptEvent>,
 }
@@ -226,6 +227,7 @@ impl<'a> TranscriptMetadata<'a> {
         Self {
             model: recorded.model.as_deref(),
             final_start: recorded.final_start,
+            permission_timeout: recorded.permission_timeout,
             answer: None,
             events: events.into_iter().map(|(_, event)| event).collect(),
         }
@@ -240,6 +242,9 @@ impl<'a> TranscriptMetadata<'a> {
         let body = body.and_then(|text| text.get(self.final_start.unwrap_or_default()..));
         let body = body.filter(|text| text.chars().any(|c| c != '\0' && !c.is_whitespace()));
         let mut events = self.events;
+        if self.permission_timeout {
+            events.push(SessionTranscriptEvent::permission_timeout());
+        }
         if events.is_empty() && body.is_none() {
             return None;
         }

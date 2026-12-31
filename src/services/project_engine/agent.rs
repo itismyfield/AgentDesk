@@ -556,7 +556,12 @@ impl Engine {
                     && r.provider.as_deref() == Some(by.provider.as_str()),
                 "레인 턴이 다릅니다."
             );
-            if !pause && e["lane_inputs"].is_null() {
+            let mut pending = lane_pending(&e, &r.consumed_origin_ids);
+            let mut resume = false;
+            if !pause
+                && (e["lane_inputs"].is_null()
+                    || by.provider == "codex" && r.terminal_outcome == "failed")
+            {
                 let agent = by.agent.as_deref().context("lane agent")?;
                 let details = terminal_details(&self.pool, &r, agent)
                     .await
@@ -564,24 +569,49 @@ impl Engine {
                 if awaits_record(&r, &details) {
                     return Ok(());
                 }
-                let why = if let Some(answer) = details.answer {
-                    let stage = open.case.definition.stage(&run.stage_id).context("stage")?;
-                    let name = stage.single_data_output().context("lane output")?;
-                    let first = answer.text.lines().next().unwrap_or_default();
-                    let marker = super::safe_prefix(first, super::WHY_LIMIT);
-                    let report = json!({"status":"ok","outputs":{(name):marker},"measures":{"lane_output":answer.text}});
-                    let Some(why) = super::submit(&self.pool, config, run, &report).await? else {
-                        return Ok(());
+                if details.permission_timeout {
+                    if e["lane_permission_resumed"] == true {
+                        return end(
+                            &self.pool,
+                            config,
+                            run,
+                            Outcome::Errored,
+                            "권한 요청에 두 번째로 답이 없어 레인을 멈췄습니다.",
+                        )
+                        .await;
+                    }
+                    pending.insert(
+                        0,
+                        concat!(
+                            "답이 없어 거절됐다. 거절된 일은 하지 않고, ",
+                            "다른 방법이나 다른 도구로 돌려서도 하지 않는다. ",
+                            "남은 지시를 이어 하고, 못 한 것을 결과에 적는다"
+                        ),
+                    );
+                    resume = true;
+                } else if e["lane_inputs"].is_null() {
+                    let why = if let Some(answer) = details.answer {
+                        let stage = open.case.definition.stage(&run.stage_id).context("stage")?;
+                        let name = stage.single_data_output().context("lane output")?;
+                        let first = answer.text.lines().next().unwrap_or_default();
+                        let marker = super::safe_prefix(first, super::WHY_LIMIT);
+                        let report = json!({"status":"ok","outputs":{(name):marker},"measures":{"lane_output":answer.text}});
+                        let Some(why) = super::submit(&self.pool, config, run, &report).await?
+                        else {
+                            return Ok(());
+                        };
+                        why
+                    } else {
+                        "레인의 최종 답변이 없습니다.".into()
                     };
-                    why
-                } else {
-                    "레인의 최종 답변이 없습니다.".into()
-                };
-                return end(&self.pool, config, run, Outcome::Errored, &why).await;
+                    return end(&self.pool, config, run, Outcome::Errored, &why).await;
+                }
             }
-            let pending = lane_pending(&e, &r.consumed_origin_ids);
             if !pending.is_empty() && !pause {
                 e["say"] = json!(pending.join("\n"));
+                if resume {
+                    e["lane_permission_resumed"] = json!(true);
+                }
                 e["turn"] = json!(e["turn"].as_u64().unwrap_or_default() + 1);
                 e["turn_id"] = Value::Null;
             }

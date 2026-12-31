@@ -104,6 +104,8 @@ pub struct Recorded {
     pub thoughts: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_start: Option<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permission_timeout: bool,
 }
 
 pub struct PlanStamp<'a> {

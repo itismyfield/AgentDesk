@@ -544,6 +544,9 @@ impl TurnDisplay {
                     }
                     Some((_, notify)) => (deny.as_deref()?, Some(notify)),
                     None if dialect == Dialect::Codex => {
+                        if deny.as_deref() == Some("cancel") {
+                            return Some(Some((wire::permission_outcome(None), None)));
+                        }
                         let id = deny
                             .as_deref()
                             .filter(|id| matches!(*id, "decline" | "reject_permissions"))?;
@@ -2827,7 +2830,11 @@ impl Driver<'_> {
             let mut started = false;
             let sent = self
                 .send(
-                    format!("reply:{cause}"),
+                    if grant && matches!(&answer, Some((_, None))) {
+                        format!("expired:reply:{cause}")
+                    } else {
+                        format!("reply:{cause}")
+                    },
                     cause,
                     Direction::Response,
                     reply,
@@ -3370,12 +3377,23 @@ done"#,
             let answer =
                 || TurnDisplay::form((&header, epoch), 2, &request, true, true, Dialect::Codex);
             assert!(matches!(answer(), Some(None)));
+            if let Some(id) = expected.or((kind == "edit").then_some("cancel")) {
+                let shown = recorded_state(808_121).unwrap();
+                shown.permission_shown();
+                let _written = shown.pick("deny".into(), || {}).unwrap();
+                let (picked, notify) = answer().unwrap().unwrap();
+                assert!(notify.is_some());
+                assert_eq!(picked, wire::permission_outcome(Some(id)));
+                assert!(matches!(answer(), Some(None)));
+            }
             recorded_state(808_121).unwrap().permission_shown();
             tokio::time::advance(Duration::from_secs(91)).await;
             let reply = answer().map(|selected| selected.unwrap().0);
             assert_eq!(
                 reply,
-                expected.map(|id| json!({"outcome":{"outcome":"selected","optionId":id}})),
+                expected
+                    .map(|id| wire::permission_outcome(Some(id)))
+                    .or_else(|| (kind == "edit").then(|| refused.clone())),
                 "{ids:?}"
             );
         }

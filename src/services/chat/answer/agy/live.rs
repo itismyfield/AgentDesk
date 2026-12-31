@@ -123,7 +123,13 @@ fn render_body(output: &TurnOutput, mut boundaries: BTreeSet<usize>) -> Rendered
     let (mut start, mut posted, mut stripped) = (0, 0, false);
     boundaries.insert(full.len());
     let last = if output.dialect.streams() {
-        output.activity.last().map(|(offset, _)| *offset)
+        let end = full.trim_end().len();
+        output
+            .activity
+            .iter()
+            .rev()
+            .map(|(offset, _)| *offset)
+            .find(|offset| *offset < end)
     } else {
         boundaries.extend(output.activity.iter().map(|(offset, _)| *offset));
         None
@@ -918,6 +924,7 @@ impl<'a> LiveReplay<'a> {
                 spans,
                 thoughts,
                 final_start,
+                prompt.is_some_and(RecordedPrompt::permission_timeout),
             )
         })
         .map_err(damage)?;

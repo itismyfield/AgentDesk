@@ -81,6 +81,7 @@ impl Plan {
                 recorded.tool_spans.clone(),
                 recorded.thoughts.clone(),
                 recorded.final_start,
+                recorded.permission_timeout,
             )
         })
         .map_err(damage)?;
@@ -358,6 +359,7 @@ impl Plan {
                 tool_spans: Vec::new(),
                 thoughts: Vec::new(),
                 final_start: None,
+                permission_timeout: false,
             },
             body,
             footer,
@@ -370,6 +372,7 @@ impl Plan {
         tool_spans: Vec<RecordedToolSpan>,
         thoughts: Vec<usize>,
         final_start: Option<usize>,
+        permission_timeout: bool,
     ) -> Result<Self, &'static str> {
         if let Some(model) = &model {
             let mut identity = Sha256::new();
@@ -407,6 +410,13 @@ impl Plan {
             identity.update((start as u64).to_be_bytes());
             self.fingerprint = identity.finalize().into();
         }
+        if permission_timeout {
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-permission-timeout-v1");
+            self.fingerprint = identity.finalize().into();
+        }
+        self.recorded.permission_timeout = permission_timeout;
         self.recorded.final_start = final_start;
         self.recorded.thoughts = thoughts;
         self.recorded.model = model;

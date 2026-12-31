@@ -302,9 +302,17 @@ pub struct Action {
 }
 
 impl Action {
+    pub(super) fn dedup_key(&self) -> &str {
+        self.key.strip_prefix("expired:").unwrap_or(&self.key)
+    }
+
+    pub(super) fn expired(&self) -> bool {
+        self.key.starts_with("expired:reply:")
+    }
+
     pub(super) fn is_choice(&self) -> bool {
         self.direction == Direction::Response
-            && self.key == format!("reply:{}", self.cause)
+            && self.dedup_key() == format!("reply:{}", self.cause)
             && serde_json::from_slice::<Value>(&self.raw).is_ok_and(|frame| {
                 let result = &frame["result"];
                 result["action"] == "accept" || result["outcome"]["outcome"] == "selected"
