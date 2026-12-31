@@ -57,6 +57,7 @@ async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
 #[tokio::test]
 async fn assignment_command_changes_only_the_company_and_runs_once_pg() {
     let world = World::open().await;
+    let _repo = world.repository();
     world
         .channels(json!({"codex":"4343","antigravity":"4444"}))
         .await;
@@ -95,14 +96,13 @@ else:
                 if id == "single" {
                     return;
                 }
-                let mut agy = body["pipeline"]["roles"]["writer"][0].clone();
-                agy["provider"] = json!("antigravity");
-                agy["model"] = json!("gemini-4-neon-high");
-                agy["effort"] = json!("high");
-                body["pipeline"]["roles"]["writer"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(agy);
+                world::commits(body);
+                let agent = &candidate["agent"];
+                body["pipeline"]["roles"]["writer"] = json!([
+                    {"agent": agent, "provider": "claude", "model": format!("claude-{id}")},
+                    {"agent": agent, "provider": "antigravity",
+                     "model": format!("gemini-{id}"), "effort": "high"},
+                ]);
             })
             .await;
         world.add(id, id, "초안").await;
@@ -125,11 +125,7 @@ else:
                     run["executor"]["model"].as_str(),
                     run["executor"]["effort"].as_str()
                 ),
-                (
-                    Some("antigravity"),
-                    Some("gemini-4-neon-high"),
-                    Some("high")
-                )
+                (Some("antigravity"), Some("gemini-chosen"), Some("high"))
             );
             assert_eq!(
                 run["evidence"]["assignment_reason"],
