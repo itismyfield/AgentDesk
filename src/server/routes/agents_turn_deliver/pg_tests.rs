@@ -1899,7 +1899,115 @@ mod rotation {
             .await
             .unwrap();
         check_waiting(&mut f, 2).await;
+        let mailbox = input_mailbox_for_test(&f.host.shared, f.channel);
+        mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let key = owner.active_attempt()?;
+                owner.retain_native_custody(&key, std::slice::from_ref(&key.identity), false)
+            })
+            .await
+            .unwrap();
+        let notices =
+            "SELECT COUNT(*) FROM message_outbox WHERE reason_code='session_rotation.waiting'";
+        assert!(f.advance().await);
+        assert_eq!(f.count(notices).await, 0);
+        for since in f.unknown.values_mut() {
+            *since -= Duration::from_secs(61);
+        }
+        assert!(f.advance().await);
+        assert!(f.advance().await);
+        assert_eq!(f.count(notices).await, 2);
+        let reasons: Vec<String> = sqlx::query_scalar(
+            "SELECT content FROM message_outbox WHERE reason_code='session_rotation.waiting'",
+        )
+        .fetch_all(&f.host.pool)
+        .await
+        .unwrap();
+        assert!(reasons.iter().all(|text| text.contains("글")));
+        assert!(mailbox.try_snapshot().await.unwrap().holds_input());
+        assert!(queue_texts(&f.host.shared, f.channel).await.is_empty());
+        assert_eq!((f.clears().await, f.kept().await), (1, 2));
         drop(writer_hold);
+        f.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn new_session_recovers_an_answer_across_restart_pg() {
+        use crate::services::chat::finish::test_support::native_turn::*;
+        use crate::services::chat::shared_state::ChannelOwners;
+        use crate::services::chat::status::queue_texts;
+        use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+        use adk_chat::services::chat::input::start::test_support::owner_input::recover;
+        use std::io::Write;
+
+        if !api_child(concat!(
+            module_path!(),
+            "::new_session_recovers_an_answer_across_restart_pg"
+        )) {
+            return;
+        }
+        let mut f = Rotating::new(9_747_541, ProviderKind::Claude).await;
+        let channel = f.channel;
+        let cid = ChannelId::new(channel);
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("test-node"),
+            &[(channel, "test-node")],
+        );
+        let kind = crate::services::tui_o::cutover::intake_route::provider_kind("claude").unwrap();
+        let _admitted = admit_child_thread(cid, ChannelId::new(channel + 1), kind);
+        let root = crate::config::runtime_root()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let old = r3_boot(&root, &authority, &f.host.pool, 1);
+        let path = root.join("runtime/delayed-answer.jsonl");
+        let mut transcript = std::fs::File::create(&path).unwrap();
+        let mut pane = target(&root, "fixture-pane", NONCE);
+        pane["host"] = json!("tmux");
+        let source = R3Source {
+            origin: R3Source::origin(pane, "claude".into(), "native".into(), path.clone()),
+            file: file_id(&path),
+            offset: 0,
+            binding_watermark: None,
+        };
+        bound_in_log(channel, &source);
+        let (id, key) = reserve_receipt(&old, channel, channel + 1, &source, FRAME, false).await;
+        r3_keyed(&old, channel, &id, &key).await;
+        writeln!(transcript, "{}", user("own", FRAME)).unwrap();
+        stop_shared(old).await;
+        writeln!(transcript, "{}\n{CLOSE}", answer("answer", "done")).unwrap();
+
+        let shared = &f.host.shared;
+        let namespace = format!("claude/{}", shared.token_hash);
+        let active = ActivationRoot::activate(&authority, &root, &namespace).unwrap();
+        assert!(
+            shared
+                .restart
+                .native_channel_owners
+                .set(ChannelOwners::new(active).unwrap().enable_clear())
+                .is_ok()
+        );
+        let mailbox = shared.mailbox(cid);
+        mailbox
+            .v2_ensure_channel(&shared.queue_persistence_context(&shared.provider), cid)
+            .await
+            .unwrap();
+        assert!(mailbox.try_snapshot().await.unwrap().holds_input());
+        let request = f.ask("after-restart").await;
+        assert_eq!(request["status"], "queued");
+        assert!(Box::pin(recover(shared, cid)).await);
+        assert!(!mailbox.try_snapshot().await.unwrap().holds_input());
+        assert!(!f.advance().await);
+        assert!(!f.advance().await);
+        assert_eq!(f.ask("after-restart").await["turn_id"], request["turn_id"]);
+        assert_eq!((f.clears().await, f.kept().await), (1, 0));
+        assert_eq!(
+            queue_texts(&f.host.shared, channel).await,
+            ["handoff after-restart"]
+        );
         f.close().await;
     }
 
