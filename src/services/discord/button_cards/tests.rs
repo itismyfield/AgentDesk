@@ -258,12 +258,17 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
 }
 
 async fn fixture_for(card: Value) -> Fixture {
+    fixture_with_deadline(card, false).await
+}
+
+async fn fixture_with_deadline(card: Value, timed: bool) -> Fixture {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (http, port, server, mock) = mock_http().await;
     let channels = (ChannelId::new(42), ChannelId::new(41));
     let binding = ("relay", "claude");
-    let receipt = publish(&pool, &http, channels, binding, &card, (None, None))
+    let until = timed.then(|| chrono::Utc::now() + chrono::Duration::seconds(2));
+    let receipt = publish(&pool, &http, channels, binding, &card, (None, until))
         .await
         .unwrap();
     assert_eq!(receipt["message_ids"], json!(["8"]));
@@ -390,8 +395,19 @@ fn only_own_bot_posts_in_a_verified_thread_can_be_deleted_pg() {
     });
 }
 
+fn app_cards_enabled() -> crate::config_live_reload::TestLiveGuard {
+    let guard = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let mut config = crate::config::Config::default();
+    config.mobile.cards = true;
+    crate::config_live_reload::install(config);
+    guard
+}
+
 #[tokio::test]
 async fn owned_delete_follows_card_answerability_pg() {
+    let _guard = app_cards_enabled();
     let ended = Some(chrono::Utc::now() - chrono::Duration::minutes(1));
     let kept = Err((Code::CONFLICT, "awaiting_input"));
     for (split, until, foreign, expected) in [
@@ -548,6 +564,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturingWriter {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a2ui_openui_card_post_and_single_delivery() {
+    let _guard = app_cards_enabled();
     let writer = CapturingWriter::default();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
@@ -1526,9 +1543,12 @@ async fn card_posted_before_the_default_stays_reusable_pg() {
 #[tokio::test]
 async fn refused_card_is_revived_only_when_input_was_never_admitted_pg() {
     use crate::db::imsg_reply::{AdmissionIdentity, reserve_admission_for_source};
-    for admitted in [false, true] {
-        let f = fixture_for(question()).await;
+    for (admitted, expired) in [(false, false), (true, false), (false, true)] {
+        let f = fixture_with_deadline(question(), expired).await;
         assert!(f.press(0, 1).await);
+        if expired {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
         let origin = format!("a2ui:{}:r1:1", f.token);
         if admitted {
             let identity = AdmissionIdentity {
@@ -1557,10 +1577,16 @@ async fn refused_card_is_revived_only_when_input_was_never_admitted_pg() {
             assert!(!f.press(1, 1).await);
         } else {
             assert!(!outcome.unwrap());
+            assert_eq!(line, "보내지 못함: 여기에 글을 보낼 권한이 없어요.");
+            if expired {
+                f.check("idle", 1, "closed").await;
+                assert!(!f.press(1, 1).await);
+                f.finish().await;
+                continue;
+            }
             f.check("idle", 1, "active").await;
             assert!(button.get("disabled").is_none());
             assert_eq!(button["label"], "보내기");
-            assert_eq!(line, "보내지 못함: 여기에 글을 보낼 권한이 없어요.");
             assert!(f.press(1, 1).await);
             assert!(f.deliver().await.unwrap());
             f.check("confirmed", 2, "closed").await;
@@ -1786,6 +1812,7 @@ async fn deleted_original_takes_no_more_answers_but_keeps_the_accepted_one_pg() 
 
 #[tokio::test]
 async fn card_that_could_not_be_stored_is_not_reported_as_posted_pg() {
+    let _guard = app_cards_enabled();
     let mut large = question();
     let nodes = large["createSurface"]["components"].as_array_mut().unwrap();
     nodes[0]["children"]
@@ -1935,6 +1962,7 @@ async fn an_unanswered_deadline_closes_the_row_but_an_accepted_answer_outlives_i
 
 #[tokio::test]
 async fn card_whose_second_part_was_refused_is_not_left_in_the_app_pg() {
+    let _guard = app_cards_enabled();
     let f = fixture().await;
     let mut large = question();
     let nodes = large["createSurface"]["components"].as_array_mut().unwrap();
@@ -1989,7 +2017,30 @@ async fn question_waits_past_a_day_but_not_past_a_new_message_pg() {
 
 #[tokio::test]
 async fn oversized_and_buttonless_cards_are_kept_for_the_app_pg() {
+    let _guard = app_cards_enabled();
     let f = fixture_for(question()).await;
+    let fields: Vec<_> = (0..6)
+        .map(|i| json!({"id":format!("q{i}"),"label":"내용"}))
+        .collect();
+    let form = json!({"version":"1.0","createSurface":{"surfaceId":"survey","catalogId":OPENUI,
+        "components":[{"id":"root","component":"Modal","title":"의견","label":"입력","fields":fields}]}});
+    let at = (ChannelId::new(42), ChannelId::new(41));
+    let enabled = crate::config::snapshot().unwrap();
+    crate::config_live_reload::install(crate::config::Config::default());
+    let rejected = publish(
+        &f.pool,
+        &f.http,
+        at,
+        ("relay", "claude"),
+        &form,
+        (None, None),
+    )
+    .await;
+    assert!(
+        matches!(rejected, Err(PostError::Invalid(reason)) if reason.to_string().contains("1–5 modal fields"))
+    );
+    assert_eq!(f.mock.lock().unwrap().sent.len(), 1);
+    crate::config_live_reload::install((*enabled).clone());
     let mut large = question();
     let nodes = large["createSurface"]["components"].as_array_mut().unwrap();
     nodes[0]["children"]
@@ -2002,6 +2053,7 @@ async fn oversized_and_buttonless_cards_are_kept_for_the_app_pg() {
     for (card, kind, view) in [
         (question(), "card", "card"),
         (large, "card", "text"),
+        (form, "card", "text"),
         (plain, "view", "card"),
     ] {
         let at = (ChannelId::new(42), ChannelId::new(41));

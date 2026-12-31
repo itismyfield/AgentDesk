@@ -461,6 +461,9 @@ async fn publish_card(
             }
             ids.push(message.id.get());
         }
+        Err(reason) if controls && !crate::config::snapshot().is_some_and(|c| c.mobile.cards) => {
+            return Err(PostError::Invalid(reason));
+        }
         Err(_) => {
             for content in surface.fallback().map_err(PostError::Invalid)? {
                 let body = json!({"content":content,"allowed_mentions":{"parse":[]}});
@@ -995,8 +998,9 @@ async fn project(
     let phase = match (card.delivery_state.as_str(), &card.refused) {
         ("pending", _) => Phase::Pressed("보내는 중", card.pressed as usize),
         ("unknown", _) => Phase::Pressed("전달 여부 미확인", card.pressed as usize),
-        _ if card.closed => Phase::Pressed("보냄", card.pressed as usize),
         (_, Some(reason)) => Phase::Refused(reason),
+        ("confirmed", _) if card.closed => Phase::Pressed("보냄", card.pressed as usize),
+        _ if card.closed => Phase::Disabled,
         _ => Phase::Live,
     };
     let Ok(rendered) = surface.card(token, card.revision, phase) else {
