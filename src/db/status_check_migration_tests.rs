@@ -475,6 +475,7 @@ async fn one_channel_requires_a_choice_and_survives_rollback_pg()
 -> Result<(), sqlx::migrate::MigrateError> {
     use crate::db::agents::{channel_ai, channel_selection, visible};
     use crate::db::postgres::shared_config::Setting;
+    use crate::db::session_transcripts::take_closed_channel_prompt;
     use crate::domain::provider::ProviderKind::{Claude, Codex};
     use sqlx::migrate::{MigrateError, Migrator};
     const VERSION: i64 = 20261230132413;
@@ -498,7 +499,9 @@ async fn one_channel_requires_a_choice_and_survives_rollback_pg()
         r#"INSERT INTO agents (id, name, discord_channel_id, discord_channel_alt,
               discord_channel_cc, discord_channel_cdx, provider_channels)
            VALUES ('team','Team','41','42','41','42','{"antigravity":"43"}'),
-                  ('offline','Offline',NULL,NULL,NULL,NULL,NULL)"#,
+                  ('offline','Offline',NULL,NULL,NULL,NULL,NULL);
+           INSERT INTO session_transcripts (turn_id, agent_id, channel_id, user_message, assistant_message)
+           VALUES ('before-move', 'team', '42', 'question', 'answer')"#,
     )
     .execute(&pool)
     .await?;
@@ -525,6 +528,7 @@ async fn one_channel_requires_a_choice_and_survives_rollback_pg()
         other => panic!("expected the multi-channel guard: {other}"),
     }
     assert_eq!(before().await?, original);
+    let pending = Setting("i12551_handover", "43:team");
     for (apply, rollback) in [(false, true), (true, true), (true, false)] {
         let mut tx = pool.begin().await?;
         sqlx::raw_sql(
@@ -535,6 +539,7 @@ async fn one_channel_requires_a_choice_and_survives_rollback_pg()
         .await?;
         sqlx::raw_sql(PREPARE).execute(&mut *tx).await?;
         tx.commit().await?;
+        assert!(pending.read(&pool).await?.is_some());
         if apply {
             migrator.run_to(VERSION, &pool).await?;
             let channels = sqlx::query_scalar::<_, Option<String>>(
@@ -543,6 +548,14 @@ async fn one_channel_requires_a_choice_and_survives_rollback_pg()
             .fetch_all(&pool)
             .await?;
             assert_eq!(channels, [None, Some("43".to_owned())]);
+            if !rollback {
+                let old = take_closed_channel_prompt(&pool, "team", "43", &["43".into()], 3)
+                    .await
+                    .unwrap()
+                    .expect("prepared handover");
+                assert_eq!(old.lookup_turn, "before-move");
+                assert!(pending.read(&pool).await?.is_none());
+            }
             assert_schema_objects(&pool, VERSION, &schema_expectations()[&VERSION]).await;
             assert_eq!(channel_selection(&pool, 43).await.unwrap(), None);
             assert_eq!(channel_selection(&pool, 44).await.unwrap(), None);
@@ -575,6 +588,7 @@ async fn one_channel_requires_a_choice_and_survives_rollback_pg()
             let mut tx = pool.begin().await?;
             sqlx::raw_sql(ROLLBACK).execute(&mut *tx).await?;
             tx.commit().await?;
+            assert!(pending.read(&pool).await?.is_none());
             assert_eq!(before().await?, original);
             if apply {
                 let archive = sqlx::query_scalar::<_, serde_json::Value>(

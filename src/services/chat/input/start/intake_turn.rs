@@ -1108,9 +1108,7 @@ impl TurnStart<'_> {
             Ok((_, history)) => history,
         };
         if self.parent.is_none()
-            && !self.headless
             && !skip_history
-            && crate::domain::human_input::is_real_discord_message_id_value(message.get())
             && let (Some(input), Some(pool), Some(binding)) = (&mut recent, pool, role)
             && let Err(reason) = input
                 .include_closed_channel(

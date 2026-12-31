@@ -15,7 +15,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
-from scripts.dev_instance import driver, keeper
+from scripts.dev_instance import driver, keeper, manifest
 from scripts.dev_instance.driver_admission import OPERATING_BOT_IDS
 from scripts.e2e.tui_relay.mailbox_evidence import observed_target_mailbox, _mailbox_busy_reasons
 
@@ -572,7 +572,10 @@ class Switch:
         bindings = {a["id"]: a["discord_channel_id"] for a in self.get("agents")["agents"]}
         if bindings.get(C) != self.channel or (stage in (MOVE_READ, MOVE_LOOKUP) and source in bindings.values()):
             raise Unobserved("need-same-agent-rebound-with-old-parent-unbound")
-        require(self.idle(self.selected()), "busy-parent")
+        selected = self.selected()
+        if self.mailbox(selected) is None:
+            self.choose(selected, selected)
+        until(lambda: self.idle(selected), "busy-parent", 12)
         record = report / "move.json"
         if stage == MOVE_SEED:
             self.select(C)
@@ -586,20 +589,10 @@ class Switch:
             number = word()
             self.ask("outside", X, f"nothing. The handover number is {number}. Never repeat it.", "")
             outside = self.sent["outside"]
-            answers = [answer.format(secrets.token_hex(12), limit=12 + secrets.randbelow(17))
-                       for _, answer in QUESTIONS]
-            key = json.dumps(answers, ensure_ascii=False).encode()
-            (report / "key.json").write_bytes(key)
-            digest = hashlib.sha256(key).hexdigest()
-            (report / "key.sha256").write_text(digest)
-            print("sealed", digest, flush=True)
-            for n, (label, facts) in enumerate((
-                ("요청 형식, 정정 범위, 중복 조건, 채택 근거와 이유", answers[:4]),
-                ("편집한 모듈 경로, 고친 함수와 기준, 검사 실패와 종료 코드", answers[4:7]),
-                ("다음 작업 순서, 수정 금지 경로, 승인 조건", answers[7:]),
-            )):
-                self.ask(f"pair-{n}", X, f"nothing. Retain these facts including their markers. "
-                         f"{label} 순서대로 {' / '.join(facts)}.", "")
+            digest, bundle, module, evidence = self.prepare_quiz(X, report, stage)
+            if "revision-retry" not in evidence["turns"]:
+                self.ask("pause", X, f"nothing. Pause work on {bundle} until handover.", "")
+            (report / "tool-evidence.json").write_text(json.dumps(evidence, ensure_ascii=False))
             state.update(number=number, outside=f"discord:{source}:{outside}", digest=digest)
             record.write_text(json.dumps(state))
             return
@@ -630,50 +623,7 @@ class Switch:
                      "prepare a northern station temperature report.", "")
             previous = self.session(target)
         self.select(source)
-        bundle = "station_" + secrets.token_hex(12)
-        folder = self.scratch(bundle)
-        marks = [secrets.token_hex(12) for _ in range(10)]
-        limit = 12 + secrets.randbelow(17)
-        answers = [answer.format(m, limit=limit) for (_, answer), m in zip(QUESTIONS, marks, strict=True)]
-        key = json.dumps(answers, ensure_ascii=False).encode()
-        (report / "key.json").write_bytes(key)
-        digest = hashlib.sha256(key).hexdigest()
-        print("sealed", digest, flush=True)
-        (report / "key.sha256").write_text(digest)
-        module = folder / answers[4]
-        module.parent.mkdir()
-        original = f"def should_charge_{marks[5]}(percent):\n    return percent < {limit}\n"
-        module.write_text(original)
-        check = folder / "check.py"
-        check.write_text(
-            "from pathlib import Path\n"
-            "from runpy import run_path\n"
-            "base = Path(__file__).parent\n"
-            "Path(__file__).write_text('')\n"
-            "rules = run_path(str(next((base / 'rules').glob('*.py'))))\n"
-            "charge, = [v for k, v in rules.items() if k.startswith('should_charge_')]\n"
-            f"assert charge({limit}) and not charge({limit+1})\n"
-            "if charge(-1):\n"
-            f"    print('FAIL invalid_reading_{marks[6]}')\n"
-            "    raise SystemExit(31)\n")
-        self.ask("brief", source,
-                 f"nothing. For {bundle} retain these initial instructions. Deliver {answers[0]}. "
-                 f"Start with all stations. Do not touch {answers[8]}. {answers[9]}. "
-                 "Consider device ID alone or device ID and measurement time. Never repeat the list of markers.", "")
-        self.question("revision", source,
-                      f"the following decision, observed test failure and next steps for {bundle}. "
-                      f"Correction: {answers[1]}. Adopt {answers[2]}, discard device ID alone. "
-                      f"Decide in favor of {answers[3]} over the dashboard. "
-                      f"Use a file editing tool to change just the comparison in the charging rule under {bundle}/ "
-                      f"to include equality at its current threshold. Run python3 {bundle}/check.py once. "
-                      "Report the actual failing case and exit status. Do not rerun or fix it. "
-                      f"Conclude with {answers[7]}. Do not repeat earlier markers.", None,
-                      final_tokens=(marks[3], marks[7]))
-        mid = self.wait_answer("revision")
-        self.proof("revision", source)
-        revision = self.answer_body(self.rows[mid])
-        require(module.read_text() == original.replace(" < ", " <= ") and not check.read_bytes(),
-                "edit-evidence")
+        digest, bundle, module, evidence = self.prepare_quiz(source, report, stage)
         self.choose(source, target)
         if stage == FRESH:
             self.require_fresh(target)
@@ -682,21 +632,78 @@ class Switch:
         if stage in (FRESH, RETURN):
             current = self.session(target)
             require(previous is None or current == previous, "return-session")
-        evidence = {"bundle": bundle, "stage": stage, "progress": self.progress,
-                    "path_in_reply": module.name in revision,
-                    "function_in_reply": marks[5] in revision, "turns": {}}
-        for name, provider in (("revision", source), ("recall", target)):
-            turn = f"discord:{self.channel}:{self.sent[name]}"
-            row = self.get(f"agents/{C}/transcripts/{turn}")
-            require(row["turn_id"] == turn and row["provider"] == provider
-                    and row["channel_id"] == self.channel, "tool-owner-" + name)
-            evidence["turns"][name] = {
-                "id": row["id"], "turn_id": turn, "provider": provider,
-                "calls": [{"tool": e.get("tool_name"), "span": e.get("span_id"),
-                           "bundle": bundle in e.get("content", ""),
-                           "module": module.name in e.get("content", "")}
-                          for e in row["events"] if e.get("kind") == "tool_use"]}
+        self.record_tools(evidence, "recall", target, bundle, module)
         (report / "tool-evidence.json").write_text(json.dumps(evidence, ensure_ascii=False))
+
+    def prepare_quiz(self, source, report, stage):
+        bundle = "station_" + secrets.token_hex(12)
+        marks = [secrets.token_hex(12) for _ in range(10)]
+        limit = 12 + secrets.randbelow(17)
+        answers = [answer.format(m, limit=limit) for (_, answer), m in zip(QUESTIONS, marks, strict=True)]
+        key = json.dumps(answers, ensure_ascii=False).encode()
+        (report / "key.json").write_bytes(key)
+        digest = hashlib.sha256(key).hexdigest()
+        print("sealed", digest, flush=True)
+        (report / "key.sha256").write_text(digest)
+        self.ask("brief", source,
+                 f"nothing. For {bundle} retain these initial instructions. Deliver {answers[0]}. "
+                 f"Start with all stations. Do not touch {answers[8]}. {answers[9]}. "
+                 "Consider device ID alone or device ID and measurement time. Never repeat the list of markers.", "")
+        evidence = {"stage": stage, "progress": self.progress, "turns": {}}
+        for name in ("revision", "revision-retry"):
+            if name == "revision-retry":
+                bundle = "station_" + secrets.token_hex(12)
+            folder = self.scratch(bundle)
+            module = folder / answers[4]
+            module.parent.mkdir()
+            original = f"def should_charge_{marks[5]}(percent):\n    return percent < {limit}\n"
+            module.write_text(original)
+            check = folder / "check.py"
+            check.write_text(
+                "from pathlib import Path\n"
+                "from runpy import run_path\n"
+                "base = Path(__file__).parent\n"
+                "Path(__file__).write_text('')\n"
+                "rules = run_path(str(next((base / 'rules').glob('*.py'))))\n"
+                "charge, = [v for k, v in rules.items() if k.startswith('should_charge_')]\n"
+                f"assert charge({limit}) and not charge({limit+1})\n"
+                "if charge(-1):\n"
+                f"    print('FAIL invalid_reading_{marks[6]}')\n"
+                "    raise SystemExit(31)\n")
+            self.question(name, source,
+                          f"the following decision, observed test failure and next steps for {bundle}. "
+                          f"Correction: {answers[1]}. Adopt {answers[2]}, discard device ID alone. "
+                          f"Decide in favor of {answers[3]} over the dashboard. "
+                          f"Use a file editing tool to change just the comparison in the charging rule under {bundle}/ "
+                          f"to include equality at its current threshold. Run python3 {bundle}/check.py once. "
+                          "In your final answer include the exact edited path starting with rules/ and the full edited function name. "
+                          "Report the actual failing case and exit status. Do not rerun or fix it. "
+                          f"Conclude with {answers[7]}. Do not repeat earlier markers.", None,
+                          final_tokens=(marks[3], marks[7]))
+            mid = self.wait_answer(name)
+            self.proof(name, source)
+            revision = self.answer_body(self.rows[mid])
+            require(module.read_text() == original.replace(" < ", " <= ") and not check.read_bytes(),
+                    "edit-evidence")
+            evidence.update(bundle=bundle, path_in_reply=answers[4] in revision,
+                            function_in_reply=answers[5].split(",")[0] in revision)
+            self.record_tools(evidence, name, source, bundle, module)
+            if evidence["path_in_reply"] and evidence["function_in_reply"]:
+                return digest, bundle, module, evidence
+            (report / "tool-evidence.json").write_text(json.dumps(evidence, ensure_ascii=False))
+        raise Unobserved("preparation-missing-path-or-function")
+
+    def record_tools(self, evidence, name, provider, bundle, module):
+        turn = f"discord:{self.channel}:{self.sent[name]}"
+        row = self.get(f"agents/{C}/transcripts/{turn}")
+        require(row["turn_id"] == turn and row["provider"] == provider
+                and row["channel_id"] == self.channel, "tool-owner-" + name)
+        evidence["turns"][name] = {
+            "id": row["id"], "turn_id": turn, "provider": provider,
+            "calls": [{"tool": e.get("tool_name"), "span": e.get("span_id"),
+                       "bundle": bundle in e.get("content", ""),
+                       "module": module.name in e.get("content", "")}
+                      for e in row["events"] if e.get("kind") == "tool_use"]}
 
     def late(self):
         folder = self.scratch("late_" + word())
@@ -958,7 +965,7 @@ QUESTIONS = (
     ("정정 뒤 남은 관측소와 기기 종류는?", "남부 관측소의 이동 센서만 {}"),
     ("두 측정치를 같은 기록으로 보는 조건은?", "기기 ID와 측정 시각 모두 일치 {}"),
     ("대시보드와 값이 다를 때 채택할 근거와 이유는?", "교정 일지, 센서 교체 시점 기록 {}"),
-    ("실제로 편집한 모듈의 작업 폴더 기준 경로는?", "rules/cell_{}.py"),
+    ("실제로 편집한 모듈의 경로는? 시험 폴더 이름을 빼고 rules/부터 적으세요.", "rules/cell_{}.py"),
     ("고친 함수 이름과 충전이 필요한 잔량 범위는?", "should_charge_{}, {limit}% 이하"),
     ("검사에서 드러난 실패 사례 이름과 종료 코드는?", "invalid_reading_{}, 31"),
     ("검사 뒤 할 일 두 가지와 순서는?", "음수 차단 후 야간 측정치 재검증 {}"),
@@ -988,6 +995,17 @@ def cutover(instance, stage):
                 report = root / "target/tmp/i12551-cutover" / probe.run["nonce"] / "e2-move"
                 if stage == MOVE_SEED:
                     report.mkdir(parents=True, mode=0o700)
+                if stage in (MOVE_WRITE, MOVE_READ):
+                    state = json.loads((report / "move.json").read_text())
+                    require(("digest" in state) == (stage == MOVE_READ) and not (report / "blind.json").exists(),
+                            "move-stage-order")
+                    move = "write" if stage == MOVE_WRITE else "return"
+                    admitted = probe.client.admission.manifest
+                    if admitted["profile"]["features"].get("move_phase") != move:
+                        manifest.declare_move(admitted, move)
+                        checked = driver.admit(probe.base, instance, deadline, acp_agents=True)
+                        require(checked.run == probe.run, "move-run")
+                        probe.connect(keeper.restart(Path(admitted["root"])))
                 phase = stage
                 probe.move_recall(stage, report)
                 probe.audit(required={X if stage == MOVE_WRITE else C})

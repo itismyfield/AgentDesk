@@ -192,9 +192,8 @@ async fn foreign_store_health_requires_all_recorded_replies_to_be_delivered() {
         let config = serde_json::from_value(serde_json::json!({
             "server": {},
             "cluster": {"enabled": true, "instance_id": "old", "gateway_preferred_instance_id": "new"},
-            "agents": [{"id": "a", "name": "A", "channels": {
-                "claude": {"id": channel.to_string(), "runtime": "tui"}
-            }}],
+            "agents": [{"id": "a", "name": "A", "provider": "claude",
+                "channel": {"id": channel.to_string(), "runtime": "tui"}}],
             "tui_o": {"writer": {"channels": [channel], "all_tui": false}}
         })).unwrap();
         let halted = || {
@@ -214,7 +213,7 @@ async fn foreign_store_health_requires_all_recorded_replies_to_be_delivered() {
             history.finish(&mut replay).await;
         }
         let dir = root.join("o_store").join(channel.to_string());
-        let path = dir.join("agy-delivery/101.json");
+        let path = dir.join("agy-delivery/antigravity/101.json");
         let bytes = std::fs::read(&path).unwrap();
         assert!(!halted());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -229,7 +228,9 @@ async fn foreign_store_health_requires_all_recorded_replies_to_be_delivered() {
             }
             "torn" => std::fs::write(path, b"{").unwrap(),
             "pane" => std::fs::write(dir.join("ledger.jsonl"), b"{").unwrap(),
-            "unreadable" => std::fs::create_dir(dir.join("agy-delivery/103.json")).unwrap(),
+            "unreadable" => {
+                std::fs::create_dir(dir.join("agy-delivery/antigravity/103.json")).unwrap()
+            }
             _ => unreachable!(),
         }
         assert!(halted(), "{fault}");

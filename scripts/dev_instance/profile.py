@@ -14,7 +14,7 @@ ENV_FLAGS = {
 }
 CHANNEL_FLAG = "ADK_BUSY_INJECT_DISCORD_CHANNELS"
 FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}
-RUN_FEATURE_KEYS = {"routines", "claude_agent", "peer_agents", "project_goals"}
+RUN_FEATURE_KEYS = {"routines", "claude_agent", "peer_agents", "project_goals", "move_phase"}
 
 
 class Unevaluable(InstanceError):
@@ -74,6 +74,8 @@ def validate_profile(profile):
         raise InstanceError("invalid feature fields")
     if FEATURE_KEYS - set(features):
         raise Unevaluable("missing feature declarations")
+    if "move_phase" in features and features["move_phase"] not in ("write", "return"):
+        raise InstanceError("invalid move phase")
     agent = features.get("claude_agent", {})
     if (not isinstance(agent, dict) or agent.keys() - {"kind", "model", "role_file", "ask_permission"}
             or type(agent.get("ask_permission", False)) is not bool

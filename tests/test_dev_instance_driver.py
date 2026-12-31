@@ -63,6 +63,7 @@ class SwitchTests(unittest.TestCase):
         probe.get = mock.Mock()
         probe.selected = mock.Mock(return_value=switch.C)
         probe.idle = mock.Mock(return_value=True)
+        probe.mailbox = mock.Mock(return_value={})
         probe.select = mock.Mock()
         probe.session = mock.Mock(return_value=('original', 'key'))
         probe.sent = {'outside': '9'}
@@ -77,16 +78,17 @@ class SwitchTests(unittest.TestCase):
                 probe.move_recall(switch.MOVE_WRITE, report)
             current['discord_channel_id'] = '11'
             probe.get.return_value = {'agents': [current]}
+            self.quiz_replies(probe, report, ["complete"])
             probe.move_recall(switch.MOVE_WRITE, report)
             state = json.loads((report / 'move.json').read_text())
             self.assertEqual(state['outside'], 'discord:11:9')
-            self.assertIn(state['number'], probe.ask.call_args_list[-4].args[2])
-            pairs = [call.args[2] for call in probe.ask.call_args_list[-3:]]
-            self.assertNotIn(state['number'], ''.join(pairs))
+            self.assertIn(state['number'], probe.ask.call_args_list[-3].args[2])
+            self.assertEqual([c.args[0] for c in probe.ask.call_args_list], ['seed', 'outside', 'brief', 'pause'])
+            self.assertEqual(probe.question.call_count, 1)
             answers = json.loads((report / 'key.json').read_text())
             self.assertEqual(len(answers), 10)
-            for answer in answers:
-                self.assertEqual(sum(answer in p for p in pairs), 1)
+            self.assertTrue(answers[4].startswith("rules/"))
+            del probe.question
             current['discord_channel_id'] = '22'
             probe.get.return_value = {'agents': [current, *others]}
             with self.assertRaises(switch.Unobserved):
@@ -108,6 +110,48 @@ class SwitchTests(unittest.TestCase):
             self.assertEqual((report / 'blind.json').read_text(), graded)
             lookup = json.loads((report / 'lookup-only.json').read_text())
             self.assertTrue(lookup['observed_lookup'] and lookup['correct'])
+
+    def quiz_replies(self, probe, report, replies):
+        import subprocess
+        import sys
+        def edit(name, source, instruction, *args, **kwargs):
+            bundle = re.search(r"station_[a-f0-9]+", instruction)[0]
+            folder = report / "home/workspaces/claude" / bundle
+            module = next((folder / "rules").iterdir())
+            function = module.read_text().split("(")[0].split()[1]
+            module.write_text(module.read_text().replace(" < ", " <= "))
+            result = subprocess.run([sys.executable, str(folder / "check.py")], capture_output=True)
+            self.assertEqual(result.returncode, 31)
+            missing = replies.pop(0)
+            probe.rows[name] = ("" if missing == "path" else "rules/" + module.name) + (
+                "" if missing == "function" else " " + function)
+        (report / "home/workspaces/claude").mkdir(parents=True)
+        probe.client.admission.manifest = {"root": str(report)}
+        probe.question = mock.Mock(side_effect=edit)
+        probe.proof = mock.Mock()
+        probe.wait_answer = lambda name: name
+        probe.answer_body = lambda row: row
+        probe.record_tools = lambda ev, name, *_: ev["turns"].update({name: {}})
+
+    def test_quiz_replays_edit_once_and_blocks_incomplete_recall(self):
+        import tempfile
+        from tests import dev_instance_switch as switch
+        for missing, second in (("path", "complete"), ("function", "path")):
+            with tempfile.TemporaryDirectory() as directory, mock.patch.object(switch.Switch, "connect"):
+                report = Path(directory)
+                probe = switch.Switch("fixture")
+                probe.client = mock.Mock()
+                probe.select = probe.ask = probe.choose = probe.require_fresh = mock.Mock()
+                probe.recall_quiz, probe.session = mock.Mock(), mock.Mock()
+                self.quiz_replies(probe, report, [missing, second])
+                if second == "complete":
+                    probe.recall(switch.X, switch.C, report, switch.FRESH)
+                    probe.recall_quiz.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(switch.Unobserved, "preparation"):
+                        probe.recall(switch.X, switch.C, report, switch.FRESH)
+                    probe.recall_quiz.assert_not_called()
+                self.assertEqual(probe.question.call_count, 2)
 
     def test_recall_waits_for_the_final_answer_after_progress(self):
         for provider, prefix, gap in [('claude', '', '\n\n'), ('codex', 'S123 ', '')]:
@@ -403,6 +447,24 @@ class DriverTests(unittest.TestCase):
         driver, _, _ = self.modules()
         return driver.run(self.fixture.base,self.root.name,'claude',10,
                           identity_request=self.request, **kwargs)
+
+    def test_move_redeclares_both_catalogs_and_rejects_stale_bindings(self):
+        from scripts.dev_instance import manifest
+        current = self.manifest
+        destination, source = current["profile"]["channels"]
+        for phase, parent in (("write", source), ("return", destination)):
+            manifest.declare_move(current, phase)
+            current = manifest.validate(self.root.parent, self.root.name, {}, check_ports=False)
+            config = manifest.read_json(self.root / "config/agentdesk.yaml")
+            org = manifest.read_json(self.root / "config/org.yaml")
+            self.assertEqual({a["id"]: a["channel"]["id"] for a in config["agents"] if "channel" in a},
+                             {"claude": parent})
+            self.assertEqual(list(org["channels"]["by_id"]), [parent])
+            self.assertEqual(org["channels"]["by_id"][parent]["agent"], "claude")
+        config["agents"][0]["channel"]["id"] = source
+        fixture_json(self.root, "config/agentdesk.yaml", config)
+        with self.assertRaisesRegex(manifest.InstanceError, "explicit config"):
+            manifest.validate(self.root.parent, self.root.name, {}, check_ports=False)
 
     def test_channel_and_thread_inputs_forbid_tools_after_the_dispatch_line(self):
         parent = self.manifest['profile']['channels'][0]

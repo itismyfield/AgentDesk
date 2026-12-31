@@ -303,35 +303,43 @@ pub struct ClosedChannelPrompt {
     pub lookup_turn: String,
 }
 
-pub async fn fetch_closed_channel_prompt(
+pub async fn take_closed_channel_prompt(
     pool: &PgPool,
     agent: &str,
     target: &str,
     bound: &[String],
     limit: u64,
 ) -> Result<Option<ClosedChannelPrompt>> {
-    use crate::domain::human_input::{MIN_REAL_DISCORD_MESSAGE_ID, SYNTHETIC_KEY_BASE};
-
-    let latest = sqlx::query_scalar::<_, String>(
+    let Some((cutover, sources)) =
+        sqlx::query_as::<_, (chrono::DateTime<chrono::Utc>, Vec<String>)>(
+            "DELETE FROM kv_meta WHERE setting_name = 'i12551_handover' AND scope_key = $1
+         RETURNING (value::jsonb->>'moved_at')::timestamptz,
+                   ARRAY(SELECT jsonb_array_elements_text(value::jsonb->'sources'))",
+        )
+        .bind(format!("{target}:{agent}"))
+        .fetch_optional(pool)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let Some(channel_id) = sqlx::query_scalar::<_, String>(
         "SELECT t.channel_id FROM transcript_records t
-         WHERE t.agent_id = $1 AND t.channel_context AND t.channel_id ~ '^[1-9][0-9]*$'
+         WHERE t.agent_id = $1 AND t.channel_context AND t.created_at < $4
            AND BTRIM(t.user_message) <> '' AND BTRIM(t.assistant_message) <> ''
-           AND (t.channel_id = $2 OR t.channel_id <> ALL($3::text[]))
-           AND (t.channel_id <> $2 OR
-                substring(t.turn_id FROM ('^discord:' || $2 || ':([1-9][0-9]{0,18})$'))::numeric
-                    BETWEEN $4::bigint AND $5::bigint)
+           AND t.channel_id = ANY($2::text[]) AND t.channel_id <> ALL($3::text[])
+           AND NOT EXISTS (SELECT FROM transcript_records d
+                           WHERE d.agent_id = $1 AND d.channel_id = $5 AND d.channel_context AND d.created_at >= $4)
            AND NOT EXISTS (SELECT FROM turns WHERE turn_id = t.turn_id AND NULLIF(thread_id, '') IS NOT NULL)
            AND NOT EXISTS (SELECT FROM turns_archive WHERE turn_id = t.turn_id AND NULLIF(thread_id, '') IS NOT NULL)
-         ORDER BY t.created_at DESC, (t.channel_id = $2) DESC, t.id DESC LIMIT 1",
+         ORDER BY t.created_at DESC, t.id DESC LIMIT 1",
     )
     .bind(agent)
-    .bind(target)
+    .bind(sources)
     .bind(bound)
-    .bind(MIN_REAL_DISCORD_MESSAGE_ID as i64)
-    .bind((SYNTHETIC_KEY_BASE - 1) as i64)
+    .bind(cutover)
+    .bind(target)
     .fetch_optional(pool)
-    .await?;
-    let Some(channel_id) = latest.filter(|id| id != target) else {
+    .await? else {
         return Ok(None);
     };
     let (mut pairs, _, turn) = fetch_channel_context(
@@ -339,7 +347,7 @@ pub async fn fetch_closed_channel_prompt(
         &channel_id,
         limit.saturating_add(1),
         true,
-        Some((agent, target)),
+        Some((agent, target, cutover)),
     )
     .await?;
     if pairs.len() > limit as usize {
@@ -357,7 +365,7 @@ async fn fetch_channel_context(
     channel_id: &str,
     limit: u64,
     since_clear: bool,
-    moved: Option<(&str, &str)>,
+    moved: Option<(&str, &str, chrono::DateTime<chrono::Utc>)>,
 ) -> Result<(
     Vec<ChannelTranscriptPair>,
     Option<RecentContextBoundary>,
@@ -395,7 +403,7 @@ async fn fetch_channel_context(
                     transcript.created_at, transcript.id
              FROM transcript_records AS transcript
              WHERE transcript.channel_id = $1 AND transcript.channel_context
-               AND ($4::text IS NULL OR transcript.agent_id = $4)
+               AND ($4::text IS NULL OR (transcript.agent_id = $4 AND transcript.created_at < $6))
                AND NOT EXISTS (SELECT FROM channel_session_clear_boundaries d
                                WHERE d.channel_id = $5 AND d.cleared_at >= transcript.created_at)
                AND BTRIM(transcript.user_message) <> ''
@@ -418,6 +426,7 @@ async fn fetch_channel_context(
     .bind(since_clear)
     .bind(moved.map(|m| m.0))
     .bind(moved.map(|m| m.1))
+    .bind(moved.map(|m| m.2))
     .fetch_all(pool)
     .await
     .map_err(|error| anyhow!("recent channel prompt context lookup failed: {error}"))?;

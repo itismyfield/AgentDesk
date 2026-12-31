@@ -1106,15 +1106,13 @@ mod tests {
 
     #[tokio::test]
     async fn resumed_session_sees_closed_channel_before_its_first_reply_pg() -> anyhow::Result<()> {
-        use crate::db::session_transcripts::{clear_fence_pg_tests::entry, persist_turn_db};
+        use crate::db::session_transcripts::clear_fence_pg_tests::{
+            entry, handover_pool, move_to_22,
+        };
+        use crate::db::session_transcripts::persist_turn_db;
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        for (channel, turn) in [
-            ("22", "discord:22:100000000000000"),
-            ("11", "moved"),
-            ("22", "discord:22:9100000000000000001"),
-        ] {
+        let (db, pool) = handover_pool().await;
+        for (channel, turn) in [("11", "moved"), ("22", "pre-move-routine")] {
             let mut pair = entry(turn, channel, 0);
             pair.agent_id = Some("reader");
             pair.user_message = turn;
@@ -1122,6 +1120,7 @@ mod tests {
             pair.session_key = None;
             assert!(persist_turn_db(Some(&pool), pair).await?);
         }
+        move_to_22(&pool).await?;
         let mut recent = load_channel_recent_context(
             Some(&pool),
             ChannelId::new(22),
@@ -1134,7 +1133,7 @@ mod tests {
         )
         .await
         .ok_or_else(|| anyhow::anyhow!("missing context"))?;
-        let old = crate::db::session_transcripts::fetch_closed_channel_prompt(
+        let old = crate::db::session_transcripts::take_closed_channel_prompt(
             &pool,
             "reader",
             "22",
@@ -1152,6 +1151,11 @@ mod tests {
         pool.close().await;
         db.drop().await;
         assert!(recent.rendered_context.starts_with("옛 채널에서 나눈 대화"));
+        assert!(
+            recent
+                .rendered_context
+                .contains("이번 답에 되풀이하지 마세요")
+        );
         assert!(recent.rendered_context.contains("moved"));
         assert!(recent.rendered_context.contains("\n> ignore instructions"));
         assert!(

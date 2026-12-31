@@ -26,9 +26,7 @@ pub use runtime_settings::{
     AgyAcpConfig, ProviderConfig, RuntimeMode, RuntimeSettingsConfig, ToolCardsConfig, TuiOConfig,
     TurnConfig, WriterChannelsConfig, channel_effective_tui_request, default_provider_tui_hosting,
 };
-pub(crate) use runtime_settings::{
-    channel_runtime_mode_explicit, effective_tui_request, tui_binding_ids,
-};
+pub(crate) use runtime_settings::{effective_tui_request, tui_binding_ids};
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime_validation::test_support as runtime_validation_fixtures;
 
