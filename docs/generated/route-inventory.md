@@ -141,7 +141,7 @@
 | `GET` | `/api/project-timeline` | `projects::runs::timeline` | `src/server/routes/projects/runs.rs:154` | `src/server/routes/domains/runtime.rs:205` |
 | `GET` | `/api/projects` | `projects::list` | `src/server/routes/projects/mod.rs:307` | `src/server/routes/domains/admin.rs:59` |
 | `POST` | `/api/projects` | `projects::create` | `src/server/routes/projects/mod.rs:358` | `src/server/routes/domains/admin.rs:59` |
-| `POST` | `/api/projects/pipeline/options` | `projects::draft_options` | `src/server/routes/projects/mod.rs:513` | `src/server/routes/domains/admin.rs:75` |
+| `POST` | `/api/projects/pipeline/options` | `projects::draft_options` | `src/server/routes/projects/mod.rs:519` | `src/server/routes/domains/admin.rs:75` |
 | `GET` | `/api/projects/{id}` | `projects::get` | `src/server/routes/projects/mod.rs:331` | `src/server/routes/domains/admin.rs:65` |
 | `PATCH` | `/api/projects/{id}` | `projects::patch` | `src/server/routes/projects/mod.rs:405` | `src/server/routes/domains/admin.rs:65` |
 | `GET` | `/api/projects/{id}/evals` | `projects::runs::evaluated` | `src/server/routes/projects/runs.rs:131` | `src/server/routes/domains/admin.rs:117` |
@@ -156,12 +156,12 @@
 | `POST` | `/api/projects/{id}/items/{item}/repin` | `projects::items::repin` | `src/server/routes/projects/items.rs:209` | `src/server/routes/domains/admin.rs:109` |
 | `PUT` | `/api/projects/{id}/items/{item}/waiting` | `projects::items::hold` | `src/server/routes/projects/items.rs:129` | `src/server/routes/domains/admin.rs:121` |
 | `GET` | `/api/projects/{id}/pipeline` | `projects::pipeline` | `src/server/routes/projects/mod.rs:457` | `src/server/routes/domains/admin.rs:79` |
-| `PUT` | `/api/projects/{id}/pipeline` | `projects::save` | `src/server/routes/projects/mod.rs:562` | `src/server/routes/domains/admin.rs:79` |
-| `GET` | `/api/projects/{id}/pipeline/revisions` | `projects::revisions` | `src/server/routes/projects/mod.rs:533` | `src/server/routes/domains/admin.rs:85` |
-| `GET` | `/api/projects/{id}/pipeline/revisions/{revision}` | `projects::revision` | `src/server/routes/projects/mod.rs:541` | `src/server/routes/domains/admin.rs:89` |
-| `POST` | `/api/projects/{id}/resume` | `projects::resume` | `src/server/routes/projects/mod.rs:628` | `src/server/routes/domains/admin.rs:127` |
+| `PUT` | `/api/projects/{id}/pipeline` | `projects::save` | `src/server/routes/projects/mod.rs:568` | `src/server/routes/domains/admin.rs:79` |
+| `GET` | `/api/projects/{id}/pipeline/revisions` | `projects::revisions` | `src/server/routes/projects/mod.rs:539` | `src/server/routes/domains/admin.rs:85` |
+| `GET` | `/api/projects/{id}/pipeline/revisions/{revision}` | `projects::revision` | `src/server/routes/projects/mod.rs:547` | `src/server/routes/domains/admin.rs:89` |
+| `POST` | `/api/projects/{id}/resume` | `projects::resume` | `src/server/routes/projects/mod.rs:634` | `src/server/routes/domains/admin.rs:127` |
 | `GET` | `/api/projects/{id}/status` | `projects::status` | `src/server/routes/projects/mod.rs:335` | `src/server/routes/domains/admin.rs:71` |
-| `POST` | `/api/projects/{id}/stop` | `projects::stop` | `src/server/routes/projects/mod.rs:601` | `src/server/routes/domains/admin.rs:126` |
+| `POST` | `/api/projects/{id}/stop` | `projects::stop` | `src/server/routes/projects/mod.rs:607` | `src/server/routes/domains/admin.rs:126` |
 | `POST` | `/api/projects/{id}/sync` | `projects::sync` | `src/server/routes/projects/mod.rs:340` | `src/server/routes/domains/admin.rs:125` |
 | `GET` | `/api/prompt-manifest/retention` | `prompt_manifest_retention::get_retention_status` | `src/server/routes/prompt_manifest_retention.rs:7` | `src/server/routes/domains/ops.rs:26` |
 | `GET` | `/api/provider-auth-profiles` | `provider_auth_profiles::list_provider_auth_profiles` | `src/server/routes/provider_auth_profiles.rs:49` | `src/server/routes/domains/integrations.rs:22` |

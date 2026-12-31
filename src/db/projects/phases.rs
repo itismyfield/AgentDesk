@@ -49,6 +49,27 @@ macro_rules! tool_missing {
 }
 pub(crate) use tool_missing;
 
+macro_rules! overdue_stop {
+    ($project:literal) => {
+        concat!("EXISTS (SELECT FROM project_events e WHERE e.project_id=", $project, " AND e.kind='project_stopping'
+             AND e.created_at < now() - interval '10 minutes'
+             AND NOT EXISTS (SELECT FROM project_events closer WHERE closer.project_id=e.project_id
+                 AND closer.seq>e.seq AND closer.kind IN ('project_stopped','project_resumed')))")
+    };
+}
+pub(super) use overdue_stop;
+
+macro_rules! stop_line {
+    () => {
+        "CASE WHEN r.evidence->'node_offline'='true' THEN
+                COALESCE(NULLIF(node.hostname,''),node.instance_id,r.node_id,r.evidence->>'waiting_node','담당 컴퓨터') ||
+                ' 꺼져 있음 · ' || stage.name || ' 단계의 응답을 기다려요'
+              WHEN r.state='unknown' THEN stage.name || ' 단계의 실행이 끝났는지 확인하지 못했어요'
+              ELSE stage.name || ' 단계가 끝나기를 기다려요' END"
+    };
+}
+pub(super) use stop_line;
+
 macro_rules! listed {
     ($labels:literal, $rest:literal) => {
         concat!(
@@ -81,7 +102,9 @@ macro_rules! listed {
                          WHEN c.reason = 'agent_runs_full' THEN 'seat'
                          ELSE c.reason
                      END AS pause,
-                     CASE WHEN c.reason IS NOT NULL THEN jsonb_build_object(
+                     CASE WHEN run.stop_wait IS NOT NULL THEN jsonb_build_object(
+                         'reason',COALESCE(c.reason,'stopped'),'stage',run.stage_id,'text',run.stop_wait)
+                         WHEN c.reason IS NOT NULL THEN jsonb_build_object(
                          'reason', c.reason, 'stage', c.stage, 'text', CASE c.reason
                              WHEN 'user_reply' THEN COALESCE(run.prompt, '사용자의 답변을 기다려요')
                              WHEN 'result' THEN CASE run.tool WHEN 'ci_status' THEN '시험' ELSE COALESCE((
@@ -95,8 +118,8 @@ macro_rules! listed {
                              WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
                              WHEN 'needs' THEN (c.labels->>c.reason) || COALESCE(' · ' || needs.names, '')
                              WHEN 'repo_unmapped' THEN COALESCE(run.repo_error, c.labels->>c.reason)
-                             WHEN 'no_node' THEN concat_ws(' · ', run.tool_missing, c.labels->>c.reason)
-                             WHEN 'unknown' THEN '실행이 살아 있는지 확인하지 못했어요'
+                             WHEN 'no_node' THEN COALESCE(run.offline_wait, concat_ws(' · ', run.tool_missing, c.labels->>c.reason))
+                             WHEN 'unknown' THEN COALESCE(run.offline_wait, '실행이 살아 있는지 확인하지 못했어요')
                              ELSE COALESCE(c.labels->>c.reason, '이어서 할 차례를 기다려요') END) END AS pending
                  FROM project_items i JOIN projects p ON p.id = i.project_id
                  LEFT JOIN approvals a ON a.item_uid = i.uid
@@ -104,6 +127,12 @@ macro_rules! listed {
                  LEFT JOIN LATERAL (
                      SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
                          ", $crate::db::projects::phases::tool_missing!(), " AS tool_missing,
+                         CASE WHEN p.control='stopping' AND ", $crate::db::projects::phases::overdue_stop!("p.id"), "
+                             THEN ", $crate::db::projects::phases::stop_line!(), " END AS stop_wait,
+                         CASE WHEN r.evidence->'node_offline' = 'true' THEN
+                             COALESCE(NULLIF(node.hostname, ''), node.instance_id, r.node_id, r.evidence->>'waiting_node', '담당 컴퓨터') || ' 꺼져 있음 · ' ||
+                             stage.name || ' 단계'
+                         END AS offline_wait,
                          ' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
                              AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"') || '부터 멈췄어요 · ' || d.why AS delay,
                          max(COALESCE(r.started_at, r.reserved_at))
@@ -126,24 +155,29 @@ macro_rules! listed {
                              ORDER BY stage.is_review DESC, r.reserved_at, r.stage_id, r.instance_key
                              ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS phases
                      FROM stage_runs r
+                     LEFT JOIN worker_nodes node ON r.evidence->'node_offline' = 'true'
+                         AND node.instance_id=COALESCE(r.node_id,r.evidence->>'waiting_node')
                      LEFT JOIN LATERAL (
                          SELECT card->'prompt'->>'waiting' AS prompt,
                              CASE WHEN card->>'guild' ~ '^[1-9][0-9]*$' AND card->>'channel' ~ '^[1-9][0-9]*$'
                                   THEN 'https://discord.com/channels/' || (card->>'guild') || '/' ||
                                        (card->>'channel') || '/' || (card->>'message') END AS choice_url
                          FROM (", $crate::db::projects::phases::open_choice!(), ") choice) q ON true
-                     CROSS JOIN LATERAL (SELECT r.stage_id IN ('review','design_review') AS is_review) stage
+                     CROSS JOIN LATERAL (SELECT r.stage_id IN ('review','design_review') AS is_review,
+                         COALESCE((SELECT s->>'name' FROM project_pipeline_revisions v,
+                             jsonb_array_elements(v.definition->'stages') s
+                             WHERE v.id=r.pipeline_revision_id AND s->>'id'=r.stage_id),r.stage_id) AS name) stage
                      CROSS JOIN LATERAL (SELECT COALESCE(r.evidence->>'recheck_block', CASE
                          WHEN r.check_after IS NULL AND r.evidence->>'recheck_at' IS NOT NULL AND r.evidence->>'error_at' IS NOT NULL
                          THEN '에이전트를 다시 부르지 못했어요' END) AS why) d
                      CROSS JOIN LATERAL (SELECT CASE
                          WHEN r.state = 'unknown' THEN 'unknown'
                          WHEN q.prompt IS NOT NULL THEN 'user_reply'
+                         WHEN r.evidence->'node_offline' = 'true' THEN 'no_node'
                          WHEN d.why IS NOT NULL THEN 'result'
                          WHEN r.verdict->'report'->>'status' = 'pending'
                               AND r.verdict->'report'->>'reason' ~* ", $crate::db::projects::phases::person_wait_pattern!(), "
                              THEN 'user_reply'
-                         WHEN r.evidence->'node_offline' = 'true' THEN 'no_node'
                          WHEN r.state = 'reserved' AND r.evidence->'paused_build' = 'true' THEN 'paused_build_nodes'
                          WHEN r.state IN ('reserved','consumed') AND r.executor->>'type' = 'agent'
                               AND r.evidence->>'error' IS NOT NULL AND r.evidence->>'error_at' IS NULL

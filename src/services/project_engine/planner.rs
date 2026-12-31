@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Error, Result};
 use chrono::{DateTime, Utc};
 use futures::{Stream, StreamExt, stream};
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::tool::{Runner, pause_restricted};
@@ -22,11 +22,13 @@ use crate::domain::pipeline::{
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
-use crate::services::org_schema::project_accounts_enabled;
+use crate::services::org_schema::{project_account, project_accounts_enabled};
 use crate::services::provider_usage::{policy, snapshots::refresh_provider_pressure_from_db};
+use crate::services::routines::provider_choice::ProviderRouteError;
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
 pub(crate) const PROJECT_STOP: &str = "project stopped";
+type ChannelProfiles = Result<Option<Vec<String>>, W>;
 type CloseRefusals = BTreeMap<(String, i64, String), String>;
 pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
      JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
@@ -44,6 +46,10 @@ struct Room {
     reviews: usize,
     open: Vec<Run>,
     trusted: BTreeSet<String>,
+    routes: BTreeMap<(String, String), ChannelProfiles>,
+    credentials: BTreeMap<(String, String), Result<BTreeSet<String>, W>>,
+    project_accounts: BTreeMap<bool, Result<(), W>>,
+    leader: String,
     danger: Option<u64>,
     paused: Vec<String>,
     resting: BTreeSet<Uuid>,
@@ -197,7 +203,7 @@ impl Room {
             return Err(W::ProviderPaused);
         }
         let (routed, makes) = stage.unwrap_or_default();
-        if stage.is_some() && name == "claude" && project_accounts_enabled() {
+        if stage.is_some() && name == "claude" && !self.project_accounts.is_empty() {
             return Ok(());
         }
         let now = Utc::now().timestamp();
@@ -243,6 +249,7 @@ impl Room {
         if asked.is_none() && judged.is_some_and(|key| !self.trusted.contains(&key)) {
             return Err(W::JudgeNotEvaluated);
         }
+        self.login(open, by, makes)?;
         self.provider(&by.provider, Some((code, makes)))?;
         let taken = self.open.iter().filter(|run| !self.parked(run));
         let threads = taken
@@ -252,6 +259,38 @@ impl Room {
             return Err(W::AgentRunsFull);
         }
         Ok(taken.filter(|run| run.agent() == Some(by)).count())
+    }
+
+    fn login(&self, open: &Open, by: &Candidate, makes: bool) -> Result<bool, W> {
+        let (agent, provider) = by.subject();
+        let profiles = self
+            .routes
+            .get(&(agent.into(), provider.into()))
+            .ok_or(W::NoCandidate)?
+            .as_ref()
+            .map_err(|why| *why)?;
+        let node = open
+            .workspace()
+            .and_then(|ws| ws.nodes.first())
+            .map(String::as_str)
+            .filter(|node| *node != agent::THREADS)
+            .unwrap_or(&self.leader);
+        if provider == "claude"
+            && node == self.leader
+            && let Some(ready) = self.project_accounts.get(&makes)
+        {
+            (*ready)?;
+        } else if let Some(evidence) = self.credentials.get(&(node.into(), provider.into())) {
+            let found = evidence.as_ref().map_err(|why| *why)?;
+            if profiles.as_ref().map_or(!found.contains("default"), |ids| {
+                ids.iter().all(|id| !found.contains(id))
+            }) {
+                return Err(W::ProviderLogin);
+            }
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
     }
 }
 
@@ -327,9 +366,9 @@ impl Engine {
         }
         runs::name_models(&self.pool).await?;
         let opened = runs::live(&self.pool, &config.workspaces).await?;
-        let (offline, online) = self.nodes(config).await?;
+        let (offline, online, nodes) = self.nodes(config).await?;
         decision::close_ended(&self.pool).await?;
-        let mut room = self.room(config, &opened, online).await?;
+        let mut room = self.room(config, &opened, online, nodes).await?;
         let mut next = None;
         for reviews in [false, true] {
             if reviews {
@@ -433,7 +472,10 @@ impl Engine {
         Ok(())
     }
 
-    async fn nodes(&self, config: &Config) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+    async fn nodes(
+        &self,
+        config: &Config,
+    ) -> Result<(BTreeSet<String>, BTreeSet<String>, Vec<Value>)> {
         let ttl = config.cluster.lease_ttl_secs;
         let nodes = list_worker_nodes(&self.pool, ttl).await;
         let nodes = nodes.map_err(Error::msg)?;
@@ -450,7 +492,7 @@ impl Engine {
         } else {
             BTreeSet::from([self.node.clone()])
         };
-        Ok((of("offline"), online))
+        Ok((of("offline"), online, nodes))
     }
 
     async fn room(
@@ -458,9 +500,11 @@ impl Engine {
         config: &Config,
         opened: &[Open],
         online: BTreeSet<String>,
+        nodes: Vec<Value>,
     ) -> Result<Room> {
         let rule = &config.projects.judge_eval;
         let mut room = Room {
+            leader: self.node.clone(),
             online,
             danger: policy::effective_danger_pct_pg(&self.pool).await,
             paused: config.projects.paused_providers.clone(),
@@ -474,11 +518,148 @@ impl Engine {
             ..Room::default()
         };
         for open in opened {
+            if open.project.live() || open.item.eval.is_some() {
+                for by in open.case.definition.roles.values().flatten() {
+                    let (agent, provider) = by.subject();
+                    let key = (agent.to_owned(), provider.to_owned());
+                    if let std::collections::btree_map::Entry::Vacant(route) =
+                        room.routes.entry(key)
+                    {
+                        let result = agent::parent_of(&self.pool, agent, Some(provider)).await;
+                        let ready = result
+                            .map(|(_, parent)| {
+                                std::num::NonZeroU64::new(parent)
+                                    .and_then(self.agent_ports.channel_profiles)
+                                    .filter(|(kind, _)| kind.as_str() == provider)
+                                    .map(|(_, ids)| ids)
+                            })
+                            .map_err(|err| match err.downcast_ref::<ProviderRouteError>() {
+                                Some(ProviderRouteError::Database(_)) => W::RetryAfter,
+                                _ => W::NoCandidate,
+                            });
+                        route.insert(ready);
+                    }
+                }
+            }
             let active = open.case.runs.iter().filter(|run| run.open());
             room.add(config, open, active.cloned());
         }
+        for mut node in nodes
+            .into_iter()
+            .filter(|n| !room.routes.is_empty() && n["status"] == "online")
+        {
+            crate::services::cluster::readiness::attach_diagnostics(&mut node, |_, _| None);
+            let Some(providers) = node["provider_readiness"]["providers"].as_object() else {
+                continue;
+            };
+            let Some(id) = node["instance_id"].as_str() else {
+                continue;
+            };
+            for (provider, check) in providers {
+                let evidence = &node["capabilities"]["execution_readiness"]["providers"][provider];
+                let ready = if check["cli_usable"] == false || evidence["failure"].is_string() {
+                    Err(W::RetryAfter)
+                } else if check["credential_present"].is_boolean()
+                    && let Some(profiles) = evidence["credential_profiles"].as_object()
+                {
+                    Ok(profiles
+                        .iter()
+                        .filter(|(_, found)| **found == true)
+                        .map(|(id, _)| id.clone())
+                        .collect())
+                } else {
+                    continue;
+                };
+                room.credentials
+                    .insert((id.into(), provider.clone()), ready);
+            }
+        }
+        if room.routes.keys().any(|(_, provider)| provider == "claude")
+            && project_accounts_enabled()
+        {
+            for makes in [false, true] {
+                let ready = project_account("claude", None, makes, room.danger)
+                    .await
+                    .map(|_| ())
+                    .map_err(|(_, reason)| reason);
+                room.project_accounts.insert(makes, ready);
+            }
+        }
+        if let Err(error) = self.login_notices(&room, opened).await {
+            tracing::warn!(%error, "project login recovery not saved");
+        }
         room.cap(opened);
         Ok(room)
+    }
+
+    async fn login_notices(&self, room: &Room, opened: &[Open]) -> sqlx::Result<()> {
+        let mut logins = BTreeMap::new();
+        for open in opened
+            .iter()
+            .filter(|o| o.project.live() || o.item.eval.is_some())
+        {
+            let initial = (&open.project, None, None);
+            for run in &open.case.runs {
+                let Some(by) = run.agent() else { continue };
+                let failed = run.provider_wait() == Some(W::ProviderLogin);
+                let at = match (failed, run.started_at) {
+                    (true, _) => run.settled_at.unwrap_or(run.reserved_at),
+                    (false, Some(started)) => started,
+                    _ => continue,
+                };
+                let key = (&open.project.id, &by.provider);
+                let (_, _, latest) = logins.entry(key).or_insert(initial);
+                if latest.is_none_or(|(seen, _)| at > seen) {
+                    *latest = Some((at, failed.then_some(by)));
+                }
+            }
+            let pipeline = &open.case.definition;
+            for (role, candidates) in &pipeline.roles {
+                let makes = pipeline
+                    .stages
+                    .iter()
+                    .any(|stage| stage.role() == Some(role.as_str()) && stage.judges().is_none());
+                for by in candidates {
+                    let key = (&open.project.id, &by.provider);
+                    let missing = match room.login(open, by, makes) {
+                        Err(W::ProviderLogin) => Some(by),
+                        Ok(true) | Err(W::ProviderLimited) => None,
+                        _ => continue,
+                    };
+                    let (_, candidate, _) = logins.entry(key).or_insert(initial);
+                    *candidate = candidate.or(missing);
+                }
+            }
+        }
+        let mut recovered = Vec::new();
+        for ((id, provider), (project, candidate, latest)) in logins {
+            let key = format!("project:{id}:login:{provider}");
+            if let Some(by) = candidate.or(latest.and_then(|(_, failed)| failed)) {
+                if let Err(error) = self.tell_login(project, by, &key).await {
+                    tracing::warn!(%error, "project login notice failed");
+                }
+            } else {
+                recovered.push(key);
+            }
+        }
+        crate::db::message_outbox::release_dedupe_keys(&self.pool, &recovered).await
+    }
+
+    async fn tell_login(&self, project: &Project, by: &Candidate, key: &str) -> Result<()> {
+        let (agent, provider) = by.subject();
+        let (_, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
+        let name = &project.name;
+        let guide = W::ProviderLogin.label();
+        let message = OutboxMessage {
+            target: &format!("channel:{channel}"),
+            content: &format!("{name} 프로젝트에서 {provider}에 {guide}"),
+            bot: UtilityBotRole::Notify.alias(),
+            source: "system",
+            reason_code: Some("project_login"),
+            session_key: Some(key),
+        };
+        crate::db::message_outbox::send_once(&self.pool, message, key).await?;
+        Ok(())
     }
 
     async fn tend(
@@ -507,16 +688,38 @@ impl Engine {
             .node_id
             .as_deref()
             .filter(|node| *node != agent::THREADS && run.agent().is_some());
-        let lost = worker.is_some_and(|node| !room.online.contains(node));
-        if lost != (run.evidence["node_offline"] == true) {
+        let wanted = if run.state == State::Reserved && run.node_id.is_none() {
+            open.workspace().and_then(|ws| {
+                if run.agent().is_some() || ws.nodes.iter().all(|node| !room.online.contains(node))
+                {
+                    ws.nodes.first().map(String::as_str)
+                } else {
+                    None
+                }
+            })
+        } else {
+            worker
+        };
+        let waiting = wanted
+            .filter(|node| *node != agent::THREADS && !room.online.contains(*node))
+            .or_else(|| {
+                run.node_id
+                    .as_deref()
+                    .filter(|node| offline.contains(*node))
+            });
+        let lost = waiting.is_some();
+        if lost != (run.evidence["node_offline"] == true)
+            || waiting != run.evidence["waiting_node"].as_str()
+        {
             super::mark(&self.pool, config, run, |r, _| {
-                if r.node_id == run.node_id {
+                if r.node_id == run.node_id && r.state == run.state {
                     r.evidence["node_offline"] = json!(lost);
+                    r.evidence["waiting_node"] = json!(waiting);
                 }
             })
             .await?;
         }
-        if lost {
+        if worker.is_some() && lost {
             if agent::overdue(open, run) {
                 return self
                     .stalled(config, run, "실행 노드가 오프라인이에요")
@@ -651,11 +854,6 @@ impl Engine {
                 return false;
             }
         };
-        for wait in plan.waiting.iter().filter(|w| w.reason == W::ProviderLogin) {
-            if let Err(error) = self.tell_login(config, open, &wait.stage, &wait.key).await {
-                tracing::warn!(%error, "project login notice failed");
-            }
-        }
         for id in &plan.cancel {
             let mut runs = open
                 .case

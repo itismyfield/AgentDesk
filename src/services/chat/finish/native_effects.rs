@@ -326,8 +326,10 @@ impl NativeEffectPorts<'_> {
             .await?;
         let mut failure = None;
         for (_, items) in inputs {
-            if claim.capture().reason != EffectReason::Unanswered
-                && !items.iter().any(|item| item.resumed_from.is_some())
+            if !matches!(
+                claim.capture().reason,
+                EffectReason::Unanswered | EffectReason::Unconfirmed
+            ) && !items.iter().any(|item| item.resumed_from.is_some())
             {
                 continue;
             }
@@ -338,7 +340,12 @@ impl NativeEffectPorts<'_> {
                 });
                 if let Err(error) = self
                     .shared
-                    .unanswered_input_notice(channel, message, item.cloned())
+                    .unanswered_input_notice(
+                        channel,
+                        message,
+                        item.cloned(),
+                        claim.capture().reason == EffectReason::Unconfirmed,
+                    )
                     .await
                 {
                     failure.get_or_insert(error);
@@ -440,9 +447,11 @@ impl NativeEffectPorts<'_> {
             let closing = matches!(step, EffectStep::ReleaseLease | EffectStep::ObserveAck);
             let pending = if closing
                 && !cleared
-                && (claim.capture().reason == EffectReason::Unanswered
-                    || claim.outcome().disposition == Disposition::Cancelled
-                        && claim.episode().is_some())
+                && (matches!(
+                    claim.capture().reason,
+                    EffectReason::Unanswered | EffectReason::Unconfirmed
+                ) || claim.outcome().disposition == Disposition::Cancelled
+                    && claim.episode().is_some())
                 && !ops_episode(claim.episode())
             {
                 Box::pin(self.notify_unanswered(&claim, &original)).await?
