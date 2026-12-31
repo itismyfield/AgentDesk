@@ -2123,16 +2123,21 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    pub fn restart_keyed(&self, id: &AttemptId) -> Option<&Attribution> {
+    pub fn unreceived_keyed(&self, id: &AttemptId) -> Option<&Attribution> {
         let state = self.settlement();
         let input = state.attempt(id)?;
         let attr = input.live()?;
-        (attr.planned_epoch < state.epoch()
-            && matches!(input.phase, AttemptPhase::Keyed { .. })
+        (matches!(input.phase, AttemptPhase::Keyed { .. })
             && attr.receipts.is_empty()
             && attr.absorbed_membership.is_none()
             && !state.control_holds_input(id, input))
         .then_some(attr)
+    }
+
+    #[cfg(unix)]
+    pub fn restart_keyed(&self, id: &AttemptId) -> Option<&Attribution> {
+        self.unreceived_keyed(id)
+            .filter(|attr| attr.planned_epoch < self.settlement().epoch())
     }
 
     #[cfg(unix)]

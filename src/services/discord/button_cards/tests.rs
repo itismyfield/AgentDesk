@@ -3810,7 +3810,7 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
             source.offset,
             hex::encode(Sha256::digest(&prior)),
         );
-        test_clock::pin(channel, 39_999);
+        test_clock::pin(channel, 10_000);
         native_poll(&mut capture, &shared).await;
         assert_eq!(f.mock.lock().unwrap().sent.len(), 1);
         if screen.is_empty() {

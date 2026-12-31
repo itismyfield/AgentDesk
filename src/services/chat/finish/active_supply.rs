@@ -1406,19 +1406,14 @@ impl Port {
             return Ok(false);
         }
         let mut store = owner.lock().await;
-        let state = store.settlement();
-        let Some(input) = state.attempt(id) else {
+        let Some(attr) = store.unreceived_keyed(id).filter(|a| a.can_offer_resend()) else {
             return Ok(false);
         };
-        if !matches!(input.phase, AttemptPhase::Keyed { .. })
-            || state.native_control_result(id).is_some()
+        if store.settlement().native_control_result(id).is_some()
             || store.native_ticket(id).as_ref() != Some(ticket)
         {
             return Ok(false);
         }
-        let Some(attr) = input.attribution.as_ref().filter(|a| a.can_offer_resend()) else {
-            return Ok(false);
-        };
         let hash = attr.frame_class_hash.clone();
         let source = source.clone();
         if store
