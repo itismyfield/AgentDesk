@@ -465,7 +465,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/domain/pipeline/plan.rs`
 - `src/domain/tool_summary.rs`
 - `src/receipt.rs`
-- `src/server/routes/agents.rs`
 - `src/server/routes/desktop_handoff/mod.rs`
 - `src/services/agents/delegation.rs`
 - `src/services/agy_acp/relay/output.rs`

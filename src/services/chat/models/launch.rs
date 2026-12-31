@@ -214,8 +214,9 @@ pub async fn auto_assignment_defaults(
     pool: Option<&sqlx::PgPool>,
     channel_id: ChannelId,
     provider: &ProviderKind,
+    discord_human: bool,
 ) -> anyhow::Result<Option<(Option<String>, Option<String>)>> {
-    let Some(pool) = pool else {
+    let Some(pool) = pool.filter(|_| discord_human) else {
         return Ok(None);
     };
     let Some(assignment) =

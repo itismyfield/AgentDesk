@@ -124,58 +124,33 @@ pub struct StatusSummary {
     pub environment: String,
 }
 
-fn auto_selection_reason(reason: &str) -> &'static str {
-    match reason {
-        "selected:하" => "난이도 하에 맞게 골랐어요.",
-        "selected:중" => "난이도 중에 맞게 골랐어요.",
-        "selected:상" => "난이도 상에 맞게 골랐어요.",
-        "selected:극상" => "난이도 극상에 맞게 골랐어요.",
-        "selected" => "난이도와 사용 가능한 모델에 맞게 골랐어요.",
-        "unavailable" => "판정을 사용할 수 없어 평소 모델로 시작했어요.",
-        "deadline" | "expired" => "판정 시간이 지나 평소 모델로 시작했어요.",
-        "no_candidates" => "사용 가능한 후보가 없어 평소 모델로 시작했어요.",
-        "no_decision" => "판정 답이 없어 평소 모델로 시작했어요.",
-        "no_assignment" => "배정 규칙의 답이 없어 평소 모델로 시작했어요.",
-        _ => "선택 이유를 확인하지 못했어요.",
-    }
-}
-
-async fn model_selection_status(pool: Option<&sqlx::PgPool>, channel: ChannelId) -> String {
-    let Some(pool) = pool else {
-        return "모델 선택 방식 · 수동".into();
+fn auto_selection_line(choice: crate::db::agents::ChannelAssignment) -> String {
+    let reason = match choice.reason.as_str() {
+        "selected:하" => "난이도 하",
+        "selected:중" => "난이도 중",
+        "selected:상" => "난이도 상",
+        "selected:극상" => "난이도 극상",
+        "selected" => "난이도와 가용 모델 기준",
+        "unavailable" => "판정 불가로 평소 모델 사용",
+        "deadline" | "expired" => "시간 초과로 평소 모델 사용",
+        "no_candidates" => "사용 가능한 후보가 없어 평소 모델 사용",
+        "no_decision" => "판정 응답이 없어 평소 모델 사용",
+        "no_assignment" => "배정 응답이 없어 평소 모델 사용",
+        _ => "선택 이유 확인 불가",
     };
-    let parent = crate::services::chat::session_runtime::known_thread_parent(channel)
-        .unwrap_or(channel.get());
-    let Ok((enabled, assignment)) =
-        crate::db::agents::auto_channel_status(pool, channel.get(), parent).await
-    else {
-        return "모델 선택 방식 · 확인 불가".into();
+    let display = |value: &str| {
+        if value.trim().is_empty() || value.eq_ignore_ascii_case("default") {
+            "기본값".to_owned()
+        } else {
+            truncate_chars(&value.replace(['\n', '\r'], " "), 50)
+        }
     };
-    let mode = match (enabled, assignment.is_some()) {
-        (true, _) => "오토",
-        (false, true) => "수동 (다음 새 대화부터)",
-        (false, false) => "수동",
-    };
-    let mut text = format!("모델 선택 방식 · {mode}");
-    if let Some(assignment) = assignment {
-        let display = |value: &str| {
-            if value.trim().is_empty() || value.eq_ignore_ascii_case("default") {
-                "기본값".to_owned()
-            } else {
-                truncate_chars(value, 50)
-            }
-        };
-        text.push_str(&format!(
-            "\n오토 선택 · {} {} · {}\n고른 이유 · {}",
-            assignment.provider.display_name(),
-            display(&assignment.model),
-            display(&assignment.effort),
-            auto_selection_reason(&assignment.reason),
-        ));
-    } else if enabled {
-        text.push_str(" · 확정된 오토 선택 없음");
-    }
-    text
+    format!(
+        "오토 · {} · {} · 추론 강도 {} · {reason}",
+        choice.provider.display_name(),
+        display(&choice.model),
+        display(&choice.effort)
+    )
 }
 
 pub async fn build_status_report(
@@ -298,13 +273,23 @@ pub async fn build_status_report(
     } else {
         missing.into()
     };
-    let selection = model_selection_status(shared.pg_pool.as_ref(), channel_id).await;
-    let environment = format!(
-        "AI {} {}\n작업 폴더 {}\n{selection}",
-        provider.display_name(),
-        truncate_chars(&format!("{display}{effort}"), 50),
-        truncate_chars(folder, 36)
-    );
+    let selection = match shared.pg_pool.as_ref() {
+        Some(pool) => crate::db::agents::auto_channel_assignment(pool, channel_id.get())
+            .await
+            .ok()
+            .flatten()
+            .map(auto_selection_line),
+        None => None,
+    };
+    let summary_ai = selection.clone().unwrap_or_else(|| {
+        format!(
+            "AI {} {}",
+            provider.display_name(),
+            truncate_chars(&format!("{display}{effort}"), 50)
+        )
+    });
+    let detail_ai = selection.unwrap_or_else(|| format!("AI: {model}{effort}"));
+    let environment = format!("{summary_ai}\n작업 폴더 {}", truncate_chars(folder, 36));
     let details = super::session_details::build_session_details(
         tmux_name,
         cwd.as_deref(),
@@ -334,7 +319,7 @@ pub async fn build_status_report(
         .then(|| format!("\n- pane: `{pane}`"))
         .unwrap_or_default();
     let full = format!(
-        "**채널 상태 상세**\n- AI: {model}{effort}\n- 실행 컴퓨터: {computer}{duration}
+        "**채널 상태 상세**\n- {detail_ai}\n- 실행 컴퓨터: {computer}{duration}
 - provider: `{provider_id}`
 - 실행 노드: `{node}`
 - namespace: `{provider_id}/{}`
@@ -345,7 +330,6 @@ pub async fn build_status_report(
 - owner: {owner}
 - queue: interventions `{}`, uploads `{}`
 - history: items `{}`, cleared `{cleared}`
-{selection}
 ",
         shared.token_hash,
         count(queued_count),
@@ -463,4 +447,31 @@ fn restored(items: Vec<crate::services::turn_orchestrator::PendingQueueItem>) ->
         .into_iter()
         .map(|item| pending_queue_item_to_intervention(item, wall, now))
         .collect()
+}
+
+#[cfg(test)]
+mod auto_status_tests {
+    use super::*;
+
+    #[test]
+    fn selection_and_reason_share_one_line() {
+        let mut choice = crate::db::agents::ChannelAssignment {
+            provider: ProviderKind::Claude,
+            model: "sonnet".into(),
+            effort: "low".into(),
+            reason: "selected:중".into(),
+        };
+        assert_eq!(
+            auto_selection_line(choice.clone()),
+            format!(
+                "오토 · {} · sonnet · 추론 강도 low · 난이도 중",
+                choice.provider.display_name()
+            )
+        );
+        choice.reason = "deadline".into();
+        choice.effort = "default".into();
+        let fallback = auto_selection_line(choice);
+        assert_eq!(fallback.lines().count(), 1);
+        assert!(fallback.contains("추론 강도 기본값 · 시간 초과로 평소 모델 사용"));
+    }
 }

@@ -503,10 +503,10 @@ pub(super) async fn resolve_automatic_input(
             usual: &selected.provider,
             agent: &binding.role_id,
             text: if is_forwarded(message) { "" } else { text },
-            actor: Some(user),
-            message_id: Some(message.id.get()),
+            actor: user,
+            message_id: message.id.get(),
             same_provider_only: required,
-            receiver_epoch: Some((receiver.shared.receiver_gate.as_ref(), epoch)),
+            receiver_epoch: (receiver.shared.receiver_gate.as_ref(), epoch),
         },
     )
     .await?;

@@ -75,19 +75,6 @@ pub async fn start_reserved_headless_turn_admitted(
             "DM turn targets are retired".into(),
         ));
     }
-    if !reservation.opening
-        && crate::services::chat::models::auto::ordinary_api_source(source, metadata.as_ref())
-        && let Some(pool) = shared.pg_pool.as_ref()
-    {
-        let state = crate::db::agents::channel_snapshot(pool, channel_id.get())
-            .await
-            .map_err(|error| HeadlessTurnStartError::Internal(error.to_string()))?;
-        if !state["auto_reason"].is_null() && state["provider"] != shared.provider.as_str() {
-            return Err(HeadlessTurnStartError::Conflict(
-                "채널의 자동 배정이 바뀌었어요. 같은 요청을 다시 확인해 주세요.".into(),
-            ));
-        }
-    }
     let prompt = if decision_drain::is_approved(prompt) || reservation.preserve_prompt_whitespace {
         prompt
     } else {
@@ -553,10 +540,7 @@ pub async fn start_reserved_headless_turn_admitted(
         owner: owner.take(),
         recorded: recorded_candidate,
         headless: true,
-        auto_conversation: metadata
-            .as_ref()
-            .is_some_and(|value| value["auto_conversation"] == true)
-            && crate::services::chat::models::auto::ordinary_api_source(source, metadata.as_ref()),
+        discord_human: false,
         compact: reservation.agy_compact,
         opening: reservation.opening,
     };

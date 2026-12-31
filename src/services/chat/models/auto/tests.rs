@@ -372,16 +372,53 @@ print(json.dumps(choice))"#;
     }
 }
 
-#[test]
-fn ordinary_automatic_conversation_excludes_background_and_explicit_sources() {
-    for source in [None, Some("api"), Some("dashboard"), Some("mobile")] {
-        assert!(ordinary_api_source(source, None));
-        for key in ["routine_id", "project_id", "delegation", "voice_call_id"] {
-            let metadata = json!({(key): "fixture", "auto_conversation": true});
-            assert!(!ordinary_api_source(source, Some(&metadata)));
-        }
+#[tokio::test]
+async fn http_uses_normal_defaults_without_changing_the_discord_choice() -> anyhow::Result<()> {
+    use crate::services::chat::models::launch::auto_assignment_defaults;
+    use ProviderKind::{Claude, Codex};
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(103);
+    agents::insert_agent_channels_for_tests(&pool, "auto-solo", Some("103"), None).await;
+    assert!(!agents::auto_channel_mode(&pool, 103, 103).await?);
+    agents::set_auto_channel_mode(&pool, 103, 103, true).await?;
+    assert_eq!(
+        auto_assignment_defaults(Some(&pool), channel, &Claude, false).await?,
+        None
+    );
+    assert!(agents::auto_channel_assignment(&pool, 103).await?.is_none());
+
+    let AutoPlan::Pick(pick) =
+        agents::prepare_auto_channel(&pool, 103, 103, &Claude, Some(1)).await?
+    else {
+        panic!("first Discord input should be eligible")
+    };
+    let choice = ChannelAssignment {
+        provider: Claude,
+        model: "sonnet".into(),
+        effort: "low".into(),
+        reason: "selected:중".into(),
+    };
+    assert_eq!(
+        pick.finish(&pool, choice.clone()).await?,
+        ConversationRoute::Assigned(choice.clone())
+    );
+    for provider in [Claude, Codex] {
+        assert_eq!(
+            auto_assignment_defaults(Some(&pool), channel, &provider, false).await?,
+            None
+        );
     }
-    for source in ["routine", "project", "delegation", "voice", "recovery"] {
-        assert!(!ordinary_api_source(Some(source), None));
-    }
+    assert_eq!(
+        agents::auto_channel_assignment(&pool, 103).await?,
+        Some(choice)
+    );
+    assert_eq!(
+        auto_assignment_defaults(Some(&pool), channel, &Claude, true).await?,
+        Some((Some("sonnet".to_string()), Some("low".to_string())))
+    );
+    pool.close().await;
+    db.drop().await;
+    Ok(())
 }

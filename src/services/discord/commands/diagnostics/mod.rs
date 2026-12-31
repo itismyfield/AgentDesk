@@ -117,7 +117,8 @@ mod report_tests {
 
             let health = build_health_report(&shared, &provider).await;
             let (summary, status) = build_status_report(&shared, &provider, channel).await;
-            assert!(summary.environment.contains("모델 선택 방식 · 수동"));
+            assert!(summary.environment.starts_with("AI "));
+            assert!(!summary.environment.contains("오토"));
             assert!(
                 health.contains("대기 중인 글 1개") && !health.contains("interventions"),
                 "{health}"

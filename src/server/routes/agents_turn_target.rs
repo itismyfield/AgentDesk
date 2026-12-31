@@ -354,69 +354,6 @@ pub async fn prepare_start(
     prepare_resolved(registry, target, agent, channel, input).await
 }
 
-pub async fn prepare_automatic_http_start(
-    pool: &sqlx::PgPool,
-    registry: &HealthRegistry,
-    agent: &str,
-    channel_id: u64,
-    prompt: &str,
-    mut input: (Option<String>, Option<serde_json::Value>),
-) -> Result<HttpStart, (StatusCode, String)> {
-    use crate::domain::ids::ChannelId;
-    use crate::services::chat::models::auto::{
-        ConversationInput, ConversationRoute, resolve_conversation,
-    };
-    let channel = channel_id.to_string();
-    let mut target = resolve_agent_turn_target(pool, Some(registry), agent, None, Some(&channel))
-        .await
-        .map_err(|(status, body)| (status, body.0.to_string()))?;
-    if let Some((status, body)) =
-        check_http_start(&mut target, input.1.as_ref(), agent, Some(&channel), false).await
-    {
-        return Err((status, body.0.to_string()));
-    }
-    let text_allowed = input
-        .1
-        .as_ref()
-        .is_some_and(|metadata| metadata["auto_conversation_text"] == true);
-    let route = resolve_conversation(
-        pool,
-        registry,
-        ConversationInput {
-            channel: ChannelId::new(channel_id),
-            parent: ChannelId::new(target.logical_channel()),
-            usual: &target.provider,
-            agent,
-            text: if text_allowed { prompt } else { "" },
-            actor: None,
-            message_id: None,
-            same_provider_only: false,
-            receiver_epoch: None,
-        },
-    )
-    .await
-    .map_err(|error| (StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
-    if matches!(route, ConversationRoute::Stale) {
-        return Err((
-            StatusCode::CONFLICT,
-            "자동 배정 중 대화가 바뀌었어요. 같은 요청을 다시 확인해 주세요.".into(),
-        ));
-    }
-    let target = resolve_agent_turn_target(pool, Some(registry), agent, None, Some(&channel))
-        .await
-        .map_err(|(status, body)| (status, body.0.to_string()))?;
-    if let ConversationRoute::Assigned(assignment) = route {
-        if target.provider != assignment.provider {
-            return Err((
-                StatusCode::CONFLICT,
-                "채널 담당이 바뀌었어요. 같은 요청을 다시 확인해 주세요.".into(),
-            ));
-        }
-        input.1.get_or_insert_with(|| serde_json::json!({}))["auto_conversation"] = true.into();
-    }
-    prepare_resolved(registry, target, agent, Some(&channel), input).await
-}
-
 async fn prepare_resolved(
     registry: &HealthRegistry,
     mut target: AgentTurnTarget,
@@ -425,7 +362,7 @@ async fn prepare_resolved(
     (source, metadata): (Option<String>, Option<serde_json::Value>),
 ) -> Result<HttpStart, (StatusCode, String)> {
     if let Some((status, body)) =
-        check_http_start(&mut target, metadata.as_ref(), agent, channel, true).await
+        check_http_start(&mut target, metadata.as_ref(), agent, channel).await
     {
         return Err((status, body.0.to_string()));
     }
@@ -580,9 +517,7 @@ pub async fn check_http_start(
     metadata: Option<&serde_json::Value>,
     agent: &str,
     raw: Option<&str>,
-    wait_for_output: bool,
 ) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let thread = target.thread.as_mut()?;
     let raw = raw.unwrap_or_default();
     if thread.archived_or_locked {
@@ -591,6 +526,7 @@ pub async fn check_http_start(
             format!("thread {raw} is archived or locked"),
         ));
     }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     match tokio::time::timeout_at(deadline, thread.start_allowed()).await {
         Ok(Ok(true)) => {}
         Ok(Ok(false)) => {
@@ -610,18 +546,14 @@ pub async fn check_http_start(
             "thread input cannot select a separate execution",
         ));
     }
-    if !wait_for_output {
-        return None;
-    }
     let ready = tokio::time::timeout_at(deadline, thread.wait_start_ready())
         .await
         .unwrap_or(Err("thread_output_unready"));
     if let Err(error) = ready {
         return Some((
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(
-                json!({"ok":false,"status":"thread_execution_unavailable", "error":error,"retryable":true}),
-            ),
+            Json(json!({"ok":false,"status":"thread_execution_unavailable",
+                "error":error,"retryable":true})),
         ));
     }
     None

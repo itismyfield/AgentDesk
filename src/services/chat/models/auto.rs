@@ -202,37 +202,17 @@ async fn assign(
         .await
         .ok_or(Fallback::NoAssignment)
 }
-pub struct ConversationInput<'a> {
+
+pub(in crate::services::chat) struct ConversationInput<'a> {
     pub channel: ChannelId,
     pub parent: ChannelId,
     pub usual: &'a ProviderKind,
     pub agent: &'a str,
     pub text: &'a str,
-    pub actor: Option<UserId>,
-    pub message_id: Option<u64>,
+    pub actor: UserId,
+    pub message_id: u64,
     pub same_provider_only: bool,
-    pub receiver_epoch: Option<(&'a crate::services::tui_o::ownership::OwnershipGate, u64)>,
-}
-
-pub fn ordinary_api_source(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
-    let ordinary = matches!(
-        source.map(str::trim),
-        None | Some("" | "api" | "dashboard" | "mobile" | "imessage" | "chat")
-    );
-    ordinary
-        && !metadata.is_some_and(|value| {
-            [
-                "routine_id",
-                "routine_run_id",
-                "routine_run_mode",
-                "project_id",
-                "project_run_id",
-                "delegation",
-                "voice_call_id",
-            ]
-            .iter()
-            .any(|key| value.get(*key).is_some())
-        })
+    pub receiver_epoch: (&'a crate::services::tui_o::ownership::OwnershipGate, u64),
 }
 
 fn reason(result: Fallback) -> &'static str {
@@ -276,9 +256,8 @@ async fn usual_assignment(
 
 fn receiver_owned(input: &ConversationInput<'_>) -> bool {
     use crate::services::tui_o::ownership::GatewayOwnership;
-    input
-        .receiver_epoch
-        .is_none_or(|(gate, epoch)| gate.current() == (GatewayOwnership::Owned { epoch }))
+    let (gate, epoch) = input.receiver_epoch;
+    gate.current() == (GatewayOwnership::Owned { epoch })
 }
 
 async fn candidate_ready(
@@ -303,9 +282,7 @@ async fn candidate_ready(
         {
             return None;
         }
-        if let Some(actor) = input.actor {
-            thread.author_allowed(actor.get()).await.ok()?;
-        }
+        thread.author_allowed(input.actor.get()).await.ok()?;
     }
     let shared = registry
         .shared_for_provider_on_channel(provider, input.parent)
@@ -318,9 +295,7 @@ async fn candidate_ready(
     }
     {
         let settings = shared.settings.read().await;
-        if input.actor.is_some_and(|actor| {
-            !crate::services::chat::settings::user_is_authorized(&settings, actor.get())
-        }) {
+        if !crate::services::chat::settings::user_is_authorized(&settings, input.actor.get()) {
             return None;
         }
         if provider != input.usual
@@ -466,7 +441,7 @@ async fn select_or_usual(
         })
 }
 
-pub async fn resolve_conversation(
+pub(in crate::services::chat) async fn resolve_conversation(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
     input: ConversationInput<'_>,
@@ -480,9 +455,14 @@ pub async fn resolve_conversation(
         if !receiver_owned(&input) {
             return Ok(Stale);
         }
-        let plan =
-            agents::prepare_auto_channel(pool, channel, parent, input.usual, input.message_id)
-                .await?;
+        let plan = agents::prepare_auto_channel(
+            pool,
+            channel,
+            parent,
+            input.usual,
+            Some(input.message_id),
+        )
+        .await?;
         if !receiver_owned(&input) {
             return Ok(Stale);
         }
