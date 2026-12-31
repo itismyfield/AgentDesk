@@ -61,11 +61,13 @@ pub mod disk_write;
 mod github_settings;
 mod kanban_review;
 mod mcp_values;
+mod mobile;
 mod onboarding;
 mod peer_filter;
 mod prompt_manifest_retention;
 pub mod reload_classes;
 pub mod remote_agents;
+pub use mobile::MobileConfig;
 pub mod retired_providers;
 mod routines_config;
 mod server_surface;
@@ -201,6 +203,8 @@ pub struct Config {
         skip_serializing_if = "remote_agents::RemoteAgentsConfig::is_empty"
     )]
     pub remote_agents: remote_agents::RemoteAgentsConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub mobile: MobileConfig,
     #[serde(default, skip_serializing_if = "AgyAcpConfig::is_default")]
     pub agy_acp: AgyAcpConfig,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -668,6 +672,7 @@ impl Default for Config {
             session_idle: SessionIdleConfig::default(),
             session_hosts: SessionHostsConfig::default(),
             remote_agents: Default::default(),
+            mobile: Default::default(),
             agy_acp: Default::default(),
             projects: ProjectsConfig::default(),
             workspaces: BTreeMap::new(),

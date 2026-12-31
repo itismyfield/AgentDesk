@@ -1,6 +1,5 @@
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
-use crate::domain::human_input::ExternalHold;
 use crate::services::agy_acp::recorded_steering::SteeringOffer;
 use crate::services::chat::input::dispatch::replay_admission::{
     self as admission, ReplayPreflight, StartStop,
@@ -273,28 +272,5 @@ impl Request<'_> {
                 "{other:?}; retry with the original reservation"
             ))),
         }
-    }
-}
-
-impl HeadlessTurnReservation {
-    pub async fn hold(&self, shared: &Arc<SharedData>, channel: ChannelId) -> Option<ExternalHold> {
-        if !shared.live_input_ready(channel)
-            || shared
-                .mailbox(channel)
-                .has_active_turn()
-                .await
-                .unwrap_or(true)
-        {
-            return Some(ExternalHold::Busy);
-        }
-        if crate::services::session_host::surface_policy::uses_relay(
-            &shared.provider,
-            channel.get(),
-        ) && !crate::services::chat::session_idle_cleanup::agy_delivery_idle(
-            shared, channel, false,
-        ) {
-            return Some(ExternalHold::Busy);
-        }
-        external_turn_hold(shared, &shared.provider, channel).await
     }
 }

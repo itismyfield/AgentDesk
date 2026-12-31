@@ -127,6 +127,9 @@ async fn post_routine_notice(http: &Http, channel: u64, content: RoutineNotice) 
     }
     let channel = ChannelId::new(channel);
     let message = match content {
+        RoutineNotice::Card(card) => {
+            return super::delegation_card::post_routine_card(http, channel.get(), card).await;
+        }
         RoutineNotice::Text(text) => dispatch_untrusted_channel_text(http, channel, text).await,
         RoutineNotice::Detection(text) => {
             let card = DiscordMessage::container(

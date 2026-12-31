@@ -19,7 +19,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 const PAIRING_COOKIE: &str = "adk_pairing";
 const PAIRING_SECONDS: u32 = 600;
 
-fn configured_owner(state: &DashboardState) -> AppResult<u64> {
+pub(super) fn configured_owner(state: &DashboardState) -> AppResult<u64> {
     state.owner.ok_or_else(|| {
         refusal(
             StatusCode::SERVICE_UNAVAILABLE,

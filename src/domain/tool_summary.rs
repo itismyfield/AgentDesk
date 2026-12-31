@@ -236,7 +236,7 @@ static USERPASS: LazyLock<CredentialPattern> = LazyLock::new(|| {
 static ENV_VALUE: LazyLock<CredentialPattern> = LazyLock::new(|| CredentialPattern::new(ENV_KEY));
 static PROSE: LazyLock<CredentialPattern> = LazyLock::new(|| {
     CredentialPattern::new(
-        r#"(?:\b(?:password|passwd|secret|token|passphrase)\b(?:[ \t]+|[ \t]*[:=][ \t]*)|\b(?:pw|api[ _-]?key)\b(?:[ \t]*[:=][ \t]*|[ \t]+(?:is|was)\b[ \t]*)|비밀번호[ \t]*(?:는|은|[:=])[ \t]*)(?:(?:is\b|was\b|[:=])[ \t]*)*"#,
+        r#"(?:\b(?:password|passwd|secret|token|passphrase)\b(?:[ \t]+|[ \t]*[:=][ \t]*)|\b(?:pw|api[ _-]?key)\b(?:[ \t]*[:=][ \t]*|[ \t]+(?:is|was)\b[ \t]*)|(?:비밀번호|비번)[ \t]*[는은:=][ \t]*|(?:비밀값|암호|인증키|토큰)[ \t]*[:=][ \t]*)(?:(?:is\b|was\b|[:=])[ \t]*)*"#,
     )
 });
 static FLAGS: LazyLock<CredentialPattern> = LazyLock::new(|| {
@@ -246,7 +246,7 @@ static FLAGS: LazyLock<CredentialPattern> = LazyLock::new(|| {
 });
 static ASSIGNMENTS: LazyLock<CredentialPattern> = LazyLock::new(|| {
     CredentialPattern::new(
-        r#"\b(?:[a-z0-9_-]*(?:password|passwd|token|secret|database_url|api[_-]?key|private[_-]?key)[a-z0-9_-]*|[a-z0-9_-]+[_-]key)['"]?[ \t]*[:=][ \t]*"#,
+        r#"\b(?:[a-z0-9_-]*(?:password|passwd|token|secret|database_url|api[_-]?key|private[_-]?key)[a-z0-9_-]*|[a-z0-9_-]+[_-]key|pwd|credentials?|cookie)['"]?[ \t]*[:=][ \t]*"#,
     )
 });
 static POSITIONAL: LazyLock<CredentialPattern> = LazyLock::new(|| {
@@ -267,7 +267,7 @@ static USERINFO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)([a-z][a-z0-9+.-]*://)([^\s/'"<>]*)@"#).expect("URL userinfo")
 });
 static QUERY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)([?&](?:x-amz-[a-z0-9-]+|sig(?:nature)?|token|api[_-]?key|secret|password|passwd|access[_-]?token)=)([^&#\s'"<>]*)"#).expect("signed URL query")
+    Regex::new(r#"(?i)([?&](?:x-amz-[a-z0-9-]+|sig(?:nature)?|token|key|api[_-]?key|secret|password|passwd|access[_-]?token)=)([^&#\s'"<>]*)"#).expect("signed URL query")
 });
 
 fn redact_userpass(input: &str) -> String {
@@ -294,7 +294,7 @@ fn redact_prose(input: &str) -> String {
 
 fn redact_extra_tokens(input: &str) -> String {
     static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:(?:glpat-|glptt-|npm_|pypi-|hf_|xapp-|xox[ar]-|shpat_)[a-z0-9_-]+|SG\.[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)").expect("additional token prefixes")
+        Regex::new(r"(?i)(?:(?:glpat-|glptt-|npm_|pypi-|hf_|xapp-|xox[ar]-|shpat_)[a-z0-9_-]+|SG\.[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\bop://\S+)").expect("additional token prefixes")
     });
     EXTRA.replace_all(input, "***").into_owned()
 }
@@ -459,6 +459,10 @@ fn mask_credentials(raw: &str) -> String {
     let masked = redact_prose(&masked);
     let masked = redact_credentials(&masked);
     redact_urls(&masked)
+}
+
+pub fn contains_credentials(raw: &str) -> bool {
+    mask_credentials(raw) != raw || mask_raw_secrets(raw) != raw
 }
 
 pub fn mask_prose(raw: &str) -> String {

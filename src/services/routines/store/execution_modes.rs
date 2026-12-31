@@ -91,6 +91,21 @@ impl RoutineStore {
         Ok(spec.unwrap_or_default())
     }
 
+    pub(in crate::services::routines) async fn run_card_details(
+        &self,
+        claimed: &ClaimedRoutineRun,
+    ) -> sqlx::Result<(Option<String>, chrono::DateTime<chrono::Utc>)> {
+        sqlx::query_as(concat!(
+            "SELECT d.value::jsonb->>'description', rr.started_at FROM routines r",
+            display_join!(),
+            "JOIN routine_runs rr ON rr.routine_id=r.id WHERE rr.id=$1 AND r.id=$2"
+        ))
+        .bind(&claimed.run_id)
+        .bind(&claimed.routine_id)
+        .fetch_one(&*self.pool)
+        .await
+    }
+
     pub async fn run_delivery_spec(
         &self,
         run_id: &str,
