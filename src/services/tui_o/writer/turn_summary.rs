@@ -18,9 +18,10 @@ use crate::services::tui_o::store::ledger::exclusion_reason::TURN_SUMMARY_REPLAC
 use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
+use crate::services::tui_turn_state::CodexChildren;
 use crate::services::turn_summary_line::{
-    Footer, Model, Outcome, claude_model_name, codex_terminal_notice, model_name, quota, recovery,
-    reset_notice,
+    Footer, Model, Outcome, cancelled_with_delegation, claude_model_name, codex_terminal_notice,
+    model_name, quota, recovery, reset_notice,
 };
 
 use super::translate::Thoughts;
@@ -44,11 +45,14 @@ pub(super) struct TurnSummaryRun {
     open: Option<Turn>,
     parked: HashMap<PathBuf, Turn>,
     current_source: Option<SourceId>,
+    codex_children: CodexChildren,
     pending_codex_model: Option<(String, summary_context::CodexModel)>,
 }
 
 #[derive(Default)]
 struct Turn {
+    claude_children: crate::services::claude_tui::activity::Children,
+    stopped_with_children: bool,
     thoughts: Thoughts,
     info: TurnInfo,
     id: Option<String>,
@@ -122,6 +126,7 @@ impl TurnSummaryRun {
             open: None,
             parked: HashMap::new(),
             current_source: None,
+            codex_children: CodexChildren::default(),
             pending_codex_model: None,
         }
     }
@@ -131,6 +136,7 @@ impl TurnSummaryRun {
             return;
         }
         self.pending_codex_model = None;
+        self.codex_children = CodexChildren::default();
         let previous = self.current_source.replace(source.clone());
         if self.provider == ShadowProvider::Claude
             && let Some(previous) = previous
@@ -285,6 +291,7 @@ impl TurnSummaryRun {
         if turn.failure.is_some() || message["model"] == "<synthetic>" {
             return;
         }
+        turn.claude_children.observe_in_turn(value);
         if let Some(name) = message["model"].as_str().and_then(model_name) {
             if info.model.as_deref().is_some_and(|old| old != name) {
                 info.effort = None;
@@ -311,8 +318,16 @@ impl TurnSummaryRun {
 
     pub(super) fn observe(&mut self, value: &Value) {
         if self.provider != ShadowProvider::Codex {
+            if value["type"] != "assistant"
+                && !crate::services::tui_turn_state::claude_sidechain_record(value)
+                && let Some(turn) = &mut self.open
+                && turn.info.source == self.current_source
+            {
+                turn.claude_children.observe_in_turn(value);
+            }
             return;
         }
+        let stopped_with_children = self.codex_children.observe(value).is_some();
         if let Some((id, model, effort)) = summary_context::context(value)
             && (model.is_some() || effort.is_some())
         {
@@ -333,10 +348,16 @@ impl TurnSummaryRun {
         let Some(turn) = &mut self.open else {
             return;
         };
-        match value.pointer("/payload/type").and_then(Value::as_str) {
+        let payload = &value["payload"];
+        if stopped_with_children
+            && turn.info.source == self.current_source
+            && turn.id.as_deref() == payload["turn_id"].as_str()
+        {
+            turn.stopped_with_children = true;
+        }
+        match payload["type"].as_str() {
             Some("error") => turn.failure = Some(FailureEvidence::Diagnostic(FailureCause::Other)),
             Some("token_count") if turn.info.source == self.current_source => {
-                let payload = &value["payload"];
                 if payload["turn_id"]
                     .as_str()
                     .is_some_and(|id| turn.id.as_deref() != Some(id))
@@ -517,6 +538,11 @@ impl TurnSummaryRun {
         let mut info = turn.info;
         if cancelled && self.provider == ShadowProvider::Codex {
             info.cancelled_notice = id.and_then(|id| stop_notice(self.channel, id));
+        }
+        if cancelled && (turn.claude_children.has_running_subagent() || turn.stopped_with_children)
+        {
+            let notice = info.cancelled_notice.as_deref();
+            info.cancelled_notice = Some(cancelled_with_delegation(notice, false));
         }
         info.session_id = info
             .session_id

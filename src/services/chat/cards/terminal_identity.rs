@@ -12,6 +12,22 @@ pub(in crate::services::chat) fn footer_background_marker_session_key(
 }
 
 impl TaskCardEvent {
+    pub(crate) fn from_subagent_answer(
+        channel_id: u64,
+        provider: &str,
+        session_key: &str,
+        id: String,
+        answer: String,
+    ) -> Self {
+        let key = semantic_event_key(Some(&id), None, "");
+        Self {
+            scope: TaskCardScope::new(channel_id, provider, session_key, key, Some(&id)),
+            task_id: Some(id),
+            tool_use_id: None,
+            payload: TaskCardPayload::Subagent(format!("✅ 하위 에이전트 완료\n{answer}")),
+        }
+    }
+
     pub fn named(&self) -> Self {
         let mut event = self.clone();
         let TaskCardPayload::Task(note) = &mut event.payload else {
