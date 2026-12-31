@@ -6,9 +6,7 @@ use crate::services::decision_gate::{
     Question, Scope, installed,
 };
 use crate::services::project_engine::planner::pick_chat;
-use regex::Regex;
 use serde_json::json;
-use std::sync::LazyLock;
 use tokio::time::{Duration, Instant, timeout_at};
 
 #[derive(Debug, Eq, PartialEq)]
@@ -42,19 +40,11 @@ fn gate() -> Option<&'static DecisionGate> {
 }
 
 fn first_message(agent: &str, text: &str) -> Option<String> {
-    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?i)@|\d{15,}|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza|op://)\S+|[a-z0-9_-]{32,}",
-            r"|private key|bearer\s|(?:api[ _-]?key|token|secret|passw(?:or)?d|credential|authorization|cookie|비밀값|비밀번호|토큰|암호|인증키)",
-            r#"|(?:key|pwd|auth)[\s"']*[:=]|https?://"#,
-        )).unwrap()
-    });
     (work(agent)
         && !text.trim().is_empty()
         && text.len() <= 32768
-        && !SECRET.is_match(text)
-        && crate::utils::redact::redact_known_secrets(text) == text)
-        .then(|| text.chars().take(1200).collect())
+        && !crate::domain::tool_summary::contains_credentials(text))
+    .then(|| text.chars().take(1200).collect())
 }
 
 type Candidate = [String; 3];
