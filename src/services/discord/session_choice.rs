@@ -8,7 +8,8 @@ use crate::services::chat::a2ui::{OPENUI, Phase, Surface};
 use crate::services::chat::watch::activity::choice_window::{
     CHOICE_WINDOWS, ChoiceWindow,
     QuestionInput::{CursorAndEnter, Direct, NumberAndEnter, Text},
-    TRUST, WindowQuestion, admitted_execution, channel_execution,
+    TRUST, WindowQuestion, admitted_execution, channel_execution, is_trust_window_text,
+    trust_window_text,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state_for};
 use poise::serenity_prelude::{
@@ -1702,8 +1703,20 @@ impl Worker {
             && run.execution_nonce == w.nonce
             && run.owner == w.owner
             && run.location == w.location
-            && let Some(core) = CoreExecution::of(&run)
         {
+            if w.agy_trust_notice() {
+                let text = tokio::task::spawn_blocking(move || trust_window_text(&run)).await?;
+                return Ok(text.map(|text| Prompt {
+                    title: "agy 폴더 신뢰 확인".into(),
+                    text,
+                    nonblocking: true,
+                    reported_at: w.record.as_ref().and_then(|r| r.window_stamp()),
+                    ..Default::default()
+                }));
+            }
+            let Some(core) = CoreExecution::of(&run) else {
+                return Ok(describe(w, project));
+            };
             let snapshot = w.clone();
             tokio::task::spawn_blocking(move || permission_prompt(&snapshot, &core, project))
                 .await?
@@ -1731,6 +1744,7 @@ impl Worker {
             if let Some(kept) = card.prompt.kept.clone().filter(|_| same) {
                 restore_choice_request(&window.nonce, kept);
             } else if !window.answers_with(Text)
+                && !window.agy_trust_notice()
                 && !same
                 && ((!project && !window.first_screen) || card.prompt.request.is_some())
             {
@@ -1893,6 +1907,7 @@ impl Worker {
                     _ if row.card.prompt.first_screen => {
                         "첫 화면의 확인 창이 닫혔어요. 첫 글의 전달 여부를 확인해 주세요."
                     }
+                    _ if is_trust_window_text(&row.card.prompt.text) => "확인 창이 닫혔어요.",
                     _ => "카드를 누르기 전에 창이 닫혔어요. 터미널이나 일반 글로 답했을 수 있어요.",
                 };
                 let abandoned = ended
