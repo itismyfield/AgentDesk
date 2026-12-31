@@ -10,7 +10,10 @@ mod loopback;
 mod store;
 pub mod work;
 pub use loopback::{is_home, run, sweep};
-pub use store::{Destination, accept, answer, ask, destination};
+pub use store::{
+    Destination, PICKED_UP, PULL_PROGRESS, PULL_RECEIPT, PullDisplay, accept, answer, ask,
+    destination, finish_pull_display, lock_pull_display, remember_pull_receipt,
+};
 
 pub const WAKE_TARGET: &str = "remote-agent-mailbox";
 
@@ -49,6 +52,7 @@ pub struct NewRequest<'a> {
     pub origin_guild_id: u64,
     pub origin_channel_id: u64,
     pub reply_bot_identity: u64,
+    pub display_name: Option<&'a str>,
     pub service: &'a str,
     pub grok_agent: Option<&'a str>,
     pub mailbox: &'a Mailbox,

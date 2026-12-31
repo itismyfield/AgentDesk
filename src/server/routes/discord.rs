@@ -135,6 +135,7 @@ async fn ensure_channel_read_allowed(
     message_read_channel_ids: &[NonZeroU64],
 ) -> AppResult<()> {
     if (read.mapped)(channel_id, None)
+        || (read.remote)(channel_id)
         || message_read_channel_ids
             .iter()
             .any(|id| id.get() == channel_id.get())
@@ -235,15 +236,33 @@ fn thread_parent_id(payload: &Value) -> Option<ChannelId> {
         .map(ChannelId::new)
 }
 
+fn remote_read_operator(
+    principal: Option<&crate::api_caller_observability::RequestPrincipal>,
+    dashboard: bool,
+) -> bool {
+    use crate::api_caller_observability::AuthStrength;
+    dashboard
+        || principal.is_some_and(|p| {
+            matches!(
+                p.auth_strength,
+                AuthStrength::ServerAdmin | AuthStrength::Loopback
+            ) && p.claimed_agent_id.is_none()
+                && p.claimed_channel_id.is_none()
+        })
+}
+
 pub async fn channel_messages(
     State(state): State<AppState>,
     Path(channel_id_raw): Path<String>,
     Query(params): Query<MessagesQuery>,
+    principal: Option<axum::Extension<crate::api_caller_observability::RequestPrincipal>>,
+    dashboard: Option<axum::Extension<crate::api_caller_observability::DashboardAction>>,
 ) -> AppResult<Reply> {
+    let remote = remote_read_operator(principal.as_ref().map(|p| &p.0), dashboard.is_some());
     let channel_id = parse_channel_id(&channel_id_raw)?;
     let config = crate::config::snapshot().unwrap_or(state.config);
     read_channel_messages(
-        &DiscordRead::live(&discord_api_base_url()),
+        &DiscordRead::live(&discord_api_base_url(), remote),
         channel_id,
         &params,
         &config.discord.message_read_channel_ids,
@@ -256,7 +275,7 @@ pub(crate) async fn read_channel_messages_direct(
     params: &MessagesQuery,
 ) -> AppResult<Reply> {
     read_channel_messages(
-        &DiscordRead::live(&discord_api_base_url()),
+        &DiscordRead::live(&discord_api_base_url(), true),
         parse_channel_id(channel_id)?,
         params,
         &[],
@@ -269,15 +288,21 @@ struct DiscordRead<'a> {
     deadline: Duration,
     token: fn() -> Option<String>,
     mapped: fn(ChannelId, Option<&str>) -> bool,
+    remote: fn(ChannelId) -> bool,
 }
 
 impl<'a> DiscordRead<'a> {
-    fn live(api_base: &'a str) -> Self {
+    fn live(api_base: &'a str, remote: bool) -> Self {
         Self {
             api_base,
             deadline: Duration::from_secs(10),
             token: live_command_token,
             mapped: live_role_mapped,
+            remote: if remote {
+                |channel| crate::config::remote_agents::binding(channel.get()).is_some()
+            } else {
+                |_| false
+            },
         }
     }
 }
@@ -465,7 +490,7 @@ pub async fn channel_info(
 ) -> AppResult<Json<DiscordChannelInfo>> {
     let channel_id = parse_channel_id(&channel_id_raw)?;
     let base = discord_api_base_url();
-    ensure_channel_read_allowed(&DiscordRead::live(&base), channel_id, &[]).await?;
+    ensure_channel_read_allowed(&DiscordRead::live(&base, false), channel_id, &[]).await?;
 
     let token = live_command_token().ok_or_else(token_missing)?;
     let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
@@ -522,6 +547,7 @@ mod tests {
             deadline: Duration::from_millis(deadline_ms),
             token: || Some("token".to_string()),
             mapped: |id, _| id.get() == 22,
+            remote: |_| false,
         };
         let query = MessagesQuery {
             limit: None,
@@ -796,6 +822,7 @@ mod tests {
             deadline: Duration::from_secs(3),
             token: || Some("token".into()),
             mapped: |_, _| false,
+            remote: |_| false,
         };
         let error = ensure_channel_read_allowed(&read, ChannelId::new(11), &[])
             .await
@@ -816,6 +843,7 @@ mod tests {
             deadline: Duration::from_secs(3),
             token: || Some("token".into()),
             mapped: |_, _| true,
+            remote: |_| false,
         };
         for (before, after, invalid) in [
             ("abc", "", "before"),
@@ -844,6 +872,17 @@ mod tests {
     async fn channel_messages_allows_only_configured_unbound_channels() {
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
+        use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+        let mut admin = RequestPrincipal {
+            auth_strength: AuthStrength::ServerAdmin,
+            claimed_agent_id: None,
+            claimed_channel_id: None,
+        };
+        assert!(remote_read_operator(Some(&admin), false));
+        admin.claimed_agent_id = Some("fixture".into());
+        assert!(!remote_read_operator(Some(&admin), false));
+        assert!(!remote_read_operator(None, false));
+        const REMOTE_CHILD: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 45\r\n\r\n{\"type\":11,\"parent_id\":\"789\",\"name\":\"thread\"}";
         const WITH_ATTACHMENT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n[{\"id\":\"1\",\"attachments\":[{\"id\":\"2\",\"filename\":\"gallery.png\"}]}]";
         let base = await_within(
             serve_routes(&[
@@ -856,6 +895,9 @@ mod tests {
                 ("/channels/456", 0, PLAIN),
                 ("/channels/123/messages", 0, WITH_ATTACHMENT),
                 ("/channels/456/messages", 0, WITH_ATTACHMENT),
+                ("/channels/789/messages", 0, WITH_ATTACHMENT),
+                ("/channels/789", 0, PLAIN),
+                ("/channels/790", 0, REMOTE_CHILD),
             ]),
             WAIT_CAP,
         )
@@ -865,6 +907,7 @@ mod tests {
             deadline: Duration::from_secs(5),
             token: || Some("token".to_string()),
             mapped: |_, _| false,
+            remote: |channel| channel.get() == 789,
         };
         let config: crate::config::DiscordConfig =
             serde_yaml::from_str("message_read_channel_ids: [123]").unwrap();
@@ -889,14 +932,16 @@ mod tests {
         assert_eq!(error.status(), StatusCode::FORBIDDEN);
         assert_eq!(error.message(), "channel not in role-map");
 
-        let (status, Json(body)) = request(123)
-            .await
-            .expect("the configured unbound channel should return 200");
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            body,
-            json!({"messages": [{"id": "1", "attachments": [{"id": "2", "filename": "gallery.png"}]}]})
-        );
+        let child = request(790).await.unwrap_err();
+        assert_eq!(child.status(), StatusCode::FORBIDDEN);
+        for id in [123, 789] {
+            let (status, Json(body)) = request(id).await.expect("directly configured read channel");
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                body,
+                json!({"messages": [{"id": "1", "attachments": [{"id": "2", "filename": "gallery.png"}]}]})
+            );
+        }
     }
 
     #[tokio::test]

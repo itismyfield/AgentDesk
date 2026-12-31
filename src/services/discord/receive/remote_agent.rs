@@ -57,11 +57,11 @@ pub async fn consumes(
             .shared
             .health_registry()
             .ok_or("remote mailbox bot registry unavailable")?;
-        let Some(reply_bot_identity) =
-            crate::services::chat::outbound::bot_http::clients(&registry)
-                .reply_bot_identity(binding.reply_bot.as_deref())
-                .await?
-                .filter(|&id| id != author)
+        let clients = crate::services::chat::outbound::bot_http::clients(&registry);
+        let Some(reply_bot_identity) = clients
+            .reply_bot_identity(binding.reply_bot.as_deref())
+            .await?
+            .filter(|&id| id != author)
         else {
             return Ok(true);
         };
@@ -93,6 +93,9 @@ pub async fn consumes(
                 origin_guild_id: guild.get(),
                 origin_channel_id: channel.get(),
                 reply_bot_identity,
+                display_name: remote_agents::is_pull(&binding.service)
+                    .then(|| clients.reply_bot_display_name(binding.reply_bot.as_deref()))
+                    .flatten(),
                 service: &binding.service,
                 grok_agent: binding.grok_agent.as_deref(),
                 mailbox: remote_agents::mailbox().ok_or("remote mailbox unavailable")?,

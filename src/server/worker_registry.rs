@@ -598,6 +598,7 @@ mod leader_takeover_tests {
                 origin_guild_id: 10,
                 origin_channel_id: 20,
                 reply_bot_identity: 30,
+                display_name: None,
                 service: "pilot",
                 grok_agent: None,
                 mailbox,

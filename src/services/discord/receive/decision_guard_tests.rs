@@ -146,9 +146,37 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let api = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "AGENTDESK_DISCORD_API_BASE_URL", std::ffi::OsStr::new(&proxy),
         );
-        let (reply_a, reply_b) = (206, 207);
+        let (reply_a, reply_b, reply_pull) = (206, 207, 208);
         let channel = serenity::ChannelId::new(940_632_609_000_000);
         let second = serenity::ChannelId::new(channel.get() + 2);
+        let pull = serenity::ChannelId::new(channel.get() + 10);
+        let pull_ops = Arc::new(std::sync::Mutex::new(Vec::<(String,String,serde_json::Value)>::new()));
+        let pull_recorded = pull_ops.clone();
+        let pull_handler = move |request: Request<Body>| {
+            let recorded = pull_recorded.clone();
+            async move {
+                if request.headers().get("authorization").and_then(|value|value.to_str().ok()) != Some("Bot fixture-c") {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                let method = request.method().to_string();
+                let path = request.uri().path().to_owned();
+                let bytes = axum::body::to_bytes(request.into_body(),8192).await.unwrap();
+                let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                let mut recorded = recorded.lock().unwrap();
+                let number = recorded.iter().filter(|(method,_,_)| method=="POST").count() as u64;
+                recorded.push((method.clone(),path.clone(),payload.clone()));
+                if method == "POST" || method == "PATCH" {
+                    let id = if method=="POST" { pull.get()+1000+number } else { path.rsplit('/').next().unwrap().parse().unwrap() };
+                    let mut reply=discord_mock::user_message(id,payload["content"].as_str().unwrap_or_default());
+                    reply.channel_id = pull;
+                    reply.guild_id = Some(serenity::GuildId::new(GUILD));
+                    reply.author.id = serenity::UserId::new(reply_pull);
+                    reply.author.bot = true;
+                    return axum::Json(reply).into_response();
+                }
+                StatusCode::NO_CONTENT.into_response()
+            }
+        };
         let channel_unavailable = Arc::new(AtomicBool::new(false));
         let unavailable = channel_unavailable.clone();
         let app = axum::Router::new()
@@ -165,6 +193,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
                 let id = match headers.get("authorization").and_then(|v| v.to_str().ok()) {
                     Some("Bot fixture-a") => reply_a,
                     Some("Bot fixture-b") => reply_b,
+                    Some("Bot fixture-c") => reply_pull,
                     _ => return StatusCode::UNAUTHORIZED.into_response(),
                 };
                 axum::Json(discord_mock::discord_user_json(id, "fixture", true)).into_response()
@@ -211,7 +240,10 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
                 let history=visible.clone();
                 let show=readable.load(std::sync::atomic::Ordering::SeqCst);
                 async move { axum::Json(if show { history.lock().unwrap().clone() } else { Vec::new() }) }
-            })).fallback(discord_http);
+            }))
+            .route(&format!("/api/v10/channels/{pull}/messages"),axum::routing::post(pull_handler.clone()))
+            .route(&format!("/api/v10/channels/{pull}/messages/{{*tail}}"),axum::routing::any(pull_handler))
+            .fallback(discord_http);
         let http = tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
         let ctx = discord_mock::serenity_context(proxy,gateway_url).await;
         let bot = ctx.cache.current_user().id.get();
@@ -219,13 +251,13 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let replies = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let reply_address = replies.local_addr().unwrap();
         crate::runtime_layout::ensure_credential_layout(root.path()).unwrap();
-        for (name, credential) in [("answer_a", "fixture-a"), ("grokbot", "fixture-b"), ("provider_bot", "fixture-b"), ("legacy_slot","fixture-b")] {
+        for (name, credential) in [("answer_a", "fixture-a"), ("reader", "fixture-c"), ("grokbot", "fixture-b"), ("provider_bot", "fixture-b"), ("legacy_slot","fixture-b")] {
             std::fs::write(crate::runtime_layout::credential_token_path(root.path(), name), credential).unwrap();
         }
         let config: crate::config::Config = serde_json::from_value(json!({
             "server": {},
             "agents":[{"id":"local","name":"Local","provider":"claude","channels":{"claude":"123"}}],
-            "discord":{"bots":{"answer_a":{}, "grokbot":{}, "no_file":{"token":"ignored-inline"}, "provider_bot":{"provider":"claude"}, "legacy_slot":{"agent":"local"}}},
+            "discord":{"bots":{"answer_a":{}, "reader":{}, "grokbot":{}, "no_file":{"token":"ignored-inline"}, "provider_bot":{"provider":"claude"}, "legacy_slot":{"agent":"local"}}},
             "remote_agents": {
                 "publication":{"channel_id":channel.get(),"guild_id":GUILD,"reply_bot_user_id":reply_a},
                 "bindings": [
@@ -237,7 +269,9 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
                     {"channel_id":channel.get()+6,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"provider_bot"},
                     {"channel_id":channel.get()+7,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":null},
                     {"channel_id":channel.get()+8,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"  "},
-                    {"channel_id":channel.get()+9,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"legacy_slot"}
+                    {"channel_id":channel.get()+9,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"legacy_slot"},
+                    {"channel_id":pull.get(),"ingress_bot_user_id":bot,"service":"demo-pull","reply_bot":"reader",
+                     "writer_user_id":discord_mock::user_message(1,"fixture").author.id.get()}
                 ],
                 "mailbox":{"home_node":"single-node","register":registration.local_addr().unwrap(),"replies":reply_address}
             }
@@ -275,7 +309,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             let local = mailbox_snapshot(&data.shared, ids::channel_id(channel)).await;
             assert!(!local.holds_input() && local.active_user_message_id.is_none());
         };
-        for (i, disabled) in config.remote_agents.bindings.iter().skip(2).enumerate() {
+        for (i, disabled) in config.remote_agents.bindings.iter().skip(2).filter(|by| by.channel_id != pull.get()).enumerate() {
             let mut sample = message.clone();
             let disabled_channel = serenity::ChannelId::new(disabled.channel_id);
             sample.channel_id = disabled_channel;
@@ -435,11 +469,18 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         }
         let wire = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let observed = wire.clone();
+        let registered_pull = Arc::new(tokio::sync::Notify::new());
+        let notified_pull = registered_pull.clone();
         let sink=axum::Router::new().route("/requests",axum::routing::post(move |axum::Json(payload):axum::Json<serde_json::Value>| {
             let observed=observed.clone();
+            let notified_pull = notified_pull.clone();
             async move {
                 let text=payload["text"].as_str().unwrap();
                 observed.lock().unwrap().push(text.to_owned());
+                if payload["service"] == "demo-pull" {
+                    notified_pull.notify_one();
+                    return StatusCode::ACCEPTED;
+                }
                 match text {
                     "uncertain" => StatusCode::BAD_GATEWAY,
                     "reject" => StatusCode::UNPROCESSABLE_ENTITY,
@@ -612,6 +653,62 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         assert_eq!(race().await.unwrap().status(),StatusCode::NO_CONTENT);
         assert_eq!(recovered,["recover after refusal"]);
         assert_eq!(visible,1);
+        sqlx::query("UPDATE message_outbox SET next_attempt_at=now()+interval '1 hour' WHERE status='pending'").execute(&pool).await.unwrap();
+        let pull_request = async |offset, text: &str| {
+            let origin = id + offset;
+            let mut prompt = discord_mock::user_message(origin,text);
+            prompt.channel_id = pull;
+            prompt.guild_id = Some(serenity::GuildId::new(guild));
+            let event=serenity::FullEvent::Message{new_message:prompt};
+            input::handle_event(&ctx,&event,&data).await.unwrap();
+            input::handle_event(&ctx,&event,&data).await.unwrap();
+            await_within(registered_pull.notified(),WAIT_CAP).await;
+            let request: uuid::Uuid = sqlx::query_scalar("SELECT request_id FROM remote_agent_requests WHERE discord_message_id=$1")
+                .bind(origin.to_string()).fetch_one(&pool).await.unwrap();
+            request
+        };
+        let answer_pull = async |request, kind, text: &str| {
+            assert_eq!(client.post(format!("http://{reply_address}/replies")).json(&json!({"request_id":request,"kind":kind,"service":"demo-pull","text":text})).send().await.unwrap().status(),StatusCode::NO_CONTENT);
+        };
+        let pull_drain = async || {
+            crate::server::outbox_worker::drain_message_outbox_once(&outbox_pool,&delivery,"pull-display").await;
+        };
+        let request=pull_request(100,"pickup one").await;
+        pull_drain().await;
+        let receipt=pull.get()+1000;
+        {
+            let ops=pull_ops.lock().unwrap();
+            let posts=ops.iter().filter(|(method,_,_)|method=="POST").collect::<Vec<_>>();
+            assert_eq!(posts.len(),1);
+            assert_eq!(posts[0].2["message_reference"]["message_id"],(id+100).to_string());
+            assert!(posts[0].2["content"].as_str().unwrap().contains("fixture이 다음에 확인할 때 가져가요(10분마다)."));
+            assert!(ops.iter().any(|(method,path,_)|method=="PUT" && path.contains(&format!("/{}/reactions/",id+100)) && path.to_ascii_uppercase().contains("%F0%9F%93%AC")));
+        }
+        for _ in 0..2 {
+            answer_pull(request,"pickle_progress","pickup confirmed").await;
+        }
+        pull_drain().await;
+        {
+            let ops=pull_ops.lock().unwrap();
+            assert_eq!(ops.iter().filter(|(method,_,_)|method=="POST").count(),1);
+            assert!(ops.iter().any(|(method,path,body)|method=="PATCH" && path.ends_with(&receipt.to_string()) && body["content"].as_str().unwrap().contains("가져갔어요")));
+        }
+        answer_pull(request,"pickle_final","first answer").await;
+        pull_drain().await;
+        {
+            let ops=pull_ops.lock().unwrap();
+            assert_eq!(ops.iter().filter(|(method,_,_)|method=="POST").count(),2);
+            assert!(ops.iter().any(|(method,path,_)|method=="DELETE" && path.ends_with(&receipt.to_string())));
+        }
+        let raced=pull_request(101,"pickup two").await;
+        answer_pull(raced,"pickle_final","second answer").await;
+        pull_drain().await;
+        pull_drain().await;
+        {
+            let ops=pull_ops.lock().unwrap();
+            assert_eq!(ops.iter().filter(|(method,_,_)|method=="POST").count(),3);
+            assert!(ops.iter().any(|(method,path,_)|method=="PUT" && path.contains(&format!("/{}/reactions/",id+101)) && path.to_ascii_uppercase().contains("%E2%9C%85")));
+        }
         worker.abort();
         let mut next = discord_mock::user_message(id + 12, "second channel");
         next.channel_id = second;

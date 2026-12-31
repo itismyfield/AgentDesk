@@ -27,7 +27,7 @@ pub use recovered::recovered_reaction_cleanup;
 mod queue_repair;
 #[cfg(any(test, feature = "test-support"))]
 mod reaction_hook_test_support;
-mod reaction_set;
+pub mod reaction_set;
 mod recovered;
 mod resolution;
 mod store;
