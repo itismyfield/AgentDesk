@@ -53,6 +53,7 @@ pub mod intake_outbox_open_status;
 pub mod intake_outbox_status;
 pub mod integration_sync;
 pub mod message_outbox;
+pub mod mobile_devices;
 pub mod my_tasks;
 pub mod o_channel_activation;
 #[cfg(any(test, feature = "test-support"))]
