@@ -1096,6 +1096,7 @@ mod tests {
                     })
                     .await
                     .unwrap();
+                assert_eq!(front.resumed_from, Some(key.id.get()));
                 let joined = crate::services::chat::input::dispatch::joined_intervention(
                     front,
                     &followers,
