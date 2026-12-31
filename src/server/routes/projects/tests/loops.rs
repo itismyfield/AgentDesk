@@ -81,6 +81,35 @@ async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg()
         world.write(&turn).await;
         assert_eq!(world.steps(provider, provider).await, PASSED);
     }
+    world.channels(json!({"antigravity":"4444"})).await;
+    world.add("codex", "unchanneled", "초안").await;
+    let waiting = world.waits("codex", "unchanneled", "no_candidate").await;
+    assert!(world.runs(&waiting).await.is_empty());
+    let offered = world.site.get("/projects/codex/pipeline").await;
+    assert!(
+        offered["options"]["roles"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["by"]["provider"] != "codex")
+    );
+    world
+        .channels(json!({"codex":"4343","antigravity":"4444"}))
+        .await;
+    let turn = world.turn().await;
+    assert_eq!((&*turn.provider, turn.parent), ("codex", 4343));
+    world.write(&turn).await;
+    assert_eq!(world.steps("codex", "unchanneled").await, PASSED);
+    runner_thread::ready_input_worker(&world.site.pool, world.node, "codex").await;
+    sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{execution_readiness,providers,codex,credential_profiles,default}','false') WHERE instance_id=$1")
+        .bind(world.node).execute(&world.site.pool).await.unwrap();
+    world.add("codex", "logged-out", "초안").await;
+    let waiting = world.waits("codex", "logged-out", "provider_login").await;
+    assert!(world.runs(&waiting).await.is_empty());
+    runner_thread::ready_input_worker(&world.site.pool, world.node, "codex").await;
+    let turn = world.turn().await;
+    assert_eq!((&*turn.provider, turn.parent), ("codex", 4343));
+    world.write(&turn).await;
     world.close(server).await;
 }
 
@@ -214,6 +243,13 @@ async fn stop_with_session(started: bool, owner: &str) {
             assert_eq!(waiting["controls"]["edit_denied"], "project_stopping");
         };
         still_waiting().await;
+        assert!(site.get(path).await["project"]["controls"]["waiting_reason"].is_null());
+        sqlx::query("UPDATE project_events SET created_at=now()-interval '11 minutes' WHERE project_id='code' AND kind='project_stopping'")
+            .execute(&site.pool).await.unwrap();
+        assert_eq!(
+            site.get(path).await["project"]["controls"]["waiting_reason"],
+            "세션이 끝났는지 확인하지 못했어요"
+        );
         world.project("other", headless()).await;
         world.add("other", "probe", "초안").await;
         assert_eq!(world.steps("other", "probe").await, PASSED);
@@ -224,6 +260,7 @@ async fn stop_with_session(started: bool, owner: &str) {
     let stopped = world
         .until(path, "project", |project| project["control"] == "stopped")
         .await;
+    assert!(stopped["controls"]["waiting_reason"].is_null());
     assert_eq!(stopped["controls"]["sessions"], 0);
     assert_eq!(stopped["controls"]["can_resume"], true);
     assert!(stopped["controls"]["edit_denied"].is_null());
@@ -2099,16 +2136,17 @@ async fn project_session_failure_rechecks_login_and_starts_the_live_account_pg()
 }
 
 #[tokio::test]
-async fn project_login_wait_tells_the_stage_thread_once_without_account_details_pg() {
+async fn project_login_wait_tells_each_project_per_outage_once_without_account_details_pg() {
     use crate::services::cswap::CswapService;
     let mut world = World::open().await;
     let (_fake, exe, ids) = fake_project_accounts(&world);
     let service = CswapService::global();
-    service.switch_account("fixture").await.unwrap();
     login_sample(&exe, &ids, "relogin_required", 100);
+    service.switch_account("fixture").await.unwrap();
     world.project("code", thread()).await;
     world.add("code", "fix", "초안").await;
     let config = crate::config::snapshot().unwrap();
+    world.add("code", "later", "초안").await;
     for _ in 0..5 {
         tick_engine(&world, Some(world.bots()))
             .tick(&config)
@@ -2120,26 +2158,39 @@ async fn project_login_wait_tells_the_stage_thread_once_without_account_details_
     let text = item["pending"]["text"].as_str().unwrap();
     assert!(text.starts_with("다시 로그인해야 해요"));
     assert!(text.contains("컴퓨터") && !text.contains("한도"));
-    let runs = world.runs(&item).await;
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0]["outcome"], "not_started");
-    let thread = runs[0]["evidence"]["thread_id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let posts = world.discord.successful_requests_for(thread);
-    assert_eq!(
-        posts
-            .iter()
-            .filter(|p| p.contains("다시 로그인해야 해요"))
-            .count(),
-        1
-    );
+    assert!(world.runs(&item).await.is_empty());
+    let pool = world.site.pool.clone();
+    let notices = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT content FROM message_outbox
+             WHERE target='channel:4242' AND content LIKE '%다시 로그인%'",
+        )
+        .fetch_all(&pool)
+    };
+    let posts = notices().await.unwrap();
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].to_lowercase().contains("claude") && posts[0].contains("컴퓨터"));
     for id in &ids {
         assert!(!text.contains(id) && posts.iter().all(|p| !p.contains(id)));
     }
+    let later = world.site.get("/projects/code/items/later").await["item"].take();
+    assert_eq!(later["pending"]["reason"], "provider_login");
+    assert!(world.runs(&later).await.is_empty());
     assert!(world.quiet());
+    login_sample(&exe, &ids, "ok", 20);
+    service.switch_account("fixture").await.unwrap();
+    tick_engine(&world, Some(world.bots()))
+        .tick(&config)
+        .await
+        .unwrap();
+    login_sample(&exe, &ids, "relogin_required", 100);
+    service.switch_account("fixture").await.unwrap();
+    world.add("code", "again", "초안").await;
+    tick_engine(&world, Some(world.bots()))
+        .tick(&config)
+        .await
+        .unwrap();
+    assert_eq!(notices().await.unwrap().len(), 2);
     service.switch_account("fixture").await.unwrap();
     world.site.close().await;
 }
@@ -2629,7 +2680,7 @@ async fn only_a_listed_node_runs_the_tools_of_a_workspace_pg() {
     let run = world.runs(&item).await.pop().unwrap();
     world.sql(LATE, &run).await;
     let item = world.waits("far", "waits", "no_node").await;
-    assert_eq!(item["pending"]["text"], NO_NODE);
+    assert_eq!(item["pending"]["text"], "there 꺼져 있음 · 구현 단계");
     let item = world.status("code", "queued", "running").await;
     let why = item["status_reason"].to_string();
     assert!(!why.contains("no_node"), "{why}");

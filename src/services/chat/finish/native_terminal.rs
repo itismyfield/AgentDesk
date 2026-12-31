@@ -74,6 +74,7 @@ pub(crate) fn input_seen(source: Option<Source>, hash: &str, answered: bool) -> 
     let end = capture.file_len().ok()?;
     let provider = ShadowProvider::parse(&source.provider)?;
     let (mut found, mut output) = (false, false);
+    let mut codex_started = false;
     while capture.read_through() < end {
         let before = capture.read_through();
         let records = match capture.poll(MAX_READ_BYTES) {
@@ -88,6 +89,11 @@ pub(crate) fn input_seen(source: Option<Source>, hash: &str, answered: bool) -> 
                     .is_some_and(|s| s != source.session_id.as_str())
             {
                 return None;
+            }
+            if !answered && provider == ShadowProvider::Codex && !found && !codex_started {
+                codex_started = classify(provider, &value)
+                    .iter()
+                    .any(|fact| matches!(fact, TurnStart(_)));
             }
             let input = match native::classify(&value) {
                 Some(QueueRecord::Absorbed(body) | QueueRecord::Prompt(body)) => Some(body),
@@ -116,7 +122,7 @@ pub(crate) fn input_seen(source: Option<Source>, hash: &str, answered: bool) -> 
         }
     }
     capture.verify_eof(end, &capture.prefix_hash()).ok()?;
-    Some(if answered { output } else { found })
+    (!codex_started || found).then_some(if answered { output } else { found })
 }
 
 pub(in crate::services::chat::finish) fn stamp(
