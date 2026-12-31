@@ -43,14 +43,18 @@ fn local_owner(
     let node = crate::config::session_hosts::local_node().ok_or("local node unavailable")?;
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
     use adk_runtime::services::session_host::thread_host::{PolicyHost, parent_policy};
-    let PolicyHost::Hosted { endpoint, .. } = parent_policy(channel) else {
-        return Err("endpoint unavailable".into());
+    let on_seat = if record.direct {
+        record.is_consistent()
+    } else {
+        let PolicyHost::Hosted { endpoint, .. } = parent_policy(channel) else {
+            return Err("endpoint unavailable".into());
+        };
+        thread_launch::local_for_recovery(record, &endpoint)
     };
     if owner.discord_token_hash != token_hash
         || owner.owner_node != node
         || owner.runtime_root != root.display().to_string()
-        || !(record.direct && endpoint.execution_node == node
-            || thread_launch::local_for_recovery(record, &endpoint))
+        || !on_seat
     {
         return Err("local owner or endpoint differs".into());
     }
@@ -65,7 +69,9 @@ pub(in crate::services::chat) async fn guard_child_close(
     };
     let owner = &record.owner;
     let channel = owner.channel_id.parse().map_err(|_| "unknown channel")?;
-    if adk_runtime::services::session_host::thread_host::hosted_parent(channel)?.is_some() {
+    if record.direct
+        || adk_runtime::services::session_host::thread_host::hosted_parent(channel)?.is_some()
+    {
         check_child_clear(&owner.discord_token_hash, pool, row).await?;
     }
     Ok(())
