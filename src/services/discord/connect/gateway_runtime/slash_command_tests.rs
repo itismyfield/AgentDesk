@@ -2866,3 +2866,73 @@ fn split_gateway_receiver_completes_remote_provider_switch_pg() {
         assert_eq!(selected, Some((Claude, None)));
     });
 }
+
+#[test]
+fn auto_cross_provider_first_input_leaves_screen_pg() {
+    use crate::config::session_hosts::screen_test_support::Screen;
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::chat::runtime_store::channel_prefs::{
+        change_surface, restore_direct_mode,
+    };
+    use crate::services::session_host::surface_policy::mode;
+    use crate::services::session_host::terminal_choice::Mode;
+    use crate::services::tui_o::cutover::{intake_route, test_override, with_boot_channels};
+    use ProviderKind::{Claude, Codex};
+
+    use crate::db::agents::{self, AutoPlan, ChannelAssignment, ConversationRoute};
+    use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+
+    isolated(async {
+        let id = COMMAND_CHANNEL;
+        let channel = ChannelId::new(id);
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (data, registry) = receiver_with_codex(&pool).await;
+        let _ = data.shared.http.cached_bot_token.set(data.token.clone());
+        registry
+            .register("claude".into(), data.shared.clone())
+            .await;
+        let receiver = crate::services::tui_o::ownership::gate("claude");
+        receiver.acquired();
+        let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+        let _boot = test_override::force_channels(&[(id, ClaudeTui)]);
+        let _screen = Screen::both(id);
+        agents::set_auto_channel_mode(&pool, id, id, true)
+            .await
+            .unwrap();
+        change_surface(&pool, id, |saved| saved.mode = Some(Mode::Tui))
+            .await
+            .unwrap();
+        restore_direct_mode(&pool, id).await.unwrap();
+        assert_eq!(mode(&Claude, id), Ok(Mode::Tui));
+        let AutoPlan::Pick(pick) = agents::prepare_auto_channel(&pool, id, id, &Claude, Some(1))
+            .await
+            .unwrap()
+        else {
+            panic!("expected a new conversation")
+        };
+        let choice = ChannelAssignment {
+            provider: Codex,
+            model: "gpt-5".into(),
+            effort: "medium".into(),
+            reason: "selected:중".into(),
+        };
+        assert_eq!(
+            pick.finish(&pool, choice.clone()).await.unwrap(),
+            ConversationRoute::Assigned(choice)
+        );
+        let gate = with_boot_channels(|boot| intake_route::relay_gate(boot?, "codex", id)).unwrap();
+        gate.acquired();
+        data.complete_channel_switch(channel).await;
+        let first = intake_route::route("codex", id);
+        restore_direct_mode(&pool, id).await.unwrap();
+        let route = intake_route::route("codex", id);
+        gate.close();
+        receiver.close();
+        set_owner_wake_for_tests(channel, previous);
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(first, intake_route::IntakeRoute::Gateway);
+        assert_eq!(route, intake_route::IntakeRoute::Gateway);
+    });
+}

@@ -292,7 +292,7 @@ impl AutoPick {
         if self.parent != self.id {
             state["parent"] = self.parent.into();
         }
-        state["provider"] = choice.provider.as_str().into();
+        super::choose_channel_ai(&mut state, &self.provider, &choice.provider);
         state["model"] = choice.model.clone().into();
         state["effort"] = choice.effort.clone().into();
         state["auto_reason"] = choice.reason.clone().into();

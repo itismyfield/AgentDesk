@@ -460,6 +460,7 @@ mod tests {
             auto_channel_assignment(&pool, 203).await?,
             Some(assignment(Codex))
         );
+        finish_switch(&pool, 203, &Claude, &Codex).await?;
         assert_eq!(auto_channel_assignment(&pool, 103).await?, Some(fallback));
         record_recent_context_boundary(
             Some(&pool),
