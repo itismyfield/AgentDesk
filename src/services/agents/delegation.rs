@@ -891,7 +891,8 @@ pub async fn click_reply(
         }.into();
     }
     let answer = reply.unwrap_or_default();
-    if let Some(until) = answer["user_stopped_until"].as_i64() {
+    if let Ok(until) = chrono::DateTime::<chrono::Utc>::deserialize(&answer["user_stopped_until"]) {
+        let until = until.timestamp();
         let status = if answer["result"] == "cancelled_before_start" {
             "시작 전에 취소했습니다."
         } else {
