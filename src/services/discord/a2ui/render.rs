@@ -834,7 +834,11 @@ fn render_table(headers: &Value, rows: &Value, markdown: bool) -> Result<String,
                 lines.push(format!("**{first}**"));
             }
             if row.len() > 1 {
-                lines.push(row[1..].join(" · "));
+                static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"^(?:([0-9]+)(\.)|([-*+>#]))(\s|$)").unwrap()
+                });
+                let line = row[1..].join(" · ");
+                lines.push(MARKER.replace(&line, r"$1\$2$3$4").into_owned());
             }
         }
         return Ok(lines.join("\n"));
