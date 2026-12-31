@@ -1,4 +1,4 @@
-use super::driver::{CARDS, Desktop};
+use super::driver::{CARDS, Desktop, Target};
 use super::error::HandoffError::{self, Unavailable};
 use crate::db::postgres::shared_config;
 use crate::domain::bot_role::UtilityBotRole;
@@ -45,7 +45,7 @@ fn screen_embed(title: &str) -> CreateEmbed {
     CreateEmbed::new().title(title).colour(0x3498DB)
 }
 
-fn first_sentence(task: &str) -> (&str, &str) {
+pub(super) fn first_sentence(task: &str) -> (&str, &str) {
     let limit = byte_index_at_discord_message_units(task, 256);
     let end = task
         .char_indices()
@@ -81,9 +81,9 @@ impl Request {
         &self,
         state: &AppState,
         desktop: &Desktop,
-        hash: Option<&str>,
+        remote: Option<(&str, &Target)>,
     ) -> Result<Card, HandoffError> {
-        let role = hash.map_or(UtilityBotRole::Notify.alias(), |_| self.author.as_str());
+        let role = remote.map_or(UtilityBotRole::Notify.alias(), |_| self.author.as_str());
         let channel = ChannelId::new(self.channel);
         let http = bot(state, role, channel).await.ok_or(HandoffError::Remote(
             "이 채널에 화면 요청을 보낼 봇이 아직 준비되지 않았어요.",
@@ -98,10 +98,11 @@ impl Request {
             .map_err(|_| Unavailable)?;
         let message = message_id(posted.id);
         let address = format!("{channel}-{message}");
-        let path = dir.join(hash.unwrap_or(&address));
+        let path = dir.join(remote.map_or(address.as_str(), |(hash, _)| hash));
         let persisted = || {
-            if hash.is_some() {
-                write!(marker, "{role} {address}").ok()?;
+            if let Some((_, target)) = remote {
+                writeln!(marker, "{role} {address}").ok()?;
+                serde_json::to_writer(&mut marker, target).ok()?;
             }
             marker.persist_noclobber(&path).ok()
         };
@@ -128,12 +129,12 @@ impl Card {
         &self,
         request: &Request,
         url: &str,
-        remote: Option<&str>,
+        close_id: Option<&str>,
         footer: &str,
         preview: Option<Vec<u8>>,
     ) -> Result<(), HandoffError> {
         let (title, rest) = first_sentence(&request.task);
-        let hint = if remote.is_some() {
+        let hint = if close_id.is_some() {
             "처음 여는 화면이면 위쪽 마우스 모양을 한 번 눌러 꺼 주세요. 그러면 누른 자리가 눌려요.\n"
         } else {
             ""
@@ -148,9 +149,9 @@ impl Card {
             embed = embed.thumbnail("attachment://window.jpg");
             edit = edit.new_attachment(CreateAttachment::bytes(bytes, "window.jpg"));
         }
-        let mut buttons = vec![CreateButton::new_link(remote.unwrap_or(url)).label("화면 열기")];
-        if remote.is_some() {
-            buttons.push(CreateButton::new(format!("a2c:handoff:{url}")).label("다 했어요"));
+        let mut buttons = vec![CreateButton::new_link(url).label("화면 열기")];
+        if let Some(id) = close_id {
+            buttons.push(CreateButton::new(format!("a2c:handoff:{id}")).label("다 했어요"));
         }
         let edit = edit
             .content("")
@@ -192,7 +193,11 @@ impl Card {
         let remote = fs::read_to_string(&path).ok()?;
         let name = path.file_name()?.to_str()?;
         let native = (UtilityBotRole::Notify.alias(), name);
-        let (role, address) = remote.split_once(' ').unwrap_or(native);
+        let (role, address) = remote
+            .lines()
+            .next()
+            .and_then(|line| line.split_once(' '))
+            .unwrap_or(native);
         let (channel, message) = address.split_once('-')?;
         let channel = channel.parse().ok()?;
         let message = message.parse().ok()?;
