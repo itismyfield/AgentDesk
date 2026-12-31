@@ -3724,7 +3724,6 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
   2. Ultra  For demanding work using multiple agents · highest usage
 
   enter default · s session · esc back";
-    let mut missed = Vec::new();
     for (n, (provider, screen, compacting)) in [
         (Claude, CLAUDE_DEFAULT),
         (Claude, expanded.as_str()),
@@ -3859,10 +3858,8 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
         assert!(mock.lock().unwrap().inputs.is_empty());
         if screen.is_empty() {
             assert!(posts.is_empty(), "{posts:?}");
-        } else if posts.is_empty() {
-            missed.push(n);
         } else {
-            assert_eq!(posts.len(), 1, "{posts:?}");
+            assert_eq!(posts.len(), 1, "case {n}: {posts:?}");
             assert!(mailbox.cancel_token().await.unwrap().is_none());
             let card = &posts[0];
             assert!(
@@ -3893,15 +3890,13 @@ async fn missing_menu_inputs_offer_the_original_once_pg() {
             let inputs = mock.lock().unwrap().inputs.clone();
             assert_eq!(inputs.len(), 1);
             assert_eq!(inputs[0]["text"], FRAME);
+            assert_eq!(mock.lock().unwrap().sent.len(), 1, "case {n}");
+            assert_eq!(std::fs::read(&path).unwrap(), prior, "case {n}");
         }
         drop(shared);
         server.abort();
         pool.close().await;
     }
-    assert!(
-        missed.is_empty(),
-        "menus without delivery notice: {missed:?}"
-    );
 }
 
 #[cfg(unix)]
