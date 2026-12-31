@@ -1949,6 +1949,9 @@ async fn stored_cards(
         .collect())
 }
 
+pub(super) const MENU_NOTICE: &str =
+    "터미널에서 모델 또는 추론 메뉴를 선택하거나 닫아 주세요. 닫으면 글을 자동으로 전달해요.";
+
 pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<String>, String> {
     let Some(pool) = &shared.pg_pool else {
         return Ok(None);
@@ -1980,7 +1983,7 @@ pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("{e:?}"))?;
-    Ok(open.then(|| super::queue::input_owner::ingress::MENU_NOTICE.into()))
+    Ok(open.then(|| MENU_NOTICE.into()))
 }
 
 pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
