@@ -411,8 +411,9 @@ async fn unread_after_switch(config_change: bool) -> anyhow::Result<()> {
         crate::db::postgres::sync_agents_from_config_pg(&pool, &[agent])
             .await
             .unwrap();
+    } else {
+        channel_ai(&pool, id, id, &Claude, Some(&Antigravity)).await?;
     }
-    channel_ai(&pool, id, id, &Claude, Some(&Antigravity)).await?;
     let selected = crate::db::agents::channel_selection(&pool, id).await?;
     assert_eq!(selected, Some((Antigravity, Some(Claude))));
     finish_switch(&pool, id, &Claude, &Antigravity).await?;
