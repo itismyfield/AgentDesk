@@ -1099,7 +1099,11 @@ mod tests {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        for (channel, turn) in [("22", "earlier"), ("11", "moved")] {
+        for (channel, turn) in [
+            ("22", "discord:22:100000000000000"),
+            ("11", "moved"),
+            ("22", "discord:22:9100000000000000001"),
+        ] {
             let mut pair = entry(turn, channel, 0);
             pair.agent_id = Some("reader");
             pair.user_message = turn;

@@ -819,7 +819,7 @@ mod tests {
         #[tokio::test]
         async fn resumed_parent_quotes_three_recent_pairs_from_closed_channel() -> Result<()> {
             let (db, pool) = create_pool().await;
-            save_pair(&pool, "22", "old-session", "reader").await?;
+            save_pair(&pool, "22", "discord:22:100000000000000", "reader").await?;
             for turn in ["before", "a", "b", "c"] {
                 save_pair(&pool, "11", turn, "reader").await?;
             }
@@ -848,7 +848,7 @@ mod tests {
             save_pair(&pool, "11", "a", "reader").await?;
             assert!(moved(&pool).await?.is_some());
             assert!(moved(&pool).await?.is_some());
-            save_pair(&pool, "22", "first-answer", "reader").await?;
+            save_pair(&pool, "22", "discord:22:100000000000001", "reader").await?;
             assert!(moved(&pool).await?.is_none());
             pool.close().await;
             db.drop().await;
@@ -859,8 +859,33 @@ mod tests {
         async fn newer_destination_skips_closed_channel_context() -> Result<()> {
             let (db, pool) = create_pool().await;
             save_pair(&pool, "11", "a", "reader").await?;
-            save_pair(&pool, "22", "b", "reader").await?;
+            save_pair(&pool, "22", "discord:22:7999999999999999999", "reader").await?;
             save_pair(&pool, "44", "c", "other").await?;
+            assert!(moved(&pool).await?.is_none());
+            pool.close().await;
+            db.drop().await;
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn headless_replies_leave_the_handover_for_the_first_human_message() -> Result<()> {
+            let (db, pool) = create_pool().await;
+            save_pair(&pool, "11", "discord:11:100000000000001", "reader").await?;
+            for turn in [
+                "discord:22:9100000000000000001",
+                "discord:22:8000000000000000000",
+                "discord:22:18446744073709551615",
+                "discord:22:99999999999999",
+                "discord:11:100000000000002",
+                "api-request",
+            ] {
+                save_pair(&pool, "22", turn, "reader").await?;
+                let old = moved(&pool)
+                    .await?
+                    .ok_or_else(|| anyhow!("handover lost after {turn}"))?;
+                assert_eq!(old.pairs[0].user_message, "discord:11:100000000000001");
+            }
+            save_pair(&pool, "22", "discord:22:100000000000000", "reader").await?;
             assert!(moved(&pool).await?.is_none());
             pool.close().await;
             db.drop().await;
