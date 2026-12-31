@@ -132,13 +132,16 @@ def build(work, sha, pool):
     rid = "wsl-" + uuid.uuid4().hex
 
     def low(*cmd, cwd=work, timeout=600):
-        try:
-            return run("nice", "-n", "15", "ionice", "-c", "3", "timeout", "-k", "30", str(timeout), *cmd,
-                       cwd=cwd, env=env, timeout=None)
-        except subprocess.CalledProcessError as error:
-            labels = re.findall(r"^\[([123]/3)\]|^\S+ \S+ (\w+) running$", error.stdout or "", re.MULTILINE)
-            phase = "".join(labels[-1]) if labels else Path(cmd[0]).name
-            raise RuntimeError(f"{cwd.name} {phase} exit={error.returncode}") from error
+        with tempfile.TemporaryFile(mode="w+", dir=work, errors="replace") as output:
+            result = subprocess.run(("nice", "-n", "15", "ionice", "-c", "3", "timeout", "-k", "30", str(timeout), *cmd),
+                                    cwd=cwd, env=env, stdout=output, stderr=subprocess.DEVNULL)
+            output.seek(0)
+            if result.returncode:
+                labels = re.findall(r"^\[([123]/3)\]|^\S+ \S+ (\w+) running$", output.read(), re.MULTILINE)
+                phase = "".join(labels[-1]) if labels else Path(cmd[0]).name
+                stage = {"1/3": "cargo", "2/3": "dashboard", "3/3": "package"}.get(phase, phase)
+                raise RuntimeError(f"{cwd.name} {stage} exit={result.returncode}")
+            return output.read().strip()
 
     low(sys.executable, "-m", "venv", python.parents[1])
     low(python, "-m", "pip", "--isolated", "install", "--only-binary=:all:", "PyYAML==6.0.3", "aiohttp==3.12.15")

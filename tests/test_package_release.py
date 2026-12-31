@@ -284,8 +284,19 @@ class ReleasePackagingTests(unittest.TestCase):
 
         def command(args, **kwargs):
             if args[0] == "nice":
-                value = self.wsl_build(args[10:], kwargs["cwd"], kwargs["env"], execute)
-                return subprocess.CompletedProcess(args, 0, stdout=value)
+                if fault == "boot-build" and args[10] == "bash":
+                    reader, writer = os.pipe()
+                    try:
+                        execute([sys.executable, "-c", f"import os; os.fork() or os.read({reader}, 1)"],
+                                pass_fds=(reader,), stdout=kwargs["stdout"], stderr=kwargs["stderr"], timeout=2, check=True)
+                    finally:
+                        os.close(writer)
+                        os.close(reader)
+                try:
+                    kwargs["stdout"].write(self.wsl_build(args[10:], kwargs["cwd"], kwargs["env"], execute))
+                except subprocess.CalledProcessError as error:
+                    return subprocess.CompletedProcess(args, error.returncode)
+                return subprocess.CompletedProcess(args, 0)
             if Path(args[0]).name in {"node", "bash", "git"}:
                 return execute(args, **kwargs)
             if args[1:] == ("dcserver", "--check-schema"):
