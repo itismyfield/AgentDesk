@@ -99,10 +99,14 @@ pub async fn save_on_tx(
         .bind(delivery).bind(id.provider()).bind(id.raw_channel_id()).bind(sqlx::types::Json(&plan))
         .bind(target).bind(observation.raw_revision).bind(observation.owner.as_ref().map(|o|o.generation))
         .execute(&mut **tx).await?.rows_affected();
-    Ok((changed == 1).then_some(plan))
+    if changed != 1 {
+        return Ok(None);
+    }
+    notify_bound_input(tx, id.raw_channel_id(), delivery, &fresh).await?;
+    Ok(Some(plan))
 }
 
-pub(super) async fn notify_bound_input(
+async fn notify_bound_input(
     tx: &mut Transaction<'_, Postgres>,
     thread: &str,
     delivery: i64,
@@ -110,8 +114,25 @@ pub(super) async fn notify_bound_input(
 ) -> sqlx::Result<()> {
     let context = &observed.context;
     let target = &context.pair[0];
-    if !context.fixed
-        || context.policy_channel == thread
+    if !context.fixed {
+        return Ok(());
+    }
+    if !observed.availability[0].is_available() {
+        return notify(
+            tx,
+            &format!("channel:{thread}"),
+            if observed.screen_unavailable {
+                "담당 컴퓨터에서 이 채널을 화면 방식으로 열 수 없어 글을 보관했어요. 준비되면 순서대로 전달해요."
+            } else {
+                "담당 컴퓨터에서 이 AI를 실행할 준비가 되지 않아 글을 보관했어요. 준비되면 순서대로 전달해요."
+            },
+            "external.unavailable",
+            &format!("external-input:{delivery}"),
+        )
+        .await
+        .map_err(sqlx::Error::Protocol);
+    }
+    if context.policy_channel == thread
         || context.gateway.as_ref() == Some(target)
         || !observed
             .owner
@@ -127,27 +148,18 @@ pub(super) async fn notify_bound_input(
     .bind(thread)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some(registered) = registered else {
+    if registered != Some(true) {
         return Ok(());
-    };
-    let (reason, key, text) = if !observed.availability[0].is_available() {
-        (
-            "external.unavailable",
-            format!("external-input:{delivery}"),
-            "컴퓨터가 연결되면 보관한 글을 순서대로 전달해요. 따로 하실 일은 없어요.",
-        )
-    } else if registered {
-        (
-            "external.waiting",
-            format!("external-wait:bind-{thread}"),
-            "글을 보관했어요. 원래 창이 열려 있으면 닫아 주세요. 준비되면 순서대로 전달해요.",
-        )
-    } else {
-        return Ok(());
-    };
-    notify(tx, &format!("channel:{thread}"), text, reason, &key)
-        .await
-        .map_err(sqlx::Error::Protocol)
+    }
+    notify(
+        tx,
+        &format!("channel:{thread}"),
+        "글을 보관했어요. 원래 창이 열려 있으면 닫아 주세요. 준비되면 순서대로 전달해요.",
+        "external.waiting",
+        &format!("external-wait:bind-{thread}"),
+    )
+    .await
+    .map_err(sqlx::Error::Protocol)
 }
 
 pub(crate) async fn read_on_tx(
