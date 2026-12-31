@@ -358,6 +358,10 @@ mod external_admission_tests {
         .execute(&pool)
         .await
         .unwrap();
+        sqlx::query("ALTER TABLE imsg_reply_obligations ADD COLUMN execution TEXT")
+            .execute(&pool)
+            .await
+            .unwrap();
         (db, pool)
     }
 
