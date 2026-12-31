@@ -1,4 +1,4 @@
-import { answerOutputLimit, measuredUsage, modelConfig, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
+import { answerOutputLimit, measuredUsage, modelConfig, type InteractionEvent, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
 import type { Said, VoiceScope, Utterance } from './classify.ts'
 import type { Task } from './results.ts'
 import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
@@ -42,28 +42,69 @@ function firstOfMany(text: string): string | undefined {
   return third && first.segment
 }
 
-async function generate(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: Writer,
-  instruction: string, cancellation: AbortSignal, context = {}, writing?: (text: string) => void) {
+export type Context = { conversation?: Said[]; tasks?: Task[]; tasks_unconfirmed?: boolean; uncertain_intent?: string }
+const inputFor = (u: Utterance, context: Context) => JSON.stringify({ ...context, request: u.text })
+
+function open(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: Writer, instruction: string, input: string, cancellation?: AbortSignal) {
   const config = modelConfig(settings)
+  const request: InteractionRequest = {
+    model: config.model, input, store: false, stream: true, tools: [],
+    system_instruction: instruction,
+    generation_config: { thinking_level: config.effort, max_output_tokens: answerOutputLimit },
+    response_format: { type: 'text' },
+  }
+  const { signal, settle } = scope.begin(u, config.model, request, cancellation)
+  return (async function* () {
+    let written = false
+    for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
+      if (evt.type === 'error') settle(undefined, evt.status, evt.rejected === true && !written)
+      else if (evt.type === 'complete') settle(measuredUsage(evt.usage))
+      else written ||= !!evt.text
+      yield evt
+    }
+  })()
+}
+
+export function draftAnswer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: Writer, context: Context) {
+  const input = inputFor(u, context), unwanted = new AbortController()
+  const arrived: InteractionEvent[] = []
+  let ended = false, more = Promise.withResolvers<void>()
+  async function collect() {
+    try {
+      for await (const evt of open(scope, u, settings, io, persona, input, unwanted.signal)) {
+        arrived.push(evt)
+        more.resolve()
+        more = Promise.withResolvers()
+      }
+    } catch {} finally { ended = true; more.resolve() }
+  }
+  void collect()
+  return { input, async *take(cancellation: AbortSignal) {
+    cancellation.addEventListener('abort', () => unwanted.abort(), { once: true })
+    for (let i = 0; ;) {
+      if (i < arrived.length) yield arrived[i++]
+      else if (ended) return
+      else await more.promise
+    }
+  } }
+}
+export type Draft = ReturnType<typeof draftAnswer>
+
+async function generate(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: Writer,
+  instruction: string, cancellation: AbortSignal, context: Context = {}, writing?: (text: string) => void, draft?: Draft) {
   let text = '', completed = false, usage: Usage | undefined, failure: AnswerResult['audio'] | undefined
   try {
-    const request: InteractionRequest = {
-      model: config.model, input: JSON.stringify({ ...context, request: u.text }), store: false, stream: true, tools: [],
-      system_instruction: instruction,
-      generation_config: { thinking_level: config.effort, max_output_tokens: answerOutputLimit },
-      response_format: { type: 'text' },
-    }
-    const { signal, settle } = scope.begin(u, config.model, request, cancellation)
-    for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
-      if (evt.type === 'error') { failure = evt.status === 429 ? 'rate-limit' : 'external'; settle(undefined, evt.status, evt.rejected === true && !text); break }
-      if (signal.aborted || !scope.accepts(u)) break
+    const input = inputFor(u, context)
+    const events = draft?.input === input ? draft.take(cancellation) : open(scope, u, settings, io, instruction, input, cancellation)
+    for await (const evt of events) {
+      if (evt.type === 'error') { failure = evt.status === 429 ? 'rate-limit' : 'external'; break }
+      if (cancellation.aborted || !scope.accepts(u)) break
       if (evt.type === 'text') {
         text += evt.text
         if (Buffer.byteLength(text) > 8192) break
         if (evt.text) writing?.(text)
       } else if (evt.type === 'complete') {
         usage = measuredUsage(evt.usage)
-        settle(usage)
         completed = !!text.trim()
         break
       }
@@ -73,7 +114,7 @@ async function generate(scope: VoiceScope, u: Utterance, settings: ModelConfig, 
 }
 
 export async function answer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: VoiceTransport,
-  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: { conversation?: Said[]; tasks?: Task[]; tasks_unconfirmed?: boolean; uncertain_intent?: string } = {}, onText?: () => void): Promise<AnswerResult> {
+  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: Context = {}, onText?: () => void, draft?: Draft): Promise<AnswerResult> {
   const start = performance.now(), generation = new AbortController()
   const cancellation = requestSignal ? AbortSignal.any([generation.signal, requestSignal]) : generation.signal
   const timing: { firstTextMs?: number; firstClipMs?: number; requests: number; rejected: number } = { requests: 0, rejected: 0 }
@@ -104,7 +145,7 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
       prefix = segment
       first = speak(prefix)
     }
-  })
+  }, draft)
   if (!completed) generation.abort()
   const previous = first && await first
   if (previous && 'error' in previous) return { text, completed, usage, ...timing, audio: previous.error }
