@@ -114,21 +114,21 @@ impl<T: Into<String>> From<T> for SetupError {
 
 pub const TRANSITION_BUSY: &str = "agy recorded channel transition busy";
 
+fn setup_failure(reason: &str) -> bool {
+    !matches!(
+        reason,
+        "pending_rpc"
+            | "activity_not_quiet"
+            | "agy recorded execution is still unsettled"
+            | TRANSITION_BUSY
+    )
+}
+
 impl From<SetupError> for HeadlessTurnStartError {
     fn from(error: SetupError) -> Self {
         let reason = error.to_string();
         match error {
-            SetupError::Failed(_)
-                if !matches!(
-                    reason.as_str(),
-                    "pending_rpc"
-                        | "activity_not_quiet"
-                        | "agy recorded execution is still unsettled"
-                        | "agy recorded channel transition busy"
-                ) =>
-            {
-                Self::SetupFailed(reason)
-            }
+            SetupError::Failed(_) if setup_failure(&reason) => Self::SetupFailed(reason),
             _ => Self::Conflict(reason),
         }
     }
@@ -167,6 +167,7 @@ pub async fn settle_owner_setup(
     owner: OwnerTurn,
     error: SetupError,
 ) {
+    use crate::services::project_engine::agent;
     let channel = ChannelId::new(state.channel_id);
     let hold = "agy_setup_unsettled";
     let release = QueueReleaseWatch::observe(shared, &shared.provider, channel);
@@ -178,6 +179,18 @@ pub async fn settle_owner_setup(
     } else {
         return;
     };
+    if let SetupError::Failed(why) = &error
+        && setup_failure(why)
+        && owner.claim().followers().is_empty()
+        && let Some(input) = agent::project_input(&state.input_origin_ids)
+        && let Some(pool) = shared.pg_pool.as_ref()
+    {
+        match agent::setup_failed(pool, input, shared.provider.as_str(), channel.get(), why).await {
+            Ok(true) => return owner.fail_locally().await,
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "project start failure not saved"),
+        }
+    }
     tracing::warn!(channel_id = channel.get(), %error, "agy setup unsettled");
     match error {
         SetupError::AlreadySettled(SettledInput::Reported) => {

@@ -1018,6 +1018,7 @@ pub async fn produce_recorded<'a>(
         ));
     }
     let streams = Dialect::named(&plan.owner.provider).is_some_and(Dialect::streams);
+    let project = crate::services::project_engine::agent::project_input(turn.inputs).is_some();
     let source = (plan.execution_nonce, turn.inputs, Some(turn.transcript));
     let reserve = || {
         Journal::live_for(
@@ -1044,7 +1045,7 @@ pub async fn produce_recorded<'a>(
     };
     let login =
         matches!(&failure, ProduceFailure::Unsent(reason) if agy_acp::login_required(reason));
-    let waiting = if login {
+    let waiting = if login && !project {
         projection.wait_for_login(lease).await?
     } else {
         None
@@ -1052,6 +1053,7 @@ pub async fn produce_recorded<'a>(
     let retry = match &failure {
         ProduceFailure::TimerWoken => true,
         ProduceFailure::Refused(_) => false,
+        ProduceFailure::Unsent(_) if project => true,
         ProduceFailure::Unsent(_) if login => false,
         ProduceFailure::Unsent(_) if streams => true,
         ProduceFailure::Unsent(reason) => matches!(

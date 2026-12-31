@@ -651,6 +651,11 @@ impl Engine {
                 return false;
             }
         };
+        for wait in plan.waiting.iter().filter(|w| w.reason == W::ProviderLogin) {
+            if let Err(error) = self.tell_login(config, open, &wait.stage, &wait.key).await {
+                tracing::warn!(%error, "project login notice failed");
+            }
+        }
         for id in &plan.cancel {
             let mut runs = open
                 .case
