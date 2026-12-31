@@ -246,6 +246,28 @@ _post_deploy_smoke_check_wedges() {
         _post_deploy_smoke_wedge_unevaluable "wedge scan output contract violated"
         return 1
     fi
+    if [ "$recovered" = true ] && [ "$marker_count" != 0 ] && [ -n "${POST_DEPLOY_SMOKE_TMP_DIR:-}" ]; then
+        local body="$POST_DEPLOY_SMOKE_TMP_DIR/wedge-recheck.json" http_code second keys
+        local origin="http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}"
+        sleep 5
+        if http_code=$(curl -sS --connect-timeout 5 --max-time 5 -H "Origin: $origin" \
+            -o "$body" -w '%{http_code}' "$origin/api/health/detail" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") \
+          && [ "$http_code" = 200 ] && second=$(_post_deploy_smoke_wedge_scan_from_file "$body") \
+          && grep -qx 'recovered=true' <<< "$second"; then
+            keys=$(sed -n 's/^marker=.* channel=/channel=/p' <<< "$second")
+            marker_count=0
+            local remaining=""
+            while IFS= read -r line; do
+                if grep -Fxq "channel=${line##* channel=}" <<< "$keys"; then
+                    remaining+="${remaining:+$'\n'}$line"
+                    marker_count=$((marker_count + 1))
+                else
+                    _post_deploy_smoke_note "relay wedge observation: cleared ${line#marker=}" || return 1
+                fi
+            done <<< "$markers"
+            markers="$remaining"
+        fi
+    fi
     case "$recovered:$marker_count" in
         false:*) POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not evaluated: startup recovery in progress" ;;
         true:0) POST_DEPLOY_SMOKE_WEDGE_COVERAGE="$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE" ;;

@@ -139,7 +139,7 @@ seconds with content comparison, independently of native filesystem notification
 | `routines.stale_paused_alert_ttl_secs` | live | `src/server/routine_runtime.rs` routine_upkeep_loop (current() on each pass) |
 | `routines.failure_pause_auto_resume_secs` | restart | `src/services/routines/requests.rs` Routines::run_claimed (AppState.config) |
 | `routines.startup_grace_secs` | live | `src/server/routine_runtime.rs` routine_upkeep_loop and routine_execution_loop (current() on each pass) |
-| `routines.max_consecutive_failures` | restart | `src/server/routes/routines/helpers.rs` log_run (AppState.config) |
+| `routines.max_consecutive_failures` | restart | `src/server/routes/routines/helpers.rs` routine_discord_logger (AppState.config) |
 | `onboarding.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id) |
 | `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_config_defaults (OnboardingConfig::resolve_category) |
 | `onboarding.provider_suffix_map` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current()) |

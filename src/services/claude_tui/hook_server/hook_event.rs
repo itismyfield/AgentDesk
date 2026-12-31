@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 pub use crate::services::agent_protocol::choice::{
-    CHOICE_REQUESTS, ChoiceRequest, permission_open,
+    CHOICE_REQUESTS, ChoiceRequest, permission_open, permission_stopped,
 };
 use crate::services::agent_protocol::choice::{Pending, stop_pending};
 use chrono::{DateTime, Utc};
@@ -421,6 +421,10 @@ pub(super) async fn ask(
             Some("deny".into()),
         )
     };
+    let unanswered = || match ctx.provider.as_str() {
+        "codex" if current() => live.reply(input, "deny".into()),
+        _ => Some(json!({})),
+    };
     let (sender, mut rx) = tokio::sync::oneshot::channel();
     let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
     let mut stopped = false;
@@ -447,7 +451,7 @@ pub(super) async fn ask(
         );
         true
     }) {
-        return stopped.then(|| json!({}));
+        return if stopped { unanswered() } else { None };
     }
     loop {
         tokio::select! {
@@ -462,5 +466,5 @@ pub(super) async fn ask(
             _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => if !current() { break; }
         }
     }
-    Some(json!({}))
+    unanswered()
 }

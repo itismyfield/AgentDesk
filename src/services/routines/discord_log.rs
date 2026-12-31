@@ -6,9 +6,8 @@ use std::sync::Arc;
 use crate::domain::bot_role::UtilityBotRole;
 
 use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
-use super::execution_mode::{AttentionTarget, attention_target};
+use super::execution_mode::{AttentionTarget, attention_target, shown_name};
 use super::provider_choice::{AgentProviderChannels, routine_thread_route};
-use super::run_diagnostics::formatting::*;
 use super::runtime::RoutineRunOutcome;
 use super::store::{RoutineRecord, RoutineStore};
 use super::text::compact;
@@ -18,6 +17,8 @@ use super::text::compact;
 pub mod bot_http_tests;
 mod failure_alert;
 mod presentation;
+pub use failure_alert::failure_reason;
+pub use presentation::resume_guidance;
 mod thread_owner;
 use thread_owner::thread_owner_bot;
 pub use thread_owner::{ThreadOwnerUnread, routine_thread_delivery_bot};
@@ -65,6 +66,7 @@ impl<'a> RoutineLogSubject<'a> {
 pub struct RoutineDiscordLogger {
     pool: Arc<PgPool>,
     bot_http: Option<Arc<dyn RoutineBotHttpPort>>,
+    failure_threshold: u32,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -81,7 +83,17 @@ pub struct RoutineDiscordLogStatus {
 
 impl RoutineDiscordLogger {
     pub fn new(pool: Arc<PgPool>, bot_http: Option<Arc<dyn RoutineBotHttpPort>>) -> Self {
-        Self { pool, bot_http }
+        let failure_threshold = crate::config::RoutinesConfig::default().max_consecutive_failures;
+        Self {
+            pool,
+            bot_http,
+            failure_threshold,
+        }
+    }
+
+    pub fn with_failure_threshold(mut self, threshold: u32) -> Self {
+        self.failure_threshold = threshold;
+        self
     }
 
     pub async fn log_routine_event_by_id(
@@ -120,7 +132,7 @@ impl RoutineDiscordLogger {
         store: &RoutineStore,
         outcome: &RoutineRunOutcome,
     ) -> RoutineDiscordLogStatus {
-        let posted = self.log_public_run_outcome(store, outcome).await;
+        let posted = self.post_run_notice(store, outcome).await;
         let skipped = posted == Ok(false);
         let status = RoutineDiscordLogStatus::from(posted);
         if !skipped {
@@ -473,10 +485,6 @@ impl RoutineLifecycleEvent {
             Self::Detached => "routine_detached",
         }
     }
-
-    fn label(self) -> &'static str {
-        self.reason_code().trim_start_matches("routine_")
-    }
 }
 
 pub(crate) const STALE_PAUSED_REASON_CODE: &str = "routine_paused_stale";
@@ -526,38 +534,27 @@ fn routine_log_bot_candidates(provider_bot: Option<&str>, agent_id: Option<&str>
 }
 
 fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEvent) -> String {
-    if matches!(event, RoutineLifecycleEvent::Paused) {
-        let name = compact(&routine.name, 80);
-        return if routine.pause_reason.as_deref() == Some(super::store::PAUSE_REASON_MANUAL) {
-            format!("‘{name}’ 예약 작업을 직접 멈췄어요. 따로 하실 일은 없어요.")
-        } else {
-            presentation::attention_message(routine, "예약 작업이 멈췄어요.")
-        };
-    }
-    routine_log_block_message(
-        &format!("예약 작업 {}", event.label()),
-        vec![(
-            "기본",
-            vec![
-                field_line("routine", &compact(&routine.name, 80)),
-                field_line("id", short_id(&routine.id)),
-                field_line(
-                    "script",
-                    &script_ref_for_message(routine.script_ref.as_deref().unwrap_or("-"), 120),
-                ),
-                field_line("status", &routine.status),
-            ],
-        )],
-    )
+    let name = compact(presentation::public_name(routine), 80);
+    let summary = match event {
+        RoutineLifecycleEvent::Attached => "만들었어요.",
+        RoutineLifecycleEvent::Resumed => "다시 시작했어요.",
+        RoutineLifecycleEvent::Detached => "지웠어요.",
+        RoutineLifecycleEvent::Paused
+            if routine.pause_reason.as_deref() == Some(super::store::PAUSE_REASON_MANUAL) =>
+        {
+            "직접 멈췄어요. 따로 하실 일은 없어요."
+        }
+        RoutineLifecycleEvent::Paused => {
+            return presentation::attention_message(routine, "예약 작업이 멈췄어요.");
+        }
+    };
+    format!("‘{name}’ 예약 작업을 {summary}")
 }
 
 fn stale_paused_message(routine: &RoutineRecord, paused_for_secs: i64) -> String {
     presentation::attention_message(
         routine,
-        &format!(
-            "{} 동안 멈춰 있어요. 확인한 뒤 작업을 다시 시작해 주세요.",
-            humanize_secs(paused_for_secs)
-        ),
+        &format!("{} 동안 멈춰 있어요.", humanize_secs(paused_for_secs)),
     )
 }
 

@@ -9,6 +9,9 @@ use crate::services::chat::models::settings::set_model;
 use crate::services::chat::queue::input_owner::ingress;
 use crate::services::chat::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::chat::shared_state::TurnIo;
+use crate::services::chat::{Data, SharedData};
+#[cfg(unix)]
+use crate::services::session_host::terminal_choice::Mode;
 use std::sync::Arc;
 
 #[derive(Debug, serde::Serialize)]
@@ -80,18 +83,10 @@ impl HealthRegistry {
             && let Some(kind) = provider.and_then(ProviderKind::from_str)
         {
             let workers = self.all_shared_for_provider(&kind).await;
-            let mut checked = Ok(());
-            for io in workers
-                .iter()
-                .filter(|worker| bot.is_none_or(|token| token == worker.token_hash))
-                .filter_map(|worker| worker.turn_io())
-            {
-                checked = ingress::command_thread(&io, channel_id).await;
-                if checked.is_ok() {
-                    break;
-                }
-            }
-            checked.map_err(|error| ChannelClearError::Runtime(error.to_string()))?;
+            let workers = workers
+                .into_iter()
+                .filter(|w| bot.is_none_or(|id| id == w.token_hash));
+            Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io())).await?;
         }
         let (io, shared) = self.channel_runtime(channel_id, provider).await?;
         if bot.is_some_and(|token| token != shared.token_hash) {
@@ -101,28 +96,45 @@ impl HealthRegistry {
         Ok(at_clear_request(floor, clear).await)
     }
 
+    async fn discover_thread(
+        channel: ChannelId,
+        clients: impl Iterator<Item = TurnIo>,
+    ) -> Result<(), ChannelClearError> {
+        let mut checked = Ok(());
+        for io in clients {
+            checked = ingress::command_thread(&io, channel).await;
+            if checked.is_ok() {
+                break;
+            }
+        }
+        checked.map_err(|error| ChannelClearError::Runtime(error.to_string()))
+    }
+
     pub async fn channel_runtime(
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,
-    ) -> Result<(TurnIo, Arc<super::SharedData>), ChannelClearError> {
-        let provider = match provider {
-            Some(name) => ProviderKind::from_str(name),
-            None => resolve_role_binding(&SettingsChannel::of(channel_id, None))
-                .and_then(|binding| binding.provider),
+    ) -> Result<(TurnIo, Arc<SharedData>), ChannelClearError> {
+        let binding = || {
+            resolve_role_binding(&SettingsChannel::of(channel_id, None)).and_then(|b| b.provider)
+        };
+        let mut kind = provider.map_or_else(binding, ProviderKind::from_str);
+        if provider.is_none() && kind.is_none() {
+            let workers = self.provider_runtimes().await.into_iter();
+            Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io())).await?;
+            kind = binding();
         }
-        .ok_or(ChannelClearError::ProviderUnknown)?;
+        let provider = kind.ok_or(ChannelClearError::ProviderUnknown)?;
         resolve_direct_channel_runtime(self, channel_id, &provider)
             .await
             .map_err(ChannelClearError::Runtime)
     }
 
-    pub async fn channel_settings(
+    async fn settings_runtime(
         &self,
         channel: ChannelId,
-        setting: ChannelSetting,
-    ) -> Result<(ProviderKind, SettingResult), ChannelClearError> {
-        let (_, shared) = self.channel_runtime(channel, None).await?;
+    ) -> Result<(TurnIo, Data), ChannelClearError> {
+        let (io, shared) = self.channel_runtime(channel, None).await?;
         let provider = shared.settings_provider(channel, &shared.provider).await;
         if provider != shared.provider {
             return Err(ChannelClearError::Runtime(
@@ -130,24 +142,69 @@ impl HealthRegistry {
             ));
         }
         let token =
-            shared.http.cached_bot_token.get().ok_or_else(|| {
+            shared.http.cached_bot_token.get().cloned().ok_or_else(|| {
                 ChannelClearError::Runtime("channel credentials unavailable".into())
             })?;
-        let target = Target {
-            shared: &shared,
+        let data = Data {
+            shared,
+            provider,
             token,
+        };
+        Ok((io, data))
+    }
+
+    #[cfg(unix)]
+    pub async fn thread_mode(
+        &self,
+        channel: ChannelId,
+        enabled: Option<bool>,
+        confirm_new: bool,
+        actor: &str,
+    ) -> Result<(ProviderKind, Option<Mode>, String), ChannelClearError> {
+        use crate::services::chat::actions::tuimode::{TuiMode, apply};
+        let (io, data) = self.settings_runtime(channel).await?;
+        let mode = enabled.map(|on| match (on, confirm_new) {
+            (false, _) => TuiMode::Off,
+            (true, true) => TuiMode::OnNew,
+            (true, false) => TuiMode::On,
+        });
+        let by = (
+            uuid::Uuid::new_v4().to_string(),
+            "POST /api/channels/{id}/mode",
+            actor,
+        );
+        let notice = std::sync::Mutex::new(String::new());
+        let say = |text| {
+            *notice.lock().unwrap() = text;
+            std::future::ready(Ok(()))
+        };
+        let result = apply(&data, (io, channel, None), by, mode, async { Ok(()) }, say)
+            .await
+            .map_err(|e| ChannelClearError::Runtime(e.to_string()))?;
+        Ok((data.provider, result, notice.into_inner().unwrap()))
+    }
+
+    pub async fn channel_settings(
+        &self,
+        channel: ChannelId,
+        setting: ChannelSetting,
+    ) -> Result<(ProviderKind, SettingResult), ChannelClearError> {
+        let (_, data) = self.settings_runtime(channel).await?;
+        let target = Target {
+            shared: &data.shared,
+            token: &data.token,
             channel,
         };
         let result = match setting {
             ChannelSetting::Effort(value) => target.set_effort(&value).await,
             ChannelSetting::Model(value) => set_model(target, value).await,
         };
-        Ok((provider, result))
+        Ok((data.provider, result))
     }
 
     pub(super) async fn clear_resolved_target(
         io: &TurnIo,
-        shared: &std::sync::Arc<super::SharedData>,
+        shared: &std::sync::Arc<SharedData>,
         channel_id: ChannelId,
         actor: &str,
         reason: String,

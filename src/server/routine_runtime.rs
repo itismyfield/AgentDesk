@@ -232,7 +232,8 @@ pub(super) async fn routine_execution_loop(
         routines_config.max_checkpoint_bytes,
     );
     let mut signals = Signals::new(store.pool());
-    let discord_logger = build_routine_discord_logger(pg_pool, health_registry.clone());
+    let discord_logger = build_routine_discord_logger(pg_pool, health_registry.clone())
+        .with_failure_threshold(routines_config.max_consecutive_failures);
     let bot_http = health_registry
         .as_deref()
         .map(|registry| registry as &dyn RoutineBotHttpPort);
@@ -286,15 +287,6 @@ pub(super) async fn routine_execution_loop(
                 .await
             {
                 Ok(Some((claimed, outcomes))) => {
-                    for outcome in &outcomes {
-                        discord_logger
-                            .alert_consecutive_failures(
-                                &store,
-                                outcome,
-                                routines_config.max_consecutive_failures,
-                            )
-                            .await;
-                    }
                     if !outcomes.is_empty() {
                         tracing::info!(target: TRACING_TARGET, count = outcomes.len(), "routine due tick executed");
                     }

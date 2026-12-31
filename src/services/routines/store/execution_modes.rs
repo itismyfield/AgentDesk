@@ -12,8 +12,9 @@ impl RoutineStore {
     ) -> Result<ClaimedRoutineRun> {
         let run = Self::insert_running_run(tx, candidate, false).await?;
         sqlx::query(
-            "UPDATE routine_runs SET run_spec = jsonb_set(run_spec, '{scheduled_start}', 'true')
-             WHERE id = $1",
+            "UPDATE routine_runs rr SET run_spec = rr.run_spec || jsonb_build_object(
+                 'scheduled_start', TRUE, 'scheduled_for', EXTRACT(EPOCH FROM r.next_due_at))
+             FROM routines r WHERE rr.id = $1 AND r.id = rr.routine_id",
         )
         .bind(&run.run_id)
         .execute(&mut **tx)

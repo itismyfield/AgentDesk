@@ -121,7 +121,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("routines.stale_paused_alert_ttl_secs", Live, "`src/server/routine_runtime.rs` routine_upkeep_loop (current() on each pass)"),
     row("routines.failure_pause_auto_resume_secs", Restart, "`src/services/routines/requests.rs` Routines::run_claimed (AppState.config)"),
     row("routines.startup_grace_secs", Live, "`src/server/routine_runtime.rs` routine_upkeep_loop and routine_execution_loop (current() on each pass)"),
-    row("routines.max_consecutive_failures", Restart, "`src/server/routes/routines/helpers.rs` log_run (AppState.config)"),
+    row("routines.max_consecutive_failures", Restart, "`src/server/routes/routines/helpers.rs` routine_discord_logger (AppState.config)"),
     row("onboarding.guild_id", Restart, "`src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id)"),
     row("onboarding.default_categories", Live, "`src/services/onboarding/channel.rs` apply_config_defaults (OnboardingConfig::resolve_category)"),
     row("onboarding.provider_suffix_map", Live, "`src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current())"),
