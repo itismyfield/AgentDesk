@@ -74,7 +74,7 @@ skills; its script and skill no longer exist.
 ## Routine cron timezone
 
 Routines use `routines.default_timezone = "Asia/Seoul"` (see
-`src/config.rs`). Cron expressions in the table above are illustrative; take the
+`src/config/routines_config.rs`). Cron expressions in the table above are illustrative; take the
 actual times from each saved plist's `StartCalendarInterval`. DST is not a
 factor in Asia/Seoul (KST is UTC+9 year-round, no DST), so no off-by-one
 hour shift is possible between launchd and the routine scheduler.
@@ -272,9 +272,7 @@ Attach without a schedule, explicitly pause the new routine, and only then set t
 launchd, so the routine's `next_due_at` is computed and verifiable
 while launchd is still firing. Only after the DB has a valid
 `next_due_at` do you bootout launchd, then resume with that exact
-`next_due_at` echoed back to the API. Passing `{}` to resume writes
-`next_due_at = NULL`, which strands the routine (the seed loop only
-re-runs at dcserver boot).
+`next_due_at` echoed back to the API, or pass `{}` to preserve the stored due time. An explicit `next_due_at: null` clears the due time, subject to the routine’s scheduling restrictions.
 
 1. Attach the row **with no schedule** so the routine-runtime cannot
    pick a `next_due_at`:
@@ -322,14 +320,12 @@ re-runs at dcserver boot).
    Do **not** delete the plist file. Leave it in
    `~/Library/LaunchAgents/` so Rollback B remains a single
    `launchctl bootstrap` away.
-6. Resume the routine and pass `next_due_at` explicitly to preserve
-   the value PATCH computed. The resume route uses
-   `Json<ResumeRoutineBody>`; without an explicit `next_due_at` the
-   handler overwrites the column with NULL:
+6. Resume the routine. Passing `{}` to `Json<ResumeRoutineBody>` leaves the stored
+   `next_due_at` unchanged. Verify it still matches the value PATCH computed:
    ```bash
    curl -sf "$API/api/routines/<id>/resume" -X POST \
      -H 'Content-Type: application/json' \
-     -d "{\"next_due_at\":\"$NEXT_DUE\"}"
+     -d '{}'
    curl -sf "$API/api/routines/<id>" | jq '.routine | {status, next_due_at}'
    # Expected: status="enabled", next_due_at matches $NEXT_DUE.
    ```
@@ -405,7 +401,7 @@ ignores unknown fields silently. Always use the dedicated
 3. The launchd plist is still loaded → already firing on schedule. The
    system is back to launchd-only.
 4. Optional: `curl -sf "$API/api/routines/<id>/detach" -X POST` to
-   remove the row entirely (idempotent).
+   mark the routine detached and clear its next due time while retaining its record. A running or already detached routine returns a conflict.
 
 ### Rollback B — Mid-cutover state (launchd booted out, routine firing)
 
