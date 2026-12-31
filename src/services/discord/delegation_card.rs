@@ -521,21 +521,15 @@ async fn routine_card_terminal(
             let reason = if let Some(paused_at) = paused_at {
                 let seconds = crate::config::snapshot()
                     .map_or(0, |config| config.routines.failure_pause_auto_resume_secs);
-                let time = if needs_time {
-                    "새 시각과 함께 "
+                let how = if needs_time {
+                    "새 시각과 함께 다시 켜 달라고 쓰면 돼요.".to_owned()
+                } else if seconds > 0 {
+                    let at = paused_at.saturating_add_unsigned(seconds);
+                    format!("다시 켜 달라고 쓰면 돼요. <t:{at}:F> 이후에는 자동으로 켜져요.")
                 } else {
-                    ""
+                    "다시 켜 달라고 쓰면 돼요.".to_owned()
                 };
-                let mut text = format!(
-                    "{failure}\n예약 작업이 멈췄어요. 이 채널에 {time}다시 켜 달라고 쓰면 돼요."
-                );
-                if seconds > 0 && !needs_time {
-                    let resume = paused_at.saturating_add_unsigned(seconds);
-                    text.push_str(&format!(
-                        " 그냥 두면 <t:{resume}:F> 이후 자동으로 다시 시작해요."
-                    ));
-                }
-                text
+                format!("{failure}\n예약 작업이 멈췄어요. 이 채널에 {how}")
             } else if status == "interrupted" {
                 "중간에 끊김".to_owned()
             } else {
