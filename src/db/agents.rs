@@ -326,7 +326,14 @@ pub async fn upsert_agent_from_config_pg(
         } => (description, system_prompt),
         _ => (None, None),
     };
-    sqlx::query(
+    let prior = if matches!(write, DefinitionWrite::Create) {
+        None
+    } else {
+        load_agent_channel_bindings_on(&mut *connection, agent.id)
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    let written = sqlx::query(
         "INSERT INTO agents (
             id, name, name_ko, provider, avatar_emoji,
             discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx,
@@ -365,10 +372,50 @@ pub async fn upsert_agent_from_config_pg(
     .bind(prompt)
     .bind(matches!(write, DefinitionWrite::Onboard { .. }))
     .bind(matches!(write, DefinitionWrite::Create))
-    .execute(connection)
+    .execute(&mut *connection)
     .await
     .map(|result| result.rows_affected() == 1)
-    .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))
+    .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))?;
+    if written
+        && let Some(before) = prior
+        && let Some(old) = before
+            .configured_provider_kind()
+            .filter(ProviderKind::is_supported)
+        && let Some(target) =
+            ProviderKind::from_str(agent.provider).filter(ProviderKind::is_supported)
+        && old != target
+        && let Some(channel) = before.sole_channel()
+        && let Ok(id) = channel.parse::<u64>()
+        && id > 0
+        && let Some(after) = load_agent_channel_bindings_on(&mut *connection, agent.id)
+            .await
+            .map_err(|e| e.to_string())?
+        && after.sole_channel() == Some(channel)
+    {
+        change_channel_default(connection, id, old, target)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(written)
+}
+
+async fn change_channel_default(
+    db: &mut PgConnection,
+    id: u64,
+    old: ProviderKind,
+    target: ProviderKind,
+) -> Result<()> {
+    let key = id.to_string();
+    let address = Setting("channel_ai", &key);
+    let saved = address.lock_preference(db).await?;
+    let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
+    let current = selection_from(&state)?.map_or(old, |s| s.0);
+    if current != target {
+        choose_channel_ai(&mut state, &current, &target);
+        address.put(&mut *db, &state.to_string(), true).await?;
+        wake_switch_receiver(db, id).await?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]

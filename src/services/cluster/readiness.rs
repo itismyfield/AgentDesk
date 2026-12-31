@@ -277,14 +277,23 @@ pub(crate) fn awaiting_first_evidence(node: &Value, provider: &str, reasons: &[S
         })
 }
 
-pub(crate) fn expected_auth_profile(provider: &str, channel: &str, agent: &str) -> String {
-    match crate::services::org_schema::configured_launch_profile(
+pub(crate) fn placement_auth_profile(
+    provider: &str,
+    channel: &str,
+    agent: &str,
+) -> Result<String, crate::services::provider_auth_profile::AuthProfileError> {
+    crate::services::org_schema::configured_launch_profile(
         crate::services::org_catalog::load_runtime_auth_catalog().as_ref(),
         &crate::domain::provider::ProviderKind::from_str_or_unsupported(provider),
         channel.parse().ok(),
         (!agent.is_empty()).then_some(agent),
-    ) {
-        Ok(Some(id)) => id,
+    )
+    .map(|profile| profile.unwrap_or_else(|| "default".into()))
+}
+
+pub(crate) fn expected_auth_profile(provider: &str, channel: &str, agent: &str) -> String {
+    match placement_auth_profile(provider, channel, agent) {
+        Ok(id) => id,
         Err(crate::services::provider_auth_profile::AuthProfileError::ProviderMismatch {
             profile_id,
             ..

@@ -509,6 +509,9 @@ async fn a_refused_edit_leaves_the_prompt_file_alone_pg() {
 
 #[tokio::test]
 async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
+    use crate::db::agents::{channel_ai, channel_selection, finish_switch};
+    use crate::domain::provider::ProviderKind::{Claude, Codex};
+
     use crate::services::channel_roles::config_projection::{
         find_channel_binding, role_projection_from_channel,
     };
@@ -525,10 +528,29 @@ async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
     config.agents[0].channels.insert("claude", channel);
     crate::config::save_to_path(&agents.path(), &config).unwrap();
 
+    let id = CHANNEL.parse::<u64>().unwrap();
+    assert_eq!(
+        channel_ai(&agents.pool, id, id, &Claude, None)
+            .await
+            .unwrap(),
+        Claude
+    );
     for id in [AGENT, "pair"] {
         let provider = json!({"name": "Codex", "cli_provider": "codex"});
         agents.patch(id, provider).await.unwrap();
     }
+    assert_eq!(
+        channel_selection(&agents.pool, id).await.unwrap(),
+        Some((Codex, Some(Claude)))
+    );
+    agents.boot().await;
+    assert_eq!(
+        channel_selection(&agents.pool, id).await.unwrap(),
+        Some((Codex, Some(Claude)))
+    );
+    finish_switch(&agents.pool, id, &Claude, &Codex)
+        .await
+        .unwrap();
     let config = agents.config();
     let role = |channel: &str| {
         let channel = crate::domain::ids::ChannelId::new(channel.parse().unwrap());
@@ -545,6 +567,17 @@ async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
     assert_eq!(
         stored.provider_for_channel(|channel| channel == CHANNEL),
         Some(ProviderKind::Codex)
+    );
+    channel_ai(&agents.pool, id, id, &Codex, Some(&Claude))
+        .await
+        .unwrap();
+    finish_switch(&agents.pool, id, &Codex, &Claude)
+        .await
+        .unwrap();
+    agents.boot().await;
+    assert_eq!(
+        channel_selection(&agents.pool, id).await.unwrap(),
+        Some((Claude, None))
     );
     agents.close().await;
 }

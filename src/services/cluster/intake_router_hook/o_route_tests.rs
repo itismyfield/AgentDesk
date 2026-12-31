@@ -12,6 +12,43 @@ const O: &str = "4370001";
 const LEGACY: &str = "4370002";
 const RUNNER: &str = "runner-4370";
 
+#[tokio::test(flavor = "current_thread")]
+async fn required_node_reports_mismatched_auth_profile() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let path = crate::runtime_layout::org_schema_path(root.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        r#"version: 1
+provider_auth_profiles:
+  foreign: {provider: claude, cswap_account: fixture}
+agents:
+  bad: {display_name: Bad, provider: codex, auth_profile: foreign}
+"#,
+    )
+    .unwrap();
+    let pool = PgPool::connect_lazy_with(Default::default());
+    let ctx = Placement {
+        provider: "codex",
+        channel_id: "61018516",
+        mode: IntakeRoutingMode::Enforce,
+        ..Default::default()
+    };
+    ctx.agent
+        .set(Some(("bad".into(), "codex".into(), vec![])))
+        .unwrap();
+    ctx.nodes.set(vec![]).unwrap();
+    let requirements = ExecutionRequirements {
+        nodes: vec![RUNNER.into()],
+        ..Default::default()
+    };
+    let decision = placement::route_by_preference(&pool, &ctx, &requirements, None)
+        .await
+        .err()
+        .unwrap();
+    assert!(blocked(&decision).contains("foreign"), "{decision:?}");
+}
+
 async fn outbox_rows(pool: &PgPool, channel: &str) -> i64 {
     sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM intake_outbox WHERE channel_id = $1")
         .bind(channel)

@@ -759,7 +759,7 @@ mod tests {
     use crate::services::dashboard_response::AgentIdentityResponse;
 
     #[test]
-    fn mismatched_profiles_reject_writes_but_isolate_runtime_launch_errors() {
+    fn mismatched_profiles_allow_independent_repairs_and_isolate_runtime_launch_errors() {
         use crate::services::org_catalog::{
             RegistrationDocument, load_runtime_document_at, read_auth_catalog_at,
         };
@@ -793,12 +793,7 @@ channels:
         }
         std::fs::write(&path, doc).unwrap();
         let save = crate::services::provider_auth_profile::repository::set_agent_auth_profile_at;
-        assert!(
-            save(&path, "good", Some("default"))
-                .unwrap_err()
-                .contains("foreign")
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), doc);
+        save(&path, "good", Some("default")).unwrap();
         let runtime = load_runtime_document_at(Some(&path)).unwrap();
         assert_eq!(
             runtime.channels.unwrap().by_id.unwrap()["61018514"].agent,
@@ -825,6 +820,14 @@ channels:
                 && b.is_explicit
                 && b.profile_id == "foreign"
         }));
+        save(&path, "bad", None).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(parse_org_schema(&text).unwrap_err().contains("61018515"));
+        let invalid = crate::services::org_catalog::validate_org_edit(&path, doc).unwrap_err();
+        assert!(
+            invalid.contains("bad") && invalid.contains("foreign"),
+            "{invalid}"
+        );
     }
 
     #[test]

@@ -110,7 +110,7 @@ pub(crate) fn persist_org_document(path: &Path, document: &OrgDocument) -> Resul
     let rendered = serde_yaml::to_string(document)
         .map_err(|e| format!("Failed to serialize '{}': {e}", path.display()))?;
     if !document.agents.is_empty() {
-        crate::services::org_catalog::parse_org_schema(&rendered)?;
+        crate::services::org_catalog::validate_org_edit(path, &rendered)?;
     }
     crate::domain::atomic_write::prepare(path, &rendered)
         .and_then(|prepared| prepared.publish())
