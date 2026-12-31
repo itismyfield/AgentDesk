@@ -710,28 +710,18 @@ async fn db_planned_status(
     else {
         return Ok(PlannedStatus::Planned);
     };
-    let matches = if bindings
-        .provider_channels
-        .values()
-        .any(|id| id == &ctx.channel_id)
-    {
-        bindings.provider_for_channel(|id| id == ctx.channel_id)
-            == ProviderKind::from_str(&ctx.provider)
-    } else {
-        bindings.provider.as_deref().unwrap_or("claude") == ctx.provider
-            && bindings
-                .channel_for_provider(Some(&ctx.provider))
-                .as_deref()
-                == Some(ctx.channel_id.as_str())
-    };
-    Ok(if matches {
-        PlannedStatus::Skipped
-    } else {
-        PlannedStatus::Conflict(format!(
-            "agent '{}' already exists in DB with different setup data",
-            ctx.agent_id
-        ))
-    })
+    let provider_matches = bindings.provider.as_deref().unwrap_or("claude") == ctx.provider;
+    let channel = bindings.selected_channel(Some(&ctx.provider));
+    Ok(
+        if provider_matches && channel.as_deref() == Some(ctx.channel_id.as_str()) {
+            PlannedStatus::Skipped
+        } else {
+            PlannedStatus::Conflict(format!(
+                "agent '{}' already exists in DB with different setup data",
+                ctx.agent_id
+            ))
+        },
+    )
 }
 
 async fn insert_db_agent(

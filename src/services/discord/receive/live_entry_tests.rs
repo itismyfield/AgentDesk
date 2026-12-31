@@ -399,7 +399,15 @@ async fn verify_channel_policy_fallbacks(
         assert_eq!(obs.effective_channel_id(), parent, "thread kind {kind}");
         for (provider, accepted) in [(&data.provider, true), (&ProviderKind::Codex, false)] {
             let policy = obs.validate(provider, &settings, Some(false));
-            assert_eq!(policy.is_ok(), accepted);
+            assert!(policy.is_ok());
+            assert_eq!(
+                crate::services::chat::settings::receives(
+                    obs.effective_channel_id(),
+                    None,
+                    provider
+                ),
+                accepted
+            );
         }
         assert_eq!(binding(http, &data.provider, &obs).await, Owned);
     }
@@ -741,7 +749,7 @@ fn with_gateway(
     std::fs::create_dir(root.join("workspace")).unwrap();
     let agents: Vec<_> = branches.iter().copied().map(|branch| json!({
         "id": format!("c2b-live-{}", branch as u64), "name": format!("C2b fixture {}", branch as u64),
-        "provider": "claude", "channels": {"claude": {"id": branch.channel().to_string(), "name": "c2b-live-cc", "workspace": root.join("workspace"), "runtime": "tui"}}
+        "provider": "claude", "channel":{"id": branch.channel().to_string(), "name": "c2b-live-cc", "workspace": root.join("workspace"), "runtime": "tui"}
     })).collect();
     std::fs::write(
         &config_path,
@@ -1291,7 +1299,7 @@ async fn agy_standby_live_gate_leaves_checkpoint_untouched() {
     crate::services::chat::agentdesk_config::write_bindings_for_test(
         root.path(),
         json!([{
-            "id":"one","name":"One","provider":"antigravity","channels":{"antigravity":Branch::DrainMode.channel().to_string()}
+            "id":"one","name":"One","provider":"antigravity","channel":Branch::DrainMode.channel().to_string()
         }]),
     );
     let (message, shared) = live_fixture(Branch::DrainMode, root.path()).await;

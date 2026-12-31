@@ -471,6 +471,149 @@ async fn retiring_tables_is_atomic_and_preserves_other_rows_pg()
 }
 
 #[tokio::test]
+async fn one_channel_requires_a_choice_and_survives_rollback_pg()
+-> Result<(), sqlx::migrate::MigrateError> {
+    use crate::db::agents::{channel_ai, channel_selection, visible};
+    use crate::db::postgres::shared_config::Setting;
+    use crate::db::session_transcripts::take_closed_channel_prompt;
+    use crate::domain::provider::ProviderKind::{Claude, Codex};
+    use sqlx::migrate::{MigrateError, Migrator};
+    const VERSION: i64 = 20261230132413;
+    const PREPARE: &str = include_str!("../../scripts/operations/i12551/prepare.sql");
+    const ROLLBACK: &str = include_str!("../../scripts/operations/i12551/rollback.sql");
+    let db = TestPostgresDb::create().await;
+    let pool = crate::db::postgres::connect_test_pool(&db.database_url, "one channel")
+        .await
+        .unwrap();
+    let migrator = sqlx::migrate!("../../migrations/postgres");
+    Migrator::with_migrations(
+        migrator
+            .iter()
+            .filter(|m| m.version != VERSION && m.version <= 20261230150000)
+            .cloned()
+            .collect(),
+    )
+    .run(&pool)
+    .await?;
+    sqlx::raw_sql(
+        r#"INSERT INTO agents (id, name, discord_channel_id, discord_channel_alt,
+              discord_channel_cc, discord_channel_cdx, provider_channels)
+           VALUES ('team','Team','41','42','41','42','{"antigravity":"43"}'),
+                  ('offline','Offline',NULL,NULL,NULL,NULL,NULL);
+           INSERT INTO session_transcripts (turn_id, agent_id, channel_id, user_message, assistant_message)
+           VALUES ('before-move', 'team', '42', 'question', 'answer')"#,
+    )
+    .execute(&pool)
+    .await?;
+    let before = || {
+        sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM agents a",
+        )
+        .fetch_one(&pool)
+    };
+    let original = before().await?;
+    let mut conn = pool.acquire().await?;
+    let failure = migrator
+        .run_direct(Some(VERSION), &mut *conn, false)
+        .await
+        .unwrap_err();
+    conn.close().await?;
+    match failure {
+        MigrateError::ExecuteMigration(e, VERSION) => {
+            assert_eq!(
+                e.as_database_error().unwrap().code().as_deref(),
+                Some("P0001")
+            );
+        }
+        other => panic!("expected the multi-channel guard: {other}"),
+    }
+    assert_eq!(before().await?, original);
+    let pending = Setting("i12551_handover", "43:team");
+    for (apply, rollback) in [(false, true), (true, true), (true, false)] {
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE keep_channel (id text, keep_id text) ON COMMIT DROP;
+                       INSERT INTO keep_channel VALUES ('team','43'),('offline',NULL)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::raw_sql(PREPARE).execute(&mut *tx).await?;
+        tx.commit().await?;
+        assert!(pending.read(&pool).await?.is_some());
+        if apply {
+            migrator.run_to(VERSION, &pool).await?;
+            let channels = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT discord_channel_id FROM agents ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(channels, [None, Some("43".to_owned())]);
+            if !rollback {
+                let old = take_closed_channel_prompt(&pool, "team", "43", &["43".into()], 3)
+                    .await
+                    .unwrap()
+                    .expect("prepared handover");
+                assert_eq!(old.lookup_turn, "before-move");
+                assert!(pending.read(&pool).await?.is_none());
+            }
+            assert_schema_objects(&pool, VERSION, &schema_expectations()[&VERSION]).await;
+            assert_eq!(channel_selection(&pool, 43).await.unwrap(), None);
+            assert_eq!(channel_selection(&pool, 44).await.unwrap(), None);
+            assert_eq!(
+                channel_ai(&pool, 43, 43, &Claude, None).await.unwrap(),
+                Claude
+            );
+            if rollback {
+                Setting("discord:last_session", "43")
+                    .put(&pool, "keep", true)
+                    .await?;
+                visible(&pool, 43, Claude.as_str(), &[55], None)
+                    .await
+                    .unwrap();
+                channel_ai(&pool, 43, 43, &Claude, Some(&Codex))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    channel_ai(&pool, 44, 43, &Claude, None).await.unwrap(),
+                    Codex
+                );
+            }
+        }
+        if rollback {
+            let selections = sqlx::query_scalar::<_, serde_json::Value>(
+                "SELECT to_jsonb(k) FROM kv_meta k WHERE setting_name='channel_ai' ORDER BY key",
+            )
+            .fetch_all(&pool)
+            .await?;
+            let mut tx = pool.begin().await?;
+            sqlx::raw_sql(ROLLBACK).execute(&mut *tx).await?;
+            tx.commit().await?;
+            assert!(pending.read(&pool).await?.is_none());
+            assert_eq!(before().await?, original);
+            if apply {
+                let archive = sqlx::query_scalar::<_, serde_json::Value>(
+                    "SELECT entry FROM i12551_channel_ai_archive ORDER BY entry->>'key'",
+                )
+                .fetch_all(&pool)
+                .await?;
+                assert_eq!(selections.len(), 2);
+                assert_eq!(archive, selections);
+                assert_eq!(
+                    Setting("discord:last_session", "43")
+                        .read(&pool)
+                        .await?
+                        .as_deref(),
+                    Some("keep")
+                );
+            }
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     use crate::db::postgres;
     use sqlx::migrate::Migrator;
@@ -560,6 +703,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         187,
         188,
         189,
+        198,
         208,
         225,
         255,

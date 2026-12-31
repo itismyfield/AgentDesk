@@ -136,7 +136,7 @@ async fn decide(
     provider: Option<&ProviderKind>,
     channel: u64,
 ) -> ThreadLaunch {
-    let facts = ThreadLaunchFacts::new(channel);
+    let facts = ThreadLaunchFacts::new(channel, provider);
     if let Some(decided) = facts.preflight(provider) {
         return decided;
     }
@@ -146,7 +146,9 @@ async fn decide(
     let (key, row) = observe_thread(pool, source, provider, channel)
         .await
         .unwrap_or_else(|detail| (None, Err(detail)));
-    facts.with_observation(key.as_deref(), &row).judge(provider)
+    facts
+        .with_observation(provider, key.as_deref(), &row)
+        .judge(provider)
 }
 
 async fn canonical_key(

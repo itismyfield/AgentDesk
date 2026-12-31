@@ -69,7 +69,7 @@ fn complete_channel_metadata<R>(
         }
         if channel.parent_channel_id.is_none()
             && let Some(name) = agent.and_then(|agent| {
-                agent.channels.iter().find_map(|(_, binding)| {
+                agent.binding().find_map(|(_, binding)| {
                     if binding.channel_id().as_deref() == Some(channel.channel_id.as_str()) {
                         binding.channel_name()
                     } else {

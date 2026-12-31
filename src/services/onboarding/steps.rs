@@ -23,7 +23,7 @@ pub fn waiting(field: &str, action: &str) -> Reply {
     issue(3, field, action)
 }
 
-const DISCORD: &str = "Create bots at https://discord.com/developers/applications, enable Message Content and invite them to the guild. Resubmit tokens via --input";
+const DISCORD: &str = "Create one to three AI bots and a command bot at https://discord.com/developers/applications, enable Message Content and invite them to the guild. Resubmit distinct tokens via --input";
 const RETRY: &str = "Check the runtime directory and retry the same input";
 const STORAGE: &str = "Check the existing PostgreSQL host, port, database and user, or manually start a dedicated local PostgreSQL service and create its database and role, then retry";
 
@@ -47,7 +47,7 @@ impl OnboardingDraft {
         let channels = &self.channel_assignments;
         let mut fields = Vec::new();
         if bots.is_empty()
-            || bots.len() > 2
+            || bots.len() > MAX_ONBOARDING_DRAFT_PROVIDER_BOTS
             || bots
                 .iter()
                 .any(|b| b.token.trim().is_empty() || ProviderKind::from_str(&b.provider).is_none())
@@ -79,8 +79,7 @@ impl OnboardingDraft {
             fields.push("selected_guild");
         }
         if channels.is_empty()
-            || (channels.len() != agents.len()
-                && !(agents.len() == 1 && self.selected_template.as_deref() == Some("solo")))
+            || channels.len() != agents.len()
             || agents
                 .iter()
                 .any(|a| !channels.iter().any(|c| c.agent_id == a.id))
@@ -104,6 +103,7 @@ impl OnboardingDraft {
     fn body(&self) -> CompleteBody {
         let bot = &self.provider_bots[0];
         let second = self.provider_bots.get(1);
+        let third = self.provider_bots.get(2);
         CompleteBody {
             token: bot.token.trim().into(),
             provider: Some(bot.provider.clone()),
@@ -111,6 +111,8 @@ impl OnboardingDraft {
             notify_token: normalized_optional_text(Some(&self.notify_token)),
             provider_token_2: second.map(|b| b.token.trim().into()),
             provider_provider_2: second.map(|b| b.provider.clone()),
+            provider_token_3: third.map(|b| b.token.trim().into()),
+            provider_provider_3: third.map(|b| b.provider.clone()),
             guild_id: self.selected_guild.clone(),
             runtime_guild_id: None,
             owner_id: normalized_optional_text(Some(&self.owner_id)),
@@ -180,13 +182,8 @@ pub(super) async fn check(
     if body.channels.is_empty() {
         return Err(invalid("channel_assignments", "Select a text channel"));
     }
-    let provider = &plan.ctx.provider;
-    require_provider(provider)
-        .await
-        .map_err(|e| waiting("provider", &e))?;
-    if body.provider_token_2.is_some() {
-        let second = secondary_provider(body, provider);
-        require_provider(&second)
+    for (provider, _) in body.provider_bots(&plan.ctx.provider).into_iter().flatten() {
+        require_provider(provider)
             .await
             .map_err(|e| waiting("provider", &e))?;
     }
@@ -265,15 +262,17 @@ fn resume(
     config: &crate::config::Config,
     state: &OnboardingCompletionState,
 ) -> Option<CompleteBody> {
-    let bot = config.discord.bots.get("provider")?;
-    let second = config.discord.bots.get("provider_2");
+    let slots = DiscordConfig::PROVIDER_SLOTS.map(|key| config.discord.bots.get(key));
+    let [Some(bot), second, third] = slots else {
+        return None;
+    };
     if bot.provider.as_ref() != Some(&state.provider)
         || (config.onboarding.effective_guild_id(&config.discord) != Some(state.guild_id.as_str())
             && config.discord.guild_id.as_ref() != Some(&state.guild_id))
     {
         return None;
     }
-    for slot in [Some(bot), second].into_iter().flatten() {
+    for slot in slots.into_iter().flatten() {
         slot.token.as_ref()?;
         let allowed = slot.auth.allowed_channel_ids.as_deref().unwrap_or_default();
         for c in &state.channels {
@@ -289,6 +288,8 @@ fn resume(
         notify_token: utility(UtilityBotRole::Notify),
         provider_token_2: second.and_then(|b| b.token.clone()),
         provider_provider_2: second.and_then(|b| b.provider.clone()),
+        provider_token_3: third.and_then(|b| b.token.clone()),
+        provider_provider_3: third.and_then(|b| b.provider.clone()),
         guild_id: state.guild_id.clone(),
         runtime_guild_id: None,
         owner_id: config.discord.owner_id.map(|v| v.to_string()),
@@ -327,7 +328,7 @@ fn check_binding(
     let missing = || failed("bindings", "Restore the role and channel mappings");
     let configured = config.agents.iter().find(|a| a.id == target.role_id);
     let agent = configured.ok_or_else(missing)?;
-    let binding = agent.channels.get(provider).ok_or_else(missing)?;
+    let binding = agent.channel.as_ref().ok_or_else(missing)?;
     let role = role_projection_from_channel(agent, provider, binding);
     let stored = db.agents.iter().find(|a| a.agent_id == target.role_id);
     if !Path::new(&role.prompt_file).is_file()
@@ -445,7 +446,7 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
     let memory_only = memory.is_some()
         && !(start || apply || install.is_some() || patch.is_some() || database.is_some());
     if memory_only && has_setup(&config) {
-        let mut channels = config.agents.iter().flat_map(|a| a.channels.iter());
+        let mut channels = config.agents.iter().flat_map(|a| a.binding());
         let channel = channels.find_map(|(_, c)| c.channel_id());
         let channel = channel.as_deref().unwrap_or("<CHANNEL_ID>");
         return Ok((first_reply(channel, memory, None).await?, false));
@@ -605,6 +606,7 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
             || db.bot_providers.provider != body.provider
             || db.owner_id != body.owner_id
             || db.bot_providers.provider2 != body.provider_provider_2
+            || db.bot_providers.provider3 != body.provider_provider_3
             || !bindings_intact(&root, &targets)
         {
             return Err(failed(
@@ -612,7 +614,7 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
                 "Restore the saved guild, owner, prompts and channel bindings",
             ));
         }
-        for target in representatives(&targets) {
+        for target in &targets {
             check_binding(&config, &plan.ctx.provider, &db, target)?;
         }
         targets[0].channel_id.clone()
@@ -813,29 +815,39 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn solo_cli_and_web_preserve_one_primary_and_both_authorized_channels_pg() {
+    async fn solo_cli_and_web_allow_only_one_channel_and_preserve_it_on_retry_pg() {
         use std::fs;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
-        let draft:OnboardingDraft=serde_json::from_value(json!({
-            "version":1,"provider_bots":[{"provider":"codex","token":"bot"}],"command_token":"utility",
+        let mut draft:OnboardingDraft=serde_json::from_value(json!({
+            "version":1,"provider_bots":[
+                {"provider":"codex","token":"bot"},
+                {"provider":"antigravity","token":"second"},
+                {"provider":"claude","token":"third"}
+            ],"command_token":"utility",
             "agents":[{"id":"assistant","prompt":"Help"}],"selected_guild":"123","selected_template":"solo",
             "channel_assignments":[{"agent_id":"assistant","channel_id":"101","channel_name":"help"},{"agent_id":"assistant","channel_id":"102","channel_name":"more"}]
         })).unwrap();
+        assert!(draft.required().contains(&"channel_assignments"));
+        draft.channel_assignments.truncate(1);
         assert!(draft.required().is_empty());
         let mut cli = draft.body();
-        let web: CompleteBody=serde_json::from_value(json!({
+        let mut web: CompleteBody=serde_json::from_value(json!({
             "token":"bot","command_token":"utility","guild_id":"123","provider":"codex","template":"solo",
+            "provider_token_2":"second","provider_provider_2":"antigravity",
+            "provider_token_3":"third","provider_provider_3":"claude",
             "channels":[{"role_id":"assistant","channel_id":"102","channel_name":"more","system_prompt":"Help"},{"role_id":"assistant","channel_id":"101","channel_name":"help","system_prompt":"Help"}]
         })).unwrap();
+        assert!(plan_completion(&saved_config().unwrap(), &web).is_err());
+        web.channels.remove(0);
         let database = crate::config::DatabaseConfig {
             enabled: true,
             ..Default::default()
         };
         cli.database = Some(database);
+        let config_path = onboarding_config_path(root.path());
         let paths = [
-            onboarding_config_path(root.path()),
             crate::runtime_layout::org_schema_path(root.path()),
             crate::runtime_layout::shared_prompt_path(root.path()),
             root.path().join("docker-compose.postgres.yml"),
@@ -843,9 +855,13 @@ mod tests {
             crate::runtime_layout::managed_agents_root(root.path()).join("assistant/IDENTITY.md"),
         ];
         let snapshot = || {
-            paths
+            let settings: serde_yaml::Value =
+                serde_yaml::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+            let permissions = fs::metadata(&config_path).unwrap().permissions();
+            let artifacts = paths
                 .each_ref()
-                .map(|p| (fs::read(p).unwrap(), fs::metadata(p).unwrap().permissions()))
+                .map(|p| (fs::read(p).unwrap(), fs::metadata(p).unwrap().permissions()));
+            (settings, permissions, artifacts)
         };
         let mut first = None;
         for body in [cli, web] {
@@ -863,9 +879,11 @@ mod tests {
             let state = load_onboarding_completion_state(root.path())
                 .unwrap()
                 .unwrap();
-            assert_eq!(state.channels.len(), 2);
-            assert!(resume(&config, &state).is_some());
-            for id in [101, 102] {
+            assert_eq!(state.channels.len(), 1);
+            let restored = resume(&config, &state).unwrap();
+            assert_eq!(restored.provider_token_3.as_deref(), Some("third"));
+            {
+                let id = 101;
                 let role = crate::services::channel_roles::direct_role_binding(
                     crate::domain::ids::ChannelId::new(id),
                     None,
@@ -875,7 +893,9 @@ mod tests {
                 assert_eq!(role.provider, Some(ProviderKind::Codex));
                 assert!(Path::new(&role.prompt_file).is_file());
             }
-            let agents = status_pg(&pool).await.unwrap().agents;
+            let status = status_pg(&pool).await.unwrap();
+            assert_eq!(status.bot_providers.provider3.as_deref(), Some("claude"));
+            let agents = status.agents;
             assert_eq!(agents.len(), 1);
             assert_eq!(agents[0].channel_id.as_deref(), Some("101"));
             if let Some(before) = &first {

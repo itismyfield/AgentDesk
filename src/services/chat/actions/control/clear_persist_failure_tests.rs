@@ -396,6 +396,12 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
         assert_eq!(queue_len(&shared, channel_id).await, 0);
         assert_eq!(session_state(&shared, channel_id).await, (None, true));
         assert!(boundary_rows(&pool, channel_id).await.is_empty());
+        assert!(
+            crate::db::agents::channel_snapshot(&pool, channel_id.get())
+                .await
+                .unwrap()["floor"]
+                .is_null()
+        );
         assert_eq!(soft_clear_notifications(&pool, channel_id).await, 0);
 
         trap_boundary_writes(&pool, Trap::Off).await;
@@ -410,6 +416,12 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
             (vec!["pg_boundary"], vec![])
         );
         assert_eq!(boundary_rows(&pool, channel_id).await, [1]);
+        assert_eq!(
+            crate::db::agents::channel_snapshot(&pool, channel_id.get())
+                .await
+                .unwrap()["floor_from_input"],
+            false
+        );
 
         let closed = db.connect_and_migrate_with_max_connections(1).await;
         closed.close().await;

@@ -29,11 +29,6 @@ export interface SessionAgentBindingHint {
   agentId: string;
   channelId: string | null;
   channelName?: string | null;
-  counterModelChannelId?: string | null;
-  discord_channel_id?: string | null;
-  discord_channel_alt?: string | null;
-  discord_channel_cc?: string | null;
-  discord_channel_cdx?: string | null;
 }
 
 type SessionDisplayDetails = "connected_at" | "name" | "session_info" | "avatar_emoji";
@@ -404,17 +399,8 @@ export function buildEffectiveSessionAgentMap(
   for (const binding of bindings ?? []) {
     const agentId = nonEmpty(binding.agentId);
     if (!agentId) continue;
-    const rawChannels = [
-      binding.channelId,
-      binding.counterModelChannelId,
-      binding.discord_channel_id,
-      binding.discord_channel_alt,
-      binding.discord_channel_cc,
-      binding.discord_channel_cdx,
-    ];
-    for (const raw of rawChannels) {
-      const id = nonEmpty(raw);
-      if (!id) continue;
+    const id = nonEmpty(binding.channelId);
+    if (id) {
       recordUnambiguous(byBindingChannelId, id, agentId);
       recordUnambiguous(byBindingSlug, normalizeChannelSlug(id), agentId);
     }

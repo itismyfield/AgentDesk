@@ -424,12 +424,14 @@ mod tests {
         let path = root.path().join("setup.yaml");
         let _config = root.set_value("AGENTDESK_CONFIG", path.to_str().unwrap());
         let mut saved = Config::default();
-        saved.discord.upsert_provider_bot(false, "sample", "codex");
+        saved
+            .discord
+            .upsert_provider_bot("provider", "sample", "codex");
         crate::config::save_to_path(&path, &saved).unwrap();
         let mut previous = saved.clone();
         previous
             .discord
-            .upsert_provider_bot(false, "previous", "codex");
+            .upsert_provider_bot("provider", "previous", "codex");
         for (boot, needs_restart) in [(saved, false), (Config::default(), true), (previous, true)] {
             let state = AppState {
                 config: boot.into(),
@@ -550,7 +552,6 @@ mod tests {
         let write = |kinds: BTreeMap<String, Option<OnboardingAgentKind>>, reconfigure| {
             let channels: Vec<_> = [
                 ("101", "assistant"),
-                ("102", "assistant"),
                 ("103", "developer"),
                 ("104", "untouched"),
             ]
@@ -578,10 +579,7 @@ mod tests {
                 yaml["channels"]["by_id"]["101"]["agent"].as_str(),
                 Some("assistant")
             );
-            assert_eq!(
-                yaml["channels"]["by_id"]["102"]["agent"].as_str(),
-                Some("assistant")
-            );
+            assert!(yaml["channels"]["by_id"]["102"].is_null());
             assert_eq!(
                 yaml["channels"]["by_id"]["104"]["agent"].as_str(),
                 Some("untouched")
@@ -601,20 +599,18 @@ mod tests {
             Some(crate::config::SecretaryScope::Agent)
         );
         assert_eq!(
-            first.secretary_scope(102, Some("assistant")),
-            Some(crate::config::SecretaryScope::Agent)
+            first.agents.iter().filter(|a| a.id == "assistant").count(),
+            1
         );
         assert_eq!(first.secretary_scope(103, Some("developer")), None);
         let assistant = first
             .agents
             .iter_mut()
             .find(|agent| agent.id == "assistant");
-        let channels = &mut assistant.unwrap().channels;
-        let mut edited = channels.get("claude").unwrap().clone();
+        let edited = assistant.unwrap().channel.as_mut().unwrap();
         assert_eq!(edited.id.as_deref(), Some("101"));
         edited.aliases = vec!["helper".into()];
         edited.workspace = Some("/example/kept".into());
-        channels.insert("claude", edited);
         let path = crate::config::config_path::config_path_in(root.path());
         crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
         crate::config::save_to_path(&path, &first).unwrap();

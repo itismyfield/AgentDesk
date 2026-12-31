@@ -622,7 +622,13 @@ async fn original_input(
         }
         return Ok((excerpt, json!({})));
     };
-    let context = build_reply_context(http, channel, original).await;
+    let context = build_reply_context(
+        http,
+        on_press.and_then(|data| data.shared.pg_pool.as_ref()),
+        channel,
+        original,
+    )
+    .await;
     let prompt = render_input_chunks(&[], context, original.content.clone());
     Ok((excerpt, resend_model(prompt, uploads)))
 }

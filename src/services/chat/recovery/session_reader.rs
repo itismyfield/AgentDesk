@@ -307,7 +307,7 @@ fn reconnect_pass(
             result.reconnect,
             Reconnect::Published | Reconnect::AwaitingOwnClear
         ) && let Ok(id) = record.owner.channel_id.parse()
-            && let Some(route) = thread_host::reattach_route(id)
+            && let Some(route) = thread_host::reattach_route_for(id, &record.owner.provider)
         {
             collect().1.insert(
                 row.session_id(),
@@ -360,7 +360,7 @@ pub fn reconnect_unless_pending(
             return Reconnect::Pending;
         };
         let channel = id.get();
-        let route = thread_host::reattach_route(channel);
+        let route = thread_host::reattach_route_for(channel, &record.owner.provider);
         let ours = owns_restart_row(shared, record);
         if ours && placed_elsewhere(record, route.as_ref().map(|route| &route.endpoint)) {
             if !record.is_recorded()
@@ -410,7 +410,7 @@ impl<'a> RestartScope<'a> {
         Self {
             shared,
             channel,
-            route: thread_host::reattach_route(channel.get()),
+            route: thread_host::reattach_route_for(channel.get(), shared.provider.as_str()),
             generation: shared.restart.current_generation,
         }
     }

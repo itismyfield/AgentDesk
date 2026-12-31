@@ -57,14 +57,13 @@ async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
 #[tokio::test]
 async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg() {
     let mut world = World::open().await;
-    let channels = json!({"codex": "4343", "antigravity": "4444"});
-    world.channels(channels).await;
+    world.channel("4343").await;
     let server = world.serve(SOON);
     world.deleted.store(5001, Ordering::SeqCst);
     for (provider, parent, thread) in [
-        ("claude", 4242, 5000),
+        ("claude", 4343, 5000),
         ("codex", 4343, 5002),
-        ("antigravity", 4444, 5003),
+        ("antigravity", 4343, 5003),
     ] {
         let writer = json!({"agent": "lab-agent", "provider": provider});
         world.project(provider, writer).await;
@@ -89,7 +88,7 @@ async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg
     const LATE: &str = "UPDATE stage_runs SET evidence = evidence
          || jsonb_build_object('error_at', NOW() - INTERVAL '11 minutes') WHERE id = $1";
     let world = World::open().await;
-    world.channels(json!({"codex": "4040"})).await;
+    world.channel("4040").await;
     let server = world.serve(SOON);
     let writer = json!({"agent": "lab-agent", "provider": "codex"});
     world.project("code", writer).await;
@@ -435,9 +434,7 @@ async fn remote_stage(provider: &str, parent: u64) -> (World, Config) {
     use crate::services::cluster::node_registry::register_boot_for_tests;
     let node = "worker";
     let mut world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!([node])).await;
-    world
-        .channels(json!({"codex":"4343", "antigravity":"4444"}))
-        .await;
+    world.channel(&parent.to_string()).await;
     world
         .project("remote", json!({"agent":"lab-agent","provider":provider}))
         .await;
@@ -448,11 +445,12 @@ async fn remote_stage(provider: &str, parent: u64) -> (World, Config) {
         "cluster": {"enabled": true, "role": "runner", "runtime_profile": "runner",
             "instance_id": node, "gateway_preferred_instance_id": "gateway",
             "intake_routing": {"enabled": true, "mode": "enforce"}},
-        "agents": [{"id":"lab-agent","name":"Lab","channels":{(provider):{"id":parent.to_string(),"thread_inherit":true,"workspace":world.tools.path()}}}],
+        "agents": [{"id":"lab-agent","name":"Lab","provider":provider,"channel":{"id":parent.to_string(),"thread_inherit":true,"workspace":world.tools.path()}}],
         "tui_o": {"turn": {"all_owned": true}, "writer": {"late_adopt": true}}
     })).unwrap();
     config.cluster = binding.cluster;
     config.agents = binding.agents;
+    config.agy_acp.enabled = provider == "antigravity";
     config.tui_o = binding.tui_o;
     install(config.clone());
 
@@ -528,7 +526,12 @@ async fn deliver_final_reply(
     } else {
         let h = Harness::build_channel(child, |_| Vec::new());
         let boot = cutover::boot_snapshot().unwrap();
-        let gate = boot.execution(child).unwrap().permit.unwrap().gate();
+        let gate = boot
+            .execution_for(child, &scope.provider)
+            .unwrap()
+            .permit
+            .unwrap()
+            .gate();
         let mut writer = ChannelWriter::new(h.channel(), gate, Arc::new(port), h.lease, h.alarms);
         let Derived::Piece(mut body) = piece("final", text) else {
             unreachable!()
@@ -550,6 +553,7 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
         self, agy_delivery::projection::execution_of, queue::waiting_inputs,
     };
     use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
+    use crate::services::session_host::thread_host::recorded_seat;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover};
     use crate::services::turn_orchestrator::test_support::queue_item;
     use poise::serenity_prelude::Http;
@@ -560,7 +564,7 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
     wake_worker(&world).await;
     let turn = world.try_turn().unwrap();
     let child = turn.channel;
-    let (node, generation) = execution_of(child).unwrap();
+    let (node, generation) = execution_of(child, &turn.provider).unwrap();
     let pool = &world.site.pool;
     let channel = child.to_string();
     let ids = [940000007438101, 940000007438102, 940000007438103];
@@ -612,15 +616,16 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
     chat::connect::owner_execution::prepare(&provider, Some(pool)).await;
     let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     chat::connect::restore_queued_work(&shared, &provider).await;
-    assert_eq!(execution_of(child), Some((node.clone(), generation)));
+    assert_eq!(
+        execution_of(child, &turn.provider),
+        Some((node.clone(), generation))
+    );
     let io = chat::outbound::channel::turn_io(&world.discord.http);
     let parent = chat::session_runtime::read_thread_parent(&io, child.into())
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        crate::services::session_host::thread_host::recorded_seat(child, parent.get()).is_some()
-    );
+    assert!(recorded_seat(child, parent.get(), &turn.provider).is_some());
     let mailbox = shared.mailbox(child.into());
     assert_eq!(
         waiting_inputs::list_waiting_inputs(&mailbox)
@@ -672,7 +677,7 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
     let next = world.try_turn().unwrap();
     assert_ne!(next.run(), turn.run());
     assert_eq!(next.channel, child);
-    let (worker, next_generation) = execution_of(child).unwrap();
+    let (worker, next_generation) = execution_of(child, &next.provider).unwrap();
     assert_eq!(worker, node);
     assert!(next_generation > generation);
     assert!(world.quiet());
@@ -724,7 +729,7 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
         let io = turn_io(&world.discord.http);
         let check = async |id| read_thread_parent(&io, ChannelId::new(id)).await.unwrap();
         assert_eq!(check(sibling).await, Some(ChannelId::new(parent)));
-        assert!(execution_of(sibling).is_none());
+        assert!(execution_of(sibling, provider).is_none());
         assert_eq!(intake_route::configured_home(provider, sibling), original);
         assert_eq!(home(), original);
         assert_eq!(
@@ -732,19 +737,19 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
             intake_route::IntakeRoute::Gateway
         );
         assert!(matches!(
-            recorded_seat(child, turn.parent),
+            recorded_seat(child, turn.parent, provider),
             Some(RecordedSeat::Direct)
         ));
         {
             let _core = crate::config::session_hosts::force_for_test(Some(node), &[(parent, node)]);
             assert!(
-                matches!(recorded_seat(child, parent), Some(RecordedSeat::Core(core)) if core.execution_node == node)
+                matches!(recorded_seat(child, parent, provider), Some(RecordedSeat::Core(core)) if core.execution_node == node)
             );
         }
         let scope = output::Scope {
             pool: world.site.pool.clone(),
             provider: turn.provider.clone(),
-            execution: execution_of(child),
+            execution: execution_of(child, provider),
         };
         assert_eq!(scope.execution.as_ref().unwrap().0, node);
         let origin = scope.execution_origin(child).unwrap();
@@ -821,7 +826,7 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
         assert_eq!(check(child).await, Some(ChannelId::new(parent)));
         let kind = ProviderKind::from_str(provider).unwrap();
         owner_execution::prepare(&kind, Some(&world.site.pool)).await;
-        assert_eq!(execution_of(child), scope.execution);
+        assert_eq!(execution_of(child, provider), scope.execution);
         wake_worker(&world).await;
         assert!(world.quiet());
         if reassign {
@@ -839,7 +844,7 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
             Err(output::AcquireError::Withheld(_))
         ));
         owner_execution::prepare(&kind, Some(&world.site.pool)).await;
-        assert!(execution_of(child).is_none());
+        assert!(execution_of(child, provider).is_none());
         drop(
             output::acquire(Some(&ordinary), &child.to_string(), "이어진 답변", None)
                 .await
@@ -924,9 +929,7 @@ async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg()
     ] {
         let mut world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!([node])).await;
         let repo = world.repository();
-        world
-            .channels(json!({"codex":"4343", "antigravity":"4444"}))
-            .await;
+        world.channel("4343").await;
         world.shaped("code", writer.clone(), world::commits).await;
         world.add("code", "fix", "초안").await;
         let leader = tick_engine(&world, Some(world.bots()));
@@ -1191,7 +1194,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
 
     let mut world = World::open().await;
     let repo = world.repository();
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     let judged = |body: &mut Value| {
         world::commits(body);
         body["pipeline"]["roles"]["reviewer"] = json!([codex(), claude()]);
@@ -1273,7 +1276,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         report_on(&world, &turn, report, "mac-book-release", "observed-writer").await;
         let mut review = world.turn().await;
         let judge = review.session.as_ref().unwrap();
-        assert_eq!((&*review.provider, review.parent), ("claude", 4242));
+        assert_eq!((&*review.provider, review.parent), ("claude", first.parent));
         assert_eq!(judge.model.as_deref(), Some("claude-opus-5-6"));
         assert_eq!(judge.effort.as_deref(), Some("max"));
         assert_ne!(review.channel, first.channel);
@@ -1795,7 +1798,7 @@ async fn manual_repin_delivers_the_new_body_while_another_item_runs_pg() {
 #[tokio::test]
 async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
     let mut world = World::open().await;
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     world
         .project("code", json!({"agent":"lab-agent","provider":"codex"}))
         .await;
@@ -2033,7 +2036,7 @@ async fn project_session_failure_rechecks_login_and_starts_the_live_account_pg()
         login_sample(&exe, &ids, "relogin_required", second);
         let _repo = (second == 100).then(|| world.repository());
         if second == 100 {
-            world.channels(json!({"codex":"4343"})).await;
+            world.channel("4343").await;
             world
                 .shaped("code", thread(), |body| {
                     world::commits(body);
@@ -2164,7 +2167,7 @@ async fn a_blocked_project_account_hands_the_repair_to_another_model_pg() {
                 .unwrap();
         };
         sample(10, 10).await;
-        world.channels(json!({"codex":"4343"})).await;
+        world.channel("4343").await;
         world
             .shaped("code", thread(), |body| {
                 world::commits(body);
@@ -2253,7 +2256,7 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
         "provider_auth_fallbacks":{"codex":{"enabled":true,"fallback_profile":"backup"}}
     });
     std::fs::write(org, serde_yaml::to_string(&schema).unwrap()).unwrap();
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     world.shaped("code", thread(), thread_writers).await;
     let reset = Utc::now().timestamp() + 3600;
     let full = json!([{"name":"5h","utilization":100,"reset":reset}]);
@@ -2324,7 +2327,7 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
 async fn a_thread_older_than_the_project_accounts_hands_off_at_the_work_line_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     world
         .shaped("code", thread(), |body| {
             world::commits(body);
@@ -2363,7 +2366,7 @@ async fn a_thread_older_than_the_project_accounts_hands_off_at_the_work_line_pg(
 async fn crossing_the_work_line_during_thread_setup_hands_off_before_input_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     world.shaped("code", thread(), thread_writers).await;
     world.held.send_replace(true);
     let server = world.serve(SOON);
@@ -2396,7 +2399,7 @@ async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg()
     let limits = world.site.get("/rate-limits").await;
     assert_eq!(limits["work_line"], json!({"pct":95, "free_sec":10800}));
     let repo = world.repository();
-    world.channels(json!({"codex": "4343"})).await;
+    world.channel("4343").await;
     let tomorrow = Utc::now().timestamp() + 86_400;
     codex_used(
         &world,
@@ -2691,7 +2694,7 @@ async fn deployment_receipt_starts_the_verifier_without_a_coordinator_pg() {
     );
     let verifier = json!({"agent": "lab-agent", "provider": "codex"});
     let found = |pass: bool| json!({"status": "ok", "criteria": [{"id": "done", "pass": pass, "reason": "배포 기록"}]});
-    world.channels(json!({"codex": "4343"})).await;
+    world.channel("4343").await;
     world.flag("deploy_receipt-release.hold");
     world
         .shaped("release", thread(), |body| {
@@ -2760,7 +2763,7 @@ async fn a_deployed_commit_is_verified_once_without_an_evaluation_or_a_coordinat
         source["projects"]["judge_eval"] = json!({"min_samples": 5});
     })
     .await;
-    world.channels(json!({"codex": "4343"})).await;
+    world.channel("4343").await;
     let commit = "a".repeat(40);
     let merged = json!({"status": "ok", "outputs": {"main_commit": commit}});
     let server = world.serve(SOON);

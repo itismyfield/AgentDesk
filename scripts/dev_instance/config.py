@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 from .files import InstanceError, _open_dir, hc_socket, safe_absolute
-from .profile import PROVIDERS, channel_agent
+from .profile import PROVIDERS
 
 CODEX_SLOTS = '.adk/dev/codex-login'
 CLAUDE_SLOTS = '.adk/dev/claude-login'
@@ -293,6 +293,12 @@ def _org_home(root, provider, claude_login):
     return str(provider_home(root, provider))
 
 
+def active_channels(profile):
+    channels = profile["channels"]
+    phase = profile["features"].get("move_phase")
+    return channels[1:] if phase == "write" else channels[:1] if phase == "return" else channels
+
+
 def build_org(root: Path, profile: dict, claude_login=None) -> dict:
     peers = profile["features"].get("peer_agents", False)
     return {
@@ -310,9 +316,9 @@ def build_org(root: Path, profile: dict, claude_login=None) -> dict:
             for provider in PROVIDERS
         },
         "channels": {"by_id": {
-            channel: {"agent": channel_agent(profile, provider), "provider": provider, "peer_agents": peers,
+            channel: {"agent": provider, "provider": provider, "peer_agents": peers,
                       "workspace": str(root / "home/workspaces" / provider), "auth_profile": f"test-{provider}"}
-            for provider, channel in zip(PROVIDERS, profile["channels"])
+            for provider, channel in zip(PROVIDERS, active_channels(profile))
         }},
     }
 
@@ -330,7 +336,7 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
 def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                  instance_id: str) -> dict:
     features = profile["features"]
-    channels = profile["channels"]
+    channels = active_channels(profile)
     peers = features.get("peer_agents", False)
     ids = [int(channel) for channel in channels]
     database_name = "adktest_" + instance_id.replace("-", "")
@@ -338,33 +344,37 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     hc = declared_hosts(root, instance_id)["hc"]
     project_dir = str(root / "home/workspaces/claude")
     project_repo = "adk-test-local/session-check"
-    agents = {}
+    agents = []
     bots = {}
-    for provider, channel in zip(PROVIDERS, channels):
+    for provider, channel in zip(PROVIDERS, profile["channels"]):
         agent = features.get("claude_agent", {}) if provider == "claude" else {}
-        agent_id = channel_agent(profile, provider)
-        owner = agents.setdefault(agent_id, {
-            "id": agent_id,
+        models = {provider: dict(CHANNEL_MODELS[provider])}
+        if "model" in agent:
+            models[provider]["model"] = agent["model"]
+        if (features.get("project_goals") or features.get("move_phase")) and provider == "claude":
+            models["codex"] = dict(CHANNEL_MODELS["codex"])
+        agents.append({
+            "id": provider,
             "name": f"Test {provider.title()}",
             "provider": provider,
-            "auth_profile": f"test-{provider}",
             **({"kind": "secretary"} if agent.get("kind") == "secretary" else {}),
             "peer_directory": peers,
             "peer_keywords": [],
             "preferred_intake_node_labels": [],
-            "channels": {},
+            "channel": {
+                "id": channel,
+                "runtime": "tui",
+                "peer_agents": peers,
+                "workspace": str(root / "home/workspaces" / provider),
+                "providers": models,
+                "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
+            },
         })
-        owner["channels"][provider] = {
-            "id": channel,
-            "provider": provider,
-            "auth_profile": f"test-{provider}",
-            "runtime": "tui",
-            "peer_agents": peers,
-            "workspace": str(root / "home/workspaces" / provider),
-            **CHANNEL_MODELS[provider],
-            **({"model": agent["model"]} if "model" in agent else {}),
-            "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
-        }
+        if features.get("move_phase"):
+            if provider == "claude":
+                agents[-1]["channel"]["id"] = channels[0]
+            else:
+                del agents[-1]["channel"]
         bots[provider] = {
             "provider": provider,
             "auth": {
@@ -409,7 +419,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "bots": bots, "decisions": {"quiet_categories": [profile["category_id"]]},
             **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {}),
         },
-        "agents": list(agents.values()),
+        "agents": agents,
         "workspaces": workspaces,
         "providers": {
             provider: {"runtime": "tui", "transcript_homes": []}

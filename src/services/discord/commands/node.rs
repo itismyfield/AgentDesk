@@ -325,9 +325,7 @@ mod tests {
         let config = serde_json::from_value(serde_json::json!({
             "server": {},
             "cluster": {"enabled": true, "instance_id": "gateway", "gateway_preferred_instance_id": "gateway"},
-            "agents": [{"id": "desk", "name": "Desk", "channels": {
-                "codex": {"id": "723400", "runtime": "tui", "o_home": "gateway"}
-            }}],
+            "agents": [{"id": "desk", "name": "Desk", "provider":"codex","channel":{"id": "723400", "runtime": "tui", "o_home": "gateway"}}],
             "tui_o": {"writer": {"all_tui": true}}
         })).unwrap();
         let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());

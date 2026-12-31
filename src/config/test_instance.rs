@@ -19,7 +19,9 @@ pub struct TestInstance {
     config_path: PathBuf,
     pub instance_id: String,
     #[cfg(unix)]
-    channels: Vec<String>,
+    pub(crate) channels: Vec<String>,
+    #[cfg(unix)]
+    pub(crate) move_return: bool,
     #[cfg(unix)]
     pub(crate) head: String,
     #[cfg(unix)]
@@ -312,6 +314,8 @@ fn load_instance_declaration(
         root: root.into(),
         config_path: config_path.into(),
         instance_id: id.into(),
+        #[cfg(unix)]
+        move_return: manifest["profile"]["features"]["move_phase"] == "return",
         #[cfg(unix)]
         channels: serde_json::from_value(manifest["profile"]["channels"].clone())
             .map_err(|_| rejected("declaration.channels"))?,

@@ -478,21 +478,21 @@ async fn check_cancelled_hold_watch(block_settlement: bool) {
         )
         .await;
         assert!(
-            lane(channel).passing.load(Ordering::Relaxed),
+            lane(channel, &mailbox).passing.load(Ordering::Relaxed),
             "settlement is still blocked"
         );
         tokio::time::advance(Duration::from_secs(12)).await;
         assert!(!held_watch::has_watch(channel));
         assert_eq!(before, probes.load(Ordering::Relaxed));
         assert!(
-            lane(channel).passing.load(Ordering::Relaxed),
+            lane(channel, &mailbox).passing.load(Ordering::Relaxed),
             "settlement is still blocked"
         );
         barrier.notify_one();
     }
     poll_within(
         async || {
-            lane(channel)
+            lane(channel, &mailbox)
                 .request()
                 .is_none()
                 .then_some(())

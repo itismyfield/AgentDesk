@@ -88,31 +88,23 @@ pub(super) async fn post_passive_prompt_notice(
     if recorded_discord_input(shared, prompt, channel).await {
         return;
     }
+    let class = decision.injected_class;
     if let Some(event) = event {
-        return task_notification_prompt::deliver_notification(
-            shared,
-            prompt,
-            channel,
-            decision.injected_class,
-            event,
-        )
-        .await;
+        use task_notification_prompt::deliver_notification;
+        return deliver_notification(shared, prompt, channel, class, event).await;
+    }
+    let kind = decision.slash_command_kind.as_deref();
+    if class.is_human_active_turn()
+        && let Some(pool) = &shared.pg_pool
+        && let Err(error) = clears::prepare(pool, channel.get()).await
+    {
+        tracing::warn!(%channel, %error, "could not prepare terminal history");
     }
     let Some(post) = notify_sender(shared, prompt, channel).await else {
         return;
     };
-    if injected_prompt_suppresses_user_turn_lifecycle(
-        decision.injected_class,
-        decision.slash_command_kind.as_deref(),
-    ) {
-        post_suppressed_injection_note(
-            &post,
-            channel,
-            prompt,
-            decision.injected_class,
-            decision.slash_command_kind.as_deref(),
-        )
-        .await;
+    if injected_prompt_suppresses_user_turn_lifecycle(class, kind) {
+        post_suppressed_injection_note(&post, channel, prompt, class, kind).await;
         return;
     }
     if writer_posts_input_notice(prompt, channel, decision) {
@@ -123,14 +115,13 @@ pub(super) async fn post_passive_prompt_notice(
         );
         return;
     }
-    let content = match decision.slash_command_kind.as_deref() {
+    let content = match kind {
         Some(kind) => {
             format_slash_command_control_note(&prompt.tmux_session_name, kind, &prompt.prompt)
         }
         None => super::scheduled_prompt::direct_prompt_notice(prompt).await,
     };
-    let posted = post(channel, content).await;
-    if let Err(error) = posted {
+    if let Err(error) = post(channel, content).await {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel.get(),
@@ -172,17 +163,8 @@ pub(super) async fn post_steer_echo(
     if recorded_discord_input(shared, prompt, channel_id).await {
         return;
     }
-    let Some(result) =
-        (shared.runtime_ports.provider_sender)(shared, &prompt.provider, channel_id).await
-    else {
+    let Some(post) = notify_sender(shared, prompt, channel_id).await else {
         return;
-    };
-    let post = match result {
-        Ok(post) => post,
-        Err(error) => {
-            tracing::warn!(channel_id = channel_id.get(), %error, "steer echo: channel provider unavailable");
-            return;
-        }
     };
     let content = format_ssh_direct_prompt_notification(
         &prompt.provider,
@@ -199,17 +181,11 @@ async fn notify_sender(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
 ) -> Option<NoticeSender> {
-    let Some(result) =
-        (shared.runtime_ports.provider_sender)(shared, &prompt.provider, channel_id).await
-    else {
-        tracing::warn!(
-            provider = %prompt.provider,
-            channel_id = channel_id.get(),
-            "skipping SSH-direct TUI prompt notify; health registry unavailable"
-        );
-        return None;
-    };
-    match result {
+    let sender = (shared.runtime_ports.provider_sender)(shared, &prompt.provider, channel_id);
+    match sender
+        .await
+        .unwrap_or_else(|| Err("health registry unavailable".into()))
+    {
         Ok(post) => Some(post),
         Err(error) => {
             tracing::warn!(provider = %prompt.provider, channel_id = channel_id.get(), %error,

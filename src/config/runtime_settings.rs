@@ -123,9 +123,12 @@ fn provider_setting<T>(
     matching.filter_map(|(_, provider)| field(provider)).last()
 }
 
-pub(crate) fn channel_runtime_mode_explicit(channel: &AgentChannelConfig) -> Option<bool> {
+pub(crate) fn channel_runtime_mode_explicit(
+    channel: &AgentChannelConfig,
+    provider: &str,
+) -> Option<bool> {
     channel
-        .runtime_mode_raw()
+        .runtime_mode_raw(provider)
         .as_deref()
         .and_then(|raw| RuntimeMode::parse(raw.trim()))
         .and_then(RuntimeMode::tui_request)
@@ -139,8 +142,8 @@ pub fn channel_effective_tui_request(
     effective_tui_request(
         config,
         provider_id,
-        channel_runtime_mode_explicit(channel),
-        channel.tui_hosting(),
+        channel_runtime_mode_explicit(channel, provider_id),
+        channel.tui_hosting(provider_id),
     )
 }
 
@@ -156,16 +159,26 @@ pub(crate) fn effective_tui_request(
         .unwrap_or_else(|| config.provider_tui_hosting_enabled(provider_id))
 }
 
-pub(crate) fn channel_bindings(
+pub(crate) fn channel_requests(
     config: &Config,
-) -> impl Iterator<Item = (String, u64, &AgentChannelConfig)> {
-    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
-    bindings.filter_map(|(channel_kind, channel)| {
-        let channel_id = channel.channel_id()?.parse::<u64>().ok()?;
-        let provider_id = channel
-            .provider()
-            .unwrap_or_else(|| channel_kind.to_string());
-        Some((provider_id.trim().to_ascii_lowercase(), channel_id, channel))
+) -> impl Iterator<Item = (u64, [(&'static str, bool); 3])> + '_ {
+    let mut channels = BTreeMap::new();
+    for (id, _, channel, _) in config.agent_bindings() {
+        let settings = channels
+            .entry(id)
+            .or_insert_with(|| ["claude", "codex", "antigravity"].map(|p| (p, None, None)));
+        for (provider, runtime, hosting) in settings {
+            *runtime = channel_runtime_mode_explicit(channel, provider).or(*runtime);
+            *hosting = channel.tui_hosting(provider).or(*hosting);
+        }
+    }
+    channels.into_iter().map(|(id, settings)| {
+        (
+            id,
+            settings.map(|(p, runtime, hosting)| {
+                (p, effective_tui_request(config, p, runtime, hosting))
+            }),
+        )
     })
 }
 
@@ -176,18 +189,13 @@ pub(crate) fn hosting_requests(config: &Config) -> BTreeMap<String, BTreeMap<Opt
         let default = effective_tui_request(config, &provider, None, None);
         requests.entry(provider).or_default().insert(None, default);
     }
-    let mut bindings = BTreeMap::new();
-    for (provider, channel, binding) in channel_bindings(config) {
-        let (runtime, hosting) = bindings.entry((provider, channel)).or_insert((None, None));
-        *runtime = channel_runtime_mode_explicit(binding).or(*runtime);
-        *hosting = binding.tui_hosting().or(*hosting);
-    }
-    for ((provider, channel), (runtime, hosting)) in bindings {
-        let enabled = effective_tui_request(config, &provider, runtime, hosting);
-        requests
-            .entry(provider)
-            .or_default()
-            .insert(Some(channel), enabled);
+    for (id, bindings) in channel_requests(config) {
+        for (provider, enabled) in bindings {
+            requests
+                .entry(provider.into())
+                .or_default()
+                .insert(Some(id), enabled);
+        }
     }
     requests
 }
@@ -196,20 +204,22 @@ pub(crate) fn tui_binding_ids(
     config: &Config,
     acp: bool,
 ) -> impl Iterator<Item = Option<u64>> + '_ {
-    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
-    bindings
-        .filter(move |(provider, channel)| {
-            let provider = channel.provider().unwrap_or_else(|| (*provider).to_owned());
-            acp && cfg!(unix) && provider.trim().eq_ignore_ascii_case("antigravity")
-                || matches!(
-                    provider.trim().to_ascii_lowercase().as_str(),
-                    "claude" | "codex"
-                ) && channel_effective_tui_request(config, channel, &provider)
+    config
+        .agents
+        .iter()
+        .filter(|a| {
+            crate::domain::provider::ProviderKind::from_str(&a.provider)
+                .is_some_and(|p| p.is_supported())
         })
-        .map(|(_, channel)| {
-            let id = channel.channel_id()?.parse::<std::num::NonZeroU64>().ok()?;
-            Some(id.get())
+        .filter_map(move |agent| {
+            let channel = agent.channel.as_ref()?;
+            let provider = crate::domain::provider::ProviderKind::from_str(&agent.provider)?;
+            (acp && cfg!(unix)
+                || matches!(provider.as_str(), "claude" | "codex")
+                    && channel_effective_tui_request(config, channel, provider.as_str()))
+            .then_some(channel)
         })
+        .map(|c| c.channel_id()?.parse().ok())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

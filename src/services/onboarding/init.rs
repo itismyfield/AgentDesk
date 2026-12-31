@@ -103,7 +103,7 @@ pub(super) fn onboarding_agent<'a>(
             name: id.to_string(),
             name_ko: None,
             provider: provider.to_string(),
-            channels: crate::config::AgentChannels::default(),
+            channel: None,
             peer_keywords: Vec::new(),
             peer_directory: true,
             link_previews: false,
@@ -156,18 +156,12 @@ pub(super) fn onboarding_channel(
     fs::create_dir_all(&workspace)
         .map_err(|error| format!("failed to create workspace {shown}: {error}"))?;
     agent.provider = provider.to_string();
-    let mut channel = agent.channels.get(provider).cloned().unwrap_or_default();
+    let mut channel = agent.channel.as_ref().cloned().unwrap_or_default();
     if let Some(existing) = channel.name.clone().filter(|existing| existing != name) {
         push_channel_alias(&mut channel, existing);
     }
     channel.id = Some(id.to_string());
     channel.name = Some(name.to_string());
-    channel.provider = Some(provider.to_string());
-    for moved in agent.channels.take_moved(provider, id) {
-        channel.workspace = channel.workspace.or(moved.workspace);
-        channel.prompt_file = channel.prompt_file.or(moved.prompt_file);
-        channel.aliases.extend(moved.aliases);
-    }
     channel.workspace = channel.workspace.or(Some(shown));
     Ok(channel)
 }

@@ -321,8 +321,8 @@ async fn follow_live_owner(token: bool, outcome: crate::db::turns::TerminalOutco
     let pool = db.connect_and_migrate().await;
     let channel = 7340823;
     let raw = channel.to_string();
-    bind(&pool, "work", None, Some(&raw)).await;
-    bind(&pool, "other", Some("7340824"), None).await;
+    bind(&pool, "work", Some(&raw), "codex").await;
+    bind(&pool, "other", Some("7340824"), "claude").await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let _allowed = allow_loopback_for_test(address);
@@ -418,7 +418,21 @@ async fn follow_live_owner(token: bool, outcome: crate::db::turns::TerminalOutco
         assert_eq!(status, StatusCode::NOT_FOUND, "{absent}");
         assert_eq!(absent["error"], "origin_not_found");
     }
-    if !token {
+    if token {
+        let mut tx = pool.begin().await.unwrap();
+        let claude = OwnerIdentity::new("claude", &raw);
+        let acquired = acquire_owner_in_tx(&mut tx, &claude, "absent")
+            .await
+            .unwrap();
+        assert!(matches!(acquired, AcquireOutcome::AcquiredLocal { .. }));
+        tx.commit().await.unwrap();
+        let (status, found) = ask(uri).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["execution_id"], turn);
+        let (status, unknown) = ask("/agents/work/input-result?origin_id=missing").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{unknown}");
+        assert_eq!(unknown["reason"], "owner_unavailable");
+    } else {
         registered_node(&pool, "gateway", OTHER_PEER.parse().unwrap(), false).await;
         let logs = tempfile::NamedTempFile::new_in(gateway_root.path()).unwrap();
         crate::logging::test_capture::pin_callsite_interest();
@@ -463,12 +477,12 @@ async fn follow_live_owner(token: bool, outcome: crate::db::turns::TerminalOutco
 async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let (primary, counterpart) = (7_340_101_u64, 7_340_102_u64);
+    let primary = 7_340_101_u64;
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         "origin-agent",
         Some(&primary.to_string()),
-        Some(&counterpart.to_string()),
+        "claude",
     )
     .await;
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
@@ -477,11 +491,11 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     use crate::domain::provider::ProviderKind::{Claude, Codex};
     let (queue, claude) = hold_inputs(Claude, primary, &[(55, "G-primary")]).await;
     let held = [(66, "G-counter"), (67, "G-both")];
-    let (_, codex) = hold_inputs(Codex, counterpart, &held).await;
+    let (_, codex) = hold_inputs(Codex, primary, &held).await;
     let inputs = [
         ("G-primary", primary, 55),
-        ("G-counter", counterpart, 66),
-        ("G-both", counterpart, 66),
+        ("G-counter", primary, 66),
+        ("G-both", primary, 66),
     ];
     for (origin, channel, _) in inputs {
         let (status, body) = local_get(&app, &ask(origin)).await;
@@ -491,7 +505,7 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
         assert_eq!(body["execution_id"], Value::Null, "{origin}: {body}");
     }
     send_held(&claude, "claude", Vec::new()).await;
-    send_held(&codex, "codex", vec![queued_input(counterpart, 67)]).await;
+    send_held(&codex, "codex", vec![queued_input(primary, 67)]).await;
     for (origin, channel, message) in inputs {
         let (status, body) = local_get(&app, &ask(origin)).await;
         let execution = format!("discord:{channel}:{message}");
@@ -544,8 +558,8 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
             consumed_origin_ids, terminal_outcome, terminal_confirmed_at)
          VALUES ($1, $2, 'origin-agent', $3, $3, ARRAY['G-archived'], 'empty', $3)",
     )
-    .bind(format!("discord:{counterpart}:9"))
-    .bind(counterpart.to_string())
+    .bind(format!("discord:{primary}:9"))
+    .bind(primary.to_string())
     .bind(confirmed)
     .execute(&pool)
     .await
@@ -610,7 +624,7 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_601_u64;
     let insert = crate::db::agents::insert_agent_channels_for_tests;
-    insert(&pool, "owed-agent", Some(&channel.to_string()), None).await;
+    insert(&pool, "owed-agent", Some(&channel.to_string()), "claude").await;
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let uri = "/agents/owed-agent/input-result?origin_id=G-owed";
 
@@ -943,8 +957,8 @@ async fn remote_delegation(stop: bool) {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let peer = db.connect_and_migrate().await;
-    bind(&pool, "ask", Some("7340821"), None).await;
-    bind(&pool, "work", None, Some("7340822")).await;
+    bind(&pool, "ask", Some("7340821"), "claude").await;
+    bind(&pool, "work", Some("7340822"), "codex").await;
     let worker = Arc::new(new_registry());
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     shared
@@ -1580,8 +1594,8 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     use crate::services::agents::input_result::metadata_receipt_origins;
 
     sqlx::raw_sql(
-        r#"UPDATE agents SET discord_channel_cc = '41' WHERE id = 'usage-agent';
-           INSERT INTO agents (id, name, discord_channel_cc) VALUES ('worker', 'Worker', '42');
+        r#"UPDATE agents SET discord_channel_id = '41' WHERE id = 'usage-agent';
+           INSERT INTO agents (id, name, discord_channel_id) VALUES ('worker', 'Worker', '42');
            UPDATE turns SET agent_id = 'usage-agent', channel_id = '41' WHERE turn_id = 'measured';
            UPDATE turns SET agent_id = 'worker' WHERE turn_id = 'partial';
            UPDATE session_transcripts SET channel_id = '41',
@@ -1780,9 +1794,7 @@ async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
     .unwrap();
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(json!([{
-        "id": "page-agent", "name": "Page", "channels": {
-            "claude": {"id": "42", "name": "Configured channel"}
-        }
+        "id": "page-agent", "name": "Page", "channel":{"id": "42", "name": "Configured channel"}
     }]))
     .unwrap();
     adk_chat::services::chat::session_runtime::remember_thread_parent_for_tests(
@@ -2251,10 +2263,8 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let pool = db.connect_and_migrate().await;
     let (bound, thread) = (7_340_921_u64, 7_340_922_u64);
     let seed = crate::db::agents::insert_agent_channels_for_tests;
-    seed(&pool, "requester", Some("7340920"), None).await;
-    let retried = 7_340_923_u64;
-    let (cc, cdx) = (bound.to_string(), retried.to_string());
-    seed(&pool, "threaded", Some(&cc), Some(&cdx)).await;
+    seed(&pool, "requester", Some("7340920"), "claude").await;
+    seed(&pool, "threaded", Some(&bound.to_string()), "claude").await;
     let mut terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
     let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
     let handoff = handoff.await.unwrap();
@@ -2262,7 +2272,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     record_target(&pool, handoff.metadata.as_ref(), bound, &terms, None)
         .await
         .unwrap();
-    let (_, codex) = hold_inputs(Codex, retried, &[(66, specialist.as_str())]).await;
+    let (_, codex) = hold_inputs(Codex, bound, &[(66, specialist.as_str())]).await;
     send_held(&codex, "codex", Vec::new()).await;
     let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
     let handoff = handoff.await.unwrap();
@@ -2311,7 +2321,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let uri = format!("/agents/threaded/input-result?origin_id={specialist}");
     let (status, body) = local_get(&app, &uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["channel_id"], retried.to_string(), "{body}");
+    assert_eq!(body["channel_id"], bound.to_string(), "{body}");
     let uri = format!("/agents/threaded/input-result?origin_id={origin}");
     let (status, _) = local_get(&app, &uri).await;
     assert_eq!(status, StatusCode::NOT_FOUND);

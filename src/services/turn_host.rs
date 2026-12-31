@@ -39,7 +39,7 @@ impl ExecutionMode {
     pub fn for_request(provider: &ProviderKind, channel: u64, logical: Option<&str>) -> Self {
         if logical.is_some()
             || !matches!(
-                thread_host::parent_policy(channel),
+                thread_host::parent_policy_for(channel, provider.as_str()),
                 thread_host::PolicyHost::Unconfigured
             )
         {
@@ -244,7 +244,7 @@ pub use thread_host::recorded_seat;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn recorded_endpoint_for_test(channel: u64, logical: u64) -> Option<HostedLaunchEndpoint> {
-    match recorded_seat(channel, logical)? {
+    match recorded_seat(channel, logical, "antigravity")? {
         RecordedSeat::Core(core) => Some(launch_endpoint(core)),
         RecordedSeat::Direct => None,
     }
@@ -361,7 +361,7 @@ async fn resolve(
         };
         return (unconfigured_turn(provider, mode, row), false);
     }
-    let facts = ThreadLaunchFacts::new(channel_id);
+    let facts = ThreadLaunchFacts::new(channel_id, Some(provider));
     let preflight = facts.preflight(Some(provider));
     let child = preflight.is_none();
     let row = match (&preflight, session_key) {
@@ -369,8 +369,11 @@ async fn resolve(
         (Some(ThreadLaunch::Unconfigured), None) => Ok(None),
         _ => read_row(pool, session_key).await,
     };
-    let launch =
-        preflight.unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
+    let launch = preflight.unwrap_or_else(|| {
+        facts
+            .with_observation(provider, session_key, &row)
+            .judge(provider)
+    });
     match launch {
         ThreadLaunch::Hosted { endpoint, kind } => {
             if let Err(refusal) = check_placement(&row, &endpoint) {
@@ -540,7 +543,7 @@ fn configured_plan(
         let ready = ready
             || (kind == RuntimeHandoffKind::ClaudeTui
                 && (claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint)
-                    || first_child_launch(channel_id, row.as_ref())));
+                    || first_child_launch(channel_id, provider, row.as_ref())));
         if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
@@ -569,7 +572,7 @@ async fn recorded_plan(
     session_key: Option<&str>,
 ) -> Result<Option<HostedTurnPlan>, HostedRefusal> {
     let held = |detail| Err(HostedRefusal::RecordedPlanHeld { detail });
-    let seat = recorded_seat(channel_id, plan.logical_channel)
+    let seat = recorded_seat(channel_id, plan.logical_channel, provider.as_str())
         .filter(|_| surface_policy::uses_relay(provider, channel_id));
     let at = match seat {
         Some(RecordedSeat::Core(core)) => Some(core),
@@ -606,13 +609,17 @@ async fn recorded_plan(
 }
 
 #[cfg(unix)]
-fn first_child_launch(channel: u64, row: Option<&HostedObservation>) -> bool {
+fn first_child_launch(
+    channel: u64,
+    provider: &ProviderKind,
+    row: Option<&HostedObservation>,
+) -> bool {
     use crate::services::claude::hosted_turn::unsent_child;
     use crate::services::hosted_launch::ChildLaunchPermit;
     let thread_host::PolicyHost::Hosted {
         via_parent: Some(parent),
         ..
-    } = thread_host::parent_policy(channel)
+    } = thread_host::parent_policy_for(channel, provider.as_str())
     else {
         return false;
     };
@@ -763,8 +770,8 @@ pub(crate) fn seed_child(
     if context.channel_id == Some(channel)
         && let Some(provider) = ProviderKind::from_str(&context.provider)
         && let Some(parent) = context.thread_parent()
-        && matches!(thread_host::parent_policy(channel),thread_host::PolicyHost::Hosted{via_parent:Some(id),..} if id==parent)
-        && let Some(route) = thread_host::reattach_route(channel)
+        && matches!(thread_host::parent_policy_for(channel,provider.as_str()),thread_host::PolicyHost::Hosted{via_parent:Some(id),..} if id==parent)
+        && let Some(route) = thread_host::reattach_route_for(channel, provider.as_str())
         && launch_endpoint(route.endpoint.clone()) == *endpoint
     {
         thread_host::record_reconnected(channel, &provider, route);

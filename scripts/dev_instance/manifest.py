@@ -418,6 +418,31 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
     write_private_json(root, RECEIPT_NAME, receipt_for(manifest))
 
 
+def declare_move(manifest, phase):
+    from .files import _open_parent
+    profile = manifest["profile"]
+    features = profile["features"]
+    if (features.get("move_phase"), phase) not in ((None, "write"), ("write", "return")):
+        raise InstanceError("unexpected move transition")
+    root = Path(manifest["root"])
+    profile = {**profile, "features": {**features, "move_phase": phase}}
+    validate_profile(profile)
+    updated = {**manifest, "profile": profile}
+    config = build_config(root, profile, manifest["api"]["port"], manifest["postgres"]["port"], root.name)
+    for path, data in (("config/agentdesk.yaml", config),
+                       ("config/org.yaml", build_org(root, profile, manifest.get("claude_login"))),
+                       (RECEIPT_NAME, receipt_for(updated)), (MANIFEST_NAME, updated)):
+        parent, name = _open_parent(root, path, private=True)
+        try:
+            tmp = name + "." + os.urandom(12).hex()
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+            with os.fdopen(fd, "w") as output:
+                json.dump(data, output, sort_keys=True)
+            os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
+        finally:
+            os.close(parent)
+
+
 def resource_plan(environment):
     tmux = shutil.which("tmux", path=environment["PATH"])
     return MAX_OWNED_AUX + (tmux is not None), tmux
