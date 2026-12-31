@@ -182,13 +182,15 @@ async fn recover_inner(
         Err(why) => return held(why),
     };
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-    if matches!(
-        parent_policy(channel.get()),
-        PolicyHost::Hosted {
-            via_parent: Some(_),
-            ..
-        }
-    ) {
+    if record.direct
+        || matches!(
+            parent_policy(channel.get()),
+            PolicyHost::Hosted {
+                via_parent: Some(_),
+                ..
+            }
+        )
+    {
         if !matches!(registry::execution_ended(record).await, Ok(Some(true))) {
             return held("retired child end unconfirmed".into());
         }
