@@ -173,7 +173,7 @@ pub fn ensure_agent_setup_config(
     if let Ok(id) = input.channel_id.parse::<u64>() {
         for (name, bot) in &mut config.discord.bots {
             let owner = bot.provider.as_deref().and_then(ProviderKind::from_str);
-            let shared = matches!(name.as_str(), "provider" | "provider_2")
+            let shared = crate::config::DiscordConfig::PROVIDER_SLOTS.contains(&name.as_str())
                 || ProviderKind::from_str(name).is_some();
             if owner.is_some_and(|p| {
                 p.is_supported() && (shared || Some(p) == ProviderKind::from_str(&input.provider))
@@ -356,7 +356,8 @@ pub fn agent_bot_names(config: &Config) -> HashSet<String> {
             }
             let supported = |name: &str| active && names.iter().any(|id| *id == name);
             let named = supported(&slot)
-                || matches!(slot.as_str(), "provider" | "provider_2") && supported(&p);
+                || crate::config::DiscordConfig::PROVIDER_SLOTS.contains(&slot.as_str())
+                    && supported(&p);
             let runner = !config.cluster.runtime_profile.is_full()
                 && slot == p
                 && ProviderKind::from_str(&slot).is_some();

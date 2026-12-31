@@ -167,6 +167,15 @@ class CompletionContracts(unittest.TestCase):
         with self.assertRaisesRegex(a.AssertionError, "expected 0, got 2"):
             a.completion_per_turn(value, exact=0)
 
+    def test_marker_quoted_in_thinking_is_not_a_second_answer(self):
+        thought = message(101, "-# 💭 생각\nThe user wants [E2E:T:ONE] back.", second=1)
+        answer = message(102, "[E2E:T:ONE]", second=2)
+        done = message(103, "✅ 완료", second=3)
+        a.completion_per_turn(timed(thought, answer, done), exact=1, marker="[E2E:T:ONE]")
+        repeated = message(104, "[E2E:T:ONE]", second=2)
+        with self.assertRaisesRegex(a.AssertionError, "must occur once, got 2"):
+            a.completion_per_turn(timed(answer, repeated, done), exact=1, marker="[E2E:T:ONE]")
+
     def test_missing_repeated_or_deleted_marker_is_not_attributable(self):
         for content in ("answer", "[E2E:T:ONE] [E2E:T:ONE]"):
             with self.subTest(content=content), self.assertRaisesRegex(a.AssertionError, "must occur once"):

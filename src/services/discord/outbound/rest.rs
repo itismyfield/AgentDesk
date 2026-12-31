@@ -71,7 +71,7 @@ pub async fn typing(http: &serenity::Http, channel_id: ChannelId) -> Result<(), 
 pub fn guild_channel_access<'a>(
     id: u64,
     command: &'a str,
-    tokens: [Option<&'a str>; 4],
+    tokens: &'a [Option<&'a str>],
     notify: Option<&'a str>,
     denied: &'a str,
 ) -> BoxFuture<'a, Result<(Vec<GuildChannelAccess>, bool), String>> {
@@ -81,7 +81,7 @@ pub fn guild_channel_access<'a>(
 async fn read_guild_channels(
     id: u64,
     command: &str,
-    tokens: [Option<&str>; 4],
+    tokens: &[Option<&str>],
     notify: Option<&str>,
     denied: &str,
 ) -> Result<(Vec<GuildChannelAccess>, bool), String> {
@@ -93,7 +93,7 @@ async fn read_guild_channels(
     let guild = admitted(http.get_guild(id)).await.map_err(|_| denied)?;
     let channels = admitted(http.get_channels(id)).await.map_err(|_| denied)?;
     let mut members = Vec::new();
-    for token in tokens.into_iter().flatten() {
+    for &token in tokens.iter().flatten() {
         let http = Http::new(token);
         let bot = admitted(http.get_current_user())
             .await
