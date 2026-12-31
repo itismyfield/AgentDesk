@@ -728,7 +728,7 @@ async fn accept<'a>(
             }
             if read_input {
                 if !allowed(data, &original.author).await {
-                    return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL));
+                    return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL).into());
                 }
                 let (_, model) = original_input(http, t.channel, &original, Some(data)).await?;
                 card.surface
