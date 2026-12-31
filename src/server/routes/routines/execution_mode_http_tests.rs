@@ -1069,12 +1069,14 @@ async fn thread_prompt_lands(
     }
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let targets: Vec<String> =
-        sqlx::query_scalar("SELECT target FROM message_outbox WHERE source='routine-runtime'")
+    let posted: Vec<(String, String)> =
+        sqlx::query_as("SELECT target,content FROM message_outbox WHERE source='routine-runtime'")
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(targets, [format!("channel:{thread}")]);
+    let name = created["routine"]["name"].as_str().unwrap();
+    let made = format!("‘{name}’ 예약 작업을 만들었어요.");
+    assert_eq!(posted, [(format!("channel:{thread}"), made)]);
     let mock = MockDiscord::start_with(Arc::new(move |_, path| {
         (path == format!("/api/v10/channels/{thread}")).then(|| (thread_answer, json!({
             "id":thread.to_string(), "type":if answer_parent.is_some() {11} else {0},

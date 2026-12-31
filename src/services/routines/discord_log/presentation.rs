@@ -1,4 +1,5 @@
 use super::super::store::{PAUSE_REASON_FAILURE, ROUTINE_HISTORY_GUIDANCE};
+use super::failure_alert::{consecutive_failed_runs, failure_message};
 use super::*;
 
 const RUN_ATTENTION_REASON: &str = "routine_run_attention";
@@ -46,13 +47,15 @@ impl RoutineDiscordLogger {
         let run_id = &outcome.run_id;
         let routine =
             &load_logged_routine(store, &outcome.routine_id, &format!("run {run_id}")).await?;
-        let (status, mode, retry, has_card): (String, Option<String>, Option<bool>, bool) = sqlx::query_as(
+        let (status, mode, retry, has_card, repeats): (String, Option<String>, Option<bool>, bool, bool) = sqlx::query_as(
             "SELECT status, run_spec ->> 'execution_mode',
                     action = 'agent' AND result_json -> 'thread_lookup_retry' = 'true'::jsonb,
                     EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='routine_card'
                            AND a.detail->>'post' IN ('posted','done')
                            AND a.detail->>'message_id' IS NOT NULL
-                           AND (a.detail->>'run_id' = routine_runs.id OR a.entity_id = routine_runs.run_spec->>'input_origin'))
+                           AND (a.detail->>'run_id' = routine_runs.id OR a.entity_id = routine_runs.run_spec->>'input_origin')),
+                    (SELECT r.schedule IS NOT NULL OR r.runner #>> '{$adk,hook,tokenSha256}' IS NOT NULL
+                     FROM routines r WHERE r.id = routine_runs.routine_id)
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
         .bind(run_id)
@@ -70,13 +73,25 @@ impl RoutineDiscordLogger {
         let thread = attention == AttentionTarget::Thread;
         let failure_paused = routine.status == "paused"
             && (thread || routine.pause_reason.as_deref() == Some(PAUSE_REASON_FAILURE));
-        let summary = match status.as_str() {
+        let message = match status.as_str() {
             "failed" if retry == Some(true) => return Ok(false),
-            "failed" if failure_paused => {
-                "실행에 실패해 예약 작업이 멈췄어요. 확인한 뒤 작업을 다시 시작해 주세요."
+            "failed" => {
+                let (streak, error) = consecutive_failed_runs(
+                    &self.pool,
+                    &routine.id,
+                    run_id,
+                    2,
+                    !thread && !failure_paused,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                if streak == 0 || repeats && streak > 1 {
+                    return Ok(false);
+                }
+                let error = error.as_deref().or(outcome.error.as_deref());
+                failure_message(routine, "실행에 실패했어요.\n실패 이유: ", error)
             }
-            "failed" if thread => "실행에 실패했어요.",
-            "paused" => "예약 작업이 멈췄어요.",
+            "paused" => attention_message(routine, "예약 작업이 멈췄어요."),
             _ => return Ok(false),
         };
         self.log_to_routine_target(
@@ -84,7 +99,7 @@ impl RoutineDiscordLogger {
                 .await?,
             RUN_ATTENTION_REASON,
             &format!("routine:{}:run:{run_id}:attention", routine.id),
-            &attention_message(routine, summary),
+            &message,
             LogDedupe::Persistent,
         )
         .await

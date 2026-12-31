@@ -106,27 +106,6 @@ pub(in crate::services::routines) fn run_outcome_section(
     run_section(title, &routine.name, &outcome.run_id, &details)
 }
 
-pub(in crate::services::routines) fn routine_log_block_message(
-    title: &str,
-    sections: Vec<(&str, Vec<String>)>,
-) -> String {
-    let body = sections
-        .into_iter()
-        .filter(|(_, lines)| !lines.is_empty())
-        .map(|(section, lines)| format!("[{section}]\n{}", lines.join("\n")))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    format!(
-        "[{}] {title}\n```text\n{}\n```",
-        routine_log_timestamp(),
-        sanitize_code_block(&body)
-    )
-}
-
-pub(in crate::services::routines) fn field_line(label: &str, value: impl AsRef<str>) -> String {
-    format!("{label}: {}", value.as_ref())
-}
-
 fn sanitize_code_block(value: &str) -> String {
     value.replace("```", "'''")
 }
