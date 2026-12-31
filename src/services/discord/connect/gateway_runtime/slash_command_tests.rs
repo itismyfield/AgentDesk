@@ -2252,6 +2252,9 @@ async fn receiver_with_codex(pool: &sqlx::PgPool) -> (Data, Arc<status::HealthRe
     .await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut receiver = command_data(pool.clone());
+    let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+    config.discord.channel_ai_switch = true;
+    crate::config_live_reload::install(config);
     Arc::get_mut(&mut receiver.shared).unwrap().health_registry = Arc::downgrade(&registry);
     let codex = command_runtime_with_registry(pool.clone(), &registry, ProviderKind::Codex);
     registry.register_standby("codex".into(), codex).await;
@@ -2603,12 +2606,41 @@ fn data_choose_before_first_message_inherits_parent_pg() {
         use crate::db::agents::{channel_selection, finish_switch};
         use crate::domain::provider::ProviderKind::{Antigravity, Claude, Codex};
         use crate::services::channel_roles::config_projection::remember_thread_parent;
+        use crate::services::chat::actions::config::{
+            ModelPickerAction, build_model_picker_components_from_snapshot,
+            effective_model_snapshot, parse_model_picker_custom_id,
+        };
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (data, _registry) = receiver_with_codex(&pool).await;
         let parent = ChannelId::new(COMMAND_CHANNEL);
         let child = ChannelId::new(COMMAND_CHANNEL + 131);
         let prepare = || std::future::ready(Ok(()));
+        let enabled = crate::config_live_reload::current().unwrap();
+        let mut off = (*enabled).clone();
+        off.discord = Default::default();
+        crate::config_live_reload::install(off);
+        let rows = build_model_picker_components_from_snapshot(
+            effective_model_snapshot(&data.shared, parent).await,
+            parent,
+            Claude,
+            None,
+            data.can_switch_ai(parent).await.unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        let menu = &json!(rows)[0]["components"][0]["custom_id"];
+        assert_eq!(
+            parse_model_picker_custom_id(menu.as_str().unwrap(), parent),
+            Some((ModelPickerAction::Select(Some(Claude)), parent))
+        );
+        assert!(data.choose(parent, &Codex, prepare()).await.is_err());
+        assert_eq!(
+            channel_selection(&pool, parent.get()).await.unwrap(),
+            Some((Claude, None))
+        );
+        crate::config_live_reload::install((*enabled).clone());
         assert!(data.can_switch_ai(parent).await.unwrap());
         assert!(!data.can_switch_ai(child).await.unwrap());
         data.choose(parent, &Codex, prepare())

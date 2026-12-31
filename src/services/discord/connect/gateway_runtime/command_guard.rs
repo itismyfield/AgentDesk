@@ -548,6 +548,9 @@ impl Data {
         &self,
         channel: ChannelId,
     ) -> Result<bool, Error> {
+        if !crate::config_live_reload::current().is_some_and(|c| c.discord.channel_ai_switch) {
+            return Ok(false);
+        }
         let Some(pool) = &self.shared.pg_pool else {
             return Ok(false);
         };
@@ -586,7 +589,7 @@ impl Data {
             return prepare.await;
         }
         if !self.can_switch_ai(channel).await? {
-            return Err("채널 하나만 쓰는 에이전트에서 AI를 바꿀 수 있어요.".into());
+            return Err("이 채널에서는 AI를 바꿀 수 없어요.".into());
         }
         let source = if current == self.provider {
             self.shared.clone()
