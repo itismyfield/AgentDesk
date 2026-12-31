@@ -1634,7 +1634,7 @@ impl RequestStage {
         match self {
             Self::Posted => "전달 중",
             Self::Queued => "대기 중",
-            Self::Received => "받음",
+            Self::Received => "전달됨",
             Self::Read => "진행 중",
             Self::Processed => "완료",
         }
@@ -1642,7 +1642,7 @@ impl RequestStage {
 
     fn advice(self) -> &'static str {
         match self {
-            Self::Posted => "전달을 기다려요.",
+            Self::Posted => "담당 세션에 전달하고 있어요.",
             Self::Queued => "앞 일이 끝나면 전달돼요.",
             Self::Received => "담당 세션이 글을 받았어요.",
             Self::Read => "담당 세션이 글을 처리하고 있어요.",
