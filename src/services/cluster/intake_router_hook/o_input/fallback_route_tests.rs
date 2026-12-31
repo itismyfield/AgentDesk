@@ -324,22 +324,20 @@ async fn screen_input_requires_the_target_host_before_custody_pg() {
     sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{intake_worker,screen_channels}','{}'::jsonb) WHERE instance_id='mac-b'")
         .execute(&f.pool).await.unwrap();
     let ctx = home_input(&f.channel);
-    assert!(matches!(
+    assert_eq!(
         try_route_intake(&f.pool, &ctx).await,
         IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::StreamRequired
         }
-    ));
-    assert!(
-        crate::db::intake_outbox::claim_pending_for_target(&f.pool, "mac-b", "claude", "worker")
-            .await
-            .unwrap()
-            .is_none()
     );
+    let claim =
+        || crate::db::intake_outbox::claim_pending_for_target(&f.pool, "mac-b", "claude", "worker");
+    assert!(claim().await.unwrap().is_none());
     drop(mode);
     let _stream = ParentMode::set(8486031, Mode::Stream);
     let pending = forwarded(&f, &ctx).await;
     assert_eq!(row(&f, pending).await.1, "mac-b");
+    assert_eq!(claim().await.unwrap().map(|input| input.id), Some(pending));
     f.finish().await;
 }
 
