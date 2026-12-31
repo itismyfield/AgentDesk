@@ -303,35 +303,63 @@ pub struct ClosedChannelPrompt {
     pub lookup_turn: String,
 }
 
-pub async fn fetch_closed_channel_prompt(
+pub async fn take_closed_channel_prompt(
     pool: &PgPool,
     agent: &str,
     target: &str,
     bound: &[String],
     limit: u64,
 ) -> Result<Option<ClosedChannelPrompt>> {
-    use crate::domain::human_input::{MIN_REAL_DISCORD_MESSAGE_ID, SYNTHETIC_KEY_BASE};
+    use crate::db::postgres::shared_config::Setting;
 
-    let latest = sqlx::query_scalar::<_, String>(
-        "SELECT t.channel_id FROM transcript_records t
-         WHERE t.agent_id = $1 AND t.channel_context AND t.channel_id ~ '^[1-9][0-9]*$'
-           AND BTRIM(t.user_message) <> '' AND BTRIM(t.assistant_message) <> ''
-           AND (t.channel_id = $2 OR t.channel_id <> ALL($3::text[]))
-           AND (t.channel_id <> $2 OR
-                substring(t.turn_id FROM ('^discord:' || $2 || ':([1-9][0-9]{0,18})$'))::numeric
-                    BETWEEN $4::bigint AND $5::bigint)
-           AND NOT EXISTS (SELECT FROM turns WHERE turn_id = t.turn_id AND NULLIF(thread_id, '') IS NOT NULL)
-           AND NOT EXISTS (SELECT FROM turns_archive WHERE turn_id = t.turn_id AND NULLIF(thread_id, '') IS NOT NULL)
-         ORDER BY t.created_at DESC, (t.channel_id = $2) DESC, t.id DESC LIMIT 1",
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.i12551_before') IS NOT NULL")
+        .fetch_one(pool)
+        .await?
+    {
+        return Ok(None);
+    }
+    let Some((cutover, sources)) = sqlx::query_as::<_, (chrono::DateTime<chrono::Utc>, Vec<String>)>(
+        "SELECT m.installed_on, array_agg(DISTINCT btrim(v))
+         FROM public.i12551_before b CROSS JOIN _sqlx_migrations m
+         CROSS JOIN LATERAL (
+             VALUES (b.discord_channel_id), (b.discord_channel_alt), (b.discord_channel_cc), (b.discord_channel_cdx)
+             UNION ALL SELECT value FROM jsonb_each_text(b.provider_channels)
+         ) AS bindings(v)
+         WHERE b.id = $1 AND b.keep_id = $2 AND m.version = 20261230132413 AND m.success
+           AND btrim(v) <> $2 AND btrim(v) ~ '^[1-9][0-9]*$'
+         GROUP BY m.installed_on",
     )
     .bind(agent)
     .bind(target)
-    .bind(bound)
-    .bind(MIN_REAL_DISCORD_MESSAGE_ID as i64)
-    .bind((SYNTHETIC_KEY_BASE - 1) as i64)
     .fetch_optional(pool)
-    .await?;
-    let Some(channel_id) = latest.filter(|id| id != target) else {
+    .await? else {
+        return Ok(None);
+    };
+    let scope = format!("{target}:{}", cutover.timestamp_micros());
+    if !Setting("i12551_handover", &scope)
+        .insert_if_absent(pool, agent)
+        .await?
+    {
+        return Ok(None);
+    }
+    let Some(channel_id) = sqlx::query_scalar::<_, String>(
+        "SELECT t.channel_id FROM transcript_records t
+         WHERE t.agent_id = $1 AND t.channel_context AND t.created_at < $4
+           AND BTRIM(t.user_message) <> '' AND BTRIM(t.assistant_message) <> ''
+           AND t.channel_id = ANY($2::text[]) AND t.channel_id <> ALL($3::text[])
+           AND NOT EXISTS (SELECT FROM transcript_records d
+                           WHERE d.agent_id = $1 AND d.channel_id = $5 AND d.channel_context AND d.created_at >= $4)
+           AND NOT EXISTS (SELECT FROM turns WHERE turn_id = t.turn_id AND NULLIF(thread_id, '') IS NOT NULL)
+           AND NOT EXISTS (SELECT FROM turns_archive WHERE turn_id = t.turn_id AND NULLIF(thread_id, '') IS NOT NULL)
+         ORDER BY t.created_at DESC, t.id DESC LIMIT 1",
+    )
+    .bind(agent)
+    .bind(sources)
+    .bind(bound)
+    .bind(cutover)
+    .bind(target)
+    .fetch_optional(pool)
+    .await? else {
         return Ok(None);
     };
     let (mut pairs, _, turn) = fetch_channel_context(
@@ -339,7 +367,7 @@ pub async fn fetch_closed_channel_prompt(
         &channel_id,
         limit.saturating_add(1),
         true,
-        Some((agent, target)),
+        Some((agent, target, cutover)),
     )
     .await?;
     if pairs.len() > limit as usize {
@@ -357,7 +385,7 @@ async fn fetch_channel_context(
     channel_id: &str,
     limit: u64,
     since_clear: bool,
-    moved: Option<(&str, &str)>,
+    moved: Option<(&str, &str, chrono::DateTime<chrono::Utc>)>,
 ) -> Result<(
     Vec<ChannelTranscriptPair>,
     Option<RecentContextBoundary>,
@@ -395,7 +423,7 @@ async fn fetch_channel_context(
                     transcript.created_at, transcript.id
              FROM transcript_records AS transcript
              WHERE transcript.channel_id = $1 AND transcript.channel_context
-               AND ($4::text IS NULL OR transcript.agent_id = $4)
+               AND ($4::text IS NULL OR (transcript.agent_id = $4 AND transcript.created_at < $6))
                AND NOT EXISTS (SELECT FROM channel_session_clear_boundaries d
                                WHERE d.channel_id = $5 AND d.cleared_at >= transcript.created_at)
                AND BTRIM(transcript.user_message) <> ''
@@ -418,6 +446,7 @@ async fn fetch_channel_context(
     .bind(since_clear)
     .bind(moved.map(|m| m.0))
     .bind(moved.map(|m| m.1))
+    .bind(moved.map(|m| m.2))
     .fetch_all(pool)
     .await
     .map_err(|error| anyhow!("recent channel prompt context lookup failed: {error}"))?;

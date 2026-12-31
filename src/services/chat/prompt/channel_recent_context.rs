@@ -1131,7 +1131,7 @@ mod tests {
         )
         .await
         .ok_or_else(|| anyhow::anyhow!("missing context"))?;
-        let old = crate::db::session_transcripts::fetch_closed_channel_prompt(
+        let old = crate::db::session_transcripts::take_closed_channel_prompt(
             &pool,
             "reader",
             "22",

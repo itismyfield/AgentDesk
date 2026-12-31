@@ -18,8 +18,8 @@ pub(crate) use channel_clear_boundary::record_native_context_boundary_tx;
 pub use channel_clear_boundary::{
     ClosedChannelPrompt, PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     SESSION_ROTATION_ATTEMPTS, at_clear_request, channel_edit_inputs, clear_request_floor,
-    defer_channel_clear, fetch_channel_prompt_since_clear, fetch_closed_channel_prompt,
-    fetch_recent_channel_prompt_context, record_recent_context_boundary, record_terminal_clear,
+    defer_channel_clear, fetch_channel_prompt_since_clear, fetch_recent_channel_prompt_context,
+    record_recent_context_boundary, record_terminal_clear, take_closed_channel_prompt,
     without_context_restore,
 };
 
@@ -813,7 +813,7 @@ mod tests {
         }
 
         async fn moved(pool: &PgPool) -> Result<Option<ClosedChannelPrompt>> {
-            fetch_closed_channel_prompt(pool, "reader", "22", &["22".into(), "33".into()], 3).await
+            take_closed_channel_prompt(pool, "reader", "22", &["22".into(), "33".into()], 3).await
         }
 
         #[tokio::test]
