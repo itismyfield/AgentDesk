@@ -18,6 +18,12 @@ mod cards;
 pub mod plan;
 
 pub type Hash = [u8; 32];
+
+pub fn hash(text: &str) -> Hash {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).into()
+}
+
 pub(super) const DIR: &str = "agy-delivery";
 pub const READABLE_VERSIONS: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 pub const SPEECH_PIECE: usize = 1 << 31;
@@ -678,7 +684,7 @@ impl<'a> Journal<'a> {
             return Err(damage("agy seal differs from admitted live source"));
         }
         if let Some(display) = &plan.recorded.display {
-            let bytes = serde_json::to_vec(&(plan.fingerprint, plan::hash(display), display))?;
+            let bytes = serde_json::to_vec(&(plan.fingerprint, hash(display), display))?;
             durable::replace_private(&self.path.with_extension("display"), &bytes)?;
         }
         self.commit(|state| {
@@ -812,7 +818,7 @@ fn read_state(path: &Path) -> Result<Option<State>, StoreError> {
             read_record::<(Hash, Hash, String)>(&path.with_extension("display"))?
         && key == state.fingerprint
     {
-        if plan::hash(&display) != checksum {
+        if hash(&display) != checksum {
             return Err(damage("agy answer display checksum mismatch"));
         }
         recorded.display = Some(display);

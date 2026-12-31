@@ -7,7 +7,7 @@ use crate::domain::message_split::split_with_source_ranges;
 use crate::services::agy_acp::protocol::RecordedToolSpan;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
-pub use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
+pub use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal, hash};
 use crate::services::tui_o::store::{StoreError, damage};
 use crate::services::turn_summary_line::{self, FAILED_MARK, INTERRUPTED_MARK};
 use crate::utils::format::is_no_reply_only;
@@ -441,8 +441,4 @@ impl Piece {
             reply_to: None,
         }
     }
-}
-
-pub fn hash(text: &str) -> Hash {
-    Sha256::digest(text.as_bytes()).into()
 }
