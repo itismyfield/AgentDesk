@@ -388,6 +388,21 @@ if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
                 if advisories:
                     self.assertIn("high fixture", result.stderr)
 
+            (repo / "dashboard/dist").mkdir(parents=True)
+            (repo / "dashboard/dist/index.html").write_text("fixture", encoding="utf-8")
+            self.write_executable(fakebin / "npm", 'echo "$*" >> "$STEPS"; '
+                                  'if [[ "$*" == "run lint" && "$FAIL_LINT" == 1 ]]; then exit 83; fi')
+            for fail_lint, expected, status in ((0, ["install", "run lint", "run build"], 0),
+                    (1, ["install", "run lint"], 83)):
+                steps.write_text("", encoding="utf-8")
+                result = subprocess.run(
+                    ["bash", "-ec", "info() { :; }; fail() { exit 1; };\n" + step],
+                    cwd=repo, env={**env, "STEPS": str(steps), "FAIL_LINT": str(fail_lint)},
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(steps.read_text().splitlines(), expected)
+
     def free_port(self):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))

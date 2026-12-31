@@ -1,6 +1,6 @@
 import { useCallback, useInsertionEffect, useLayoutEffect, useRef } from "react";
 
-export function useReturnFocus(open: boolean) {
+export function useReturnFocus(open: boolean, returnFocusTo?: HTMLElement | null) {
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const previousOpenRef = useRef(false);
 
@@ -21,9 +21,9 @@ export function useReturnFocus(open: boolean) {
     if (typeof document === "undefined") return;
     const wasOpen = previousOpenRef.current;
     if (open && !wasOpen) {
-      previousFocusRef.current = document.activeElement as HTMLElement | null;
+      previousFocusRef.current = returnFocusTo ?? document.activeElement as HTMLElement | null;
     }
-  }, [open]);
+  }, [open, returnFocusTo]);
 
   useLayoutEffect(() => {
     const wasOpen = previousOpenRef.current;
