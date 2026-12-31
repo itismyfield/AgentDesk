@@ -264,8 +264,14 @@ pub(crate) fn project_cli(alias: &str, cli: &str) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+impl ClaudeAccount {
+    fn requires_login(&self) -> bool {
+        self.usage_status.as_deref() == Some("relogin_required")
+    }
+}
+
 impl ClaudeAccountsResponse {
-    pub(crate) fn project_session(&self, alias: &str) -> Option<(PathBuf, &ClaudeAccount)> {
+    fn project_row(&self, alias: &str) -> Option<&ClaudeAccount> {
         let mut rows = self
             .accounts
             .iter()
@@ -281,6 +287,20 @@ impl ClaudeAccountsResponse {
         {
             return None;
         }
+        Some(row)
+    }
+
+    pub(crate) fn project_login_required(&self, alias: &str) -> bool {
+        self.project_row(alias)
+            .is_some_and(ClaudeAccount::requires_login)
+    }
+
+    pub(crate) fn project_session(&self, alias: &str) -> Option<(PathBuf, &ClaudeAccount)> {
+        let row = self.project_row(alias)?;
+        if row.requires_login() {
+            return None;
+        }
+        let number = row.number?;
         let root = if cfg!(target_os = "linux") {
             std::env::var("XDG_DATA_HOME")
                 .ok()
