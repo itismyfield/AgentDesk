@@ -72,11 +72,7 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
         .as_str()
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.timestamp() + 86400)
-        .filter(|_| {
-            state["user_released_at"].is_null()
-                && (done.is_none()
-                    || matches!(state["phase"].as_str(), Some("cancelled" | "retained")))
-        });
+        .filter(|_| state["user_released_at"].is_null() && state["phase"] != "success");
     if let Some(until) = until {
         text.push_str(&format!(
             "\n사용자가 멈췄어요. 자동 위임을 다시 받을 수 있는 시각: <t:{until}:F>."

@@ -165,7 +165,7 @@ pub async fn clear_finished_handoffs(pool: &PgPool, keys: Option<&[String]>) -> 
         AND NOT EXISTS (
             SELECT FROM audit_logs a WHERE a.entity_type='delegation_target' AND a.entity_id=c.card_token
             AND c.status='active' AND NOT a.detail ? 'user_released_at' AND (
-                NOT a.detail ? 'done' OR (a.detail ? 'user_stopped_at' AND a.detail->>'phase' IN ('cancelled','retained'))
+                NOT a.detail ? 'done' OR (a.detail ? 'user_stopped_at' AND a.detail->>'phase' IS DISTINCT FROM 'success')
                 OR (NOT a.detail ? 'user_stopped_at' AND c.expires_at>now()
                     AND (a.detail->>'done')::bigint > extract(epoch from now()-interval '1 minute')))
         )"
@@ -186,7 +186,7 @@ pub async fn prepare_delegation(
         AND (c.pending_origin IS NULL OR c.expires_at<clock_timestamp())
         AND a.entity_type='delegation_target' AND a.entity_id=c.card_token
         AND a.detail->'card'->>'id'=c.card_message_id::text AND NOT a.detail ? 'user_released_at'
-        AND a.detail ? 'user_stopped_at' AND (NOT a.detail ? 'done' OR a.detail->>'phase' IN ('cancelled','retained'))",
+        AND a.detail ? 'user_stopped_at' AND a.detail->>'phase' IS DISTINCT FROM 'success'",
     )
     .bind(key)
     .bind(ticket)
@@ -196,7 +196,7 @@ pub async fn prepare_delegation(
     .map_err(|e| e.to_string())?;
     if changed.rows_affected() != 1 {
         let reason = sqlx::query_scalar::<_, String>(
-            "SELECT CASE WHEN a.detail ? 'done' AND COALESCE(a.detail->>'phase','') NOT IN ('cancelled','retained') THEN 'restart_ended'
+            "SELECT CASE WHEN a.detail->>'phase'='success' THEN 'restart_ended'
               WHEN a.detail ? 'user_released_at' THEN 'restart_already_released'
               WHEN NOT a.detail ? 'user_stopped_at' THEN 'restart_not_stopped'
               WHEN c.status='active' AND c.snapshot ? 'handoff' AND c.pending_origin IS NOT NULL THEN 'restart_claimed'

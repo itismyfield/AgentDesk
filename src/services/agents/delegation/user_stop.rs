@@ -52,7 +52,7 @@ impl Admission {
              FROM audit_logs
              WHERE entity_type='delegation_target' AND detail ? 'user_stopped_at'
                AND NOT detail ? 'user_released_at'
-               AND (entity_id IS DISTINCT FROM $6 OR NOT detail ? 'done' OR detail->>'phase' IN ('cancelled','retained'))
+               AND (entity_id IS DISTINCT FROM $6 OR detail->>'phase' IS DISTINCT FROM 'success')
                AND (entity_id=ANY($1) OR (detail->>'requester_agent'=$2 AND detail->>'request_hash'=$3
                  AND ((detail->>'user_stopped_at')::timestamptz + interval '24 hours' > clock_timestamp()
                       OR EXISTS (SELECT FROM discord_chat_cards c WHERE c.card_token=audit_logs.entity_id
