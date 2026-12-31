@@ -1177,7 +1177,8 @@ async fn a_user_stopped_mixed_delegation_stays_restartable_pg() {
     let pool = db.connect_and_migrate().await;
     crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
         .await;
-    let terms = DelegationTerms::default();
+    let mut terms = DelegationTerms::default();
+    terms.set_request("original", None);
     let origin = delegated(&pool, &terms).await;
     let other = delegated(&pool, &terms).await;
     let d = DelegationOrigin::parse(&origin).unwrap();
@@ -1194,7 +1195,6 @@ async fn a_user_stopped_mixed_delegation_stays_restartable_pg() {
     )
     .await
     .unwrap();
-    user_stop::stop(&pool, &origin, 7).await.unwrap().unwrap();
     end_turn(
         &pool,
         "discord:7340901:771",
@@ -1203,7 +1203,60 @@ async fn a_user_stopped_mixed_delegation_stays_restartable_pg() {
     )
     .await;
     let waker = FakeWaker::default();
+    let mut pending = Vec::new();
+    check_delegations(&pool, Some(&waker), |origin, worker, state| {
+        pending.push((origin, worker, state))
+    })
+    .await
+    .unwrap();
+    assert_eq!(pending.len(), 2);
+    assert!(
+        pending
+            .iter()
+            .all(|(_, _, state)| state["user_stopped_at"].is_null() && state["phase"] == "partial")
+    );
+    user_stop::stop(&pool, &origin, 7).await.unwrap().unwrap();
+    let notice = "사용자가 이 일을 멈췄어요. 다시 하지 말고, 사용자가 시키면 그때 하세요.\n";
+    for (origin, worker, state) in pending {
+        wake_requester(&pool, &waker, &origin, worker, &state)
+            .await
+            .unwrap();
+    }
+    let ids = waker.ids.lock().unwrap().clone();
+    let wakes = waker.wakes.lock().unwrap().clone();
+    assert_eq!(wakes.len(), 2);
+    for (id, (_, _, prompt)) in ids.iter().zip(&wakes) {
+        if id == &wake_key(&origin) {
+            assert!(prompt.starts_with(notice), "{prompt}");
+            assert!(prompt.contains("\n멈춘 일\noriginal"));
+            assert!(!prompt.contains("\n맡긴 내용\n"));
+        } else {
+            assert_eq!(id, &wake_key(&other));
+            assert!(!prompt.contains(notice));
+            assert!(prompt.contains("\n맡긴 내용\noriginal"));
+        }
+    }
+    let acknowledge = async |db: &PgPool, turn: &str, ids: &[String]| {
+        record_turn_receipt(
+            db,
+            &TurnReceipt {
+                turn_id: turn,
+                channel_id: "7000001",
+                agent_id: Some("requester"),
+                provider: "antigravity",
+                session_key: None,
+                started_at: None,
+                consumed_origin_ids: ids,
+                outcome: TerminalOutcome::Completed,
+                confirmed_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+    };
+    acknowledge(&pool, "discord:7000001:772", &ids).await;
     wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
+    assert_eq!(waker.wakes.lock().unwrap().len(), 2);
     crate::db::chat_cards::clear_finished_handoffs(&pool, None)
         .await
         .unwrap();
@@ -1214,7 +1267,88 @@ async fn a_user_stopped_mixed_delegation_stays_restartable_pg() {
     user_stop::Admission::check(&pool, &terms, "worker-a", [None, None], None, Some(&key))
         .await
         .unwrap();
+    let mut expected = Vec::new();
+    for (index, (provider, outcome, marked)) in [
+        ("claude", TerminalOutcome::Cancelled, true),
+        ("codex", TerminalOutcome::Cancelled, true),
+        ("antigravity", TerminalOutcome::Cancelled, true),
+        ("claude", TerminalOutcome::Completed, true),
+        ("codex", TerminalOutcome::Failed, true),
+        ("antigravity", TerminalOutcome::Cancelled, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = format!("assignment {index}");
+        let mut terms = DelegationTerms::default();
+        terms.set_request(&request, None);
+        let origin = delegated(&pool, &terms).await;
+        if marked {
+            user_stop::stop(&pool, &origin, 7).await.unwrap().unwrap();
+        }
+        let turn = format!("discord:7340901:{}", 780 + index);
+        if outcome == TerminalOutcome::Completed {
+            sqlx::query("INSERT INTO session_transcripts(turn_id,channel_id,provider,events_json) VALUES ($1,'7340901',$2,$3)")
+                .bind(&turn).bind(provider).bind(json!([{"kind":"assistant","status":"success","content":"finished normally"}]))
+                .execute(&pool).await.unwrap();
+        }
+        record_turn_receipt(
+            &pool,
+            &TurnReceipt {
+                turn_id: &turn,
+                channel_id: "7340901",
+                agent_id: Some("worker-a"),
+                provider,
+                session_key: None,
+                started_at: None,
+                consumed_origin_ids: std::slice::from_ref(&origin),
+                outcome,
+                confirmed_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+        expected.push((
+            wake_key(&origin),
+            request,
+            marked && outcome == TerminalOutcome::Cancelled,
+            if outcome == TerminalOutcome::Completed {
+                "success"
+            } else {
+                outcome.as_str()
+            },
+        ));
+    }
+    wake_overdue_delegations(&pool, None).await.unwrap();
     pool.close().await;
+    let restored = db.connect_and_migrate().await;
+    let waker = FakeWaker::default();
+    wake_overdue_delegations(&restored, Some(&waker))
+        .await
+        .unwrap();
+    let ids = waker.ids.lock().unwrap().clone();
+    let wakes = waker.wakes.lock().unwrap().clone();
+    assert_eq!(wakes.len(), expected.len());
+    for (key, request, stopped, phase) in expected {
+        let prompt = &wakes[ids.iter().position(|id| id == &key).unwrap()].2;
+        assert_eq!(prompt.starts_with(notice), stopped, "{prompt}");
+        assert!(prompt.contains(&format!("위임 결과 ({phase})")), "{prompt}");
+        let title = if stopped {
+            "멈춘 일"
+        } else {
+            "맡긴 내용"
+        };
+        assert!(
+            prompt.contains(&format!("\n{title}\n{request}")),
+            "{prompt}"
+        );
+    }
+    acknowledge(&restored, "discord:7000001:799", &ids).await;
+    wake_overdue_delegations(&restored, Some(&waker))
+        .await
+        .unwrap();
+    assert_eq!(waker.wakes.lock().unwrap().len(), wakes.len());
+    restored.close().await;
     db.drop().await;
 }
 

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::api_caller_observability::DashboardAction;
 use crate::domain::ids::MessageId;
 use axum::{
     Json,
@@ -317,7 +318,9 @@ pub async fn control_automations(
             ));
         }
     };
-    let control = NodeInputs(&state);
+    let dashboard =
+        body.caller_channel_id.is_none() && parts.extensions.get::<DashboardAction>().is_some();
+    let control = NodeInputs(&state, dashboard);
     let results = service.stop(scope, &caller.viewer, caller.turn.as_ref(), &control);
     let results = Box::pin(results).await.map_err(failed)?;
     let results = results.ok_or_else(|| AppError::not_found("automation not found"))?;
@@ -340,7 +343,7 @@ pub async fn control_automations(
     Ok((status, Json(body)))
 }
 
-struct NodeInputs<'a>(&'a AppState);
+struct NodeInputs<'a>(&'a AppState, bool);
 
 impl NodeInputs<'_> {
     async fn post(&self, node: &str, input: &LiveInput, body: Value) -> Reply {
@@ -400,6 +403,17 @@ impl InputStop for NodeInputs<'_> {
         let (status, Json(answer)) = Box::pin(self.post(node, input, body)).await;
         let refused = answer["turn_status"] == "refused" || answer["outcome"] == "not_waiting";
         if status.is_success() && !refused {
+            use crate::services::agents::delegation;
+            if self.1
+                && answer["already_absent"] != true
+                && answer["intent"] != "already_recorded"
+                && (answer["delivery"].is_null() || answer["delivery"] == "sent")
+                && let Some(pool) = self.0.pg_pool_ref()
+                && let Some(origin) = delegation::delegations_of(&input.origins).next()
+                && let Err(error) = delegation::user_stop::stop(pool, origin, "dashboard").await
+            {
+                tracing::warn!(%error, "dashboard delegation stop was not saved");
+            }
             return Ok(done);
         }
         let reason = ["reason", "error", "intent", "outcome"];

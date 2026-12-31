@@ -1199,7 +1199,7 @@ async fn remote_delegation(stop: bool) {
                 "/api/automations/control",
                 axum::routing::post(control_automations),
             )
-            .with_state(caller);
+            .with_state(caller.clone());
         let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = http.local_addr().unwrap().port();
         let control = tokio::spawn(async move { axum::serve(http, api).await.unwrap() });
@@ -1395,6 +1395,51 @@ async fn remote_delegation(stop: bool) {
                 .count(),
             1
         );
+        for (request, dashboard) in [("next assignment", true), ("machine stop", false)] {
+            let response = if dashboard {
+                resumed.clone()
+            } else {
+                delegate("7340822", None, request).await
+            };
+            let origin = response["origin_id"].as_str().unwrap();
+            let (mut parts, _) = axum::http::Request::new(()).into_parts();
+            if dashboard {
+                parts
+                    .extensions
+                    .insert(crate::api_caller_observability::DashboardAction);
+            }
+            let (status, axum::Json(answer)) = control_automations(
+                axum::extract::State(caller.clone()),
+                parts,
+                Ok(axum::Json(
+                    serde_json::from_value(json!({
+                        "action":"stop","scope":"item","id":format!("delegation:{origin}")
+                    }))
+                    .unwrap(),
+                )),
+            )
+            .await
+            .unwrap();
+            assert!(status.is_success(), "{answer}");
+            assert!(
+                answer["results"].as_array().unwrap().iter().any(|row| {
+                    row["id"] == format!("delegation:{origin}")
+                        && row["result"] == "cancelled_before_start"
+                }),
+                "{answer}"
+            );
+            assert!(
+                queue_texts(&shared, channel)
+                    .await
+                    .iter()
+                    .all(|line| !line.contains(request))
+            );
+            let rows = crate::services::agents::delegation::delegation_rows(&pool, Some(origin))
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].user_stopped_until.is_some(), dashboard);
+        }
         control.abort();
     }
     server.abort();

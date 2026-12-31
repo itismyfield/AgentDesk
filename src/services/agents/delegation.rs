@@ -1131,8 +1131,34 @@ async fn wake_requester(
             .unwrap_or(&state["title"])
             .as_str()
             .unwrap_or_default();
+        let marked: bool = sqlx::query_scalar(
+            "SELECT detail->>'user_stopped_at' IS NOT NULL FROM audit_logs WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let stopped = marked
+            && matches!(state["phase"].as_str(), Some("cancelled" | "partial"))
+            && find_agent_input_receipt(
+                pool,
+                &origin.reference(),
+                &origin.worker_agent,
+                &[worker.to_string()],
+            )
+            .await?
+            .is_some_and(|receipt| {
+                receipt.terminal_outcome == "cancelled" && receipt.retained_reason.is_none()
+            });
+        let (notice, title) = if stopped {
+            (
+                "사용자가 이 일을 멈췄어요. 다시 하지 말고, 사용자가 시키면 그때 하세요.\n",
+                "멈춘 일",
+            )
+        } else {
+            ("", "맡긴 내용")
+        };
         let assignment = format!(
-            "담당 에이전트 · {}\n맡긴 내용\n{request}",
+            "{notice}담당 에이전트 · {}\n{title}\n{request}",
             origin.worker_agent
         );
         let wake = RequesterWake {
