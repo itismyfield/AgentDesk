@@ -51,9 +51,12 @@ done_with() {
 IFS= read -r line
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
 IFS= read -r line
-if test -f "${0%/*}/needs-login"; then
+if test -S "${0%/*}/needs-login"; then
   printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
-  exit 0
+  exec python3 -c 'import socket, sys
+with socket.socket(socket.AF_UNIX) as gate:
+    gate.connect(sys.argv[1])
+    gate.recv(1)' "${0%/*}/needs-login"
 fi
 if test -f "${0%/*}/resume-id"; then
   sid=$(cat "${0%/*}/resume-id")
@@ -711,7 +714,7 @@ impl Rig {
         use crate::services::turn_orchestrator::test_support::queue_item;
         let first = "needs-login";
         let marker = self.root.join(first);
-        std::fs::write(&marker, "").unwrap();
+        let rejected = tokio::net::UnixListener::bind(&marker).unwrap();
         let channel = self.channel;
         let message = channel + 10;
         let shared = self.shared();
@@ -736,6 +739,7 @@ impl Rig {
             "{posts:?}"
         );
         assert!(wake(mailbox, channel).await.is_none());
+        drop(rejected.accept().await.unwrap());
         std::fs::remove_file(marker).unwrap();
         let restarted = self.shared();
         let mailbox = restarted.mailbox(channel.into());

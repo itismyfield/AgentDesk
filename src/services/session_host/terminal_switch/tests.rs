@@ -731,6 +731,7 @@ async fn a_switch_restored_past_its_wait_is_told_once() {
 async fn mode_boot_corruption_is_channel_scoped() {
     for (provider, channel) in PROVIDERS.into_iter().zip([7_583_441, 8_834_281]) {
         let mut rig = Rig::start(HostKind::HerdrCore, provider, channel).await;
+        let _writer = rig.ready_writer();
         rig.answers();
         let pool = rig.pool.clone();
         let [ranges, switch, whole] = [1, 2, 3].map(|n| channel + n);
@@ -770,7 +771,6 @@ async fn mode_boot_corruption_is_channel_scoped() {
         write(own.clone(), broken).await;
         restore_choices(&pool).await.unwrap();
         assert!(restore_mode(&pool, channel).await.is_err());
-        let writer = rig.ready_writer();
         use crate::services::turn_host::{HostedRefusal, TurnHost, for_turn};
         let key = rig.session_key();
         let held = for_turn(Some(&pool), &rig.provider, channel, Some(&key)).await;
@@ -786,7 +786,6 @@ async fn mode_boot_corruption_is_channel_scoped() {
         assert_eq!(mode(&rig.provider, channel), Ok(Mode::Tui));
         let reopened = for_turn(Some(&pool), &rig.provider, channel, Some(&key)).await;
         assert!(matches!(reopened, TurnHost::Hosted(_)), "{reopened:?}");
-        drop(writer);
         for prompt in ["first after repair", "second after repair"] {
             rig.prompt = prompt;
             assert_eq!(rig.turn(), Ok(()), "{:?}: {prompt}", rig.provider);

@@ -65,7 +65,11 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
         let sample = json!({"buckets": [{"name": "5h", "used": 37, "limit": 100,
             "reset": now.timestamp() + 18000}]})
         .to_string();
-        for dialect in [Dialect::Claude, Dialect::Codex] {
+        for (dialect, name) in [
+            (Dialect::Claude, "example-cc"),
+            (Dialect::Codex, "example-cdx"),
+        ] {
+            let rig = Rig::new_for_channel(name).await;
             let mut overlay = ProviderAuthOverlay::default_for(dialect.provider());
             overlay.profile_id = format!("footer-{}", uuid::Uuid::new_v4());
             quota::publish(dialect.id(), &overlay.profile_id, &sample, now.timestamp());
