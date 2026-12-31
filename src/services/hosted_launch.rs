@@ -101,8 +101,7 @@ fn writer_accepts(channel: u64, kind: RuntimeHandoffKind) -> bool {
     if let Some(answer) = WRITER_ACCEPTS.with(std::cell::Cell::get) {
         return answer;
     }
-    use crate::services::tui_o::writer::host;
-    host::process_readiness().accepts_kind(channel, kind)
+    crate::services::tui_o::writer::host::process_readiness().accepts_kind(channel, kind)
 }
 
 pub struct HostedLaunchRequest {

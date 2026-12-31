@@ -442,6 +442,11 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
             .is_some_and(|(row, local)| settled(&snapshot, provider, channel, local, row))
     };
     let readiness = crate::services::tui_o::writer::host::process_readiness();
+    let owns_writer = |channel| {
+        readiness.hosted_kind(channel).is_some_and(|kind| {
+            Some(kind) == cutover::intake_route::provider_kind(provider.as_str())
+        })
+    };
     let mut changed = Vec::new();
     for channel in channels {
         if snapshot.pane_provider(channel) == Some(provider.as_str())
@@ -509,7 +514,7 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
                 if remote {
                     wake(ChannelId::new(channel)).await;
                 }
-                if retire && snapshot.pane_provider(channel) == Some(provider.as_str()) {
+                if retire && owns_writer(channel) {
                     let _ = tokio::time::timeout(Duration::from_secs(3), readiness.retire(channel))
                         .await;
                 }
@@ -535,7 +540,7 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
                 channel,
                 execution::ReadError::temporary("execution identity changed"),
             );
-            if snapshot.pane_provider(channel) == Some(provider.as_str())
+            if owns_writer(channel)
                 && tokio::time::timeout(Duration::from_secs(3), readiness.retire(channel))
                     .await
                     .is_err()
