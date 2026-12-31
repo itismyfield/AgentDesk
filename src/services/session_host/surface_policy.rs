@@ -1,10 +1,9 @@
-use crate::config::session_hosts::boot::{core_on, has_core_assignment};
+use crate::config::session_hosts::boot::{core_on, has_core_assignment, hosting_request};
 use crate::domain::{ids::ChannelId, provider::ProviderKind};
 use std::sync::OnceLock;
 
 use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::provider_hosting::hosting_request;
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     resolve_mode(channel, Some(provider))

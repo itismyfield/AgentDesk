@@ -1,5 +1,5 @@
-use crate::config::runtime_settings::{HostingRequest, channel_bindings, hosting_requests};
-use crate::config::session_hosts::boot::HOSTING;
+use crate::config::runtime_settings::{channel_bindings, hosting_requests};
+use crate::config::session_hosts::boot::{HOSTING, hosting_request};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::LazyLock;
 
@@ -128,21 +128,6 @@ pub fn resolve_provider_session_selection_with_capability(
     entrypoint_supports_tui_hosting: bool,
 ) -> ProviderSessionSelection {
     resolve_provider_session_selection_with_channel(provider, entrypoint_supports_tui_hosting, None)
-}
-
-pub(crate) fn hosting_request(
-    provider: Option<&str>,
-    channel: Option<u64>,
-) -> Option<HostingRequest> {
-    let hosting = HOSTING.read().unwrap_or_else(|error| error.into_inner());
-    let requests = &hosting.requests;
-    match provider {
-        Some(id) => requests
-            .get(id)
-            .and_then(|map| map.get(&channel).or_else(|| map.get(&None))),
-        None => requests.values().find_map(|map| map.get(&channel)),
-    }
-    .copied()
 }
 
 pub fn resolve_provider_session_selection_with_channel(
