@@ -463,7 +463,7 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
         let options = None;
         return Ok(Json(PipelineResponse { pipeline, options }));
     };
-    let threads = pipeline_threads(&scope, ws, saved, false).await?;
+    let threads = pipeline_threads(&scope, ws, saved).await?;
     let options = Some(pipeline_options::list(
         &ws.tools,
         &pipeline.definition,
@@ -477,30 +477,36 @@ async fn pipeline_threads(
     scope: &Scope,
     ws: &WorkspaceConfig,
     saved: Vec<Value>,
-    draft: bool,
 ) -> AppResult<Vec<Value>> {
     let mut agents = BTreeSet::from([ws.decision_agent.as_str()]);
     agents.extend(saved.iter().filter_map(|by| by["agent"].as_str()));
     let mut threads = Vec::new();
     for agent in agents {
-        let channels = scope.channels(agent).await?;
-        let Some(channels) = channels else { continue };
-        for provider in channels.owner_providers() {
-            let choice = ProviderChoice {
-                provider: Some(provider.as_str().to_owned()),
-                ..ProviderChoice::default()
-            };
-            if draft
-                && !channels
-                    .route(agent, &choice)
-                    .is_ok_and(|route| channel_snowflake(&route.channel).is_some())
+        let Some(channels) = scope.channels(agent).await? else {
+            continue;
+        };
+        for kind in channels.owner_providers() {
+            let provider = kind.as_str();
+            if crate::services::project_engine::agent::registered_parent(
+                &channels,
+                agent,
+                Some(provider),
+            )
+            .is_err()
             {
                 continue;
             }
-            threads.push(json!({"agent": agent, "provider": provider.as_str()}));
+            threads.push(json!({"agent": agent, "provider": provider}));
+            threads.extend(
+                saved
+                    .iter()
+                    .filter(|by| {
+                        by["lane"].is_null() && by["agent"] == agent && by["provider"] == provider
+                    })
+                    .cloned(),
+            );
         }
     }
-    threads.extend(saved.into_iter().filter(|by| by["lane"].is_null()));
     Ok(threads)
 }
 
@@ -525,7 +531,7 @@ pub async fn draft_options(
             "편집할 단계와 역할을 확인해 주세요.",
         )));
     }
-    let threads = pipeline_threads(&scope, ws, Vec::new(), true).await?;
+    let threads = pipeline_threads(&scope, ws, Vec::new()).await?;
     Ok(Json(pipeline_options::list(
         &ws.tools, source, &threads, true,
     )))
