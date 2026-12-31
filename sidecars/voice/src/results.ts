@@ -67,6 +67,7 @@ const noAnswer = (end: Outcome) => partial(end) ? '확인된 답은 없어.' : '
 export function report(job: Task) {
   const { state, to = '', name, result } = job
   const anonymous = !to && name === undefined
+  if (anonymous && job.terminal?.answer_absence_reason === 'no_reply') return ''
   const subject = anonymous ? '' : held(to, name || (state === 'failed' ? '일은' : '일이')) + ' '
   if (awaitingRecord(job)) return subject + '끝났는데 답을 아직 못 받았어.'
   const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment(aloud(result ?? '', to).slice(0, 400))
@@ -99,7 +100,7 @@ export async function outcome(read: Read, { agent, origin, channels }: Input, re
   if (!t) return { state: 'running', turn }
   if (t.answer_absence_reason === 'record_missing' && Date.now() - Date.parse(t.confirmed_at) < 120_000)
     return { state: 'sent', turn, terminal: { answer_absence_reason: t.answer_absence_reason } }
-  const terminal = { status: t.status }
+  const terminal = { status: t.status, answer_absence_reason: t.answer_absence_reason }
   if (t.outcome === 'cancelled' || t.status === 'cancelled') return { state: 'failed', turn, terminal, result: '중간에 멈췄어.' }
   if (t.outcome !== 'completed' || t.status === 'failed') return { state: 'failed', turn, terminal }
   const text = turn && t.final_answer_boundary?.turn_id === turn ? t.summary?.trim() || t.final_answer_text?.trim() : ''

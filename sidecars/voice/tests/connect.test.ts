@@ -761,6 +761,19 @@ test('voice_terminal_projection', async t => {
   assert.ok(!f.spoken.some(x => /중간|도구/.test(x)))
 })
 
+test('voice_no_reply_is_silent_only_for_anonymous_text_turns', async t => {
+  const f = await room(t)
+  await f.nameFirst('오비서한테 보고서 찾아달라고 해 줘', '보고서 검색')
+  const before = f.played.length
+  const noReply = { ...missingRecord(), answer_absence_reason: 'no_reply' }
+  f.state.active = message
+  f.settle({ to: 'agent', origin_id: origin(message) }, noReply, 'completed', parent)
+  f.settle(f.state.handoffs[0], noReply)
+  await f.poll()
+  await f.drain()
+  assert.deepEqual(f.played.slice(before), ['오비서한테 맡긴 보고서 검색 일부 완료됐어. 확인된 답은 없어.'])
+})
+
 test('voice_stop_is_fenced', async t => {
   const f = await room(t)
   f.state.answer = 'stop'

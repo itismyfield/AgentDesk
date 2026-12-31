@@ -667,18 +667,32 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_deliver_is_admitted_pg() {
-    use crate::services::chat::button_cards::fixtures::pending_continuation;
+    use crate::services::chat::button_cards::{
+        fixtures::{continuation_edit, pending_continuation},
+        settle,
+    };
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     use crate::services::chat::status::{queue_texts, register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_chat::services::chat::actions::stop::command_text;
+    use adk_chat::services::chat::input::start::{
+        install_root_recovery_launch, test_support::replay_start::OwnedEnd, wake_drive_for_test,
+    };
     use adk_chat::services::chat::stop::begin_user_stop;
     use tokio::sync::Notify;
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_402;
     let agent = "owner-deliver-agent";
+    let mut config = crate::config::Config::default();
+    config.agents = serde_json::from_value(json!([{
+        "id":agent,"name":"Relay","provider":"claude","channels":{"claude":channel.to_string()}
+    }]))
+    .unwrap();
+    crate::config_live_reload::install(config);
     let _hosted = crate::services::chat::status::HostedReadyChannel::claude(channel);
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
@@ -707,7 +721,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &hashes[0], None);
     mailbox.v2_ensure_channel(&persistence, id).await.unwrap();
     let app = router(Some(pool.clone()), Some(registry));
-    let continuation = |message| pending_continuation(&pool, agent, channel, message);
+    let continuation = |message| pending_continuation(&pool, channel, message);
     let pending = continuation(10).await;
     let input = json!({"text":"지금 턴에 합류해 줘", "author_discord_user_id":"200",
         "source":"imessage", "origin_id":"owner-deliver-origin"});
@@ -754,21 +768,60 @@ async fn owner_channel_deliver_is_admitted_pg() {
     assert!(state["items"][0]["reply_context"].is_null());
     let stop =
         async || command_text(&begin_user_stop(&shared, &ProviderKind::Claude, id, "!stop").await);
-    let withdrawn = async |card: Value| {
+    let followup = async |origin: &str| {
+        let mut next = input.clone();
+        next["origin_id"] = json!(origin);
+        next["text"] = json!(origin);
+        let reply = deliver(&app, agent, &next.to_string()).await;
+        assert_eq!(reply.1["delivery"], "queued", "{}", reply.1);
+    };
+    let run_followup = async |expected: &str| {
+        assert_eq!(queue_texts(&shared, channel).await, [expected]);
+        let (sent, delivered) = tokio::sync::oneshot::channel();
+        let _launch = install_root_recovery_launch(
+            id,
+            Box::new(move |owner, text| {
+                let text = text.to_owned();
+                tokio::spawn(async move {
+                    owner.settle(OwnedEnd::HandOff).await;
+                    sent.send(text).unwrap();
+                });
+                Ok(())
+            }),
+        );
+        wake_drive_for_test(&shared, id);
+        assert_eq!(await_within(delivered, WAIT_CAP).await.unwrap(), expected);
+        assert!(queue_texts(&shared, channel).await.is_empty());
+    };
+    let withdrawn = async |message: u64, card: Value, claimed: bool| {
+        let edit = continuation_edit(&pool, channel, message).await;
+        if claimed {
+            assert_eq!(edit["content"], "");
+            assert_eq!(edit["embeds"][0]["title"], "모델 확인");
+            assert_eq!(edit["embeds"][0]["description"], card["notice"]);
+        } else {
+            assert!(edit.get("content").is_none() && edit.get("embeds").is_none());
+        }
+        let button = &edit["components"][0]["components"][0];
+        assert_eq!(button["label"], "이어서 하기");
+        assert_ne!(button["disabled"], true);
         let (status, reply) = deliver(&app, agent, &card.to_string()).await;
         assert_eq!(
             (status, reply["error"].as_str()),
             (StatusCode::FORBIDDEN, Some("invalid_card_input"))
         );
-        assert!(queue_texts(&shared, channel).await.is_empty());
     };
     let stopped = "시작하기 전에 멈췄어요.";
     assert_eq!(stop().await, stopped);
-    withdrawn(pending).await;
+    withdrawn(10, pending, false).await;
+    assert!(queue_texts(&shared, channel).await.is_empty());
 
     let pending = continuation(20).await;
     assert_eq!(stop().await, "이어가지 않을게요.");
-    withdrawn(pending).await;
+    withdrawn(20, pending, false).await;
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    followup("after-reservation").await;
+    run_followup("after-reservation").await;
 
     let card = continuation(30).await;
     let body = card.to_string();
@@ -791,24 +844,29 @@ async fn owner_channel_deliver_is_admitted_pg() {
     assert_eq!(answer, stopped);
     assert_eq!(reply.0, StatusCode::OK, "{}", reply.1);
     assert_eq!(reply.1["delivery"], "queued", "{}", reply.1);
-    withdrawn(card).await;
+    settle(&pool, &card, reply.0.as_u16(), &reply.1, "unknown")
+        .await
+        .unwrap();
+    withdrawn(30, card, true).await;
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    followup("after-handoff").await;
+    run_followup("after-handoff").await;
 
-    let followup = async |origin: &str| {
-        let mut next = input.clone();
-        next["origin_id"] = json!(origin);
-        next["text"] = json!(origin);
-        let reply = deliver(&app, agent, &next.to_string()).await;
-        assert_eq!(reply.1["delivery"], "queued", "{}", reply.1);
-    };
     followup("new-input").await;
     let behind = continuation(35).await;
     let reply = deliver(&app, agent, &behind.to_string()).await;
     assert_eq!(reply.1["delivery"], "queued", "{}", reply.1);
+    settle(&pool, &behind, reply.0.as_u16(), &reply.1, "unknown")
+        .await
+        .unwrap();
+    let closed = continuation_edit(&pool, channel, 35).await;
+    assert_eq!(closed["content"], "계정이 바뀌어 자동으로 이어 가요");
+    assert_eq!(closed["embeds"], json!([]));
+    assert_eq!(closed["components"], json!([]));
     followup("unrelated").await;
     assert_eq!(stop().await, stopped);
-    assert_eq!(queue_texts(&shared, channel).await, ["unrelated"]);
-    assert_eq!(stop().await, stopped);
-    withdrawn(behind).await;
+    withdrawn(35, behind, true).await;
+    run_followup("unrelated").await;
 
     let pending = continuation(40).await;
     let token = Arc::new(crate::services::provider::CancelToken::new());
@@ -816,7 +874,8 @@ async fn owner_channel_deliver_is_admitted_pg() {
         .restore_active_turn(token, crate::domain::ids::UserId::new(200), 41.into())
         .await;
     let _ = stop().await;
-    withdrawn(pending).await;
+    withdrawn(40, pending, false).await;
+    assert!(queue_texts(&shared, channel).await.is_empty());
     set_owner_wake_for_tests(id, previous);
     drop(app);
     pool.close().await;

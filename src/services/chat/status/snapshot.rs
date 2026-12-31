@@ -367,6 +367,7 @@ async fn build_health_snapshot_inner(
     let mut read_failures = Vec::new();
     let mut persisted_queues = PersistedQueues::new();
     let mut provider_active_turns = 0usize;
+    let mut channel_reads = Vec::new();
 
     let first_reads = health_observation::first_reads(&providers, deadline).await;
     for (entry, (observations, stored)) in providers.iter().zip(first_reads) {
@@ -376,35 +377,29 @@ async fn build_health_snapshot_inner(
         deferred_hooks += provider_probe.deferred_hooks;
         queue_depth += provider_probe.queue_depth;
         recovery_duration = recovery_duration.max(provider_probe.recovery_duration);
-        let provider_kind = ProviderKind::from_str(&entry.name);
         health_observation::record_first_read_failures(
             &entry.name,
             &observations,
             &mut read_failures,
         );
-        if include_mailbox_details {
-            health_observation::channel_entries(
-                health_observation::ChannelPass {
-                    entry,
-                    provider_kind: &provider_kind,
-                },
-                provider_probe.mailbox_snapshots.iter(),
-                health_observation::Sinks {
-                    mailbox_entries: &mut mailbox_entries,
-                    persisted_queues: &mut persisted_queues,
-                },
-            )
-            .await;
-        }
-
         status = status.worsen(provider_probe.status);
         if !provider_probe.fully_recovered {
             fully_recovered = false;
         }
         provider_active_turns =
             provider_active_turns.saturating_add(count_active_turns(&provider_probe));
+        if include_mailbox_details {
+            channel_reads.push(health_observation::channel_entries(
+                entry,
+                provider_probe.mailbox_snapshots,
+            ));
+        }
         degraded_reasons.extend(provider_probe.degraded_reasons);
         provider_entries.push(provider_probe.snapshot);
+    }
+    for (entries, provider, held) in futures::future::join_all(channel_reads).await {
+        mailbox_entries.extend(entries);
+        persisted_queues.insert(provider, held);
     }
 
     health_observation::degrade_on_read_failures(

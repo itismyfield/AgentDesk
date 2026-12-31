@@ -756,12 +756,26 @@ pub(crate) fn process_liveness(process: &ProcessStamp) -> HostLiveness {
     }
 }
 
-pub fn recorded_liveness(record: &HostedExecution) -> HostLiveness {
-    let here = || local_node().as_deref() == Some(record.owner.owner_node.as_str());
-    match &record.expected {
-        Some(expected) if record.direct && here() => process_liveness(&expected.root),
-        _ => CoreExecution::of(record).map_or(HostLiveness::ProbeError, |core| core.liveness()),
+pub fn recorded_liveness_reader(
+    record: &HostedExecution,
+) -> Option<Box<dyn Fn() -> HostLiveness + Send>> {
+    if record.direct {
+        let here = local_node().as_deref() == Some(record.owner.owner_node.as_str());
+        let root = record.expected.as_ref()?.root.clone();
+        return Some(Box::new(move || {
+            if here {
+                process_liveness(&root)
+            } else {
+                HostLiveness::ProbeError
+            }
+        }));
     }
+    let core = CoreExecution::of(record)?;
+    Some(Box::new(move || core.liveness()))
+}
+
+pub fn recorded_liveness(record: &HostedExecution) -> HostLiveness {
+    recorded_liveness_reader(record).map_or(HostLiveness::ProbeError, |read| read())
 }
 
 pub fn agy_process_ended(record: &HostedExecution) -> bool {
@@ -801,13 +815,7 @@ pub async fn wait_ended(record: &HostedExecution) {
 
 pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Send>> {
     let expected = record.expected.clone()?;
-    let read: Box<dyn Fn() -> HostLiveness + Send> = if record.direct {
-        let record = record.clone();
-        Box::new(move || recorded_liveness(&record))
-    } else {
-        let core = CoreExecution::of(record)?;
-        Box::new(move || core.liveness())
-    };
+    let read = recorded_liveness_reader(record)?;
     Some(Box::new(move || {
         let reading = reading(&expected, read());
         let ended = matches!(reading, PaneReading::Missing);

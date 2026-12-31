@@ -118,6 +118,10 @@ impl ChannelMailboxRegistry {
         self.remove_idle_handle(channel_id, &handle).await
     }
 
+    pub fn try_exclude_admission(&self, channel: ChannelId) -> Option<OwnedRwLockWriteGuard<()>> {
+        self.fence_cell(channel).purge.try_write_owned().ok()
+    }
+
     pub async fn with_current_mailbox<Fut: Future>(
         &self,
         channel_id: ChannelId,
