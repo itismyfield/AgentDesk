@@ -1154,7 +1154,7 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     let file = format!("[File uploaded] sample.txt → {} (5 bytes)", path.display());
     let original = |text: &str, id: u64| -> crate::services::turn_orchestrator::PendingQueueItem {
         serde_json::from_value(json!({
-            "channel_id":42,"message_id":id,"author_id":9,"text":text,
+            "channel_id":42,"message_id":id,"author_id":7,"text":text,
             "pending_uploads":[file],"reply_context":"reply to 456"
         }))
         .unwrap()
@@ -1261,8 +1261,7 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
         click.member.get_or_insert_default().permissions = Some(send);
         let mut other = click.clone();
         other.user.id = 10.into();
-        assert!(!press(&other).await);
-        let (one, two) = tokio::join!(press(&click), press(&click));
+        let (one, two) = tokio::join!(press(&click), press(&other));
         assert_ne!(one, two);
         assert!(!press(&click).await);
     };
@@ -1288,8 +1287,6 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     click.message.id = 14.into();
     click.data.custom_id = buttons(&posts[6])[0].1.clone();
     let scope = async {
-        assert!(!select(&f.http, &click, &data).await.unwrap());
-        click.user.id = 10.into();
         assert!(select(&f.http, &click, &data).await.unwrap());
         assert!(!select(&f.http, &click, &data).await.unwrap());
     };
@@ -1297,7 +1294,7 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     let sent = f.mock.lock().unwrap().inputs.clone();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1]["text"], "진행 중에 합류한 글");
-    assert_eq!(sent[1]["author_discord_user_id"], "10");
+    assert_eq!(sent[1]["author_discord_user_id"], "9");
     drop(data);
     f.finish().await;
 }

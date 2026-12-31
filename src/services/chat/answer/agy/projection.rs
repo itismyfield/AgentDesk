@@ -406,10 +406,7 @@ impl Projection for AgyProjection {
                     } else if text.trim().is_empty() {
                         Some(ResendInput::Discord)
                     } else {
-                        Some(ResendInput::Text {
-                            author: author.get(),
-                            text: text.to_owned(),
-                        })
+                        Some(ResendInput::Text(text.to_owned()))
                     };
                     (text, input)
                 } else {

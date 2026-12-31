@@ -44,10 +44,7 @@ type Lookup<'a> = Option<(&'a SharedData, Instant)>;
 pub(crate) enum ResendInput {
     #[cfg(unix)]
     Queued(Box<PendingQueueItem>),
-    Text {
-        author: u64,
-        text: String,
-    },
+    Text(String),
     Discord,
 }
 

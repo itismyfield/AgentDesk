@@ -184,13 +184,13 @@ pub struct ResendAttachments {
     prompt: String,
 }
 
-fn resend_model(author: u64, prompt: String, uploads: PendingUploads) -> Value {
+fn resend_model(prompt: String, uploads: PendingUploads) -> Value {
     use crate::services::chat::input::input_payload::render_input_chunks;
     if uploads.is_empty() {
-        return json!({"author_id":author, "input":prompt});
+        return json!({"input":prompt});
     }
     let records: Vec<_> = uploads.iter().map(|file| file.history_record()).collect();
-    json!({"author_id":author, "input":render_input_chunks(&records, [], prompt.clone()),
+    json!({"input":render_input_chunks(&records, [], prompt.clone()),
         "resend":ResendAttachments { uploads, prompt }})
 }
 
@@ -318,11 +318,9 @@ impl SharedData {
                 use crate::services::chat::input::input_payload::busy_body;
                 let uploads = std::mem::take(&mut item.pending_uploads);
                 let prompt = busy_body(channel.get(), &item, Some(pool)).await?;
-                Some(resend_model(item.author_id, prompt, uploads))
+                Some(resend_model(prompt, uploads))
             }
-            Some(ResendInput::Text { author, text }) => {
-                Some(resend_model(author, text, Vec::new()))
-            }
+            Some(ResendInput::Text(text)) => Some(resend_model(text, Vec::new())),
             Some(ResendInput::Discord) if reference.is_some() => {
                 if let Ok(original) = super::http::human_original(&http, channel, message).await
                     && let Ok((preview, model)) =
@@ -606,7 +604,6 @@ async fn original_input(
     use super::input::dispatch::attachment::prepare_catch_up_uploads;
     use super::input::input_payload::render_input_chunks;
     use super::input::receive::{build_reply_context, forwarded_message};
-    let author = original.author.id.get();
     let forwarded = forwarded_message(original);
     let original = forwarded.as_deref().unwrap_or(original);
     if original.attachments.is_empty() && original.content.trim().is_empty() {
@@ -623,11 +620,11 @@ async fn original_input(
         if excerpt.is_empty() {
             excerpt = "첨부 파일".into();
         }
-        return Ok((excerpt, json!({"author_id":author})));
+        return Ok((excerpt, json!({})));
     };
     let context = build_reply_context(http, channel, original).await;
     let prompt = render_input_chunks(&[], context, original.content.clone());
-    Ok((excerpt, resend_model(author, prompt, uploads)))
+    Ok((excerpt, resend_model(prompt, uploads)))
 }
 
 fn may_resend(i: &ComponentInteraction, thread: bool) -> bool {
@@ -710,12 +707,7 @@ async fn accept<'a>(
             }
             return Ok(None);
         }
-        let author = card.surface.model()["author_id"].as_u64();
-        if author.is_some_and(|author| author != t.user) {
-            return Ok(None);
-        }
-        let read_input = card.surface.id() == NOTICE || card.surface.model()["input"].is_null();
-        if read_input || author.is_none() {
+        if card.surface.id() == NOTICE || card.surface.model()["input"].is_null() {
             if !crate::domain::human_input::is_real_discord_message_id_value(message) {
                 return Ok(None);
             }
@@ -723,18 +715,13 @@ async fn accept<'a>(
             let original = super::http::human_original(http, t.channel, message)
                 .await
                 .map_err(Refusal)?;
-            if card.surface.id() != NOTICE && original.author.id.get() != t.user {
-                return Ok(None);
+            if !allowed(data, &original.author).await {
+                return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL).into());
             }
-            if read_input {
-                if !allowed(data, &original.author).await {
-                    return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL).into());
-                }
-                let (_, model) = original_input(http, t.channel, &original, Some(data)).await?;
-                card.surface
-                    .apply(&json!({"version":"1.0","updateDataModel":{
-                    "surfaceId":card.surface.id(),"value":model}}))?;
-            }
+            let (_, model) = original_input(http, t.channel, &original, Some(data)).await?;
+            card.surface
+                .apply(&json!({"version":"1.0","updateDataModel":{
+                "surfaceId":card.surface.id(),"value":model}}))?;
         }
     }
     let Ok(action) = card.surface.activate(card.index, values) else {
