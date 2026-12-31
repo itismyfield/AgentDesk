@@ -7,7 +7,8 @@ use super::run::{Failure, Outcome, Run};
 impl Case {
     pub(super) fn apply(&mut self) -> Board {
         loop {
-            let mut board = self.board();
+            let merged = self.merged_outside();
+            let mut board = self.board_after(&merged);
             let mut strikes = self.sent_back();
             let mut appeals = Vec::new();
             for (index, run) in self.runs.iter().enumerate() {
@@ -21,6 +22,11 @@ impl Case {
                         continue;
                     };
                     let old = &self.runs[seen];
+                    let merging = Some(&run.stage_id) == self.definition.release_after.as_ref();
+                    if current && merging && merged.runs.contains(&seen) {
+                        accepted.insert(old.id);
+                        continue;
+                    }
                     let same = |made: &usize| self.runs[*made].products().eq(old.products());
                     let made = board.made(target, &old.instance_key);
                     let made = made.filter(|made| current && same(made));
@@ -40,7 +46,11 @@ impl Case {
             }
             let mut fresh = false;
             for (run, failure) in strikes {
-                fresh |= self.strike(run, failure);
+                let from = failure.from;
+                if self.strike(run, failure) {
+                    fresh = true;
+                    self.reopen_merge(run, from);
+                }
             }
             if fresh {
                 continue;
