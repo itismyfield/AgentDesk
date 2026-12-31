@@ -1,5 +1,4 @@
-use super::document::OrgSchema;
-use crate::domain::provider::ProviderKind;
+use super::document::{OrgSchema, other_provider};
 use crate::services::provider_auth_profile::{ProviderAuthProfileDef, fallback::FallbackPolicy};
 use std::collections::HashMap;
 
@@ -63,15 +62,6 @@ impl From<&OrgSchema> for AuthCatalogSnapshot {
             bindings,
         }
     }
-}
-
-pub(super) fn other_provider<'a>(
-    id: &str,
-    provider: Option<&str>,
-    profiles: Option<&'a HashMap<String, ProviderAuthProfileDef>>,
-) -> Option<&'a str> {
-    let actual = &profiles?.get(id.trim())?.provider;
-    (ProviderKind::from_str(actual)? != ProviderKind::from_str(provider?)?).then_some(actual)
 }
 
 pub fn configured_auth_profile<'a>(

@@ -79,6 +79,15 @@ fn decode_org_schema(content: &str) -> Result<OrgSchema, String> {
     Ok(schema)
 }
 
+pub(super) fn other_provider<'a>(
+    id: &str,
+    provider: Option<&str>,
+    profiles: Option<&'a HashMap<String, ProviderAuthProfileDef>>,
+) -> Option<&'a str> {
+    let actual = &profiles?.get(id.trim())?.provider;
+    (ProviderKind::from_str(actual)? != ProviderKind::from_str(provider?)?).then_some(actual)
+}
+
 fn validate_org_schema(schema: &OrgSchema) -> Result<(), String> {
     if let Some(catalog) = schema.provider_auth_profiles.as_ref() {
         validate_catalog(catalog).map_err(|error| error.to_string())?;
@@ -90,8 +99,7 @@ fn validate_org_schema(schema: &OrgSchema) -> Result<(), String> {
         .unwrap_or(&empty_catalog);
     let validate_pin = |provider: Option<&str>, id: Option<&str>| {
         if let (Some(provider), Some(id)) = (provider, id)
-            && let Some(actual) =
-                super::auth_projection::other_provider(id, Some(provider), Some(catalog))
+            && let Some(actual) = other_provider(id, Some(provider), Some(catalog))
         {
             return Err(format!(
                 "auth_profile '{id}' belongs to '{actual}', configured provider is '{provider}'"
