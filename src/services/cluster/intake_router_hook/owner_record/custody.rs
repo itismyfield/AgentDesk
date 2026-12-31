@@ -207,8 +207,10 @@ pub async fn promote(
         }
     }
     let prior_generation = owner.as_ref().map(|owner| owner.generation);
-    if readiness != SwitchReadiness::Wait && owner.is_some() {
-        retire_open_on_tx(&mut tx, &id, target, plan.as_ref()).await?;
+    if let Some(prior) = prior_generation
+        && readiness != SwitchReadiness::Wait
+    {
+        retire_open_on_tx(&mut tx, &id, prior, target, plan.as_ref()).await?;
     }
     let generation = match owner {
         Some(old)
@@ -310,6 +312,7 @@ async fn announce_on_tx(
 async fn retire_open_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
+    generation: i64,
     target: &str,
     plan: Option<&super::plan::Plan>,
 ) -> Result<(), sqlx::Error> {
@@ -321,8 +324,21 @@ async fn retire_open_on_tx(
         never_started: bool,
         unreceipted: bool,
     }
-    let old_rows: Vec<Retiring> = sqlx::query_as("SELECT *, accepted_at IS NULL AND spawned_at IS NULL AS never_started, replay_disposition IS NULL AS unreceipted FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND NOT replay_only AND status IN ('pending','claimed','accepted','spawned') ORDER BY id FOR UPDATE")
-        .bind(id.provider()).bind(id.raw_channel_id()).fetch_all(&mut **tx).await?;
+    let old_rows: Vec<Retiring> = sqlx::query_as(
+        "SELECT d.*, accepted_at IS NULL AND spawned_at IS NULL AS never_started,
+            replay_disposition IS NULL AS unreceipted
+         FROM intake_outbox d WHERE provider=$1 AND channel_id=$2 AND NOT replay_only
+           AND (status IN ('pending','claimed','accepted','spawned') OR
+                (status='done' AND routing_state='admitted' AND owner_generation=$3
+                 AND EXISTS (SELECT FROM intake_outbox r WHERE r.id=d.routing_receipt_id
+                             AND r.replay_disposition='registered_not_started')))
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(id.provider())
+    .bind(id.raw_channel_id())
+    .bind(generation)
+    .fetch_all(&mut **tx)
+    .await?;
     for retiring in old_rows {
         let old = retiring.row;
         let unstarted = old.status == IntakeOutboxStatus::Pending
@@ -382,16 +398,23 @@ async fn retire_open_on_tx(
                 }
             }
         }
-        if let Some(receipt) = retiring.routing_receipt_id {
-            write::withhold_owner_loss_on_tx(tx, receipt).await?;
+        let withheld = if let Some(receipt) = retiring.routing_receipt_id {
+            let withheld = write::withhold_owner_loss_on_tx(tx, receipt).await?;
             sqlx::query(
-                "UPDATE intake_outbox SET status='unknown',routing_state='superseded' WHERE id=$1",
+                "UPDATE intake_outbox SET status=CASE WHEN status='done' THEN status ELSE 'unknown' END,
+                 routing_state='superseded' WHERE id=$1",
             )
             .bind(old.id)
             .execute(&mut **tx)
             .await?;
+            withheld
         } else {
-            write::withhold_legacy_owner_loss_on_tx(tx, old.id).await?;
+            write::withhold_legacy_owner_loss_on_tx(tx, old.id).await?
+        };
+        if withheld {
+            crate::services::message_outbox::forward_exhausted::owner_loss_on_tx(tx, &old)
+                .await
+                .map_err(invalid)?;
         }
     }
     Ok(())

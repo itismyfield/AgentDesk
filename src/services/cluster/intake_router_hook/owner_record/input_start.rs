@@ -64,7 +64,9 @@ pub async fn admit_source(
          SELECT id,routing_state,target_instance_id,matches_input,status='done' AS done,
            (owned AND NOT writer_ready AND status IN ('spawned','done') AND
              (replay_disposition='registered_not_started' OR replay_disposition='started_unclassified' AND replay_preserved #> '{projection,binding}'=binding)) IS TRUE AS writer_waiting,
-           (target_instance_id=$7 AND (routing_state='held' OR (owned AND status IN ('pending','claimed','accepted')))) AS waiting,
+           (replay_disposition='registered_not_started' AND
+             (routing_state='held' OR (routing_state='admitted' AND status IN ('pending','claimed')) OR
+              (owned AND status='accepted'))) IS TRUE AS waiting,
            EXISTS(SELECT 1 FROM started) OR EXISTS(SELECT 1 FROM eligible WHERE ($10 AND replay_disposition='registered_not_started')
              OR ($6 IS NOT NULL AND replay_disposition='started_unclassified' AND replay_preserved #> '{projection,binding}'=binding)) AS local
          FROM delivery")
