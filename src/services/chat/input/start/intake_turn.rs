@@ -1270,6 +1270,13 @@ impl TurnStart<'_> {
         let announces = !self.opening && !(self.headless && recorded.is_some());
         let turn_id = crate::db::turns::discord_turn_id(channel.get(), turn.user_msg_id);
         if !self.opening {
+            use crate::services::agents::delegation::{delegations_of, link_turn};
+            if let (Some(pool), Some(nonce)) = (&shared.pg_pool, turn.turn_nonce.as_deref())
+                && delegations_of(&turn.input_origin_ids).next().is_some()
+                && let Err(error) = link_turn(pool, &turn.input_origin_ids, &turn_id, nonce).await
+            {
+                tracing::warn!(%error, "delegated turn not linked");
+            }
             emit_planned_session_strategy(
                 shared,
                 channel,

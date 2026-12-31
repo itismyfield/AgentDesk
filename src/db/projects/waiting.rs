@@ -378,6 +378,22 @@ pub(super) async fn apply(
     Ok(())
 }
 
+pub const TURN_WAIT_STATE: &str = concat!(
+    "SELECT EXISTS (SELECT FROM (",
+    super::phases::open_choice!("s.active_turn_nonce=$4 AND s.channel_id=$1 AND s.provider=$2"),
+    ") choice WHERE card->>'provider'=$2 AND card#>>'{prompt,nonblocking}' IS DISTINCT FROM 'true'
+     UNION ALL
+     SELECT FROM decision_requests d WHERE d.closed_at IS NULL
+       AND (d.expires_at IS NULL OR d.expires_at>now())
+       AND NOT EXISTS (SELECT FROM decision_input_events e WHERE e.request_id=d.request_id AND e.kind='selection')
+       AND (EXISTS (SELECT FROM stage_runs r WHERE r.id=d.stage_run_id AND r.evidence->>'turn_id'=$3
+               AND r.state<>'settled' AND r.revoked_at IS NULL)
+         OR EXISTS (SELECT FROM routine_runs rr WHERE rr.decision_request_id=d.request_id
+               AND rr.turn_id=$3 AND rr.status='paused'))),
+     EXISTS (SELECT FROM sessions WHERE channel_id=$1 AND provider=$2 AND active_turn_nonce=$4
+             AND instance_id=$5 AND closed_at IS NULL AND status IN ('turn_active','working'))"
+);
+
 pub(super) async fn has_open_choice(conn: &mut PgConnection, run: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT 1 FROM stage_runs r WHERE r.id=$1 AND r.state <> 'settled'
