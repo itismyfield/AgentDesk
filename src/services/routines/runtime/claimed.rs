@@ -68,7 +68,7 @@ pub async fn execute_claimed_script_run(
     if script.as_ref().is_ok_and(|script| {
         crate::services::routines::loader::declares_wake(&script.metadata) != wake
     }) {
-        script = Err(trigger::WakeFailure("wake check declaration mismatch".into()).into());
+        script = Err(trigger::WakeFailure("wake check declaration mismatch".into(), false).into());
     }
     if wake {
         if !store.heartbeat_run(&claimed.run_id).await? {
@@ -230,12 +230,21 @@ pub(super) async fn fail_tick(
         "diagnostic_class": public_reason,
         "script_ref": claimed.script_ref,
     }));
-    tracing::error!(
-        routine_run_id = %claimed.run_id,
-        routine_script = %claimed.script_ref,
-        error = %error,
-        "routine tick evaluation failed"
-    );
+    if wake.is_some_and(|trigger::WakeFailure(_, timed_out)| *timed_out) {
+        tracing::warn!(
+            routine_run_id = %claimed.run_id,
+            routine_script = %claimed.script_ref,
+            error = %error,
+            "routine tick evaluation failed"
+        );
+    } else {
+        tracing::error!(
+            routine_run_id = %claimed.run_id,
+            routine_script = %claimed.script_ref,
+            error = %error,
+            "routine tick evaluation failed"
+        );
+    }
     match store
         .fail_claimed_run(
             &claimed.run_id,

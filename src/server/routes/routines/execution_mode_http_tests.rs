@@ -1560,6 +1560,26 @@ async fn wake_check_timeout_rejects_registration_and_explains_a_failed_run_pg() 
     probe("exec sleep 60");
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_script(dir, &dir.join("watch.js")).unwrap();
+    use tracing_subscriber::prelude::*;
+    #[derive(Clone, Default)]
+    struct TickEvents(Arc<std::sync::Mutex<Vec<tracing::Level>>>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for TickEvents {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let meta = event.metadata();
+            if meta.fields().field("routine_run_id").is_some()
+                && meta.fields().field("routine_script").is_some()
+            {
+                self.0.lock().unwrap().push(*meta.level());
+            }
+        }
+    }
+    let events = TickEvents::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
     run_due_tick(&store, &loader, None, None, 1, false)
         .await
         .unwrap();
@@ -1573,6 +1593,35 @@ async fn wake_check_timeout_rejects_registration_and_explains_a_failed_run_pg() 
     assert_eq!(history["runs"][0]["status"], "failed");
     assert_eq!(history["runs"][0]["error"], reason);
     assert_eq!(history["runs"][0]["result_json"]["reason"], reason);
+    let levels = || std::mem::take(&mut *events.0.lock().unwrap());
+    let timeout = levels();
+    assert_eq!(
+        timeout
+            .iter()
+            .filter(|&&l| l == tracing::Level::ERROR)
+            .count(),
+        0
+    );
+    assert!(timeout.contains(&tracing::Level::WARN));
+
+    probe("kill -TERM $$");
+    let edit = r#"{"next_due_at":"2000-01-02T00:00:00Z"}"#;
+    let (status, _, due) = conditional_request(&app, "PATCH", &path, peer, edit).await;
+    assert_eq!(status, StatusCode::OK, "{due}");
+    let (_, failed) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        failed[0].error.as_deref(),
+        Some("wake check terminated without an exit code")
+    );
+    assert_eq!(
+        levels()
+            .iter()
+            .filter(|&&l| l == tracing::Level::ERROR)
+            .count(),
+        1
+    );
     pool.close().await;
     db.drop().await;
 }
