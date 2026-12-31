@@ -95,7 +95,7 @@ impl Owner {
                 Some(&reason),
             );
             for (index, original) in members.iter().enumerate() {
-                let automatic = next.ops_queued(index);
+                let automatic = next.automatic_queued(index, original);
                 next.retained_inputs.push(RetainedInput::unattempted(
                     original,
                     reason.clone(),
