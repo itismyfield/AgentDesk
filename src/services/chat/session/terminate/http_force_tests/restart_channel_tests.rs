@@ -292,6 +292,12 @@ fn terminal_child(
     relate();
     let configured = parent.unwrap_or(CHANNEL).to_string();
     let at = (hosted::NODE, &*configured, &ProviderKind::Claude);
+    let config = crate::services::session_host::registry::session_core_rig_tests::boot_config(
+        at,
+        HostKind::HerdrCore,
+        &[&hc, &rex],
+    );
+    crate::services::provider_hosting::install_provider_hosting_config(&config);
     let (rig_threads, core_threads) = (rig.thread_installer(), hc.thread_installer(at, &[&rex]));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
