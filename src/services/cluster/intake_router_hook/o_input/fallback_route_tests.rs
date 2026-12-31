@@ -389,6 +389,50 @@ async fn screen_input_requires_the_target_host_before_custody_pg() {
 }
 
 #[tokio::test]
+async fn switched_ai_input_reaches_a_computer_that_knows_the_channel_pg() {
+    const TARGET: &str = "mac-b";
+    let _config = install(|_| {});
+    let f = Fixture::new("8486036").await;
+    let _boot = home_boot(&f.channel, Some(TARGET));
+    let _core = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(8486036, TARGET)]);
+    let _stream = ParentMode::set(8486036, Mode::Stream);
+    sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{intake_worker,known_channels}','{\"8486036\":\"claude\"}') WHERE instance_id=$1")
+        .bind(TARGET).execute(&f.pool).await.unwrap();
+    let mut ctx = home_input(&f.channel);
+    ctx.provider = "codex";
+    assert_eq!(
+        try_route_intake(&f.pool, &ctx).await,
+        IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::ChannelUnknown {
+                target_instance_id: TARGET.into()
+            }
+        }
+    );
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    let delivered = forwarded(&f, &ctx).await;
+    let (state, target, _) = row(&f, delivered).await;
+    assert_eq!((state.as_str(), target.as_str()), ("admitted", TARGET));
+    done(&f, delivered).await;
+    sqlx::query("UPDATE worker_nodes SET capabilities=capabilities #- '{execution_readiness,providers,codex}' WHERE instance_id=$1")
+        .bind(TARGET).execute(&f.pool).await.unwrap();
+    ctx.user_msg_id = "10001";
+    let waiting = forwarded(&f, &ctx).await;
+    assert_eq!(row(&f, waiting).await.0, "held");
+    let reasons: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target='channel:8486036'")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("이 AI를 실행할 준비가 되지 않아")),
+        "{reasons:?}"
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn screen_first_input_and_routine_follow_agent_default_pg() {
     let _config = install(|_| {});
     let f = Fixture::new("8486028").await;
