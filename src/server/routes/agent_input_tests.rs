@@ -935,6 +935,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
         let bot = card_bot(&registry).await;
+        let _listener = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
         let app = handoff_app(
             root,
             Some(pool.clone()),
