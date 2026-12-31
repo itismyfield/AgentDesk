@@ -198,6 +198,24 @@ mod onboarding_tests {
                 .is_none_or(|ids| ids.is_empty() || ids.contains(&101))
         }));
         assert!(config.agy_acp.enabled);
+        let mut moved = body.clone();
+        moved.channels[0].channel_id = "102".into();
+        let mut swapped = body.clone();
+        swapped.provider_token_2 = Some("replacement".into());
+        let mut omitted = body.clone();
+        omitted.provider_provider_3 = None;
+        omitted.provider_token_3 = None;
+        for change in [moved, swapped, omitted] {
+            let plan = plan_completion(&load(), &change)
+                .unwrap_or_else(|_| panic!("invalid reuse request"));
+            assert!(matches!(
+                save_existing_for_test(&pool, plan).await,
+                Err((status, _)) if status.as_u16() == 409
+            ));
+            let saved = load();
+            assert_eq!(saved.agents, config.agents);
+            assert!(saved.discord.bots == config.discord.bots);
+        }
         let fields = request.as_object_mut().unwrap();
         fields.remove("provider_token_3");
         fields.remove("provider_provider_3");

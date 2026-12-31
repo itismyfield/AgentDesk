@@ -660,6 +660,26 @@ impl CompleteBody {
                 .zip(self.provider_token_3.as_deref()),
         ]
     }
+
+    fn replaces_provider_bot(&self, primary: &str, discord: &DiscordConfig) -> bool {
+        DiscordConfig::PROVIDER_SLOTS
+            .into_iter()
+            .zip(self.provider_bots(primary))
+            .any(|(key, requested)| {
+                let Some(bot) = discord.bots.get(key) else {
+                    return false;
+                };
+                let Some((provider, token)) = requested else {
+                    return bot.runs_provider() || bot.token.is_some();
+                };
+                bot.provider.as_deref().is_some_and(|current| {
+                    ProviderKind::from_str(current) != ProviderKind::from_str(provider)
+                }) || bot
+                    .token
+                    .as_deref()
+                    .is_some_and(|current| current.trim() != token.trim())
+            })
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -1193,6 +1213,13 @@ mod credential_token_permission_tests {
     }
 }
 
+fn representatives(
+    channels: &[ResolvedChannelMapping],
+) -> impl Iterator<Item = &ResolvedChannelMapping> {
+    let mut seen = std::collections::BTreeSet::new();
+    channels.iter().filter(move |c| seen.insert(&c.role_id))
+}
+
 fn validate_unique_roles<'a>(roles: impl Iterator<Item = &'a str>) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for role in roles {
@@ -1205,20 +1232,24 @@ fn validate_unique_roles<'a>(roles: impl Iterator<Item = &'a str>) -> Result<(),
     Ok(())
 }
 
+struct OnboardingPreflight {
+    conflicts: Vec<String>,
+    has_agents: bool,
+    agents_to_create: usize,
+}
+
 async fn collect_onboarding_conflicts_pg(
     db: impl sqlx::PgExecutor<'_>,
-    runtime_root: &Path,
+    config: &crate::config::Config,
     provider: &str,
     resolved_channels: &[ResolvedChannelMapping],
     rerun_policy: OnboardingRerunPolicy,
-) -> Result<Vec<String>, String> {
+) -> Result<OnboardingPreflight, String> {
     validate_unique_resolved_channels(resolved_channels)?;
 
-    let config = load_onboarding_config(&onboarding_config_path(runtime_root))?;
     use crate::db::agents::AgentChannelBindings;
     use sqlx::Row;
-    let roles: Vec<_> = resolved_channels
-        .iter()
+    let roles: Vec<_> = representatives(resolved_channels)
         .map(|c| c.role_id.as_str())
         .collect();
     let db_agents = sqlx::query(
@@ -1228,7 +1259,7 @@ async fn collect_onboarding_conflicts_pg(
                 CASE WHEN id = ANY($1) THEN system_prompt END AS system_prompt
          FROM agents ORDER BY id",
     )
-    .bind(roles)
+    .bind(&roles)
     .try_map(|row: sqlx::postgres::PgRow| {
         let bindings = AgentChannelBindings::from_row(&row)?;
         Ok((
@@ -1253,10 +1284,6 @@ async fn collect_onboarding_conflicts_pg(
             .any(|c| c.role_id == role && c.channel_id == id)
     };
     for mapping in resolved_channels {
-        if mapping.channel_id.is_empty() && (!config.agents.is_empty() || !db_agents.is_empty()) {
-            conflicts.push("Select an existing Discord channel by ID when rerunning setup".into());
-            continue;
-        }
         if reuse
             && let Some((
                 _,
@@ -1315,7 +1342,7 @@ async fn collect_onboarding_conflicts_pg(
             name == channel::text_channel_name(&mapping.channel_name)
                 || name == channel::text_channel_name(&mapping.requested_channel_name)
         };
-        let existing = match onboarding_agent_index(&config, &mapping.role_id, mapping.kind) {
+        let existing = match onboarding_agent_index(config, &mapping.role_id, mapping.kind) {
             Ok(index) => index.map(|index| &config.agents[index]),
             Err(error) => {
                 conflicts.push(error);
@@ -1390,7 +1417,14 @@ async fn collect_onboarding_conflicts_pg(
         }
     }
 
-    Ok(conflicts)
+    Ok(OnboardingPreflight {
+        conflicts,
+        has_agents: !config.agents.is_empty() || !db_agents.is_empty(),
+        agents_to_create: roles
+            .into_iter()
+            .filter(|role| !db_agents.iter().any(|agent| agent.0 == *role))
+            .count(),
+    })
 }
 
 const ONBOARDING_PLAINTEXT_TOKEN_KEYS: [&str; 6] = [
@@ -1430,7 +1464,7 @@ async fn persist_onboarding_pg(
         .map_err(|error| format!("failed to persist postgres onboarding kv_meta: {error}"))?;
 
     let config = saved_config()?;
-    for mapping in resolved_channels {
+    for mapping in representatives(resolved_channels) {
         let index = onboarding_agent_index(&config, &mapping.role_id, mapping.kind)?
             .ok_or_else(|| format!("agent '{}' is missing from agentdesk.yaml", mapping.role_id))?;
         crate::services::settings::startup::upsert_agent_from_config_pg(
@@ -1672,7 +1706,7 @@ fn write_agentdesk_config(
     config.discord.guild_id = Some(channel::runtime_guild_id(body).trim().to_string());
     config.discord.owner_id = parse_owner_id(body.owner_id.as_deref())?;
     let mut prompts = Vec::new();
-    for c in channels {
+    for c in representatives(channels) {
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
             config.agy_acp.enabled = true;
         }
@@ -1769,7 +1803,7 @@ fn persist_complete_filesystem_artifacts(
     Ok(json!({
         "config_path": onboarding_config_path(root).display().to_string(),
         "workspace_root": workspaces_dir.display().to_string(),
-        "workspace_count": resolved_channels.len(),
+        "workspace_count": representatives(resolved_channels).count(),
         "command_credential_path": credential_path(UtilityBotRole::Command.alias()),
         "notify_credential_path": credential_path("notify"),
     }))
@@ -1840,15 +1874,28 @@ async fn save_completion(
     let mut tx = crate::db::agents::begin_definition_edit_pg(pool)
         .await
         .map_err(|e| err(e.to_string()))?;
-    let conflicts = collect_onboarding_conflicts_pg(
+    let config = load_onboarding_config(&onboarding_config_path(&root)).map_err(err)?;
+    let OnboardingPreflight {
+        mut conflicts,
+        has_agents,
+        agents_to_create,
+    } = collect_onboarding_conflicts_pg(
         &mut *tx,
-        &root,
+        &config,
         provider,
         &resolved_channels,
         ctx.policy.applied,
     )
     .await
     .map_err(err)?;
+    if has_agents && resolved_channels.iter().any(|c| c.channel_id.is_empty()) {
+        conflicts.push("Select an existing Discord channel by ID when rerunning setup".into());
+    }
+    if ctx.policy.applied == OnboardingRerunPolicy::ReuseExisting
+        && body.replaces_provider_bot(provider, &config.discord)
+    {
+        conflicts.push("Confirm replacement before changing or removing an existing AI bot".into());
+    }
     if !conflicts.is_empty() {
         return Err(ctx.reply(
             StatusCode::CONFLICT,
@@ -1870,16 +1917,6 @@ async fn save_completion(
         save_onboarding_completion_state(&root, &state).map_err(err)?;
         Ok::<_, CompleteReply>(state)
     };
-    let roles: Vec<_> = resolved_channels
-        .iter()
-        .map(|c| c.role_id.as_str())
-        .collect();
-    let existing = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agents WHERE id = ANY($1)")
-        .bind(&roles)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|_| err("Recheck existing agents before saving".into()))?;
-    let count = roles.len().saturating_sub(existing as usize);
     channel::create_missing(
         body,
         &ctx,
@@ -1961,7 +1998,7 @@ async fn save_completion(
 
     let (status, mut response) =
         ctx.reply(StatusCode::OK, Some(&completion_state), None, Vec::new());
-    response.agents_created = Some(count);
+    response.agents_created = Some(agents_to_create);
     response.channels_created = Some(channels_created);
     response.checklist = Some(checklist);
     response.artifacts = Some(OnboardingCompletionArtifacts {
@@ -2567,6 +2604,7 @@ mod role_map_retirement_tests {
             "invalid legacy JSON",
         )
         .unwrap();
+        let config = load_onboarding_config(&onboarding_config_path(root.path())).unwrap();
         let channels = vec![ResolvedChannelMapping {
             channel_id: "73490001".into(),
             channel_name: "new-channel".into(),
@@ -2581,25 +2619,27 @@ mod role_map_retirement_tests {
         }];
         let conflicts = collect_onboarding_conflicts_pg(
             &pool,
-            root.path(),
+            &config,
             "codex",
             &channels,
             OnboardingRerunPolicy::ReuseExisting,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .conflicts;
         assert_eq!(conflicts.len(), 1);
         assert!(conflicts[0].contains("already maps to a different channel in agentdesk.yaml"));
         assert!(
             collect_onboarding_conflicts_pg(
                 &pool,
-                root.path(),
+                &config,
                 "codex",
                 &channels,
                 OnboardingRerunPolicy::ReplaceExisting
             )
             .await
             .unwrap()
+            .conflicts
             .is_empty()
         );
         let body: CompleteBody = serde_json::from_value(json!({
@@ -2632,11 +2672,25 @@ mod role_map_retirement_tests {
             (OnboardingRerunPolicy::ReuseExisting, false),
             (OnboardingRerunPolicy::ReplaceExisting, true),
         ] {
-            let conflicts =
-                collect_onboarding_conflicts_pg(&pool, root.path(), "codex", &create, policy)
+            let preflight =
+                collect_onboarding_conflicts_pg(&pool, &config, "codex", &create, policy)
                     .await
                     .unwrap();
+            assert!(preflight.has_agents);
+            let conflicts = preflight.conflicts;
             assert_eq!(conflicts.is_empty(), allowed, "{conflicts:?}");
+            if !allowed {
+                assert!(
+                    conflicts
+                        .iter()
+                        .any(|s| s.contains("already uses Discord channel"))
+                );
+                assert!(
+                    conflicts.iter().any(
+                        |s| s.contains("already maps to a different channel in agentdesk.yaml")
+                    )
+                );
+            }
         }
         let requested = [ResolvedChannelMapping {
             kind: Some(OnboardingAgentKind::Secretary),
@@ -2647,13 +2701,14 @@ mod role_map_retirement_tests {
         }];
         let reused = collect_onboarding_conflicts_pg(
             &pool,
-            root.path(),
+            &config,
             "codex",
             &requested,
             OnboardingRerunPolicy::ReuseExisting,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .conflicts;
         assert_eq!(
             reused,
             [
@@ -2668,13 +2723,14 @@ mod role_map_retirement_tests {
         );
         let replaced = collect_onboarding_conflicts_pg(
             &pool,
-            root.path(),
+            &config,
             "codex",
             &requested,
             OnboardingRerunPolicy::ReplaceExisting,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .conflicts;
         assert_eq!(
             replaced,
             ["Discord channel '73490001' is already assigned to agent 'db-owner' in DB"]
