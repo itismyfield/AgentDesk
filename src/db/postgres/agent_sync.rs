@@ -45,20 +45,21 @@ pub async fn sync_agents_from_config_pg(
         && configured.get("claude").copied().flatten() == Some(destination.as_str())
         && previous.get("claude").and_then(|b| b.bound_channel()) == Some(source.as_str())
     {
-        let insert = include_str!("../../../scripts/operations/i12551/prepare.sql")
+        let (prefix, suffix) = include_str!("../../../scripts/operations/i12551/prepare.sql")
             .split(';')
             .find(|sql| sql.trim_start().starts_with("INSERT INTO public.kv_meta"))
-            .ok_or("missing handover preparation")?
-            .replace(
-                "public.i12551_before",
-                "(SELECT id, discord_channel_id, $1::text AS keep_id,
-                NULL::text AS discord_channel_alt, NULL::text AS discord_channel_cc,
-                NULL::text AS discord_channel_cdx, NULL::jsonb AS provider_channels
-                FROM agents WHERE id = 'claude' AND current_database() = $2)",
-            );
-        let result = sqlx::query(&insert)
-            .bind(destination)
-            .bind(format!("adktest_{}", instance.instance_id.replace('-', "")))
+            .and_then(|sql| sql.split_once("public.i12551_before"))
+            .ok_or("missing handover preparation")?;
+        let result = sqlx::QueryBuilder::<Postgres>::new(prefix)
+            .push("(SELECT id, discord_channel_id, ")
+            .push_bind(destination.as_str())
+            .push("::text AS keep_id, NULL::text AS discord_channel_alt, NULL::text AS discord_channel_cc,
+                   NULL::text AS discord_channel_cdx, NULL::jsonb AS provider_channels
+                   FROM agents WHERE id = 'claude' AND current_database()::text = ")
+            .push_bind(format!("adktest_{}", instance.instance_id.replace('-', "")))
+            .push(")")
+            .push(suffix)
+            .build()
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("prepare test move: {e}"))?;
