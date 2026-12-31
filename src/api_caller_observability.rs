@@ -25,6 +25,9 @@ pub struct RequestPrincipal {
 #[derive(Clone, Copy)]
 pub struct DashboardAction;
 
+#[derive(Clone, Copy)]
+pub struct SameOriginDashboard;
+
 impl RequestPrincipal {
     pub fn audit_caller(
         principal: Option<&Self>,

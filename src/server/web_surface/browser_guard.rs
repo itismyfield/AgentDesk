@@ -160,9 +160,6 @@ impl BrowserGuard {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct SameOriginDashboard;
-
 async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) -> Response {
     let Some(peer) = req
         .extensions()
@@ -191,7 +188,8 @@ async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) 
                 .and_then(|(host, origin)| super::host_allowlist::matching_origin(host, origin))
                 .is_some()
         {
-            req.extensions_mut().insert(SameOriginDashboard);
+            req.extensions_mut()
+                .insert(crate::api_caller_observability::SameOriginDashboard);
         } else if setup && guard.mode == BrowserGuardMode::Enforce {
             let local = peer.to_canonical().is_loopback();
             let filtered = req
