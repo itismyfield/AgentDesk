@@ -467,6 +467,15 @@ impl Stage {
         self.maker().is_some_and(|maker| maker.optional)
     }
 
+    pub(super) fn optional_design(&self) -> bool {
+        self.optional()
+            && (self.id == "design" || matches!(self.role(), Some("designer" | "design")))
+    }
+
+    pub(super) fn level_dependent(&self) -> bool {
+        self.level.is_some() || self.optional_design()
+    }
+
     pub(super) fn judge(&self) -> Option<&Judge> {
         match &self.part {
             Part::Judge(judge) => Some(judge),
@@ -665,7 +674,7 @@ impl Definition {
                 after.entry(need).or_default().push(id);
             }
         }
-        for stage in self.stages.iter_mut().filter(|s| s.level.is_some()) {
+        for stage in self.stages.iter_mut().filter(|s| s.level_dependent()) {
             let start = stage.start();
             let later = dag::reachable(&start, &after);
             let next = starts

@@ -82,6 +82,23 @@ fn code_runs_every_stage_once_with_or_without_a_design() {
     let once =
         "design 1, implement 1, review 1, land 1, ci 1, merge 1, deploy 1, verify 1, close 1";
     every_order("code", |_, _| None, once);
+    for (level, designs) in [
+        (Some("small"), 0),
+        (None, 0),
+        (Some("high"), 1),
+        (Some("top"), 1),
+    ] {
+        let mut flow = Flow::new("code", 0);
+        flow.case.level = level.map(str::to_owned);
+        assert_eq!(flow.drive(|_, _| None), ItemStatus::Done);
+        assert_eq!(flow.works("design"), designs, "{level:?}");
+        assert_eq!(
+            flow.at("design_review", "").is_empty(),
+            designs == 0,
+            "{level:?}"
+        );
+        assert_eq!(flow.works("implement"), 1);
+    }
     for seed in 0..ORDERS {
         let mut flow = Flow::new("code", seed);
         flow.case.spec.skip = vec!["design".to_owned()];

@@ -80,7 +80,11 @@ struct Flow {
 impl Flow {
     fn new(name: &str, seed: u64) -> Self {
         let (_, workspace, text) = FLOWS.iter().find(|flow| flow.0 == name).unwrap();
-        Self::of(yaml(text), workspace, seed)
+        let mut flow = Self::of(yaml(text), workspace, seed);
+        if name == "code" {
+            flow.case.level = Some("high".into());
+        }
+        flow
     }
 
     fn of(source: Value, workspace: &str, seed: u64) -> Self {

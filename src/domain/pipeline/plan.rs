@@ -739,7 +739,10 @@ impl Case {
                 })
                 .flatten()
                 .map(|(_, by)| by.provider.clone());
-            let difficulty = if stage.level.as_deref().or(self.level.as_deref()) == Some("top") {
+            let difficulty = if matches!(
+                stage.level.as_deref().or(self.level.as_deref()),
+                Some("top" | "극상")
+            ) {
                 "극상"
             } else {
                 "상"
