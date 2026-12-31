@@ -8,9 +8,17 @@ retries a failed lib test. `.config/nextest.toml` stays at `retries = 0` and
 
 | Workflow | Mode | Retry | Passed on the retry (FLAKY) |
 |---|---|---|---|
-| CI PR (`ci-pr.yml`) | `all-once` | every test, once | pass, listed |
+| CI PR (`ci-pr.yml`) | `all-once` | every test, once, except tests the PR adds or edits | pass, listed |
 | CI Main (`ci-main.yml`) | `all-once` | every test, once | pass, listed |
 | CI Nightly (`ci-nightly.yml`, Linux and Windows) | `policy` | only `scripts/ci/nextest-retry-policy.toml` entries, once | pass for an entry, otherwise `retry-not-allowed` failure |
+
+A PR's own tests must pass on the first attempt. The plan maps each test to its
+source file and gives no retry to tests in a test file the PR changes. In a file
+that also holds product code, only a change inside its test code counts. A pure
+rename does not count. Tests with no known source file keep the retry; the plan
+prints how many. The audit names each refused test. When a PR worker fails, its
+summary links the recent CI Main runs where the same test also failed or passed
+only on retry.
 
 A test that fails both attempts is `retry-exhausted` and fails the run in every
 mode; more than one retry is `retry-over-limit`. A FLAKY test still counts once
