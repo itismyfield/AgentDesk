@@ -45,7 +45,7 @@ fn read_surface(value: &str) -> Result<Surface, String> {
     serde_json::from_str(value).map_err(|error| format!("channel mode: {error}"))
 }
 
-pub(crate) async fn save_surface(
+async fn save_surface(
     tx: &mut sqlx::PgConnection,
     channel: u64,
     update: impl FnOnce(&mut Surface),

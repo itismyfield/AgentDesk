@@ -22,8 +22,6 @@ use super::thread_host::{
 };
 use super::thread_launch::{host_of, running_mode};
 use super::{HostKind, HostResumeObservation};
-#[cfg(test)]
-use super::{surface_policy::note_provider_live, thread_host::begin_move};
 use crate::config::session_hosts::boot::{ChannelEndpoint, local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pg,

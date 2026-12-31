@@ -513,11 +513,11 @@ pub async fn update_channel<T>(
     let out = change(&mut state);
     setting.put(&mut *tx, &state.to_string(), true).await?;
     if switching && state["previous"].is_null() {
-        crate::services::runtime_store::channel_prefs::save_surface(&mut tx, id, |surface| {
-            surface.mode = Some(crate::services::session_host::terminal_choice::Mode::Stream);
-        })
-        .await
-        .map_err(anyhow::Error::msg)?;
+        let mode = Setting("channel_pref:tuimode", &key);
+        let raw = mode.lock_preference(&mut tx).await?;
+        let mut surface: Value = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
+        surface["mode"] = "stream".into();
+        mode.put(&mut *tx, &surface.to_string(), false).await?;
         wake_switch_receiver(&mut *tx, id).await?;
     }
     tx.commit().await?;
