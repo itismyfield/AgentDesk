@@ -71,8 +71,7 @@ fn resolve_mode(channel: u64, provider: Option<&ProviderKind>) -> Result<Mode, S
         .and_then(|r| r.original.as_ref());
     let bound = provider != "antigravity" && original.is_some();
     let live = choices
-        .live
-        .get(&(channel, provider.into()))
+        .live_for(channel, provider)
         .or_else(|| choices.live.get(&(channel, String::new())))
         .map(|(_, mode)| *mode)
         .or(bound.then_some(Mode::Tui));

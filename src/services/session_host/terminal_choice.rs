@@ -90,6 +90,16 @@ pub(super) struct Choices {
 }
 
 impl Choices {
+    pub(super) fn live_for(&self, id: u64, provider: &str) -> Option<&(HostKind, Mode)> {
+        if !provider.is_empty() {
+            return self.live.get(&(id, provider.into()));
+        }
+        self.live
+            .iter()
+            .filter_map(|((channel, _), live)| (*channel == id).then_some(live))
+            .max_by_key(|(_, mode)| *mode == Mode::Tui)
+    }
+
     pub(super) fn moving_for(&self, id: u64, p: &str) -> Option<&Moving> {
         self.switching
             .get(&id)
