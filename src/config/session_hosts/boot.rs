@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -140,8 +140,23 @@ impl BootSessionHosts {
     }
 }
 
-pub(super) static BOOT: OnceLock<std::sync::RwLock<std::sync::Arc<BootSessionHosts>>> =
-    OnceLock::new();
+#[derive(Default)]
+pub(crate) struct Hosting {
+    pub(crate) config: super::Config,
+    pub(super) hosts: Option<Arc<BootSessionHosts>>,
+}
+
+pub(crate) static HOSTING: LazyLock<RwLock<Hosting>> = LazyLock::new(Default::default);
+
+pub(crate) fn screen_bindings() -> BTreeMap<u64, String> {
+    let hosting = HOSTING.read().unwrap_or_else(PoisonError::into_inner);
+    super::super::runtime_validation::agent_bindings(&hosting.config)
+        .map(|(id, provider, channel, _)| {
+            let provider = channel.provider().unwrap_or_else(|| provider.to_owned());
+            (id, provider.trim().to_ascii_lowercase())
+        })
+        .collect()
+}
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -153,11 +168,11 @@ pub fn with_boot<R>(read: impl FnOnce(Option<&BootSessionHosts>) -> R) -> R {
     if let Some(forced) = FORCED.with(|forced| forced.borrow().clone()) {
         return read(Some(&forced));
     }
-    let snapshot = BOOT.get().map(|lock| {
-        lock.read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    });
+    let snapshot = HOSTING
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .hosts
+        .clone();
     read(snapshot.as_deref())
 }
 

@@ -45,7 +45,7 @@ async fn live_channel_membership_changes_after_current_input_finishes() {
     let added = reload(
         "      claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui, workspace: first}",
     );
-    assert!(live::reconcile_channels(&added, async |_| Some(())).await);
+    assert!(reconcile_channels(&added, async |_| Some(())).await);
     assert!(worker_required("codex"));
     assert_eq!(boot().unwrap().kind(42), Some(CodexTui));
     let workspace = || {
@@ -59,10 +59,10 @@ async fn live_channel_membership_changes_after_current_input_finishes() {
     let gate = Arc::new(tokio::sync::RwLock::new(()));
     let turn = gate.read().await;
     let idle = |_: BTreeSet<u64>| std::future::ready(gate.clone().try_write_owned().ok());
-    assert!(!live::reconcile_channels(&replaced, idle).await);
+    assert!(!reconcile_channels(&replaced, idle).await);
     assert_eq!(boot().unwrap().kind(42), Some(CodexTui));
     drop(turn);
-    assert!(live::reconcile_channels(&replaced, idle).await);
+    assert!(reconcile_channels(&replaced, idle).await);
     assert_eq!(boot().unwrap().kind(42), Some(ClaudeTui));
     assert_eq!(boot().unwrap().kind(41), None);
     assert!(!worker_required("codex"));

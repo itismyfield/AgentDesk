@@ -38,6 +38,7 @@ impl BootChannels {
 
     fn retain_running(&mut self, old: &Self, changed: &BTreeSet<u64>) {
         old.children.replace_changed(&self.children, changed);
+        self.updates = old.updates.clone();
         self.children = old.children.clone();
         let mut agy = old.agy.clone();
         agy.selected = std::mem::take(&mut self.agy.selected);
@@ -57,7 +58,17 @@ impl BootChannels {
     }
 }
 
-pub(crate) async fn refresh<G>(
+pub async fn reconcile_channels<G>(
+    config: &Arc<Config>,
+    idle: impl AsyncFnOnce(BTreeSet<u64>) -> Option<G>,
+) -> bool {
+    let Some(old) = boot() else { return false };
+    old.updates
+        .reconcile_channels(config, async || refresh(config, idle).await)
+        .await
+}
+
+async fn refresh<G>(
     config: &Config,
     idle: impl AsyncFnOnce(BTreeSet<u64>) -> Option<G>,
 ) -> Result<bool> {
@@ -95,7 +106,6 @@ pub(crate) async fn refresh<G>(
         writers.retire(id).await;
     }
     next.retain_running(&old, &changed);
-    crate::services::provider_hosting::install_provider_hosting_config(config);
     *BOOT
         .get()
         .expect("installed channel policy")

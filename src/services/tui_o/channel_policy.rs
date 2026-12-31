@@ -23,10 +23,11 @@ mod reload;
 pub use adoption::stored;
 pub use adoption::{Adoption, Candidate, FirstPause, Site};
 pub(crate) use children::RetirementTicket;
-pub(crate) use reload::refresh;
+pub use reload::reconcile_channels;
 
 #[derive(Clone, Debug, Default)]
 pub struct BootChannels {
+    updates: Arc<crate::config_live_reload::ChannelUpdates>,
     channels: BTreeSet<u64>,
     bindings: BTreeSet<u64>,
     children: children::ChildEntries,
@@ -113,6 +114,7 @@ impl BootChannels {
         let (agy, kinds) = agy::AgySelection::project(kinds);
         let channels = kinds.keys().copied().collect::<BTreeSet<_>>();
         Ok(Self {
+            updates: Arc::default(),
             selected: channels.clone(),
             agy,
             bindings: agent_bindings(config).map(|(id, ..)| id).collect(),

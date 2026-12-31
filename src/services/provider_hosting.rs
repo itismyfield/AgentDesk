@@ -1,4 +1,6 @@
-use std::sync::{LazyLock, RwLock};
+use crate::config::session_hosts::boot::HOSTING;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::LazyLock;
 
 use crate::config::{
     AgentChannelConfig, Config, RuntimeMode, channel_effective_tui_request,
@@ -45,8 +47,6 @@ impl ProviderSessionSelection {
         }
     }
 }
-
-static INSTALLED_CONFIG: LazyLock<RwLock<Config>> = LazyLock::new(Default::default);
 
 #[cfg(any(test, feature = "test-support"))]
 pub static TEST_CONFIG_LOCK: LazyLock<std::sync::Mutex<()>> = LazyLock::new(Default::default);
@@ -114,9 +114,10 @@ pub fn install_provider_hosting_config(config: &Config) {
             );
         }
     }
-    *INSTALLED_CONFIG
+    HOSTING
         .write()
-        .unwrap_or_else(|error| error.into_inner()) = config.clone();
+        .unwrap_or_else(|error| error.into_inner())
+        .config = config.clone();
 }
 
 fn unknown_runtime(raw: &str) -> Option<&str> {
@@ -150,10 +151,8 @@ pub fn resolve_provider_session_selection_with_channel(
     let channel_id = channel_id.map(crate::services::session_host::surface_policy::policy_channel);
     let provider_id = provider.as_str().to_ascii_lowercase();
     let requested_tui_hosting = {
-        let config = INSTALLED_CONFIG
-            .read()
-            .unwrap_or_else(|error| error.into_inner());
-        installed_tui_request(&config, &provider_id, channel_id)
+        let hosting = HOSTING.read().unwrap_or_else(|error| error.into_inner());
+        installed_tui_request(&hosting.config, &provider_id, channel_id)
     };
     let (driver, fallback_reason) = if !requested_tui_hosting {
         (ProviderSessionDriver::LegacyPrompt, None)

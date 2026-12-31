@@ -216,31 +216,17 @@ pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn screen_channels(tools: &Value) -> BTreeMap<u64, &'static str> {
+fn screen_channels(tools: &Value) -> BTreeMap<u64, String> {
     use crate::config::session_hosts::{boot::core_on, local_node};
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::tui_o::cutover;
-
     let Some(node) = local_node().filter(|_| cfg!(unix)) else {
         return BTreeMap::new();
     };
-    cutover::with_boot_channels(|boot| {
-        let Some(boot) = boot else {
-            return BTreeMap::new();
-        };
-        boot.channels()
-            .iter()
-            .filter_map(|&channel| {
-                let provider = match boot.kind(channel)? {
-                    RuntimeHandoffKind::ClaudeTui => "claude",
-                    RuntimeHandoffKind::CodexTui => "codex",
-                    _ => return None,
-                };
-                let endpoint = core_on(channel, &node)?;
-                (tools[endpoint.host.label()] == true).then_some((channel, provider))
-            })
-            .collect()
-    })
+    crate::config::session_hosts::boot::screen_bindings()
+        .into_iter()
+        .filter(|(id, _)| {
+            core_on(*id, &node).is_some_and(|endpoint| tools[endpoint.host.label()] == true)
+        })
+        .collect()
 }
 
 pub fn capabilities_with_runtime_state(base: &Value) -> Value {

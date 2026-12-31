@@ -712,12 +712,7 @@ fn collect_tools(config: &Config, tx: mpsc::Sender<Auxiliary>) {
     let configured = config.cluster.capabilities.get("tools").cloned();
     thread::spawn(move || {
         let mut tool_names = vec!["git"];
-        for core in crate::config::session_hosts::local_cores() {
-            let name = core.host.label();
-            if !tool_names.contains(&name) {
-                tool_names.push(name);
-            }
-        }
+        tool_names.extend(crate::domain::host_observation::hosted_kinds().map(|kind| kind.label()));
         if let Some(configured) = configured.as_ref().and_then(Value::as_array) {
             tool_names.extend(configured.iter().filter_map(Value::as_str).take(32));
         }

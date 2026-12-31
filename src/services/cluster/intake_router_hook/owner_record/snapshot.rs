@@ -166,7 +166,7 @@ pub(crate) async fn read_observed(
             .as_array()
             .and_then(|nodes| nodes.iter().find(|n| n["instance_id"] == *instance));
         let Some(node) = node else { continue };
-        if screen && node["status"] == "online" {
+        let unavailable = if screen && node["status"] == "online" {
             let worker = &node["capabilities"]["intake_worker"];
             let unavailable =
                 crate::services::cluster::intake_worker_capabilities::direct_relay(node)
@@ -177,13 +177,12 @@ pub(crate) async fn read_observed(
                         .is_some_and(|channels| {
                             channels[context.policy_channel.as_str()] != id.provider()
                         });
-            if unavailable {
-                screen_unavailable |= context.fixed && index == 0;
-                availability[index] = Availability::Unavailable;
-                continue;
-            }
-        }
-        if node["status"] == "offline" {
+            screen_unavailable |= unavailable && context.fixed && index == 0;
+            unavailable
+        } else {
+            false
+        };
+        if unavailable || node["status"] == "offline" {
             availability[index] = Availability::Unavailable;
             continue;
         }

@@ -21,9 +21,9 @@ const TMUX_KEY: &str = "session_hosts.tmux_channels";
 
 pub(crate) mod boot;
 
-use boot::BOOT;
 #[cfg(any(test, feature = "test-support"))]
 use boot::FORCED;
+use boot::HOSTING;
 pub(crate) use boot::configured_channel_ids;
 
 pub use boot::{
@@ -315,24 +315,35 @@ fn bound_as_tui(config: &Config, key: &str, channel: u64) -> Result<()> {
 }
 
 pub(crate) fn refresh_bindings(config: &Config) -> Result<()> {
-    if let Some(installed) = BOOT.get() {
+    let hosts = HOSTING
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .hosts
+        .clone();
+    let next = if let Some(installed) = hosts {
         let mut updated = config.clone();
-        updated.session_hosts = installed
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .config
-            .clone();
-        let next = BootSessionHosts::from_config(&updated)?;
-        *installed
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = std::sync::Arc::new(next);
-    }
+        updated.session_hosts = installed.config.clone();
+        Some(std::sync::Arc::new(BootSessionHosts::from_config(
+            &updated,
+        )?))
+    } else {
+        None
+    };
+    let mut hosting = HOSTING
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    hosting.config.agents.clone_from(&config.agents);
+    hosting.hosts = next;
     Ok(())
 }
 
 pub fn install(config: &Config) -> Result<()> {
-    let boot = BootSessionHosts::from_config(config)?;
-    let _ = BOOT.set(std::sync::RwLock::new(std::sync::Arc::new(boot)));
+    let hosts = BootSessionHosts::from_config(config)?;
+    HOSTING
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .hosts
+        .get_or_insert_with(|| std::sync::Arc::new(hosts));
     Ok(())
 }
 
@@ -397,8 +408,12 @@ pub fn install_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) {
         .expect("forced section");
     drop(forced);
     assert!(
-        BOOT.set(std::sync::RwLock::new(std::sync::Arc::new(boot)))
-            .is_ok(),
+        HOSTING
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .hosts
+            .replace(std::sync::Arc::new(boot))
+            .is_none(),
         "the boot section is installed once per process"
     );
 }

@@ -11,20 +11,11 @@ use std::sync::Mutex;
 use tokio::time::{self, Instant};
 use tracing::Instrument as _;
 
-pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    spawn_with_tick(
-        shared,
-        provider,
-        TICK,
-        super::intake::start_worker(shared, provider),
-    );
-}
-
 async fn idle_inputs(
-    shared: &SharedData,
+    registry: &status::HealthRegistry,
     channels: std::collections::BTreeSet<u64>,
 ) -> Option<Vec<tokio::sync::OwnedRwLockWriteGuard<()>>> {
-    let entries = shared.health_registry()?.provider_entries_snapshot().await;
+    let entries = registry.provider_entries_snapshot().await;
     let mut gates = Vec::new();
     let mut locked = HashSet::new();
     for entry in entries {
@@ -47,25 +38,13 @@ async fn idle_inputs(
     Some(gates)
 }
 
-async fn refresh_channel_access(shared: &SharedData, config: &crate::config::Config) {
-    let bots = crate::services::chat::agentdesk_config::resolve_discord_bot_configs(config);
-    if let Some(bot) = bots.into_iter().find(|bot| {
-        bot.provider.as_ref().unwrap_or(&ProviderKind::Claude) == &shared.provider
-            && crate::utils::discord::discord_token_hash(&bot.token) == shared.token_hash
-    }) {
-        let mut settings = shared.settings.write().await;
-        settings.allowed_channel_ids = bot.auth.allowed_channel_ids.unwrap_or_default();
-        settings.require_mention_channel_ids =
-            bot.auth.require_mention_channel_ids.unwrap_or_default();
-    }
-}
-
-fn spawn_with_tick(
+pub(super) fn spawn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     tick: Duration,
-    mut started: bool,
+    start_worker: impl Fn() -> bool + Send + 'static,
 ) {
+    let mut started = start_worker();
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
@@ -97,13 +76,27 @@ fn spawn_with_tick(
                 let config = crate::config_live_reload::current();
                 if let Some(config) = &config
                     && !std::ptr::eq(applied.as_ptr(), Arc::as_ptr(config))
-                    && crate::config_live_reload::reconcile_channels(config, |ids| {
-                        idle_inputs(&shared, ids)
+                    && let Some(registry) = shared.health_registry()
+                    && crate::services::tui_o::channel_policy::reconcile_channels(config, |ids| {
+                        idle_inputs(&registry, ids)
                     })
                     .await
                 {
-                    refresh_channel_access(&shared, config).await;
-                    started = started || super::intake::start_worker(&shared, &provider);
+                    let bots = crate::services::chat::agentdesk_config::resolve_discord_bot_configs(
+                        config,
+                    );
+                    if let Some(bot) = bots.into_iter().find(|bot| {
+                        bot.provider.as_ref().unwrap_or(&ProviderKind::Claude) == &shared.provider
+                            && crate::utils::discord::discord_token_hash(&bot.token)
+                                == shared.token_hash
+                    }) {
+                        let mut settings = shared.settings.write().await;
+                        settings.allowed_channel_ids =
+                            bot.auth.allowed_channel_ids.unwrap_or_default();
+                        settings.require_mention_channel_ids =
+                            bot.auth.require_mention_channel_ids.unwrap_or_default();
+                    }
+                    started = started || start_worker();
                     applied = Arc::downgrade(config);
                     cadence.idle = None;
                 }
@@ -183,7 +176,7 @@ fn spawn_with_tick(
     );
 }
 
-const TICK: Duration = Duration::from_secs(2);
+pub(super) const TICK: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 const EXTERNAL_SETTLE: Duration = Duration::from_secs(10);
 const MAX_PRESSURE_SKIPS: u32 = 3;
@@ -394,7 +387,7 @@ mod tests {
             .map(&count)
         };
         let tick = Duration::from_millis(500);
-        spawn_with_tick(&shared, &provider, tick, true);
+        spawn(&shared, &provider, tick, || true);
         poll_within(
             async || {
                 reads()
