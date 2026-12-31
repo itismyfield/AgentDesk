@@ -12,7 +12,7 @@ use std::sync::Arc;
 #[path = "provider_settings/access"]
 mod access {
     use super::super::channel::channel_target;
-    use super::{ProviderKind, SharedData};
+    use super::{ChannelId, ProviderKind, SharedData};
     use std::io;
     use std::sync::Arc;
 
@@ -125,6 +125,21 @@ mod access {
     }
 
     impl SharedData {
+        pub(in super::super) async fn resume_after_settings(self: &Arc<Self>, channel: ChannelId) {
+            use crate::services::chat::queue::schedule_deferred_idle_queue_kickoff as kick;
+            let Some(mailbox) = self.mailbox_peek(channel) else {
+                return;
+            };
+            let resumed = mailbox
+                .v2_request(|slot| slot.as_mut().map_or(Ok(false), |q| q.resume_waiting()))
+                .await;
+            match resumed {
+                Ok(true) => kick(self.clone(), self.provider.clone(), channel, "settings"),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%channel, %error, "queue resume failed"),
+            }
+        }
+
         pub async fn settings_provider(
             self: &Arc<Self>,
             channel: crate::domain::ids::ChannelId,
@@ -182,21 +197,6 @@ mod access {
 #[derive(Debug)]
 pub struct ModelChange {
     pub effort_reset: bool,
-}
-
-pub(super) async fn resume_waiting(shared: &Arc<SharedData>, channel: ChannelId) {
-    use crate::services::chat::queue::schedule_deferred_idle_queue_kickoff as kick;
-    let Some(mailbox) = shared.mailbox_peek(channel) else {
-        return;
-    };
-    let resumed = mailbox
-        .v2_request(|slot| slot.as_mut().map_or(Ok(false), |q| q.resume_waiting()))
-        .await;
-    match resumed {
-        Ok(true) => kick(shared.clone(), shared.provider.clone(), channel, "settings"),
-        Ok(false) => {}
-        Err(error) => tracing::warn!(%channel, %error, "queue resume failed"),
-    }
 }
 
 pub async fn update_channel_model_override(
@@ -268,7 +268,7 @@ pub async fn update_channel_model_override(
         pending.remove(&channel_id);
     }
     drop(settings);
-    resume_waiting(shared, channel_id).await;
+    shared.resume_after_settings(channel_id).await;
     Ok(Some(ModelChange { effort_reset }))
 }
 
@@ -320,6 +320,6 @@ pub async fn update_channel_fast_mode(
     candidate.try_save_bot_settings(token)?;
     *settings = candidate;
     drop(settings);
-    resume_waiting(shared, runtime_channel_id).await;
+    shared.resume_after_settings(runtime_channel_id).await;
     Ok(true)
 }

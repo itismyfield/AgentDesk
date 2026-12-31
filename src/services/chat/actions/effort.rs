@@ -185,6 +185,6 @@ pub async fn update_channel_effort(
     candidate.try_save_bot_settings(token)?;
     *settings = candidate;
     drop(settings);
-    super::provider_settings::resume_waiting(shared, channel).await;
+    shared.resume_after_settings(channel).await;
     Ok(true)
 }
