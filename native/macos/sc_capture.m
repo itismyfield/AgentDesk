@@ -179,10 +179,10 @@ char *adk_window_list(bool terminal, bool titles, CGDirectDisplayID screen, uint
         if (titles && !CGPreflightScreenCaptureAccess()) return NULL;
         CGRect area = CGRectZero;
         NSMutableDictionary *frames = [NSMutableDictionary dictionary];
-        if (screen) {
-            if (CGDisplayIsMain(screen) || !CGDisplayIsActive(screen)) return NULL;
-            area = CGDisplayBounds(screen);
-            frames[@"display"] = @{@"x":@(area.origin.x), @"y":@(area.origin.y),
+        if (target) {
+            if (screen && (CGDisplayIsMain(screen) || !CGDisplayIsActive(screen))) return NULL;
+            area = CGDisplayBounds(screen ? screen : CGMainDisplayID());
+            frames[screen ? @"display" : @"main"] = @{@"x":@(area.origin.x), @"y":@(area.origin.y),
                                    @"width":@(area.size.width), @"height":@(area.size.height)};
         }
         CGWindowListOption options = kCGWindowListExcludeDesktopElements;

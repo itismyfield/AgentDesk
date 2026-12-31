@@ -206,6 +206,7 @@ pub(in crate::server::routes) mod fixture {
             if let Ok(frame) = std::fs::read(path.with_file_name("frame")) {
                 frames["93"] = serde_json::from_slice(&frame).unwrap();
             }
+            frames["main"] = json!({"x":0,"y":0,"width":1200,"height":800});
             if let Some(id) = id {
                 assert_eq!(
                     id as usize,

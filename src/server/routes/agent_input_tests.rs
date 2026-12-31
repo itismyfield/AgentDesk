@@ -1077,7 +1077,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 cd "$(dirname "$0")" || exit 1
 case "$1 $2" in
 "status ") test -f busy && echo 'Sessions: 1' || echo 'Sessions: none';;
-"display add") echo add >> added; touch virtual;;
+"display add") echo add >> added; touch virtual; test ! -f fail-add;;
 "display remove")
     test ! -f fail-remove || exit 1
     rm virtual;;
@@ -1090,7 +1090,7 @@ esac
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn mac_handoff_refuses_shared_display_and_retries_pg() {
+    async fn mac_handoff_shares_primary_and_retries_pg() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let _listener = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
@@ -1101,7 +1101,14 @@ esac
             None,
         )
         .await;
-        for case in ["empty", "hidden", "other", "front-lost", "virtual"] {
+        for case in [
+            "empty",
+            "fail-add",
+            "hidden",
+            "other",
+            "front-lost",
+            "virtual",
+        ] {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path();
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -1128,18 +1135,69 @@ esac
             }
             assert!(!dir.join("added").exists());
             let id = reply["close_id"].as_str().unwrap();
+            let shared = json!({"url":"https://node-a.tail1234.ts.net:7443/display/00000000-0000-4000-8000-000000000002","shared":true});
+            let logs = tempfile::NamedTempFile::new_in(dir).unwrap();
+            crate::logging::test_capture::pin_callsite_interest();
+            let _capture = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .with_ansi(false)
+                    .without_time()
+                    .with_max_level(tracing::Level::WARN)
+                    .with_writer(Arc::new(logs.reopen().unwrap()))
+                    .finish(),
+            );
             if case == "other" {
                 std::fs::write(dir.join("fail-remove"), []).unwrap();
-                let (status, refused) = open_card(&app, id).await;
-                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-                assert!(refused["url"].is_null());
+                let (status, opened) = open_card(&app, id).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(opened, shared);
                 std::fs::remove_file(dir.join("fail-remove")).unwrap();
             }
             let (status, opened) = open_card(&app, id).await;
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{case}");
-            assert!(opened["url"].is_null() && opened["shared"].is_null());
             assert_eq!(dir.join("virtual").exists(), case == "virtual");
-            assert!(!dir.join("handoff-display").exists());
+            if case == "front-lost" {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                assert!(opened["url"].is_null());
+                continue;
+            }
+            assert_eq!(status, StatusCode::OK, "{case}");
+            assert_eq!(opened, shared);
+            assert_eq!(
+                std::fs::read_to_string(dir.join("foreground")).unwrap(),
+                "93"
+            );
+            if case == "fail-add" {
+                let warnings = std::fs::read_to_string(logs.path()).unwrap();
+                let mut lines = warnings
+                    .lines()
+                    .filter(|line| line.contains("display add failed"));
+                let reason = lines.next().unwrap();
+                assert!(!reason.contains(id) && !reason.contains("ts.net"));
+                assert!(lines.next().is_none());
+                let frame = || -> Value {
+                    serde_json::from_slice(&std::fs::read(dir.join("frame")).unwrap()).unwrap()
+                };
+                assert_eq!(
+                    frame(),
+                    json!({"pid":41,"window_id":93,"x":0,"y":0,"width":1200,"height":800})
+                );
+                let body = json!({"agent_id":"handoff-agent","id":id});
+                let closed = send(
+                    &app,
+                    "POST",
+                    "/api/handoffs/close",
+                    LOCAL,
+                    &[("authorization", BEARER)],
+                    body,
+                )
+                .await;
+                assert_eq!(closed.status(), StatusCode::OK);
+                wait_for_closed_card(&bot, "끝났").await;
+                assert_eq!(
+                    frame(),
+                    json!({"pid":41,"window_id":93,"x":4,"y":8,"width":500,"height":300})
+                );
+            }
             if case == "other" {
                 std::fs::remove_file(dir.join(case)).unwrap();
                 std::fs::write(dir.join("display-id"), "screen_A:2").unwrap();

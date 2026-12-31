@@ -331,36 +331,65 @@ impl Desktop {
         url: &str,
         displays: &[Value],
     ) -> Result<Value, Reply> {
-        let shared = !self.backend.macos();
-        let id = if shared {
-            self.pin(hash, args)?;
-            self.front(args).await?;
-            self.shared_display(args, displays)
-                .await
-                .map_err(screen_error)?
-                .filter(|id| {
-                    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-                .ok_or_else(|| {
-                    failed(
-                        "창이 있는 모니터를 찾지 못했어요.",
-                        "Could not find the display showing the window.",
-                    )
-                })?
+        let own = if self.backend.macos() {
+            match self.isolate(hash, url, displays, args).await {
+                Ok(id) => Some(id),
+                Err(reason) => {
+                    tracing::warn!(reason, "handoff using primary display");
+                    let _ = self.restore(Some(hash)).await;
+                    self.expand_on_main(hash, args).await;
+                    None
+                }
+            }
         } else {
-            let id = self.isolate(hash, url, displays, args).await.map_err(|reason| {
-                tracing::warn!(reason, "handoff virtual display unavailable");
+            self.pin(hash, args)?;
+            None
+        };
+        self.front(args).await?;
+        let shared = own.is_none();
+        let id = match own {
+            Some(id) => Some(id),
+            None => self
+                .shared_display(args, displays)
+                .await
+                .map_err(screen_error)?,
+        };
+        let id = id
+            .filter(|id| !matches!(id.as_str(), "" | "." | ".."))
+            .ok_or_else(|| {
                 failed(
-                    "가상 모니터에 요청한 창만 띄우지 못했으니 ‘화면 열기’를 다시 눌러 주세요.",
-                    "Please tap Open screen again because the requested window could not be isolated on the virtual display.",
+                    "창이 있는 모니터를 찾지 못했어요.",
+                    "Could not find the display showing the window.",
                 )
             })?;
-            self.front(args).await?;
-            url::form_urlencoded::byte_serialize(id.as_bytes())
-                .collect::<String>()
-                .replace('+', "%20")
-        };
+        let id = url::form_urlencoded::byte_serialize(id.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20");
         Ok(json!({"url":format!("{url}/display/{id}"), "shared":shared}))
+    }
+
+    async fn expand_on_main(&self, hash: &str, args: &Value) {
+        let Some(window) = args["window_id"].as_u64() else {
+            return;
+        };
+        let Ok(layout) = self.backend.layout(None, window) else {
+            return;
+        };
+        let before = &layout[window.to_string()];
+        if before["pid"] == args["pid"] && self.arrangement().is_none() {
+            let _ = self.record(&json!({"owner":hash,"frame":before,"shared":true}));
+        }
+        self.fill_display(&layout["main"], args).await;
+    }
+
+    async fn fill_display(&self, bounds: &Value, args: &Value) {
+        let Some(mut area) = bounds.as_object().cloned() else {
+            return;
+        };
+        for attr in ["pid", "window_id", "session"] {
+            area.insert(attr.into(), args[attr].clone());
+        }
+        self.put(&Value::Object(area)).await;
     }
 
     async fn shared_display(
@@ -369,7 +398,8 @@ impl Desktop {
         displays: &[Value],
     ) -> Result<Option<String>, HandoffError> {
         let primary = displays.iter().find(|d| d["primary"] == true);
-        let target = if displays.len() == 2
+        let target = if !self.backend.macos()
+            && displays.len() == 2
             && let Some(main) = primary
             && outside(&self.window(args, false).await?["bounds"], main) == Some(true)
         {
@@ -377,7 +407,12 @@ impl Desktop {
         } else {
             primary
         };
-        Ok(target.and_then(|d| d["id"].as_str()).map(str::to_owned))
+        Ok(target
+            .and_then(|d| d["id"].as_str())
+            .filter(|id| {
+                self.backend.macos() || id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            .map(str::to_owned))
     }
 
     async fn release_previous(&self, hash: &str, args: &Value) -> Result<(), Reply> {
@@ -386,6 +421,9 @@ impl Desktop {
         };
         let owner = info["owner"].as_str().unwrap_or_default();
         if owner == hash {
+            if info["shared"] == true {
+                let _ = self.restore(Some(owner)).await;
+            }
             return Ok(());
         }
         let mut idle = false;
@@ -411,7 +449,7 @@ impl Desktop {
                 "message_en":format!("Another screen is in use. Close ‘{en}’ or press ‘다 했어요’ (Done) on its card, then open this again.")});
             return Err((StatusCode::CONFLICT, Json(body)));
         }
-        if !self.backend.macos() {
+        if !self.backend.macos() || info["shared"] == true {
             let _ = self.restore(Some(owner)).await;
         } else if info["frame"]["window_id"] != args["window_id"] {
             self.put(&info["frame"]).await;
@@ -601,7 +639,8 @@ impl Desktop {
             .await
         {
             if error.kind() != std::io::ErrorKind::TimedOut {
-                self.forget_arrangement();
+                info["adding"] = json!(false);
+                let _ = self.record(&info);
             }
             return Err("display add failed");
         }
@@ -647,11 +686,7 @@ impl Desktop {
                 self.put(&frame).await;
             }
         }
-        let mut area = current["display"].clone();
-        for attr in ["pid", "window_id", "session"] {
-            area[attr] = args[attr].clone();
-        }
-        self.put(&area).await;
+        self.fill_display(&current["display"], args).await;
         let checked = self
             .backend
             .layout(Some(screen), window)
@@ -673,8 +708,14 @@ impl Desktop {
             return None;
         }
         if hash.is_none() && self.path(CARDS).ok()?.join(owner).exists() {
-            self.backend.remirror(&info["screens"]);
+            if info["shared"] != true {
+                self.backend.remirror(&info["screens"]);
+            }
             return None;
+        }
+        if info["shared"] == true {
+            self.put(&info["frame"]).await;
+            return self.forget_arrangement();
         }
         if !info["pin"].is_null() {
             self.backend.unpin(&info["pin"]);
@@ -710,7 +751,10 @@ impl Desktop {
                 tail(&self.tailremote, "display remove").await.ok()?;
             }
             None if list.is_empty()
-                || (id.is_none() && hash.is_some() && adding() == Some(true)) =>
+                || (id.is_none()
+                    && info["adding"] != false
+                    && hash.is_some()
+                    && adding() == Some(true)) =>
             {
                 return None;
             }
