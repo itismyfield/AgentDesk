@@ -638,7 +638,9 @@ impl Projection for AgyProjection {
             shared, provider, channel,
         )
         .await?;
-        if adopted {
+        let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
+        let evidence = mailbox.agy_queue_evidence(persistence).await;
+        if adopted && !matches!(evidence, Ok(QueueEvidence::CheckedEmpty)) {
             schedule_deferred_idle_queue_kickoff(
                 shared.clone(),
                 provider.clone(),
@@ -646,8 +648,7 @@ impl Projection for AgyProjection {
                 "agy_done",
             );
         }
-        let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
-        mailbox.agy_queue_evidence(persistence).await
+        evidence
     }
 }
 

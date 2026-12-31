@@ -545,17 +545,15 @@ impl<'a> Replay<'a> {
                 )
                 .await
             }
-            Some(Stage::Queue) => {
-                self.project(
-                    async {
-                        match projection.wake_queue(lease).await? {
-                            QueueEvidence::CheckedEmpty | QueueEvidence::DurableHandoff => Ok(()),
-                        }
-                    },
-                    Stage::Complete,
-                )
-                .await
-            }
+            // Release persisted Queue under admit. The handoff consults this same
+            // gate, so finish it outside the lock. Only the original epoch can
+            // commit Complete. Otherwise recovery rechecks the durable queue.
+            Some(Stage::Queue) => match projection.wake_queue(lease).await {
+                Ok(QueueEvidence::CheckedEmpty | QueueEvidence::DurableHandoff) => {
+                    self.commit(|state| state.ended = Some(Stage::Complete))
+                }
+                Err(reason) => Ok(Progress::Held(reason)),
+            },
             Some(Stage::Complete | Stage::Cleared) => Ok(Progress::Complete),
         }
     }

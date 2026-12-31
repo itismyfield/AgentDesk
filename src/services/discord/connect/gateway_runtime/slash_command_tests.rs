@@ -2344,6 +2344,11 @@ fn recorded_reply_switch_wakes_the_next_ai_without_blocking_ownership_pg() {
             old.snapshot().await.active_user_message_id,
             Some(MessageId::new(first))
         );
+        use crate::services::chat::queue::cancel_backstop_test_support::{
+            owner_wakes, set_owner_wake_for_tests,
+        };
+        let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+        let wakes = owner_wakes(channel);
         finish_switch_reply(
             data.shared.clone(),
             gate.clone(),
@@ -2352,6 +2357,8 @@ fn recorded_reply_switch_wakes_the_next_ai_without_blocking_ownership_pg() {
             cancel.turn_nonce().unwrap(),
         )
         .await;
+        set_owner_wake_for_tests(channel, previous);
+        assert_eq!(owner_wakes(channel), wakes + 1);
         assert!(old.snapshot().await.cancel_token.is_none());
         assert!(list_waiting_inputs(&old).await.unwrap().is_empty());
         assert_eq!(
