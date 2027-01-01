@@ -47,7 +47,9 @@ pub use validation::{
     validate_bot_channel_routing, validate_bot_channel_routing_with_provider_channel,
     validate_shared_channel_routing,
 };
-pub use validation::{channel_runtime_for_binding, list_registered_channel_bindings};
+pub use validation::{
+    channel_ai_among, channel_runtime_for_binding, list_registered_channel_bindings,
+};
 pub use validation::{direct_role_binding, resolve_role_binding};
 pub use write::save_bot_settings;
 

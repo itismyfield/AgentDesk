@@ -94,13 +94,15 @@ pub fn validate_bot_channel_routing_with_provider_channel(
     provider_channel_name: Option<&str>,
     is_dm: bool,
 ) -> Result<(), BotChannelRoutingGuardFailure> {
+    if is_dm || !bot_settings_allow_channel(settings, allowlist_channel_id) {
+        return Err(BotChannelRoutingGuardFailure::ChannelNotAllowed);
+    }
     validate_channel_owner(
         settings,
         provider,
         allowlist_channel_id,
         binding_channel_name,
         provider_channel_name,
-        is_dm,
         &[],
     )
 }
@@ -108,18 +110,24 @@ pub fn validate_bot_channel_routing_with_provider_channel(
 pub fn validate_shared_channel_routing(
     settings: &DiscordBotSettings,
     provider: &ProviderKind,
-    channel_id: ChannelId,
-    channel_name: Option<&str>,
-    shared_providers: &[ProviderKind],
+    ai: &SharedChannelAi,
+    only_candidate: bool,
 ) -> Result<(), BotChannelRoutingGuardFailure> {
+    let channel_id = ChannelId::new(ai.parent);
+    if !bot_settings_allow_channel(settings, channel_id)
+        && !(only_candidate && ai.chosen.contains(provider))
+    {
+        return Err(BotChannelRoutingGuardFailure::ChannelNotAllowed);
+    }
+    let name = channel_name(ai.parent);
+    let shared_providers: Vec<_> = ai.chosen.iter().chain(&ai.bound).cloned().collect();
     validate_channel_owner(
         settings,
         provider,
         channel_id,
-        channel_name,
-        channel_name,
-        false,
-        shared_providers,
+        name.as_deref(),
+        name.as_deref(),
+        &shared_providers,
     )
 }
 
@@ -129,12 +137,8 @@ fn validate_channel_owner(
     allowlist_channel_id: ChannelId,
     binding_channel_name: Option<&str>,
     provider_channel_name: Option<&str>,
-    is_dm: bool,
     shared_providers: &[ProviderKind],
 ) -> Result<(), BotChannelRoutingGuardFailure> {
-    if is_dm || !bot_settings_allow_channel(settings, allowlist_channel_id) {
-        return Err(BotChannelRoutingGuardFailure::ChannelNotAllowed);
-    }
     let role_binding = direct_role_binding(allowlist_channel_id, provider_channel_name);
 
     if let Some(agent) = settings
@@ -466,8 +470,19 @@ mod retirement_tests {
     }
 }
 
+use crate::db::agents::{SharedChannelAi, shared_channel_providers};
 use crate::services::channel_roles::config_projection::channel_name;
 use crate::services::chat::{Data, Error, SharedData, session_runtime};
+
+pub async fn channel_ai_among(
+    runtimes: &[std::sync::Arc<SharedData>],
+    channel: ChannelId,
+) -> anyhow::Result<SharedChannelAi> {
+    let parent = session_runtime::known_thread_parent(channel)
+        .unwrap_or_else(|| crate::services::tui_o::cutover::writer_policy_channel(channel.get()));
+    let pool = runtimes.iter().find_map(|shared| shared.pg_pool.as_ref());
+    shared_channel_providers(pool, channel.get(), parent).await
+}
 
 pub async fn channel_runtime_for_binding(
     registry: &crate::services::chat::status::HealthRegistry,
@@ -477,16 +492,30 @@ pub async fn channel_runtime_for_binding(
     target: Option<&ProviderKind>,
 ) -> Result<Data, &'static str> {
     let mut selected = None;
-    for shared in registry.provider_runtimes().await {
+    let mut candidates = registry.provider_runtimes().await;
+    candidates.retain(|shared| match target {
+        Some(target) => *target == shared.provider,
+        None => receives(channel, name, &shared.provider),
+    });
+    let ai = match target {
+        Some(_) => Some(
+            channel_ai_among(&candidates, channel)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, %channel, "channel AI lookup failed");
+                    "channel_ai_unavailable"
+                })?,
+        ),
+        None => None,
+    };
+    for shared in &candidates {
         let p = &shared.provider;
-        let matches = match target {
-            Some(target) => target == p,
-            None => receives(channel, name, p),
+        let settings = shared.settings.read().await;
+        let routed = match &ai {
+            Some(ai) => validate_shared_channel_routing(&settings, p, ai, candidates.len() == 1),
+            None => validate_bot_channel_routing(&settings, p, channel, name, is_dm),
         };
-        if matches
-            && validate_bot_channel_routing(&*shared.settings.read().await, p, channel, name, is_dm)
-                .is_ok()
-        {
+        if routed.is_ok() {
             if selected.is_some() {
                 return Err("multiple_providers");
             }
@@ -513,13 +542,13 @@ impl SharedData {
         provider: &ProviderKind,
     ) -> Result<Data, Error> {
         let id = session_runtime::known_thread_parent(channel).unwrap_or(channel.get());
-        let binding = ChannelId::new(id);
         let name = channel_name(id);
-        direct_role_binding(binding, name.as_deref()).ok_or("채널에 등록된 에이전트가 없어요.")?;
+        direct_role_binding(ChannelId::new(id), name.as_deref())
+            .ok_or("채널에 등록된 에이전트가 없어요.")?;
         let registry = self
             .health_registry()
             .ok_or("봇 연결을 확인하지 못했어요.")?;
-        channel_runtime_for_binding(&registry, binding, name.as_deref(), false, Some(provider))
+        channel_runtime_for_binding(&registry, channel, name.as_deref(), false, Some(provider))
             .await
             .map_err(|_| "선택한 AI의 봇 연결을 확인해 주세요.".into())
     }
