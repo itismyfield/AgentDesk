@@ -643,7 +643,7 @@ def _card_answer_reaches(repo):
         relative = source.relative_to(repo).as_posix()
         if is_test_rs(source) or not CARD_ANSWER_ROUTE.fullmatch(relative):
             continue
-        text = _code(rust_tokens(read_text(source)))
+        text = _code(rust_tokens(read_text(source), extended=True))
         paths = {"::".join(re.split(r"\s*::\s*", found[0])) for found in RUST_PATH.finditer(text)}
         for tree in USE_TREE.finditer(text):
             paths.update("::".join(name for name, _ in path) for path in _use_paths(text, *tree.span("tree")))
