@@ -41,8 +41,7 @@ pub(super) fn apply_config_defaults(
         .is_none_or(|value| value.trim().is_empty())
     {
         body.provider = config
-            .onboarding
-            .effective_default_provider(config.registered_providers())
+            .effective_default_provider()
             .map(|provider| provider.as_str().to_string());
     }
     for mapping in &mut body.channels {

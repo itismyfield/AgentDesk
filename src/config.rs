@@ -830,6 +830,14 @@ impl Config {
             })
             .collect()
     }
+
+    pub fn effective_default_provider(&self) -> Option<crate::domain::provider::ProviderKind> {
+        let mut registered = self.registered_providers();
+        registered.extend(self.discord.bots.values().filter_map(|bot| {
+            crate::domain::provider::ProviderKind::from_str(bot.provider.as_deref()?)
+        }));
+        self.onboarding.effective_default_provider(registered)
+    }
 }
 
 fn register_config_secrets(config: &Config) {

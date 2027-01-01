@@ -1,4 +1,5 @@
 name: Release
+run-name: ${{ inputs.mac_only && 'Deploy macOS arm64' || '' }}
 
 on:
   push:
@@ -23,6 +24,10 @@ on:
         description: Build just the Linux x64 artifact without publishing
         type: boolean
         default: false
+      mac_only:
+        description: Build just the macOS arm64 deployment artifact without publishing
+        type: boolean
+        default: false
       tag:
         description: Existing tag pointing at the selected commit (required to publish)
         type: string
@@ -32,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.mac_only && format('{0}-{1}', github.ref, github.sha) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -66,6 +71,7 @@ jobs:
         env:
           REQUEST_PUBLISH: ${{ inputs.publish }}
           REQUEST_LINUX_ONLY: ${{ inputs.linux_only }}
+          REQUEST_MAC_ONLY: ${{ inputs.mac_only }}
           REQUEST_TAG: ${{ inputs.tag }}
         run: |
           python - <<'PY'
@@ -76,6 +82,8 @@ jobs:
           linux_only = os.environ.get('REQUEST_LINUX_ONLY') == 'true'
           if publish and linux_only:
               raise SystemExit('linux_only cannot be combined with publish')
+          if os.environ.get('REQUEST_MAC_ONLY') == 'true' and (publish or linux_only):
+              raise SystemExit('mac_only cannot be combined with publish or linux_only')
           tag = os.environ['GITHUB_REF_NAME'] if is_tag else os.environ.get('REQUEST_TAG', '')
           if publish:
               if not re.fullmatch(r'v' + re.escape(version) + r'(?:-[0-9A-Za-z.-]+)?', tag):
@@ -127,6 +135,7 @@ jobs:
           retention-days: 7
 
   linux:
+    if: ${{ !inputs.mac_only }}
     needs: [native, dashboard]
     outputs:
       previous_sha256: ${{ steps.comparison.outputs.digest }}
@@ -212,8 +221,48 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  deploy_mac:
+    if: inputs.mac_only || github.event_name == 'pull_request'
+    needs: [native, dashboard]
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: '3'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'READ_WRITE' || 'READ_ONLY' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/sccache-or-nothing
+      - uses: ./.github/actions/release-native
+        with:
+          target: aarch64-apple-darwin
+          profile: release
+          version: ${{ needs.native.outputs.version }}
+          ci_run: ${{ needs.native.outputs.ci_run }}
+      - name: Stage the binary, debug symbols and verified build records
+        shell: bash
+        run: |
+          dest="$RUNNER_TEMP/deploy-macos"
+          name=agentdesk-darwin-aarch64
+          mkdir "$dest"
+          tar -xzf "dist/$name.tar.gz" -C "$dest" --strip-components 1 \
+            "$name/agentdesk" "$name/agentdesk.source.json" "$name/runtime/release-source.json"
+          mv "$dest/runtime/release-source.json" "$dest/"
+          rmdir "$dest/runtime"
+          cp -RL target/aarch64-apple-darwin/release/agentdesk.dSYM "$dest/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: deploy-aarch64-apple-darwin
+          path: ${{ runner.temp }}/deploy-macos/
+          if-no-files-found: error
+          retention-days: 3
+
   desktop:
-    if: ${{ !inputs.linux_only }}
+    if: ${{ !inputs.linux_only && !inputs.mac_only }}
     needs: [native, dashboard]
     strategy:
       fail-fast: false

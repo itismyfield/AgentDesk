@@ -332,7 +332,7 @@ impl Case {
             Some((stage.id.clone(), key.clone()))
         });
         let (stage, key) = waiting.ok_or_else(|| Refusal::new("stage_not_waiting", &*question))?;
-        let go = option("go", "계속 진행", "막힌 것이 풀렸어요. 이 단계를 시작해요.");
+        let go = option("go", "계속 진행", "이 기다림만 풀고 차례가 되면 시작해요.");
         let ask = Ask::new(question, vec![go, stop()]);
         Ok(self.question((&stage, &key), ask))
     }
@@ -342,11 +342,11 @@ impl Case {
         let i = self.index(id)?;
         let run = &mut self.runs[i];
         if review.is_object()
-            && review["failed"] != true
+            && review["needs"].is_null()
             && let Some(ask) = &mut run.input.ask
         {
             ask.options
-                .push(option("wait", "기다리기", "필요한 결과나 시각을 기다려요."));
+                .push(option("wait", "기다리기", "정한 시각을 기다려요."));
         }
         run.evidence = json!({"waiting_condition":true,"hold_review":review});
         Ok(())
