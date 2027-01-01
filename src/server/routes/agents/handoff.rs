@@ -104,8 +104,9 @@ fn addressed(text: &str, name: &str, alias: bool) -> Option<String> {
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(r"[\s_-]*");
+    let assignment = r"(?:(?:한테|에게|께)\s*(?:.*\s)?(?:맡겨|시켜|물어봐|찾아)|(?:한테|에게|께|더러|보고\s+).*라고\s*(?:해|전해))(?:\s*(?:줘|주세요|줄래|봐))?[\s.!?？]*$";
     regex::Regex::new(&format!(
-        r"(?i)(?:^\s*{spoken}(?:님|씨|야|아)?\s*[.,!?]|(?:^|[^\pL\pN]){spoken}\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?:[^서]|$)|\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)))"
+        r"(?i)(?:^\s*{spoken}(?:님|씨|야|아)?\s*[.,!?]|(?:^|[^\pL\pN]){spoken}\s*(?:님|씨)?(?:{assignment}|\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)))"
     )).is_ok_and(|pattern| pattern.is_match(text)).then_some(key)
 }
 

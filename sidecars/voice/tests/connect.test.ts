@@ -39,6 +39,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
+    internalAssignments: new Set<string>(),
     recalls: [] as unknown[], recalled: Response.json({ source: 'memento', fragments: [{ content: '청록색이야.' }] }),
     taskName: '', nameWait: Promise.resolve(), naming: [] as unknown[], receiptDown: false, receiptWait: Promise.resolve(),
     allowed: true, effect: undefined as string | undefined, effectWait: Promise.resolve(), effectFailures: 0, effectAsked: [] as string[], effectConfidence: 1, stops: [] as string[], unstoppable: false, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
@@ -59,6 +60,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     const url = new URL(path, 'http://localhost')
     if (url.pathname === '/api/decision' && body.options.some(([key]: string[]) => key === 'pay')) {
       state.effectAsked.push(body.state.utterance)
+      if (body.state.internal_assignment) state.internalAssignments.add(body.state.utterance)
       await state.effectWait
       if (state.effectFailures-- > 0) throw new Error()
       return Response.json({ answer: state.effect ?? (/지워|지우|삭제|결제/.test(body.state.utterance) ? 'delete' : 'none'), confidence: state.effectConfidence })
@@ -2808,4 +2810,25 @@ test('voice_vague_recipient_retries_once_and_only_sends_the_selected_request', a
   await f.say('archive')
   await f.drain()
   assert.equal(f.state.handoffs.length, 2)
+})
+
+test('voice_only_routes_to_the_named_worker_when_addressed_and_keeps_external_send_approval', async t => {
+  const f = await room(t)
+  f.state.agents[1].peer_keywords = ['호칭:연출가', '호칭:별돌']
+  f.state.agents[2].peer_keywords = ['호칭:상황판']
+  const indirect = ['드라마 연출가한테 보낼 편지 초안을 써 줘', '상황판 보고 숫자가 맞는지 조사해 줘']
+  const direct = ['연출가한테 일정표 초안 맡겨 줘', '별돌보고 조사하라고 해', '상황판한테 물어봐 줘']
+  for (const text of [...indirect, ...direct]) {
+    await f.say(text)
+    await f.drain()
+  }
+  assert.deepEqual(f.state.routed, indirect)
+  assert.deepEqual(f.state.handoffs.map(h => h.to), ['agent', 'agent', 'helper', 'helper', 'archive'])
+  f.state.effect = 'send'
+  const external = '별돌한테 고객에게 편지를 보내라고 해'
+  await f.say(external)
+  await f.drain()
+  assert.deepEqual(f.state.internalAssignments, new Set([...direct, external]))
+  assert.equal(f.state.decision.agent_id, 'helper')
+  assert.equal(f.state.handoffs.length, 5)
 })
