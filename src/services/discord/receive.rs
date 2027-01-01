@@ -347,7 +347,7 @@ pub async fn handle_event(
             let forwarded = forwarded_message(new_message);
             let new_message = forwarded.as_deref().unwrap_or(new_message);
             let Some(deferred_attachment_unbound_check) = queue_effects::requires_attachment_binding_check(
-                data, &turn_io(&ctx.http), receiver, &observation, channel_id, original, message, !new_message.attachments.is_empty(),
+                data, &turn_io(&ctx.http), receiver, &observation, channel_id, original, !new_message.attachments.is_empty(),
             ).await else { return Ok(()); };
 
             let raw_text = new_message.content.trim();

@@ -920,11 +920,10 @@ pub async fn requires_attachment_binding_check(
     observation: &session_runtime::IntakeChannelObservation,
     channel_id: ChannelId,
     original: MessageId,
-    message: u64,
     has_attachments: bool,
 ) -> Option<bool> {
     let effective_channel_id = observation.effective_channel_id();
-    let binding = Span::start(message, "policy_binding");
+    let binding = Span::start(original.get(), "policy_binding");
     let status =
         session_runtime::resolve_intake_channel_binding_status(io, receiver, observation).await;
     binding.finish(match status {
