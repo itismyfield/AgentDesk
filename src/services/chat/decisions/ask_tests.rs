@@ -572,7 +572,14 @@ mod forum {
 
     impl Rig {
         async fn new() -> Self {
-            let _root = crate::config::TestRuntimeRootGuard::new();
+            Self::on(crate::config::TestRuntimeRootGuard::new()).await
+        }
+
+        async fn with_env_lock() -> Self {
+            Self::on(crate::config::TestRuntimeRootGuard::with_env_lock()).await
+        }
+
+        async fn on(_root: crate::config::TestRuntimeRootGuard) -> Self {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
