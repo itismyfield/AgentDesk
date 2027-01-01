@@ -92,7 +92,10 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
         )
         .await;
     }
-    if user.is_none() && !matches!(relation(channel.get()), Relation::Child { .. }) {
+    if user.is_none()
+        && mode.is_some()
+        && !matches!(relation(channel.get()), Relation::Child { .. })
+    {
         return reject("부모 채널은 바꿀 수 없어요. 스레드 번호를 지정해 주세요.".into()).await;
     }
     let agy = data.provider == ProviderKind::Antigravity;

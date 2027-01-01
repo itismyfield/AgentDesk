@@ -4278,7 +4278,7 @@
   },
   {
     "category": "queue",
-    "description": "On a Full Unix server, POST {} to read a bound Discord thread's mode or set tui to true (screen) or false (official stream). Only this thread changes. Changes require the same owner as /tuimode. Parent IDs return 409. HTTP changes also return 409 during an active answer, during a concurrent switch or without required consent. For an old agy conversation that cannot continue, send confirm_new=true with tui=true only if starting a new conversation is acceptable. During a switch the notice identifies the target. Mode is tui or stream.",
+    "description": "On a Full Unix server, POST {} to read the mode of a bound Discord channel or thread, or set tui to true (screen) or false (official stream) on a thread. Only this thread changes. Changes require the same owner as /tuimode. Setting tui on a parent channel returns 409. HTTP changes also return 409 during an active answer, during a concurrent switch or without required consent. For an old agy conversation that cannot continue, send confirm_new=true with tui=true only if starting a new conversation is acceptable. During a switch the notice identifies the target. Mode is tui or stream.",
     "example": {
       "request": {
         "body": {
@@ -4306,7 +4306,7 @@
         "type": "boolean"
       },
       "id": {
-        "description": "Discord thread ID",
+        "description": "Discord thread ID. A parent channel ID is accepted only for reading.",
         "location": "path",
         "required": true,
         "type": "string"
