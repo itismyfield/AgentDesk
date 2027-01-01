@@ -176,25 +176,13 @@ mod recap_cleanup_tests {
     }
 }
 
-pub async fn cleanup_idle_agy(shared: &Arc<SharedData>, cutoff: std::time::SystemTime) {
-    use crate::services::agy_acp::dialect::Dialect;
-    use std::sync::atomic::Ordering;
-    let Some(dialect) = Dialect::named(shared.provider.as_str()) else {
-        return;
-    };
-    if !shared.restart.reconcile_done.load(Ordering::Acquire) {
-        return;
-    }
-    let (Some(pool), Some(node), Some(root)) = (
-        shared.pg_pool.as_ref(),
-        crate::config::session_hosts::local_node(),
-        crate::config::runtime_root(),
-    ) else {
-        return;
-    };
-    if !crate::services::chat::agy_delivery::idle_scan_complete(&root) {
-        return;
-    }
+pub(super) async fn cleanup_idle_agy(
+    shared: &Arc<SharedData>,
+    dialect: crate::services::agy_acp::dialect::Dialect,
+    pool: &PgPool,
+    node: &str,
+    root: &std::path::Path,
+) {
     let candidates: Vec<(String, String)> = match sqlx::query_as(
         "SELECT channel_id, hosted_execution->>'execution_nonce' FROM sessions
          WHERE provider=$3 AND identity_kind='discord_channel'
@@ -205,7 +193,7 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>, cutoff: std::time::Syste
            AND COALESCE(last_heartbeat,created_at) <= NOW() - make_interval(secs => $4)",
     )
     .bind(&shared.token_hash)
-    .bind(&node)
+    .bind(node)
     .bind(dialect.id())
     .bind(dialect.idle_limit().as_secs_f64())
     .fetch_all(pool)
@@ -229,7 +217,7 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>, cutoff: std::time::Syste
             shared,
             dialect,
             pool,
-            (&node, &root),
+            (node, root),
             channel,
             &candidate_nonce,
         );
@@ -237,73 +225,11 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>, cutoff: std::time::Syste
             tracing::debug!(channel_id = id.get(), %error, "recorded ACP idle execution preserved");
         }
     }
-    expire_idle_conversations(shared, pool, &node, cutoff).await;
 }
 
-pub(super) async fn expire_idle_conversations(
-    shared: &Arc<SharedData>,
-    pool: &PgPool,
-    node: &str,
-    since: std::time::SystemTime,
-) {
-    use super::previous_provider_session::{ExpiryTarget, expire};
-    use crate::db::dispatched_sessions::hosted_execution::http_force::idle_conversations;
-    use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
-    use crate::services::turn_host::ExecutionMode;
-    let provider = &shared.provider;
-    let rows = idle_conversations(pool, &shared.token_hash, provider.as_str(), node).await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(%error, "idle conversations unavailable");
-            return;
-        }
-    };
-    for (raw, key, cwd) in rows {
-        let Ok(id) = raw.parse::<std::num::NonZeroU64>() else {
-            continue;
-        };
-        let channel = ChannelId::from(id);
-        if relation(id.get()) != Relation::NotChild
-            || known_thread_parent(channel).is_some()
-            || !inputs_idle(shared, channel).await
-        {
-            continue;
-        }
-        let _completion = super::input::SessionTransitionCompletion::new(shared, channel);
-        let Ok(guard) = shared
-            .session_transition_locks
-            .lock(channel)
-            .try_lock_owned()
-        else {
-            continue;
-        };
-        if shared.reset_pending(channel).await.unwrap_or(true) {
-            continue;
-        }
-        let logical = super::session_identity::tmux_name_from_session_key(&key);
-        let target = ExpiryTarget {
-            mode: ExecutionMode::for_request(provider, id.get(), logical.as_deref()),
-            key: Some(&key),
-            logical: logical.as_deref(),
-            cwd: &cwd,
-            transition: &guard,
-            current: None,
-        };
-        let selection = (&mut None, &mut false, &mut "");
-        if let Err(error) = expire(shared, provider, channel, target, selection, Some(since)).await
-        {
-            tracing::debug!(%channel, error, "idle conversation retained");
-        }
-    }
-}
-
-pub(super) async fn announce(shared: &SharedData, channel: ChannelId) {
-    use super::{http, outbound::bot_http};
+pub(super) async fn announce(bot: Arc<poise::serenity_prelude::Http>, channel: ChannelId) {
+    use super::http;
     use poise::serenity_prelude::MessageFlags;
-    let Some(bot) = bot_http::bot(&shared.http) else {
-        return;
-    };
     let hours = crate::config::session_idle().new_session_hours;
     let body = format!(
         "{hours}시간 동안 글이 없어 대화를 정리했어요. 다음 글부터 새 대화를 시작하고, 불러올 수 있는 최근 대화는 함께 전달해요.\n이전 대화로 돌아가려면 `/resume`을 입력해 주세요."
@@ -380,12 +306,12 @@ async fn retire_idle_agy(
     if selector
         .as_deref()
         .is_some_and(|id| !dialect.is_session_id(id))
-        || !idle_agy_local(shared, dialect, channel).await
+        || !inputs_idle(shared, channel, Some(dialect.idle_limit())).await
     {
         return Ok(());
     }
     if end_agy_relay(record, selector.is_none()).await? != IdleRelay::Sealed
-        || !idle_agy_local(shared, dialect, channel).await
+        || !inputs_idle(shared, channel, Some(dialect.idle_limit())).await
     {
         return Ok(());
     }
@@ -546,22 +472,11 @@ pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) 
     })
 }
 
-async fn idle_agy_local(
+pub(super) async fn inputs_idle(
     shared: &Arc<SharedData>,
-    dialect: crate::services::agy_acp::dialect::Dialect,
     channel: ChannelId,
+    minimum_idle: Option<std::time::Duration>,
 ) -> bool {
-    inputs_idle(shared, channel).await
-        && shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get(&channel)
-            .is_none_or(|session| session.last_active.elapsed() >= dialect.idle_limit())
-}
-
-pub(super) async fn inputs_idle(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     use crate::services::turn_orchestrator::read_channel_queue;
     let mailbox_idle = match shared.mailbox_peek(channel) {
         Some(handle) => handle.try_snapshot().await.is_ok_and(|state| {
@@ -576,6 +491,17 @@ pub(super) async fn inputs_idle(shared: &Arc<SharedData>, channel: ChannelId) ->
         }),
         None => true,
     };
+    if let Some(limit) = minimum_idle
+        && shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&channel)
+            .is_some_and(|session| session.last_active.elapsed() < limit)
+    {
+        return false;
+    }
     mailbox_idle
         && agy_delivery_idle(shared, channel, false)
         && read_channel_queue(&shared.provider, &shared.token_hash, channel)

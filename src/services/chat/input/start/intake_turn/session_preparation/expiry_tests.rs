@@ -185,6 +185,7 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
                 &provider,
                 channel,
                 ExpiryTarget {
+                    cutoff: None,
                     mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                     cwd: cwd.to_str().unwrap(),
                     key: None,
@@ -267,6 +268,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
             &ProviderKind::Claude,
             channel,
             ExpiryTarget {
+                cutoff: None,
                 mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                 cwd,
                 key: Some(key),
@@ -604,12 +606,24 @@ async fn direct_expiry(scheduled: bool) -> anyhow::Result<()> {
         )
     };
     assert_eq!(resume().await.as_ref(), Some(&id));
-    use crate::services::chat::session_idle_cleanup::expire_idle_conversations;
+    use super::IdleScan;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let since = SystemTime::now() - Duration::from_secs(50 * 3600);
-    let scan = |start| expire_idle_conversations(&shared, &pool, "test-node", start);
+    let scan = async |cutoff| {
+        IdleScan {
+            shared: &shared,
+            cutoff,
+        }
+        .expire_idle_conversations(&pool, "test-node")
+        .await
+    };
     scan(SystemTime::now() - Duration::from_secs(48 * 3600)).await;
-    expire_idle_conversations(&shared, &pool, "other-node", since).await;
+    IdleScan {
+        shared: &shared,
+        cutoff: since,
+    }
+    .expire_idle_conversations(&pool, "other-node")
+    .await;
     if scheduled {
         use crate::domain::ids::{MessageId, UserId};
         use crate::services::{
@@ -628,7 +642,12 @@ async fn direct_expiry(scheduled: bool) -> anyhow::Result<()> {
                 )
                 .await
             );
-            expire_idle_conversations(&busy, &pool, "test-node", since).await;
+            IdleScan {
+                shared: &busy,
+                cutoff: since,
+            }
+            .expire_idle_conversations(&pool, "test-node")
+            .await;
             assert_eq!(resume().await.as_ref(), Some(&id));
         }
     }
@@ -650,11 +669,17 @@ async fn direct_expiry(scheduled: bool) -> anyhow::Result<()> {
         assert_eq!(resume().await, None);
         scan(since).await;
         let restarted = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        expire_idle_conversations(&restarted, &pool, "test-node", since).await;
+        IdleScan {
+            shared: &restarted,
+            cutoff: since,
+        }
+        .expire_idle_conversations(&pool, "test-node")
+        .await;
     } else {
         let _thread = force_relation_for_test(channel.get(), Relation::Child { parent: 42 });
         let (mut session, mut memento, mut reason) = (Some(id), true, "resume");
         let target = ExpiryTarget {
+            cutoff: None,
             mode: ExecutionMode::Interactive,
             cwd: cwd.to_str().unwrap(),
             key: Some(&key),
@@ -815,6 +840,7 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
             &provider,
             channel,
             ExpiryTarget {
+                cutoff: None,
                 mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                 cwd: home.to_str().unwrap(),
                 key: Some(&key),
@@ -962,6 +988,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                 &provider,
                 channel,
                 ExpiryTarget {
+                    cutoff: None,
                     mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                     cwd: cwd.to_str().unwrap(),
                     key: Some(&key),

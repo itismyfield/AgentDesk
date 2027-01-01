@@ -863,6 +863,7 @@ impl Selection {
             self.mark_expired();
         } else if !self.cleared {
             let target = ExpiryTarget {
+                cutoff: None,
                 mode: ExecutionMode::for_request(provider, channel.get(), self.tmux.as_deref()),
                 cwd: &self.path,
                 key: self.key.as_deref(),

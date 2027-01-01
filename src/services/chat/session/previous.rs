@@ -495,6 +495,95 @@ fn matching_transcript(
 
 pub const EXPIRED: &str = "expired_provider_session";
 
+pub struct IdleScan<'a> {
+    pub shared: &'a Arc<SharedData>,
+    pub cutoff: std::time::SystemTime,
+}
+
+impl IdleScan<'_> {
+    pub async fn run(&self) {
+        let shared = self.shared;
+        use crate::services::agy_acp::dialect::Dialect;
+        use std::sync::atomic::Ordering;
+        let Some(dialect) = Dialect::named(shared.provider.as_str()) else {
+            return;
+        };
+        if !shared.restart.reconcile_done.load(Ordering::Acquire) {
+            return;
+        }
+        let (Some(pool), Some(node), Some(root)) = (
+            shared.pg_pool.as_ref(),
+            crate::config::session_hosts::local_node(),
+            crate::config::runtime_root(),
+        ) else {
+            return;
+        };
+        if !crate::services::chat::agy_delivery::idle_scan_complete(&root) {
+            return;
+        }
+
+        super::session_idle_cleanup::cleanup_idle_agy(shared, dialect, pool, &node, &root).await;
+        self.expire_idle_conversations(pool, &node).await;
+    }
+
+    pub(super) async fn expire_idle_conversations(&self, pool: &sqlx::PgPool, node: &str) {
+        let shared = self.shared;
+        use crate::db::dispatched_sessions::hosted_execution::http_force::idle_conversations;
+        use crate::services::session_host::surface_policy::{
+            Relation, known_thread_parent, relation,
+        };
+        use crate::services::turn_host::ExecutionMode;
+        let provider = &shared.provider;
+        let rows = idle_conversations(pool, &shared.token_hash, provider.as_str(), node).await;
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(%error, "idle conversations unavailable");
+                return;
+            }
+        };
+        for (raw, key, cwd) in rows {
+            let Ok(id) = raw.parse::<std::num::NonZeroU64>() else {
+                continue;
+            };
+            let channel = ChannelId::from(id);
+            if relation(id.get()) != Relation::NotChild
+                || known_thread_parent(channel).is_some()
+                || !super::session_idle_cleanup::inputs_idle(shared, channel, None).await
+            {
+                continue;
+            }
+            let _completion = super::input::SessionTransitionCompletion::new(shared, channel);
+            let Ok(guard) = shared
+                .session_transition_locks
+                .lock(channel)
+                .try_lock_owned()
+            else {
+                continue;
+            };
+            if shared.reset_pending(channel).await.unwrap_or(true) {
+                continue;
+            }
+            let logical = super::session_identity::tmux_name_from_session_key(&key);
+            let target = ExpiryTarget {
+                mode: ExecutionMode::for_request(provider, id.get(), logical.as_deref()),
+                key: Some(&key),
+                logical: logical.as_deref(),
+                cwd: &cwd,
+                transition: &guard,
+                current: None,
+                cutoff: Some(self.cutoff),
+            };
+            let selection = (&mut None, &mut false, &mut "");
+            if let Err(error) =
+                expire_before_resume(shared, provider, channel, target, selection).await
+            {
+                tracing::debug!(%channel, error, "idle conversation retained");
+            }
+        }
+    }
+}
+
 pub struct ExpiryTarget<'a> {
     pub mode: crate::services::turn_host::ExecutionMode,
     pub cwd: &'a str,
@@ -502,19 +591,10 @@ pub struct ExpiryTarget<'a> {
     pub logical: Option<&'a str>,
     pub transition: &'a tokio::sync::OwnedMutexGuard<()>,
     pub current: Option<&'a Arc<CancelToken>>,
+    pub cutoff: Option<std::time::SystemTime>,
 }
 
 pub async fn expire_before_resume(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    target: ExpiryTarget<'_>,
-    selection: (&mut Option<String>, &mut bool, &mut &'static str),
-) -> Result<bool, &'static str> {
-    expire(shared, provider, channel, target, selection, None).await
-}
-
-pub(super) async fn expire(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -524,7 +604,6 @@ pub(super) async fn expire(
         &mut bool,
         &mut &'static str,
     ),
-    since: Option<std::time::SystemTime>,
 ) -> Result<bool, &'static str> {
     let relayed = uses_relay(provider, channel.get());
     let recorded_logical = target
@@ -592,7 +671,7 @@ pub(super) async fn expire(
     else {
         return Ok(false);
     };
-    if since.is_some_and(|cutoff| {
+    if target.cutoff.is_some_and(|cutoff| {
         expiry
             .0
             .iter()
@@ -615,7 +694,7 @@ pub(super) async fn expire(
         provider: provider.clone(),
         channel,
         current: target.current.cloned(),
-        scheduled: since.is_some(),
+        scheduled: target.cutoff.is_some(),
         #[cfg(unix)]
         cwds,
         #[cfg(unix)]
@@ -757,8 +836,8 @@ pub(super) async fn expire(
     *memento_context_loaded = false;
     *reason = EXPIRED;
     drop(core);
-    if confirmed {
-        super::session_idle_cleanup::announce(shared, channel).await;
+    if confirmed && let Some(bot) = super::outbound::bot_http::bot(&shared.http) {
+        super::session_idle_cleanup::announce(bot, channel).await;
     }
     Ok(true)
 }
@@ -809,7 +888,7 @@ impl ExpiryTurn {
 
     async fn quiet(&self) -> bool {
         if self.scheduled
-            && !super::session_idle_cleanup::inputs_idle(&self.shared, self.channel).await
+            && !super::session_idle_cleanup::inputs_idle(&self.shared, self.channel, None).await
         {
             return false;
         }
