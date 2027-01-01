@@ -71,7 +71,7 @@ export function Drawer({
           <Dialog.Close asChild>
             <button
               type="button"
-              className={`flex size-8 shrink-0 items-center justify-center rounded-[var(--r-sm)] border-0 bg-transparent text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-1)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] pointer-coarse:size-11 ${closeButtonClassName ?? ""}`}
+              className={`-mr-2 flex size-8 shrink-0 items-center justify-center rounded-[var(--r-sm)] border-0 bg-transparent text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-1)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] pointer-coarse:-mr-3.5 pointer-coarse:size-11 ${closeButtonClassName ?? ""}`}
               aria-label={closeLabel ?? t({ ko: "닫기", en: "Close", ja: "閉じる", zh: "关闭" })}
             >
               <X size={16} />
@@ -127,7 +127,7 @@ export function Drawer({
       modal
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[70] bg-black/30" />
+        <Dialog.Overlay className="fixed inset-0 z-[70] bg-black/30 motion-safe:animate-overlay-fade" />
         <Dialog.Content
           aria-label={accessibleTitle}
           onEscapeKeyDown={(event) => {
@@ -137,7 +137,7 @@ export function Drawer({
             if (!closeOnBackdrop) event.preventDefault();
           }}
           onCloseAutoFocus={returnFocus}
-          className={`fixed inset-y-0 z-[80] flex flex-col bg-[var(--bg-2)] text-[var(--fg)] border-[var(--line-soft)] shadow-[var(--shadow-md)] outline-none ${side === "right" ? "right-0 border-l" : "left-0 border-r"}`}
+          className={`fixed inset-y-0 z-[80] flex flex-col bg-[var(--bg-2)] text-[var(--fg)] border-[var(--line-soft)] shadow-[var(--shadow-md)] outline-none ${side === "right" ? "right-0 border-l motion-safe:animate-overlay-drawer" : "left-0 border-r"}`}
           style={{ width }}
         >
           {frame}

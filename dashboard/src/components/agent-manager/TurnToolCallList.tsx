@@ -77,7 +77,7 @@ export function TurnToolCallList({ calls, tr }: { calls: TurnToolCall[]; tr: Tra
                 data-status={call.status}
                 aria-expanded={open}
                 onClick={() => setOpenId(open ? null : call.id)}
-                className="flex min-h-11 w-full min-w-0 flex-col gap-0.5 border-0 bg-transparent px-0 py-2 text-left hover:bg-(--bg-3) focus-visible:-outline-offset-2"
+                className="-mx-2 flex min-h-11 w-[calc(100%+1rem)] min-w-0 flex-col gap-0.5 border-0 bg-transparent px-2 py-2 text-left hover:bg-(--bg-3) focus-visible:-outline-offset-2"
               >
                 <span className="flex min-w-0 items-center gap-2 text-[13px] leading-5 text-(--fg)">
                   <span className="min-w-0 flex-1 truncate font-medium">{call.tool}</span>

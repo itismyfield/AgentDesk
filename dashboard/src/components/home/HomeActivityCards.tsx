@@ -225,7 +225,7 @@ export function HomeUsageCard({
           {pauseFooter}
         </>
       ) : (
-        <InspSection className="gap-3 [&_.aui-usage-meter]:max-w-none! [&_.aui-usage-meter-card]:rounded-none! [&_.aui-usage-meter-card]:bg-transparent! [&_.aui-usage-meter-card]:shadow-none! [&_.aui-usage-meter-content]:p-0!" style={USAGE_METER_STYLE}>
+        <InspSection className="gap-3 [&_.aui-usage-meter]:max-w-none! [&_.aui-usage-meter]:p-0! [&_.aui-usage-meter-card]:rounded-none! [&_.aui-usage-meter-card]:bg-transparent! [&_.aui-usage-meter-card]:shadow-none! [&_.aui-usage-meter-content]:p-0!" style={USAGE_METER_STYLE}>
           <Suspense fallback={<CardSkeleton label={tr("사용량 불러오는 중", "Loading usage")} />}>
             {meters.filter((meter) => meter.rows.length > 0).map((meter) => (
               <UsageMeter
@@ -240,7 +240,7 @@ export function HomeUsageCard({
             ))}
           </Suspense>
           {unused.length > 0 ? (
-            <Button variant="ghost" size="sm" aria-expanded={showUnused} onClick={() => setShowUnused(!showUnused)} className="justify-self-start">
+            <Button variant="ghost" size="sm" aria-expanded={showUnused} onClick={() => setShowUnused(!showUnused)} className="-ml-2 self-start">
               {showUnused ? tr("안 쓴 한도 숨기기", "Hide unused limits") : tr(`안 쓴 한도 ${unused.length}개 보기`, `Show ${unused.length} unused limits`)}
             </Button>
           ) : null}
