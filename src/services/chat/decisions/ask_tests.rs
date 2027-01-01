@@ -622,7 +622,8 @@ mod forum {
                 .build();
             http.set_application_id(serenity::ApplicationId::new(discord_mock::BOT_ID));
             let http = Arc::new(http);
-            let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            let shared =
+                chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             {
                 let mut settings = shared.settings.write().await;
                 settings.owner_user_id = Some(OWNER);
@@ -2540,7 +2541,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let kept: Vec<_> = menu.iter().map(|option| &option["value"]).collect();
         assert_eq!(kept, ["1", "3"]);
 
-        let restarted = chat::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+        let restarted =
+            chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
         restarted.settings.write().await.owner_user_id = Some(OWNER);
         let ctx = bot_http::context(&rig.shared.http).unwrap().clone();
         assert!(

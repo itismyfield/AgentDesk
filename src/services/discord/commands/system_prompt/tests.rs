@@ -184,7 +184,9 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
         provider_session_prompts::save(&pool, &agy).await.unwrap();
         let api = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(read_only.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                read_only.clone(),
+            ));
         shared.settings.write().await.owner_user_id = Some(1);
         let data = crate::services::chat::Data {
             shared,
@@ -228,7 +230,7 @@ fn system_prompt_rebuilt_for_a_thread_keeps_its_parents_role_and_profile() {
     .unwrap();
     crate::config_live_reload::install(config);
     let thread = ChannelId::new(1_489_000_000_010_926_371);
-    let rebuilt = reconstruct::prompt_binding(thread, Some("thread"), Some(&parent));
+    let rebuilt = prompt_reconstruct::prompt_binding(thread, Some("thread"), Some(&parent));
     assert_eq!(rebuilt.role.unwrap().prompt_file, "/fixture/parent.md");
     assert_eq!(rebuilt.profile, DispatchProfile::Lite);
     assert_eq!(rebuilt.workspace.as_deref(), Some("/fixture/parent"));

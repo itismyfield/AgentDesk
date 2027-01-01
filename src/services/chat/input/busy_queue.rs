@@ -1,5 +1,5 @@
-use super::super::queue_commit::SoftInterventionSpec;
-use super::busy_inject::LiveText;
+use super::busy_send::LiveText;
+use super::queue_commit::SoftInterventionSpec;
 
 pub fn spec(live: &LiveText<'_>) -> SoftInterventionSpec {
     SoftInterventionSpec {

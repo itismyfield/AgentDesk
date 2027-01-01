@@ -39,7 +39,8 @@ fn hosted_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement(
         .unwrap();
     let entered = runtime.enter();
     let provider = ProviderKind::Claude;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
+    let shared =
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(None);
     let host = TurnHost::Hosted(Box::new(HostedTurnPlan {
         host: crate::services::session_host::HostKind::HerdrCore,
         endpoint: HostedLaunchEndpoint {
@@ -182,7 +183,9 @@ async fn switched_input_waits_past_the_cap_for_the_previous_ai_pg() {
     let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let channel = 100_000_012_551_293;
     let _on = scope::force_pre_key_hold_for_test(channel);
     let _writer = crate::services::tui_o::writer::host::process_readiness().claim_for_test(channel);
@@ -324,7 +327,7 @@ async fn retained_host_refusal_clears_only_its_queued_generation() {
         let channel = ChannelId::new(100_000_009_785_101 + offset as u64 * 10);
         let original_id = channel.get() + 1;
         let waiting_id = channel.get() + 2;
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let http = Arc::new(
             HttpBuilder::new("fixture-token")
                 .proxy("http://127.0.0.1:0")

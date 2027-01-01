@@ -1,22 +1,20 @@
-use super::super::node::choice::{computer_name, registry_nodes};
+use super::node_choice::{computer_name, registry_nodes};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use crate::domain::ids::ChannelId;
 
-use super::super::super::adk_session::build_namespaced_session_key;
-use super::super::super::admin_host_guard::diagnostic_pane;
-use super::super::super::formatting::tool_markdown::truncate_chars;
-use super::super::super::session_locator::current_row;
-use super::super::super::{
-    Intervention, SharedData,
-    mailbox_ops::{mailbox_queue_snapshots, mailbox_snapshot},
-    mailbox_probe::{observed_channel_turn, settled_turn_channels},
-};
 use crate::db::dispatched_sessions::load_session_event_payload_pg;
 use crate::db::session_status::{AWAITING_BG, DISCONNECTED, is_active_status};
 use crate::domain::provider::ProviderKind;
 use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::services::chat::adk_session::build_namespaced_session_key;
+use crate::services::chat::admin_host_guard::diagnostic_pane;
+use crate::services::chat::mailbox_ops::{mailbox_queue_snapshots, mailbox_snapshot};
+use crate::services::chat::mailbox_probe::{observed_channel_turn, settled_turn_channels};
+use crate::services::chat::prompt::text_trim::truncate_chars;
+use crate::services::chat::session_locator::current_row;
+use crate::services::chat::{Intervention, SharedData};
 use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
 use crate::services::turn_orchestrator::{
     pending_queue_item_to_intervention, read_catalog, read_channel_queue,
@@ -27,7 +25,7 @@ async fn fetch_raw_provider_session_id(
     provider: &ProviderKind,
 ) -> Option<String> {
     let session_key = session_key?;
-    super::super::super::local_api::get_provider_session_id(session_key, Some(provider.as_str()))
+    crate::services::chat::local_api::get_provider_session_id(session_key, Some(provider.as_str()))
         .await
         .ok()
         .and_then(|json| {
@@ -91,7 +89,7 @@ pub async fn diagnostic_keys(
             result.node = id.to_owned();
         }
     } else if active != Some(true) {
-        result.node = super::super::channel_settings::notices::NO_SESSION.into();
+        result.node = super::channel_settings::notices::NO_SESSION.into();
     }
     result
 }
@@ -430,7 +428,7 @@ pub(super) fn queue_report(
             author = format!("<#{id}> · {author}");
         }
         let message = item.message_id;
-        let link = if super::super::super::is_synthetic_headless_message_id_raw(message.get()) {
+        let link = if crate::services::chat::is_synthetic_headless_message_id_raw(message.get()) {
             let minutes = item.created_at.elapsed().as_secs() / 60;
             format!("\n{author} · {minutes}분 전\n")
         } else {

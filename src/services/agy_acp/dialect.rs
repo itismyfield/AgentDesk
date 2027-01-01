@@ -4,7 +4,7 @@ use chrono::{DateTime, Datelike, Days, Local};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::model::{EFFORT_CONFIG, requested_effort};
+use super::model::{CLAUDE_EFFORT_CONFIG, EFFORT_CONFIG, requested_effort};
 use crate::domain::message_split::discord_message_units;
 use crate::domain::provider::ProviderKind;
 use crate::domain::tool_summary::CardText;
@@ -152,7 +152,7 @@ impl Dialect {
     pub(super) const fn effort_config(self) -> &'static str {
         match self {
             Self::Agy => EFFORT_CONFIG,
-            Self::Claude => "effort",
+            Self::Claude => CLAUDE_EFFORT_CONFIG,
             Self::Codex => "reasoning_effort",
         }
     }

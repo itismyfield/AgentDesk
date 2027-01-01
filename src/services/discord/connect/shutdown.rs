@@ -21,7 +21,10 @@ pub(super) fn run_bot_spawn_sigterm_handler(
 
             persist_sigterm_state(&shared_for_signal, &provider_for_shutdown, before_final).await;
 
-            super::boot_sigterm::release_boot_slot(&shared_for_signal, || true);
+            crate::services::chat::recovery::boot::sigterm::release_boot_slot(
+                &shared_for_signal,
+                || true,
+            );
         }
         #[cfg(not(unix))]
         let _ = (source, shared_for_signal, provider_for_shutdown);
@@ -70,13 +73,13 @@ impl SigtermSource {
         match self {
             Self::Os(sigterm) => {
                 let mut sigterm = sigterm?;
-                let mut mark = super::boot_sigterm::watch();
+                let mut mark = crate::services::chat::recovery::boot::sigterm::watch();
                 tokio::select! {
                     received = sigterm.recv() => {
                         received?;
-                        super::boot_sigterm::mark();
+                        crate::services::chat::recovery::boot::sigterm::mark();
                     }
-                    () = super::boot_sigterm::signalled(&mut mark) => {}
+                    () = crate::services::chat::recovery::boot::sigterm::signalled(&mut mark) => {}
                 }
                 Some(Box::new(|| {}))
             }
@@ -195,7 +198,7 @@ pub(super) async fn run_bot_run_gateway_backend(
 mod sigterm_tests;
 
 #[cfg(any(test, feature = "test-support"))]
-#[path = "../../chat/recovery/boot/home_lifecycle_tests.rs"]
+#[path = "home_lifecycle_tests.rs"]
 pub(super) mod home_lifecycle_tests;
 
 #[cfg(any(test, feature = "test-support"))]

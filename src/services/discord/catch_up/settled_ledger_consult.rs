@@ -6,7 +6,8 @@ use poise::serenity_prelude::Message;
 use crate::db::turns;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::ChannelMailboxSnapshot;
-use crate::services::chat::outbound::completed_turn_ledger::{self, CompletedTurnLedger};
+use crate::services::chat::finish::done_ledger;
+use crate::services::chat::finish::done_ledger::CompletedTurnLedger;
 use crate::services::tui_input::input_key::is_discord_key;
 use adk_engine::services::recovery_known_ids::RecoveryKnownIdArm;
 
@@ -46,7 +47,7 @@ pub(super) async fn shared_delivered_ids(
 pub(in crate::services::chat) struct ScanLedger(Option<CompletedTurnLedger>);
 
 pub(in crate::services::chat) fn read(provider: &ProviderKind, channel: ChannelId) -> ScanLedger {
-    ScanLedger(completed_turn_ledger::read_ledger(provider, channel.get()))
+    ScanLedger(done_ledger::read_ledger(provider, channel.get()))
 }
 
 impl ScanLedger {

@@ -1,27 +1,25 @@
-use super::super::*;
 use super::restored_state::restore_model_overrides;
-#[cfg(any(test, feature = "test-support"))]
-use super::*;
+use crate::services::chat::*;
 
 pub struct RuntimeServices {
-    pub(super) initial_skills: Vec<(String, String)>,
-    pub(super) token_hash: String,
-    pub(super) api_port: u16,
-    pub(super) health_registry: Arc<status::HealthRegistry>,
-    pub(super) pg_pool: Option<sqlx::PgPool>,
+    pub(in crate::services::chat) initial_skills: Vec<(String, String)>,
+    pub(in crate::services::chat) token_hash: String,
+    pub(in crate::services::chat) api_port: u16,
+    pub(in crate::services::chat) health_registry: Arc<status::HealthRegistry>,
+    pub(in crate::services::chat) pg_pool: Option<sqlx::PgPool>,
 }
 
 pub struct ProcessLifecycleCounters {
-    pub(super) global_active: Arc<std::sync::atomic::AtomicUsize>,
-    pub(super) global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
-    pub(super) shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
+    pub(in crate::services::chat) global_active: Arc<std::sync::atomic::AtomicUsize>,
+    pub(in crate::services::chat) global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
+    pub(in crate::services::chat) shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl RuntimeServices {
     pub fn new(
         initial_skills: Vec<(String, String)>,
         token_hash: String,
-        reconcile: &super::ReconcileBarrier,
+        reconcile: &super::startup_doctor::ReconcileBarrier,
         pg_pool: Option<sqlx::PgPool>,
     ) -> Self {
         Self {
@@ -78,10 +76,7 @@ pub fn run_bot_build_shared_data(
             });
             let mailboxes = ChannelMailboxRegistry::default();
             let settings = tokio::sync::RwLock::new(bot_settings);
-            let api_timestamps =
-                crate::services::chat::outbound::bot_http::clients(&health_registry)
-                    .api_timestamps
-                    .clone();
+            let api_timestamps = health_registry.bots.api_timestamps.clone();
             prepared_bot_state = Some((settings, api_timestamps));
             (core, mailboxes)
         });
@@ -161,10 +156,11 @@ pub fn run_bot_build_shared_data(
 
 #[cfg(test)]
 #[path = "shared_data/tests"]
-pub(super) mod tests {
+pub(in crate::services::chat) mod tests {
+    use super::super::restored_state::restored_model_overrides;
     use super::*;
 
-    pub(in crate::services::chat::connect) fn shared_data_without_policy_for_tests(
+    pub(in crate::services::chat) fn shared_data_without_policy_for_tests(
         registry: &Arc<status::HealthRegistry>,
         pg_pool: Option<sqlx::PgPool>,
         settings: DiscordBotSettings,
@@ -223,7 +219,7 @@ pub(super) mod tests {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
         let discord = Recorder::start().await;
-        let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+        let _rest = crate::services::chat::state::test_rest::install(discord.http.clone());
         let [parent, inherited, own] = [930701, 930702, 930703].map(ChannelId::new);
         let token = "test-token";
         let codex = format!("CoDeX:{parent}");

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use poise::serenity_prelude as serenity;
 
 pub(in crate::services::chat) use super::super::models::launch::{
-    EffectiveModelSnapshot, effective_model_snapshot, model_grade_replaces_configured_effort,
-    model_picker_pending_to_override, resolve_model_for_turn,
+    EffectiveModelSnapshot, effective_model_snapshot, model_picker_pending_to_override,
+    resolve_model_for_turn,
 };
 use super::super::models::{
     SOURCE_PROVIDER_DEFAULT, is_auto_picker_value, is_default_picker_value,
@@ -44,25 +44,19 @@ pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<St
     channel_target(&data.shared, channel, &data.provider, name).await
 }
 
-#[path = "../../chat/actions/config/channel.rs"]
-pub mod channel;
-#[path = "../../chat/actions/effort.rs"]
-pub mod effort;
-#[path = "../../chat/actions/provider_settings.rs"]
-pub mod provider_settings;
 #[cfg(test)]
 #[path = "config"]
 mod provider_settings_host {
-    pub(crate) use super::provider_settings::*;
     #[cfg(test)]
     use super::*;
+    pub(crate) use crate::services::chat::actions::provider_settings::*;
     #[cfg(test)]
     mod truthful_tests {
         use super::super::session_override_cluster_characterization_tests::{
             isolate_persistence, test_rt,
         };
         use super::*;
-        use crate::services::chat::make_shared_data_for_tests;
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 
         #[test]
         fn truthful_failed_fast_save_never_publishes_or_resets() {
@@ -92,8 +86,7 @@ mod provider_settings_host {
             rt.block_on(async {
                 let discord =
                     crate::services::chat::admin_host_guard::tests::Recorder::start().await;
-                let _rest =
-                    crate::services::chat::outbound::test_rest::install(discord.http.clone());
+                let _rest = crate::services::chat::state::test_rest::install(discord.http.clone());
                 let reset =
                     crate::services::chat::actions::control::reset_provider_session_if_pending;
                 for id in [fast, channel] {
@@ -122,7 +115,9 @@ mod provider_settings_host {
             sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat) VALUES ('settings-owner', 'codex', '648640', 'remote-owner', 'idle', NOW())")
             .execute(&pool).await.unwrap();
             let shared =
-                crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+                crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                    Some(pool.clone()),
+                );
             let channel = crate::domain::ids::ChannelId::new(648640);
             let error = update_channel_model_override(
                 &shared,
@@ -157,15 +152,7 @@ mod provider_settings_host {
     #[path = "provider_settings_thread_owner_tests.rs"]
     mod thread_owner_tests;
 }
-pub(in crate::services::chat) use channel::{channel_target, session_toggle_reset_line};
-pub(in crate::services::chat) use effort::effort_entry_choices;
-#[cfg(any(test, feature = "test-support"))]
-use effort::validate_effort_entry;
-#[cfg(any(test, feature = "test-support"))]
-pub use effort::{channel_model_and_effort, update_channel_effort};
-pub(in crate::services::chat) use provider_settings::{
-    session_endpoint, update_channel_fast_mode, update_channel_model_override,
-};
+use crate::services::chat::actions::config_channel::channel_target;
 
 fn prune_model_picker_pending(shared: &Arc<SharedData>) {
     let now = Instant::now();
@@ -553,8 +540,9 @@ mod allowall_tests;
 #[path = "config/session_override_cluster_characterization_tests"]
 mod session_override_cluster_characterization_tests {
     use super::*;
+    use crate::services::chat::actions::provider_settings::update_channel_fast_mode;
 
-    use crate::services::chat::make_shared_data_for_tests;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 
     const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
     const AGENTDESK_CONFIG_ENV: &str = "AGENTDESK_CONFIG";

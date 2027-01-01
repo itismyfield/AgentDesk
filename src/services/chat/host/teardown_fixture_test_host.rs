@@ -7,7 +7,9 @@ use super::status::HealthRegistry;
 use crate::domain::provider::ProviderKind;
 
 pub async fn shared_on(pool: &PgPool) -> Arc<SharedData> {
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     shared.settings.write().await.provider = ProviderKind::Claude;
     shared
 }
@@ -27,7 +29,7 @@ pub async fn with_second_bot(pool: &PgPool, other: &str) -> (Arc<SharedData>, Ar
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let own = Arc::get_mut(&mut shared).expect("an unshared runtime");
     own.health_registry = std::sync::Arc::downgrade(&registry);
-    let mut second = crate::services::chat::make_shared_data_for_tests();
+    let mut second = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut second)
         .expect("an unshared runtime")
         .token_hash = other.to_string();

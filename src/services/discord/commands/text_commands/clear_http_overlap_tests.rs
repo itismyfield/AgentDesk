@@ -364,8 +364,8 @@ mod channel_clear_api {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::chat::actions::SESSION_CLEARED_RESPONSE;
     use crate::services::chat::host_defer_gate::tests::map_channel;
-    use crate::services::chat::outbound::test_rest;
     use crate::services::chat::session_termination::test_turn;
+    use crate::services::chat::state::test_rest;
     use crate::services::provider_hosting::ForcedHosting;
 
     const CHANNEL: u64 = 8_979_001;

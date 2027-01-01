@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use super::super::channel_settings::notices::*;
-use super::hosted_settings;
+use super::channel_settings::notices::*;
+use super::tui_hosted_settings;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderCompactionAdapter as Compact;
@@ -36,7 +36,7 @@ pub async fn prepare(
     channel: ChannelId,
     logical: &str,
 ) -> Result<Approved, String> {
-    let host = super::super::super::admin_host_guard::host_decision_of;
+    let host = crate::services::chat::admin_host_guard::host_decision_of;
     let (key, node) = match host(shared, provider, channel.get()).await {
         HostDecision::Hosted {
             endpoint_key,
@@ -46,7 +46,7 @@ pub async fn prepare(
         HostDecision::Hold(reason) => return Err(reason.to_string()),
     };
     let (record, owned, native) =
-        hosted_settings::target_at(shared, provider, channel, Some((&key, &node))).await?;
+        tui_hosted_settings::target_at(shared, provider, channel, Some((&key, &node))).await?;
     if owned != logical {
         return Err(SESSION_CHANGED.into());
     }
@@ -58,7 +58,7 @@ pub async fn prepare(
 }
 
 impl Approved {
-    pub async fn send(self, order: hosted_settings::Command) -> Outcome {
+    pub async fn send(self, order: tui_hosted_settings::Command) -> Outcome {
         tokio::task::spawn_blocking(move || {
             let (shared, channel) = (&order.shared, order.channel);
             let runtime = tokio::runtime::Handle::current();
@@ -108,7 +108,7 @@ pub async fn notice(
     channel: ChannelId,
     logical: &str,
 ) -> String {
-    let order = hosted_settings::Command::begin(shared, channel).await;
+    let order = tui_hosted_settings::Command::begin(shared, channel).await;
     let approved = match prepare(shared, provider, channel, logical).await {
         Ok(approved) => approved,
         Err(reason) => return compact_refused(&reason),

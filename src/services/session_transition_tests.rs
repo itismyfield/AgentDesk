@@ -1,5 +1,5 @@
 use crate::domain::ids::ChannelId;
-use crate::services::chat::make_shared_data_for_tests;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 use crate::services::chat::session_transition::*;
 use std::sync::Arc;
 

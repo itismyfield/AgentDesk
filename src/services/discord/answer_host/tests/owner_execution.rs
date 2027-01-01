@@ -107,7 +107,9 @@ async fn runtime(
 ) -> (Arc<status::HealthRegistry>, Arc<SharedData>) {
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut shared =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            pool.clone(),
+        ));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.provider = provider.clone();
     data.health_registry = std::sync::Arc::downgrade(&registry);
@@ -291,9 +293,8 @@ async fn switch_stream_to_screen(thread: bool) {
     use crate::domain::channel::ChannelInfo;
     use crate::domain::{host_observation::HostKind::HerdrCore, ids::ChannelId};
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::chat::{
-        Data, actions::admit_mode_for_tests, adk_session, outbound::test_rest,
-    };
+    use crate::services::chat::state::test_rest;
+    use crate::services::chat::{Data, actions::admit_mode_for_tests, adk_session};
     use adk_runtime::services::turn_host::{ExecutionMode, refusal_before_turn};
     use session_host::{
         registry::session_core_rig_tests::{FakeCore, boot_config},
@@ -475,7 +476,7 @@ async fn owner_host_fresh_claude_starts_without_gateway_and_restarts_same_pg_gen
             PostOutcome::Created(_)
         ));
         if !restart {
-            super::super::owner_execution::gateway_transport_lost(&shared);
+            crate::services::chat::recovery::boot::owner_execution::gateway_transport_lost(&shared);
             crate::services::tui_o::ownership::release_gateway(&global, async {}).await;
             assert_eq!(
                 global.current(),
@@ -602,7 +603,7 @@ mod refresh_tests;
 #[test]
 fn late_owner_host_confirms_turns_by_the_boot_selection_not_the_live_config() {
     use crate::services::tui_o::turn_mode::{TestConfirmation, transcript_turns};
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let config = |channel: u64, all_owned: bool| -> crate::config::Config {
         serde_json::from_value(json!({"server":{},
             "agents":[{"id":"turn-agent","name":"fixture","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],

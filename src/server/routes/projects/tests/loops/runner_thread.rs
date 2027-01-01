@@ -14,22 +14,6 @@ mod direct;
 
 const PARENT: u64 = 4242;
 
-pub(super) async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
-    use crate::services::cluster::node_registry::force_kill::Authority;
-
-    let now = Utc::now().timestamp_millis();
-    let caps = json!({
-        "intake_worker":{"enabled":true,"providers":[provider],"features":["execution_requirements_v1","preserve_on_cancel_v1"]},
-        "intake_poller":{(provider):now},"routing_owner":{"control":[provider],"rest":[provider]},
-        "execution_readiness":{"schema":1,"boot_id":"fixture","observed_at_ms":now,"expires_at_ms":now+120000,
-            "os":"linux","arch":"x86_64","runtime_profile":"worker","release":{},
-            "providers":{(provider):{"cli_usable":true,"credential_profiles":{"default":true},
-                "authentication_verified":false,"quota_verified":false}},
-            "tools":{},"repositories":{},"backends":["process"],"disk_free_bytes":null}
-    });
-    Authority::register_for_test(pool, node, false, caps).await;
-}
-
 async fn route_input(
     pool: &sqlx::PgPool,
     provider: &str,
@@ -96,9 +80,10 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         let child = turn.channel;
         let channel = child.to_string();
         let pool = &world.site.pool.clone();
-        ready_input_worker(pool, node, provider).await;
+        super::ready_input_worker(pool, node, provider).await;
         let kind = ProviderKind::from_str(provider).unwrap();
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared).unwrap().provider = kind.clone();
         let claim = || outbox::claim_pending_for_target(pool, node, provider, "consumer");
         let receive = async |id: i64, text: &str, queued: bool| {
@@ -207,7 +192,7 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         chat::session_runtime::read_thread_parent(&io, ChannelId::new(child))
             .await
             .unwrap();
-        chat::connect::owner_execution::prepare(&kind, Some(pool)).await;
+        chat::recovery::boot::owner_execution::prepare(&kind, Some(pool)).await;
         let scope = output::Scope {
             pool: pool.clone(),
             provider: provider.into(),
@@ -283,7 +268,7 @@ async fn reassigned_project_thread_returns_claimed_input_to_the_queue_pg() {
     let child = world.try_turn().unwrap().channel;
     let pool = &world.site.pool;
     let node = world.node;
-    ready_input_worker(pool, node, provider).await;
+    super::ready_input_worker(pool, node, provider).await;
     let (delivery, _) = route_input(
         pool,
         provider,
@@ -558,7 +543,9 @@ async fn resume_thread(fault: Option<StartFault>) {
     let _cli = claude_fixture(&root, fault.as_ref());
     let _rest = chat::test_fixtures::rest_for_test(world.discord.http.clone());
     let registry = Arc::new(chat::outbound::registry::new_registry());
-    let mut shared = chat::make_shared_data_for_tests_with_storage(Some(world.site.pool.clone()));
+    let mut shared = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+        world.site.pool.clone(),
+    ));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.health_registry = Arc::downgrade(&registry);
     data.api_port = world.port;

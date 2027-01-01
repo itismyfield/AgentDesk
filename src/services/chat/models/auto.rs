@@ -5,7 +5,6 @@ use crate::domain::{
     ids::{ChannelId, UserId},
     provider::ProviderKind,
 };
-use crate::services::chat::button_cards::auto::work;
 use crate::services::chat::{models::launch::channel_launch_settings, status::HealthRegistry};
 use crate::services::decision_gate::{
     DecisionGate, DecisionRequest, DecisionResult, DecisionValue, Feature, NoAnswerReason,
@@ -18,6 +17,13 @@ use regex::Regex;
 use serde_json::json;
 use std::sync::LazyLock;
 use tokio::time::{Duration, Instant, timeout_at};
+
+pub(in crate::services::chat) fn work(agent: &str) -> bool {
+    matches!(
+        agent,
+        "adk-dashboard" | "project-agentdesk" | "project-agentmanager" | "mobile-dive" | "wtfw"
+    ) || agent.starts_with("ch-") && !agent.ends_with("-reviewer")
+}
 
 #[derive(Debug, Eq, PartialEq)]
 enum Fallback {

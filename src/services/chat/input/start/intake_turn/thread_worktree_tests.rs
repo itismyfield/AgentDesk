@@ -2,7 +2,7 @@ use super::*;
 use crate::db::agents::{channel_ai, finish_switch};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind::{Claude, Codex};
-use crate::services::chat::make_shared_data_for_tests_with_storage;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
 use crate::services::git::GitCommand;
 use std::path::Path;
 
@@ -148,7 +148,7 @@ async fn thread_worktree_fallback_notifies_once_pg() -> anyhow::Result<()> {
         (1255105, &local, "awaiting_bg"),
     ] {
         let mock = MockDiscord::channel(id).await;
-        let _rest = crate::services::chat::outbound::test_rest::install(mock.http.clone());
+        let _rest = crate::services::chat::state::test_rest::install(mock.http.clone());
         let previous = if id == 1255104 {
             root.path().join("missing").display().to_string()
         } else {

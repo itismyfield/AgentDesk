@@ -49,7 +49,8 @@ async fn stop_direct(bound: bool, interrupted: bool, close_seat: Option<&str>) {
     let child = thread.parse::<u64>().unwrap();
     let pool = &site.pool;
     let kind = ProviderKind::Antigravity;
-    let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let mut shared =
+        chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     Arc::get_mut(&mut shared).unwrap().provider = kind.clone();
     shared.settings.write().await.provider = kind.clone();
     chat::host_teardown_gate::test_support::allow_channels(&shared, &[parent, child]).await;
@@ -118,7 +119,7 @@ async fn stop_direct(bound: bool, interrupted: bool, close_seat: Option<&str>) {
         site.get(project).await["project"]["controls"]["sessions"],
         1
     );
-    ready_input_worker(pool, node, provider).await;
+    super::super::ready_input_worker(pool, node, provider).await;
     let text = "로그인 후 이어 주세요";
     let (delivery, input) =
         route_input(pool, provider, child, parent, "940000007438131", text).await;

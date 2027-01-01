@@ -129,7 +129,7 @@ async fn http_get(addr: SocketAddr, path: &str) -> (u16, Value, Duration) {
 
 async fn registry_with_mailboxes(channels: &[u64]) -> Arc<HealthRegistry> {
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     registry
         .register("claude".to_string(), shared.clone())
         .await;
@@ -212,7 +212,7 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
     remember_thread_parent_for_tests(ChannelId::new(CELL_THREAD), ChannelId::new(CELL));
     let _channels = test_override::force_channels(&[]);
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     shared
         .restart
         .reconcile_done

@@ -4,7 +4,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::{
     actions::{
         control::IdleClear,
-        node::movement::{cancel_here, verify_family},
+        move_node::{cancel_here, verify_family},
         session_owner::remote_clear_owner,
         stop::run_slash_stop,
     },

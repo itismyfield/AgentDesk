@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use super::super::super::SharedData;
-use super::super::super::models::launch::same_model_override;
-use super::super::super::settings::load_last_session_path_async;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
+use crate::services::chat::SharedData;
+use crate::services::chat::models::launch::same_model_override;
+use crate::services::chat::settings::load_last_session_path_async;
 
 pub fn session_reset_required_for_model_change(
     provider: &ProviderKind,
@@ -39,7 +39,8 @@ pub async fn channel_target(
 }
 
 pub fn session_toggle_reset_line(reset_pending: bool, next: &str) -> String {
-    use super::super::channel_settings::{RESET, notices::KEEP_CHAT};
+    use super::channel_settings::RESET;
+    use super::channel_settings::notices::KEEP_CHAT;
     if reset_pending {
         RESET.into()
     } else {

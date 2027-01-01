@@ -14,6 +14,22 @@ use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_d
 #[cfg(target_os = "linux")]
 mod runner_thread;
 
+async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
+    use crate::services::cluster::node_registry::force_kill::Authority;
+
+    let now = Utc::now().timestamp_millis();
+    let caps = json!({
+        "intake_worker":{"enabled":true,"providers":[provider],"features":["execution_requirements_v1","preserve_on_cancel_v1"]},
+        "intake_poller":{(provider):now},"routing_owner":{"control":[provider],"rest":[provider]},
+        "execution_readiness":{"schema":1,"boot_id":"fixture","observed_at_ms":now,"expires_at_ms":now+120000,
+            "os":"linux","arch":"x86_64","runtime_profile":"worker","release":{},
+            "providers":{(provider):{"cli_usable":true,"credential_profiles":{"default":true},
+                "authentication_verified":false,"quota_verified":false}},
+            "tools":{},"repositories":{},"backends":["process"],"disk_free_bytes":null}
+    });
+    Authority::register_for_test(pool, node, false, caps).await;
+}
+
 const MISSED: [&str; 4] = [
     "make rejected",
     "check passed",
@@ -418,16 +434,17 @@ async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg()
     assert_eq!((&*turn.provider, turn.parent), ("codex", 4343));
     world.write(&turn).await;
     assert_eq!(world.steps("codex", "unchanneled").await, PASSED);
-    runner_thread::ready_input_worker(&world.site.pool, world.node, "codex").await;
+    ready_input_worker(&world.site.pool, world.node, "codex").await;
     sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{execution_readiness,providers,codex,credential_profiles,default}','false') WHERE instance_id=$1")
         .bind(world.node).execute(&world.site.pool).await.unwrap();
     world.add("codex", "logged-out", "초안").await;
     let waiting = world.waits("codex", "logged-out", "provider_login").await;
     assert!(world.runs(&waiting).await.is_empty());
-    runner_thread::ready_input_worker(&world.site.pool, world.node, "codex").await;
+    ready_input_worker(&world.site.pool, world.node, "codex").await;
     let turn = world.turn().await;
     assert_eq!((&*turn.provider, turn.parent), ("codex", 4343));
     world.write(&turn).await;
+    assert_eq!(world.steps("codex", "logged-out").await, PASSED);
     world.close(server).await;
 }
 
@@ -965,7 +982,7 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
         .await
         .unwrap()
     );
-    let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
     let mailbox = shared.mailbox(child.into());
     mailbox
@@ -988,9 +1005,9 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
     let _restart = cutover::test_override::force_boot(
         BootChannels::reboot_from_store_for_test(&config, &root).unwrap(),
     );
-    chat::connect::owner_execution::prepare(&provider, Some(pool)).await;
-    let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    chat::connect::restore_queued_work(&shared, &provider).await;
+    chat::recovery::boot::owner_execution::prepare(&provider, Some(pool)).await;
+    let shared = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    chat::recovery::boot::queued::restore_queued_work(&shared, &provider).await;
     assert_eq!(
         execution_of(child, &turn.provider),
         Some((node.clone(), generation))
@@ -1064,7 +1081,7 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
 async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
     use crate::domain::{ids::ChannelId, provider::ProviderKind};
     use crate::services::chat::agy_delivery::projection::execution_of;
-    use crate::services::chat::connect::owner_execution;
+    use crate::services::chat::recovery::boot::owner_execution;
     use crate::services::chat::{outbound::channel::turn_io, session_runtime::read_thread_parent};
     use crate::services::cluster::intake_router_hook::owner_record::output;
     use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};

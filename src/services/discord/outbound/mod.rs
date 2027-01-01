@@ -4,8 +4,6 @@ pub mod channel;
 
 #[path = "../answer_port.rs"]
 pub mod answer_port;
-#[path = "../../chat/finish/done_ledger.rs"]
-pub mod completed_turn_ledger;
 pub mod confirmation;
 pub mod delivery;
 #[cfg(test)]
@@ -23,16 +21,11 @@ pub mod reaction_control;
 #[path = "../answer_port/repost.rs"]
 pub mod repost;
 pub mod rest;
-#[path = "../../chat/recovery/restart_report_types.rs"]
-pub mod restart_report_types;
 pub mod send_api;
 pub mod send_gate;
 pub mod send_target;
 pub mod send_to_agent;
 pub mod serenity_reference;
-#[cfg(any(test, feature = "test-support"))]
-#[path = "../../chat/state/parts_rest_hook_test_support.rs"]
-pub mod test_rest;
 pub use serenity_reference::recovery_notice;
 mod transport;
 
@@ -83,8 +76,10 @@ pub mod registry {
         use super::send_gate::{ManualOutboundOptions, send_manual_message};
         use crate::services::chat::{catch_up::RUNTIME_PORTS, shared_state::RegistryPorts};
         use crate::services::message_outbox::source_registry::SendCallerClass;
+        let handles = Arc::new(BotHandles::default());
         HealthRegistry::with_ports(RegistryPorts {
-            clients: Box::new(Arc::new(BotHandles::default())),
+            api_timestamps: handles.api_timestamps.clone(),
+            clients: Box::new(handles),
             runtime: RUNTIME_PORTS,
             init: |r| reply_bots::init_utility_bots(clients(r)),
             reply: |r, c| reply_bots::init_reply_bots(clients(r), c),

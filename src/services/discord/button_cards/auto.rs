@@ -1,18 +1,12 @@
 use super::super::local_api::answer_choice;
 use super::*;
+use crate::services::chat::models::auto::work;
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
 pub(in crate::services::chat) use cards::advance_answer as advance;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::{collections::BTreeSet, sync::LazyLock};
 use tokio::time::{Duration, timeout};
-
-pub(in crate::services::chat) fn work(agent: &str) -> bool {
-    matches!(
-        agent,
-        "adk-dashboard" | "project-agentdesk" | "project-agentmanager" | "mobile-dive" | "wtfw"
-    ) || agent.starts_with("ch-") && !agent.ends_with("-reviewer")
-}
 
 static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?ms)^\s*>>> .*|^\s*>[^\n]*|```.*?(?:```|\z)|~~~.*?(?:~~~|\z)|`[^`\n]*`").unwrap()
@@ -173,19 +167,6 @@ pub(super) async fn classify(
 
 pub(super) fn token(id: u64) -> String {
     format!("a1157e12a1157e12{id:016x}")
-}
-
-pub(in crate::services::chat) async fn received(
-    pool: Option<&PgPool>,
-    channel: ChannelId,
-    input: MessageId,
-) {
-    if let Some(pool) = pool
-        && crate::domain::human_input::is_real_discord_message_id_value(input.get())
-        && let Err(error) = advance(pool, channel.get(), input.created_at()).await
-    {
-        tracing::warn!(%channel,%error,"answer withdrawal failed");
-    }
 }
 
 pub(super) async fn free(

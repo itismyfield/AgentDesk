@@ -17,6 +17,7 @@ mod memory_guidance;
 pub(super) mod runtime_guide;
 mod session_anchors;
 pub mod system_prompt_audit;
+pub mod text_trim;
 
 pub use channel_recent_context::{
     ChannelRecentContextManifestInput, load_bound_channel_recent_context,

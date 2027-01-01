@@ -10,7 +10,7 @@ fn m1_hold_release_window_preserves_input_until_settlement() {
         .build()
         .unwrap()
         .block_on(async {
-            let shared = super::super::make_shared_data_for_tests();
+            let shared = super::super::discord_fixture::make_shared_data_for_tests();
             let channel = ChannelId::new(5_340_114);
             let transition = shared
                 .session_transition_locks
@@ -77,7 +77,7 @@ fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
         .build()
         .unwrap()
         .block_on(async {
-            let shared = super::super::make_shared_data_for_tests();
+            let shared = super::super::discord_fixture::make_shared_data_for_tests();
             let channel = ChannelId::new(5_340_113);
             let _screen = crate::config::session_hosts::screen_test_support::Screen::new([(
                 channel.get(),
@@ -163,7 +163,7 @@ fn m2_natural_a_then_b_late_settlement_preserves_b() {
         .build()
         .unwrap()
         .block_on(async {
-            let shared = super::super::make_shared_data_for_tests();
+            let shared = super::super::discord_fixture::make_shared_data_for_tests();
             let channel = ChannelId::new(5_340_116);
             let _screen = crate::config::session_hosts::screen_test_support::Screen::new([(
                 channel.get(),
@@ -265,7 +265,7 @@ fn reserve_agy(root: &std::path::Path, channel: ChannelId, id: u64, nonce: uuid:
 #[tokio::test]
 async fn recorded_acp_turn_is_captured_from_its_own_delivery_record() {
     let root = crate::config::runtime_root().unwrap();
-    let mut shared = super::super::make_shared_data_for_tests();
+    let mut shared = super::super::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
     shared.settings.write().await.provider = ProviderKind::Antigravity;
     for (channel, matches) in [(8_339_001, false), (8_339_002, true)] {
@@ -303,7 +303,7 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
         ProviderKind::Antigravity,
     ] {
         for (message, real) in [(940_000_000_000_191_u64, true), (191, false)] {
-            let mut shared = super::super::make_shared_data_for_tests();
+            let mut shared = super::super::discord_fixture::make_shared_data_for_tests();
             Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
             shared.settings.write().await.provider = provider.clone();
             let channel = ChannelId::new(
@@ -424,7 +424,7 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
 async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
     use super::super::turn_completion_events::subscribe_turn_completion_events;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within, recv_within};
-    let shared = super::super::make_shared_data_for_tests();
+    let shared = super::super::discord_fixture::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let (a, b) = (ChannelId::new(9_054_100), ChannelId::new(9_054_200));
     let _screen = crate::config::session_hosts::screen_test_support::Screen::new([
@@ -486,7 +486,7 @@ async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
 
 #[tokio::test]
 async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
-    let shared = super::super::make_shared_data_for_tests();
+    let shared = super::super::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(10_184_002);
     let _screen =
         crate::config::session_hosts::screen_test_support::Screen::new([(channel.get(), "claude")]);
@@ -518,7 +518,7 @@ async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
 #[tokio::test]
 async fn settling_a_turn_of_a_purged_channel_leaves_no_mailbox_behind() {
     use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
-    let shared = super::super::make_shared_data_for_tests();
+    let shared = super::super::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(10_184_003);
     let _screen =
         crate::config::session_hosts::screen_test_support::Screen::new([(channel.get(), "claude")]);
@@ -622,7 +622,7 @@ mod external_adoption {
     }
 
     struct Fixture {
-        _rest: crate::services::chat::outbound::test_rest::Guard,
+        _rest: crate::services::chat::state::test_rest::Guard,
         _root: crate::config::TestRuntimeRootGuard,
         _hosts: crate::config::session_hosts::ForcedSessionHosts,
         db: TestPostgresDb,
@@ -662,7 +662,7 @@ mod external_adoption {
             let parent = json!({"id": PARENT.to_string(), "guild_id": "1", "type": 0, "name": "ops",
             "position": 0, "permission_overwrites": []});
             let place = Place {
-                shared: crate::services::chat::make_shared_data_for_tests(),
+                shared: crate::services::chat::discord_fixture::make_shared_data_for_tests(),
                 io: crate::services::chat::outbound::channel::turn_io(&http),
                 parent: channel_info(&serde_json::from_value(parent).unwrap()),
                 thread: ChannelId::new(THREAD),
@@ -671,7 +671,7 @@ mod external_adoption {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
             Self {
-                _rest: crate::services::chat::outbound::test_rest::install(http),
+                _rest: crate::services::chat::state::test_rest::install(http),
                 _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &[]),
                 db,
                 pool,
@@ -913,9 +913,10 @@ mod external_adoption {
             }
             let plan =
                 Plan::sealed_answer_for_test(&f.cwd, lease, uuid::Uuid::new_v4(), "last reply");
-            let mut restarted = crate::services::chat::make_shared_data_for_tests_with_storage(
-                Some(f.pool.clone()),
-            );
+            let mut restarted =
+                crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                    Some(f.pool.clone()),
+                );
             Arc::get_mut(&mut restarted).unwrap().provider = provider.clone();
             if deleted {
                 let token = crate::services::provider::CancelToken::from_persisted_turn_nonce(
@@ -1031,7 +1032,7 @@ mod external_adoption {
         mailbox
             .finish_turn(shared.queue_persistence_context(&provider))
             .await;
-        let restarted = crate::services::chat::make_shared_data_for_tests();
+        let restarted = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let pool = f.pool.clone();
         let restarted_provider = provider.clone();
         tokio::spawn(async move {

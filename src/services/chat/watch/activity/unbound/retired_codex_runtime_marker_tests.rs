@@ -35,7 +35,7 @@ impl RetiredCodex {
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
         let mut rig = Rig::with_live_guard_on(
-            crate::services::chat::make_shared_data_for_tests_with_storage,
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage,
             id,
             true,
             false,
@@ -412,7 +412,7 @@ async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
     shared.provider = ProviderKind::Codex;
     shared.owner_wake = chat::SharedData::wake_owner_drive;
     shared.http.cached_bot_token.set("fixture".into()).unwrap();
-    let (_, _http) = chat::outbound::test_rest::recording_mock(900, id).await;
+    let (_, _http) = crate::services::chat::state::test_rest::recording_mock(900, id).await;
     let _generation = chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
     shared.settings.write().await.provider = ProviderKind::Codex;
     shared

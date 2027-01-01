@@ -167,7 +167,7 @@ fn clear_root_replaced_retires_without_close_pg() {
         .unwrap();
     runtime.block_on(async {
         let (db, pool) = crate::services::chat::host_defer_gate::tests::postgres().await;
-        let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let provider = crate::domain::provider::ProviderKind::Claude;
         let channel = ChannelId::new(RESTORED_CHANNEL);
         crate::services::chat::host_defer_gate::tests::map_channel(&shared, channel, "p11-clear").await;

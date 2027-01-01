@@ -1,4 +1,4 @@
-use super::super::{ChannelId, Duration, ProviderKind, SharedData};
+use crate::services::chat::{ChannelId, Duration, ProviderKind, SharedData};
 
 pub async fn standby_channel_owned(
     shared: &SharedData,

@@ -37,7 +37,7 @@ async fn sweep(
         .unwrap();
     let restart = &fx.shared.restart.reconcile_done;
     restart.store(false, std::sync::atomic::Ordering::SeqCst);
-    let rest = crate::services::chat::outbound::test_rest::recording_mock;
+    let rest = crate::services::chat::state::test_rest::recording_mock;
     let (log, _rest) = rest(7_800_100, channel_id.get()).await;
     let history = std::iter::once(own_reply(channel_id, checkpoint)).chain(seen);
     let api = StrictApi::new(&fx.shared).with_history(channel_id, history.collect());
@@ -182,7 +182,7 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
         queue(&shared, &ProviderKind::Claude, legacy, new).await;
     }));
     let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
-    deps.boot = Some(chat::connect::register_candidates);
+    deps.boot = Some(chat::recovery::boot::queued::register_candidates);
     run_catch_up_sweep(deps).await;
     let state = snapshot(&fx, channel).await;
     set_owner_wake_for_tests(channel, previous);
@@ -316,8 +316,8 @@ async fn recovered_delivery_ids(
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() {
-    use chat::connect::{register_candidates, restore_queued_work};
     use chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use chat::recovery::boot::queued::{register_candidates, restore_queued_work};
     use chat::shared_state::RestartWork;
     use tokio::sync::oneshot;
 
@@ -351,8 +351,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
             "channels":{"claude":{"id":recent.to_string()}}}]),
     );
 
-    let (_rest_log, _rest) =
-        chat::outbound::test_rest::recording_mock(7_800_200, active.get()).await;
+    let (_rest_log, _rest) = chat::state::test_rest::recording_mock(7_800_200, active.get()).await;
     let (active_hook, mut active_deliveries, active_history_owner) =
         recording_boot_delivery(&fx.shared, active);
     let (slow_hook, mut slow_deliveries, _) = recording_boot_delivery(&fx.shared, slow);
@@ -515,13 +514,13 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
 #[tokio::test(flavor = "current_thread")]
 async fn provider_switch_delivers_live_and_recovered_input_once_without_replaying_previous_input() {
     use super::super::scanner_progress_tests::gateway;
-    use chat::connect::{register_candidates, restore_queued_work};
+    use chat::recovery::boot::queued::{register_candidates, restore_queued_work};
     use chat::status::HostedReadyChannel;
 
     let mut fx = Fixture::new().await;
     let channel = ChannelId::new(id(1, 3600).get());
     let (first, reply, live) = (id(2, 120), id(3, 90), id(4, 30));
-    let (_log, _rest) = chat::outbound::test_rest::recording_mock(7_800_401, channel.get()).await;
+    let (_log, _rest) = chat::state::test_rest::recording_mock(7_800_401, channel.get()).await;
     for (provider, expected) in [(ProviderKind::Claude, first), (ProviderKind::Codex, live)] {
         let _generation =
             chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
@@ -581,8 +580,8 @@ async fn provider_switch_delivers_live_and_recovered_input_once_without_replayin
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahead_of_it() {
-    use chat::connect::{register_candidates, restore_queued_work};
     use chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use chat::recovery::boot::queued::{register_candidates, restore_queued_work};
     use chat::runtime_store::allocate_and_publish_process_generation_for_tests as boot;
     use chat::status::HostedReadyChannel;
 
@@ -617,7 +616,7 @@ async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahea
         .reconcile_done
         .store(false, Ordering::Release);
     fx.seed_checkpoint(thread, checkpoint);
-    let (_log, _rest) = chat::outbound::test_rest::recording_mock(7_800_400, thread.get()).await;
+    let (_log, _rest) = chat::state::test_rest::recording_mock(7_800_400, thread.get()).await;
     let (_hook, mut deliveries, _) = recording_boot_delivery(&fx.shared, thread);
     let sent = [first, unsaved, later].map(|message| human(thread, message));
     let history = std::iter::once(own_reply(thread, checkpoint)).chain(sent);
@@ -714,7 +713,7 @@ async fn boot_native_owner_without_inflight_file_releases_history_before_idle() 
             }),
         ));
         let mut deps = CatchUpDeps::new(&api, &fx.shared, &provider);
-        deps.boot = Some(chat::connect::register_candidates);
+        deps.boot = Some(chat::recovery::boot::queued::register_candidates);
         run_catch_up_sweep(deps).await;
         let mut order: Vec<_> = api.fetch_log().into_iter().map(|entry| entry.0).collect();
         order.dedup();
@@ -814,7 +813,7 @@ async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoti
         }
     }))));
     let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&clock);
-    deps.boot = Some(chat::connect::register_candidates);
+    deps.boot = Some(chat::recovery::boot::queued::register_candidates);
     run_catch_up_sweep(deps).await;
     let mut seen = std::collections::HashSet::new();
     let order: Vec<_> = api
@@ -867,7 +866,7 @@ async fn boot_runs_a_new_threads_missed_input_before_reading_unproven_channels()
         .v2_adopt(path, format!("claude/{}", fx.shared.token_hash))
         .await
         .unwrap();
-    let (rest, _rest) = chat::outbound::test_rest::recording_mock(7_800_300, thread.get()).await;
+    let (rest, _rest) = chat::state::test_rest::recording_mock(7_800_300, thread.get()).await;
     let (_hook, mut deliveries, _) = recording_boot_delivery(&fx.shared, thread);
     let (returned, deliveries_after) = tokio::sync::oneshot::channel();
     let shared = fx.shared.clone();
@@ -895,7 +894,7 @@ async fn boot_runs_a_new_threads_missed_input_before_reading_unproven_channels()
         &gateway(&[], &[(thread, Some(missed))]),
         &fx.shared,
         &fx.provider,
-        chat::connect::register_candidates,
+        chat::recovery::boot::queued::register_candidates,
         &api,
         std::future::ready(()),
     )

@@ -97,7 +97,7 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
                     .unwrap()
                     .http
                     .clone();
-                crate::services::chat::connect::restore_queued_work(
+                crate::services::chat::recovery::boot::queued::restore_queued_work(
                     &f.shared,
                     &ProviderKind::Claude,
                 )

@@ -87,8 +87,8 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
             None
         }
     })).await;
-    let shared = crate::services::chat::make_shared_data_for_tests();
-    let _rest = crate::services::chat::outbound::test_rest::install(mock.http.clone());
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+    let _rest = crate::services::chat::state::test_rest::install(mock.http.clone());
     let drain_notices = || drain(&pool, &handle, "claude", CHANNEL, Some(&shared));
     assert_eq!(drain_notices().await.unwrap(), 1);
     let posted = posts(&pool, CHANNEL).await;

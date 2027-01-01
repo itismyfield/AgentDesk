@@ -41,7 +41,7 @@ pub struct GatewayHost {
     boot: Option<TuiOConfig>,
 }
 
-pub(super) use super::instance::local_id;
+pub(super) use crate::services::chat::recovery::boot::instance::local_id;
 
 #[cfg(any(test, feature = "test-support"))]
 async fn rest_port(http: Arc<serenity::Http>) -> u64 {
@@ -73,7 +73,7 @@ impl GatewayHost {
         let agent_node = crate::services::cluster::agent_execution_node::for_channel(pool, &id)
             .await
             .map_err(|error| format!("agent node: {error}"))?;
-        let node_override = super::super::actions::node::channel_node_override(
+        let node_override = super::super::actions::node_choice::channel_node_override(
             pool,
             &self.shared.provider,
             ChannelId::new(channel),
@@ -313,7 +313,7 @@ impl HostIo for GatewayHost {
             let agent_node = agent_node
                 .await
                 .map_err(|error| format!("agent node: {error}"))?;
-            let node_override = super::super::actions::node::channel_node_override(
+            let node_override = super::super::actions::node_choice::channel_node_override(
                 &pool,
                 &shared.provider,
                 ChannelId::new(channel),
@@ -597,7 +597,9 @@ pub mod fence_tests {
         .await
         .unwrap();
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         let host = GatewayHost {
             shared,
             alarms: Arc::new(AlarmRouter::for_process(None, None)),
@@ -670,7 +672,7 @@ mod legacy_busy_tests {
 
     #[tokio::test]
     async fn legacy_busy_counts_input_the_v2_owner_holds() {
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let gateway = GatewayHost {
             shared: Arc::clone(&shared),
             alarms: Arc::new(AlarmRouter::for_process(None, None)),
@@ -718,8 +720,8 @@ pub(in crate::services::chat) fn spawn_execution(
     drop(host::keep_stoppable(started));
 }
 
-pub use super::owner_execution::execution_candidates;
-use super::owner_execution::gateway_candidates;
+pub use crate::services::chat::recovery::boot::owner_execution::execution_candidates;
+use crate::services::chat::recovery::boot::owner_execution::gateway_candidates;
 
 pub(in crate::services::chat) async fn resume_gateway(
     shared: &Arc<SharedData>,
