@@ -90,71 +90,55 @@ pub(super) struct Requester {
     pub reused: Option<ThreadWorker>,
 }
 
-static RELATIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"^\s*(?:보[낸낼]|받[은을]|드[린릴]|[온올준줄]|보내는|받는|주는|오는)\s+")
-        .unwrap()
-});
-static CLAUSE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r#"한테|에게|께|더러|보고\s|이라고|라고|[,.!?？"'“”‘’\n]"#).unwrap()
-});
-
-fn nested_recipients(text: &str) -> bool {
-    let mut previous = "";
-    for hit in CLAUSE.find_iter(text) {
-        let rest = &text[hit.end()..];
-        let marker = hit.as_str().trim();
-        match marker {
-            "보고" => {
-                if !previous.is_empty() && CLAUSE.find(rest).is_some_and(|m| m.as_str() == "라고")
-                {
-                    return true;
-                }
-                previous = marker;
-            }
-            "한테" | "에게" | "께" | "더러" if !RELATIVE.is_match(rest) => {
-                if previous == marker {
-                    return true;
-                }
-                previous = marker;
-            }
-            _ => previous = "",
-        }
-    }
-    false
-}
-
-fn addressed(text: &str, name: &str, alias: bool) -> Option<String> {
-    let key: String = name
-        .chars()
+fn letters(text: &str) -> String {
+    text.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
-        .collect();
+        .collect()
+}
+
+fn names_agent(text: &str, name: &str, alias: bool, before: &str, after: &str) -> bool {
+    let key = letters(name);
     if key.is_empty() || !alias && key.chars().count() == 1 {
-        return None;
+        return false;
     }
     let spoken = key
         .chars()
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(r"[\s_-]*");
-    let pattern = regex::Regex::new(&format!(
-        r"(?i)(?:^\s*{spoken}(?:님|씨|야|아)?\s*[.,!?]|(?:^|[^\pL\pN]){spoken}\s*(?:님|씨)?(?:(한테|에게|께|더러|보고)|\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)))"
-    )).ok()?;
-    pattern
-        .captures_iter(text)
-        .any(|hit| {
-            let Some(particle) = hit.get(1) else {
-                return true;
-            };
-            let rest = &text[particle.end()..];
-            if particle.as_str() == "보고" {
-                rest.starts_with(char::is_whitespace)
-                    && CLAUSE.find(rest).is_some_and(|m| m.as_str() == "라고")
-            } else {
-                !RELATIVE.is_match(rest)
-            }
-        })
-        .then_some(key)
+    regex::Regex::new(&format!("(?i){before}{spoken}{after}"))
+        .is_ok_and(|pattern| pattern.is_match(text))
+}
+
+fn directly_assigned(text: &str, name: &str, alias: bool) -> bool {
+    names_agent(
+        text,
+        name,
+        alias,
+        r"^\s*",
+        r"(?:\s*(?:님|씨))?\s*(?:한테|에게|께)?\s*(?:맡겨|시켜|물어봐)(?:\s*(?:줘|줄래|주세요))?[\s.!?]*$",
+    )
+}
+
+fn hands_over(text: &str) -> bool {
+    regex::Regex::new(r"한테|에게|더러|맡겨|시켜|물어봐|라고\s*해")
+        .is_ok_and(|pattern| pattern.is_match(text))
+}
+
+fn names(id: &str, fields: &[String], row: &sqlx::postgres::PgRow) -> Vec<(String, bool)> {
+    use sqlx::Row;
+    std::iter::once(id)
+        .chain(row.try_get::<&str, _>("name_ko").ok())
+        .chain(row.try_get::<&str, _>("name").ok())
+        .map(|name| (name.to_owned(), false))
+        .chain(
+            fields
+                .iter()
+                .filter_map(|field| field.strip_prefix("호칭:"))
+                .map(|alias| (alias.to_owned(), true)),
+        )
+        .collect()
 }
 
 fn domains(fields: &[String]) -> impl Iterator<Item = &str> {
@@ -199,8 +183,20 @@ pub(super) async fn pick_agent(
         let elapsed_ms = started.elapsed().as_millis();
         tracing::info!(%reason, %http_status, elapsed_ms, "handoff selection");
     };
+    let spoken =
+        |name: &str, alias| names_agent(&input_text, name, alias, r"(?:^|[^\p{L}\p{N}])", "");
+    let addressed = hands_over(&input_text)
+        || candidates.iter().any(|(id, fields, row)| {
+            names(id, fields, row)
+                .iter()
+                .any(|(name, alias)| spoken(name, *alias))
+        });
+    let unlisted = || ok(json!({"ok":false,"reason":"unlisted"}));
     let undecided = |reason: &str, status| {
         record(reason, status);
+        if addressed {
+            return unlisted();
+        }
         let peers: Vec<_> = candidates
             .iter()
             .map(|(id, keywords, row)| {
@@ -216,34 +212,13 @@ pub(super) async fn pick_agent(
     if masked_text(&input_text) != input_text {
         return Err(undecided("masked", None));
     }
-    let nested = nested_recipients(&input_text);
-    let direct = if nested {
-        &[][..]
-    } else {
-        candidates.as_slice()
-    };
-    let mut hits = Vec::new();
-    for (id, fields, row) in direct {
-        let names = std::iter::once(*id)
-            .chain(row.try_get::<&str, _>("name_ko").ok())
-            .chain(row.try_get::<&str, _>("name").ok())
-            .map(|name| (name, false));
-        let aliases = fields
+    let mut assigned = candidates.iter().filter(|(id, fields, row)| {
+        names(id, fields, row)
             .iter()
-            .filter_map(|field| field.strip_prefix("호칭:").map(|alias| (alias, true)));
-        for (name, alias) in names.chain(aliases) {
-            if let Some(key) = addressed(&input_text, name, alias) {
-                hits.push((*id, key));
-            }
-        }
-    }
-    let mut named = hits.iter().filter(|(_, key)| {
-        !hits
-            .iter()
-            .any(|(_, other)| other != key && other.contains(key.as_str()))
+            .any(|(name, alias)| directly_assigned(&input_text, name, *alias))
     });
-    if let Some((id, _)) = named.next() {
-        if named.any(|(other, _)| other != id) {
+    if let Some((id, _, _)) = assigned.next() {
+        if assigned.next().is_some() {
             record("ambiguous", None);
             return Err(ok(json!({"ok":false,"reason":"unlisted","ambiguous":true})));
         }
@@ -252,18 +227,20 @@ pub(super) async fn pick_agent(
     }
     let gate = installed().ok_or_else(|| undecided(OffReason::NotInstalled.as_str(), None))?;
     let mut options = vec![
-        ("none".into(), "특정 담당의 일이 아니거나 애매함".into()),
+        ("none".into(), "누구에게 맡기라는 말이 없고 특정 담당의 일이 아니거나 애매함. 남에게 맡기지 말라거나 네가 직접 하라는 말, 호칭이 글을 주고받는 상대나 들여다볼 자료로만 나온 말은 분야가 맞아도 여기다".into()),
         (
             "unlisted".into(),
-            "목록에 없는 이름을 불러 일을 시킴. 내용에 등장한 사람은 제외".into(),
+            "목록에 없는 이름을 불러 일을 시키거나, 이름 없이 다른 담당이나 다른 사람에게 맡기라고만 함. 내용에 등장한 사람은 제외".into(),
         ),
     ];
-    for (index, (_, fields, _)) in candidates.iter().enumerate() {
-        let keywords = if nested {
-            fields.join(", ")
-        } else {
-            domains(fields).collect::<Vec<_>>().join(", ")
-        };
+    for (index, (id, fields, row)) in candidates.iter().enumerate() {
+        let keywords = names(id, fields, row)
+            .iter()
+            .filter(|(name, alias)| !alias && spoken(name, false))
+            .map(|(name, _)| format!("호칭:{name}"))
+            .chain(fields.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(", ");
         let description = if keywords.is_empty() {
             "분야 미지정".into()
         } else {
@@ -273,10 +250,10 @@ pub(super) async fn pick_agent(
     }
     let request = DecisionRequest {
         scope: Scope { feature: Feature::Api },
-        template_version: "handoff-v1".into(),
-        input_text,
+        template_version: "handoff-v2".into(),
+        input_text: input_text.clone(),
         question: Question::Choice {
-            instructions: "호칭: 뒤는 담당 이름이다. 편지 수신자나 보는 대상은 제외하고 일을 맡긴 호칭이면 분야와 관계없이 그 담당을 고른다. 부른 이름이 목록에 없거나 여러 담당의 호칭이면 unlisted. 이름을 부르지 않으면 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
+            instructions: "호칭: 뒤는 담당 이름이다. 호칭이 나왔다고 모두 담당은 아니다. «누구한테 해 줘, 누구보고 하라고 해»처럼 일을 맡긴 호칭이면 분야와 관계없이 그 담당을 고른다. 편지를 주고받는 상대와 «무엇 보고 해 줘»의 무엇은 일을 맡은 담당이 아니라 글의 상대와 들여다볼 자료다. 할 일 없이 «누구더러 언제라고 해»처럼 말만 전하라고 한 상대도 담당이 아니다. 부른 이름이 목록에 없거나 여러 담당의 호칭이면 unlisted. 이름 없이 다른 담당이나 다른 사람에게 맡기라고만 해도 unlisted. 맡기지 말라거나 직접 하라는 말, 말만 전하라는 말, 호칭이 상대나 자료로만 나온 말은 분야가 맞아도 none. 호칭도 맡기라는 말도 없으면 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
             options,
         },
     };
@@ -295,23 +272,27 @@ pub(super) async fn pick_agent(
         }) => (id, probabilities),
         _ => return Err(invalid()),
     };
-    match id.as_str() {
+    let picked = match id.as_str() {
         "unlisted" => {
             record("unlisted", status);
-            Err(ok(json!({"ok":false,"reason":"unlisted"})))
+            return Err(unlisted());
         }
-        "none" => Ok(from.into()),
-        _ if probabilities[&id] <= 0.6 => {
-            record("below_threshold", status);
-            Ok(from.into())
-        }
+        "none" => from,
         _ => id
             .parse::<usize>()
             .ok()
             .and_then(|index| candidates.get(index))
-            .map(|(id, _, _)| (*id).to_owned())
-            .ok_or_else(invalid),
+            .map(|(id, _, _)| *id)
+            .ok_or_else(invalid)?,
+    };
+    if probabilities[&id] > 0.6 {
+        return Ok(picked.to_owned());
     }
+    record("below_threshold", status);
+    if addressed || probabilities["unlisted"] >= 0.2 {
+        return Err(unlisted());
+    }
+    Ok(from.into())
 }
 
 fn unavailable() -> Reply {
