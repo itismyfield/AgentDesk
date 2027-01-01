@@ -33,7 +33,7 @@ pub async fn mailbox_try_start_turn_behind_queue(
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
 ) -> bool {
     let claim = match front {
-        Some(front) => AdmissionClaim::Owner(front),
+        Some(front) => AdmissionClaim::Owner(Box::new(front)),
         None => {
             AdmissionClaim::Kinded(ActiveTurnKind::UserOrAgent, TurnAdmissionOrder::BehindQueue)
         }
@@ -53,7 +53,7 @@ pub async fn mailbox_try_start_turn_behind_queue(
 #[derive(Clone)]
 enum AdmissionClaim {
     Kinded(ActiveTurnKind, TurnAdmissionOrder),
-    Owner(crate::services::turn_orchestrator::OwnerFront),
+    Owner(Box<crate::services::turn_orchestrator::OwnerFront>),
 }
 
 async fn mailbox_try_start_turn_ordered(
@@ -77,7 +77,7 @@ async fn mailbox_try_start_turn_ordered(
                 AdmissionClaim::Owner(front) => {
                     let claimant = (cancel_token, request_owner);
                     mailbox
-                        .try_start_owner_front(claimant, front, persistence)
+                        .try_start_owner_front(claimant, *front, persistence)
                         .await
                 }
                 AdmissionClaim::Kinded(turn_kind, admission_order) => {
