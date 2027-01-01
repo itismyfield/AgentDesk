@@ -338,7 +338,12 @@ mod tests {
         assert_eq!(final_row.pause_reason.as_deref(), Some("expired"));
         assert_eq!(final_row.next_due_at, None);
         assert_eq!(final_row.checkpoint, None);
-        assert!(!store.resume_routine(&live.id, None).await.unwrap());
+        assert!(
+            !store
+                .resume_routine(&live.id, None, Default::default())
+                .await
+                .unwrap()
+        );
         let runs = store.list_runs(&live.id, 5).await.unwrap();
         assert_eq!(runs[0].status, "skipped");
         assert_eq!(runs[0].result_json.as_ref().unwrap()["reason"], "expired");

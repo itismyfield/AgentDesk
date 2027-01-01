@@ -157,14 +157,13 @@ fn hosted_resume_rejects_eight_day_id_and_skips_to_six_day_source() {
             key: owner.logical_key.clone(),
             provider: ProviderKind::Claude,
             channel: ChannelId::new(channel),
-            endpoint_key: "hosted.default".into(),
-            execution_node: owner.owner_node.clone(),
+            placement: Some(("hosted.default".into(), owner.owner_node.clone())),
             current_cwd: Some(cwd.display().to_string()),
             current_session: Some(live.clone()),
             requested_id,
             requested_cwd: Some(cwd.display().to_string()),
         };
-        find_resume_target(request, current.clone(), (0, None), None, None)
+        find_resume_target(request, current.clone(), (0, None), None, None, None)
             .map(|target| target.source.session_id)
     };
     assert_eq!(select(Some(recent.clone())).unwrap(), recent);

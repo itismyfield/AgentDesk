@@ -506,7 +506,7 @@ async fn routine_card_terminal(
     state: &Value,
 ) -> anyhow::Result<Option<Value>> {
     use crate::services::routines::discord_log::{failure_reason, resume_guidance};
-    type RoutineRunRow = (String, bool, Option<i64>, i64, Option<String>, bool);
+    type RoutineRunRow = (String, bool, Option<i64>, i64, Option<String>, bool, bool);
 
     let Some(channel) = state["channel"].as_u64() else {
         return Ok(None);
@@ -546,18 +546,20 @@ async fn routine_card_terminal(
           ELSE rr.next_retry_at IS NOT NULL END,
           CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN FLOOR(EXTRACT(EPOCH FROM r.updated_at))::bigint END,
           FLOOR(EXTRACT(EPOCH FROM COALESCE(rr.finished_at, rr.updated_at)))::bigint, rr.error,
-          r.schedule IS NOT NULL
+          r.schedule IS NOT NULL, COALESCE(r.requester_channel_id=$3 AND r.requester_agent_id=r.agent_id
+            AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()), false)
          FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
          WHERE rr.id=$1 OR (rr.routine_id=(SELECT routine_id FROM routine_runs WHERE id=$1)
             AND rr.run_spec->>'input_origin'=$2) ORDER BY rr.started_at DESC LIMIT 1",
     )
     .bind(state["run_id"].as_str())
     .bind(origin)
+    .bind(channel.to_string())
     .fetch_optional(pool)
     .await?;
     Ok(match run {
         Some((status, false, _, done, ..)) if status == "cancelled" => Some(cancelled(done)),
-        Some((status, false, paused_at, done, error, scheduled))
+        Some((status, false, paused_at, done, error, scheduled, in_channel))
             if matches!(status.as_str(), "failed" | "interrupted" | "skipped") =>
         {
             let failure =
@@ -565,14 +567,18 @@ async fn routine_card_terminal(
             let reason = if let Some(paused_at) = paused_at {
                 let seconds = crate::config::snapshot()
                     .map_or(0, |config| config.routines.failure_pause_auto_resume_secs);
-                let guide = resume_guidance(scheduled);
+                let guide = if in_channel {
+                    format!(" {}", resume_guidance(scheduled))
+                } else {
+                    String::new()
+                };
                 let auto = if seconds > 0 && scheduled {
                     let at = paused_at.saturating_add_unsigned(seconds);
                     format!(" <t:{at}:F> 이후에는 자동으로 켜져요.")
                 } else {
                     String::new()
                 };
-                format!("{failure}\n예약 작업이 멈췄어요. {guide}{auto}")
+                format!("{failure}\n예약 작업이 멈췄어요.{guide}{auto}")
             } else if status == "interrupted" {
                 "중간에 끊김".to_owned()
             } else {
