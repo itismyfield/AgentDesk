@@ -647,6 +647,7 @@ mod subagent_card_regressions {
         let running = card_writes(mock.requests_for(channel));
         assert_eq!(running.len(), 1, "{running:?}");
         assert!(running[0].starts_with("POST") && running[0].contains("진행 중"));
+        assert!(!running[0].contains("스레드 연결"), "{running:?}");
 
         let origin = json!({"kind": "task-notification", "producer": "session-task"});
         let waiting = task_notification(
@@ -784,6 +785,7 @@ mod subagent_card_regressions {
             let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
             let children = parent.path().with_extension("").join("subagents");
             std::fs::create_dir_all(&children).unwrap();
+            std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
             let start = if ended_first {
                 json!({"status":"async_launched","agentId":"child"})
             } else {
@@ -1151,11 +1153,16 @@ mod subagent_card_regressions {
         );
         write!(parent, "{note}").unwrap();
         let since = AT.parse().unwrap();
-        let first = read_events(parent.path(), None, since).unwrap();
+        let first = read_events(parent.path(), None, since, &Default::default()).unwrap();
         assert!(first.start > 0 && first.start <= before && first.next == complete);
         assert!(first.modified.is_none());
         assert!(matches!(&first.events[..], [Event::Start {offset, ..}] if *offset == launched));
-        assert_eq!(read_events(parent.path(), Some(0), since).unwrap().start, 0);
+        assert_eq!(
+            read_events(parent.path(), Some(0), since, &Default::default())
+                .unwrap()
+                .start,
+            0
+        );
 
         let mut tail = Tail::default();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
@@ -1403,6 +1410,9 @@ mod subagent_card_regressions {
         };
         let dir = tempfile::tempdir().unwrap();
         let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+        let children = parent.path().with_extension("").join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
         let since = chrono::Utc::now() - chrono::Duration::seconds(2);
         let launched = since - chrono::Duration::seconds(1);
         append_history(
@@ -1419,7 +1429,7 @@ mod subagent_card_regressions {
         publish(1, "진행 중");
         assert_eq!(store::subagent_cards(&token), [(SOURCE, CARD)]);
         if home == PARENT {
-            let batch = read_events(parent.path(), None, launched).unwrap();
+            let batch = read_events(parent.path(), None, launched, &Default::default()).unwrap();
             let [Event::Start { offset, at, .. }] = &batch.events[..] else {
                 panic!("expected one launch");
             };
@@ -1438,8 +1448,6 @@ mod subagent_card_regressions {
         }
         let restarted_shared = restart_server(shared, SOURCE, parent.path(), CARD);
 
-        let children = parent.path().with_extension("").join("subagents");
-        std::fs::create_dir_all(&children).unwrap();
         std::fs::write(
             children.join("agent-child.jsonl"),
             format!(
@@ -1449,7 +1457,7 @@ mod subagent_card_regressions {
             ),
         )
         .unwrap();
-        let fresh = read_events(parent.path(), None, since).unwrap();
+        let fresh = read_events(parent.path(), None, since, &Default::default()).unwrap();
         assert!(fresh.events.is_empty());
         let mut other_bot = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut other_bot)
@@ -1491,7 +1499,7 @@ mod subagent_card_regressions {
             std::fs::copy(parent.path(), &copy).unwrap();
             std::fs::rename(&copy, parent.path()).unwrap();
         }
-        let fresh = read_events(parent.path(), None, since).unwrap();
+        let fresh = read_events(parent.path(), None, since, &Default::default()).unwrap();
         assert!(matches!(
             &fresh.events[..],
             [Event::End { success: true, .. }]

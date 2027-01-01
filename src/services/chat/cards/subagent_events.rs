@@ -6,6 +6,7 @@ use crate::services::claude_tui::transcript_tail::find_last_complete_line;
 use adk_runtime::services::tui_task_card;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -33,12 +34,16 @@ pub enum Event {
         summary: Option<SubagentSummary>,
     },
     Lost {
-        agent: Option<String>,
+        tool: String,
     },
 }
 
+pub type Runs = HashMap<String, u64>;
+pub const CARD_LIFETIME: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
 pub struct Batch {
     pub events: Vec<Event>,
+    pub runs: Runs,
     pub start: u64,
     pub next: u64,
     pub modified: Option<SystemTime>,
@@ -54,10 +59,11 @@ pub fn read_events(
     path: &Path,
     offset: Option<u64>,
     since: DateTime<Utc>,
+    runs: &Runs,
 ) -> std::io::Result<Batch> {
     const BATCH_BYTES: u64 = 262_144;
     if let Some(dir) = relay_dir(path) {
-        return read_relay(path, dir, offset, since);
+        return read_relay(path, dir, offset, since, runs.clone());
     }
     let mut file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
@@ -94,13 +100,14 @@ pub fn read_events(
     })?;
     Ok(Batch {
         events,
+        runs: Runs::default(),
         start,
         next,
         modified: (next == len).then(|| metadata.modified().ok()).flatten(),
     })
 }
 
-fn relay_dir(path: &Path) -> Option<&Path> {
+pub fn relay_dir(path: &Path) -> Option<&Path> {
     path.parent()
         .filter(|_| path.file_name().is_some_and(|name| name == relay::LOG))
 }
@@ -110,16 +117,18 @@ fn read_relay(
     dir: &Path,
     offset: Option<u64>,
     since: DateTime<Utc>,
+    mut runs: Runs,
 ) -> std::io::Result<Batch> {
     let metadata = std::fs::metadata(path)?;
     let mut log = relay::Prefix::at(dir, offset.unwrap_or_default())?;
     let (start, end) = (log.position(), log.durable_end()?);
     let mut events = Vec::new();
     while let Some(entry) = log.next_until(end)? {
-        events.extend(relay_event(&entry, since));
+        relay_event(&entry, since, &mut runs, &mut events);
     }
     Ok(Batch {
         events,
+        runs,
         start,
         next: end,
         modified: (end == metadata.len())
@@ -128,11 +137,21 @@ fn read_relay(
     })
 }
 
-fn relay_event(entry: &relay::Entry, since: DateTime<Utc>) -> Option<Event> {
+fn relay_event(
+    entry: &relay::Entry,
+    since: DateTime<Utc>,
+    runs: &mut Runs,
+    events: &mut Vec<Event>,
+) -> Option<()> {
+    let run = |agent: &str, start: u64| format!("{agent}@{start}");
     let raw = match &entry.record {
         relay::Record::Inbound { raw, .. } => raw,
         relay::Record::Exit { .. } | relay::Record::Seal => {
-            return Some(Event::Lost { agent: None });
+            for (agent, start) in runs.drain() {
+                let tool = run(&agent, start);
+                close_run(events, since, &tool, Event::Lost { tool: tool.clone() });
+            }
+            return None;
         }
         _ => return None,
     };
@@ -145,31 +164,52 @@ fn relay_event(entry: &relay::Entry, since: DateTime<Utc>) -> Option<Event> {
     }
     let agent = update["sessionId"].as_str()?.to_owned();
     let at = DateTime::from_timestamp_millis(entry.observed_ms?)?;
-    let offset = entry.span.start;
     let state = &update["state"];
-    match (state["state"].as_str()?, state["stopReason"].as_str()) {
-        ("running" | "requires_action", _) => (at >= since).then(|| Event::Start {
-            tool: format!("{agent}@{offset}"),
-            agent,
-            description: None,
-            native: None,
-            offset,
-            resumed: false,
-            at,
-        }),
-        ("idle", Some(reason @ ("end_turn" | "error" | "cancelled"))) => Some(Event::End {
-            tool: None,
+    let (state, reason) = (state["state"].as_str()?, state["stopReason"].as_str());
+    if matches!(state, "running" | "requires_action") {
+        let offset = entry.span.start;
+        if !runs.contains_key(&agent) {
+            runs.insert(agent.clone(), offset);
+            if at >= since - CARD_LIFETIME {
+                events.push(Event::Start {
+                    tool: run(&agent, offset),
+                    agent,
+                    description: None,
+                    native: None,
+                    offset,
+                    resumed: false,
+                    at,
+                });
+            }
+        }
+        return Some(());
+    }
+    if !matches!(state, "idle" | "unknown") {
+        return None;
+    }
+    let tool = run(&agent, runs.remove(&agent)?);
+    let event = match reason.filter(|_| state == "idle") {
+        Some(reason @ ("end_turn" | "error" | "cancelled")) => Event::End {
+            tool: Some(tool.clone()),
             agent: Some(agent),
-            notice_uuid: Some(offset.to_string()),
+            notice_uuid: None,
             at,
             success: reason == "end_turn",
             stopped: reason == "cancelled",
             waiting: false,
             summary: None,
-        }),
-        ("idle" | "unknown", _) => Some(Event::Lost { agent: Some(agent) }),
-        _ => None,
-    }
+        },
+        _ => Event::Lost { tool: tool.clone() },
+    };
+    close_run(events, since, &tool, event);
+    Some(())
+}
+
+fn close_run(events: &mut Vec<Event>, since: DateTime<Utc>, run: &str, end: Event) {
+    events.retain(
+        |event| !matches!(event, Event::Start { tool, at, .. } if tool == run && *at < since),
+    );
+    events.push(end);
 }
 
 pub fn native_session(log: &Path) -> std::io::Result<Option<(String, PathBuf)>> {
@@ -207,10 +247,11 @@ pub fn recorded_launch(
     if let Some(dir) = relay_dir(path) {
         let mut log = relay::Prefix::at(dir, offset)?;
         let end = log.durable_end()?;
-        let started = log
-            .next_until(end)?
-            .and_then(|entry| relay_event(&entry, launched));
-        return Ok(started.filter(|event| {
+        let mut events = Vec::new();
+        if let Some(entry) = log.next_until(end)? {
+            relay_event(&entry, launched, &mut Runs::default(), &mut events);
+        }
+        return Ok(events.into_iter().find(|event| {
             matches!(event, Event::Start { agent: a, tool: t, .. } if a == agent && t == tool)
         }));
     }

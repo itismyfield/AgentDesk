@@ -342,8 +342,9 @@ pub fn recorded_logs(provider: &str) -> Vec<(u64, std::path::PathBuf)> {
     let entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
     entries
         .iter()
-        .filter_map(|(channel, turns)| Some((*channel, turns.get(provider)?.log.clone())))
-        .filter(|(_, log)| !log.as_os_str().is_empty())
+        .filter_map(|(channel, turns)| Some((*channel, turns.get(provider)?)))
+        .filter(|(_, turn)| turn.owned() && !turn.log.as_os_str().is_empty())
+        .map(|(channel, turn)| (channel, turn.log.clone()))
         .collect()
 }
 
@@ -446,9 +447,12 @@ fn begin_display(
 }
 
 impl TurnDisplay {
+    fn owned(&self) -> bool {
+        self.gateway.has_changed().is_ok() && self.gateway.borrow().epoch() == Some(self.epoch)
+    }
+
     fn valid(&self) -> bool {
-        self.gateway.has_changed().is_ok()
-            && self.gateway.borrow().epoch() == Some(self.epoch)
+        self.owned()
             && (self.log.as_os_str().is_empty() || self.log.is_file())
             && !crate::services::session_host::execution_closing(
                 &self.execution.simple().to_string(),

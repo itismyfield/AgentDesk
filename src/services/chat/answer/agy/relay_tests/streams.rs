@@ -2389,6 +2389,20 @@ async fn codex_subagents_share_the_parent_card_without_repeating_their_output() 
 
 #[tokio::test]
 async fn codex_subagent_keeps_one_timed_card_across_restart() {
+    codex_card_across_restart(false, true).await;
+}
+
+#[tokio::test]
+async fn codex_reused_child_keeps_one_card_across_restart() {
+    codex_card_across_restart(true, true).await;
+}
+
+#[tokio::test]
+async fn codex_subagent_running_at_restart_gets_its_first_card() {
+    codex_card_across_restart(false, false).await;
+}
+
+async fn codex_card_across_restart(reused: bool, observed: bool) {
     use crate::domain::ids::ChannelId;
     use crate::services::chat::subagent_card::Tail;
     use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
@@ -2417,17 +2431,39 @@ async fn codex_subagent_keeps_one_timed_card_across_restart() {
         let child = format!("{THREAD}:subagent:worker");
         let token = Uuid::new_v4().to_string();
         let channel = ChannelId::new(CHANNEL);
-        let began = chrono::Utc::now();
+        let now = || {
+            let at = chrono::Utc::now().timestamp_millis();
+            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at).unwrap()
+        };
+        if reused {
+            for state in [
+                json!({"state":"running"}),
+                json!({"state":"idle","stopReason":"cancelled"}),
+            ] {
+                stream.agent.update(child_state(&child, state)).await;
+            }
+            stream.logged("cancelled\"}}").await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let began = now();
         stream
             .agent
             .update(child_state(&child, json!({"state":"running"})))
             .await;
-        stream.logged("running").await;
-        let mut tail = Tail::for_bot(token.clone());
-        tail.tick(&mock.http, channel, &log, began).await.unwrap();
-        drop(tail);
+        stream.agent.say("second run began").await;
+        stream.logged("second run began").await;
+        if observed {
+            let mut tail = Tail::for_bot(token.clone());
+            tail.tick(&mock.http, channel, &log, began).await.unwrap();
+        }
         tokio::time::sleep(Duration::from_millis(5)).await;
-        let restarted = chrono::Utc::now();
+        let restarted = now();
+        let mut tail = Tail::for_bot(token);
+        if !observed {
+            tail.tick(&mock.http, channel, &log, restarted)
+                .await
+                .unwrap();
+        }
         for state in [
             json!({"state":"requires_action"}),
             json!({"state":"running"}),
@@ -2436,7 +2472,6 @@ async fn codex_subagent_keeps_one_timed_card_across_restart() {
             stream.agent.update(child_state(&child, state)).await;
         }
         stream.logged("end_turn\"}}").await;
-        let mut tail = Tail::for_bot(token);
         for _ in 0..2 {
             tail.tick(&mock.http, channel, &log, restarted)
                 .await
@@ -2448,7 +2483,7 @@ async fn codex_subagent_keeps_one_timed_card_across_restart() {
             matches!(&writes[..], [posted, ended]
                 if posted.starts_with("POST ") && posted.contains("진행 중")
                     && !posted.contains("스레드 연결")
-                    && ended.starts_with("PATCH ") && ended.contains("상태 · 완료 · 0초")),
+                    && ended.starts_with("PATCH ") && ended.contains("상태 · 완료 · ")),
             "{writes:?}"
         );
     })

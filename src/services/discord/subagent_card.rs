@@ -19,7 +19,9 @@ use crate::services::agent_protocol::SubagentSummary;
 use crate::services::channel_roles::config_projection::remember_thread_parent;
 use crate::services::chat::a2ui::DiscordMessage;
 use crate::services::chat::outbound::channel::timed_channel_read;
-use crate::services::chat::subagent_events::{Batch, Event, read_events, terminal_status};
+use crate::services::chat::subagent_events::{
+    Batch, Event, Runs, read_events, relay_dir, terminal_status,
+};
 use crate::services::claude_tui::activity::{ChildCompletion, child_description};
 
 pub(super) use super::thread_api::CONNECT;
@@ -290,15 +292,29 @@ pub(super) async fn owns_notice(
 
 pub(super) fn observe(shared: &Arc<super::SharedData>, channel: ChannelId, path: &Path) {
     let since = *SINCE.get_or_init(Utc::now);
-    let tail = TAILS.entry(tail_key(channel, path)).or_default().clone();
-    let shared = Arc::clone(shared);
-    let route = async move {
-        shared
-            .health_registry()?
-            .shared_for_provider_on_channel(&shared.provider, channel)
-            .await
-    };
-    drop(observe_tail(tail, channel, path, since, route));
+    let key = tail_key(channel, path);
+    let unfinished = TAILS.iter().filter(|entry| {
+        let (owner, log) = entry.key();
+        *owner == channel
+            && *entry.key() != key
+            && relay_dir(log).is_some()
+            && relay_dir(path).is_some()
+            && entry.try_lock().is_ok_and(|tail| tail.has_running())
+    });
+    let mut tails: Vec<_> = unfinished
+        .map(|entry| (entry.value().clone(), entry.key().1.clone()))
+        .collect();
+    tails.push((TAILS.entry(key).or_default().clone(), path.to_owned()));
+    for (tail, path) in tails {
+        let shared = Arc::clone(shared);
+        let route = async move {
+            shared
+                .health_registry()?
+                .shared_for_provider_on_channel(&shared.provider, channel)
+                .await
+        };
+        drop(observe_tail(tail, channel, &path, since, route));
+    }
 }
 
 fn observe_tail(
@@ -321,10 +337,11 @@ fn observe_tail(
     Some(tokio::spawn(async move {
         let result: serenity::Result<()> = async {
             let batch = if idle {
-                let batch = Tail::scan(&path, tail.offset, since).await?;
+                let batch = tail.scan(&path, since).await?;
                 if batch.events.is_empty() {
                     tail.offset = Some(batch.next);
                     tail.modified = batch.modified;
+                    tail.runs = batch.runs;
                     return Ok(());
                 }
                 Some(batch)
@@ -370,7 +387,7 @@ pub(super) struct Tail {
     closing: Vec<Running>,
     completed_notice_ids: HashSet<String>,
     recovered: Option<Vec<RecordedCard>>,
-    inherited: HashSet<String>,
+    runs: Runs,
 }
 
 struct Agent {
@@ -453,8 +470,11 @@ impl Tail {
                 status_panel_orphan_store::for_observation(&token, channel.get(), &parent, since)
             });
             let recovered = recovered.await.map_err(std::io::Error::other)?;
-            let agents = recovered.iter().filter_map(RecordedCard::agent);
-            self.inherited = agents.map(str::to_owned).collect();
+            if relay_dir(path).is_some() {
+                let sources = recovered.iter().filter_map(RecordedCard::source);
+                self.invocations
+                    .extend(sources.map(|run| (run.tool.clone(), run.agent.clone())));
+            }
             self.recovered = Some(recovered);
         }
         if let Some(recovered) = &mut self.recovered {
@@ -467,7 +487,7 @@ impl Tail {
                 }
             }
         }
-        let batch = Self::scan(path, self.offset, since).await?;
+        let batch = self.scan(path, since).await?;
         self.apply_batch(http, channel, path, batch).await
     }
 
@@ -484,13 +504,9 @@ impl Tail {
             })
     }
 
-    async fn scan(
-        path: &Path,
-        offset: Option<u64>,
-        since: DateTime<Utc>,
-    ) -> std::io::Result<Batch> {
-        let path = path.to_owned();
-        tokio::task::spawn_blocking(move || read_events(&path, offset, since))
+    async fn scan(&self, path: &Path, since: DateTime<Utc>) -> std::io::Result<Batch> {
+        let (path, offset, runs) = (path.to_owned(), self.offset, self.runs.clone());
+        tokio::task::spawn_blocking(move || read_events(&path, offset, since, &runs))
             .await
             .map_err(std::io::Error::other)?
     }
@@ -559,6 +575,7 @@ impl Tail {
         }
         self.offset = Some(batch.next);
         self.modified = batch.modified;
+        self.runs = batch.runs;
         Ok(())
     }
 
@@ -579,9 +596,7 @@ impl Tail {
                 resumed,
                 at,
             } => {
-                if self.invocations.contains_key(&tool)
-                    || !resumed && self.inherited.contains(&agent)
-                {
+                if self.invocations.contains_key(&tool) {
                     return Ok(());
                 }
                 let child = self.agents.entry(agent.clone()).or_insert_with(|| Agent {
@@ -617,8 +632,9 @@ impl Tail {
                     if let Some(description) = description {
                         child.description = super::session_notice::preview(&description);
                     }
+                    let linked = ChildCompletion::readable(path, &agent);
                     let (destination, message, view) =
-                        child.post(http, channel, at, native.is_some()).await?;
+                        child.post(http, channel, at, linked).await?;
                     child.http = http.clone();
                     let source = SubagentSource {
                         parent: path.to_owned(),
@@ -655,9 +671,6 @@ impl Tail {
                 waiting,
                 summary,
             } => {
-                if let Some(agent) = &agent {
-                    self.inherited.remove(agent);
-                }
                 let id = tool
                     .as_ref()
                     .map_or(agent.as_ref(), |tool| self.invocations.get(tool));
@@ -687,14 +700,16 @@ impl Tail {
                 self.closing.extend(finished.await);
                 self.completed_notice_ids.extend(notice_uuid);
             }
-            Event::Lost { agent } => {
-                let lost = |id: &String| agent.as_ref().is_none_or(|agent| agent == id);
-                self.inherited.retain(|id| !lost(id));
-                for (_, child) in self.agents.iter_mut().filter(|(id, _)| lost(id)) {
-                    if child.running.is_some() {
-                        self.closing
-                            .extend(child.finish("확인 불가", None, None).await);
-                    }
+            Event::Lost { tool } => {
+                let agent = self.invocations.get(&tool);
+                if let Some(child) = agent.and_then(|id| self.agents.get_mut(id))
+                    && child
+                        .running
+                        .as_ref()
+                        .is_some_and(|run| run.source.tool == tool)
+                {
+                    self.closing
+                        .extend(child.finish("확인 불가", None, None).await);
                 }
             }
         }
@@ -710,10 +725,17 @@ impl Running {
     }
 
     async fn publish(&mut self) -> serenity::Result<bool> {
+        let mut view = self.view.lock().await;
+        if view.connected.is_none()
+            && CARDS.contains_key(&self.message)
+            && ChildCompletion::readable(&self.source.parent, &self.source.agent)
+        {
+            view.connected = Some(false);
+            self.unpublished = true;
+        }
         if !self.unpublished {
             return Ok(true);
         }
-        let view = self.view.lock().await;
         let exists = view.edit(&self.http, (self.channel, self.message)).await?;
         self.unpublished = false;
         Ok(exists)
@@ -813,8 +835,7 @@ impl Agent {
             }
         }
         let host = ids::channel_id(target.id());
-        let can_connect = linked
-            && matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
+        let can_connect = matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
         let title = [self.description.as_str(), LABEL][usize::from(self.description.is_empty())];
         let view = View {
             source,
@@ -822,7 +843,7 @@ impl Agent {
             title: title.to_owned(),
             status: "진행 중",
             detail: started(launched),
-            connected: can_connect.then_some(false),
+            connected: (can_connect && linked).then_some(false),
         };
         let msg = super::http::dispatch_channel_card(http, source, &view.message()).await?;
         let message_id = ids::message_id(msg.id);
