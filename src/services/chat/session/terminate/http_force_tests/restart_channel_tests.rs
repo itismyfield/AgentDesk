@@ -888,6 +888,84 @@ fn mode_switch_after_retirement_pg() {
 }
 
 #[test]
+fn returning_to_an_ai_keeps_its_background_work_then_leaves_its_terminal_pg() {
+    use crate::db::agents::{channel_selection, insert_agent_channels_for_tests, update_channel};
+    use crate::services::session_host::{
+        surface_policy::mode, terminal_choice::Mode, terminal_switch::restore_mode,
+    };
+    use ProviderKind::{Claude, Codex};
+    let name = "restart_channel_tests::returning_to_an_ai_keeps_its_background_work_then_leaves_its_terminal_pg";
+    let Some((rig, cores, runtime, _root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = bound_hc_node(&rig, &cores, None, 1).await;
+        {
+            let session = &mut cores[0].world().sessions[0];
+            session.conversation = SELECTOR.into();
+            session.resumes = ["claude", "--resume"];
+        }
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let id = CHANNEL.to_string();
+        let mut config = crate::config::Config::default();
+        config.agents = serde_json::from_value(json!([{
+            "id":"switch", "name":"switch", "channels":{"claude":{"id":&id}}
+        }]))
+        .unwrap();
+        config.discord.channel_ai_switch = vec!["switch".into()];
+        crate::config_live_reload::install(config);
+        insert_agent_channels_for_tests(&node.pool, "switch", Some(&id), None).await;
+        let mut codex =
+            crate::services::chat::host_teardown_fixture_test_host::shared_on(&node.pool).await;
+        let own = Arc::get_mut(&mut codex).unwrap();
+        own.provider = Codex;
+        own.settings.get_mut().provider = Codex;
+        own.health_registry = Arc::downgrade(&node.registry);
+        for shared in [&node.shared, &codex] {
+            let _ = shared.http.cached_bot_token.set("test-token".into());
+        }
+        node.registry
+            .register_standby("codex".into(), codex.clone())
+            .await;
+        let receiver = crate::services::tui_o::ownership::gate("claude");
+        receiver.acquired();
+        let previous = wake_probe::set_owner_wake_for_tests(channel(), Some(Arc::new(|| {})));
+        update_channel(&node.pool, CHANNEL, |state| {
+            state["provider"] = "claude".into();
+            state["previous"] = "codex".into();
+        })
+        .await
+        .unwrap();
+        restore_mode(&node.pool, CHANNEL).await.unwrap();
+        assert_eq!(mode(&Claude, CHANNEL), Ok(Mode::Tui));
+
+        let status = "UPDATE sessions SET status = $2 WHERE session_key = $1";
+        node.sql(status, Some("awaiting_bg")).await;
+        let switched = tokio::time::timeout(WAIT, codex.transfer_waiting(channel())).await;
+        switched.unwrap().unwrap();
+        assert!(cores[0].world().sessions[0].live);
+        assert_eq!(
+            channel_selection(&node.pool, CHANNEL).await.unwrap(),
+            Some((Claude, Some(Codex)))
+        );
+
+        node.sql(status, Some("idle")).await;
+        let switched = tokio::time::timeout(WAIT, codex.transfer_waiting(channel())).await;
+        switched.unwrap().unwrap();
+        assert!(!cores[0].world().sessions[0].live);
+        assert_eq!(mode(&Claude, CHANNEL), Ok(Mode::Stream));
+        assert_eq!(
+            channel_selection(&node.pool, CHANNEL).await.unwrap(),
+            Some((Claude, None))
+        );
+        assert_eq!(selectors(&node).await.1.as_deref(), Some(SELECTOR));
+        receiver.close();
+        wake_probe::set_owner_wake_for_tests(channel(), previous);
+        node.finish().await;
+    });
+}
+
+#[test]
 fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
     use crate::services::session_host::terminal_choice::{Mode, switch_mode};
     let Some((rig, cores, runtime, _root)) = terminal_child(
