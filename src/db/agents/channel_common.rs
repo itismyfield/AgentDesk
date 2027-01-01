@@ -21,7 +21,7 @@ pub struct AgentChannelBindings {
 }
 
 impl AgentChannelBindings {
-    pub(crate) fn configured_provider_kind(&self) -> Option<ProviderKind> {
+    pub fn configured_provider_kind(&self) -> Option<ProviderKind> {
         self.provider.as_deref().and_then(ProviderKind::from_str)
     }
 

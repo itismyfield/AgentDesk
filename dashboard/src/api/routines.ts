@@ -70,13 +70,15 @@ const displayResponse = z.object({
     id: z.string(), name: z.string(), description: z.string().nullable(),
     script_description: z.string().nullable(), is_test: z.boolean(), schedule_timezone: z.string(),
     effective_execution_mode: z.string().nullable().optional(),
+    provider: z.string().nullable().optional(), model: z.string().nullable().optional(),
   }),
 });
 export type RoutineDisplayRecord = z.infer<typeof displayResponse>["routine"];
 export type RoutineDisplayFields = Pick<RoutineRecord, "name" | "description" | "is_test">;
-export type RoutineEditFields = RoutineDisplayFields & { execution_mode: string };
+export type RoutineAiFields = { provider: string | null; model: string | null };
+export type RoutineEditFields = RoutineDisplayFields & RoutineAiFields & { execution_mode: string };
 
-export async function createRoutine(fields: RoutineDisplayFields & {
+export async function createRoutine(fields: RoutineDisplayFields & Partial<RoutineAiFields> & {
   script_ref: string; agent_id: string | null; execution_mode: string; schedule: string | null;
 }) {
   const response = await request("/api/routines", { ...ROUTINE_DEFINITION, body: JSON.stringify(fields) }, displayResponse);
