@@ -58,6 +58,7 @@ const verbs: Record<string, Verb> = { 검색: { ask: '찾아봐', did: '찾아�
   조사: { ask: '알아봐', did: '알아봤', doing: '알아보는', not: '알아보지', will: '알아볼게' },
   생성: { ask: '만들어', did: '만들었', doing: '만드는', not: '만들지', will: '만들게' },
   확인: doing('확인'), 점검: doing('점검'), 비교: doing('비교'), 정리: doing('정리'), 작업: doing('처리') }
+export const ownWork = new RegExp(`[을를]내가(?:${Object.values(verbs).map(({ will }) => will).join('|')})`)
 const look: Verb = { ask: '봐', did: '봤', doing: '보는', not: '보지', will: '볼게' }
 const who = (to: string) => to === self ? '내가' : to + (batchim(to) ? '이' : '가')
 function deed(name = '') {
@@ -249,12 +250,12 @@ export async function currentStatus(text: string, agents: Agent[], jobs: Job[], 
   const project = found.sort((a, b) => b.name.length - a.name.length)[0]
   if (!project || project.private) return
   const path = '/api/projects/' + encodeURIComponent(project.id)
-  const [{ items }, { project: { board } }] = await Promise.all([get<Items>(path + '/status'), get<Board>(path)])
+  const [{ items }, detail] = await Promise.all([get<Items>(path + '/status'), get<Board>(path).catch(() => undefined)])
   const going = items.filter(({ status }) => ['running', 'needs_decision'].includes(status)), { name } = project
   if (!going.length) return `${name}${batchim(name) ? '은' : '는'} 지금 ${items.some(({ status }) => ['waiting', 'ready'].includes(status)) ? '시작을 기다리는 일만 있어.' : '진행 중인 일이 없어.'}`
   const told = going.slice(0, 2).map(({ title, stage, status }) => {
-    const step = board?.find(column => column.id === stage)?.name
-    return `${titled(title) || '이름을 읽기 어려운 일'}${status === 'needs_decision' ? '은 결정을 기다리고 있어.' : step ? `, 지금 ${step} 단계야.` : ', 지금 진행 중이야.'}`
+    const step = detail?.project.board?.find(column => column.id === stage)?.name, named = titled(title) || '이름을 읽기 어려운 일'
+    return `${named}${status === 'needs_decision' ? `${batchim(named) ? '은' : '는'} 결정을 기다리고 있어.` : step ? `, 지금 ${step} 단계야.` : ', 지금 진행 중이야.'}`
   })
   return `${name}에서 ${told.join(' ')}${going.length > 2 ? ` 그 밖에 ${going.length - 2}개가 더 돌고 있어.` : ''}`
 }

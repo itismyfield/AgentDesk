@@ -1,6 +1,6 @@
 import { answerOutputLimit, measuredUsage, modelConfig, type InteractionEvent, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
 import type { Said, VoiceScope, Utterance } from './classify.ts'
-import type { Task } from './results.ts'
+import { ownWork, type Task } from './results.ts'
 import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
 
 export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'rate-limit' | 'external' | 'cancelled' | 'unanswered'; firstTextMs?: number; firstClipMs?: number; requests: number; rejected: number; unknownFact?: true }
@@ -127,7 +127,8 @@ async function generate(scope: VoiceScope, u: Utterance, settings: ModelConfig, 
 }
 
 function claimsDelivery(text: string) {
-  return /맡(?:길(?:게|거|예정)|겼|기겠|겨(?:뒀|놨|줄|드릴)|깁)|(?:위임|전달|접수|배정|의뢰)(?:을|를)?(?:했|할게|하겠|됐|완료|해뒀|해놨)|(?:한테|에게).*달라고했|(?:보냈어|넘겼어|넘길게|시켰어|내가직접할게)/.test(text.replace(/[^가-힣]/g, ''))
+  const spoken = text.replace(/[^가-힣]/g, '')
+  return ownWork.test(spoken) || /맡(?:길(?:게|거|예정)|겼|기겠|겨(?:뒀|놨|줄|드릴)|깁)|(?:위임|전달|접수|배정|의뢰)(?:을|를)?(?:했|할게|하겠|됐|완료|해뒀|해놨)|(?:한테|에게).*달라고했|(?:보냈어|넘겼어|넘길게|시켰어|내가직접할게)/.test(spoken)
 }
 
 export async function answer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: VoiceTransport,

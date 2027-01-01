@@ -81,13 +81,13 @@ export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTr
     if (scene?.opening && intent === 'not_for_me' && !(choice === 'side_talk' && confidence >= minimum.side_talk)) return fallback(intent)
     const quiet = intent === 'not_for_me' && !scene?.assistant_asked && p && p.backchannel + p.side_talk + p.not_for_me >= minimum[choice]
     const action = intent === 'work' || intent === 'research'
-    if ((intent === 'think' || intent === 'chat' || action && confidence < minimum[choice]) && named?.(action))
-      return { intent: action ? intent : 'research', route: 'direct', mixed: true }
-    const entrusted = action && p && p.work + p.research >= minimum[choice]
     const unsure = confidence < minimum[choice]
-    const askedAgent = choice === 'status' || unsure && !entrusted && p && p.research + p.status + p.agent_status >= minimum.research
+    const entrusted = action && p && p.work + p.research >= minimum[choice]
+    const askedAgent = choice === 'status' || unsure && !entrusted && p && p.status + p.agent_status >= p.research && p.research + p.status + p.agent_status >= minimum.research
     if (choice === 'agent_status' && (work || !unsure) || work === 'none' && askedAgent)
       return { intent: 'status', route: 'direct', ...(work === 'active' ? {} : { agentStatus: true }) }
+    if ((intent === 'think' || intent === 'chat' || action && confidence < minimum[choice]) && named?.(action))
+      return { intent: action ? intent : 'research', route: 'direct', mixed: true }
     if (unsure && !quiet && !entrusted) return fallback(intent)
     return { intent, route: routes[intent] ?? 'direct', ...(intent === 'not_for_me' ? { silence: value.answer === 'backchannel' ? 'backchannel' : 'notForMe' } : {}), ...(entrusted && unsure ? { mixed: true } : {}) }
   } catch { return fallback() }

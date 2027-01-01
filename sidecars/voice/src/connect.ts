@@ -23,7 +23,7 @@ interface Ports {
   prepared: Parameters<typeof listen>[2]
   failed(): void
 }
-type Preparation = { ref: string; sought?: Promise<string | Memory[]>; found?: Promise<string | Memory[]>; answer?: Draft; adopt(signal: AbortSignal): void }
+type Preparation = { ref: string; sought?: Promise<string | Memory[]>; found?: Promise<string | Memory[]>; answer?: Draft; discard(): void; adopt(signal: AbortSignal): void }
 type Instruction = Classified & { draft?: Preparation; foreground: Promise<string | undefined>; receipts: Receipts; unconfirmed?: boolean; grave: ReturnType<typeof consequential> }
 const options = [['voice_approve', '승인'], ['voice_decline', '거절']].map(([key, label]) => ({ key, label, recommendation_percent: 50 }))
 const stopped = new Error(dropped)
@@ -146,6 +146,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       try {
         const result = await synthesize(scope, speaker, text, io, { signal: play.signal, play(clip) { if (valid()) play(clip) } })
         if ('error' in result && valid() && !play.signal.aborted) {
+          forget(rest => rest.play === play)
           if (play.purpose === 'answer') log.missed(play.refs, result.error)
           play.close()
           await (kind === 'progress' ? failed() : unheard(postOnFailure ? text : '', kind === 'result'))
@@ -253,14 +254,15 @@ export function connectVoice(input: Binding, ports: Ports) {
   const confirmed = (task: Task) => ['sent', 'running', 'done'].includes(task.state)
   const receiptText = (tasks: Task[]) => tasks.some(task => task.state === 'sending') ? unknown : statusText(tasks)
   function prepareAnswer(turn: Turn, signal: AbortSignal, memory: boolean, { current, receipts }: ReturnType<typeof observeWork>, factLikely: boolean) {
-    const cut = new AbortController(), abort = () => cut.abort()
+    const cut = new AbortController(), answerCut = new AbortController(), abort = () => cut.abort()
+    cut.signal.addEventListener('abort', () => answerCut.abort(), { once: true })
     signal.addEventListener('abort', abort, { once: true })
-    const draft: Preparation = { ref: reference(turn), adopt(play) {
+    const draft: Preparation = { ref: reference(turn), discard: abort, adopt(play) {
       signal.removeEventListener('abort', abort)
       if (play.aborted) abort()
       else play.addEventListener('abort', abort, { once: true })
     } }
-    const prepare = (context: Context) => { draft.answer = draftAnswer(scope, turn, config, io, context, cut) }
+    const prepare = (context: Context) => { draft.answer = draftAnswer(scope, turn, config, io, context, answerCut) }
     if (memory) {
       draft.found = recall(turn, cut.signal).then(found => {
         if (typeof found !== 'string' && !cut.signal.aborted && valid() && scope.accepts(turn)) prepare(memoryContext(found, [reference(turn)]))
@@ -351,7 +353,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         if (now) return await say(now, 'reply', play)
       }
       const askingJobs = askingStatus || instruction.intent === 'chat' && !uncertain && (group || current)
-      if ((askingJobs || matches?.length) && !ambiguous) forget(rest => selected.some(job => rest.refs.includes(job.ref)))
+      if ((askingJobs || matches?.length || instruction.intent === 'repeat') && !ambiguous) forget(rest => selected.some(job => rest.refs.includes(job.ref)))
       if (askingJobs && ambiguous && !open)
         return await say('어떤 일이야? 일 이름을 말해 줘.', 'reply', play)
       if (askingJobs && group && !open && tasks.length > 1) return work.tellGroup(mine, selected, tasks)
@@ -379,7 +381,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       failed()
       replay(unanswered)
     } finally {
-      ready?.answer?.discard()
+      ready?.discard()
       if (!queued) work.end(mine)
       play.close()
     }
