@@ -352,6 +352,16 @@ impl Run {
         }
     }
 
+    pub fn session_waits(&self, now: DateTime<Utc>) -> bool {
+        matches!(
+            self.state,
+            State::Consumed | State::Started | State::Unknown
+        ) && self.evidence["waiting_until"]
+            .as_str()
+            .and_then(|at| at.parse::<DateTime<Utc>>().ok())
+            .is_some_and(|until| until > now)
+    }
+
     pub fn occupies_item_seat(&self) -> bool {
         self.agent().is_some() && self.underway()
     }
