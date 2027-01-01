@@ -243,7 +243,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (!response.ok) return unavailable
       const { source, fragments } = await response.json() as { source?: unknown; fragments?: unknown }
       if (source !== 'memento' || !Array.isArray(fragments)) return unavailable
-      if (!fragments.length) return anchors.length ? anchors : '기억에서 찾지 못했어.'
+      if (!fragments.length) return '기억에서 찾지 못했어.'
       const memories = fragments.flatMap(({ content, created_at }: { content?: unknown; created_at?: unknown }) =>
         typeof content === 'string' && content.trim() ? [{ content: content.trim(), saved_at: typeof created_at === 'string' ? created_at : undefined }] : [])
       return memories.length ? [...memories, ...anchors] : unavailable
