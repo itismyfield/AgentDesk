@@ -479,6 +479,9 @@ pub async fn stored_prompt(
         .ok_or(MISSING_FILES)
 }
 
+const SENDS_LATER: &str =
+    "지금은 준비 중이라, 준비되는 대로 한 번 보낼게요. 다시 누르지 않아도 돼요.";
+
 pub async fn resend_pressed(
     data: &Data,
     press: u64,
@@ -538,7 +541,13 @@ async fn resend_press(
     card.surface
         .apply(&json!({"version":"1.0","updateDataModel":{"surfaceId":NOTICE,"value":model}}))?;
     match receipt::accept(pool, By::Discord(user), card, Input::Button).await? {
-        Receipt::Recorded(token) => data.shared.deliver_card_answer(pool, &token).await,
+        Receipt::Recorded(token) => {
+            let sent = data.shared.deliver_card_answer(pool, &token).await;
+            match receipt::pending_card(pool, &token).await? {
+                Some(card) if card.pending.is_some() => Err(Refusal(SENDS_LATER).into()),
+                _ => sent,
+            }
+        }
         Receipt::Lost | Receipt::Invalid => Ok(false),
     }
 }
