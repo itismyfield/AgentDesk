@@ -210,6 +210,9 @@ async fn check_lane(provider: &str, output: &str) {
                 "레인의 최종 답변이 없습니다."
             }
         );
+        let lines = super::item_lines(&world).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("실패해 멈췄어요"), "{lines:?}");
     } else {
         assert_eq!(done["verdict"]["report"]["measures"]["lane_output"], output);
         assert_eq!(done["verdict"]["report"]["outputs"]["doc"], "REVIEW_DONE");

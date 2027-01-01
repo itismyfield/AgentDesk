@@ -561,6 +561,18 @@ impl RecordedObserver for ResumedTurn<'_> {
         Ok(())
     }
 
+    async fn moved(&mut self) {
+        let Some(pool) = self.pool else {
+            return;
+        };
+        let channel = self.channel.to_string();
+        let moved =
+            crate::db::dispatched_sessions::session_moved_pg(pool, &channel, chrono::Utc::now());
+        if let Err(error) = moved.await {
+            tracing::warn!(channel = self.channel, %error, "agy recorded progress unavailable");
+        }
+    }
+
     async fn discard(&mut self, _: &str) -> Result<(), String> {
         Err("agy resumed turn keeps its recorded selector".into())
     }

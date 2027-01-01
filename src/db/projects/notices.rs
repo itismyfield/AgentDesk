@@ -1,7 +1,7 @@
 use sqlx::{PgConnection, PgPool};
 
 use super::error::Result;
-use super::phases::{listed, moved_at};
+use super::phases::{listed, moved_at, open_choice, person_wait_pattern};
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct Notice {
@@ -34,55 +34,64 @@ pub async fn pending(
                     OR uid IN (SELECT item_uid FROM fresh))),
          facts AS (
              SELECT 'merged' AS what, 'merged:' || (e.payload->>'url') AS key, i.title,
-                 NULL::uuid AS run, NULL AS stage_id, e.payload->>'url' AS place
+                 NULL::uuid AS run, NULL AS stage_id, e.payload->>'url' AS place, NULL::timestamptz AS since
              FROM fresh e JOIN mine i ON i.uid = e.item_uid WHERE e.kind = 'item_merged'
              UNION ALL
-             SELECT next.what, 'failed:' || r.id, i.title, r.id, r.stage_id, NULL
+             SELECT next.what, 'failed:' || r.id, i.title, r.id, r.stage_id, NULL, NULL
              FROM fresh e JOIN stage_runs r ON r.id = e.run_id JOIN mine i ON i.uid = e.item_uid
+             CROSS JOIN LATERAL (SELECT
+                 i.status = 'failed' OR EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid
+                     AND n.kind = 'limit' AND n.state <> 'settled') AS ended,
+                 EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid AND n.kind = 'work'
+                     AND n.outcome IN ('failed', 'errored') AND n.settled_at > r.settled_at) AS later,
+                 EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid AND n.kind = 'work'
+                     AND n.id <> r.id AND n.revoked_at IS NULL AND n.reserved_at >= r.settled_at) AS newer) s
              CROSS JOIN LATERAL (SELECT CASE
-                 WHEN EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid AND n.kind = 'work'
-                      AND n.reserved_at >= r.settled_at) THEN 'retrying'
-                 WHEN i.status = 'failed' OR EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid
-                      AND n.kind = 'limit' AND n.state <> 'settled') THEN 'gave_up'
-                 ELSE 'failed' END AS what) next
+                 WHEN s.ended AND NOT s.later THEN 'gave_up' WHEN s.newer THEN 'retrying'
+                 WHEN s.ended THEN 'gave_up' ELSE 'failed' END AS what) next
              WHERE e.kind = 'run_changed' AND e.payload->>'state' = 'settled'
                AND e.payload->'was'->>0 IS DISTINCT FROM 'settled'
-               AND e.payload->>'outcome' IN ('failed', 'errored')
+               AND (e.payload->>'outcome' IN ('failed', 'errored')
+                    OR e.payload->>'outcome' = 'stopped' AND r.verdict->>'choice' IS NULL)
                AND r.kind = 'work' AND r.executor->>'type' <> 'decision' AND r.revoked_at IS NULL
                AND (next.what <> 'failed' OR r.settled_at < NOW() - INTERVAL '1 minute')
              UNION ALL
-             SELECT 'person', 'ask:' || d.request_id, i.title, r.id, r.stage_id, post.url
+             SELECT 'person', 'ask:' || d.request_id, i.title, r.id, r.stage_id, post.url, NULL
              FROM mine i JOIN decision_requests d ON d.request_id::text = i.waiting->>'decision_request_id'
              JOIN stage_runs r ON r.id = d.stage_run_id CROSS JOIN since
              LEFT JOIN LATERAL (
                  SELECT 'https://discord.com/channels/' || f.guild_id || '/' || p.forum_thread_id
                      || '/' || p.forum_message_id AS url
                  FROM decision_publication_status p JOIN decision_forums f ON f.forum_id = p.forum_id
-                 WHERE p.request_id = d.request_id AND p.state = 'disabled' AND f.state = 'ready') post ON true
+                 WHERE p.request_id = d.request_id AND p.state = 'disabled' AND f.state = 'ready'
+                   AND f.guild_id ~ '^[0-9]+$' AND p.forum_thread_id ~ '^[0-9]+$' AND p.forum_message_id ~ '^[0-9]+$') post ON true
              WHERE d.created_at > since.at
                AND (post.url IS NOT NULL OR d.created_at < NOW() - INTERVAL '1 minute')
              UNION ALL
-             SELECT 'person', concat_ws(':', 'ask', r.id, i.choice_url), i.title, r.id, r.stage_id, i.choice_url
-             FROM mine i JOIN LATERAL (
-                 SELECT * FROM stage_runs r WHERE r.item_uid = i.uid AND r.stage_id = i.pending_stage
-                   AND r.state <> 'settled' AND r.revoked_at IS NULL
-                 ORDER BY r.reserved_at, r.id LIMIT 1) r ON true
+             SELECT 'person', concat_ws(':', 'ask', r.id, i.choice_url), i.title, r.id, r.stage_id, i.choice_url, NULL
+             FROM mine i JOIN stage_runs r ON r.id = i.pending_run
              WHERE i.pending->>'reason' = 'user_reply'
              UNION ALL
              SELECT 'stalled', 'stalled:' || r.id || ':' || floor(EXTRACT(EPOCH FROM quiet.since))::bigint,
-                 i.title, r.id, r.stage_id, NULL
+                 i.title, r.id, r.stage_id, NULL, quiet.since
              FROM mine i JOIN stage_runs r ON r.item_uid = i.uid
              CROSS JOIN LATERAL (SELECT GREATEST(",
         moved_at!(),
         ", r.check_after) AS since) quiet
              WHERE r.state IN ('started', 'unknown') AND r.revoked_at IS NULL
                AND r.executor->>'type' = 'agent' AND r.evidence->>'turn_id' IS NOT NULL AND i.waiting IS NULL
-               AND i.pending->>'reason' IS DISTINCT FROM 'user_reply'
+               AND NOT COALESCE(r.verdict->'report'->>'status' = 'pending'
+                   AND r.verdict->'report'->>'reason' ~* ",
+        person_wait_pattern!(),
+        ", false)
+               AND NOT EXISTS (",
+        open_choice!(),
+        ")
                AND r.evidence->'cancel' IS DISTINCT FROM 'true'
                AND r.evidence->'paused' IS DISTINCT FROM 'true'
                AND quiet.since < NOW() - make_interval(mins => $2::bigint::int)
              UNION ALL
-             SELECT 'stuck', 'stuck:' || r.id, i.title, r.id, r.stage_id, NULL
+             SELECT 'stuck', 'stuck:' || r.id, i.title, r.id, r.stage_id, NULL, NULL
              FROM mine i JOIN stage_runs r ON r.item_uid = i.uid CROSS JOIN since
              WHERE r.revoked_at IS NULL AND r.stage_id <> '$budget'
                AND COALESCE(r.settled_at, r.reserved_at) > since.at
@@ -98,12 +107,16 @@ pub async fn pending(
                      WHERE v.id = r.pipeline_revision_id AND s->>'id' = f.stage_id), f.stage_id) AS stage,
                  COALESCE(f.place, '<#' || (r.evidence->>'thread_id') || '>') AS place,
                  f.what <> 'stuck' AND NOT EXISTS (SELECT FROM message_outbox o
-                     WHERE o.dedupe_key = k.key AND o.status NOT IN ('failed', 'cancelled')) AS post,
+                     WHERE o.status NOT IN ('failed', 'cancelled')
+                       AND (o.dedupe_key = k.key OR o.reason_code = 'project_item'
+                            AND starts_with(o.dedupe_key, k.stall) AND o.created_at > f.since)) AS post,
                  p.wake_owner AND f.what IN ('stalled', 'stuck') AND NOT EXISTS (
                      SELECT FROM project_events w WHERE w.project_id = $1 AND w.kind = 'owner_woken'
-                       AND w.payload->>'key' = k.key) AS wake
+                       AND (w.payload->>'key' = k.key
+                            OR starts_with(w.payload->>'key', k.stall) AND w.created_at > f.since)) AS wake
              FROM facts f JOIN projects p ON p.id = $1 LEFT JOIN stage_runs r ON r.id = f.run
-             CROSS JOIN LATERAL (SELECT 'project:' || $1 || ':' || f.key AS key) k) told
+             CROSS JOIN LATERAL (SELECT 'project:' || $1 || ':' || f.key AS key,
+                 'project:' || $1 || ':stalled:' || f.run || ':' AS stall) k) told
          WHERE post OR wake ORDER BY key"
     ))
     .bind(project)
@@ -116,32 +129,17 @@ pub async fn pending(
 pub async fn silent_sessions(
     pool: &PgPool,
     node: &str,
-) -> sqlx::Result<Vec<(i64, String, String)>> {
+) -> sqlx::Result<Vec<(String, String, String)>> {
     sqlx::query_as(
-        "SELECT s.id::bigint, s.provider, s.hosted_execution->'owner'->>'logical_key' FROM sessions s
+        "SELECT COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id), s.provider, s.hosted_execution->'owner'->>'logical_key' FROM sessions s
          WHERE s.instance_id = $1 AND s.closed_at IS NULL AND s.status = 'turn_active'
-           AND s.last_heartbeat < NOW() - INTERVAL '1 minute'
+           AND (s.last_progress_at IS NULL OR s.last_progress_at < NOW() - INTERVAL '1 minute')
            AND s.hosted_execution->'owner'->>'logical_key' IS NOT NULL
            AND EXISTS (SELECT FROM stage_runs r
-                       WHERE r.state <> 'settled' AND r.evidence->>'thread_id' = s.channel_id)",
+                       WHERE r.state <> 'settled' AND r.evidence->>'thread_id'
+                           = COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id))",
     )
     .bind(node)
     .fetch_all(pool)
     .await
-}
-
-pub async fn session_moved(
-    pool: &PgPool,
-    session: i64,
-    at: chrono::DateTime<chrono::Utc>,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE sessions SET last_heartbeat = LEAST($2, NOW())
-         WHERE id = $1 AND status = 'turn_active' AND last_heartbeat < $2",
-    )
-    .bind(session)
-    .bind(at)
-    .execute(pool)
-    .await?;
-    Ok(())
 }

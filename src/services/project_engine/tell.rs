@@ -1,15 +1,20 @@
-use anyhow::{Context, Result};
+use std::time::Duration;
+
+use anyhow::{Context, Error, Result};
 use chrono::DateTime;
 use serde_json::json;
 
 use super::{ACTOR, Engine, IDLE_MINUTES, agent, decision, work};
 use crate::config::Config;
+use crate::db::dispatched_sessions::session_moved_pg;
 use crate::db::projects::events::record;
 use crate::db::projects::notices::{self, Notice};
 use crate::db::projects::{self, Project};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::services::routines::discord_port::RoutineInputClaim;
+
+const WAKE_LIMIT: Duration = Duration::from_secs(15);
 
 pub(super) fn shown_title(title: &str) -> String {
     let masked = crate::utils::redact::redact_known_secrets(title);
@@ -24,7 +29,7 @@ fn line(project: &str, notice: &Notice) -> String {
     let happened = match &*notice.what {
         "merged" => "합쳐졌어요".to_owned(),
         "retrying" => format!("{stage} 단계에서 실패해 다시 하고 있어요"),
-        "gave_up" | "stuck" => format!("{stage} 단계에서 다시 해도 실패해 멈췄어요"),
+        "gave_up" | "stuck" => format!("{stage} 단계에서 실패해 멈췄어요"),
         "person" => format!("{stage} 단계에서 사람의 답을 기다려요"),
         "stalled" => format!("{stage} 단계에서 {IDLE_MINUTES}분 넘게 움직이지 않아요"),
         _ => format!("{stage} 단계에서 실패했어요"),
@@ -68,15 +73,22 @@ impl Engine {
         }
         let owner = decision::asker(config, project);
         let route = agent::parent_of(&self.pool, owner, None).await?;
-        for notice in &pending {
+        for notice in pending.iter().filter(|notice| notice.post) {
             let text = line(&project.name, notice);
-            if notice.post {
-                self.tell(route.1, &text, "project_item", &notice.key)
-                    .await?;
+            let told = self.tell(route.1, &text, "project_item", &notice.key);
+            if let Err(error) = told.await {
+                tracing::warn!(key = %notice.key, %error, "project item not told");
             }
-            if notice.wake && self.bots.is_some() && admit(&route.0) {
-                self.wake_owner(project, owner, &route, notice, &text)
-                    .await?;
+        }
+        for notice in pending.iter().filter(|notice| notice.wake) {
+            if self.bots.is_none() || !admit(&route.0) {
+                break;
+            }
+            let text = line(&project.name, notice);
+            let woken = self.wake_owner(project, owner, &route, notice, &text);
+            let woken = tokio::time::timeout(WAKE_LIMIT, woken).await;
+            if let Err(error) = woken.map_err(Error::from).flatten() {
+                tracing::warn!(key = %notice.key, %error, "project owner not woken");
             }
         }
         Ok(())
@@ -131,10 +143,11 @@ impl Engine {
 
     pub(super) async fn record_progress(&self) -> Result<()> {
         let latest = self.agent_ports.latest_record;
-        for (id, provider, session) in notices::silent_sessions(&self.pool, &self.node).await? {
+        for (channel, provider, session) in notices::silent_sessions(&self.pool, &self.node).await?
+        {
             let read = tokio::task::spawn_blocking(move || latest(&provider, &session));
             if let Some(at) = read.await?.map(DateTime::from_timestamp_nanos) {
-                notices::session_moved(&self.pool, id, at).await?;
+                session_moved_pg(&self.pool, &channel, at).await?;
             }
         }
         Ok(())

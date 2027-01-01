@@ -75,8 +75,8 @@ pub(super) use stop_line;
 
 macro_rules! moved_at {
     () => {
-        "GREATEST(r.started_at, (r.evidence->>'called_at')::timestamptz, (SELECT max(s.last_heartbeat) FROM sessions s
-             WHERE s.channel_id = r.evidence->>'thread_id'))"
+        "GREATEST(r.started_at, (r.evidence->>'called_at')::timestamptz, (SELECT max(s.last_progress_at) FROM sessions s
+             WHERE COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id) = r.evidence->>'thread_id'))"
     };
 }
 pub(super) use moved_at;
@@ -120,7 +120,7 @@ macro_rules! listed {
                      GREATEST(i.stage_entered_at, a.created_at,
                          CASE WHEN i.status IN ('running','needs_decision') AND i.board_stage <> run.stage_id
                               THEN run.since END) AS since,
-                     run.phases AS active, run.choice_url, c.stage AS pending_stage,
+                     run.phases AS active, run.choice_url, run.id AS pending_run, c.stage AS pending_stage,
                      CASE
                          WHEN f.user_stopped THEN 'user_stopped'
                          WHEN i.status IN ('draft','done','cancelled','failed') THEN i.status
@@ -157,7 +157,7 @@ macro_rules! listed {
                  LEFT JOIN approvals a ON a.item_uid = i.uid
                  ", $crate::db::projects::phases::latest_stop!(), "
                  LEFT JOIN LATERAL (
-                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
+                     SELECT r.id, r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
                          ", $crate::db::projects::phases::tool_missing!(), " AS tool_missing,
                          CASE WHEN p.control='stopping' AND ", $crate::db::projects::phases::overdue_stop!("p.id"), "
                              THEN ", $crate::db::projects::phases::stop_line!(), " END AS stop_wait,
