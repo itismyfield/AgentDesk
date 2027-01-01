@@ -88,11 +88,6 @@ impl RunningTurn {
         let id = self.turn.request_owner_user_id;
         (id != 0).then(|| crate::domain::ids::UserId::new(id))
     }
-
-    pub fn answers(&self, message: crate::domain::ids::MessageId) -> bool {
-        let id = message.get();
-        self.turn.user_msg_id == id || self.turn.source_message_ids.contains(&id)
-    }
 }
 
 impl SharedData {
@@ -186,6 +181,22 @@ async fn agent(shared: &SharedData, turn: &ExecutionContext) -> Option<String> {
     resolve_session_agent_pg(pool, evidence)
         .instrument(path("live_turn.agent"))
         .await
+}
+
+pub async fn holds_input(shared: &SharedData, channel: u64, message: u64) -> Result<bool, String> {
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return Ok(false);
+    };
+    let owner = owners.existing(channel).await;
+    let Some(owner) = owner.map_err(|error| error.to_string())? else {
+        return Ok(false);
+    };
+    let store = owner.lock().await;
+    Ok(store.settlement().attempts().any(|(_, attempt)| {
+        attempt.phase.holds_turn()
+            && (attempt.attribution.as_ref())
+                .is_some_and(|input| input.originals().any(|id| id == message))
+    }))
 }
 
 pub async fn running(shared: &Arc<SharedData>, channel: u64) -> Vec<RunningTurn> {
