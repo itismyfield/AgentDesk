@@ -7,6 +7,7 @@ use serde_json::json;
 use super::{Engine, end, mark};
 use crate::config::Config;
 use crate::db::projects::runs::{self, Open, TOOL_HASH};
+use crate::db::projects::session_seat::keep_stage_place;
 use crate::domain::pipeline::{Kind, NODE_STRAINED, Outcome, Run, State, TOOL_INTENT};
 
 pub(super) struct Held {
@@ -116,7 +117,7 @@ impl Engine {
                 .unwrap_or(run.reserved_at);
             let waited = !was_resting && now > since + Duration::minutes(super::IDLE_MINUTES);
             let waiting = if run.resource_held
-                || runs::free(&self.pool, &config.projects.resources, run, 0).await?
+                || runs::free(&self.pool, &config.projects.resources, run.into()).await?
             {
                 None
             } else {
@@ -150,6 +151,9 @@ impl Engine {
                     }
                 })
                 .await?;
+            }
+            if waiting.is_some() && !resting && !full {
+                keep_stage_place(&self.pool, run.id).await?;
             }
             return Ok(
                 (waiting.is_some() || was_waiting.is_some()) && run.evidence["cancel"] != true
