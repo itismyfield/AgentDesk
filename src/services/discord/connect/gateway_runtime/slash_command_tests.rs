@@ -2253,7 +2253,7 @@ async fn receiver_with_codex(pool: &sqlx::PgPool) -> (Data, Arc<status::HealthRe
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut receiver = command_data(pool.clone());
     let mut config = (*crate::config_live_reload::current().unwrap()).clone();
-    config.discord.channel_ai_switch = true;
+    config.discord.channel_ai_switch = vec!["commands".into()];
     crate::config_live_reload::install(config);
     Arc::get_mut(&mut receiver.shared).unwrap().health_registry = Arc::downgrade(&registry);
     let codex = command_runtime_with_registry(pool.clone(), &registry, ProviderKind::Codex);
@@ -2280,7 +2280,10 @@ async fn change_command_default(pool: &sqlx::PgPool, switching: bool) {
         "channels":{"codex":{"id":id.to_string()}}
     }]))
     .unwrap();
-    config.discord.channel_ai_switch = switching;
+    config.discord.channel_ai_switch = switching
+        .then(|| "commands".to_owned())
+        .into_iter()
+        .collect();
     config.discord.bots = serde_json::from_value(json!({
         "provider":{"provider":"codex"}, "provider_2":{"provider":"claude"}
     }))
