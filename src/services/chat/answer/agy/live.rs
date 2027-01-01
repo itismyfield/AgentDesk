@@ -13,11 +13,12 @@ use super::plan::{
     UNREAD_NOTICE, hash,
 };
 use super::replay::{
-    self, Error, Evidence, Post, Progress, Replay, SteeredInputs, Transport, abandon_image,
-    guarded, post_recorded,
+    self, Error, Evidence, Post, Progress, Projection, Replay, SteeredInputs, Transport,
+    abandon_image, guarded, post_recorded,
 };
 use super::translate::{ThoughtPiece, Translations};
 use crate::domain::provider_error::FailureCause;
+use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
@@ -670,22 +671,36 @@ impl<'a> LiveReplay<'a> {
 
     pub(super) async fn seal_answer(
         &mut self,
+        root: &Path,
         prompt: &RecordedPrompt,
-        times: Option<(DateTime<Utc>, DateTime<Utc>)>,
-        steering: SteeredInputs,
-        quota: Option<Quota>,
+        projection: &impl Projection,
         port: &impl LiveTransport,
     ) -> Result<Plan, Error> {
+        if self.sealed() {
+            return self.seal(prompt, None, SteeredInputs::default(), None);
+        }
+        let channel = self.lease.key.destination.get();
+        let live = self.journal.state().live.as_ref();
+        let own = live.and_then(|live| live.transcript.clone());
+        let (times, dated, source) = prompt.closing(root, own)?;
+        let shown = times.filter(|_| dated);
+        let quota = match dated {
+            true => recorded_quota(prompt, source.as_ref(), projection).await,
+            false => None,
+        };
+        let steering = projection.steering(prompt).await;
+        let steering = steering.map_err(|error| {
+            StoreError::Io(std::io::Error::new(std::io::ErrorKind::WouldBlock, error))
+        })?;
         let full = &prompt.output.body;
-        if self.journal.state().sealed()
-            || prompt.failure.is_some()
+        if prompt.failure.is_some()
             || !matches!(
                 &prompt.terminal,
                 Some((_, RecordedTerminal::Stop(StopReason::EndTurn)))
             )
             || !full.contains(['|', '['])
         {
-            return self.seal(prompt, times, steering, quota);
+            return self.seal(prompt, shown, steering, quota);
         }
         let rendered = render_body(&prompt.output, self.posted_speech());
         let raw = rendered.body[rendered.posted..].to_owned();
@@ -693,18 +708,14 @@ impl<'a> LiveReplay<'a> {
             None
         } else {
             let turn = times.map(|(start, end)| {
-                (
-                    prompt
-                        .accepted_ms
-                        .unwrap_or_else(|| start.timestamp_millis()),
-                    end.timestamp_millis(),
-                )
+                let start = prompt.accepted_ms.unwrap_or(start.timestamp_millis());
+                (start, end.timestamp_millis())
             });
-            port.answer_display(self.lease.key.destination.get(), turn, &raw)
+            port.answer_display(channel, turn, &raw)
                 .await
                 .map(|display| (raw, display))
         };
-        self.seal_with_display(prompt, times, steering, quota, display)
+        self.seal_with_display(prompt, shown, steering, quota, display)
     }
 
     pub(crate) fn seal(
@@ -783,8 +794,7 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 답이 길이 한도에서 잘렸어요.)"));
         }
-        let spontaneous = prompt.compact && self.lease.key.is_autonomous(self.execution);
-        if prompt.compact && !spontaneous && !unconfirmed {
+        if prompt.compact && !unconfirmed {
             let aborted =
                 *stop == StopReason::Cancelled || prompt.interruption() == Some(Outcome::Cancelled);
             let done = !aborted
@@ -809,14 +819,13 @@ impl<'a> LiveReplay<'a> {
                 stop,
                 StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
             );
-        if !spontaneous
-            && body.trim().is_empty()
-            && (dialect.streams()
-                || cancelled
+        if body.trim().is_empty()
+            && (cancelled && !dialect.streams()
                 || !prompt.followup
-                    && completed
-                    && (stripped
+                    && (dialect.streams()
+                        || completed && stripped
                         || *stop == StopReason::EndTurn
+                            && completed
                             && prompt
                                 .output
                                 .activity
@@ -826,7 +835,7 @@ impl<'a> LiveReplay<'a> {
             posted = 0;
             body = "NO_REPLY".into();
         }
-        let silent = (spontaneous || prompt.followup)
+        let silent = prompt.followup
             && failure.is_none()
             && prompt.output.screen_error.is_none()
             && body.trim().is_empty();
@@ -835,8 +844,7 @@ impl<'a> LiveReplay<'a> {
             body.clear();
         }
         let answered = !body.trim().is_empty();
-        let background =
-            self.lease.key.is_autonomous(self.execution) && prompt.output.screen_inputs.is_empty();
+        let background = prompt.background();
         let interruption = prompt
             .interruption()
             .filter(|_| dialect.streams() && !background && !unconfirmed);
@@ -1324,6 +1332,47 @@ enum Publication {
     Show,
     Hide,
     Skip,
+}
+
+async fn recorded_quota(
+    prompt: &RecordedPrompt,
+    source: Option<&TranscriptSource>,
+    projection: &impl Projection,
+) -> Option<Quota> {
+    let channel = prompt.ownership().0.destination.get();
+    let dialect = prompt.output.dialect;
+    let default_profile = source.is_some_and(|source| source.default_usage_profile);
+    let profile = source.and_then(|source| {
+        use adk_runtime::services::provider_auth_profile::DEFAULT_PROFILE_ID;
+        source
+            .usage_profile_id
+            .as_deref()
+            .or_else(|| default_profile.then_some(DEFAULT_PROFILE_ID))
+    });
+    if let Some(pool) = projection.usage_pool()
+        && match dialect {
+            Dialect::Agy => default_profile,
+            Dialect::Claude => true,
+            Dialect::Codex => profile.is_some(),
+        }
+        && crate::services::chat::runtime_store::usage_footer::enabled(Some(pool), channel).await
+    {
+        use crate::services::turn_summary_line::quota;
+
+        match dialect.streams() {
+            true => {
+                prompt
+                    .output
+                    .stream_quota((dialect.id(), profile), channel, chrono::Utc::now())
+            }
+            false => {
+                let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
+                quota::antigravity::for_recorded_prompt(pool, model).await
+            }
+        }
+    } else {
+        None
+    }
 }
 
 fn publication(pinned: bool, hidden: Option<usize>, ordinal: usize, show: bool) -> Publication {

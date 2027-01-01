@@ -7973,6 +7973,39 @@
   },
   {
     "category": "queue",
+    "description": "Ask the registered project reviewer (workspace reviewer for a new project) for a pipeline draft. Requires a connected browser session from the same origin. Returns definition, editor options and the original revision (null for a new project). Does not save the project definition, create work items or activate a project. A missing agent or tool is reported rather than substituted; a stale existing revision is rejected.",
+    "method": "POST",
+    "params": {
+      "workspace_id": {
+        "description": "Registered workspace.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "goal": {
+        "description": "Change to request, 1 to 2,000 characters.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "project_id": {
+        "description": "For an existing project, supply its id with expected_revision.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "expected_revision": {
+        "description": "Existing pipeline revision when the draft was requested.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      }
+    },
+    "path": "/api/projects/pipeline/draft",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
     "description": "Read the current pipeline definition and its revision.",
     "method": "GET",
     "params": {

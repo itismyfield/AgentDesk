@@ -903,66 +903,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn agy_footer_shows_collected_gemini_quota_only_when_usage_footer_on_pg() {
-        use super::cache_antigravity_usage;
-        use crate::db::test_postgres_db::TestPostgresDb;
-        use crate::domain::provider::ProviderKind;
-        use crate::services::agy_acp::relay::output::{SelectedModel, TurnOutput};
-        use crate::services::chat::agy_delivery::footer_quota;
-        use crate::services::chat::runtime_store::usage_footer;
-        use crate::services::provider_auth_profile::ProviderAuthOverlay;
-        use crate::services::turn_summary_line::{Footer, Outcome, render};
-        use serde_json::json;
-
-        const CHANNEL: u64 = 9_628_001;
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let reset = (chrono::Utc::now() + chrono::Duration::hours(3)).to_rfc3339();
-        let usage = json!({"command":{"data":{"groups":[{"buckets":[
-            {"id":"gemini-5h","remaining_fraction":0.88,"reset_time":reset},
-            {"id":"gemini-weekly","remaining_fraction":0.76,"reset_time":reset}
-        ]}]}}});
-        let buckets = parse_antigravity_usage(&serde_json::to_vec(&usage).unwrap());
-        cache_antigravity_usage(&pool, buckets).await.unwrap();
-
-        let default = ProviderAuthOverlay::default_for(ProviderKind::Antigravity);
-        let mut named = default.clone();
-        named.profile_id = "agy-second".into();
-        let mut output = TurnOutput::default();
-        output.model = Some(SelectedModel {
-            id: "gemini-3.8-pro".into(),
-            name: None,
-            effort: None,
-        });
-        for (enabled, overlay, shown) in [
-            (true, &default, true),
-            (false, &default, false),
-            (true, &named, false),
-        ] {
-            usage_footer::update(Some(&pool), CHANNEL, Some(enabled))
-                .await
-                .unwrap();
-            let quota = footer_quota(&pool, CHANNEL, overlay, &output, chrono::Utc::now()).await;
-            let footer = render(
-                Outcome::Completed,
-                Footer {
-                    elapsed_ms: Some(1000),
-                    quota,
-                    ..Footer::default()
-                },
-            );
-            assert_eq!(
-                footer.contains("\n-# 5h 12% · 7d 24% ("),
-                shown,
-                "usage_footer={enabled} profile={} footer={footer}",
-                overlay.profile_id
-            );
-        }
-        db.drop().await;
-    }
-
     #[tokio::test]
     async fn a_thread_follows_its_parents_usage_footer_until_it_has_its_own_pg() {
         use crate::db::test_postgres_db::TestPostgresDb;
