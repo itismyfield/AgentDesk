@@ -87,6 +87,13 @@ mod framework_setup {
 
         super::spawns::run_bot_spawn_skills_hot_reload(&shared, &provider_for_setup);
 
+        let data = Data {
+            shared: shared.clone(),
+            token: token_owned,
+            provider: provider_for_setup.clone(),
+        };
+        #[cfg(unix)]
+        super::super::actions::resume_interrupted(&data).await;
         super::recovery_flush::run_bot_spawn_recovery_and_flush_restart_reports(
             ctx,
             &shared,
@@ -104,11 +111,7 @@ mod framework_setup {
         super::spawns::run_bot_spawn_stale_session_gc(shared.clone());
         crate::services::chat::input::delivery_sweep::spawn_intake_delivery_sweep(shared.clone());
 
-        Ok(Data {
-            shared,
-            token: token_owned,
-            provider: provider_for_setup,
-        })
+        Ok(data)
     }
 }
 

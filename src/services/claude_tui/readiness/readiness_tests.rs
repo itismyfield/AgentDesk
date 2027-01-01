@@ -175,6 +175,18 @@ fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it()
     };
     let r = resumed();
     assert!(r.ready(), "exit and resume metadata is no turn of this run");
+    let mut notice = json!({"type":"user","timestamp":Utc::now(),
+        "origin":{"kind":"task-notification"},"queueTranscriptOnly":true,
+        "message":{"role":"user","content":"<task-notification><status>stopped</status></task-notification>"}});
+    r.append(notice.clone());
+    assert!(
+        r.ready(),
+        "a stopped child's notice kept only in the transcript opens no turn"
+    );
+    notice["queueTranscriptOnly"] = json!(false);
+    r.append(notice);
+    assert!(!r.ready(), "a notice the model answers is Running");
+    let r = resumed();
     r.append(json!({"type":"user","timestamp":Utc::now(),
         "message":{"role":"user","content":"typed in the pane"}}));
     assert!(!r.ready(), "a prompt typed after the resume is Running");
