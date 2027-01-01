@@ -267,10 +267,10 @@ pub async fn waiting_dms(
     pool: &PgPool,
     kind: PairingFor,
     owner: u64,
-) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
-    sqlx::query_as(in_pairings!(
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(in_pairings!(
         kind,
-        "SELECT pairing_id, discord_user_id FROM ",
+        "SELECT pairing_id FROM ",
         " WHERE (user_id <> $2 OR discord_user_id = $1) AND state = 'pending'
            AND dm_claimed_at IS NULL AND expires_at > NOW() ORDER BY created_at"
     ))

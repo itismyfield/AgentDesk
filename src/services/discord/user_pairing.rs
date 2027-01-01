@@ -6,7 +6,6 @@ use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::decisions::runtime::dm_binding;
 use super::outbound::bot_http;
 use super::status::HealthRegistry;
 use super::{Data, Error, SharedData, decision_forums};
@@ -39,17 +38,9 @@ pub async fn sweep(
     lock.unlock().await?;
     ended?;
     for kind in KINDS {
-        for (pairing_id, approver) in user_sessions::waiting_dms(pool, kind, owner.get()).await? {
-            let sending = async {
-                let (channel, provider) = dm_binding(pool, &approver).await?;
-                let bound = registry.bound(channel, &provider).await?;
-                if !std::ptr::eq(bound.as_ref(), shared) {
-                    return Ok(());
-                }
-                send_claimed(pool, &ctx.http, bot, kind, pairing_id).await
-            };
-            if let Err::<(), Error>(error) = sending.await {
-                tracing::warn!(%pairing_id, %error, "device pairing request left for the next check");
+        for pairing_id in user_sessions::waiting_dms(pool, kind, owner.get()).await? {
+            if std::ptr::eq(registry.pairing_bot(pool).await?.as_ref(), shared) {
+                send_claimed(pool, &ctx.http, bot, kind, pairing_id).await?;
             }
         }
     }
