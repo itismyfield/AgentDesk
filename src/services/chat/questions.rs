@@ -1,5 +1,15 @@
-use super::{Error, SurfaceError};
+use crate::services::chat::Error;
+use crate::services::chat::a2ui::SurfaceError;
 use serde_json::Value;
+
+#[cfg(unix)]
+pub(crate) mod accept;
+#[cfg(unix)]
+pub(crate) mod deliver;
+#[cfg(unix)]
+pub(crate) mod prompt;
+#[cfg(unix)]
+pub(crate) mod record;
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

@@ -1,13 +1,13 @@
-use super::answer::{Input, Press, Refused};
 use super::*;
 use crate::db::chat_cards::app::{self, AppCard, Cursor, LIST_LIMIT, Listed};
+use crate::services::chat::questions::{Input, Press, Refused};
 use std::collections::HashMap;
 
 const PAGE: usize = 20;
 
 async fn questions(pool: &PgPool) -> Result<Vec<AppCard>, Refused> {
     #[cfg(unix)]
-    let mut cards = crate::services::chat::session_choice::app_cards(pool).await?;
+    let mut cards = crate::services::chat::questions::record::app_cards(pool).await?;
     #[cfg(not(unix))]
     let mut cards: Vec<AppCard> = Vec::new();
     cards.retain(|card| held(card.parent, &card.agent_id, &card.provider));
@@ -120,8 +120,8 @@ pub async fn press(
             .and_then(|shared| shared.choice_access())
             .ok_or_else(|| Refused::Unavailable("discord client unavailable".into()))?;
         let taken = (press.card, press.request);
-        let won =
-            crate::services::chat::session_choice::app_answer(pool, access, owner, press).await?;
+        let won = crate::services::chat::questions::accept::app_answer(pool, access, owner, press)
+            .await?;
         return settled(pool, taken, won).await;
     }
     let mut surface = Surface::publication(&row.snapshot)?;
