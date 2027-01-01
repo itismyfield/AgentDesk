@@ -95,7 +95,11 @@ impl Prompt {
 
     pub(crate) fn show_permission(&mut self, intro: String, detail: String) {
         let result = released_answer(&format!("<@{}>", u64::MAX), "이번 한 번 허용");
-        let reserved = format!("### {}\n{intro}```\n\n```\n{result}", self.title);
+        let reserved = format!(
+            "### {}\n{intro}```\n\n```\n{result}<@{}>",
+            self.title,
+            u64::MAX
+        );
         let room = TEXT_LIMIT.saturating_sub(discord_message_units(&reserved));
         let display = if discord_message_units(&detail) > room {
             let preview = preview(&detail, room.saturating_sub(64).min(900));
@@ -490,6 +494,21 @@ pub(crate) fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         }
     }
     Some(prompt)
+}
+
+pub(crate) fn tool_permission(window: &ChoiceWindow) -> bool {
+    !window.first_screen
+        && match &window.question {
+            Some(asked) => matches!(asked.request.2, ChoiceRequest::Approval { .. }),
+            None => {
+                !window.folder_trust()
+                    && !window.claude_dialog()
+                    && window
+                        .record
+                        .as_ref()
+                        .is_some_and(|record| record.kind == Some(BlockedKind::Permission))
+            }
+        }
 }
 
 pub(crate) fn tool_question(window: &ChoiceWindow, prompt: &Prompt) -> bool {
