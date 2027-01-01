@@ -18,12 +18,20 @@ pub fn discord_request<'a>(
     request: Request<'a>,
     kind: &'static str,
 ) -> BoxFuture<'a, serenity::Result<reqwest::Response>> {
+    discord_request_with_retry(http, request, kind, http.ratelimiter.is_some())
+}
+
+pub fn discord_request_with_retry<'a>(
+    http: &'a serenity::Http,
+    request: Request<'a>,
+    kind: &'static str,
+    retry: bool,
+) -> BoxFuture<'a, serenity::Result<reqwest::Response>> {
     static CLIENT: std::sync::LazyLock<reqwest::Client> =
         std::sync::LazyLock::new(build_discord_reqwest_client);
     Box::pin(async move {
         let method = request.method_ref().reqwest_method();
         let target = (http, &*CLIENT, http.proxy.as_deref());
-        let retry = http.ratelimiter.is_some();
         let response = execute(target, request, kind, retry).await?;
         if response.status().is_success() {
             return Ok(response);

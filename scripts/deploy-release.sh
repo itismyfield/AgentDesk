@@ -506,7 +506,7 @@ if _build_release_locally; then
             exit 1
         fi
     fi
-    _preflight_resource_contention canonical-build-token || exit 1
+    _preflight_resource_contention canonical-build-token wait "$DEPLOY_LOCK_TIMEOUT_SECS" || exit 1
     SOURCE_BINARY="$(_resolve_default_release_binary "$DEPLOY_BUILD_PROFILE")"
     export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-15G}"
     if setup_sccache_env; then
