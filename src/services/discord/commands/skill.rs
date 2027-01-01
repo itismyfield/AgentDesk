@@ -1,7 +1,6 @@
 use crate::domain::ids::MessageId;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
-use crate::services::chat::mailbox_probe::channel_runs_turn;
 use crate::services::chat::outbound::channel::turn_io;
 use poise::serenity_prelude as serenity;
 
@@ -143,52 +142,33 @@ async fn run_skill_slash_command(
         }
     };
 
-    if !skill_exists {
-        let channel_id = ids::channel_id(ctx.channel_id());
-        let serenity_ctx = ctx.serenity_context();
-        ctx.defer_ephemeral().await?;
-        let data = ctx.data();
-        let confirm_id = send_command_confirmation_message(
-            &data.token,
-            channel_id,
-            format!(
-                "목록에 없는 스킬 `{}` 실행을 AI에 요청했어요.",
-                slash_input(&skill, args_str)
-            ),
+    let channel_id = ids::channel_id(ctx.channel_id());
+    let data = ctx.data();
+    let request = if skill_exists {
+        let has_session = data
+            .shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&channel_id)
+            .is_some_and(|session| session.current_path.is_some());
+        if !has_session {
+            let notice =
+                super::super::session_runtime::missing_workspace_notice(workspace.as_deref());
+            text_reply::say(ctx, notice).await?;
+            return Ok(());
+        }
+        format!("스킬 실행 요청 · `/{skill}`")
+    } else {
+        format!(
+            "목록에 없는 스킬 `{}` 실행을 AI에 요청했어요.",
+            slash_input(&skill, args_str)
         )
-        .await?;
-        auto_restore_session(&ctx.data().shared, channel_id, &turn_io(&serenity_ctx.http)).await;
-        return dispatch_confirmed_skill(ctx, confirm_id, skill_prompt).await;
-    }
-
-    let has_session = {
-        let data = ctx.data().shared.core.lock().await;
-        data.sessions
-            .get(&ids::channel_id(ctx.channel_id()))
-            .and_then(|s| s.current_path.as_ref())
-            .is_some()
     };
 
-    if !has_session {
-        let notice = super::super::session_runtime::missing_workspace_notice(workspace.as_deref());
-        text_reply::say(ctx, notice).await?;
-        return Ok(());
-    }
-
-    if channel_runs_turn(&ctx.data().shared, ids::channel_id(ctx.channel_id())).await {
-        text_reply::say(ctx, "이미 작업 중이에요. 멈추려면 `/stop`을 실행해 주세요.").await?;
-        return Ok(());
-    }
-
     ctx.defer_ephemeral().await?;
-    let data = ctx.data();
-    let confirm_id = send_command_confirmation_message(
-        &data.token,
-        ids::channel_id(ctx.channel_id()),
-        format!("스킬 실행 요청 · `/{skill}`"),
-    )
-    .await?;
-
+    let confirm_id = send_command_confirmation_message(&data.token, channel_id, request).await?;
     dispatch_confirmed_skill(ctx, confirm_id, skill_prompt).await
 }
 

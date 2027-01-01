@@ -995,7 +995,8 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
         {"kind": "assistant", "status": "success", "content": "progress"},
         {"kind": "tool_use", "tool_name": "Read"},
         {"kind": "assistant", "status": "success", "content": concat!(
-            "Calculation\n~~~txt\nSix times seven\n~~~\n```txt\nFinal: 42\n```\n```json\n",
+            "Calculation\npassword=sample\n\n  First operand: 6\nSecond operand: 7\n",
+            "~~~txt\nSix times seven\n~~~\n```txt\nFinal: 42\n```\n```json\n",
             r#"{"status":"failed","summary":"Save failed","next_human_action":"Retry save"}"#,
             "\n```"
         )},
@@ -1021,7 +1022,10 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     assert_eq!(edits[1].2["preview"], "Six times seven\nFinal: 42");
     assert_eq!(
         edits[1].2["result"],
-        "Calculation\n~~~txt\nSix times seven\n~~~\n```txt\nFinal: 42\n```"
+        concat!(
+            "Calculation\npassword=***\n\n  First operand: 6\nSecond operand: 7\n",
+            "~~~txt\nSix times seven\n~~~\n```txt\nFinal: 42\n```"
+        )
     );
     let attempts = waker.ids.into_inner().unwrap();
     assert_eq!(attempts.len(), 2);
@@ -1030,6 +1034,66 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     assert!(wakes[0].2.contains("위임 결과 (failed)"));
     assert!(wakes[0].2.contains("Final: 42\nRetry save"));
     assert!(!wakes[0].2.contains("```"));
+    assert!(wakes[0].2.ends_with(concat!(
+        "Calculation\npassword=***\n\n  First operand: 6\nSecond operand: 7\n",
+        "Six times seven\nFinal: 42\nRetry save"
+    )));
+    assert!(!wakes[0].2.contains("password=sample"));
+
+    let full = "글".repeat(4000);
+    let notice = "결과가 길어 여기까지만 보냈어요. 전체는 <#7340901>에서 확인하세요.";
+    for (turn, answer, expected) in [
+        (
+            "discord:7340901:402",
+            "한 줄\n두 줄".into(),
+            "한 줄\n두 줄".into(),
+        ),
+        ("discord:7340901:403", full.clone(), full.clone()),
+        (
+            "discord:7340901:404",
+            format!("{full}끝"),
+            format!("{full}\n{notice}"),
+        ),
+    ] {
+        let raw = delegated(&pool, &DelegationTerms::default()).await;
+        sqlx::query(
+            "INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json)
+             VALUES ($1,'7340901','claude',$2)",
+        )
+        .bind(turn)
+        .bind(json!([{"kind":"assistant","status":"success","content":answer}]))
+        .execute(&pool)
+        .await
+        .unwrap();
+        record_turn_receipt(
+            &pool,
+            &TurnReceipt {
+                turn_id: turn,
+                consumed_origin_ids: std::slice::from_ref(&raw),
+                ..receipt
+            },
+        )
+        .await
+        .unwrap();
+        let surface = FakeWaker::default();
+        wake_overdue_delegations(&pool, Some(&surface))
+            .await
+            .unwrap();
+        let key = wake_key(&raw);
+        let messages: Vec<_> = surface
+            .ids
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .zip(surface.wakes.into_inner().unwrap())
+            .filter_map(|(id, (_, _, prompt))| (id == key).then_some(prompt))
+            .collect();
+        assert_eq!(messages.len(), 1);
+        let (_, body) = messages[0]
+            .split_once("위임 결과 (success). 요청자에게 알려 주세요.\n")
+            .unwrap();
+        assert_eq!(body.trim_end_matches('\n'), expected);
+    }
     pool.close().await;
     db.drop().await;
 }
