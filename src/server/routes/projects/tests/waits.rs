@@ -4266,22 +4266,22 @@ async fn a_silent_item_is_told_once_per_stall_and_wakes_only_an_owner_who_asked_
             found.iter().any(|notice| notice.what == "stalled")
         };
         assert!(!stalled().await, "the next check is still ahead");
-        world.report(&first, report("사용자 답변을 기다려요")).await;
-        let unchecked = "UPDATE stage_runs SET check_after = NULL WHERE id = $1";
-        world.sql(unchecked, &run).await;
+        let asks_person = "UPDATE stage_runs SET check_after = NULL,
+            verdict = jsonb_set(verdict, '{report,reason}', '\"사용자 답변을 기다려요\"') WHERE id = $1";
+        world.sql(asks_person, &run).await;
         assert!(!stalled().await, "a person has to answer");
         world.report(&first, report("빌드 중")).await;
         world
             .sql(
-                "UPDATE stage_runs SET check_after = NULL, state = 'reserved',
-                 evidence = evidence || '{\"waiting_resource\":\"write\"}' WHERE id = $1",
+                "UPDATE stage_runs SET check_after = NULL, evidence = evidence || jsonb_build_object(
+                     'waiting_resource', 'write', 'waiting_until', NOW() + INTERVAL '1 minute') WHERE id = $1",
                 &run,
             )
             .await;
         assert!(!stalled().await, "the resource is taken");
         world
             .sql(
-                "UPDATE stage_runs SET state = 'started', evidence = evidence - 'waiting_resource' WHERE id = $1",
+                "UPDATE stage_runs SET evidence = evidence - 'waiting_resource' - 'waiting_until' WHERE id = $1",
                 &run,
             )
             .await;

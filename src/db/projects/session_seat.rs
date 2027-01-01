@@ -88,6 +88,7 @@ async fn acquire(
             leave_line(run);
             run.resource = Some(name.to_owned());
             run.resource_held = true;
+            run.evidence["called_at"] = json!(now);
             run.evidence[SESSION_RESOURCE] = json!(name);
         })
         .await?;

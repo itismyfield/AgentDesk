@@ -43,7 +43,8 @@ pub async fn pending(
                  i.status = 'failed' OR EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid
                      AND n.kind = 'limit' AND n.state <> 'settled') AS ended,
                  EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid AND n.kind = 'work'
-                     AND n.outcome IN ('failed', 'errored') AND n.settled_at > r.settled_at) AS later,
+                     AND (n.outcome IN ('failed', 'errored') OR n.outcome = 'stopped' AND n.verdict->>'choice' IS NULL)
+                     AND n.settled_at > r.settled_at) AS later,
                  EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid AND n.kind = 'work'
                      AND n.id <> r.id AND n.revoked_at IS NULL AND n.reserved_at >= r.settled_at) AS newer) s
              CROSS JOIN LATERAL (SELECT CASE
@@ -77,7 +78,7 @@ pub async fn pending(
              FROM mine i JOIN stage_runs r ON r.item_uid = i.uid
              CROSS JOIN LATERAL (SELECT GREATEST(",
         moved_at!(),
-        ", r.check_after) AS since) quiet
+        ", r.check_after, (r.evidence->>'waiting_until')::timestamptz) AS since) quiet
              WHERE r.state IN ('started', 'unknown') AND r.revoked_at IS NULL
                AND r.executor->>'type' = 'agent' AND r.evidence->>'turn_id' IS NOT NULL AND i.waiting IS NULL
                AND NOT COALESCE(r.verdict->'report'->>'status' = 'pending'

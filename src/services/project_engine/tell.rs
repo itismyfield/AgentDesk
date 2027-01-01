@@ -146,8 +146,11 @@ impl Engine {
         for (channel, provider, session) in notices::silent_sessions(&self.pool, &self.node).await?
         {
             let read = tokio::task::spawn_blocking(move || latest(&provider, &session));
-            if let Some(at) = read.await?.map(DateTime::from_timestamp_nanos) {
-                session_moved_pg(&self.pool, &channel, at).await?;
+            let Some(at) = read.await?.map(DateTime::from_timestamp_nanos) else {
+                continue;
+            };
+            if let Err(error) = session_moved_pg(&self.pool, &channel, at).await {
+                tracing::warn!(%channel, %error, "project session progress not recorded");
             }
         }
         Ok(())
