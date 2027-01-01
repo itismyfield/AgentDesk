@@ -790,8 +790,8 @@ fn default_claude_fills_windows_from_usage_whose_weekly_reset_matches_the_sessio
 }
 
 #[test]
-fn antigravity_auto_limits_and_weekly_lead_follow_the_model_group() {
-    use super::antigravity::{for_prompt, model_at_limit, model_weekly_lead, publish};
+fn antigravity_auto_limits_and_week_follow_the_model_group() {
+    use super::antigravity::{for_prompt, model_at_limit, model_week, publish};
     let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
     let account = Some("default");
     let buckets = [
@@ -805,11 +805,14 @@ fn antigravity_auto_limits_and_weekly_lead_follow_the_model_group() {
     assert!(!model_at_limit(gemini, 80, now));
     assert!(model_at_limit(gemini, 70, now));
     assert!(!model_at_limit("gpt-5.3", 70, now));
-    assert_eq!(model_weekly_lead(gemini, now), Some(-20.0));
-    assert_eq!(model_weekly_lead("gpt-5.3", now), None);
+    assert_eq!(
+        model_week(gemini, now),
+        Some((70.0, now.timestamp() + 302_400))
+    );
+    assert_eq!(model_week("gpt-5.3", now), None);
     let later = now + chrono::Duration::minutes(16);
     assert!(!model_at_limit(gemini, 70, later));
-    assert_eq!(model_weekly_lead(gemini, later), None);
+    assert_eq!(model_week(gemini, later), None);
     assert!(for_prompt(account, Some("gpt-5.3"), now).is_none());
     let footer = for_prompt(account, Some(gemini), now).unwrap();
     assert!(footer.five_hour.is_none());

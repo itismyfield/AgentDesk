@@ -98,15 +98,11 @@ pub fn model_at_limit(model: &str, danger: u64, now: DateTime<Utc>) -> bool {
     measured(now, |sample| Some(sample.at_limit(model, danger, now))).unwrap_or(false)
 }
 
-pub fn model_weekly_lead(model: &str, now: DateTime<Utc>) -> Option<f64> {
+pub fn model_week(model: &str, now: DateTime<Utc>) -> Option<(f64, i64)> {
     measured(now, |sample| {
         let [_, week] = sample.group(model)?;
         let week = week?;
-        crate::services::provider_usage::pressure::weekly_lead(
-            week.percent,
-            week.reset?.timestamp(),
-            now.timestamp(),
-        )
+        Some((week.percent, week.reset?.timestamp()))
     })
 }
 

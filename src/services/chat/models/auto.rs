@@ -390,10 +390,15 @@ async fn candidate_ready(
 }
 
 fn lead(provider: &ProviderKind, profile: &ProviderAuthOverlay, model: &str) -> Option<f64> {
-    use adk_runtime::services::provider_usage::snapshots::profile_weekly_lead;
+    use adk_runtime::services::provider_usage::{
+        pressure::weekly_lead, snapshots::profile_weekly_lead,
+    };
     let now = chrono::Utc::now();
     match provider {
-        ProviderKind::Antigravity => antigravity::model_weekly_lead(model, now),
+        ProviderKind::Antigravity => {
+            let (used, reset) = antigravity::model_week(model, now)?;
+            weekly_lead(used, reset, now.timestamp())
+        }
         _ => profile_weekly_lead(provider.as_str(), &profile.profile_id, now.timestamp()),
     }
 }
