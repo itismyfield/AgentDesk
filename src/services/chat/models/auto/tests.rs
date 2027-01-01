@@ -445,27 +445,40 @@ async fn similar_usage_picks_the_configured_ai_instead_of_the_last_answer_pg() -
         };
         Ok(pick)
     };
-    let choice = |provider| ChannelAssignment {
+    let choice = |(provider, basis), level: &str| ChannelAssignment {
         provider,
         model: "selected".into(),
         effort: "medium".into(),
-        reason: "selected:중:usual".into(),
+        reason: format!("selected:{level}:{basis}"),
+    };
+    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let card = async |current: &ProviderKind| {
+        crate::services::chat::actions::build_status_report(&shared, current, ChannelId::new(103))
+            .await
+            .0
+            .environment
     };
     let similar = [
         (Claude, Some(12.0)),
         (Codex, Some(10.0)),
         (Antigravity, Some(11.0)),
     ];
-    let chosen = |leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind| {
-        let (at, basis) = company(leads, usual, "중");
+    let chosen_at = |leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind, level: &str| {
+        let (at, basis) = company(leads, usual, level);
         (leads[at].0.clone(), basis)
     };
+    let chosen =
+        |leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind| chosen_at(leads, usual, "중");
 
     agents::set_auto_channel_mode(&pool, 103, 103, true).await?;
-    pick(103, &Codex)
-        .await?
-        .finish(&pool, choice(Claude))
-        .await?;
+    let hardest = pick(103, &Codex).await?;
+    let behind = [(Claude, Some(-39.5)), (Codex, Some(-24.5))];
+    let selected = chosen_at(&behind, &hardest.provider, "극상");
+    hardest.finish(&pool, choice(selected, "극상")).await?;
+    assert_eq!(
+        card(&Codex).await,
+        "오토 · Claude · selected · 추론 강도 medium · 난이도 극상 · 가장 어려운 일에 먼저 쓰는 AI\n작업 폴더 없음"
+    );
     agents::finish_switch(&pool, 103, &Codex, &Claude).await?;
     let cleared = RecentContextBoundary {
         kind: RecentContextBoundaryKind::Cleared,
@@ -487,7 +500,12 @@ async fn similar_usage_picks_the_configured_ai_instead_of_the_last_answer_pg() -
     let thread = pick(203, &Claude).await?;
     assert_eq!(chosen(&similar, &thread.provider), (Codex, "usual"));
 
-    next.finish(&pool, choice(Codex)).await?;
+    let selected = chosen(&similar, &next.provider);
+    next.finish(&pool, choice(selected, "중")).await?;
+    assert_eq!(
+        card(&Claude).await,
+        "오토 · Codex · selected · 추론 강도 medium · 난이도 중 · 남은 사용량이 비슷해 평소 AI\n작업 폴더 없음"
+    );
     assert_eq!(
         agents::channel_selection(&pool, 103).await?,
         Some((Codex, Some(Claude)))
