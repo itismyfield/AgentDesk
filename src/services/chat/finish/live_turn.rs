@@ -183,22 +183,6 @@ async fn agent(shared: &SharedData, turn: &ExecutionContext) -> Option<String> {
         .await
 }
 
-pub async fn holds_input(shared: &SharedData, channel: u64, message: u64) -> Result<bool, String> {
-    let Some(owners) = shared.restart.native_channel_owners.get() else {
-        return Ok(false);
-    };
-    let owner = owners.existing(channel).await;
-    let Some(owner) = owner.map_err(|error| error.to_string())? else {
-        return Ok(false);
-    };
-    let store = owner.lock().await;
-    Ok(store.settlement().attempts().any(|(_, attempt)| {
-        attempt.phase.holds_turn()
-            && (attempt.attribution.as_ref())
-                .is_some_and(|input| input.originals().any(|id| id == message))
-    }))
-}
-
 pub async fn running(shared: &Arc<SharedData>, channel: u64) -> Vec<RunningTurn> {
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Vec::new();
