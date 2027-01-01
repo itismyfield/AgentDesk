@@ -36,20 +36,6 @@ fn frame(
     super::super::input_payload::steering_frame("http_start", owner, name, &body)
 }
 
-pub(in crate::services::chat::input::start) fn queued_steering(
-    text: &str,
-    ctx: &serde_json::Value,
-) -> Option<String> {
-    let source = ctx["source"].as_str();
-    let name = ctx["request_owner_name"]
-        .as_str()
-        .or(source)
-        .unwrap_or("system");
-    let owner = ctx["request_owner"].as_u64().unwrap_or(1);
-    let metadata = ctx.get("metadata").filter(|m| !m.is_null());
-    can_steer(source, metadata).then(|| frame(text, owner, name, source, metadata))
-}
-
 impl Request<'_> {
     pub(super) async fn steer(&self) -> Option<SteeringOffer> {
         use crate::services::chat::input::busy_send::acp_steer;

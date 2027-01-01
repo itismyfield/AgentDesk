@@ -1453,10 +1453,7 @@ impl Port {
         };
         if episode.generation != self.shared.restart.current_generation
             || !is_discord_message(episode.user_message_id)
-            || !matches!(
-                self.shared.provider,
-                ProviderKind::Claude | ProviderKind::Codex
-            )
+            || !self.shared.provider.supports_tui_hosting()
         {
             return Ok(false);
         }

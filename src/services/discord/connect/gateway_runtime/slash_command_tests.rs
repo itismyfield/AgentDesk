@@ -571,7 +571,8 @@ fn provider_command_errors_show_their_cause_and_guidance() {
         );
         assert_eq!(result["messages"], json!([]));
         let data = data(ProviderKind::Claude);
-        let commands: [(fn() -> poise::Command<Data, Error>, _, _, _); 3] = [
+        type BuildCommand = fn() -> poise::Command<Data, Error>;
+        let commands: [(BuildCommand, _, _, _); 3] = [
             (
                 failing_command,
                 "fixture-error",

@@ -428,7 +428,7 @@ async fn recover_live(
             (channel, &seat),
             shared.pg_pool.as_ref().unwrap(),
             key.id.get(),
-            "original".into(),
+            ("original".into(), None),
         )
         .await,
         crate::services::agy_acp::recorded_steering::SteeringOffer::Joined
@@ -780,10 +780,9 @@ fn received_by_acp(root: &std::path::Path, text: &str) -> usize {
     frames.lines().filter(|line| line.contains(text)).count()
 }
 
-fn acp_launch(
-    channel: ChannelId,
-    root: PathBuf,
-) -> Box<dyn FnOnce(super::super::OwnerTurn, &str) -> Result<(), String>> {
+type AcpLaunch = Box<dyn FnOnce(super::super::OwnerTurn, &str) -> Result<(), String>>;
+
+fn acp_launch(channel: ChannelId, root: PathBuf) -> AcpLaunch {
     Box::new(move |owner, text| {
         let next = acp_launch(channel, root.clone());
         std::mem::forget(super::super::install_root_recovery_launch(channel, next));
@@ -1293,7 +1292,7 @@ async fn recorded_sealed_exit(
             } else if fifo.is_some() {
                 use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
                 let seat = active(channel.get()).unwrap();
-                let offer = async |message| offer_seat(&shared, (channel.get(), &seat), &pool, message, "later input".into()).await;
+                let offer = async |message| offer_seat(&shared, (channel.get(), &seat), &pool, message, ("later input".into(), None)).await;
                 if id == FIFO {
                     Box::pin(steer_http(&shared, channel, person_message, Some(id))).await;
                 } else {
@@ -3937,7 +3936,7 @@ async fn clear_active_prompt(
             &joined_body("joined input"),
         );
         assert_eq!(
-            offer_seat(shared, target, pool, joined.get(), framed).await,
+            offer_seat(shared, target, pool, joined.get(), (framed, None)).await,
             SteeringOffer::Joined
         );
         shared
@@ -4590,14 +4589,11 @@ async fn failed_start(
         assert!(result.await.unwrap().is_ok(), "{stage:?}");
     }
 }
+type OpenedGateway = std::pin::Pin<Box<dyn Future<Output = Result<GatewayPort, String>> + Send>>;
+
 fn recorded_io(
     http: &Arc<serenity::Http>,
-) -> (
-    impl FnOnce(Scope) -> std::pin::Pin<Box<dyn Future<Output = Result<GatewayPort, String>> + Send>>
-    + Send
-    + use<>,
-    ReplayIo,
-) {
+) -> (impl FnOnce(Scope) -> OpenedGateway + Send + use<>, ReplayIo) {
     let replay = GatewayPort::replay_io(http);
     let http = http.clone();
     (

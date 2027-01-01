@@ -47,6 +47,7 @@ function firstOfMany(text: string): string | undefined {
 
 export type Memory = { content: string; saved_at?: string }
 export type Context = { memories?: Memory[]; conversation?: Said[]; tasks?: Task[]; tasks_unconfirmed?: boolean; uncertain_intent?: string }
+const instructionFor = (context: Context) => context.memories ? persona + remembering : persona
 const inputFor = (u: Utterance, context: Context) => JSON.stringify({ ...context, request: u.text })
 
 function open(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: Writer, instruction: string, input: string, cancellation?: AbortSignal) {
@@ -69,13 +70,13 @@ function open(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: Writer
   })()
 }
 
-export function draftAnswer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: Writer, context: Context) {
-  const input = inputFor(u, context), unwanted = new AbortController()
+export function draftAnswer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: Writer, context: Context, unwanted: AbortController) {
+  const input = inputFor(u, context)
   const arrived: InteractionEvent[] = []
   let ended = false, more = Promise.withResolvers<void>()
   async function collect() {
     try {
-      for await (const evt of open(scope, u, settings, io, persona, input, unwanted.signal)) {
+      for await (const evt of open(scope, u, settings, io, instructionFor(context), input, unwanted.signal)) {
         arrived.push(evt)
         more.resolve()
         more = Promise.withResolvers()
@@ -83,8 +84,9 @@ export function draftAnswer(scope: VoiceScope, u: Utterance, settings: ModelConf
     } catch {} finally { ended = true; more.resolve() }
   }
   void collect()
-  return { input, async *take(cancellation: AbortSignal) {
-    cancellation.addEventListener('abort', () => unwanted.abort(), { once: true })
+  return { input, discard: () => unwanted.abort(), async *take(cancellation: AbortSignal) {
+    if (cancellation.aborted) unwanted.abort()
+    else cancellation.addEventListener('abort', () => unwanted.abort(), { once: true })
     for (let i = 0; ;) {
       if (i < arrived.length) yield arrived[i++]
       else if (ended) return
@@ -99,6 +101,7 @@ async function generate(scope: VoiceScope, u: Utterance, settings: ModelConfig, 
   let text = '', completed = false, usage: Usage | undefined, failure: AnswerResult['audio'] | undefined
   try {
     const input = inputFor(u, context)
+    if (draft && draft.input !== input) draft.discard()
     const events = draft?.input === input ? draft.take(cancellation) : open(scope, u, settings, io, instruction, input, cancellation)
     for await (const evt of events) {
       if (evt.type === 'error') { failure = evt.status === 429 ? 'rate-limit' : 'external'; break }
@@ -143,7 +146,7 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
       play(clip)
     } })
   }
-  const { text: generated, completed, usage, failure } = await generate(scope, u, settings, io, context.memories ? persona + remembering : persona, cancellation, context, partial => {
+  const { text: generated, completed, usage, failure } = await generate(scope, u, settings, io, instructionFor(context), cancellation, context, partial => {
     if (timing.firstTextMs === undefined) {
       timing.firstTextMs = performance.now() - start
       onText?.()

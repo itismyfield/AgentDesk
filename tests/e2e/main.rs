@@ -2297,7 +2297,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
             let socket = t.root.path().join("run/hc.sock");
             let permissions = socket.metadata().unwrap().permissions();
-            fs::set_permissions(&socket, fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(&socket, fs::Permissions::from_mode(0o0)).unwrap();
             let failure = t.slash("clear", "fixture-refused-clear").await;
             fs::set_permissions(&socket, permissions).unwrap();
             assert!(failure.contains("현재 턴이 계속 실행 중"), "{failure}");

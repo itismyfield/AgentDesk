@@ -172,10 +172,7 @@ impl HostIo for GatewayHost {
         use crate::services::chat::watch::activity::notice_identity::ExecutionIdentity;
         use crate::services::chat::watch::activity::{self, Activity};
         use crate::services::tui_o::writer::{ProducerObservation, ProducerPresence};
-        let provider = match provider {
-            ShadowProvider::Claude => ProviderKind::Claude,
-            ShadowProvider::Codex => ProviderKind::Codex,
-        };
+        let provider = provider.provider();
         #[cfg(unix)]
         if crate::services::session_host::thread_host::registration(channel).is_some() {
             use crate::services::session_host::hosted::external_probe;
@@ -189,7 +186,7 @@ impl HostIo for GatewayHost {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let reading =
-                    activity::reading_now(&self.shared, &provider, ChannelId::new(channel)).await;
+                    activity::reading_now(&self.shared, provider, ChannelId::new(channel)).await;
                 #[cfg(any(test, feature = "test-support"))]
                 let reading = fence_tests::producer_reading_for_tests(channel, reading);
                 let observed = reading.observed;
@@ -384,16 +381,13 @@ impl HostIo for GatewayHost {
     }
 
     fn input_ready(&self, channel: u64, provider: ShadowProvider) {
-        let provider = match provider {
-            ShadowProvider::Claude => ProviderKind::Claude,
-            ShadowProvider::Codex => ProviderKind::Codex,
-        };
+        let provider = provider.provider();
         if let Some(Ok(permit)) = self.execution_permit(channel) {
             super::super::pg_wakeup::wake_intake(&permit.pool, &permit.executor, provider.as_str());
         }
         super::super::queue::schedule_writer_ready_queue_kick(
             self.shared.clone(),
-            provider,
+            provider.clone(),
             ChannelId::new(channel),
         );
     }

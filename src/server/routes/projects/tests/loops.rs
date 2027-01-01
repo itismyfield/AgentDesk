@@ -14,7 +14,7 @@ use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_d
 #[cfg(target_os = "linux")]
 mod runner_thread;
 
-async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
+pub(super) async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
     use crate::services::cluster::node_registry::force_kill::Authority;
 
     let now = Utc::now().timestamp_millis();
@@ -284,6 +284,7 @@ elif sys.argv[-1] == "missing":
     print("codex")
 else:
     print("agy invented-model invented-effort")
+    print("ROUTE engine=agy why=codex_off(limit)")
 "#,
     );
     let mut config = (*world.site.config).clone();
@@ -335,12 +336,17 @@ else:
                 run["evidence"]["assignment_reason"],
                 "배정 규칙이 Antigravity를 골랐어요"
             );
+            assert_eq!(
+                run["evidence"]["pick_reason"],
+                "ROUTE engine=agy why=codex_off(limit)"
+            );
         } else if id == "missing" {
             assert_eq!(run["executor"]["provider"], "claude");
             assert_eq!(
                 run["evidence"]["assignment_reason"],
                 "배정 규칙의 Codex가 후보에 없어 목록 순서대로 Claude가 맡았어요"
             );
+            assert!(run["evidence"]["pick_reason"].is_null());
         } else if id == "single" {
             assert_eq!(run["executor"]["provider"], "claude");
             assert!(run["evidence"]["assignment_reason"].is_null());
@@ -1894,6 +1900,95 @@ async fn a_finished_tree_with_unsaved_work_is_kept_told_once_and_comes_back_pg()
     assert_eq!(git(cwd, "rev-parse HEAD"), head);
     assert!(path.join("draft").is_file());
     drop(repo);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_branch_conflicting_with_main_resumes_in_its_writer_session_pg() {
+    use crate::services::git::GitCommand;
+    use world::git;
+
+    let mut world = World::open().await;
+    let guard = world.repository();
+    let repo = world.tools.path().join("repo");
+    world.shaped("code", thread(), world::commits).await;
+    let server = world.serve(SOON);
+    world.add("code", "fix", "초안").await;
+    let stop = async |world: &World, turn: &world::Turn| {
+        let started = |run: &Value| run["state"] == "started";
+        world.until(&turn.run(), "run", started).await;
+        let why = json!({"mode":"immediate","reason":"점검"});
+        world.site.done("POST", "/projects/code/stop", why).await;
+        world.leave(turn).await;
+        let stopped = |project: &Value| project["control"] == "stopped";
+        world.until("/projects/code", "project", stopped).await;
+    };
+    let resume = async |world: &World| {
+        let why = json!({"reason":"재개"});
+        world.site.done("POST", "/projects/code/resume", why).await;
+    };
+    let commit = |root: &std::path::Path, name: &str, text: &str| {
+        std::fs::write(root.join(name), text).unwrap();
+        git(root, &format!("add {name}"));
+        git(root, "commit -m change");
+        git(root, "rev-parse HEAD")
+    };
+
+    let first = world.turn().await;
+    let cwd = first.session.as_ref().unwrap().cwd.clone().unwrap();
+    let tree = std::path::Path::new(&cwd);
+    commit(tree, "공유.txt", "work");
+    std::fs::write(tree.join("draft.txt"), "unsaved").unwrap();
+    let main = commit(&repo, "공유.txt", "main");
+    stop(&world, &first).await;
+    resume(&world).await;
+
+    let told = world.turn().await;
+    assert_eq!(told.session.as_ref().unwrap().cwd.as_ref(), Some(&cwd));
+    assert!(told.prompt.contains("공유.txt"), "{}", told.prompt);
+    assert!(told.prompt.contains(&main), "{}", told.prompt);
+    let read = |name: &str| std::fs::read_to_string(tree.join(name)).unwrap();
+    assert_eq!(
+        (&*read("공유.txt"), &*read("draft.txt")),
+        ("work", "unsaved")
+    );
+    assert_eq!(git(tree, "status --porcelain"), "");
+
+    let head = git(tree, "rev-parse HEAD");
+    let merge = GitCommand::new().repo(tree).args(["merge", &main]);
+    assert!(merge.run_output().is_err());
+    stop(&world, &told).await;
+    resume(&world).await;
+    let halfway = world.turn().await;
+    assert!(halfway.prompt.contains("공유.txt"), "{}", halfway.prompt);
+    assert_eq!(git(tree, "rev-parse HEAD"), head);
+    commit(tree, "공유.txt", "work and main");
+
+    let latest = commit(&repo, "other.txt", "main");
+    let lock = git(
+        tree,
+        "rev-parse --path-format=absolute --git-path index.lock",
+    );
+    stop(&world, &halfway).await;
+    std::fs::write(&lock, "").unwrap();
+    resume(&world).await;
+    let explained = |runs: &Value| {
+        let mut runs = runs.as_array().unwrap().iter();
+        runs.any(|run| {
+            let error = run["evidence"]["error"].as_str().unwrap_or_default();
+            error.contains("index.lock") && !error.contains('\n')
+        })
+    };
+    world.until("/project-runs", "runs", explained).await;
+    assert!(world.quiet());
+    std::fs::remove_file(&lock).unwrap();
+    let last = world.turn().await;
+    assert!(!last.prompt.contains("공유.txt"), "{}", last.prompt);
+    assert_eq!(git(tree, &format!("merge-base HEAD {latest}")), latest);
+    let mut report = world::built();
+    report["outputs"]["commit"] = json!(git(tree, "rev-parse HEAD"));
+    world.report(&last, report).await;
+    drop(guard);
     world.close(server).await;
 }
 
@@ -3735,5 +3830,484 @@ async fn a_workspace_keeps_only_work_folders_its_computer_can_use_pg() {
     let body = json!({"worktree_dirs": {"here": null}});
     let cleared = world.site.done("PATCH", path, body).await;
     assert_eq!(cleared["worktree_dirs"], json!({}));
+    world.site.close().await;
+}
+
+async fn computers(nodes: &[&str]) -> (World, Config) {
+    let world = World::with(|s| {
+        s["workspaces"]["lab"]["nodes"] = json!(nodes);
+        s["projects"]["max_agent_runs"] = json!(1);
+    })
+    .await;
+    let mut config = (*world.site.config).clone();
+    config.cluster.enabled = true;
+    install(config.clone());
+    for node in ["left", "right"] {
+        ready_input_worker(&world.site.pool, node, "claude").await;
+    }
+    world
+        .shaped("code", thread(), |body| {
+            observes(body);
+            body["project"]["max_active_items"] = json!(8);
+        })
+        .await;
+    (world, config)
+}
+
+async fn plan_with(world: &World, config: &Config, online: &[&str]) {
+    sqlx::query(
+        "UPDATE worker_nodes SET last_heartbeat_at = CASE WHEN instance_id = ANY($1)
+             THEN NOW() ELSE NOW() - INTERVAL '1 hour' END",
+    )
+    .bind(online)
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    let leader = tick_engine(world, Some(world.bots()));
+    for _ in 0..3 {
+        leader.tick(config).await.unwrap();
+    }
+}
+
+async fn wake_at(world: &mut World, node: &'static str) -> Option<world::Turn> {
+    let home = std::mem::replace(&mut world.node, node);
+    wake_worker(world).await;
+    world.node = home;
+    let turn = world.try_turn().ok();
+    assert!(world.quiet());
+    turn
+}
+
+async fn placed(world: &World, ids: &[&str]) -> Vec<Option<String>> {
+    let mut nodes = Vec::new();
+    for id in ids {
+        let run = item_runs(world, "code", id).await.pop();
+        nodes.push(run.and_then(|run| run["node_id"].as_str().map(str::to_owned)));
+    }
+    nodes
+}
+
+fn at(node: &str) -> Option<String> {
+    Some(node.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn agent_runs_spread_over_the_listed_computers_within_their_seats_pg() {
+    let both = ["left", "right"];
+    let (mut world, config) = computers(&both).await;
+    let ids = ["one", "two", "three"];
+    for id in ids {
+        world.add("code", id, "초안").await;
+    }
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &ids).await, [at("left"), None, at("right")]);
+    let waiting = world.waits("code", "two", "agent_runs_full").await;
+    assert_eq!(waiting["pending"]["text"], "시작할 자리가 나기를 기다려요");
+    let first = wake_at(&mut world, "left").await.unwrap();
+    let second = wake_at(&mut world, "right").await.unwrap();
+    assert!(first.prompt.contains("one") && second.prompt.contains("three"));
+    plan_with(&world, &config, &both).await;
+    for node in both {
+        assert!(wake_at(&mut world, node).await.is_none());
+    }
+    world.write(&second).await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["two"]).await, [at("right")]);
+    assert!(wake_at(&mut world, "left").await.is_none());
+    let third = wake_at(&mut world, "right").await.unwrap();
+    assert!(third.prompt.contains("two"));
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_agent_run_goes_to_the_computer_with_the_most_free_seats_pg() {
+    let both = ["left", "right"];
+    let (mut world, mut config) = computers(&both).await;
+    config.projects.max_agent_runs = 2;
+    install(config.clone());
+    let ids = ["one", "two", "three"];
+    for id in ids {
+        world.add("code", id, "초안").await;
+    }
+    plan_with(&world, &config, &both).await;
+    let nodes = placed(&world, &ids).await;
+    let on = |node: &str| nodes.iter().filter(|by| **by == at(node)).count();
+    assert_eq!((on("left"), on("right")), (2, 1), "{nodes:?}");
+    world.add("code", "four", "초안").await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["four"]).await, [at("right")]);
+    assert!(world.quiet());
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_assigned_run_moves_once_when_its_computer_is_lost_before_the_start_pg() {
+    use crate::db::projects::runs::consume_expected;
+    let both = ["left", "right"];
+    let (mut world, mut config) = computers(&both).await;
+    config.workspaces.get_mut("lab").unwrap().worktree_dirs =
+        both.map(|node| (node.into(), format!("/{node}"))).into();
+    world.add("code", "one", "초안").await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["one"]).await, [at("left")]);
+    let before = item_runs(&world, "code", "one").await;
+    world
+        .sql(
+            "UPDATE stage_runs SET evidence = evidence || '{\"error\": \"폴더 없음\"}' WHERE id = $1",
+            &before[0],
+        )
+        .await;
+    plan_with(&world, &config, &["right"]).await;
+    assert_eq!(placed(&world, &["one"]).await, [at("right")]);
+    let id = before[0]["id"].as_str().unwrap().parse().unwrap();
+    let late = consume_expected(
+        &world.site.pool,
+        &config.workspaces,
+        &config.projects.resources,
+        id,
+        "left",
+        Some(&at("left")),
+    )
+    .await;
+    assert!(late.is_err());
+    plan_with(&world, &config, &both).await;
+    assert!(wake_at(&mut world, "left").await.is_none());
+    let turn = wake_at(&mut world, "right").await.unwrap();
+    assert!(turn.prompt.contains("one"));
+    for node in both {
+        assert!(wake_at(&mut world, node).await.is_none());
+    }
+    let after = item_runs(&world, "code", "one").await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0]["id"], before[0]["id"]);
+    assert_eq!(after[0]["node_id"], "right");
+    assert_eq!(before[0]["evidence"]["worktree_dir"], "/left");
+    assert_eq!(after[0]["evidence"]["worktree_dir"], "/right");
+    assert_eq!(after[0]["state"], "started");
+    assert!(after[0]["evidence"]["error"].is_null());
+
+    world.add("code", "two", "초안").await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["two"]).await, [at("left")]);
+    plan_with(&world, &config, &["right"]).await;
+    assert_eq!(placed(&world, &["two"]).await, [None]);
+    let item = world.site.get("/projects/code/items/two").await["item"].take();
+    assert_eq!(item["pending"]["reason"], "seat", "{item}");
+    plan_with(&world, &config, &[]).await;
+    let item = world.site.get("/projects/code/items/two").await["item"].take();
+    assert_eq!(item["pending"]["reason"], "no_node", "{item}");
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["two"]).await, [at("left")]);
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_started_run_stays_on_its_lost_computer_and_a_later_attempt_may_move_pg() {
+    use crate::domain::pipeline::Outcome;
+    let both = ["left", "right"];
+    let (mut world, config) = computers(&both).await;
+    world.add("code", "one", "초안").await;
+    plan_with(&world, &config, &both).await;
+    let first = wake_at(&mut world, "left").await.unwrap();
+    plan_with(&world, &config, &["right"]).await;
+    assert!(wake_at(&mut world, "right").await.is_none());
+    let runs = item_runs(&world, "code", "one").await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["node_id"], "left");
+    let item = world.site.get("/projects/code/items/one").await["item"].take();
+    assert_eq!(item["pending"]["reason"], "no_node", "{item}");
+    let uid = item["uid"].as_str().unwrap().parse().unwrap();
+    let id = runs[0]["id"].as_str().unwrap().parse().unwrap();
+    crate::db::projects::runs::change(
+        &world.site.pool,
+        &config.workspaces,
+        uid,
+        false,
+        "tester",
+        |open| {
+            Ok(open
+                .case
+                .end(id, Outcome::Cancelled, "컴퓨터가 꺼졌습니다.")?)
+        },
+    )
+    .await
+    .unwrap();
+    plan_with(&world, &config, &["right"]).await;
+    let next = wake_at(&mut world, "right").await.unwrap();
+    assert_ne!(next.channel, first.channel);
+    let runs = item_runs(&world, "code", "one").await;
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[1]["node_id"], "right");
+    plan_with(&world, &config, &both).await;
+    assert!(wake_at(&mut world, "left").await.is_none());
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_computer_without_the_login_is_never_chosen_pg() {
+    let both = ["left", "right"];
+    let (mut world, config) = computers(&both).await;
+    let login = async |world: &World, node: &str, found: bool| {
+        sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{execution_readiness,providers,claude,credential_profiles,default}',to_jsonb($2)) WHERE instance_id=$1")
+            .bind(node).bind(found).execute(&world.site.pool).await.unwrap();
+    };
+    login(&world, "left", false).await;
+    world.add("code", "one", "초안").await;
+    world.add("code", "two", "초안").await;
+    plan_with(&world, &config, &both).await;
+    let nodes = placed(&world, &["one", "two"]).await;
+    assert_eq!(nodes, [at("right"), None]);
+    world.waits("code", "two", "agent_runs_full").await;
+    assert!(wake_at(&mut world, "left").await.is_none());
+    assert!(wake_at(&mut world, "right").await.is_some());
+    login(&world, "left", true).await;
+    let leader = tick_engine(&world, Some(world.bots()));
+    leader.tick(&config).await.unwrap();
+    assert_eq!(placed(&world, &["two"]).await, [None]);
+    assert_eq!(item_runs(&world, "code", "two").await.len(), 1);
+    for node in both {
+        login(&world, node, false).await;
+    }
+    plan_with(&world, &config, &both).await;
+    world.waits("code", "two", "provider_login").await;
+    login(&world, "left", true).await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["two"]).await, [at("left")]);
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_workspace_with_one_computer_never_uses_another_pg() {
+    let both = ["left", "right"];
+    let (mut world, config) = computers(&["left"]).await;
+    world.add("code", "one", "초안").await;
+    world.add("code", "two", "초안").await;
+    plan_with(&world, &config, &both).await;
+    let ids = ["one", "two"];
+    assert_eq!(placed(&world, &ids).await, [at("left"), None]);
+    world.waits("code", "two", "agent_runs_full").await;
+    plan_with(&world, &config, &["right"]).await;
+    assert_eq!(placed(&world, &ids).await, [at("left"), None]);
+    let item = world.site.get("/projects/code/items/one").await["item"].take();
+    assert_eq!(item["pending"]["text"], "left 꺼져 있음 · 구현 단계");
+    assert!(wake_at(&mut world, "right").await.is_none());
+    plan_with(&world, &config, &both).await;
+    assert!(wake_at(&mut world, "left").await.is_some());
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_review_on_another_computer_receives_the_pushed_commit_pg() {
+    use world::git;
+    let both = ["left", "right"];
+    let (mut world, mut config) = computers(&both).await;
+    let _repo = world.repository();
+    let base = world.tools.path().canonicalize().unwrap();
+    let source = base.join("repo");
+    git(&source, "init --bare ../origin.git");
+    let rewrite = format!(
+        "config url.{}.insteadOf https://github.com/Owner/Repo.git",
+        base.join("origin.git").display()
+    );
+    git(&source, &rewrite);
+    git(&source, "push origin main");
+    git(&source, "clone --no-hardlinks . ../other");
+    let other = base.join("other");
+    git(
+        &other,
+        "remote set-url origin https://github.com/Owner/Repo.git",
+    );
+    git(&other, &rewrite);
+    world.channels(json!({"codex": "4343"})).await;
+    world
+        .shaped("tree", claude(), |body| {
+            world::commits(body);
+            body["project"]["umbrella_issue"] = json!(77);
+            body["pipeline"]["roles"]["reviewer"] = json!([codex()]);
+            body["pipeline"]["stages"][1] = json!({
+                "id": "check", "name": "심사", "judges": "make", "criteria": "acceptance",
+                "run": {"agent": "reviewer", "brief": "완료 기준을 확인한다"}});
+        })
+        .await;
+    world.add("tree", "fix", "초안").await;
+    plan_with(&world, &config, &["left"]).await;
+    let turn = wake_at(&mut world, "left").await.unwrap();
+    let tree = turn.session.as_ref().unwrap().cwd.clone().unwrap();
+    git(&tree, "commit --allow-empty -m work");
+    let head = git(&tree, "rev-parse HEAD");
+    let branch = world.work(&turn).await["item"]["branch"].take();
+    let push = format!(
+        "git push origin HEAD:refs/heads/{}",
+        branch.as_str().unwrap()
+    );
+    assert!(turn.prompt.contains(&push), "{}", turn.prompt);
+    git(&tree, push.trim_start_matches("git "));
+    let mut report = world::built();
+    report["outputs"]["commit"] = json!(head);
+    world.report(&turn, report).await;
+    plan_with(&world, &config, &["right"]).await;
+    config.github = serde_json::from_value(json!({"repo_dirs": {"Owner/Repo": other}})).unwrap();
+    install(config);
+    let review = wake_at(&mut world, "right").await.unwrap();
+    assert_eq!(review.provider, "codex");
+    let reviewed = review.session.as_ref().unwrap().cwd.clone().unwrap();
+    assert_eq!(git(&reviewed, "rev-parse HEAD"), head);
+    world.site.close().await;
+}
+
+pub(super) async fn load_is(
+    world: &World,
+    node: &str,
+    free_memory: u64,
+    used_cpu: f64,
+    ttl_ms: i64,
+) {
+    let now = Utc::now().timestamp_millis();
+    let sample = json!({"schema": 1, "observed_at_ms": now, "expires_at_ms": now + ttl_ms,
+        "cpu": {"usage_percent": used_cpu},
+        "memory": {"total_bytes": 100, "used_bytes": 100 - free_memory, "available_bytes": free_memory}});
+    sqlx::query(
+        "UPDATE worker_nodes SET capabilities = capabilities || jsonb_build_object('machine_resources', $2::jsonb)
+         WHERE instance_id = $1",
+    )
+    .bind(node)
+    .bind(sample)
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_computer_without_headroom_gets_no_new_run_until_it_recovers_pg() {
+    let both = ["left", "right"];
+    let (mut world, mut config) = computers(&both).await;
+    config.projects.max_agent_runs = 8;
+    install(config.clone());
+    let fresh = 600_000;
+    for (id, left, right, expected) in [
+        ("memory", Some((5, 20.0, fresh)), (60, 20.0, fresh), "right"),
+        (
+            "review-build",
+            Some((60, 100.0, fresh)),
+            (60, 20.0, fresh),
+            "right",
+        ),
+        ("stale", Some((5, 97.0, -1)), (60, 20.0, fresh), "left"),
+        ("unknown", None, (60, 20.0, fresh), "left"),
+    ] {
+        sqlx::query("UPDATE worker_nodes SET capabilities = capabilities - 'machine_resources'")
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        if let Some((free, used, ttl)) = left {
+            load_is(&world, "left", free, used, ttl).await;
+        }
+        load_is(&world, "right", right.0, right.1, right.2).await;
+        world.add("code", id, "초안").await;
+        plan_with(&world, &config, &both).await;
+        assert_eq!(placed(&world, &[id]).await, [at(expected)], "{id}");
+    }
+
+    load_is(&world, "left", 5, 20.0, fresh).await;
+    load_is(&world, "right", 60, 97.0, fresh).await;
+    world.project("tools", headless()).await;
+    world.answers("write-build", &world::built());
+    world.add("code", "last", "초안").await;
+    world.add("tools", "build", "초안").await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["last"]).await, [None]);
+    for (project, id) in [("code", "last"), ("tools", "build")] {
+        let item = world.waits(project, id, "node_strained").await;
+        assert_eq!(item["pending"]["reason"], "node_strained", "{item}");
+        assert_eq!(
+            item["pending"]["text"],
+            "컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요"
+        );
+    }
+    let config = std::sync::Arc::new(config);
+    world.node = "left";
+    let (_, calls) = world.runner().round(&config).await.unwrap();
+    assert!(calls.is_empty());
+
+    load_is(&world, "left", 60, 20.0, fresh).await;
+    let (_, calls) = world.runner().round(&config).await.unwrap();
+    assert_eq!(calls.len(), 1);
+    for call in calls {
+        call.await.unwrap();
+    }
+    world.node = "here";
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["last"]).await, [at("left")]);
+    let build = item_runs(&world, "tools", "build").await;
+    assert_eq!(build[0]["node_id"], "left");
+    assert!(build[0]["evidence"]["node_strained"].is_null());
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_resting_session_resumes_only_when_its_computer_has_headroom_pg() {
+    let both = ["left", "right"];
+    let (mut world, config) = computers(&both).await;
+    world.add("code", "one", "초안").await;
+    plan_with(&world, &config, &both).await;
+    let first = wake_at(&mut world, "left").await.unwrap();
+    let report = json!({"status": "pending", "reason": "검토 중", "check_after_s": 1});
+    world.report(&first, report).await;
+    world.leave(&first).await;
+    let run = item_runs(&world, "code", "one").await.remove(0);
+    world
+        .sql(
+            "UPDATE stage_runs SET check_after = NOW() - INTERVAL '1 second' WHERE id = $1",
+            &run,
+        )
+        .await;
+    load_is(&world, "left", 60, 100.0, 600_000).await;
+    plan_with(&world, &config, &both).await;
+    assert!(wake_at(&mut world, "left").await.is_none());
+    let item = world.site.get("/projects/code/items/one").await["item"].take();
+    let text = item["pending"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요"),
+        "{item}"
+    );
+
+    load_is(&world, "left", 60, 20.0, 600_000).await;
+    plan_with(&world, &config, &both).await;
+    let resumed = wake_at(&mut world, "left").await.unwrap();
+    assert_eq!(resumed.channel, first.channel);
+    assert_eq!(item_runs(&world, "code", "one").await.len(), 1);
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_assigned_run_waits_when_load_rises_before_its_start_pg() {
+    let both = ["left", "right"];
+    let (mut world, config) = computers(&both).await;
+    world.add("code", "one", "초안").await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["one"]).await, [at("left")]);
+    for node in both {
+        load_is(&world, node, 5, 20.0, 600_000).await;
+    }
+    assert!(wake_at(&mut world, "left").await.is_none());
+    plan_with(&world, &config, &both).await;
+    assert!(wake_at(&mut world, "left").await.is_none());
+    world.waits("code", "one", "node_strained").await;
+    load_is(&world, "right", 60, 20.0, 600_000).await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["one"]).await, [at("right")]);
+    assert!(wake_at(&mut world, "left").await.is_none());
+    assert!(wake_at(&mut world, "right").await.is_some());
+    assert_eq!(item_runs(&world, "code", "one").await.len(), 1);
     world.site.close().await;
 }

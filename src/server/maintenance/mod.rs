@@ -72,10 +72,7 @@ pub(crate) async fn check_ops_alerts(
         let started = tokio::time::Instant::now();
         let config =
             crate::config::snapshot().ok_or_else(|| anyhow::anyhow!("missing live settings"))?;
-        let (name, workspace) = config
-            .workspaces
-            .iter()
-            .find(|(_, space)| space.ops_alerts)
+        let (name, workspace) = crate::config::workspaces::ops(&config.workspaces)
             .ok_or_else(|| anyhow::anyhow!("ops alerts disabled"))?;
         let agent = &workspace.decision_agent;
         let scope = crate::domain::pipeline::digest(&(name, agent));

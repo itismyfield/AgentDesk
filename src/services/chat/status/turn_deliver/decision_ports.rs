@@ -21,6 +21,27 @@ impl HealthRegistry {
         shared.ok_or_else(|| "decision bot unavailable".into())
     }
 
+    pub async fn pairing_bot(&self, pool: &PgPool) -> Result<Arc<SharedData>, Error> {
+        let config = crate::config::snapshot();
+        let ops = config
+            .as_ref()
+            .and_then(|config| crate::config::workspaces::ops(&config.workspaces));
+        if let Some((_, workspace)) = ops {
+            let agent = &workspace.decision_agent;
+            let (provider, channel) =
+                crate::services::project_engine::agent::parent_of(pool, agent, None).await?;
+            let provider =
+                ProviderKind::from_str(&provider).ok_or("decision agent provider unavailable")?;
+            return self.bound(ChannelId::new(channel), &provider).await;
+        }
+        let provider = crate::config_live_reload::default_channel_provider()
+            .ok_or("default AI unavailable")?;
+        let bots = self.all_shared_for_provider(&provider).await;
+        bots.into_iter()
+            .min_by(|one, other| one.token_hash.cmp(&other.token_hash))
+            .ok_or_else(|| "default AI bot unavailable".into())
+    }
+
     pub async fn remind(
         &self,
         request: crate::services::routines::discord_port::RoutineTurnStartRequest,

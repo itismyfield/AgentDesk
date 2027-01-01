@@ -494,7 +494,7 @@ async fn restarted_stop(
         use crate::services::session_host::host_decision::{HostDecision, host_decision};
 
         let pool = shared.pg_pool.as_ref();
-        if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        if !provider.supports_tui_hosting() {
             return None;
         }
         let token_hash = Some(shared.token_hash.as_str());

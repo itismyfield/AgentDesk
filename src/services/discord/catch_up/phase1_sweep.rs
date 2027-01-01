@@ -53,7 +53,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         .resolve_runtime_channel_binding_status(provider, channel_id)
         .await;
 
-    let recovery_after = if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+    let recovery_after = if provider.supports_tui_hosting()
         || (provider == &ProviderKind::Antigravity
             && o_threads::agy_parent(channel_id.get()).is_some())
     {

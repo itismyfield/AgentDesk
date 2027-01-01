@@ -49,7 +49,7 @@ pub fn build_relay_health_snapshot(
             Some(provider) if uses_relay(&provider, channel_id) => {
                 crate::services::chat::agy_delivery::custody_for(channel_id, provider.as_str())
             }
-            Some(ProviderKind::Claude | ProviderKind::Codex) => {
+            Some(provider) if provider.supports_tui_hosting() => {
                 crate::services::tui_o::cutover::owns_output(channel_id)
                     && crate::services::tui_o::writer::host::channel_accepts(channel_id)
             }

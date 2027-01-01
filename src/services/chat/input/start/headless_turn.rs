@@ -9,7 +9,6 @@ use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind;
 mod admission;
 pub(in crate::services::chat) use admission::owner_start;
 mod replay_start;
-pub(super) use replay_start::queued_steering;
 
 mod entrypoints;
 pub use entrypoints::*;
@@ -138,9 +137,7 @@ pub async fn start_reserved_headless_turn_admitted(
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
         match &early_thread_parent {
-            Some((id, parent))
-                if matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex) =>
-            {
+            Some((id, parent)) if shared.provider.supports_tui_hosting() => {
                 let name = parent.clone().unwrap_or_else(|| id.to_string());
                 Some(session_runtime::synthetic_thread_channel_name(
                     &name, channel_id,
