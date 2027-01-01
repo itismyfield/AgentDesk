@@ -2506,6 +2506,7 @@ fn write_stopped_rollout(root: &Path, relay: &TestRelay, steer: &Value, generati
         |item: Value| event(json!({"type":"item_completed","turn_id":"stopped","item":item}));
     let input = |params: &Value| item(json!({"type":"UserMessage","content":params["prompt"]}));
     let mut rows = vec![
+        json!({"type":"session_meta","payload":{"id":THREAD,"cwd":"/tmp"}}),
         event(json!({"type":"task_started","turn_id":"stopped","root_turn_id":"stopped"})),
         input(&opening),
         json!({"type":"response_item","payload":{"type":"function_call","call_id":"t"}}),
@@ -3000,11 +3001,15 @@ fn restarted_turns(restart: Restart) {
                 if dialect == Dialect::Codex {
                     write_stopped_rollout(root, &stream.relay, &steer, generation);
                 }
-                agent.reply(prompt, json!({"stopReason":"cancelled"})).await;
-                if dialect == Dialect::Agy {
-                    agent
-                        .reply(steer["id"].clone(), json!({"stopReason":"cancelled"}))
-                        .await;
+                let cancelled = json!({"stopReason":"cancelled"});
+                if dialect != Dialect::Agy {
+                    agent.reply(prompt, cancelled).await;
+                } else if replace {
+                    agent.reply(prompt, cancelled.clone()).await;
+                    agent.reply(steer["id"].clone(), cancelled).await;
+                } else {
+                    agent.reply(steer["id"].clone(), cancelled).await;
+                    agent.end(prompt).await;
                 }
                 held
             });
