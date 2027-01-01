@@ -127,8 +127,9 @@ send a message.
    Claude Code or Codex, first
    [install their connection programs](#install-the-claude-and-codex-connection-programs).
 2. For the dashboard-first path on a fresh install, create
-   `config/agentdesk.yaml` under that root. Copy only the `database` section
-   from the [example configuration](../agentdesk.example.yaml); enable it and
+   `config/agentdesk.yaml` under that root. Copy only the `server` and
+   `database` sections from the
+   [example configuration](../agentdesk.example.yaml). Enable the database and
    set the host, port, database name, user and authentication for your dedicated
    database. Keep the server on loopback. Restrict the config file to your OS
    account (mode 0600 on Unix, a private ACL on Windows) before saving any
