@@ -485,13 +485,14 @@ pub async fn adopt(
     shared
         .mailboxes
         .with_current_mailbox(channel, |handle| async move {
-            adopt_on(shared.queue_persistence_context(provider), channel, &handle).await
+            let persistence = shared.queue_persistence_context(provider);
+            adopt_on(&persistence, channel, &handle).await
         })
         .await
 }
 
 async fn adopt_on(
-    persistence: QueuePersistenceContext,
+    persistence: &QueuePersistenceContext,
     channel: ChannelId,
     handle: &ChannelMailboxHandle,
 ) -> Result<bool, String> {
@@ -500,7 +501,7 @@ async fn adopt_on(
     if !matches!(execution, LocalTui | Acp) {
         return Ok(false);
     }
-    handle.v2_ensure_channel(&persistence, channel).await?;
+    handle.v2_ensure_channel(persistence, channel).await?;
     installed(handle).await
 }
 
@@ -580,12 +581,9 @@ async fn admit_raw(
     let admission = shared
         .mailboxes
         .with_current_mailbox(channel, |handle| async move {
-            if !adopt_on(shared.queue_persistence_context(provider), channel, &handle).await? {
-                let Some(pool) = shared
-                    .pg_pool
-                    .as_ref()
-                    .filter(|_| arrival == Arrival::Queued)
-                else {
+            let persistence = shared.queue_persistence_context(provider);
+            if !adopt_on(&persistence, channel, &handle).await? {
+                let (Arrival::Queued, Some(pool)) = (arrival, &shared.pg_pool) else {
                     return Ok(None);
                 };
                 let selection = crate::db::agents::channel_selection(pool, channel.get())
@@ -594,9 +592,7 @@ async fn admit_raw(
                 if selection.and_then(|(_, previous)| previous).as_ref() != Some(provider) {
                     return Ok(None);
                 }
-                handle
-                    .v2_ensure_channel(&shared.queue_persistence_context(provider), channel)
-                    .await?;
+                handle.v2_ensure_channel(&persistence, channel).await?;
             }
             let mut original = original(provider, channel, None, raw)?;
             let (history, observed) = match arrival {
@@ -934,8 +930,8 @@ impl SharedData {
             {
                 return Ok(false);
             }
-            use crate::services::chat::queue::waiting_inputs::adopt_waiting_queue;
-            let (mailbox, _) = adopt_waiting_queue(&source, &previous, channel).await?;
+            use crate::services::chat::queue::waiting_inputs::load_waiting_queue;
+            let mailbox = load_waiting_queue(&source, &previous, channel).await?;
             loop {
                 let (claimed, cancelled) = mailbox
                     .v2_request(move |slot| {
