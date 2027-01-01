@@ -29,6 +29,9 @@ pub(crate) const CONFIRM_EVERY: Duration = Duration::from_millis(200);
 
 pub(crate) const RETRY: Duration = Duration::from_secs(3);
 
+pub(crate) const EXPIRED: &str =
+    "Claude가 기다리는 시간이 지나 실행하지 않았어요. 필요하면 다시 요청해 주세요.";
+
 pub(crate) const MOVED: &str = "물음이 바뀌었어요. 선택한 답은 보내지 않았어요.";
 
 #[derive(Debug)]
@@ -334,12 +337,16 @@ pub(crate) async fn deliver(
         format!("<@{user}>")
     };
     let released = matches!(sent, Sent::Delivered { released: true });
+    let expired = row.card.hook().and_then(hook_server::permission_end) == Some("expired")
+        && !matches!(sent, Sent::Confirmed(_));
     let ended = match &sent {
+        _ if expired => Ended::Withdrawn,
         Sent::Confirmed(_) | Sent::Delivered { released: true } => Ended::Answered,
         Sent::Changed | Sent::Elsewhere => Ended::Withdrawn,
         _ => Ended::Unknown,
     };
     let result = match sent {
+        _ if expired => EXPIRED.to_owned(),
         Sent::Busy => return Ok(Delivery::Later(CONFIRM_EVERY)),
         Sent::Unread => return Ok(Delivery::Later(RETRY)),
         Sent::Refused => {
