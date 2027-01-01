@@ -1310,7 +1310,7 @@ class TargetHealthR2Contract(unittest.TestCase):
         self.assertEqual(valid["status"], "pass", valid["reason"])
         self.assertEqual(valid["post_scenario_idle"]["channel_id"], "84")
         for mutation in (("provider", "claude"), ("provider", []), ("provider", None),
-                         ("channel_id", 42), ("channel_id", "84"), ("channel_id", 84.0),
+                         ("channel_id", 42), ("channel_id", "42"), ("channel_id", 84.0),
                          ("channel_id", True), ("channel_id", {}),
                          ("provider", "<missing>"), ("channel_id", "<missing>")):
             with self.subTest(mutation=mutation):

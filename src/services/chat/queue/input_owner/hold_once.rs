@@ -1,10 +1,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
+use std::num::NonZeroU64;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use super::drive::Front;
 use super::refusal::{Cause, Failure, Refusal};
+use crate::domain::ids::MessageId;
 use crate::logging::observation::{self, Change};
 use crate::services::turn_orchestrator::queued_head::v2_types::DriveBlock;
 use crate::services::turn_orchestrator::{
@@ -56,7 +58,7 @@ fn recent() -> std::sync::MutexGuard<'static, HashMap<u64, Episode>> {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct FrontWait {
-    pub message_id: u64,
+    pub message_id: Option<MessageId>,
     pub queued_generation: u64,
     pub state: Option<String>,
     #[serde(skip)]
@@ -80,7 +82,7 @@ pub fn front_wait(snapshot: &ChannelMailboxSnapshot, channel: u64) -> Option<Fro
         })
         .map(|hold| hold.reason);
     Some(FrontWait {
-        message_id: front.source.0,
+        message_id: NonZeroU64::new(front.source.0).map(MessageId::from),
         queued_generation: front.source.1,
         waits_for_turn: waits_for_turn(front.blocked, held.as_ref()),
         state: front.blocked.map(|block| format!("{block:?}")).or_else(|| {

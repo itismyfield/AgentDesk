@@ -685,7 +685,9 @@ mod cancel_queue_preserve_pg_tests {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let detail: Value = serde_json::from_slice(&bytes).unwrap();
         let rows = detail["mailboxes"].as_array().expect("detail mailboxes");
-        let row = rows.iter().find(|row| row["channel_id"] == channel.get());
+        let row = rows
+            .iter()
+            .find(|row| row["channel_id"] == channel.to_string());
         let depth = row.map(|row| &row["queue_depth"]);
         assert_eq!(depth, Some(&body["queued_remaining"]), "{detail}");
         pool.close().await;
