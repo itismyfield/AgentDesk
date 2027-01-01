@@ -177,10 +177,19 @@ impl AgentDefinitionEdit {
         if path != self.path {
             return Err("config path changed during agent edit".into());
         }
+        let switched = current
+            .agents
+            .get(self.index)
+            .zip(self.config.agents.get(self.index))
+            .is_some_and(|(old, new)| old.id == new.id && old.provider != new.provider);
         current.agents = self.config.agents;
         crate::config::validate_config(&current)
             .and_then(|()| crate::config::save_to_path(&path, &current))
-            .map_err(|error| format!("write config '{}': {error}", path.display()))
+            .map_err(|error| format!("write config '{}': {error}", path.display()))?;
+        if switched && crate::config_live_reload::current().is_some() {
+            crate::config_live_reload::install(current);
+        }
+        Ok(())
     }
 }
 

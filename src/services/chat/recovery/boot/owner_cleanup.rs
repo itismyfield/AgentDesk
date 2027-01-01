@@ -1,10 +1,10 @@
 use super::owner_execution::Settled;
 use crate::logging::pg_census;
-use crate::services::chat::actions::control::InputReadiness;
 use crate::services::chat::pg_wakeup::{self, Topic};
 use crate::services::chat::*;
 use crate::services::claude_tui::hook_relay::failure_sweep;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup;
+use crate::services::turn_orchestrator::queued_head::v2_types::DriveBlock;
 use std::collections::HashSet;
 use std::sync::Mutex;
 use tokio::time::{self, Instant};
@@ -27,10 +27,9 @@ pub(in crate::services::chat) async fn idle_inputs(
             if let Some(mailbox) = entry.shared.observed_mailbox(channel).await.ok()?
                 && (mailbox.cancel_token.is_some()
                     || mailbox.holds_input()
-                        && !matches!(
-                            entry.shared.input_readiness(channel, false).await,
-                            InputReadiness::Switching
-                        ))
+                        && !mailbox.v2_front.is_some_and(|front| {
+                            matches!(front.blocked, None | Some(DriveBlock::RetryWait))
+                        }))
             {
                 return None;
             }
@@ -70,6 +69,7 @@ pub(in crate::services::chat) fn spawn(
         format!("{}:owner_cleanup", provider.as_str()),
         async move {
             let mut wake = pg_wakeup::subscribe(&pool, Topic::OwnerControl);
+            let mut configs = crate::config_live_reload::subscribe();
             let mut cadence = ControlCadence::default();
             let mut applied = std::sync::Weak::new();
             let maintenance = local_control(&shared, &provider);
@@ -78,6 +78,7 @@ pub(in crate::services::chat) fn spawn(
                 let periodic = tokio::select! {
                     biased;
                     () = &mut maintenance => return,
+                    Ok(()) = configs.changed() => false,
                     () = wake.changed() => false,
                     () = time::sleep_until(cadence.deadline()), if cadence.idle.is_some() => false,
                     () = time::sleep(tick) => true,
