@@ -104,6 +104,11 @@ describe("home to-dos", () => {
       { project, item: projectItemFixture({ id: "d", waiting: { reason: "agent_question", text: "담당 에이전트: ada", decision_request_id: null } }) },
     ];
     waiting[3].item.issue = { repo: "o/r", number: 812, url: "https://github.com/o/r/issues/812", title: null, state: null };
+    const routine = { id: "timer", name: "Timer", status: "enabled", last_run: { status: "failed" } } as RoutineRecord;
+    expect(buildTodoItems({ routines: [routine, routine], tr, isKo: true }).map((row) => row.to)).toEqual(["/routines?id=timer"]);
+    for (const updated of [{ ...routine, status: "paused" }, { ...routine, last_run: { ...routine.last_run, status: "succeeded" } }]) {
+      expect(buildTodoItems({ routines: [updated as RoutineRecord], tr, isKo: true })).toEqual([]);
+    }
     const items = buildTodoItems({ decisions, waiting, tr, isKo: true });
     expect(items.map((item) => [item.chip, item.to])).toEqual([
       ["결정", "/decisions?id=d-1"], ["확인 기다림", "/decisions?id=d-2"], ["보류 중", "/projects?id=p1&item=c"],

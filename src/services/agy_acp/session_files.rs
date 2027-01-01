@@ -48,6 +48,14 @@ pub fn profile_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     home.is_absolute().then(|| home.join(".gemini"))
 }
 
+pub fn agy_profile() -> Option<PathBuf> {
+    let login = crate::config::test_instance::environment::provider_home("antigravity").ok()?;
+    profile_dir(|key| match &login {
+        Some(home) => (key == HOME_KEY).then(|| home.into()),
+        None => std::env::var_os(key),
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Folder {
     Own,

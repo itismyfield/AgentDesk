@@ -1613,6 +1613,8 @@ async fn recorded_sealed_exit(
     };
     if completion_key.is_some() {
         verify().await;
+        let archived = path.with_file_name("done").join(path.file_name().unwrap());
+        std::fs::rename(archived, &path).unwrap();
         let mut state: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         state["ended"] = json!("Inflight");

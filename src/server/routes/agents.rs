@@ -180,9 +180,10 @@ pub(crate) struct AgentTurnResponse {
 pub async fn agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
-    let (status, turn_presence) = load_agent_turn_status_pg(
+    let (mut status, turn_presence) = load_agent_turn_status_pg(
         pool,
         &id,
         turn_busy,
@@ -190,6 +191,7 @@ pub async fn agent_turn(
     )
     .await
     .map_err(lookup_error)?;
+    transcripts::show_current(&state, pool, &id, &headers, &mut status).await;
     Ok(ok(json!(AgentTurnResponse {
         status,
         turn_presence,
