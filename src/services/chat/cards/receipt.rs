@@ -124,13 +124,6 @@ pub(in crate::services::chat) fn question(plain: &str) -> Option<&str> {
         .find(|s| ASK.is_match(s))
 }
 
-fn quoted<'a>(token: &str, surface: &'a Surface, text: Option<&'a str>) -> Option<&'a str> {
-    let automatic = token.starts_with("a1157e12a1157e12");
-    let kept = surface.model()["question"].as_str();
-    kept.filter(|_| automatic)
-        .or_else(|| text.and_then(question))
-}
-
 pub(in crate::services::chat) fn answer_token(id: u64) -> String {
     format!("a1157e12a1157e12{id:016x}")
 }
@@ -215,13 +208,15 @@ pub(in crate::services::chat) async fn open<'a>(
     .bind(provider)
     .fetch_optional(pool)
     .await?;
-    let Some((_, parent, snapshot, asked_at, question)) =
+    let Some((_, parent, snapshot, asked_at, text)) =
         row.filter(|(agent, parent, ..)| enabled(*parent as u64, agent))
     else {
         return Ok(None);
     };
     let surface = Surface::publication(&snapshot)?;
-    let question = quoted(at.token, &surface, question.as_deref());
+    let paired =
+        at.token == answer_token(at.message.get()) && surface.model()["question"].is_string();
+    let question = text.as_deref().filter(|_| !paired).and_then(question);
     Ok(Some(Opened {
         at,
         parent: parent as u64,
@@ -282,7 +277,9 @@ pub(in crate::services::chat) async fn accept(
             "이어서 진행해 주세요.".to_owned()
         } else if token == answer_token(at.message.get()) {
             let answer = surface.model()["answers"][at.index].as_str();
-            late(answer.ok_or("missing answer")?.to_owned())
+            let answer = answer.ok_or("missing answer")?;
+            let question = surface.model()["question"].as_str();
+            late(question.map_or(answer.into(), |question| format!("{question} → {answer}")))
         } else {
             late(action.to_string())
         };

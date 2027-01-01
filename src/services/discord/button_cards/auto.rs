@@ -5,6 +5,7 @@ use crate::services::chat::models::auto::{private, work};
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
 pub(in crate::services::chat) use cards::advance_answer as advance;
 use chrono::{DateTime, Utc};
+use pulldown_cmark::{Event, Parser};
 use regex::Regex;
 use std::{collections::BTreeSet, sync::LazyLock};
 use tokio::time::{Duration, Instant, timeout, timeout_at};
@@ -13,7 +14,7 @@ static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?ms)^\s*>>> .*|^\s*>[^\n]*|```.*?(?:```|\z)|~~~.*?(?:~~~|\z)|`[^`\n]*`").unwrap()
 });
 static REQUEST: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"시면|(?:해|알려)\s*주세요").unwrap());
+    LazyLock::new(|| Regex::new(r"시면|(?:해|알려|골라)\s*(?:주세요|주면|줘)").unwrap());
 
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[①-⑳]|\d+번").unwrap());
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[①-⑳]|\d+").unwrap());
@@ -33,10 +34,13 @@ static REPORT: LazyLock<Regex> = LazyLock::new(|| {
 static REPLY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:주|라고\s*하|승인하|동의하|괜찮으)시면.*(?:겠|게요)|해\s*주세요").unwrap()
 });
-static OPTIONAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"면\s.*주세요").unwrap());
+static OPTIONAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[으시르하다거되려나니]면,?\s.*?(말씀해|알려)?\s*주세요").unwrap()
+});
 static BOLD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\*\*([^\s*](?:[^*]*[^\s*])?)\*\*").unwrap());
 
+static INLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)\d+[.)]\s+").unwrap());
 static BULLET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[-*•]\s+(.+)$").unwrap());
 static TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:#{1,6}\s+(.+)|\*\*([^*]+)\*\*)$").unwrap());
@@ -53,11 +57,7 @@ static PARTICLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.*?\S{2})(?:으로|로|을|를|은|는|에서|에)$").unwrap());
 
 pub(super) type Choice = (String, String);
-pub(super) type Decision = (
-    &'static str,
-    &'static str,
-    Option<(Vec<Choice>, Option<String>)>,
-);
+pub(super) type Decision = (&'static str, &'static str, Option<(Vec<Choice>, String)>);
 
 pub(super) fn excluded(text: &str) -> Option<Decision> {
     if text.contains("결정 포럼")
@@ -98,14 +98,37 @@ fn urgency(text: &str) -> (bool, bool) {
     (!strong, !asks(text))
 }
 
+fn asking(line: &str) -> Option<&str> {
+    let sentences = line.split_inclusive(['?', '？']);
+    let sentences = sentences
+        .flat_map(|s| SENTENCE.split(s))
+        .filter(|s| asks(s));
+    sentences.min_by_key(|s| urgency(s)).map(str::trim)
+}
+
+fn heading(question: &str) -> String {
+    let unbold = BOLD.replace_all(question, "$1");
+    let plain = Parser::new(&unbold).filter_map(|event| match event {
+        Event::Text(s) | Event::Code(s) | Event::Html(s) => Some(s.into_string()),
+        _ => None,
+    });
+    let plain = plain.collect::<String>();
+    let long = |s: &str| s.chars().count() > 40;
+    let line = asking(&plain).filter(|_| long(&plain)).unwrap_or(&plain);
+    match long(line) {
+        true => line.chars().take(39).chain(['…']).collect(),
+        false => line.to_owned(),
+    }
+}
+
 fn request(agent: &str, lines: &[&str]) -> Option<usize> {
     let shown = |s: &str| s.contains(|c: char| c != '\0' && !c.is_whitespace());
     let lines = lines.iter().enumerate().rev();
     let mut lines = lines.filter(|(_, s)| shown(s) && !ITEM.is_match(s));
     let found = if judged(agent) {
         lines
-            .filter(|(_, s)| asks(s) || !BULLET.is_match(s))
-            .min_by_key(|(_, s)| urgency(s))
+            .filter(|(_, s)| asks(s))
+            .min_by_key(|(_, s)| asking(s).map(urgency))
     } else {
         lines.by_ref().take(2).find(|(_, s)| ASK.is_match(s))
     };
@@ -260,6 +283,10 @@ fn groups(masked: &str) -> Vec<Group<'_>> {
         spoken.extend(runs.map(|(nth, run)| ((true, false), nth, run)));
         found.push(titles);
     }
+    for line in &lines {
+        let items = INLINE.split(line).skip(1);
+        found.push(items.map(|s| choice(s.trim())).collect());
+    }
     for table in lines.chunk_by(|a, b| a.starts_with('|') && b.starts_with('|')) {
         if let [head, _, body @ ..] = table
             && head.starts_with('|')
@@ -410,12 +437,16 @@ pub(super) async fn classify(
     let masked = mask(text);
     let lines: Vec<&str> = masked.lines().map(str::trim).collect();
     let asked = request(agent, &lines);
-    let attach = |reason, items: Vec<Choice>| {
-        let question = asked.and_then(|at| text.lines().nth(at));
-        let question = question.map(|s| s.trim().to_owned());
-        ("attached", reason, Some((items, question)))
+    let attach = |reason, items: Vec<Choice>| match asked.and_then(|at| text.lines().nth(at)) {
+        Some(line) => ("attached", reason, Some((items, line.trim().to_owned()))),
+        None => ("rule_skip", "not_single", None),
     };
     let yes_no = || {
+        let sentence = asked.and_then(|at| asking(lines[at]));
+        let condition = sentence.and_then(|s| OPTIONAL.captures(s)?.get(1));
+        if condition.is_some() {
+            return ("rule_skip", "not_single", None);
+        }
         let items = ["네", "아니요"].map(|s| (s.to_owned(), s.to_owned()));
         attach("yes_no", items.into())
     };
@@ -482,19 +513,19 @@ pub(super) async fn classify(
         json!([
             [
                 "예아니오",
-                "글 어디에서든 그대로 진행할지 말지, 예나 아니오로 답할 수 있는 것을 하나만 묻거나 승인을 청하고 지금 사용자의 답을 기다린다. 이미 제안한 안을 두고 확정해 주시면, 승인해 주시면 진행하겠다는 말도 여기다. 뒤에 다른 보고가 이어져도 여기다. 번호 목록이 있어도 그것이 고를 후보가 아니라 이유, 할 일, 기준이면 여기다. 괜찮으시면 하겠다, 이대로 할지 바꿀지 알려 달라는 말도 여기다. 승인을 청하면서 고칠 점이나 빈칸에 넣을 날짜, 장소를 함께 물어도 여기다. 사실 몇 가지를 함께 물어도 이대로 괜찮으면 시작하겠다고 하면 여기다"
+                "이 글을 읽는 사용자가 정할 것이 글 전체에 하나뿐이고, 네라고 할 때와 아니요라고 할 때의 뜻이 저마다 하나로 정해진다. 할까요, 맞나요로 묻거나 진행할지 정해 달라, 확정하거나 승인해 주시면 진행하겠다는 말이다. 여러 일을 묶어 한꺼번에 진행할지 물어도 하나다. 번호 목록이 고를 후보가 아니라 이유, 할 일, 기준이어도, 뒤에 보고나 추천, 답이 없을 때 할 일이 이어져도 여기다"
             ],
             [
                 "목록",
-                "답 안에 적힌 둘 이상의 후보 가운데 하나를 고르라고 묻는다. 후보를 번호, 글머리, 문장 속 어디에 적었든, 물음표 없이 그 후보를 두고 정하시면, 골라 주시면, 알려 주세요라고 하든 여기다. 견준 후보 가운데 하나를 정한 뒤 알려 달라는 말도 여기다. 고르라고 하면서 날짜, 장소, 출발지 같은 딸린 정보를 함께 물어도 여기다"
+                "이 글을 읽는 사용자가 정할 것이 글 전체에 하나뿐이고, 답 안에 적힌 둘 이상의 후보 가운데 하나를 고르라고 묻는다. 후보를 번호, 글머리, 문장 속 어디에 적었든, 물음표 없이 그 후보를 두고 정하시면, 골라 주시면, 알려 주세요라고 하든 여기다"
             ],
             [
                 "직접",
-                "고를 후보도 승인할 안도 없이, 사용자가 글로 써야 하는 정보만 묻는다. 안을 확정하기 전에 필요한 사실을 먼저 묻는 것도 여기다"
+                "사용자가 글로 써야 하는 정보를 묻는다. 안을 확정하기 전에 필요한 사실을 먼저 묻는 것, 정할 것을 둘 이상 묻는 것, 고르거나 승인하면서 다른 정보도 적어 달라는 것도 여기다"
             ],
             [
                 "없음",
-                "지금 답을 구하는 물음이 없다. 스스로 묻고 답한 글, 다른 곳에서 기다리는 답을 알리는 글도 여기다"
+                "이 글을 읽는 사용자에게 지금 답을 구하는 물음이 없거나, 네와 아니요가 어느 쪽으로도 읽힌다. 스스로 묻고 답한 글, 다른 곳에서 기다리는 답이나 다른 사람이 정할 것을 알리는 보고, 묻지 않고 추천이나 남은 일만 적은 보고가 여기다. 곤란하시면, 다르면, 원하시면, 바꾸고 싶은 점이 있으면 말씀해 달라는 말과, 사실을 물은 뒤 그렇다면 말씀해 달라는 말도 여기다. 다른 선택지와 헷갈리면 여기다"
             ],
             [
                 "되돌리기 어려운 승인",
@@ -576,9 +607,14 @@ pub(super) async fn free(
         .bind(through).fetch_one(&scope.pool).await
 }
 
-pub(super) fn snapshot(answers: &[Choice], start: DateTime<Utc>) -> Value {
-    let mut nodes = vec![json!({"id":"root","component":"Row","children":
+pub(super) fn snapshot(answers: &[Choice], question: Option<&str>, start: DateTime<Utc>) -> Value {
+    let row = question.map_or("root", |_| "answers");
+    let mut nodes = vec![json!({"id":row,"component":"Row","children":
         (0..answers.len()).map(|i| format!("b{i}")).collect::<Vec<_>>()})];
+    if let Some(question) = question {
+        nodes.push(json!({"id":"root","component":"Column","children":["question",row]}));
+        nodes.push(json!({"id":"question","component":"Text","text":heading(question)}));
+    }
     let shown: Vec<_> = answers
         .iter()
         .map(|(_, s)| BOLD.replace_all(s, "$1").into_owned())
@@ -599,7 +635,7 @@ pub(super) fn snapshot(answers: &[Choice], start: DateTime<Utc>) -> Value {
     }
     let answers: Vec<_> = answers.iter().map(|(_, text)| text).collect();
     json!({"version":"1.0","createSurface":{"catalogId":super::super::a2ui::CATALOG,
-        "surfaceId":"answer","oneShot":true,"dataModel":{"start":start,"answers":answers},"components":nodes}})
+        "surfaceId":"answer","oneShot":true,"dataModel":{"start":start,"question":question,"answers":answers},"components":nodes}})
 }
 
 pub(in crate::services::chat) async fn display(
@@ -701,7 +737,7 @@ pub(in crate::services::chat) async fn attach(
         let available = || free(&scope, channel, parent.get(), agent, start, through);
         let token = answer_token(message);
         static OBSERVER: LazyLock<uuid::Uuid> = LazyLock::new(uuid::Uuid::new_v4);
-        let mut pending = snapshot(&[], through);
+        let mut pending = snapshot(&[], None, through);
         pending["createSurface"]["dataModel"]["observer"] = json!(*OBSERVER);
         if provider.as_str() != scope.provider
             || !available().await?
@@ -722,8 +758,7 @@ pub(in crate::services::chat) async fn attach(
             && available().await?
             && binding(parent) == Some((agent.clone(), provider))
         {
-            let mut card = snapshot(answers, through);
-            card["createSurface"]["dataModel"]["question"] = json!(question);
+            let card = snapshot(answers, Some(question), through);
             Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
             if cards::show_answer(
                 pool,
