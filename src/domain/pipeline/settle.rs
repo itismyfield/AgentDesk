@@ -322,7 +322,7 @@ impl Case {
             Some((stage.id.clone(), key.clone()))
         });
         let (stage, key) = waiting.ok_or_else(|| Refusal::new("stage_not_waiting", &*question))?;
-        let go = option("go", "계속 진행", "이 기다림을 풀어요. 다른 기다림이 없으면 시작해요.");
+        let go = option("go", "계속 진행", "이 기다림만 풀고 차례가 되면 시작해요.");
         let ask = Ask::new(question, vec![go, stop()]);
         Ok(self.question((&stage, &key), ask))
     }
