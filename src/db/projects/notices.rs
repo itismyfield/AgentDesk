@@ -3,7 +3,7 @@ use sqlx::{PgConnection, PgPool};
 
 use super::error::Result;
 use super::phases::{listed, moved_at, open_choice, person_wait_pattern};
-use crate::domain::pipeline::WaitReason;
+use crate::domain::pipeline::{Returned, WaitReason};
 
 pub const PRESTART_MINUTES: i32 = 15;
 
@@ -16,6 +16,7 @@ pub struct Notice {
     pub place: Option<String>,
     pub wait_reason: Option<Json<WaitReason>>,
     pub removed: Option<Json<Vec<(String, String)>>>,
+    pub returned: Option<Json<Returned>>,
     pub post: bool,
     pub wake: bool,
 }
@@ -115,7 +116,17 @@ pub async fn pending(
                     OR r.kind = 'limit' AND r.state <> 'settled' AND (
                         EXISTS (SELECT FROM decision_requests d WHERE d.stage_run_id = r.id)
                         OR r.evidence->'limit_review'->>'thread' IS NOT NULL
-                           AND r.evidence->'limit_review'->>'token' IS NULL))),
+                           AND r.evidence->'limit_review'->>'token' IS NULL))
+             UNION ALL
+             (SELECT DISTINCT ON (i.uid, r.stage_id) 'returned', 'returned:' || i.uid || ':' || r.stage_id,
+                 i.title, r.id, r.stage_id, NULL::text, NULL::timestamptz
+             FROM mine i JOIN stage_runs r ON r.item_uid = i.uid
+             WHERE i.status NOT IN ('done', 'failed', 'cancelled') AND r.started_at IS NOT NULL
+               AND r.evidence ? 'returned' AND NOT EXISTS (SELECT FROM stage_runs n
+                   WHERE n.item_uid = i.uid AND n.stage_id = r.stage_id AND n.instance_key = r.instance_key
+                     AND n.kind = 'limit' AND jsonb_typeof(n.input->'ask'->'targets') IS DISTINCT FROM 'array'
+                     AND n.attempt > (r.evidence->'returned'->>'after')::int)
+             ORDER BY i.uid, r.stage_id, r.started_at)),
          facts AS (
              SELECT f.*, NULL::uuid AS item_revision, NULL::jsonb AS wait_reason FROM run_facts f
              UNION ALL
@@ -147,11 +158,12 @@ pub async fn pending(
                   FROM jsonb_each_text(CASE WHEN f.what IN ('released', 'unordered')
                       THEN r.evidence->'hold_review'->'needs' END) n
                   LEFT JOIN project_items d ON d.project_id = p.id AND d.id = n.key) AS removed,
+                 CASE WHEN f.what = 'returned' THEN r.evidence->'returned' END AS returned,
                  f.what <> 'stuck' AND NOT EXISTS (SELECT FROM message_outbox o
                      WHERE o.status NOT IN ('failed', 'cancelled')
                        AND (o.dedupe_key = k.key OR o.reason_code = 'project_item'
                             AND starts_with(o.dedupe_key, k.stall) AND o.created_at > f.since)) AS post,
-                 p.wake_owner AND f.what IN ('stalled', 'stuck', 'prestart') AND NOT EXISTS (
+                 p.wake_owner AND f.what IN ('stalled', 'stuck', 'prestart', 'returned') AND NOT EXISTS (
                      SELECT FROM project_events w WHERE w.project_id = $1 AND w.kind = 'owner_woken'
                        AND (w.payload->>'key' = k.key
                             OR starts_with(w.payload->>'key', k.stall) AND w.created_at > f.since)) AS wake

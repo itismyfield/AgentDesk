@@ -20,7 +20,7 @@ pub(crate) use plan::WAIT_LABELS;
 pub use plan::{Desk, PickOrder, PickRequest, Picked, Plan, StageView, WaitReason, Waiting};
 pub use run::{
     Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, NODE_STRAINED, Outcome, Ref,
-    Run, Spec, State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
+    Returned, Run, Spec, State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
 };
 pub use verdict::{Refusal, goal_met};
 
