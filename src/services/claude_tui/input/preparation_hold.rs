@@ -1,7 +1,6 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectPhase {
     BeforePayload,
-    PayloadUncertain,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

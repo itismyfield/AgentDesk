@@ -321,8 +321,6 @@ pub mod test_hook {
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum Step {
         Snapshot,
-        DeferredStarted,
-        DeferredTick,
         BeforeFence,
         AfterFence,
         BeforeAdmit,

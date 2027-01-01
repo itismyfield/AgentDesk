@@ -935,16 +935,6 @@ pub mod probe {
             .any(|r| r.source == *source && r.reading())
     }
 
-    pub(crate) fn keep_barrier<B>(sources: &mut Sources<B>, source: &SourceId, end: u64) {
-        let reader = sources
-            .readers
-            .iter_mut()
-            .find(|r| r.source == *source)
-            .unwrap();
-        reader.capture = None;
-        reader.drain_to = Some(end);
-    }
-
     pub(crate) fn quiet<B>(sources: &mut Sources<B>, source: &SourceId) -> bool {
         sources
             .readers
@@ -968,18 +958,6 @@ pub mod probe {
             .validation
             .as_ref()
             .is_some_and(|v| v.ready.load(std::sync::atomic::Ordering::Acquire))
-    }
-    pub(crate) fn apply_validation<
-        B: super::BindingEvents,
-        P: super::DiscordPort,
-        L: super::DeliveryLease,
-        A: super::AlarmSink,
-    >(
-        sources: &mut Sources<B>,
-        writer: &mut super::ChannelWriter<P, L, A>,
-        now: std::time::SystemTime,
-    ) -> Result<Option<usize>, super::WriterAlarm> {
-        sources.validation_result(writer, now)
     }
     pub(crate) fn observed_at<B>(
         sources: &Sources<B>,

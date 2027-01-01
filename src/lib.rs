@@ -96,9 +96,6 @@ pub(crate) use adk_runtime::runtime_layout;
 mod server;
 mod services;
 
-#[cfg(feature = "test-support")]
-pub use services::routines::agent_executor::test_support as routine_agent_executor_test_support;
-
 /// ```compile_fail
 /// use agentdesk::ClaudeBinary;
 /// use std::process::Command;
