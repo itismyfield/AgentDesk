@@ -280,8 +280,7 @@ fn codex_failure(info: &Value) -> Option<FailureCause> {
             "contextWindowExceeded" | "threadRollbackFailed" => FailureCause::Conversation,
             "cyberPolicy" | "misalignmentPolicyViolation" => FailureCause::Safety,
             "unauthorized" => FailureCause::Authentication,
-            "rateLimitExceeded"
-            | "usageLimitExceeded"
+            "usageLimitExceeded"
             | "apiKeySpendLimitExceeded"
             | "projectSpendLimitExceeded"
             | "organizationSpendLimitExceeded" => FailureCause::Limit,
@@ -305,7 +304,7 @@ fn codex_failure(info: &Value) -> Option<FailureCause> {
     let status = value.get("httpStatusCode")?;
     match status.as_u64() {
         Some(401) => Some(FailureCause::Authentication),
-        Some(429) => Some(FailureCause::Limit),
+        Some(429) => None,
         Some(100..=599) => Some(FailureCause::Connection),
         None if status.is_null() => Some(FailureCause::Connection),
         _ => None,
@@ -327,7 +326,6 @@ fn reported_failure(dialect: Dialect, session: &str, error: &RpcError) -> Option
             "authentication_failed" | "oauth_org_not_allowed" | "cloud_credential_error" => {
                 Some(FailureCause::Authentication)
             }
-            "rate_limit" => Some(FailureCause::Limit),
             _ => None,
         },
         (Dialect::Codex, -32603) => codex_failure(error.data.get("codexErrorInfo")?),
