@@ -304,7 +304,7 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
             project_count: counts.remove(id).unwrap_or_default(),
             decision_agent: Some(by.decision_agent.clone()),
             nodes: by.nodes.clone(),
-            tools: by.tools.keys().cloned().collect(),
+            tools: by.regular_tools().into_keys().collect(),
         });
     }
     for (id, project_count) in counts {
@@ -491,7 +491,7 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
     };
     let threads = agent_threads(&scope, &saved).await?;
     let options = Some(pipeline_options::list(
-        &ws.tools,
+        &ws.regular_tools(),
         &pipeline.definition,
         &threads,
         false,
@@ -596,8 +596,8 @@ pub async fn generate_draft(
         )));
     }
     let threads = agent_threads(&scope, &saved).await?;
-    let tools = ws
-        .tools
+    let tools = ws.regular_tools();
+    let tools = tools
         .iter()
         .map(|(id, t)| json!({"id":id, "measures":t.measures,"fail_classes":t.fail_classes}));
     let tools: Vec<_> = tools.collect();
@@ -626,7 +626,7 @@ pub async fn generate_draft(
             .save_definition(id, (rev, true), &proposed, actor, "초안")
             .await?;
     }
-    let options = pipeline_options::list(&ws.tools, &proposed, &threads, true);
+    let options = pipeline_options::list(&ws.regular_tools(), &proposed, &threads, true);
     Ok(user.answer(Json(
         json!({"definition":proposed,"options":options,"revision":body.expected_revision}),
     )))
@@ -655,7 +655,10 @@ pub async fn draft_options(
     }
     let threads = agent_threads(&scope, &[]).await?;
     Ok(Json(pipeline_options::list(
-        &ws.tools, source, &threads, true,
+        &ws.regular_tools(),
+        source,
+        &threads,
+        true,
     )))
 }
 

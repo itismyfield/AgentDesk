@@ -248,11 +248,31 @@ pub struct WorkspaceConfig {
     pub nodes: Vec<String>,
     #[serde(default)]
     pub tools: BTreeMap<String, Tool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clouds: BTreeMap<String, CloudConfig>,
     #[serde(default)]
     pub pause_safe_tools: BTreeSet<String>,
     pub landing_rules: Option<LandingRules>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ops_alerts: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudConfig {
+    pub provider: String,
+    pub tool: String,
+    pub seats: u32,
+    pub repos: BTreeSet<String>,
+    pub stages: BTreeSet<String>,
+}
+
+impl CloudConfig {
+    pub fn allows_repo(&self, repo: &str) -> bool {
+        self.repos
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(repo))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -264,8 +284,40 @@ pub struct LandingRules {
 }
 
 impl WorkspaceConfig {
+    pub fn cloud_tool(&self, name: &str) -> bool {
+        let program = |name: &str| self.tools.get(name).and_then(|tool| tool.argv.first());
+        self.clouds.values().any(|cloud| {
+            cloud.tool == name
+                || program(name).is_some_and(|p| {
+                    program(&cloud.tool)
+                        .is_some_and(|q| std::path::Path::new(p) == std::path::Path::new(q))
+                })
+        })
+    }
+
+    pub fn regular_tool(&self, name: &str) -> Option<&Tool> {
+        self.tools.get(name).filter(|_| !self.cloud_tool(name))
+    }
+
+    pub fn regular_tools(&self) -> BTreeMap<String, Tool> {
+        self.tools
+            .iter()
+            .filter(|(name, _)| !self.cloud_tool(name))
+            .map(|(name, tool)| (name.clone(), tool.clone()))
+            .collect()
+    }
+
+    pub fn cloud_tool_hash(&self, name: &str) -> Option<String> {
+        let cloud = self.clouds.get(name)?;
+        Some(digest(&(
+            &self.tools_dir,
+            &cloud.provider,
+            self.tools.get(&cloud.tool)?,
+        )))
+    }
+
     pub fn tool_hash(&self, name: &str) -> Option<String> {
-        let mut tool = serde_json::to_value(self.tools.get(name)?).ok()?;
+        let mut tool = serde_json::to_value(self.regular_tool(name)?).ok()?;
         tool.as_object_mut()?.remove("params");
         Some(digest(&(&self.tools_dir, tool)))
     }
