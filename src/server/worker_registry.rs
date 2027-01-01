@@ -462,7 +462,25 @@ mod leader_takeover_tests {
                 assert_eq!(request_stage_label(&edited), stage.label());
                 assert_eq!(edited["card"]["id"], first["card"]["id"]);
             }
+            let before = tokio::time::Instant::now();
             progress(&other, &inputs, 7340901, "next", false, None).await;
+            let (_, _, preview) = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(before.elapsed() >= Duration::from_secs(10));
+            assert_eq!(preview["preview"], "next");
+            assert_eq!(preview["card"]["id"], first["card"]["id"]);
+            crate::services::agents::delegation::user_stop::stop(&other, &origin.id(), 1)
+                .await
+                .unwrap()
+                .unwrap();
+            let (_, _, stopped) = tokio::time::timeout(Duration::from_secs(4), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(stopped["user_stopped_at"].is_string());
+            assert_eq!(stopped["card"]["id"], first["card"]["id"]);
             let receipt = TurnReceipt {
                 turn_id: "discord:7340901:1",
                 channel_id: "7340901",

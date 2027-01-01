@@ -234,6 +234,34 @@ fn kept_files(provider: &str, channel: u64) -> Result<Vec<std::path::PathBuf>, S
         .collect())
 }
 
+impl crate::services::turn_orchestrator::ChannelMailboxHandle {
+    pub async fn origin_waits_behind(&self, origin: String) -> Result<bool, String> {
+        self.own_turn(move |state| {
+            let Some(owner) = &state.queued_head.v2 else {
+                return Ok(false);
+            };
+            let queue = &owner.snapshot;
+            let Some((index, item)) = queue.items.iter().enumerate().find(|(i, _)| {
+                queue
+                    .queued_binds(*i)
+                    .flat_map(origins_of)
+                    .any(|id| id == origin)
+            }) else {
+                return Ok(false);
+            };
+            if let Some(head) = &queue.head_injection {
+                return Ok(!head
+                    .members()
+                    .any(|member| member.message_id == item.message_id));
+            }
+            Ok(index > 0
+                || state.cancel_token.is_some()
+                    && state.active_user_message_id.map(|id| id.get()) != Some(item.message_id))
+        })
+        .await
+    }
+}
+
 pub fn live_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String, bool)>, String> {
     let mut found = Vec::new();
     for path in kept_files(provider, channel)? {

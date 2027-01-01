@@ -135,8 +135,12 @@ async fn hold_inputs(
     let handle = ChannelMailboxRegistry::default().handle(id);
     handle.v2_adopt(path.clone(), namespace).await.unwrap();
     for (message, origin) in inputs {
-        let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":origin}}});
         let (original, ticket) = (queued_input(channel, *message), format!("t-{message}"));
+        if origin.is_empty() {
+            handle.v2_admit_ticket(original, ticket).await.unwrap();
+            continue;
+        }
+        let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":origin}}});
         let admitted = handle.v2_admit_ticket_with_context(original, ticket, context);
         admitted.await.unwrap();
     }
@@ -2472,6 +2476,40 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn delegation_at_queue_front_waits_only_for_another_active_turn() {
+    use crate::domain::provider::ProviderKind::Codex;
+    use crate::services::agents::delegation::RequestStage;
+    use crate::services::chat::handoff::delegation_stage;
+    use crate::services::provider::CancelToken;
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
+    let channel = 7_340_924;
+    let (_, handle) = hold_inputs(Codex, channel, &[]).await;
+    let token = std::sync::Arc::new(CancelToken::new());
+    assert!(
+        handle
+            .try_start_turn(token, 1_u64.into(), 65_u64.into())
+            .await
+    );
+    let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":"next"}}});
+    handle
+        .v2_admit_ticket_with_context(queued_input(channel, 66), "t-66".into(), context)
+        .await
+        .unwrap();
+    assert_eq!(
+        delegation_stage(channel, "next".into()).await,
+        RequestStage::Queued
+    );
+    handle
+        .finish_turn(QueuePersistenceContext::new(&Codex, "", None))
+        .await;
+    assert_eq!(
+        delegation_stage(channel, "next".into()).await,
+        RequestStage::Posted
+    );
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn thread_worker_live_origin_lookup_and_stop_pg() {
     use crate::domain::provider::ProviderKind::{Claude, Codex};
@@ -2480,6 +2518,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         WakeOutcome, handoff_origin, keep_accept_card, observe_request_stage, record_target,
         request_stage_label, require_superseded_stopped, wake_overdue_delegations,
     };
+    use crate::services::chat::handoff::delegation_stage;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (bound, thread) = (7_340_921_u64, 7_340_922_u64);
@@ -2498,12 +2537,12 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     record_target(&pool, handoff.metadata.as_ref(), bound, &terms, None)
         .await
         .unwrap();
-    let (_, codex) = hold_inputs(Codex, retried, &[(65, "prior"), (66, specialist.as_str())]).await;
+    let (_, codex) = hold_inputs(Codex, retried, &[(65, ""), (66, specialist.as_str())]).await;
     observe_request_stage(
         &pool,
         std::slice::from_ref(&specialist),
         retried,
-        RequestStage::Queued,
+        delegation_stage(retried, specialist.clone()).await,
     )
     .await;
     wake_overdue_delegations(&pool, None).await.unwrap();
@@ -2578,7 +2617,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         &pool,
         std::slice::from_ref(&origin),
         thread,
-        RequestStage::Queued,
+        delegation_stage(thread, origin.clone()).await,
     )
     .await;
     let execution = format!("discord:{thread}:77");

@@ -1643,7 +1643,7 @@ impl RequestStage {
     fn advice(self) -> &'static str {
         match self {
             Self::Posted => "담당 세션에 전달하고 있어요.",
-            Self::Queued => "담당 세션에 전달할 차례를 기다리고 있어요.",
+            Self::Queued => "앞 일이 끝나면 전달돼요.",
             Self::Received => "담당 세션이 글을 받았어요.",
             Self::Read => "담당 세션이 글을 처리하고 있어요.",
             Self::Processed => "따로 하실 일은 없어요.",
@@ -1691,26 +1691,6 @@ async fn advance_stage(
         .fetch_optional(pool).await.map(|r|r.is_some()).map_err(|e|e.to_string())
 }
 
-fn admission_stage(channel: u64, key: &str, channels: &[OriginChannel]) -> RequestStage {
-    use crate::services::turn_orchestrator::live_origins;
-
-    for route in channels.iter().filter(|c| c.channel_id == channel) {
-        let Ok(items) = live_origins(&route.provider, channel) else {
-            continue;
-        };
-        let Some((message, _, sent)) = items.iter().find(|(_, id, _)| id == key) else {
-            continue;
-        };
-        if !*sent
-            && (items.first().is_some_and(|(first, _, _)| first != message)
-                || items.iter().any(|(id, _, sent)| id != message && *sent))
-        {
-            return RequestStage::Queued;
-        }
-    }
-    RequestStage::Posted
-}
-
 pub async fn observe_request_stage(
     pool: &PgPool,
     inputs: &[String],
@@ -1723,18 +1703,14 @@ pub async fn observe_request_stage(
         };
         let key = d.origin.reference();
         let Some(target) = d.channel else { continue };
-        if !inputs.contains(&key) {
+        if !inputs.contains(&key)
+            || channel != target.id
+                && !d
+                    .channels(pool)
+                    .await
+                    .is_ok_and(|cs| cs.iter().any(|c| c.channel_id == channel))
+        {
             continue;
-        }
-        let mut stage = stage;
-        if channel != target.id || stage == RequestStage::Queued {
-            let channels = d.channels(pool).await.unwrap_or_default();
-            if channel != target.id && !channels.iter().any(|c| c.channel_id == channel) {
-                continue;
-            }
-            if stage == RequestStage::Queued {
-                stage = admission_stage(channel, &key, &channels);
-            }
         }
         if let Err(error) = advance_stage(pool, &key, target.id, stage).await {
             tracing::warn!(%error,"delegation stage unavailable");
@@ -1752,10 +1728,8 @@ async fn observe_queued_stage(
     let channels = d.channels(pool).await?;
     let key = d.origin.reference();
     let result = lookup(pool, &d.origin.worker_agent, &key, &channels).await?;
-    let stage = match super::input_result::observed_request_stage(result.as_ref()) {
-        Some(RequestStage::Queued) => RequestStage::Posted,
-        Some(stage) => stage,
-        None => return Ok(None),
+    let Some(stage) = super::input_result::observed_request_stage(result.as_ref()) else {
+        return Ok(None);
     };
     Ok(advance_stage(pool, &key, target.id, stage)
         .await?
@@ -1963,25 +1937,24 @@ async fn check_delegations(
             publish();
             continue;
         }
-        let view = (
+        let status = (
             card_status(&state),
             request_stage_label(&state),
-            if state["card"]["voice_room"].is_u64() {
-                ""
-            } else {
-                state["preview"].as_str().unwrap_or_default()
-            },
+            &state["done"],
+            &state["overdue"],
             &state["user_stopped_at"],
             &state["user_released_at"],
         );
-        let stage = if state["done"].is_null() {
-            request_stage(&state).map_or("unknown", RequestStage::key)
+        let preview = if state["card"]["voice_room"].is_u64() {
+            ""
         } else {
-            "done"
+            state["preview"].as_str().unwrap_or_default()
         };
-        let prefix = format!("{stage}:");
-        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&view)?));
-        let shown = format!("{prefix}{digest}");
+        let prefix = hex::encode(Sha256::digest(serde_json::to_vec(&status)?));
+        let shown = format!(
+            "{prefix}:{}",
+            hex::encode(Sha256::digest(preview.as_bytes()))
+        );
         let unchanged =
             state["done"].is_null() && state["shown"] == shown && state["edit_error"].is_null();
         if !unchanged
