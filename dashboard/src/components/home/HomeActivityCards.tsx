@@ -114,7 +114,10 @@ export function HomeRoutinesCard({ routines, tr, isKo, className }: { routines: 
             return (
               <li key={row.key}><RowLink to={routinePath(row.routine.id)} data-testid={`home-routine-${row.key}`}>
                 <Cap className="w-11 shrink-0 font-display tabular-nums">{formatClock(row.at)}</Cap>
-                <span className="min-w-0 flex-1 truncate text-sm leading-5" title={description || title}>{title}</span>
+                <span className="min-w-0 flex-1 text-sm leading-5" title={description || title}>
+                  <span className="block truncate">{title}</span>
+                  {row.reason && <span className="block text-xs text-[var(--fg-muted)]">{row.reason}</span>}
+                </span>
                 <Chip tone={row.tone}>{row.chip}</Chip>
               </RowLink></li>
             );

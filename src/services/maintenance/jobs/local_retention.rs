@@ -96,6 +96,8 @@ mod runtime_results {
             cutoff,
             crate::runtime_layout::is_valid_commit_sha,
         );
+        let private = crate::runtime_layout::checked_private_images_dir(root)
+            .map_or(0, |dir| prune(&dir, cutoff, |_| true));
         let doctor = runtime.join("doctor");
         let startup = if fs::symlink_metadata(&doctor).is_ok_and(|meta| meta.is_dir())
             && let Ok(current) = crate::runtime_layout::boot_id::current_boot_id_at(root)
@@ -113,6 +115,7 @@ mod runtime_results {
         tracing::info!(
             deploy,
             review,
+            private,
             startup,
             checkpoints,
             "runtime result retention completed"

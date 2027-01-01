@@ -30,6 +30,7 @@ import {
   loadHomeHealth,
   loadHomeMemento,
   loadHomeRoutines,
+  nextRoutineRead,
   useStartCardVisit,
   loadHomeUsage,
   loadRuntimeConfig,
@@ -82,7 +83,7 @@ export default function HomePageView({
   const decisions = useOpenDecisions();
   const showStart = useStartCardVisit();
   const [routineRevision, reloadRoutines] = useState(0);
-  const routines = useLiveRead(loadHomeRoutines, TURN_TOPICS, true, routineRevision);
+  const routines = useLiveRead(loadHomeRoutines, TURN_TOPICS, true, routineRevision, nextRoutineRead);
   const onboarding = useLiveRead(getOnboardingConnectionStatus, NO_TOPICS);
   const health = useLiveRead(loadHomeHealth, TURN_TOPICS);
   const needsSetup = !onboarding.failed && onboarding.data?.completed === false;

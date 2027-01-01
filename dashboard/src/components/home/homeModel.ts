@@ -16,7 +16,7 @@ import type { PersonaState } from "../AgentPersona";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import { coerceTimestampMs } from "../agent-manager/kanban-utils";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider, type RLProvider } from "../dashboard/MiniRateLimitBarModel";
-import { formatClock, parseTime } from "../dashboard/routineModel";
+import { formatClock, isRoutineOverdue, parseTime } from "../dashboard/routineModel";
 import { decisionPath, isTestDecision } from "../decisions/decisionModel";
 import type { WaitingItem } from "../projects/projectQueries";
 import { PROJECTS_PATH, countsLine, isOpenProject, itemState, needsAttention, progressOf, projectPath, projectState, waitingLine, waitingPath } from "../projects/projectView";
@@ -796,6 +796,7 @@ export interface RoutineRow {
   chip: string;
   tone: HomeTone;
   finished: boolean;
+  reason?: string;
 }
 
 function sameLocalDay(left: number, right: number): boolean {
@@ -821,7 +822,9 @@ export function buildTodayRoutines(routines: RoutineRecord[], now: number, tr: T
       rows.push({ ...base, at: runAt, chip, tone, finished: true });
     }
     const due = parseTime(routine.next_due_at);
-    if (routine.status === "enabled" && due !== null && due >= now && sameLocalDay(due, now)) {
+    if (due !== null && isRoutineOverdue(routine, now)) {
+      rows.push({ key: `${routine.id}:due`, routine, at: due, chip: tr("밀림", "Overdue"), tone: "warn", finished: false, reason: routine.overdue_reason ?? tr("예약이 시작되기를 기다려요.", "Waiting for the schedule to start.") });
+    } else if (routine.status === "enabled" && due !== null && due >= now && sameLocalDay(due, now)) {
       rows.push({ key: `${routine.id}:due`, routine, at: due, chip: tr("예정", "Scheduled"), tone: "neutral", finished: false });
     }
   }
