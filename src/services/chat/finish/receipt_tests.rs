@@ -66,13 +66,14 @@ async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn
             "{axis}"
         );
     }
-    let receipt: (Vec<String>, String) = sqlx::query_as(
+    let mut receipt: (Vec<String>, String) = sqlx::query_as(
         "SELECT consumed_origin_ids, terminal_outcome FROM turns WHERE turn_id = $1",
     )
     .bind(&turn_id)
     .fetch_one(&pool)
     .await
     .unwrap();
+    receipt.0.sort();
     assert_eq!(
         receipt,
         (
