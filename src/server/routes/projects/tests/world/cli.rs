@@ -90,7 +90,8 @@ async fn a_session_command_waits_across_an_engine_restart_until_the_resource_is_
     }
     let (status, taken) = world.cli(&command(&one, "run acquire")).await;
     assert_eq!((status, &taken["held"]), (200, &json!(true)), "{taken}");
-    let (waited, server) = tokio::join!(world.cli(&command(&two, "run acquire")), async {
+    let waiting = command(&two, "run acquire");
+    let (waited, server) = tokio::join!(world.cli(&waiting), async {
         world.waits("code", "two", "resource").await;
         drop(server);
         let server = world.serve(SOON);
