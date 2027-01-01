@@ -157,12 +157,10 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
 }
 
 #[cfg(unix)]
-pub(in crate::services::chat) async fn resume_interrupted(
-    shared: &std::sync::Arc<crate::services::chat::SharedData>,
-    token: &str,
-) {
+pub(in crate::services::chat) async fn resume_interrupted(data: &Data) {
     use crate::services::session_host::terminal_switch::{forget_interrupted, interrupted, tell};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    let (shared, token) = (&data.shared, &data.token);
     let (Some(pool), Some(io)) = (shared.pg_pool.clone(), shared.gateway_io()) else {
         return;
     };
