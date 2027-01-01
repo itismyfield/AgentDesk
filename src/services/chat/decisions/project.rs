@@ -243,8 +243,11 @@ async fn submit_once(
                 return Err(denied());
             }
             let choice = hold.as_str().unwrap_or_default();
-            if reason.is_none() || !matches!(choice, "wait" | "go") {
-                let why = "wait 또는 go와 이유를 적으세요.";
+            let asked = run.input.ask.iter().flat_map(|ask| &ask.options);
+            let mut allowed: Vec<_> = asked.filter_map(|option| option.key.as_deref()).collect();
+            allowed.retain(|key| *key != "stop");
+            if reason.is_none() || !allowed.contains(&choice) {
+                let why = format!("{} 중 하나와 이유를 적으세요.", allowed.join(", "));
                 return Err(invalid("hold_choice_invalid", why));
             }
             choice
@@ -256,9 +259,9 @@ async fn submit_once(
             "retry"
         };
         let choose = |fresh: &mut Open| Ok(fresh.case.choose(id, choice, reason)?);
-        runs::change_open(&mut tx, &mut open, actor, choose).await?;
+        let (accepted, _) = runs::change_open(&mut tx, &mut open, actor, choose).await?;
         tx.commit().await?;
-        return Ok(Break(json!({"accepted":true})));
+        return Ok(Break(json!({"accepted":accepted})));
     }
     if !escalate {
         return Err(conflict(

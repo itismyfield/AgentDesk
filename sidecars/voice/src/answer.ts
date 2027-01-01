@@ -1,7 +1,7 @@
 import { answerOutputLimit, measuredUsage, modelConfig, type InteractionEvent, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
 import type { Said, VoiceScope, Utterance } from './classify.ts'
 import { ownWork, type Task } from './results.ts'
-import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
+import { synthesize, type ClipPart, type SpokenClip, type Synthesis } from './tts.ts'
 
 export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'rate-limit' | 'external' | 'cancelled' | 'unanswered'; firstTextMs?: number; firstClipMs?: number; requests: number; rejected: number; unknownFact?: true }
 const lookup = '[기억 찾기]'
@@ -146,11 +146,11 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
     },
   }
   let prefix = '', first: Promise<Synthesis> | undefined
-  async function speak(part: string): Promise<Synthesis> {
-    return synthesize(scope, u, part, synthesis, { signal: cancellation, play(clip) {
+  async function speak(text: string, part: ClipPart): Promise<Synthesis> {
+    return synthesize(scope, u, text, synthesis, { signal: cancellation, play(clip) {
       if (!scope.accepts(u) || cancellation.aborted) return
       timing.firstClipMs ??= performance.now() - start
-      play(clip)
+      play({ ...clip, part })
     } })
   }
   const { text: generated, completed, usage, failure } = await generate(scope, u, settings, io, instructionFor(context), cancellation, context, partial => {
@@ -162,14 +162,14 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
     const segment = split && receipt === undefined && !first ? firstOfMany(partial) : undefined
     if (segment?.trim()) {
       prefix = segment
-      first = speak(prefix)
+      first = speak(prefix, 'first')
     }
   }, draft)
   if (completed && !first && generated.includes(lookup)) return { text: '', completed, usage, ...timing, audio: 'unanswered', unknownFact: true }
   const text = receipt !== undefined && claimsDelivery(generated) ? receipt : generated
   if (completed && split && receipt !== undefined && text === generated) {
     prefix = firstOfMany(text) ?? ''
-    if (prefix) first = speak(prefix)
+    if (prefix) first = speak(prefix, 'first')
   }
   if (!completed) generation.abort()
   const previous = first && await first
@@ -177,6 +177,6 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
   if (!completed || !scope.accepts(u) || requestSignal?.aborted) return { text, completed, usage, ...timing, audio: scope.accepts(u) && !requestSignal?.aborted ? failure ?? 'unanswered' : 'cancelled' }
   const remaining = text.slice(prefix.length).replaceAll(lookup, '')
   if (!remaining.trim()) return { text, completed, usage, ...timing, audio: 'ready' }
-  const result = await speak(remaining)
+  const result = await speak(remaining, prefix ? 'rest' : 'whole')
   return { text, completed, usage, ...timing, audio: 'error' in result ? result.error : 'ready' }
 }
