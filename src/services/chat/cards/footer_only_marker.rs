@@ -1,8 +1,6 @@
 use super::{TaskCardEvent, TaskCardPayload};
-use crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin;
 use crate::services::message_outbox::{self, OutboxMessage};
 
-const FOOTER_ONLY_MARKER_DETAIL_LIMIT: usize = 600;
 const BACKGROUND_REASON: &str = "lifecycle.background_task_complete";
 
 impl TaskCardEvent {
@@ -11,12 +9,7 @@ impl TaskCardEvent {
         let TaskCardPayload::Task(note) = &self.payload else {
             return "-# 📋 작업 알림".to_string();
         };
-        let (icon, detail) = card::note_title(note);
-        let detail = super::clean_line(&detail);
-        prepend_inline_operational_alert_origin(&card::truncate_chars_ascii(
-            &format!("-# {icon} {}", card::sanitize_oneline(&detail)),
-            FOOTER_ONLY_MARKER_DETAIL_LIMIT,
-        ))
+        card::footer_marker(card::note_title(note))
     }
 
     pub async fn enqueue_footer_only_marker(

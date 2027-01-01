@@ -1470,6 +1470,20 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
         for dialect in [Dialect::Claude, Dialect::Codex] {
             let mut stream = Stream::settled(dialect).await;
             let wire = Wire::default();
+            if dialect == Dialect::Claude {
+                stream
+                    .agent
+                    .update(json!({"sessionUpdate":"async_task_spawned",
+                    "asyncTaskId":"job", "taskType":"shell", "name":"빌드"}))
+                    .await;
+                for _ in 0..2 {
+                    stream
+                        .agent
+                        .update(json!({"sessionUpdate":"async_task_state_update",
+                        "asyncTaskId":"job","state":"completed"}))
+                        .await;
+                }
+            }
             stream.agent.say("late text").await;
             stream.watch(&wire);
             until(|| !stream.journals().is_empty()).await;
@@ -1490,7 +1504,17 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
             }
             let (body, footer, _) = stream.sealed().unwrap();
             assert_eq!(body, "late text", "{dialect:?}");
-            assert_eq!(contents(&wire), [body, footer], "{dialect:?}");
+            let mut posted = contents(&wire);
+            if dialect == Dialect::Claude {
+                assert_eq!(
+                    crate::domain::outbound::alert_origin::strip_operational_alert_origin(
+                        &posted.remove(0)
+                    )
+                    .0,
+                    "-# ✅ 완료 · 빌드"
+                );
+            }
+            assert_eq!(posted, [body, footer], "{dialect:?}");
         }
     })
     .await;

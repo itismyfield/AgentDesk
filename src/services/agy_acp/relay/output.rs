@@ -277,6 +277,7 @@ impl Tool {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Activity {
     Thought(String),
+    Background(String),
     Tool(String),
     Message,
     Plan,
@@ -550,6 +551,7 @@ impl TurnOutput {
                     render_activity_thought(&block, self.dialect.streams())
                 }
                 Activity::Message => Vec::new(),
+                Activity::Background(line) => vec![line.clone()],
                 Activity::Plan => vec![self.plan.clone()],
                 Activity::Tool(id) => {
                     let Some(tool) = self.tools.get(id).filter(|t| t.visible()) else {
@@ -907,6 +909,8 @@ pub struct SessionOutput<'a> {
     options: ModelOptions,
     requested_model: Option<String>,
     autonomous: bool,
+    commands: BTreeMap<String, String>,
+    completions: Vec<(usize, Activity)>,
     pub turn: TurnOutput,
 }
 
@@ -926,7 +930,36 @@ impl<'a> SessionOutput<'a> {
 
     fn begin_autonomous(&mut self) {
         self.reset_turn();
+        self.turn.activity.append(&mut self.completions);
         self.autonomous = true;
+    }
+
+    fn background(&mut self, update: &Value, phase: Phase) {
+        use crate::services::tui_task_card as card;
+
+        let Some((id, open)) = self.turn.dialect.task(update) else {
+            return;
+        };
+        if open {
+            if update["taskType"] == "shell" && update["sessionUpdate"] == "async_task_spawned" {
+                let name = update["name"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "Shell")
+                    .unwrap_or(card::BACKGROUND_COMMAND_LABEL);
+                self.commands.insert(id.to_owned(), wire::bounded(name));
+            }
+        } else if let Some(name) = self.commands.remove(id) {
+            let status = update["state"].as_str().unwrap_or_default();
+            let summary = format!(r#"{} "{name}" {status}"#, card::BACKGROUND_COMMAND);
+            let line =
+                Activity::Background(card::footer_marker(card::notice_title(status, &summary)));
+            if phase == Phase::Live && (self.autonomous || self.prompting()) {
+                self.turn.activity.push((self.turn.body.len(), line));
+            } else if phase == Phase::History && self.earlier_prompts.is_empty() {
+                self.completions.push((0, line));
+            }
+        }
     }
 
     fn reset_turn(&mut self) {
@@ -981,6 +1014,9 @@ impl<'a> SessionOutput<'a> {
                 {
                     return;
                 }
+                if method == "session/prompt" {
+                    self.completions.clear();
+                }
                 match method.as_str() {
                     "initialize"
                     | "session/new"
@@ -1024,6 +1060,9 @@ impl<'a> SessionOutput<'a> {
                         tool.background = false;
                     }
                     return;
+                }
+                if params["sessionId"] == self.session.as_ref() {
+                    self.background(update, phase);
                 }
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
