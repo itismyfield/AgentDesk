@@ -5799,11 +5799,14 @@ async fn answer_buttons_60() {
             &text,
             async |body: &Value| {
                 assert_eq!(body["state"], text);
-                let first = body["options"][0][0] == "1";
+                let options = body["options"].as_array().unwrap();
+                let size = |x: &&Value| x[1].as_str().unwrap().matches(" / ").count();
                 let answer = match expected.as_str() {
-                    "목록" if first => "1",
-                    _ if first => "없음",
-                    _ => label.as_str(),
+                    _ if options[0][0] != "1" => label.as_str(),
+                    "목록" => options.iter().max_by_key(size).unwrap()[0]
+                        .as_str()
+                        .unwrap(),
+                    _ => "없음",
                 };
                 Ok(json!({"answer":answer,"probabilities":{(answer):probability}}))
             },
@@ -5827,7 +5830,7 @@ async fn answer_buttons_60() {
             hits += 1;
         }
     }
-    assert_eq!(skipped, 19);
+    assert_eq!(skipped, 20);
     assert!(hits >= 36);
     let missed: Vec<(String, String, Vec<String>)> = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/answers_missed.json"
@@ -6083,6 +6086,36 @@ async fn answer_buttons_60() {
             "메모리, 디스크와 원격 중 어디에 둘지 정해 주세요.",
             "목록",
             vec!["메모리", "디스크", "원격"],
+        ),
+        (
+            "강릉과 전주 둘 중 어느 쪽으로 할까요?",
+            "목록",
+            vec!["강릉", "전주"],
+        ),
+        (
+            "'지금 방식 유지'와 '새 방식' 중에서 골라 주세요.\n\n참고로 빌드, 린트, 단위 시험, 통합 시험, 문서 확인, 배포 점검은 마쳤습니다.",
+            "목록",
+            vec!["지금 방식 유지", "새 방식"],
+        ),
+        (
+            "보관 기간은 7일과 30일 중 어느 쪽으로 할까요? 적용 대상, 안내 문구, 화면 이름, 시행 시점, 공지 채널, 담당자도 함께 알려 주시면 반영하겠습니다.",
+            "목록",
+            vec!["7일", "30일"],
+        ),
+        (
+            "**오전**에 배포할지 **오후**에 배포할지 알려 주세요.",
+            "목록",
+            vec!["오전", "오후"],
+        ),
+        (
+            "1. 조사 완료\n2. 문서 정리\n3. 시험 추가\n완료한 항목은 빼고 골라 주세요.",
+            "목록",
+            vec!["문서 정리", "시험 추가"],
+        ),
+        (
+            "1번 수정으로 끝낼까요? 아니면 캐시와 DB 중 어디를 먼저 볼까요?",
+            "목록",
+            vec!["캐시", "DB"],
         ),
     ] {
         let labels =

@@ -107,15 +107,19 @@ fn judged(agent: &str) -> bool {
     work(agent) || trial(agent)
 }
 
+fn urgency(text: &str) -> (bool, bool) {
+    let strong = (ASK.is_match(text) || REPLY.is_match(text)) && !OPTIONAL.is_match(text);
+    (!strong, !asks(text))
+}
+
 fn request(agent: &str, lines: &[&str]) -> Option<usize> {
     let shown = |s: &str| s.contains(|c: char| c != '\0' && !c.is_whitespace());
     let lines = lines.iter().enumerate().rev();
     let mut lines = lines.filter(|(_, s)| shown(s) && !ITEM.is_match(s));
     let found = if judged(agent) {
-        let strong = |s: &str| (ASK.is_match(s) || REPLY.is_match(s)) && !OPTIONAL.is_match(s);
         lines
             .filter(|(_, s)| asks(s) || !BULLET.is_match(s))
-            .min_by_key(|(_, s)| (!strong(s), !asks(s)))
+            .min_by_key(|(_, s)| urgency(s))
     } else {
         lines.by_ref().take(2).find(|(_, s)| ASK.is_match(s))
     };
@@ -178,34 +182,29 @@ fn words(text: &str, last: bool, most: usize) -> Vec<&str> {
 }
 
 fn clean(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || "*'\"‘’“”「」()".contains(c))
+    text.trim_matches(|c: char| c.is_whitespace() || "*'\"‘’“”「」".contains(c))
 }
 
 fn bare(text: &str) -> &str {
+    let text = clean(text);
     let stem = PARTICLE.captures(text).and_then(|found| found.get(1));
-    stem.map_or(text, |m| m.as_str())
+    stem.map_or(text, |m| clean(m.as_str()))
 }
 
-fn inline(sentence: &str) -> Vec<Group<'_>> {
+fn joined(clause: &str) -> Vec<Group<'_>> {
     let mut found = Vec::new();
-    let joined = sentence.split(['?', '？']).map(|s| JOIN.split(s).collect());
-    let joined: Vec<Vec<&str>> = joined.collect();
-    let starts = joined
-        .iter()
-        .flat_map(|parts| (0..parts.len()).map(move |at| (parts, at)));
-    for (parts, at) in starts {
+    let parts: Vec<&str> = JOIN.split(clause).collect();
+    for at in 0..parts.len() {
         for last in at + 1..parts.len().min(at + 5) {
             let middle = &parts[at + 1..last];
             if middle.iter().any(|s| s.split_whitespace().count() > 3) {
                 break;
             }
-            let ends = match AMONG.find(parts[last]) {
-                Some(among) => vec![clean(&parts[last][..among.start()])],
-                None => {
-                    let ends = words(parts[last], false, 2).into_iter();
-                    ends.map(|s| bare(clean(s))).collect()
-                }
-            };
+            let among = AMONG.find(parts[last]);
+            let tail = among.map_or(parts[last], |m| &parts[last][..m.start()]);
+            let ends = words(tail, false, if among.is_some() { 3 } else { 2 });
+            let whole = among.map(|_| clean(tail));
+            let ends: Vec<&str> = ends.into_iter().map(bare).chain(whole).collect();
             for first in words(parts[at], true, 3) {
                 for end in &ends {
                     let named = std::iter::once(first).chain(middle.iter().copied());
@@ -214,18 +213,22 @@ fn inline(sentence: &str) -> Vec<Group<'_>> {
             }
         }
     }
-    let clauses: Vec<&str> = CLAUSE.split(sentence).collect();
+    found
+}
+
+fn opposed(sentence: &str) -> Vec<Group<'_>> {
     let openings = |clause| {
         let all = words(clause, false, 3);
         let most = all.len().saturating_sub(1).max(1);
-        all.into_iter().take(most).map(|s| bare(clean(s)))
+        all.into_iter().take(most).map(bare)
     };
+    let mut found = Vec::new();
+    let clauses: Vec<&str> = CLAUSE.split(sentence).collect();
     for pair in clauses.windows(2) {
         for first in openings(pair[0]) {
             found.extend(openings(pair[1]).map(|last| [first, last].map(choice).into()));
         }
     }
-    found.retain(|group: &Group| !group.iter().any(|(text, _)| asks(text)));
     found
 }
 
@@ -243,6 +246,15 @@ fn sound(group: &Group) -> bool {
         && !group.iter().all(|(text, _)| REPORT.is_match(text))
 }
 
+fn ranked<'a>(source: &str, mut groups: Vec<Group<'a>>) -> Vec<((bool, bool), usize, Group<'a>)> {
+    let paired = |s: &str| s.matches('(').count() == s.matches(')').count();
+    groups.retain(|group| group.iter().all(|(s, _)| !asks(s) && paired(s)) && sound(group));
+    let groups = groups.into_iter().enumerate();
+    groups
+        .map(|(nth, group)| (urgency(source), nth, group))
+        .collect()
+}
+
 fn groups(masked: &str) -> Vec<Group<'_>> {
     let lines: Vec<&str> = masked.lines().map(str::trim).collect();
     let listed = numbered(&lines);
@@ -250,6 +262,10 @@ fn groups(masked: &str) -> Vec<Group<'_>> {
     let lists = lists.map(|list| list.iter().map(|(_, (_, item))| item.clone()).collect());
     let lists: Vec<Group> = lists.collect();
     let mut found = lists.clone();
+    found.extend(lists.iter().cloned().map(|mut list| {
+        list.retain(|(text, _)| !REPORT.is_match(text));
+        list
+    }));
     let outer = masked
         .lines()
         .filter(|s| s.trim_start() == *s && !s.is_empty());
@@ -262,20 +278,18 @@ fn groups(masked: &str) -> Vec<Group<'_>> {
         let same = |s: &&&str| s.chars().take_while(|c| *c == '#').count() == level;
         let titles = lines.iter().filter(same).filter_map(|s| TITLE.captures(s));
         let titles = titles.filter_map(|m| m.get(1).or(m.get(2)));
-        found.push(titles.map(|m| choice(m.as_str().trim())).collect());
+        let titles: Group = titles.map(|m| choice(m.as_str().trim())).collect();
+        let listed = titles.iter().filter(|(text, _)| ITEM.is_match(text));
+        let listed = listed.cloned().collect();
+        found.extend([titles, listed]);
     }
     for table in lines.chunk_by(|a, b| a.starts_with('|') && b.starts_with('|')) {
         if let [head, _, body @ ..] = table
             && head.starts_with('|')
         {
             let cell = |s| choice(str::trim_matches(s, [' ', '*']));
-            found.push(
-                head.trim_matches('|')
-                    .split('|')
-                    .skip(1)
-                    .map(cell)
-                    .collect(),
-            );
+            let head: Group = head.trim_matches('|').split('|').map(cell).collect();
+            found.extend([head[1..].to_vec(), head]);
             let first = body.iter().filter_map(|s| s.split('|').nth(1));
             found.push(first.map(cell).collect());
         }
@@ -283,9 +297,14 @@ fn groups(masked: &str) -> Vec<Group<'_>> {
     let mut spoken = Vec::new();
     let prose = |s: &&&str| !BULLET.is_match(s) && !s.starts_with('|') && item(s).is_none();
     for sentence in lines.iter().filter(prose).flat_map(|s| SENTENCE.split(s)) {
+        for clause in sentence.split_inclusive(['?', '？']) {
+            if numbers(clause).is_empty() {
+                spoken.extend(ranked(clause, joined(clause.trim_end_matches(['?', '？']))));
+            }
+        }
         let named = numbers(sentence);
         if named.is_empty() {
-            spoken.extend(inline(sentence));
+            spoken.extend(ranked(sentence, opposed(sentence)));
             continue;
         }
         let runs = RUN.find_iter(sentence).map(|m| numbers(m.as_str()));
@@ -310,7 +329,10 @@ fn groups(masked: &str) -> Vec<Group<'_>> {
         }
     }
     let mut kept: Vec<Group> = Vec::new();
-    for group in found.into_iter().chain(spoken.into_iter().rev()) {
+    spoken.reverse();
+    spoken.sort_by_key(|(urgency, nth, _)| (*urgency, *nth));
+    let spoken = spoken.into_iter().map(|(_, _, group)| group);
+    for group in found.into_iter().chain(spoken) {
         let same = |other: &Group| other.iter().map(|x| x.0).eq(group.iter().map(|x| x.0));
         let few = kept.len() < 32 && (2..=5).contains(&group.len());
         if few && sound(&group) && !kept.iter().any(same) {
