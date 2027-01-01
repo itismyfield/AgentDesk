@@ -510,10 +510,8 @@ pub async fn retire_recorded(
     if record.is_recorded() && !agy_acp::close_relay(record).await.map_err(problem)? {
         return Err("recorded execution left its tools running".into());
     }
-    if record.direct {
-        let exit = std::time::Duration::from_secs(6);
-        let _ = tokio::time::timeout(exit, registry::wait_ended(record)).await;
-    }
+    let exit = std::time::Duration::from_secs(6);
+    let _ = tokio::time::timeout(exit, registry::wait_ended(record)).await;
     registry::retire(pool, current, scope)
         .await
         .map(drop)
