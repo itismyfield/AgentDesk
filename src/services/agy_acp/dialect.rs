@@ -282,23 +282,6 @@ impl Dialect {
             .then_some(owner)
     }
 
-    pub(super) fn form_kind(self, params: &Value) -> &'static str {
-        let fields = params["requestedSchema"]["properties"].as_object();
-        if params["mode"] != "form" {
-            "not_a_form"
-        } else if fields
-            .into_iter()
-            .flatten()
-            .any(|(name, field)| self.direct_only(params, name, field))
-        {
-            "direct_only"
-        } else if self.questions(params).is_none() {
-            "unreadable"
-        } else {
-            "unanswered"
-        }
-    }
-
     pub(super) fn questions(self, params: &Value) -> Option<Vec<Asked>> {
         let schema = &params["requestedSchema"];
         let fields = schema["properties"].as_object()?;
@@ -420,6 +403,7 @@ impl Dialect {
     pub(super) fn declare(self, mut initialize: Value) -> Value {
         initialize["clientCapabilities"]["elicitation"] = json!({"form":{}});
         if self == Self::Claude {
+            initialize["clientCapabilities"]["elicitation"]["url"] = json!({});
             initialize["clientCapabilities"]["_meta"] =
                 json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}});
             initialize["clientCapabilities"]["session"] = json!({"notices": {}});

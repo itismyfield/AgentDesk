@@ -1339,6 +1339,12 @@ async fn every_answerable_form_returns_its_own_fields_and_values() {
                 option("allow_once","allow_permissions_turn_strict_auto_review"),
                 option("allow_always","allow_permissions_session"),
                 option("reject_once","reject_permissions")]}));
+        let url = "https://example.com/connect?state=abc";
+        let link = ("elicitation/create", json!({"mode":"url","message":"Connect","url":url,"elicitationId":"e1"}));
+        let server_link = ("session/request_permission", json!({
+            "toolCall":{"toolCallId":"elicitation-e1","kind":"fetch",
+                "rawInput":{"serverName":"files","description":"Connect","url":url}},
+            "options":[option("allow_once","accept"),option("reject_once","decline"),option("reject_once","cancel")]}));
         let accept = |content: Value| json!({"action":"accept","content":content});
         let cancel = json!({"action":"cancel"});
         let steps = [(json!({"written":"many"}), false), (json!({"written":"3"}), true),
@@ -1354,6 +1360,9 @@ async fn every_answerable_form_returns_its_own_fields_and_values() {
             ("late", Dialect::Codex, timed(0), vec![], cancel.clone()),
             ("scope", Dialect::Codex, scope, vec![(json!("allow"), true)],
                 json!({"outcome":{"outcome":"selected","optionId":"allow_permissions_turn"}})),
+            ("link", Dialect::Claude, link, vec![(json!("allow"), true)], json!({"action":"accept"})),
+            ("server link", Dialect::Codex, server_link, vec![(json!("allow"), true)],
+                json!({"outcome":{"outcome":"selected","optionId":"accept"}})),
             ("several", Dialect::Agy, several,
                 vec![(json!({"written":"teal"}), true), (json!("l"), true)],
                 accept(json!({"color_other":"teal","size":"l"}))),

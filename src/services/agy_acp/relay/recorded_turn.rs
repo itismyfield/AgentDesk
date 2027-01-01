@@ -540,6 +540,7 @@ impl TurnDisplay {
         dialect: Dialect,
     ) -> Option<Option<FormReply>> {
         let (header, epoch) = source;
+        let permission = permission || wire::opens_link(p);
         let mut entries = DISPLAYS.lock().ok()?;
         let turn = entries
             .get_mut(&header.destination)?
@@ -591,10 +592,10 @@ impl TurnDisplay {
                             dialect == Dialect::Codex
                                 && matches!(*id, "decline" | "reject_permissions")
                         });
-                        return Some(Some((wire::permission_outcome(id), None)));
+                        return Some(Some((wire::approval_outcome(p, id), None)));
                     }
                 };
-                return Some(Some((wire::permission_outcome(Some(id)), notify)));
+                return Some(Some((wire::approval_outcome(p, Some(id)), notify)));
             }
             let (label, notify) = picked?;
             let questions = dialect.questions(p)?;
@@ -2879,15 +2880,6 @@ impl Driver<'_> {
             return Ok(false);
         }
         let answer = reply.flatten();
-        if method == "elicitation/create" && active && answer.is_none() {
-            let (channel, kind) = (self.header.destination, self.dialect.form_kind(params));
-            tracing::info!(
-                channel,
-                provider = self.dialect.id(),
-                kind,
-                "form sent no card answer"
-            );
-        }
         loop {
             let reply = if permission {
                 let outcome = if grant {
