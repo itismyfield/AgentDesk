@@ -245,6 +245,28 @@ pub async fn auto_assignment_defaults(
     )))
 }
 
+pub async fn routine_launch_settings(
+    pool: Option<&sqlx::PgPool>,
+    turn_id: &str,
+    provider: &ProviderKind,
+    channel: ChannelLaunchSettings,
+) -> anyhow::Result<(Option<String>, Option<String>)> {
+    let ai = match pool {
+        Some(pool) => crate::services::routines::store::run_ai_for_turn(pool, turn_id).await?,
+        None => None,
+    };
+    match ai.filter(|ai| ai.provider == provider.as_str()) {
+        Some(ai) if ai.model.is_some() => {
+            let effort = match ai.effort {
+                Some(effort) => Some(effort),
+                None => channel_effort_level(channel, provider, ai.model.as_deref()).await,
+            };
+            Ok((ai.model, effort))
+        }
+        _ => Ok(channel.model_and_effort(provider).await),
+    }
+}
+
 pub async fn resolve_model_for_turn(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

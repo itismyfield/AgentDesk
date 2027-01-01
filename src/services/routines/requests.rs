@@ -15,7 +15,9 @@ use super::execution_mode::{
     definition_for_create, definition_for_patch, is_definition_constraint_violation,
 };
 use super::loader::{LoadedRoutineScript, RoutineScriptLoader, declares_wake};
-use super::provider_choice::{AgentProviderChannels, ProviderChoice, ProviderRouteError};
+use super::provider_choice::{
+    AgentProviderChannels, KnownModel, ProviderChoice, ProviderRouteError, requested_choice,
+};
 use super::run_diagnostics::{self, RunEntryPath};
 use super::runtime::{RoutineRunOutcome, execute_claimed_script_run};
 use super::store::{
@@ -38,6 +40,7 @@ pub struct AttachRoutineBody {
     pub script_ref: Option<String>,
     pub prompt: Option<String>,
     pub provider: Option<String>,
+    pub model: Option<String>,
     #[serde(default, deserialize_with = "optional_line")]
     pub name: Option<String>,
     #[serde(default, deserialize_with = "optional_line")]
@@ -89,6 +92,10 @@ pub struct PatchRoutineBody {
     runner: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     agent_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    provider: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    model: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     post_prompt: Option<Option<bool>>,
 }
@@ -311,6 +318,7 @@ pub struct Routines<'a> {
     config: &'a RoutinesConfig,
     bot_http: Option<&'a dyn RoutineBotHttpPort>,
     node: Option<&'a str>,
+    known_model: KnownModel,
 }
 
 impl<'a> Routines<'a> {
@@ -319,6 +327,7 @@ impl<'a> Routines<'a> {
         config: &'a RoutinesConfig,
         bot_http: Option<&'a dyn RoutineBotHttpPort>,
         node: Option<&'a str>,
+        known_model: KnownModel,
     ) -> Self {
         Self {
             store: RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -329,6 +338,7 @@ impl<'a> Routines<'a> {
             config,
             bot_http,
             node,
+            known_model,
         }
     }
 
@@ -598,10 +608,12 @@ impl<'a> Routines<'a> {
         {
             return Err(invalid("origin_id requires prompt and 1 to 128 bytes").into());
         }
-        let mut choice = ProviderChoice {
-            provider: body.provider.take(),
-            model: None,
-        };
+        let mut choice = requested_choice(
+            self.known_model,
+            body.provider.as_deref(),
+            body.model.as_deref(),
+        )
+        .map_err(invalid)?;
         if let Some(prompt) = &prompt {
             if body.script_ref.is_some()
                 || body.runner.is_some()
@@ -694,14 +706,7 @@ impl<'a> Routines<'a> {
             let agent = agent_id
                 .as_deref()
                 .ok_or_else(|| invalid("provider requires agent_id"))?;
-            let channels = AgentProviderChannels::load(self.store.pool(), agent)
-                .await
-                .map_err(|error| match error {
-                    ProviderRouteError::Database(_) => {
-                        RoutineRequestError::from(anyhow::Error::from(error))
-                    }
-                    _ => invalid(error),
-                })?;
+            let channels = self.agent_channels(agent).await?;
             if let Some(id) = registered.filter(|_| choice.provider.is_none()) {
                 let primary = channels.primary_provider();
                 let owner = channels.registered_parent(id, primary.as_ref());
@@ -724,7 +729,7 @@ impl<'a> Routines<'a> {
             }
             input_thread = (destination.channel_id)
                 .filter(|id| reached && crate::config::channel_snowflake(id) != registered);
-            if choice.provider.is_some() {
+            if choice.fixed_provider().is_some() {
                 choice.provider = Some(route.provider.as_str().into());
             }
         }
@@ -804,6 +809,15 @@ impl<'a> Routines<'a> {
         Ok((routine, token, first_check))
     }
 
+    async fn agent_channels(&self, agent: &str) -> RequestResult<AgentProviderChannels> {
+        AgentProviderChannels::load(self.store.pool(), agent)
+            .await
+            .map_err(|error| match error {
+                ProviderRouteError::Database(_) => anyhow::Error::from(error).into(),
+                _ => invalid(error),
+            })
+    }
+
     pub async fn patch(
         &self,
         routine_id: String,
@@ -842,15 +856,45 @@ impl<'a> Routines<'a> {
         let (wake, script) = self
             .resolve_wake(name, requested, Some(current.wake_on_check))
             .await?;
-        let check = requested.is_some() || execution_definition.is_some() || agent_id.is_some();
         let agent = agent_id.as_deref().or(current.agent_id.as_deref());
         let mode = mode.flatten().or(current.execution_mode.as_deref());
+        let provider_choice = match (&body.provider, &body.model) {
+            (None, None) => None,
+            (provider, model) => {
+                let saved = &current.choice;
+                let kept =
+                    || (saved.fixed_model().filter(|_| provider.is_none())).map(str::to_owned);
+                let choice = requested_choice(
+                    self.known_model,
+                    provider
+                        .clone()
+                        .unwrap_or(saved.provider.clone())
+                        .as_deref(),
+                    model.clone().unwrap_or_else(kept).as_deref(),
+                )
+                .map_err(invalid)?;
+                if choice.provider.is_some() {
+                    let agent = agent.ok_or_else(|| invalid("provider requires agent_id"))?;
+                    self.agent_channels(agent)
+                        .await?
+                        .route(agent, &choice)
+                        .map_err(invalid)?;
+                }
+                Some(choice)
+            }
+        };
+        let check = requested.is_some()
+            || execution_definition.is_some()
+            || agent_id.is_some()
+            || provider_choice.is_some();
+        let placed = provider_choice.as_ref().unwrap_or(&current.choice);
         let state = current.runner.as_ref().and_then(|r| r.get("$adk"));
-        let trial = (wake && check).then(|| local(agent, mode, &current.choice));
+        let trial = (wake && check).then(|| local(agent, mode, placed));
         let first_check = Self::first_check(name, script, state, trial).await?;
         let patch = RoutinePatch {
             execution_definition,
             agent_id,
+            provider_choice,
             post_prompt: body.post_prompt.flatten(),
             source_message_url: body.source_message_url,
             name: body.name,
