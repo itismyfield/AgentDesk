@@ -99,10 +99,9 @@ impl Files {
     ) -> Result<Self, String> {
         ports.scoped(|| {
             let fallback = registrations()?;
-            let shadow = match provider {
-                ProviderKind::Claude => ShadowProvider::Claude,
-                _ => ShadowProvider::Codex,
-            };
+            let shadow = ShadowProvider::parse(provider.as_str())
+                .filter(|_| provider.is_supported())
+                .unwrap_or(ShadowProvider::Codex);
             let log = ChannelBindingLog::new(channel, shadow);
             let bindings = log.binding_events_since(channel, 0)?;
             let candidates = observe_candidates(channel, provider, core, &fallback, &bindings);

@@ -98,7 +98,7 @@ pub struct Judge {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "run takes {agent, brief}, {tool, with} or {decision: {ask, options}}"
+    expecting = "run takes {agent, brief}, {tool, with} or {decision: {ask, options, images?}}"
 )]
 pub enum Work {
     Agent { agent: String, brief: String },
@@ -121,6 +121,12 @@ pub struct ToolCall {
 pub struct Question {
     pub ask: String,
     pub options: Vec<Choice>,
+    #[serde(default, deserialize_with = "listed_images")]
+    pub images: Option<Vec<String>>,
+}
+
+fn listed_images<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::deserialize(source).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -479,7 +485,8 @@ impl Stage {
     }
 
     pub fn implements(&self) -> bool {
-        matches!(self.run, Work::Agent { .. }) && self.commits()
+        let designs = self.id == "design" || matches!(self.role(), Some("design" | "designer"));
+        matches!(self.run, Work::Agent { .. }) && !designs && self.commits()
     }
 
     pub(super) fn takes_best(&self) -> bool {
@@ -560,8 +567,15 @@ impl Definition {
         let mut problems = Vec::new();
         for stage in source["stages"].as_array().into_iter().flatten() {
             let at = format!("stages.{}", stage["id"].as_str().unwrap_or("?"));
-            let error = Stage::read(stage).err();
-            problems.extend(error.map(|error| malformed(at, error)));
+            if let Err(error) = Stage::read(stage) {
+                let images_error = stage
+                    .pointer("/run/decision/images")
+                    .and_then(|images| Vec::<String>::deserialize(images).err());
+                problems.push(match images_error {
+                    Some(error) => malformed(format!("{at}.run.decision.images"), error),
+                    None => malformed(at, error),
+                });
+            }
         }
         for (role, listed) in source["roles"].as_object().into_iter().flatten() {
             for (index, by) in listed.as_array().into_iter().flatten().enumerate() {
@@ -912,6 +926,29 @@ impl Check<'_> {
         });
         if let Some(code) = refused {
             self.flag(true, ".run.decision", code, &question.ask);
+        }
+        if let Some(images) = &question.images {
+            let field = ".run.decision.images";
+            let limited = (1..=4).contains(&images.len());
+            if !limited || images.iter().collect::<BTreeSet<_>>().len() != images.len() {
+                return self.flag(true, field, "malformed", "1 to 4 distinct names");
+            }
+            if let Some(maker) = definition.made_by(stage).and_then(Stage::maker) {
+                for name in images {
+                    match maker.outputs.get(name) {
+                        None => self.flag(true, field, UNKNOWN, name),
+                        Some(kind) if *kind != OutputKind::File => {
+                            self.flag(true, field, NOT_HERE, name)
+                        }
+                        Some(_) => {
+                            let bad = name.trim().is_empty()
+                                || name.contains('\0')
+                                || name.encode_utf16().count() > 1024;
+                            self.flag(bad, field, "malformed", "invalid image caption");
+                        }
+                    }
+                }
+            }
         }
     }
 

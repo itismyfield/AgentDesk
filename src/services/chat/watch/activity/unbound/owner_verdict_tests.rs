@@ -19,7 +19,7 @@ async fn observe(supervisor: &LiveSupervisor, id: u64, expected: &str) {
         .as_array()
         .unwrap()
         .iter()
-        .any(|entry| entry["channel_id"] == id);
+        .any(|entry| entry["channel_id"] == id.to_string());
     assert_eq!(degraded, expected == "unknown", "{body}");
     if degraded {
         assert_eq!(status, HealthStatus::Degraded);

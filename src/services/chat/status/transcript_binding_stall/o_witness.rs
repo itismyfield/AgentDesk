@@ -27,7 +27,7 @@ fn o_owns(channel: u64) -> bool {
 }
 
 pub fn classify_relay_stall(relay_health: &RelayHealthSnapshot) -> RelayStallState {
-    if !o_owns(relay_health.channel_id) {
+    if !o_owns(relay_health.channel_id.get()) {
         return RelayStallClassifier::classify(relay_health);
     }
     RelayStallClassifier::classify(&RelayHealthSnapshot {

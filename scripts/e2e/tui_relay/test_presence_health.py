@@ -48,7 +48,7 @@ class PresenceHealth(unittest.TestCase):
 
     def test_foreign_unknown_classified_from_exact_rows(self):
         for agent in ("other", "agent41", "~", "역할:%\n", None):
-            body = payload(unknown(agent=agent, leaf="hc_owner_mismatch"),
+            body = payload(unknown("42", agent=agent, leaf="hc_owner_mismatch"),
                            unknown(43, agent=agent, leaf="hc_owner_mismatch", elapsed=90))
             with self.subTest(agent=agent):
                 self.assertEqual(self.scope(body), ["foreign"])

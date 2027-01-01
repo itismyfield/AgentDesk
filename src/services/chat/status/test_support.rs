@@ -445,10 +445,9 @@ pub mod observation {
     }
 
     pub fn mailbox<'a>(json: &'a Value, provider: &str, channel: ChannelId) -> Option<&'a Value> {
-        json["mailboxes"]
-            .as_array()?
-            .iter()
-            .find(|entry| entry["provider"] == provider && entry["channel_id"] == channel.get())
+        json["mailboxes"].as_array()?.iter().find(|entry| {
+            entry["provider"] == provider && entry["channel_id"] == channel.to_string()
+        })
     }
 
     pub fn read_failures(json: &Value) -> Vec<(String, u64, String)> {
@@ -460,7 +459,7 @@ pub mod observation {
                 assert_eq!(failure["observation_failure"], "unreachable");
                 (
                     failure["provider"].as_str().unwrap().to_string(),
-                    failure["channel_id"].as_u64().unwrap(),
+                    failure["channel_id"].as_str().unwrap().parse().unwrap(),
                     failure["read"].as_str().unwrap().to_string(),
                 )
             })

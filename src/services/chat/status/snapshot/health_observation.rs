@@ -39,7 +39,7 @@ pub(super) fn snapshot_deadline() -> Instant {
 #[derive(Debug, Serialize)]
 pub(super) struct MailboxReadFailure {
     provider: String,
-    channel_id: u64,
+    channel_id: ChannelId,
     read: &'static str,
     observation_failure: &'static str,
 }
@@ -48,7 +48,7 @@ impl MailboxReadFailure {
     fn new(provider: &str, channel: ChannelId, read: &'static str) -> Self {
         Self {
             provider: provider.to_string(),
-            channel_id: channel.get(),
+            channel_id: channel,
             read,
             observation_failure: MailboxObservationFailure::Unreachable.as_str(),
         }
@@ -63,7 +63,7 @@ pub(super) fn trace_relay_health_classification(
         tracing::debug!(
             target: "agentdesk::discord::relay_health",
             provider = relay_health.provider.as_str(),
-            channel_id = relay_health.channel_id,
+            channel_id = relay_health.channel_id.get(),
             relay_stall_state = relay_stall_state.as_str(),
             queue_depth = relay_health.queue_depth,
             tmux_alive = ?relay_health.tmux_alive,
@@ -75,7 +75,7 @@ pub(super) fn trace_relay_health_classification(
         tracing::trace!(
             target: "agentdesk::discord::relay_health",
             provider = relay_health.provider.as_str(),
-            channel_id = relay_health.channel_id,
+            channel_id = relay_health.channel_id.get(),
             relay_stall_state = relay_stall_state.as_str(),
             queue_depth = relay_health.queue_depth,
             "relay health classified"
@@ -147,7 +147,7 @@ pub(super) async fn channel_entries(
     for ((&channel, snapshot), session) in observed.into_iter().zip(sessions) {
         let (relay_health, front_wait) = build_relay_health_snapshot(
             &entry.name,
-            channel.get(),
+            channel,
             snapshot,
             &session,
             session.tmux_session.clone(),
@@ -160,7 +160,7 @@ pub(super) async fn channel_entries(
         trace_relay_health_classification(&relay_health, relay_stall_state);
         mailbox_entries.push(MailboxHealthSnapshot {
             provider: entry.name.clone(),
-            channel_id: channel.get(),
+            channel_id: channel,
             execution: executions.remove(&channel).unwrap_or_default(),
             has_cancel_token: relay_health.mailbox_has_cancel_token,
             queue_depth: relay_health.queue_depth,
@@ -168,7 +168,7 @@ pub(super) async fn channel_entries(
             front_wait,
             queue_holds_input: queue_holds_input(held.as_ref(), channel),
             recovery_started: snapshot.recovery_started_at.is_some(),
-            active_request_owner: snapshot.active_request_owner.map(|id| id.get()),
+            active_request_owner: snapshot.active_request_owner,
             active_user_message_id: relay_health.mailbox_active_user_msg_id,
             agent_turn_status: if relay_health.active_turn.is_active() {
                 "active"
