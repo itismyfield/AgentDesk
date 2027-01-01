@@ -4,9 +4,11 @@ use uuid::Uuid;
 
 use super::dashboard_users::{OWNER, seat_owner};
 use super::user_sessions::{
-    Pairing, PairingFor, PairingState, announce, expire_pairings, free_code, pairing_columns,
-    retry_after, still_usable,
+    Pairing, PairingFor, PairingState, UserSession, announce, expire_pairings, free_code,
+    pairing_columns, retry_after, still_usable,
 };
+
+const REQUESTS_A_MINUTE: i64 = 240;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -95,6 +97,20 @@ pub async fn first_use(
     .execute(pool)
     .await?;
     Ok(seen.rows_affected() == 1)
+}
+
+pub async fn busy_for(pool: &PgPool, key_thumbprint: &str) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT CASE WHEN COUNT(*) >= $2
+                THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM
+                     MIN(seen_at) + INTERVAL '1 minute' - NOW())))::BIGINT END
+         FROM mobile_request_proofs
+         WHERE key_thumbprint = $1 AND seen_at > NOW() - INTERVAL '1 minute'",
+    )
+    .bind(key_thumbprint)
+    .bind(REQUESTS_A_MINUTE)
+    .fetch_one(pool)
+    .await
 }
 
 pub async fn open_pairing(
@@ -244,7 +260,7 @@ pub async fn claim(
     Ok(connected.map_or(Claim::LinkInUse, Claim::Device))
 }
 
-pub async fn device(
+pub async fn find(
     pool: &PgPool,
     owner: u64,
     key: DeviceKey<'_>,
@@ -267,14 +283,14 @@ pub async fn device(
             key,
         ),
     };
-    let found: Option<MobileDevice> = sqlx::query_as(sql)
+    sqlx::query_as(sql)
         .bind(thumbprint)
         .bind(owner.to_string())
         .fetch_optional(pool)
-        .await?;
-    let Some(mut device) = found else {
-        return Ok(None);
-    };
+        .await
+}
+
+pub async fn renewed(pool: &PgPool, mut device: MobileDevice) -> Result<MobileDevice, sqlx::Error> {
     if device.state == DeviceState::Connected && device.renewal_due {
         let renewed = sqlx::query_scalar(
             "UPDATE mobile_devices SET renewed_at = NOW(), expires_at = NOW() + INTERVAL '90 days'
@@ -286,7 +302,30 @@ pub async fn device(
         .await?;
         device.expires_at = renewed.unwrap_or(device.expires_at);
     }
-    Ok(Some(device))
+    Ok(device)
+}
+
+pub async fn device(
+    pool: &PgPool,
+    owner: u64,
+    key: DeviceKey<'_>,
+) -> Result<Option<MobileDevice>, sqlx::Error> {
+    match find(pool, owner, key).await? {
+        Some(device) => renewed(pool, device).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+pub async fn user(pool: &PgPool, device_id: Uuid) -> Result<Option<UserSession>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT d.user_id, u.name, u.role, u.color, u.home_start_views, d.discord_user_id, TRUE AS secure,
+                d.expires_at, FALSE AS renewal_due
+         FROM mobile_devices d JOIN dashboard_users u ON u.id = d.user_id
+         WHERE d.device_id = $1 AND d.revoked_at IS NULL AND d.expires_at > NOW()",
+    )
+    .bind(device_id)
+    .fetch_optional(pool)
+    .await
 }
 
 pub async fn devices(pool: &PgPool, owner: u64) -> Result<Vec<MobileDevice>, sqlx::Error> {
