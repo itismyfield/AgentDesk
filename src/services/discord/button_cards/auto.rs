@@ -20,14 +20,23 @@ static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+)[.)]\s+(.+)$"
 
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[①-⑳]|\d+번").unwrap());
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[①-⑳]|\d+").unwrap());
-static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+static RUN: LazyLock<Regex> = LazyLock::new(|| {
     let join = r"\s*(?:[,·/]|와|과|하고|이나|나|및|또는|혹은)\s*";
-    let mark = r"[①-⑳](?:(?:\s+[^\s①-⑳,]+?){1,2})?";
-    let among = r"\s*(?:둘\s*)?(?:중(?:에|\s|,)|가운데)";
-    let pick = r"(?:,?\s*(?:어느|어떤)|(?:을|를)?\s*(?:하나(?:를|만)?\s*)?(?:골라|선택))";
-    let plain = format!(r"(?:[①-⑳](?:{join}[①-⑳])+|(?:\d+번?{join})+\d+번)(?:{among}|{pick})");
-    Regex::new(&format!("{mark}(?:{join}{mark})+{among}|{plain}")).unwrap()
+    Regex::new(&format!(r"[①-⑳](?:{join}[①-⑳])+|(?:\d+번?{join})+\d+번")).unwrap()
 });
+static EXCEPT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:.*(?:중에서?|가운데))?(.*(?:제외[하한했입]|빼고|뺀|(?:번|[①-⑳])\s*(?:대신|말고)))",
+    )
+    .unwrap()
+});
+static REPORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"완료(?:[한했됐된됨]|입니다|[^가-힣\s]|$)|끝[났난]|마친|[했았었였쳤났됐냈겼렸](?:습니다|어요|음|다)|중(?:입니다|이에요)").unwrap()
+});
+static REPLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:주|라고\s*하|승인하|동의하|괜찮으)시면.*(?:겠|게요)|해\s*주세요").unwrap()
+});
+static OPTIONAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"면\s.*주세요").unwrap());
 static BOLD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\*\*([^\s*](?:[^*]*[^\s*])?)\*\*").unwrap());
 
@@ -68,7 +77,10 @@ fn requests(agent: &str, lines: &[&str]) -> Vec<usize> {
     let lines = lines.iter().enumerate().rev();
     let lines = lines.filter(|(_, s)| shown(s) && !ITEM.is_match(s));
     if work(agent) {
-        lines.filter(|(_, s)| asks(s)).map(|(at, _)| at).collect()
+        let strong = |s: &str| (ASK.is_match(s) || REPLY.is_match(s)) && !OPTIONAL.is_match(s);
+        let mut asked: Vec<_> = lines.filter(|(_, s)| asks(s)).collect();
+        asked.sort_by_key(|(_, s)| !strong(s));
+        asked.into_iter().map(|(at, _)| at).collect()
     } else {
         let mut closing = lines.take(2);
         let found = closing.find(|(_, s)| ASK.is_match(s));
@@ -87,89 +99,95 @@ pub(super) fn quoted<'a>(
         .or_else(|| text.and_then(question))
 }
 
-fn marks(text: &str) -> Vec<(usize, Choice)> {
-    let marks: BTreeSet<char> = text
-        .matches(|c: char| ('①'..='⑳').contains(&c))
-        .flat_map(str::chars)
-        .collect();
-    let choice = |c: char| (c as usize - '①' as usize + 1, (c.into(), c.into()));
-    marks.into_iter().map(choice).collect()
+type Item<'a> = (&'a str, Choice);
+
+fn marks(text: &str) -> Vec<Item<'_>> {
+    let marks: BTreeSet<&str> = text.matches(|c: char| ('①'..='⑳').contains(&c)).collect();
+    let marks = marks.into_iter();
+    marks.map(|s| (s, (s.to_owned(), s.to_owned()))).collect()
 }
 
-fn item(line: &str) -> Option<(usize, Choice)> {
-    if let Some(item) = ITEM.captures(line) {
-        let (number, text) = (&item[1], item[2].trim());
-        return Some((number.parse().ok()?, (number.into(), text.into())));
+fn item(line: &str) -> Option<(usize, Item<'_>)> {
+    if let Some(found) = ITEM.captures(line) {
+        let (number, text) = (found.get(1)?.as_str(), found.get(2)?.as_str().trim());
+        return Some((number.parse().ok()?, (text, (number.into(), text.into()))));
     }
-    let mut marks = marks(line);
-    let first = marks.pop().filter(|(_, mark)| line.starts_with(&mark.0))?;
-    (marks.is_empty() && !asks(line)).then_some(first)
+    let mark = line.chars().next().filter(|c| ('①'..='⑳').contains(c))?;
+    let text = line[mark.len_utf8()..].trim();
+    (marks(text).is_empty() && !asks(line)).then(|| {
+        (
+            mark as usize - '①' as usize + 1,
+            (text, (mark.into(), mark.into())),
+        )
+    })
 }
 
-fn named(sentence: &str) -> Option<BTreeSet<&str>> {
-    let phrase = NAMED.find(sentence)?;
-    let digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
-    let tokens = TOKEN.find_iter(phrase.as_str()).map(|m| m.as_str());
-    let named: BTreeSet<_> = tokens
-        .filter(|s| digit(s) == digit(phrase.as_str()))
-        .collect();
-    let rest = [&sentence[..phrase.start()], &sentence[phrase.end()..]];
-    let mut rest = rest.into_iter().flat_map(|s| NUMBER.find_iter(s));
-    let again = rest.any(|m| named.contains(m.as_str().trim_end_matches('번')));
-    (!again).then_some(named)
+fn numbers(text: &str) -> BTreeSet<&str> {
+    let runs = RUN
+        .find_iter(text)
+        .flat_map(|run| TOKEN.find_iter(run.as_str()));
+    let found = runs.chain(NUMBER.find_iter(text)).map(|m| m.as_str());
+    found.map(|s| s.trim_end_matches('번')).collect()
 }
 
-fn linked(lines: &[&str], at: usize) -> Option<Vec<Choice>> {
-    let sentences = || lines[at].split_inclusive(['.', '?', '!', '？']);
-    let scope = |s: &&str| NAMED.is_match(s) || (asks(s) && NUMBER.is_match(s));
-    let named = match sentences().rev().find(scope) {
-        Some(sentence) => match named(sentence) {
-            Some(named) => named,
-            None => return Some(Vec::new()),
-        },
-        None => BTreeSet::new(),
-    };
-    let direct = marks(&named.iter().copied().collect::<String>());
-    if !direct.is_empty() {
-        return Some(direct.into_iter().map(|(_, mark)| mark).collect());
-    }
+fn nearest<'a>(lines: &[&'a str], at: usize, pointed: bool) -> Option<Vec<Item<'a>>> {
     let items = lines.iter().enumerate();
-    let items: Vec<_> = items.filter_map(|(at, s)| Some((at, item(s)?))).collect();
+    let items: Vec<_> = items.filter_map(|(at, &s)| Some((at, item(s)?))).collect();
     let groups = items.chunk_by(|_, (_, next)| next.0 != 1).map(|group| {
         let (first, last) = (group[0].0, group[group.len() - 1].0);
         let between = lines.get(last + 1..at).or(lines.get(at + 1..first));
         let between = between.unwrap_or_default();
+        let far = between.iter().any(|s| !s.is_empty());
+        let report = group.iter().all(|(_, (_, item))| REPORT.is_match(item.0));
         let filled = lines[first..=last].iter().filter(|s| !s.is_empty());
         let whole = filled.count() == group.len();
-        let group = group.iter().filter(|_| whole).map(|(_, item)| item.clone());
-        let near = between.iter().all(|s| s.is_empty());
-        (near.then_some(between.len().min(1)), group.collect())
+        ((far, report, !between.is_empty(), last < at), whole, group)
     });
-    let inline = sentences()
-        .map(marks)
-        .filter(|m| m.len() > 1 && m[m.len() - 1].0 == m.len());
-    let mut found: Vec<(_, Vec<_>)> = groups.chain(inline.map(|m| (Some(0), m))).collect();
-    let nearest = found.iter().filter_map(|(gap, _)| *gap).min();
-    if nearest.is_none() && named.is_empty() && !lines[at].contains("번호") {
-        return None;
-    }
-    found.retain(|(gap, _)| *gap == nearest);
-    let (_, bundle) = found.pop().filter(|_| found.is_empty()).unwrap_or_default();
-    let texts: BTreeSet<_> = bundle.iter().map(|(_, item)| item.1.as_str()).collect();
-    let cut = |s: &&str| s.contains('\0') || s.ends_with('…') || s.ends_with("...");
-    let ordered = bundle.iter().map(|(n, _)| *n).eq(1..=bundle.len());
-    let known = named
+    let groups: Vec<_> = groups.collect();
+    let (rank, whole, group) = groups.iter().min_by_key(|(rank, ..)| *rank)?;
+    let sent: BTreeSet<_> = group
         .iter()
-        .all(|n| bundle.iter().any(|(_, item)| item.0 == *n));
-    if !ordered || !known || texts.len() != bundle.len() || texts.iter().any(cut) {
-        return Some(Vec::new());
+        .map(|(_, (_, item))| item.1.1.as_str())
+        .collect();
+    let cut = |s: &&str| s.contains('\0') || s.ends_with('…') || s.ends_with("...");
+    let ordered = group.iter().map(|(_, (n, _))| *n).eq(1..=group.len());
+    let fits = *whole && ordered && sent.len() == group.len() && !sent.iter().any(cut);
+    (fits && (!rank.0 || (pointed && groups.len() == 1)))
+        .then(|| group.iter().map(|(_, (_, item))| item.clone()).collect())
+}
+
+fn linked(lines: &[&str], at: usize) -> Option<Vec<Choice>> {
+    let mut sentences = lines[at].split_inclusive(['.', '?', '!', '？']).rev();
+    let scope = sentences
+        .find(|s| EXCEPT.is_match(s) || (NUMBER.is_match(s) && (asks(s) || !REPORT.is_match(s))));
+    let scope = scope.unwrap_or_default();
+    let except = EXCEPT.captures(scope).and_then(|found| found.get(1));
+    let rest = except.map_or(scope.to_owned(), |m| scope.replacen(m.as_str(), "", 1));
+    let run = RUN
+        .find_iter(&rest)
+        .last()
+        .map_or(&rest[..], |m| m.as_str());
+    let named = Some(numbers(run)).filter(|named| named.len() > 1);
+    let named = named.unwrap_or_default();
+    let pointed = !scope.is_empty() || lines[at].contains("번호");
+    let direct: String = named.iter().copied().collect();
+    let mut offered = nearest(lines, at, pointed).unwrap_or_default();
+    if !named.iter().all(|n| offered.iter().any(|(_, x)| x.0 == *n)) {
+        offered = marks(&direct);
     }
-    let items = bundle.into_iter().map(|(_, item)| item);
-    Some(
-        items
-            .filter(|x| named.is_empty() || named.contains(x.0.as_str()))
-            .collect(),
-    )
+    if let Some(except) = except.map(|m| m.as_str()) {
+        let (gone, done, total) = (numbers(except), REPORT.is_match(except), offered.len());
+        offered.retain(|(text, x)| {
+            let report = done && REPORT.is_match(text);
+            !report && !gone.contains(x.0.as_str()) && !except.contains(text)
+        });
+        if named.is_empty() && offered.len() == total {
+            offered.clear();
+        }
+    }
+    offered.retain(|(_, x)| named.is_empty() || named.contains(x.0.as_str()));
+    let fits = (2..=5).contains(&offered.len());
+    (fits || except.is_some()).then(|| offered.into_iter().map(|(_, x)| x).collect())
 }
 
 pub(super) fn record(agent: &str, provider: &str, (result, reason, _): &Decision) {
@@ -243,7 +261,7 @@ pub(super) async fn classify(
             return ("not_question", reason, None);
         };
         let closing = plain.trim_end().ends_with(['?', '？']);
-        let multiple = text.matches(['?', '？']).count() > 1;
+        let multiple = plain.matches(['?', '？']).count() > 1;
         return match asked {
             _ if DANGER.is_match(text) => ("rule_skip", "danger", None),
             _ if multiple => ("rule_skip", "many_questions", None),
