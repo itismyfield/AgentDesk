@@ -87,6 +87,8 @@ mod framework_setup {
 
         super::spawns::run_bot_spawn_skills_hot_reload(&shared, &provider_for_setup);
 
+        #[cfg(unix)]
+        super::super::actions::tuimode::resume_interrupted(&shared, &token_owned).await;
         super::recovery_flush::run_bot_spawn_recovery_and_flush_restart_reports(
             ctx,
             &shared,

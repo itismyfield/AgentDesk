@@ -157,6 +157,62 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
 }
 
 #[cfg(unix)]
+pub(in crate::services::chat) async fn resume_interrupted(
+    shared: &std::sync::Arc<crate::services::chat::SharedData>,
+    token: &str,
+) {
+    use crate::services::session_host::terminal_switch::{forget_interrupted, interrupted, tell};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (Some(pool), Some(io)) = (shared.pg_pool.clone(), shared.gateway_io()) else {
+        return;
+    };
+    let asked = interrupted(&pool, &shared.provider).await;
+    let asked = asked.inspect_err(|error| tracing::warn!(error, "interrupted modes unread"));
+    for (channel, mode, asked) in asked.unwrap_or_default() {
+        let data = Data {
+            shared: shared.clone(),
+            token: token.to_owned(),
+            provider: shared.provider.clone(),
+        };
+        let (pool, io) = (pool.clone(), io.clone());
+        let mut resumed = Box::pin(async move {
+            let key = asked.at.to_rfc3339();
+            let told = AtomicUsize::new(0);
+            let say = |text: String| {
+                let key = format!("{key}:{}", told.fetch_add(1, Ordering::Relaxed));
+                let (pool, provider) = (&pool, data.provider.as_str());
+                async move {
+                    tell(pool, (channel, provider, &key), "tuimode.resumed", &text)
+                        .await
+                        .map_err(Error::from)
+                }
+            };
+            let recovered = async {
+                while !data.shared.restart.reconcile_done.load(Ordering::Acquire) {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+                Ok(())
+            };
+            let wanted = match mode {
+                native::Mode::Tui => TuiMode::On,
+                native::Mode::Stream => TuiMode::Off,
+            };
+            let at = (io, ChannelId::new(channel), Some(UserId::new(1)));
+            let by = (key.clone(), "/tuimode", "restart");
+            if let Err(error) = apply(&data, at, by, Some(wanted), recovered, say).await {
+                tracing::warn!(channel, %error, "an interrupted mode switch did not go on");
+            }
+            if let Err(error) = forget_interrupted(&pool, channel, &asked).await {
+                tracing::warn!(channel, error, "an interrupted mode switch is kept");
+            }
+        });
+        if futures::poll!(resumed.as_mut()).is_pending() {
+            tokio::spawn(resumed);
+        }
+    }
+}
+
+#[cfg(unix)]
 #[path = "tuimode/native"]
 pub(in crate::services::chat) mod native {
     use std::sync::Arc;

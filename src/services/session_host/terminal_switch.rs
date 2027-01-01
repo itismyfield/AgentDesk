@@ -66,16 +66,50 @@ async fn tell_unopened(pool: &PgPool, channel: u64, asked: Asked) -> Result<(), 
     if !still || switch_mode(channel).is_none() {
         return Ok(());
     }
+    let key = asked.at.to_rfc3339();
+    let notice = (channel, asked.provider.as_str(), key.as_str());
+    tell(pool, notice, "tuimode.pending", UNOPENED.1).await
+}
+
+pub async fn tell(
+    pool: &PgPool,
+    (channel, provider, key): (u64, &str, &str),
+    reason: &str,
+    content: &str,
+) -> Result<(), String> {
     let message = OutboxMessage {
         target: &format!("channel:{channel}"),
-        content: UNOPENED.1,
-        bot: &asked.provider,
+        content,
+        bot: provider,
         source: LIFECYCLE_NOTIFIER_SOURCE,
-        reason_code: Some("tuimode.pending"),
-        session_key: Some(&format!("tuimode:{channel}:{}", asked.at.to_rfc3339())),
+        reason_code: Some(reason),
+        session_key: Some(&format!("tuimode:{channel}:{key}")),
     };
     let queued = enqueue_outbox_pg_returning_id_with_persistent_dedupe(pool, message).await;
     queued.map(drop).map_err(|error| error.to_string())
+}
+
+pub async fn interrupted(
+    pool: &PgPool,
+    provider: &ProviderKind,
+) -> Result<Vec<(u64, Mode, Asked)>, String> {
+    let mut asked = asked_moves(pool).await?;
+    let moves = terminal_moves(pool).await?.into_iter();
+    Ok(moves
+        .filter_map(|(channel, moved)| {
+            let (mode, asked) = (moved.ok()?.mode?, asked.remove(&channel)?);
+            let here = Some(&asked.node) == local_node().as_ref();
+            let waits = here && asked.provider == provider.as_str();
+            (waits && switch_mode(channel).is_none()).then_some((channel, mode, asked))
+        })
+        .collect())
+}
+
+pub async fn forget_interrupted(pool: &PgPool, channel: u64, asked: &Asked) -> Result<(), String> {
+    if asked_moves(pool).await?.get(&channel) == Some(asked) {
+        end_terminal_move(pool, channel, None).await?;
+    }
+    Ok(())
 }
 
 pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
@@ -167,7 +201,7 @@ async fn read_moves(
             .is_some_and(|(now, mode)| *now != host || moved.mode.is_some_and(|m| m != *mode));
         if original.is_some() || !stayed {
             saved.moving.insert(channel, moved.on(host));
-        } else if only.is_none() {
+        } else if only.is_none() && (moved.mode.is_none() || !asked.contains_key(&channel)) {
             end_terminal_move(pool, channel, None).await?;
         }
     }
