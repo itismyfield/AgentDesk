@@ -8,7 +8,7 @@ import { momentLabel } from "../../lib/seoulTime";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import { Cap, CardSkeleton, Chip, KitCard, Row, RowButton, SectionCard } from "../common/KitPrimitives";
 import { Drawer } from "../common/overlay/Drawer";
-import { stagesOf, type Stage } from "./pipelineDefinition";
+import { stagesOf, type Definition, type Stage } from "./pipelineDefinition";
 import { usePipelineRevision, usePipelineRevisions } from "./projectQueries";
 import type { Tr } from "./projectView";
 
@@ -53,7 +53,18 @@ function RevisionChanges({ projectId, previous, stages, tr }: { projectId: strin
   return earlier && <StageChanges earlier={earlier} stages={stages} tr={tr} />;
 }
 
-export function StageChanges({ earlier, stages, tr }: { earlier: Stage[]; stages: Stage[]; tr: Tr }) {
+function describe(value: unknown): string {
+  if (value == null) return "";
+  if (Array.isArray(value)) return value.map(describe).join(" · ");
+  return typeof value === "object" ? Object.entries(value).map(([key, item]) => key + ": " + describe(item)).join("\n") : String(value);
+}
+const otherFields = (stage?: Stage) => Object.fromEntries(Object.entries(stage ?? {}).filter(([key]) =>
+  !["id", "name", "run", "criteria", ...Object.keys(stageFields)].includes(key)));
+const stageFields = { needs: "앞 단계", judges: "검사 대상", each: "반복 대상", candidates: "후보 수", outputs: "결과물", on_fail: "실패 경로", pass: "합격 조건", skip_if: "생략 조건", timeout_min: "시간 제한", level: "난이도" } as const;
+
+export function StageChanges({ earlier, stages, earlierRoles, roles, full = false, tr }: {
+  earlier: Stage[]; stages: Stage[]; earlierRoles?: Definition["roles"]; roles?: Definition["roles"]; full?: boolean; tr: Tr;
+}) {
   const changes = pairsById(earlier, stages).map(({ id, old, current }) => {
     const fields = [
       [tr("단계 이름", "Stage name"), old?.name, current?.name],
@@ -62,12 +73,28 @@ export function StageChanges({ earlier, stages, tr }: { earlier: Stage[]; stages
       ...pairsById(criteriaOf(old), criteriaOf(current)).map(criterion => [
         tr(`합격 조건 · ${criterion.id}`, `Criterion · ${criterion.id}`), criterion.old?.text, criterion.current?.text,
       ]),
+      ...(full ? [
+        [tr("단계 상태", "Stage status"), old && tr("있음", "Present"), current && tr("있음", "Present")],
+        [tr("담당 역할", "Role"), old?.run?.agent, current?.run?.agent],
+        [tr("도구", "Tool"), old?.run?.tool, current?.run?.tool],
+        [tr("검사 기준 유형", "Criterion type"), typeof old?.criteria === "string" ? old.criteria : "", typeof current?.criteria === "string" ? current.criteria : ""],
+        [tr("세부 설정", "Other settings"), describe(otherFields(old)), describe(otherFields(current))],
+        [tr("실행 설정", "Run settings"), describe(Object.fromEntries(Object.entries(old?.run ?? {}).filter(([key]) => !["agent", "tool", "brief", "decision"].includes(key)))), describe(Object.fromEntries(Object.entries(current?.run ?? {}).filter(([key]) => !["agent", "tool", "brief", "decision"].includes(key))))],
+        ...Object.entries(stageFields).map(([field, label]) => [label, describe(old?.[field as keyof Stage]), describe(current?.[field as keyof Stage])]),
+      ] : []),
     ].filter(([, left, right]) => (left ?? "") !== (right ?? ""));
     return { id, name: current?.name ?? old?.name, fields };
   }).filter(change => change.fields.length);
+  if (roles || earlierRoles) {
+    for (const role of new Set([...Object.keys(earlierRoles ?? {}), ...Object.keys(roles ?? {})])) {
+      const label = (candidates?: NonNullable<Definition["roles"]>[string]) => candidates?.map(c => [c.agent, c.provider, c.model, c.effort, c.level, c.lane, c.rework && tr("재작업", "Rework")].filter(Boolean).join(" · ")).join("\n");
+      const left = label(earlierRoles?.[role]), right = label(roles?.[role]);
+      if (left !== right) changes.push({ id: "role:" + role, name: role, fields: [[tr("역할 담당 후보", "Role candidates"), left, right]] });
+    }
+  }
   if (!changes.length) return null;
 
-  const title = tr("앞 판과 달라진 글", "Text changes from the previous revision");
+  const title = full ? tr("초안 변경 내용", "Draft changes") : tr("앞 판과 달라진 글", "Text changes from the previous revision");
   return (
     <section aria-label={title} className="grid min-w-0 gap-3 [overflow-wrap:anywhere]">
       <h3 className="text-sm font-semibold">{title}</h3>

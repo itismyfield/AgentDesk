@@ -485,7 +485,8 @@ impl Stage {
     }
 
     pub fn implements(&self) -> bool {
-        matches!(self.run, Work::Agent { .. }) && self.commits()
+        let designs = self.id == "design" || matches!(self.role(), Some("design" | "designer"));
+        matches!(self.run, Work::Agent { .. }) && !designs && self.commits()
     }
 
     pub(super) fn takes_best(&self) -> bool {
