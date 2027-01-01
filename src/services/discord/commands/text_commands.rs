@@ -7,6 +7,7 @@ use crate::services::chat::outbound::channel::turn_io;
 mod native_stop;
 use poise::serenity_prelude as serenity;
 
+use super::super::models::settings::save_auto_model_mode;
 use super::super::*;
 use super::control::clear_audit::{ClearCommand, failure_reply};
 use super::text_command_match::{
@@ -144,6 +145,15 @@ pub async fn handle_text_command(
             } else {
                 "AI를 바꾸지 못했어요.".into()
             }
+        }
+        Some(Kept(TextCommand::AutoModel)) => {
+            if !ids::prompt_origin(msg).verified_human() {
+                return Ok(true);
+            }
+            let user = ids::user_id(msg.author.id);
+            save_auto_model_mode(data, channel_id, user, &msg.author.name)
+                .await
+                .unwrap_or_else(|error| error.to_string())
         }
         Some(Kept(TextCommand::TuiMode(mode))) => {
             super::tuimode::answer(

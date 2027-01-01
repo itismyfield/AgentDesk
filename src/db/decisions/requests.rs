@@ -285,6 +285,30 @@ pub async fn claim(
     Ok(inserted.rows_affected() == 1)
 }
 
+pub async fn omit_rejected_project_images(
+    pool: &PgPool,
+    id: Uuid,
+    place: &str,
+    handles: &[String],
+    notice: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE decision_requests r SET images='[]', uploads='{}', context=r.context || chr(10) || $4
+         WHERE r.request_id=$1 AND r.stage_run_id IS NOT NULL AND r.scope=$2
+           AND r.closed_at IS NULL AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+           AND r.images <> '[]' AND cardinality(r.uploads)>0
+           AND EXISTS (SELECT 1 FROM decision_publications p WHERE p.request_id=r.request_id
+                       AND p.place=$2 AND p.state='posting' AND p.button_handles=$3)
+         RETURNING r.context",
+    )
+    .bind(id)
+    .bind(place)
+    .bind(handles)
+    .bind(notice)
+    .fetch_optional(pool)
+    .await
+}
+
 pub enum PublicationOutcome<'a> {
     Disabled { thread_id: u64, message_id: u64 },
     Rejected(&'a str),
