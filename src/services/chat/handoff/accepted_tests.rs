@@ -14,26 +14,14 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
         let text = body["input"][0]["text"].as_str().unwrap();
         assert_eq!(body["input"], json!([{"type":"text","text":text}]));
         let criteria = &body["questions"]["q"]["criteria"];
-        if criteria.as_object().unwrap().len() == 4 {
-            let expert = ["0", "1"]
-                .into_iter()
-                .find(|id| criteria[*id].as_str().unwrap().contains("호칭:달연못"))
-                .unwrap();
-            assert!(!criteria.to_string().contains("expert"));
-            assert!(criteria[expert].as_str().unwrap().contains("호칭:푸른섬"));
-            assert!(criteria[expert].as_str().unwrap().contains("호칭:별"));
-            let choice = if text.starts_with("모래") {
-                "unlisted"
-            } else {
-                expert
-            };
-            let mut probabilities = json!({"0":0.0,"1":0.0,"none":0.0,"unlisted":0.0});
-            probabilities[choice] = json!(1.0);
-            return Ok(Json(
-                json!({"answers":{"q":{"type":"choice","choice":choice,"confidence":1.0,"probabilities":probabilities}}}),
-            ));
+        if text == "달연못한테 푸른섬 보고 조사하라고 해"
+            || text == "팀장한테 푸른섬 보고 조사하라고 해"
+        {
+            let fields = criteria["0"].as_str().unwrap();
+            assert!(fields.contains("호칭:달연못") && fields.contains("호칭:푸른섬"));
+        } else {
+            assert_eq!(criteria["0"], "회의록");
         }
-        assert!(criteria["0"].as_str().unwrap().contains("회의록"));
         assert_eq!(criteria.as_object().unwrap().len(), 3);
         for private in [
             "앞 대화",
@@ -48,13 +36,20 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
             assert!(!body.to_string().contains(private), "{body}");
         }
         let (answer, p) = match text {
+            "달연못한테 푸른섬 보고 조사하라고 해" => ("0", 1.0),
+            "팀장한테 푸른섬 보고 조사하라고 해" => ("none", 0.0),
             "지난주 회의록을 찾아 줘" => ("0", 0.61),
             "누가 맡을지 애매해" => ("0", 0.6),
             "다른 사람한테 맡겨" => ("unlisted", 0.0),
             "모르는 답" => ("invalid", 0.0),
             "오류" => return Err(StatusCode::SERVICE_UNAVAILABLE),
             "시간 초과" => return std::future::pending().await,
-            "담당 없음" => ("none", 0.0),
+            "담당 없음"
+            | "드라마 달연못한테 보낼 편지 초안을 써 줘"
+            | "드라마 달연못한테 보낼 편지 찾아 줘"
+            | "달연못한테 온 편지 찾아 줘"
+            | "푸른섬 보고 마감이라고 전해 줘"
+            | "푸른섬 보고 숫자가 맞는지 조사해 줘" => ("none", 0.0),
             _ => panic!("unexpected routing input: {text}"),
         };
         let other = if answer == "unlisted" { 1.0 } else { 0.0 };
@@ -195,19 +190,30 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
     };
     let off = fallback("off", task, 0).await;
     let server = decision_server().await;
-    let query = json!({
-        "from_agent_id":"secretary","requester_channel_id":desk.to_string(),
-        "select_only":true,"routing_prompt":task,"requester_key":"call key","expect_reply":false
-    });
-    let (status, Json(picked)) = Box::pin(agent_handoff(
-        State(state.clone()),
-        Path("auto".into()),
-        Default::default(),
-        Json(serde_json::from_value(query).unwrap()),
-    ))
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(picked, json!({"ok":true,"to_agent_id":"expert"}));
+    for (text, expected) in [
+        (task, "expert"),
+        ("달연못한테 푸른섬 보고 조사하라고 해", "expert"),
+        ("팀장한테 푸른섬 보고 조사하라고 해", "secretary"),
+        ("드라마 달연못한테 보낼 편지 초안을 써 줘", "secretary"),
+        ("드라마 달연못한테 보낼 편지 찾아 줘", "secretary"),
+        ("달연못한테 온 편지 찾아 줘", "secretary"),
+        ("푸른섬 보고 마감이라고 전해 줘", "secretary"),
+        ("푸른섬 보고 숫자가 맞는지 조사해 줘", "secretary"),
+    ] {
+        let query = json!({
+            "from_agent_id":"secretary","requester_channel_id":desk.to_string(),
+            "select_only":true,"routing_prompt":text,"requester_key":"call key","expect_reply":false
+        });
+        let (status, Json(picked)) = Box::pin(agent_handoff(
+            State(state.clone()),
+            Path("auto".into()),
+            Default::default(),
+            Json(serde_json::from_value(query).unwrap()),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(picked, json!({"ok":true,"to_agent_id":expected}));
+    }
     let retry = submit("auto", "off", task, 0).await;
     assert_eq!(retry["turn_id"], off["turn_id"]);
     assert_eq!(retry["to_agent_id"], "expert");
@@ -270,23 +276,23 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
     second.peer_keywords = vec!["호칭:모래".into(), "호칭:섬".into()];
     crate::config_live_reload::install(directory);
     let before = crate::services::decision_gate::usage()["calls"].clone();
+    let expert = json!({"ok":true,"to_agent_id":"expert"});
     for (text, expected) in [
+        ("달연못한테 일정표 초안 부탁해", expert.clone()),
+        ("달연못에게 찾아 달라고 말해 줘", expert.clone()),
+        ("모래한테 보낼 편지 초안 달연못한테 맡겨 줘", expert.clone()),
         (
-            "달연못 보고 달연못한테 물어봐 줘",
-            json!({"ok":true,"to_agent_id":"expert"}),
+            "모래 보고 숫자가 맞는지 달연못한테 물어보라고 해",
+            expert.clone(),
         ),
+        ("달연못한테 일정표 초안 맡겨 줘", expert.clone()),
+        ("달연못보고 조사하라고 해", expert.clone()),
+        ("푸른섬한테 물어봐 줘", expert.clone()),
+        ("달연못한테 찾아 줘", expert.clone()),
+        ("푸른 섬한테 찾아 줘", expert.clone()),
+        ("별한테 찾아 줘", expert.clone()),
         (
-            "달연못한테 찾아 줘",
-            json!({"ok":true,"to_agent_id":"expert"}),
-        ),
-        (
-            "푸른 섬한테 찾아 줘",
-            json!({"ok":true,"to_agent_id":"expert"}),
-        ),
-        ("별한테 찾아 줘", json!({"ok":true,"to_agent_id":"expert"})),
-        ("모래한테 찾아 줘", json!({"ok":false,"reason":"unlisted"})),
-        (
-            "모래한테 맡겨 줘",
+            "모래한테 찾아 줘",
             json!({"ok":false,"reason":"unlisted","ambiguous":true}),
         ),
     ] {
@@ -304,10 +310,7 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reply, expected);
     }
-    assert_eq!(
-        crate::services::decision_gate::usage()["calls"],
-        before.as_u64().unwrap() + 5
-    );
+    assert_eq!(crate::services::decision_gate::usage()["calls"], before);
     server.abort();
     outbox.abort();
     drop((tui, hosts));

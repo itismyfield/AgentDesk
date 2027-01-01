@@ -15,9 +15,13 @@ async fn claude_lanes_keep_their_permissions_and_end_an_unanswered_turn() {
         esac
         printf '{"jsonrpc":"2.0",%s}\n' "$reply"
     done"#;
-    for (review, mode, sources) in [
-        (true, "default", json!(["user"])),
-        (false, "auto", json!(["user", "project"])),
+    for (review, sources, tools) in [
+        (true, json!(["user"]), json!(["Bash", "Read"])),
+        (
+            false,
+            json!(["user", "project"]),
+            json!(["Bash", "Read", "Write", "AskUserQuestion", "Edit"]),
+        ),
     ] {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let mut plan = TestRelay::plan();
@@ -27,7 +31,7 @@ async fn claude_lanes_keep_their_permissions_and_end_an_unanswered_turn() {
         let agent = crate::services::agy_acp::Launch {
             program: "/bin/sh".into(),
             resolution: None,
-            args: ["-c", AGENT, "fixture", mode].map(String::from).to_vec(),
+            args: ["-c", AGENT, "fixture", "auto"].map(String::from).to_vec(),
             cwd: root.path().to_owned(),
             env: Vec::new(),
             unset_env: Vec::new(),
@@ -53,17 +57,11 @@ async fn claude_lanes_keep_their_permissions_and_end_an_unanswered_turn() {
         let options = &opened["_meta"]["claudeCode"]["options"];
         assert_eq!(
             opened["configOptions"],
-            json!([{"configId":"mode","value":mode}])
+            json!([{"configId":"mode","value":"auto"}])
         );
         assert_eq!(options["settingSources"], sources);
         assert_eq!(options["allowDangerouslySkipPermissions"], false);
-        assert_eq!(
-            options["tools"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("Edit")),
-            !review
-        );
+        assert_eq!(options["tools"], tools);
     }
 }
 
