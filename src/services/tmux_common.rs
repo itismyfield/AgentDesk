@@ -5,8 +5,7 @@ pub mod spawn_markers;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub use session_markers::write_tmux_runtime_kind_marker_under_fence;
 pub use session_markers::{
-    AuthMarkers, advance_claude_session_auth, claude_session_auth,
-    tmux_session_auth_profile_matches,
+    advance_claude_session_auth, claude_session_auth, tmux_session_auth_profile_matches,
 };
 #[cfg(unix)]
 pub use session_markers::{claude_session_auth_matches, write_claude_session_auth};

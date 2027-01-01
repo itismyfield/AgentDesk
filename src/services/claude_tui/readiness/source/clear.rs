@@ -8,9 +8,6 @@ use chrono::{DateTime, Utc};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! { pub static AFTER_PUBLICATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) }; }
-
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Certified {
     context: BindingContext,
@@ -310,10 +307,6 @@ pub fn adopt(session: &str, epoch: &str, path: &Path) -> bool {
             || !usable_under(&source, authority)
         {
             return false;
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(hook) = AFTER_PUBLICATION.with_borrow_mut(Option::take) {
-            hook();
         }
         true
     })
