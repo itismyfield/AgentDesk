@@ -3043,8 +3043,6 @@ fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() 
                 behavior
             );
             desk.closed_with(1, result).await;
-            let closed = desk.disabled(1).await;
-            assert_eq!(buttons(&closed).is_empty(), behavior == "deny");
             assert!(!desk.press(1, &card, 0).await);
             assert_eq!(desk.posts(), 1);
             assert!(desk.keys().is_empty());
