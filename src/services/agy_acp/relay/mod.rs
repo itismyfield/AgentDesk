@@ -42,8 +42,8 @@ use crate::services::process::child_group::UnreapedChild;
 use crate::services::process::reaping::ReapingChild;
 
 pub(crate) use cancel::CancelExecution;
-pub(super) use idle::ended;
 pub use idle::sealed_quiet;
+pub(super) use idle::{at_rest, ended};
 pub use journal::{
     Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
 };

@@ -17,7 +17,6 @@ pub mod store;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 const MIN_SAMPLE_TTL: Duration = Duration::from_secs(30);
 const MIN_AVAILABLE_MEMORY_PERCENT: f64 = 15.0;
-const MIN_IDLE_CPU_PERCENT: f64 = 10.0;
 
 #[derive(Default)]
 struct Resources {
@@ -102,11 +101,9 @@ pub fn strained(node: &Value) -> bool {
     let memory = &sample["memory"];
     let available = memory["available_bytes"].as_f64();
     let total = memory["total_bytes"].as_f64().filter(|total| *total > 0.0);
-    let low_memory = available
+    available
         .zip(total)
-        .is_some_and(|(free, total)| free * 100.0 / total < MIN_AVAILABLE_MEMORY_PERCENT);
-    let used = sample["cpu"]["usage_percent"].as_f64();
-    low_memory || used.is_some_and(|used| 100.0 - used < MIN_IDLE_CPU_PERCENT)
+        .is_some_and(|(free, total)| free * 100.0 / total < MIN_AVAILABLE_MEMORY_PERCENT)
 }
 
 pub const GPU_VIEW_HEADER: &str = "x-agentdesk-gpu-view";
