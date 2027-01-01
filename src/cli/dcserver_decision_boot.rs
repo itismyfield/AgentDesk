@@ -58,15 +58,6 @@ mod fake_fixture {
             .as_u64()
             .filter(|id| *id > 0)
             .ok_or(REJECTED)?;
-        let pick = root.join("bin/chat-pick");
-        let meta = pick.symlink_metadata().map_err(|_| REJECTED)?;
-        if !meta.is_file()
-            || meta.permissions().mode() & 0o777 != 0o700
-            || fs::read(&pick).ok().as_deref()
-                != Some(include_bytes!("../../tests/fixtures/fake_e2e_chat_pick.py").as_slice())
-        {
-            return Err(REJECTED);
-        }
         let expected = json!({
             "server":{"port":port,"host":"127.0.0.1"},
             "cluster":{"instance_id":"single-node"},
@@ -84,7 +75,6 @@ mod fake_fixture {
             }}}},
             "github":{"repos":[],"sync_interval_minutes":0},
             "data":{"dir":root.join("data")},"database":{"enabled":true},
-            "projects":{"pick_order_command":[pick]},
             "config_hot_reload":false,
         });
         if actual != expected {
