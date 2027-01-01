@@ -29,6 +29,7 @@ use crate::utils::format::safe_suffix;
 const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 pub(super) const TOOL_MISSING: &str = "tool_missing";
+const RECALLED: &str = "recalled";
 
 pub struct Runner {
     pub pool: PgPool,
@@ -222,7 +223,7 @@ impl Runner {
         std::fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(format!("{name}.log"));
         let answered = path.with_extension("out");
-        let mut log = OpenOptions::new().create(true).append(true).open(&path)?;
+        let log = OpenOptions::new().create(true).append(true).open(&path)?;
         if log.try_lock().is_err() {
             return Ok(());
         }
@@ -255,6 +256,7 @@ impl Runner {
             .iter()
             .filter(|_| !cancelled)
             .find_map(|(_, run)| Some((run.clone(), left_answer(&answered, run)?)));
+        let mut recalled = None;
         let left = match left {
             Some((by, Ok(answer))) => {
                 let same = |run: &Run| run.evidence[TOOL_CALLED_AT] == by.evidence[TOOL_CALLED_AT];
@@ -263,10 +265,7 @@ impl Runner {
             }
             lost => {
                 log.set_len(0)?;
-                if let Some((_, Err(why))) = lost {
-                    tracing::warn!(run = %lead.id, %why, "project tool left no whole answer");
-                    writeln!(log, "앞선 호출의 답을 이어받지 못해 다시 부릅니다: {why}")?;
-                }
+                recalled = lost.and_then(|(_, left)| left.err());
                 None
             }
         };
@@ -288,8 +287,8 @@ impl Runner {
                 |why| Err(anyhow::anyhow!(why)),
             ) {
                 Ok(command) => {
-                    let launched =
-                        self.launch(config, &opened, command, input, whole, (&log, &answered));
+                    let record = (&log, answered.as_path(), recalled);
+                    let launched = self.launch(config, &opened, command, input, whole, record);
                     let Some(answer) = launched.await? else {
                         return Ok(());
                     };
@@ -325,7 +324,7 @@ impl Runner {
         mut command: Command,
         input: Value,
         whole: bool,
-        (log, answered): (&File, &Path),
+        (mut log, answered, recalled): (&File, &Path, Option<String>),
     ) -> Result<Option<Answer>> {
         let mut request = tempfile::tempfile()?;
         serde_json::to_writer(&mut request, &input)?;
@@ -417,9 +416,15 @@ impl Runner {
             .open(answered)?;
         command.stdout(output);
         let called = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
+        let mut evidence = json!({TOOL_INTENT: true, TOOL_CALLED_AT: called});
+        if let Some(why) = recalled {
+            tracing::warn!(runs = ?ids, %why, "project tool left no whole answer");
+            writeln!(log, "앞선 호출의 답을 이어받지 못해 다시 부릅니다: {why}")?;
+            evidence[RECALLED] = json!(why);
+        }
         sqlx::query("UPDATE stage_runs SET evidence = evidence || $2 WHERE id = ANY($1)")
             .bind(&ids)
-            .bind(json!({TOOL_INTENT: true, TOOL_CALLED_AT: called}))
+            .bind(evidence)
             .execute(&mut *intent)
             .await?;
         let child = match command.spawn() {
