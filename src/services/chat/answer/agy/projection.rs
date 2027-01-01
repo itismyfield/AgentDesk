@@ -260,7 +260,7 @@ impl Projection for AgyProjection {
         #[cfg(not(unix))]
         let clearing = false;
         #[cfg(unix)]
-        let clearing = self.0.provider == ProviderKind::Antigravity
+        let clearing = !prompt.output.dialect.streams()
             && !crate::services::hosted_launch::clear_epoch::snapshot(
                 self.0.provider.as_str(),
                 &self.0.token_hash,
