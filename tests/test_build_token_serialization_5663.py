@@ -401,7 +401,7 @@ setup_sccache_env() { return 1; }
 _resolve_default_release_binary() { echo "$MARKER"; }
 _binary_would_revert_o_ledger() { return 1; }
 _preflight_builder_pids() { case "$1" in cargo|rustc) echo 55555;; esac; }
-export STUB_IDLE="${TEST_IDLE:-45}" STUB_FREE=46
+export STUB_IDLE="${TEST_IDLE:-45}" STUB_FREE="${TEST_FREE:-46}"
 _preflight_mem_pressure_level() { echo "${TEST_PRESSURE:-1}"; }
 _preflight_high_cpu_processes() { :; }
 _preflight_deploy_target_pids() { :; }
@@ -480,7 +480,7 @@ ps() {
                         self.assertEqual(child.returncode, 0, out + err)
                         self.assertNotIn("command not found", err)
                         self.assertTrue(marker.exists())
-            for extra, reason in (({"TEST_IDLE": "9", bt.WAIT_TIMEOUT_ENV: "1"}, "cpu-idle"),
+            for extra, reason in (({"TEST_FREE": "14", bt.WAIT_TIMEOUT_ENV: "1"}, "mem-free"),
                                   ({"TEST_PRESSURE": "4"}, "memory pressure"),
                                   ({"AFTER_BUILDER": "cargo"}, "concurrent build tool"),
                                   ({"AFTER_BUILDER": "rustc"}, "concurrent build tool"),

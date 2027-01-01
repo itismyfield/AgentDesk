@@ -156,7 +156,7 @@ async fn a_session_command_waits_for_its_computer_to_recover_pg() {
         assert_eq!(item["pending"]["reason"], "node_strained");
         assert_eq!(
             item["pending"]["text"],
-            "컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요"
+            "컴퓨터의 메모리에 여유가 나기를 기다려요"
         );
         sqlx::query("UPDATE sessions SET status = 'idle', active_turn_nonce = NULL WHERE session_key = 'project-seat-thread'")
             .execute(&world.site.pool)
@@ -165,13 +165,13 @@ async fn a_session_command_waits_for_its_computer_to_recover_pg() {
         let idle = world.site.done("POST", &path, acquire.clone()).await;
         assert_eq!(idle["held"], false);
 
-        load_is(&world, node, 60, 20.0, 600_000).await;
+        load_is(&world, node, 60, 100.0, 600_000).await;
         let command = turn.told("run submit").replace("run submit", "run acquire");
         let command = command.replace("<JSON 파일>", "land");
         let (status, taken) = world.cli(&command).await;
         assert_eq!((status, &taken["held"]), (200, &json!(true)));
         assert!(taken["reason"].is_null());
-        load_is(&world, node, 60, 100.0, 600_000).await;
+        load_is(&world, node, 5, 100.0, 600_000).await;
         let again = world.site.done("POST", &path, acquire).await;
         assert_eq!(again["held"], true);
         assert!(again["reason"].is_null());
