@@ -20,6 +20,13 @@ pub mod steering;
 pub mod support;
 pub mod turn_outcome;
 mod wire;
+
+#[cfg(feature = "test-support")]
+pub fn foreground_prompt_for_test(previous: &str, system: &str, text: &str) -> serde_json::Value {
+    let applied = wire::system_hash(previous);
+    wire::foreground_prompt("fixture", text, Some(system), Some(applied)).0
+}
+
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use relay::lifecycle_tests;
 

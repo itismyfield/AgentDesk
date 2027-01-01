@@ -48,24 +48,31 @@ pub async fn resolve_channel_category(
     cache: Option<&ChannelCache>,
     channel_id: crate::domain::ids::ChannelId,
 ) -> (Option<String>, Option<String>) {
-    let Ok(channel) = (io.read)(channel_id, ReadMode::Timed("restore_http_channel")).await else {
-        return (None, None);
+    let (name, category) = read_channel_category(io, cache, channel_id).await;
+    (name, category.ok().flatten())
+}
+
+pub(super) async fn read_channel_category(
+    io: &TurnIo,
+    cache: Option<&ChannelCache>,
+    channel_id: ChannelId,
+) -> (Option<String>, Result<Option<String>, ReadFailure>) {
+    let channel = match (io.read)(channel_id, ReadMode::Timed("restore_http_channel")).await {
+        Ok(channel) => channel,
+        Err(error) => return (None, Err(error)),
     };
     let ChannelRead::Guild(gc, _) = channel else {
-        return (None, None);
+        return (None, Ok(None));
     };
-    let ch_name = Some(gc.name.clone());
     let cat_name = if let Some(parent_id) = gc.parent_id {
         let cached_cat_name = cache.and_then(|c| (c.category)(gc.guild_id, parent_id));
 
         if let Some(cat_name) = cached_cat_name {
             Some(cat_name)
-        } else if let Ok(parent_ch) =
-            (io.read)(parent_id, ReadMode::Timed("restore_http_category")).await
-        {
-            match parent_ch {
-                ChannelRead::Guild(cat, _) => Some(cat.name.clone()),
-                _ => {
+        } else {
+            match (io.read)(parent_id, ReadMode::Timed("restore_http_category")).await {
+                Ok(ChannelRead::Guild(cat, _)) => Some(cat.name),
+                Ok(_) => {
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
                         "  [{ts}] ⚠ Category channel {parent_id} is not a Guild channel for #{}",
@@ -73,21 +80,22 @@ pub async fn resolve_channel_category(
                     );
                     None
                 }
+                Err(error) => {
+                    let ts = chrono::Local::now().format("%H:%M:%S");
+                    tracing::info!(
+                        "  [{ts}] ⚠ Failed to resolve category {parent_id} for #{}",
+                        gc.name
+                    );
+                    return (Some(gc.name), Err(error));
+                }
             }
-        } else {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ⚠ Failed to resolve category {parent_id} for #{}",
-                gc.name
-            );
-            None
         }
     } else {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!("  [{ts}] ⚠ No parent_id for #{}", gc.name);
         None
     };
-    (ch_name, cat_name)
+    (Some(gc.name), Ok(cat_name))
 }
 
 pub async fn validate_rest_channel_routing_with_parent(

@@ -3719,6 +3719,8 @@ done"#, [trace.to_string_lossy().into_owned()]);
         let updated = initial.replace(&guide, &changed);
         let remembered = updated.replace(&memory, &recalled);
         let reassigned = remembered.replace("writer", "reviewer");
+        let extra = "[Shared Agent Knowledge]\nnew";
+        let expanded = format!("{reassigned}\n\n{extra}");
         for (dialect, name) in [
             (Dialect::Agy, "antigravity"),
             (Dialect::Claude, "@agentclientprotocol/claude-agent-acp"),
@@ -3775,6 +3777,12 @@ done"#;
                 (&updated, "after restart", None),
                 (&remembered, "memory", Some(recalled.as_str())),
                 (&reassigned, "role", Some("reviewer")),
+                (&expanded, "interrupt addition", Some(extra)),
+                (
+                    &reassigned,
+                    "revert",
+                    Some("[Shared Agent Knowledge] 안내를 더 이상 적용하지 않는다."),
+                ),
                 (&reassigned, "done", None),
             ]
             .into_iter()

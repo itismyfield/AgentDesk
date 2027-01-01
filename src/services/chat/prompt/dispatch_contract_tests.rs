@@ -37,7 +37,7 @@ fn build_prompt_with_optional_manifest_for() -> BuiltSystemPrompt {
     )
 }
 
-fn test_role_binding(role_id: &str) -> RoleBinding {
+pub(super) fn test_role_binding(role_id: &str) -> RoleBinding {
     RoleBinding {
         role_id: role_id.to_string(),
         prompt_file: "/nonexistent".to_string(),

@@ -368,6 +368,38 @@ async fn verify_dm_components(transport: &Transport, data: &Data, original: &ser
     .await;
 }
 
+#[tokio::test]
+async fn system_resend_keeps_category_on_failed_reads_until_confirmed_removed() {
+    let transport = Transport::start().await;
+    let shared = crate::services::chat::make_shared_data_for_tests();
+    let io = turn_io(&transport.ctx.http);
+    let channel = ChannelId::new(940_632_889_000_101);
+    let parent = channel.get() + 1;
+    crate::services::chat::host_defer_gate::tests::map_channel(&shared, channel, "fixture").await;
+    let guild = json!({
+        "id": channel.to_string(), "type": 0, "guild_id": "96326000999", "name": "fixture",
+        "position": 0, "permission_overwrites": [], "parent_id": parent.to_string()
+    });
+    let failed = (
+        StatusCode::FORBIDDEN,
+        json!({"message":"forbidden","code":50001}),
+    );
+    let restore = async |expected: Option<&str>| {
+        route::auto_restore_session_force(&shared, channel, &io).await;
+        let core = shared.core.lock().await;
+        assert_eq!(core.sessions[&channel].category_name.as_deref(), expected);
+    };
+    let replies = || transport.channels.lock().unwrap();
+    replies().insert(channel.get(), (StatusCode::OK, guild));
+    restore(Some("c2b-live-cc")).await;
+    replies().insert(parent, failed.clone());
+    restore(Some("c2b-live-cc")).await;
+    replies().insert(channel.get(), failed);
+    restore(Some("c2b-live-cc")).await;
+    replies().clear();
+    restore(None).await;
+}
+
 async fn verify_channel_policy_fallbacks(
     transport: &Transport,
     data: &Data,
