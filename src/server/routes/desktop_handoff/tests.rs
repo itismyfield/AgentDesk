@@ -114,6 +114,9 @@ async fn first_window_capture_in_a_windowless_process_does_not_abort() {
 }
 
 #[cfg(target_os = "macos")]
+static JSON_ENCODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_os = "macos")]
 #[test]
 fn native_exception_fails_the_window_list_without_aborting() {
     use std::ffi::{CStr, c_char, c_void};
@@ -158,6 +161,7 @@ fn native_exception_fails_the_window_list_without_aborting() {
             ))
         }
     }
+    let _encoder = JSON_ENCODER.lock();
     let encoder = unsafe {
         class_getClassMethod(
             class(c"NSJSONSerialization"),
@@ -170,6 +174,64 @@ fn native_exception_fails_the_window_list_without_aborting() {
     assert!(RAISED.load(Ordering::SeqCst));
     assert!(failed.is_none());
     assert!(capture::window_list(false, false, None, 0).is_some());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn windows_without_a_position_are_left_out_of_the_layout() {
+    use std::{ffi::c_void, ptr};
+    unsafe extern "C" {
+        fn CFDataCreate(allocator: *const c_void, bytes: *const u8, len: isize) -> *const c_void;
+        fn CFPropertyListCreateWithData(
+            allocator: *const c_void,
+            data: *const c_void,
+            options: usize,
+            format: *mut isize,
+            error: *mut *const c_void,
+        ) -> *const c_void;
+        fn CFRelease(value: *const c_void);
+        fn adk_window_json(
+            list: *const c_void,
+            terminal: bool,
+            titles: bool,
+            display: u32,
+            target: u64,
+        ) -> *mut libc::c_char;
+    }
+    let row = |id: u32, x: &str, size: u32| {
+        format!(
+            "<dict><key>kCGWindowLayer</key><integer>0</integer>\
+             <key>kCGWindowNumber</key><integer>{id}</integer>\
+             <key>kCGWindowOwnerPID</key><integer>9</integer>\
+             <key>kCGWindowBounds</key><dict><key>X</key><real>{x}</real>\
+             <key>Y</key><real>{x}</real><key>Width</key><real>{size}</real>\
+             <key>Height</key><real>{size}</real></dict></dict>"
+        )
+    };
+    let plist = format!(
+        "<plist version=\"1.0\"><array>{}{}</array></plist>",
+        row(7, "inf", 0),
+        row(8, "40", 500)
+    );
+    let _encoder = JSON_ENCODER.lock();
+    let layout: Value = unsafe {
+        let data = CFDataCreate(ptr::null(), plist.as_ptr(), plist.len() as isize);
+        let list =
+            CFPropertyListCreateWithData(ptr::null(), data, 0, ptr::null_mut(), ptr::null_mut());
+        assert!(!list.is_null());
+        let raw = adk_window_json(list, false, false, 0, 8);
+        assert!(!raw.is_null());
+        let layout = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+        libc::free(raw.cast());
+        CFRelease(list);
+        CFRelease(data);
+        layout
+    };
+    assert!(layout["7"].is_null());
+    assert_eq!(
+        layout["8"],
+        json!({"pid":9,"window_id":8,"x":40,"y":40,"width":500,"height":500})
+    );
 }
 
 #[cfg(unix)]

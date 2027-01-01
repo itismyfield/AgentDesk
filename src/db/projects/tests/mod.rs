@@ -8,6 +8,7 @@ use super::control::{act, repin, resume, stop};
 use super::items::Item;
 use super::moving::transfer;
 use super::runs::{ItemView, NO_SEAT, Open, Seat, change, choose, consume, get, submit, views};
+use super::session_seat::{SeatAction, SeatRequest, session_seat};
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::pipeline::{Action, ItemInput, ItemStatus, Move, Outcome, Plan, Run, State};

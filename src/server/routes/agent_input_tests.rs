@@ -3257,6 +3257,7 @@ mod dashboard_response_types {
         bindings.response::<super::super::projects::runs::ProjectRunsResponse>();
         bindings.response::<super::super::projects::runs::ProjectRunDetailResponse>();
         bindings.response::<super::super::projects::runs::ProjectRunSubmitResponse>();
+        bindings.response::<super::super::projects::runs::ProjectRunResourceResponse>();
         bindings.response::<super::super::projects::runs::ProjectEvalBatchResponse>();
         bindings.response::<super::super::projects::artifacts::ProjectArtifactResponse>();
         bindings.response::<crate::db::projects::evals::ProjectEvalReportResponse>();

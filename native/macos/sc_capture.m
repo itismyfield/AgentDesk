@@ -218,23 +218,18 @@ static NSDictionary *adk_frame(CGRect r) {
     return @{@"x":@(r.origin.x), @"y":@(r.origin.y), @"width":@(r.size.width), @"height":@(r.size.height)};
 }
 
-static NSData *adk_windows(bool terminal, bool titles, CGDirectDisplayID screen, uint64_t target) {
-    if (titles && !CGPreflightScreenCaptureAccess()) return nil;
+char *adk_window_json(CFArrayRef list, bool terminal, bool titles, CGDirectDisplayID screen, uint64_t target) {
     CGRect area = CGRectZero;
     NSMutableDictionary *frames = [NSMutableDictionary dictionary];
     if (target) {
-        if (screen && (CGDisplayIsMain(screen) || !CGDisplayIsActive(screen))) return nil;
+        if (screen && (CGDisplayIsMain(screen) || !CGDisplayIsActive(screen))) return NULL;
         area = CGDisplayBounds(screen ? screen : CGMainDisplayID());
         NSDictionary *bounds = adk_frame(area);
-        if (!bounds || (screen && CGRectIsEmpty(area))) return nil;
+        if (!bounds || (screen && CGRectIsEmpty(area))) return NULL;
         frames[screen ? @"display" : @"main"] = bounds;
     }
-    CGWindowListOption options = kCGWindowListExcludeDesktopElements;
-    if (target) options |= kCGWindowListOptionOnScreenOnly;
-    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
-    if (!windows) return nil;
     NSMutableArray *rows = [NSMutableArray array];
-    for (NSDictionary *window in windows) {
+    for (NSDictionary *window in (__bridge NSArray *)list) {
         int layer = [window[(__bridge NSString *)kCGWindowLayer] intValue];
         if (layer && (!target || layer < 0 || layer >= NSMainMenuWindowLevel)) continue;
         NSNumber *wid = window[(__bridge NSString *)kCGWindowNumber];
@@ -250,9 +245,10 @@ static NSData *adk_windows(bool terminal, bool titles, CGDirectDisplayID screen,
         CFDictionaryRef bounds = (__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds];
         CGRect r;
         bool readable = wid && pid && bounds && CGRectMakeWithDictionaryRepresentation(bounds, &r);
+        if (readable && CGRectIsNull(r)) continue;
         NSMutableDictionary *frame = readable ? [adk_frame(r) mutableCopy] : nil;
         if (!frame) {
-            if (screen) return nil;
+            if (screen) return NULL;
             continue;
         }
         frame[@"pid"] = pid;
@@ -261,14 +257,18 @@ static NSData *adk_windows(bool terminal, bool titles, CGDirectDisplayID screen,
         if (screen && CGRectIntersectsRect(area, r))
             frames[wid.unsignedLongLongValue == target ? @"present" : @"other"] = @YES;
     }
-    return [NSJSONSerialization dataWithJSONObject:target ? (id)frames : rows options:0 error:NULL];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:target ? (id)frames : rows options:0 error:NULL];
+    return data ? strndup(data.bytes, data.length) : NULL;
 }
 
 char *adk_window_list(bool terminal, bool titles, CGDirectDisplayID screen, uint64_t target) {
     __block char *result = NULL;
     adk_guard("window list", ^{
-        NSData *data = adk_windows(terminal, titles, screen, target);
-        if (data) result = strndup(data.bytes, data.length);
+        if (titles && !CGPreflightScreenCaptureAccess()) return;
+        CGWindowListOption options = kCGWindowListExcludeDesktopElements;
+        if (target) options |= kCGWindowListOptionOnScreenOnly;
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
+        if (windows) result = adk_window_json((__bridge CFArrayRef)windows, terminal, titles, screen, target);
     });
     return result;
 }
