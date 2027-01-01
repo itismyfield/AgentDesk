@@ -12,7 +12,7 @@ use crate::server::dashboard_reads::{
 use axum::{
     Router,
     middleware::{from_fn, from_fn_with_state},
-    routing::{delete, get, patch, post, put},
+    routing::{MethodRouter, delete, get, patch, post, put},
 };
 
 const USER: Topics = &[Topic::User];
@@ -177,6 +177,30 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
     .merge(public_api_domain(mobile_device_routes().with_state(phone)))
     .merge(personal(state.clone()))
     .merge(project_runs(state))
+}
+
+pub(in crate::server::routes) fn device_reads(
+    ticket: MethodRouter<AppState>,
+    socket: MethodRouter<AppState>,
+) -> [(&'static str, MethodRouter<AppState>); 7] {
+    [
+        ("/api/agents", get(agents_crud::list_agents)),
+        ("/api/agents/{id}/turn", get(agents::agent_turn)),
+        (
+            "/api/agents/{id}/transcripts",
+            get(agents::agent_transcripts),
+        ),
+        (
+            "/api/agents/{id}/transcripts/live",
+            get(agents::agent_live_transcripts),
+        ),
+        (
+            "/api/agents/{id}/transcripts/{turn_id}",
+            get(agents::agent_transcript_detail),
+        ),
+        ("/api/auth/ws-ticket", ticket),
+        (mobile::SOCKET, socket),
+    ]
 }
 
 pub(crate) fn personal(state: AppState) -> ApiRouter {

@@ -170,7 +170,7 @@ pub(crate) async fn run(
     routes::start_imessage(crate::services::imsg_reply::channel_role(), || {
         control_plane_auth_state.clone()
     });
-    let app = web_surface::router(
+    let (app, devices) = web_surface::router(
         control_plane_auth_state,
         &dashboard_dir,
         _claude_tui_hook_endpoint.is_some(),
@@ -200,6 +200,17 @@ pub(crate) async fn run(
     crate::config::test_instance::lifecycle::bound_listener(addr).map_err(anyhow::Error::msg)?;
     let app = crate::config::test_instance::lifecycle::with_control_routes(app)
         .map_err(anyhow::Error::msg)?;
+    let devices = match (config.mobile.listen_port, devices) {
+        (Some(port), Some(router)) => open_device_port(port, router).await,
+        (Some(port), None) => {
+            tracing::warn!(
+                port,
+                "mobile.listen_port stays closed: it needs runtime_profile full"
+            );
+            None
+        }
+        _ => None,
+    };
     tracing::info!("HTTP server listening on {addr}");
     on_listening(addr);
     let server = axum::serve(
@@ -226,8 +237,31 @@ pub(crate) async fn run(
     tokio::select! {
         result = serve => result?,
         () = refresh => {}
+        result = async {
+            match devices {
+                Some(devices) => devices.await,
+                None => std::future::pending().await,
+            }
+        } => result?,
     }
     Ok(())
+}
+
+async fn open_device_port(
+    port: u16,
+    router: axum::Router,
+) -> Option<impl Future<Output = std::io::Result<()>>> {
+    let addr = format!("127.0.0.1:{port}");
+    match crate::services::platform::network::bind_tcp_listener(&addr).await {
+        Ok(listener) => {
+            tracing::info!("device port listening on {addr}");
+            Some(axum::serve(listener, router).into_future())
+        }
+        Err(error) => {
+            tracing::error!(%addr, %error, "device port could not open; connected phones cannot read");
+            None
+        }
+    }
 }
 
 async fn record_github_sync_execution_pg(
