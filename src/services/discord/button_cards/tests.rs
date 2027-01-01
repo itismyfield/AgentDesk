@@ -3163,7 +3163,17 @@ fn a_permission_claude_ended_closes_its_card_and_shows_the_next_one_pg() {
                 next.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
                 "deny"
             );
-            assert_eq!(desk.posts(), 2);
+            let call = json!({"tool_name":"Bash","tool_input":{"command":"mkdir fifth"}});
+            let late = desk.permission("Bash", call.clone());
+            desk.shown(3).await;
+            let (nonce, (seq, request, _)) = hook_server::permission("claude", id, None).unwrap();
+            let written = hook_server::decide(&nonce, seq, &request, json!("allow"));
+            let ended = hook_server::HookEventKind::PermissionDenied;
+            hook_server::note_choice_hook(&nonce, &ended, &call, chrono::Utc::now());
+            assert!(late.await.unwrap()["hookSpecificOutput"].is_null());
+            assert_eq!(written.unwrap().recv().await, None);
+            desk.closed_with(3, "시간이 지나 실행하지 않았어요.").await;
+            assert_eq!(desk.posts(), 3);
             server.abort();
         });
     }
