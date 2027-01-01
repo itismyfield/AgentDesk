@@ -41,7 +41,7 @@ mod agent_channels;
 pub use agent_channels::{AgentChannelConfig, AgentChannels, normalize_dispatch_profile};
 use agent_channels::{default_true, is_default};
 mod discord;
-pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
+pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig, agent_bot_names};
 mod channel_alias;
 pub use channel_alias::{channel_snowflake, resolve_channel_alias};
 pub mod runtime_profile;

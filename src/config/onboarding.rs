@@ -1,7 +1,7 @@
-use super::DiscordConfig;
+use super::{Config, DiscordConfig, agent_bot_names};
 use crate::domain::provider::{ProviderKind, provider_catalog};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -14,6 +14,42 @@ pub struct OnboardingConfig {
     pub provider_suffix_map: std::collections::BTreeMap<String, Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
+}
+
+fn catalog_default_provider() -> Option<ProviderKind> {
+    provider_catalog()
+        .iter()
+        .find(|entry| entry.default_channel_provider)
+        .and_then(|entry| ProviderKind::from_str(entry.id))
+}
+
+impl Config {
+    pub fn registered_providers(&self) -> HashSet<ProviderKind> {
+        agent_bot_names(self)
+            .iter()
+            .filter_map(|name| {
+                self.discord.bots[name]
+                    .provider
+                    .as_deref()
+                    .and_then(ProviderKind::from_str)
+                    .or_else(catalog_default_provider)
+            })
+            .collect()
+    }
+
+    pub fn effective_default_provider(&self) -> Option<ProviderKind> {
+        self.onboarding
+            .default_provider
+            .as_deref()
+            .and_then(ProviderKind::from_str_or_retired)
+            .or_else(|| {
+                let mut registered = self.registered_providers().into_iter();
+                match (registered.next(), registered.next()) {
+                    (Some(only), None) => Some(only),
+                    _ => catalog_default_provider(),
+                }
+            })
+    }
 }
 
 impl OnboardingConfig {
@@ -67,18 +103,6 @@ impl OnboardingConfig {
             .filter(|(suffix, _)| channel_name.ends_with(suffix))
             .max_by_key(|(suffix, _)| suffix.len())
             .map(|(_, provider)| provider)
-    }
-
-    pub fn effective_default_provider(&self) -> Option<ProviderKind> {
-        self.default_provider
-            .as_deref()
-            .and_then(ProviderKind::from_str_or_retired)
-            .or_else(|| {
-                provider_catalog()
-                    .iter()
-                    .find(|entry| entry.default_channel_provider)
-                    .and_then(|entry| ProviderKind::from_str(entry.id))
-            })
     }
 
     pub(crate) fn rule_warnings(&self) -> Vec<String> {

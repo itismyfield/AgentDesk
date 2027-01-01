@@ -105,7 +105,11 @@ mod tests {
             );
         }
         assert_eq!(
-            config.effective_default_provider(),
+            Config {
+                onboarding: config.clone(),
+                ..Default::default()
+            }
+            .effective_default_provider(),
             Some(ProviderKind::Claude)
         );
         assert!(config.rule_warnings().is_empty());
@@ -134,7 +138,11 @@ mod tests {
             Some("opencode".into())
         );
         assert_eq!(
-            config.effective_default_provider(),
+            Config {
+                onboarding: config.clone(),
+                ..Default::default()
+            }
+            .effective_default_provider(),
             Some(ProviderKind::Antigravity)
         );
         let roundtrip: OnboardingConfig =

@@ -340,6 +340,55 @@ async fn device_pairing_dm_comes_from_the_default_ai_bot_without_an_ops_alert_wo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_pairing_dm_comes_from_the_only_registered_ai_when_no_default_is_written_pg() {
+    use crate::config::DiscordConfig;
+
+    let rig = Rig::new().await;
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let (_, server) = rig.servers(false);
+    for (registered, sender) in [
+        (&["codex"][..], "codex"),
+        (&["antigravity"][..], "antigravity"),
+        (&["codex", "antigravity", "claude"][..], "claude"),
+    ] {
+        let channels: serde_json::Map<_, _> = registered
+            .iter()
+            .map(|ai| (ai.to_string(), json!({"id": CHANNEL.to_string()})))
+            .collect();
+        let slots: serde_json::Map<_, _> = DiscordConfig::PROVIDER_SLOTS
+            .into_iter()
+            .zip(registered)
+            .map(|(slot, ai)| (slot.to_string(), json!({"provider": ai})))
+            .collect();
+        let config = serde_json::from_value(json!({
+            "server": {},
+            "discord": {"bots": slots, "channel_ai_switch": ["asker"]},
+            "agents": [{"id": "asker", "name": "Asker", "channels": channels}],
+        }));
+        crate::config_live_reload::install(config.unwrap());
+        let registry = crate::services::chat::outbound::registry::new_registry();
+        let mut bots = Vec::new();
+        for (id, ai) in (discord_mock::BOT_ID..).zip(registered) {
+            let bot = rig.bot(id).await;
+            registry.register(ai.to_string(), bot.clone()).await;
+            bots.push((*ai, bot));
+        }
+        rig.mock.lock().unwrap().dms.clear();
+        rig.sql("DELETE FROM user_session_pairings").await;
+
+        rig.open(&server).await;
+        for (ai, bot) in &bots {
+            let before = rig.mock.lock().unwrap().dms.len();
+            rig.pairing_turn(&registry, bot).await;
+            rig.pairing_turn(&registry, bot).await;
+            let sent = rig.mock.lock().unwrap().dms.len() - before;
+            assert_eq!(sent, usize::from(*ai == sender), "{registered:?} {ai}");
+        }
+    }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mobile_device_connects_once_by_dm_and_only_its_own_fresh_signature_is_accepted_pg() {
     let rig = Rig::new().await;
     let (app, server) = rig.servers(false);
