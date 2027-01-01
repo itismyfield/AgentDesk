@@ -177,6 +177,10 @@ pub enum AgeEvidence {
 }
 
 impl Expired {
+    pub fn modified(&self) -> SystemTime {
+        self.stamp.2
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

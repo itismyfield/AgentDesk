@@ -328,12 +328,14 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
         let decided =
             host_decision_for_key(Some(pool), session_key, provider.as_ref(), channel).await;
         #[cfg(unix)]
-        if let crate::services::session_host::host_decision::HostDecision::Hosted {
-            endpoint_key,
-            execution_node,
-        } = &decided
-        {
+        if !matches!(
+            decided,
+            crate::services::session_host::host_decision::HostDecision::Hold(_)
+        ) {
             use crate::services::runtime_ports::HostedResumeRequest;
+            use crate::services::session_host::{
+                host_decision::HostDecision, thread_host::direct_relay,
+            };
             let refusal = || {
                 ResumeRebindError::HostUnsupported(
                     "the Hosted session has no verified local runtime owner".into(),
@@ -341,6 +343,20 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
             };
             let shared = resume_runtime.as_ref().ok_or_else(refusal)?;
             let provider = provider.clone().ok_or_else(refusal)?;
+            let placement = match decided {
+                HostDecision::Hosted {
+                    endpoint_key,
+                    execution_node,
+                } => Some((endpoint_key, execution_node)),
+                HostDecision::Unconfigured
+                    if opts.session_id.is_none()
+                        && opts.cwd.is_none()
+                        && direct_relay(channel, &provider) =>
+                {
+                    None
+                }
+                _ => return Err(refusal()),
+            };
             let transition = _transition_guard.ok_or_else(refusal)?;
             let lifecycle_path = match provider {
                 ProviderKind::Antigravity => "agy-rebound",
@@ -351,8 +367,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
                 key: session_key.to_owned(),
                 provider,
                 channel: ChannelId::new(channel),
-                endpoint_key: endpoint_key.clone(),
-                execution_node: execution_node.clone(),
+                placement,
                 current_cwd: current_cwd.clone(),
                 current_session: current_session_id.clone(),
                 requested_id: opts.session_id.clone(),

@@ -95,16 +95,16 @@ pub async fn operator_target_available_pg(
         .map(|bound| !bound)
 }
 
-pub async fn rebind_recorded_pg(
-    pool: &PgPool,
+pub async fn begin_recorded_rebind_pg<'a>(
+    pool: &'a PgPool,
     row_id: i64,
     execution: &HostedExecution,
     (clear_generation, clear_token): (i64, Option<uuid::Uuid>),
     (cwd, native): (&str, &str),
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Option<sqlx::Transaction<'a, sqlx::Postgres>>> {
     let (mut tx, clear) = channel_clear_fence_tx(pool, &execution.owner.channel_id).await?;
     if clear.generation != clear_generation {
-        return Ok(false);
+        return Ok(None);
     }
     let updated = sqlx::query(
         "UPDATE sessions s SET cwd = $3, claude_session_id = $4, raw_provider_session_id = $4,
@@ -123,8 +123,7 @@ pub async fn rebind_recorded_pg(
     .bind(&execution.owner.provider)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(updated.rows_affected() == 1)
+    Ok((updated.rows_affected() == 1).then_some(tx))
 }
 
 pub async fn save_operator_target_pg(
