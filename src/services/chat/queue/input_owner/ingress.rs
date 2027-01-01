@@ -1037,9 +1037,7 @@ impl SharedData {
             } else {
                 if prior.is_some() && owned() && !remote {
                     #[cfg(unix)]
-                    if !crate::services::chat::actions::tuimode::leave_terminal(&runtime, channel)
-                        .await?
-                    {
+                    if !runtime.leave_terminal(channel).await? {
                         delay = Some("target_terminal_open");
                         return Ok(false);
                     }
