@@ -2854,7 +2854,12 @@ fn restarted_turns(restart: Restart) {
                     target,
                     routine.into(),
                 );
-                assert!(cancelled.await.removed.is_some());
+                let cancelled = cancelled.await;
+                assert!(
+                    cancelled.removed.is_some(),
+                    "{:?}",
+                    cancelled.persistence_error
+                );
             };
             let (queue_file, _) = v2_queue(&persistence(), target).unwrap();
             let before_join = std::fs::read(&queue_file).unwrap();
@@ -2947,7 +2952,9 @@ fn restarted_turns(restart: Restart) {
             for pass in 0..2 {
                 if replace || pass == 1 {
                     stream.restart().await;
+                    let previous = Arc::downgrade(&shared);
                     drop(shared);
+                    until(|| previous.strong_count() == 0).await;
                     shared = open();
                 }
                 let mailbox = shared.mailbox(target);
