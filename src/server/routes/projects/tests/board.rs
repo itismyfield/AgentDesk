@@ -2072,7 +2072,10 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    let mut world = World::open().await;
+    let mut world = World::with(|source| {
+        source["agents"] = json!([{"id":"loose","name":"Loose","kind":"secretary"}]);
+    })
+    .await;
     let next = Arc::new(AtomicU64::new(51000));
     world.discord = MockDiscord::start_with_request(move |method, uri, body| {
         let result = if method == Method::POST && uri.path() == "/api/v10/channels/4242/threads" {
@@ -2209,6 +2212,7 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
     assert!(turn.origin.starts_with("project-draft:"));
     assert_eq!(turn.task()["goal"], goal["goal"]);
     assert!(turn.task()["definition"].is_null());
+    assert_eq!(turn.task()["agents"], json!([thread()]));
     let echoed = json!({"definition":definition,"goal":goal["goal"]});
     respond(&world, &turn, echoed).await;
     let first = await_within(running, WAIT_CAP).await.unwrap();
