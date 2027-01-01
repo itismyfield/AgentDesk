@@ -7,7 +7,8 @@ use std::sync::LazyLock;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension};
 
-use super::rpc::{AUTH_REQUIRED, QUOTA_EXCEEDED, RpcError};
+use super::dialect::Dialect;
+use super::rpc::{AUTH_REQUIRED, QUOTA_EXCEEDED, RESOURCE_NOT_FOUND, RpcError};
 use super::session_files::{managed_path, open_read_only};
 use super::wire::StopReason;
 use crate::domain::provider_error::{FailureCause, has_account_quota_marker};
@@ -66,6 +67,7 @@ pub enum FailureClass {
     ProviderError,
     PermissionError,
     SafetyBlock,
+    Reported(FailureCause),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +111,7 @@ impl TurnFailure {
     pub fn cause(&self) -> FailureCause {
         let code = self.code.as_deref().unwrap_or_default();
         match self.class {
+            FailureClass::Reported(cause) => cause,
             FailureClass::UsageLimit => FailureCause::Limit,
             FailureClass::PermissionError => FailureCause::Authentication,
             FailureClass::SafetyBlock => FailureCause::Safety,
@@ -264,11 +267,91 @@ fn verification_required(text: &str) -> Option<Option<String>> {
 pub(super) const INLINE_MEDIA: &str = "INLINE_MEDIA_BUDGET_EXCEEDED";
 const UNAUTHENTICATED: &str = "UNAUTHENTICATED";
 
+impl Dialect {
+    pub fn reports_classifier_refusal(self) -> bool {
+        matches!(self, Self::Claude)
+    }
+}
+
+fn codex_failure(info: &Value) -> Option<FailureCause> {
+    if let Some(tag) = info.as_str() {
+        return Some(match tag {
+            "modelNotFound" => FailureCause::Model,
+            "contextWindowExceeded" | "threadRollbackFailed" => FailureCause::Conversation,
+            "cyberPolicy" | "misalignmentPolicyViolation" => FailureCause::Safety,
+            "unauthorized" => FailureCause::Authentication,
+            "rateLimitExceeded"
+            | "usageLimitExceeded"
+            | "apiKeySpendLimitExceeded"
+            | "projectSpendLimitExceeded"
+            | "organizationSpendLimitExceeded" => FailureCause::Limit,
+            _ => return None,
+        });
+    }
+    let tags = info.as_object()?;
+    if tags.len() != 1 {
+        return None;
+    }
+    let (name, value) = tags.iter().next()?;
+    if !matches!(
+        name.as_str(),
+        "httpConnectionFailed"
+            | "responseStreamConnectionFailed"
+            | "responseStreamDisconnected"
+            | "responseTooManyFailedAttempts"
+    ) {
+        return None;
+    }
+    let status = value.get("httpStatusCode")?;
+    match status.as_u64() {
+        Some(401) => Some(FailureCause::Authentication),
+        Some(429) => Some(FailureCause::Limit),
+        Some(100..=599) => Some(FailureCause::Connection),
+        None if status.is_null() => Some(FailureCause::Connection),
+        _ => None,
+    }
+}
+
+fn reported_failure(dialect: Dialect, session: &str, error: &RpcError) -> Option<FailureCause> {
+    if !error.exact {
+        return None;
+    }
+    match (dialect, error.code) {
+        (Dialect::Claude, RESOURCE_NOT_FOUND)
+            if !session.is_empty() && error.data["sessionId"].as_str() == Some(session) =>
+        {
+            Some(FailureCause::Conversation)
+        }
+        (Dialect::Claude, -32603) => match error.data["errorKind"].as_str()? {
+            "model_not_found" => Some(FailureCause::Model),
+            "authentication_failed" | "oauth_org_not_allowed" | "cloud_credential_error" => {
+                Some(FailureCause::Authentication)
+            }
+            "rate_limit" => Some(FailureCause::Limit),
+            _ => None,
+        },
+        (Dialect::Codex, -32603) => codex_failure(error.data.get("codexErrorInfo")?),
+        _ => None,
+    }
+}
+
 pub(super) fn prompt_failure(
+    dialect: Dialect,
+    session: &str,
     baseline: Option<&PromptBaseline>,
     result: Result<&StopReason, &RpcError>,
     ended: Option<DateTime<Utc>>,
 ) -> Option<TurnFailure> {
+    if let Ok(stop) = result
+        && dialect.streams()
+    {
+        return (dialect.reports_classifier_refusal() && *stop == StopReason::Refusal).then(|| {
+            TurnFailure::new(
+                FailureClass::SafetyBlock,
+                "The provider reported a safety refusal.",
+            )
+        });
+    }
     let step = baseline.and_then(|before| read_prompt_step(before, None));
     match result {
         Ok(stop) if stop.completed() => turn_failure("end_turn", step.as_ref(), ended),
@@ -284,8 +367,18 @@ pub(super) fn prompt_failure(
                         "Sign in to the provider, then retry this turn.",
                     )
                 }),
-                code => (code == QUOTA_EXCEEDED || has_account_quota_marker(&error.message))
-                    .then(|| TurnFailure::new(FailureClass::UsageLimit, &error.message)),
+                QUOTA_EXCEEDED => Some(TurnFailure::new(FailureClass::UsageLimit, &error.message)),
+                _ => reported_failure(dialect, session, error)
+                    .map(|cause| {
+                        TurnFailure::new(
+                            FailureClass::Reported(cause),
+                            "The provider reported a turn error.",
+                        )
+                    })
+                    .or_else(|| {
+                        has_account_quota_marker(&error.message)
+                            .then(|| TurnFailure::new(FailureClass::UsageLimit, &error.message))
+                    }),
             })
         }
     }
