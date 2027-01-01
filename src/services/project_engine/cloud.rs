@@ -547,7 +547,10 @@ impl Job<'_> {
                 )
                 .await;
         }
-        if cancelled(&open, &run) || crate::db::global_stop::current(self.pool).await?.is_some() {
+        if cancelled(&open, &run)
+            || dispatch(&run) && !runs::cloud_allowed(&open, &self.config.workspaces, &run)
+            || crate::db::global_stop::current(self.pool).await?.is_some()
+        {
             return self.stop(&run, false).await;
         }
         if dispatch(&run) {

@@ -1431,7 +1431,7 @@ async fn cloud_stopped(conn: &mut PgConnection) -> Result<bool> {
     )
 }
 
-fn cloud_allowed(open: &Open, workspaces: &Workspaces, run: &Run) -> bool {
+pub fn cloud_allowed(open: &Open, workspaces: &Workspaces, run: &Run) -> bool {
     let Some(name) = run.cloud() else {
         return false;
     };

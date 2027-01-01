@@ -81,6 +81,28 @@ fn cloud_configuration() -> Value {
 }
 
 #[test]
+fn cloud_results_refuse_secret_values_but_keep_ordinary_code() {
+    use crate::services::project_engine::work::holds_secret_value;
+    for code in [
+        "fn holds(run: &Run, token: &str) { let passed = report.ok(); }",
+        "author = \"Team\" # A basic example for msg.content_type_2_header",
+        "let url = format!(\"postgres://{user}:{password}@{host}\");",
+    ] {
+        assert!(!holds_secret_value(code), "{code}");
+    }
+    let tail = "0123456789abcdefghij";
+    for secret in [
+        format!("value = \"{}{tail}\"", "ghp_"),
+        format!("\\n{}{tail}", "ghp_"),
+        format!("{}{}", "AKIA", &tail[..16].to_uppercase()),
+        format!("postgres://app:{tail}@db.example/app"),
+        format!("-----BEGIN {} KEY-----", "PRIVATE"),
+    ] {
+        assert!(holds_secret_value(&secret), "{secret}");
+    }
+}
+
+#[test]
 fn cloud_configuration_is_opt_in_and_the_adapter_is_dedicated() {
     let source = cloud_configuration();
     let mut config = Config::default();

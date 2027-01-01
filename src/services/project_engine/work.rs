@@ -363,6 +363,25 @@ pub fn safe_cloud_text(text: &str) -> bool {
         && redact_known_secrets(text) == text
 }
 
+pub fn holds_secret_value(text: &str) -> bool {
+    use crate::utils::redact::contains_registered_secret;
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static KEY_OR_LOGIN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@'"<>]*:[^\s/@'"<>{$][^\s/@'"<>]*@"#)
+            .expect("secret value pattern")
+    });
+    static GAP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\[nrt]|[^A-Za-z0-9_.-]+").expect("word gap pattern"));
+    contains_registered_secret(text)
+        || KEY_OR_LOGIN.is_match(text)
+        || GAP.split(text).any(|word| {
+            word.len() >= 20
+                && word.bytes().any(|byte| byte.is_ascii_digit())
+                && crate::domain::tool_summary::redact_token_prefixes(word).starts_with("***")
+        })
+}
+
 pub(super) fn public_cloud_text(text: &str) -> bool {
     use regex::Regex;
     use std::sync::LazyLock;

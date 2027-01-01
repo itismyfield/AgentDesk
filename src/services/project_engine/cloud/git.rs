@@ -321,7 +321,7 @@ impl Git {
             ensure!(
                 old.is_some_and(ordinary)
                     && new.is_some_and(ordinary)
-                    && work::safe_cloud_text(pair[1]),
+                    && !work::holds_secret_value(pair[1]),
                 "클라우드 결과에 허락하지 않은 파일 형식이나 내용이 있어요."
             );
         }
@@ -352,23 +352,18 @@ impl Git {
             base,
             commit,
         ])?;
-        let changed = |marker| {
-            change
-                .lines()
-                .filter_map(|line| line.strip_prefix(marker))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
+        let added = change
+            .lines()
+            .filter_map(|line| line.strip_prefix('+'))
+            .collect::<Vec<_>>()
+            .join("\n");
         ensure!(
-            !change.contains('\0')
-                && work::safe_cloud_text(&change)
-                && work::safe_cloud_text(&changed('+'))
-                && work::safe_cloud_text(&changed('-')),
+            !change.contains('\0') && !work::holds_secret_value(&added),
             "클라우드 결과에 비밀값이 있거나 내용을 확인할 수 없어요."
         );
         let raw = self.read(&["cat-file", "commit", commit])?;
         ensure!(
-            work::safe_cloud_text(&raw),
+            !work::holds_secret_value(&raw),
             "클라우드 결과에 비밀값이 있어요."
         );
         Ok(())
@@ -376,11 +371,8 @@ impl Git {
 
     fn diff_commit(&self, base: &str, id: &str, started: i64, diff: &str) -> Result<String> {
         ensure!(
-            !diff.is_empty()
-                && diff.len() <= LIMIT
-                && !diff.contains('\0')
-                && work::safe_cloud_text(diff),
-            "클라우드 diff가 비었거나 비밀값이 있어요."
+            !diff.is_empty() && diff.len() <= LIMIT && !diff.contains('\0'),
+            "클라우드 diff가 비었거나 읽을 수 없어요."
         );
         let temp = tempfile::tempdir()?;
         let index = temp.path().join("index");
@@ -499,9 +491,9 @@ fn safe_report(value: &Value) -> bool {
     match value {
         Value::Object(map) => map
             .iter()
-            .all(|(key, value)| work::safe_cloud_text(key) && safe_report(value)),
+            .all(|(key, value)| !work::holds_secret_value(key) && safe_report(value)),
         Value::Array(values) => values.iter().all(safe_report),
-        Value::String(text) => work::safe_cloud_text(text),
+        Value::String(text) => !work::holds_secret_value(text),
         _ => true,
     }
 }

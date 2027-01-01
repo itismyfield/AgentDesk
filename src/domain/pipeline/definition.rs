@@ -302,7 +302,7 @@ impl WorkspaceConfig {
         let cloud = self.clouds.get(name)?;
         Some(digest(&(
             &self.tools_dir,
-            cloud,
+            &cloud.provider,
             self.tools.get(&cloud.tool)?,
         )))
     }
