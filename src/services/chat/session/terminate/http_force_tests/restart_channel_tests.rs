@@ -2206,6 +2206,7 @@ fn resume_closes_hosted_and_pins_the_exact_previous_or_named_source_pg() {
             channel(),
             previous_provider_session::ExpiryTarget {
                 cutoff: None,
+                notice: &mut false,
                 mode: crate::services::turn_host::ExecutionMode::Interactive,
                 cwd: &named.target_cwd,
                 key: Some(&node.key),
@@ -2439,6 +2440,7 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
             let mut selected = Some(past.to_owned());
             let target = previous_provider_session::ExpiryTarget {
                 cutoff: None,
+                notice: &mut false,
                 mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                 cwd: own,
                 key: Some(&node.key),

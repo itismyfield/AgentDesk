@@ -663,6 +663,17 @@ async fn resume_recorded(
     } else {
         &target.record
     };
+    if let Some((path, _)) = transcript {
+        tokio::task::spawn_blocking(move || {
+            std::fs::File::open(path)?.set_modified(std::time::SystemTime::now())
+        })
+        .await
+        .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?
+        .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?;
+    }
+    if !epoch.unchanged() {
+        return Err(HostedResumeError::TransitionBusy);
+    }
     if !resume_plan::rebind_recorded_pg(
         &target.pool,
         request.row_id,
@@ -676,12 +687,6 @@ async fn resume_recorded(
         return Err(HostedResumeError::HostUnsupported(
             "the stored session changed or another session holds its conversation".into(),
         ));
-    }
-    if let Some((path, _)) = transcript
-        && let Err(error) = std::fs::File::open(&path)
-            .and_then(|file| file.set_modified(std::time::SystemTime::now()))
-    {
-        tracing::warn!(%error, path = %path.display(), "resumed transcript was not renewed");
     }
     crate::services::chat::session_runtime::rebind_channel_session(
         shared,

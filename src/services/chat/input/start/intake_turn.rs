@@ -598,6 +598,7 @@ pub struct Selection {
     pub fast_mode_channel: ChannelId,
     pub cleared: bool,
     pub expired: bool,
+    idle_notice: bool,
     pub prep_started: std::time::Instant,
 }
 
@@ -772,6 +773,7 @@ impl Selection {
             fast_mode_channel,
             cleared: false,
             expired: false,
+            idle_notice: false,
             prep_started: std::time::Instant::now(),
         };
         selection.refresh(shared, channel).await;
@@ -860,10 +862,12 @@ impl Selection {
                 .map_err(|_| "idle_boundary_unavailable")?
         {
             self.expired = true;
+            self.idle_notice = true;
             self.mark_expired();
         } else if !self.cleared {
             let target = ExpiryTarget {
                 cutoff: None,
+                notice: &mut self.idle_notice,
                 mode: ExecutionMode::for_request(provider, channel.get(), self.tmux.as_deref()),
                 cwd: &self.path,
                 key: self.key.as_deref(),
@@ -1185,7 +1189,7 @@ impl TurnStart<'_> {
         let strategy = turn_context::panel_strategy(
             session.session_id.clone(),
             session.reason,
-            recent.as_ref().filter(|_| !session.expired),
+            recent.as_ref().filter(|_| !session.idle_notice),
         );
         let uploads = self
             .channel_input

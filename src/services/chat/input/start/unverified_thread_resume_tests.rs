@@ -444,6 +444,7 @@ fn restore_and_expiry_keep_colliding_channels_and_bindings_separate_pg() {
                 channel,
                 ExpiryTarget {
                     cutoff: None,
+                    notice: &mut false,
                     mode: crate::services::turn_host::ExecutionMode::Interactive,
                     cwd: cwd.to_str().unwrap(),
                     key: Some(&key),

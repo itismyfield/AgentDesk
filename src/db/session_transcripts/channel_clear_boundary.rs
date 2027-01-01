@@ -61,18 +61,26 @@ mod model {
 }
 pub use model::{PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind};
 
-macro_rules! pending_context {
-    () => {
-        "(boundary.recent_context->'clear_generation' = to_jsonb(boundary.clear_generation)
+macro_rules! pending_generation {
+    ($offset:literal) => {
+        concat!("(boundary.recent_context->'clear_generation' = to_jsonb(boundary.clear_generation)
           OR (boundary.clear_generation = 1 AND NOT (boundary.recent_context ? 'clear_generation')))
-         AND NOT (boundary.recent_context ? 'skip_restore')
          AND NOT EXISTS (
              SELECT 1 FROM transcript_records AS later
              WHERE later.channel_id = boundary.channel_id AND later.channel_context
                AND later.id > COALESCE((boundary.recent_context->>'through_id')::bigint,
                                        boundary.cleared_through_id)
                AND later.created_at > boundary.cleared_at
-         )"
+         ", $offset, ")")
+    };
+}
+
+macro_rules! pending_context {
+    () => {
+        concat!(
+            pending_generation!(""),
+            " AND NOT (boundary.recent_context ? 'skip_restore')"
+        )
     };
 }
 
@@ -151,22 +159,34 @@ pub(crate) async fn record_idle_boundary(
     channel: &str,
     row: i64,
     previous: &PreviousProviderSession,
+    inline: bool,
 ) -> Result<()> {
-    let context = serde_json::json!({"kind": RecentContextBoundaryKind::ContextSevered, "previous_session": previous, "idle_row": row});
-    write_boundary(tx, channel, context, clear_request_floor(), Origin::Request).await
+    use crate::db::postgres::shared_config::{Setting, TERMINAL_MOVE};
+    let context = serde_json::json!({
+        "kind": RecentContextBoundaryKind::ContextSevered, "previous_session": previous,
+        "idle_row": row, "idle_inline": inline
+    });
+    lock_channel_transcript_clear_fence(tx, channel).await?;
+    Setting("channel_ai", channel).lock_preference(tx).await?;
+    persist_context_boundary_tx(tx, channel, context, clear_request_floor(), Origin::Request)
+        .await?;
+    Setting(TERMINAL_MOVE, channel)
+        .merge(&mut **tx, serde_json::json!({"resume":null}))
+        .await?;
+    Ok(())
 }
 
 pub async fn idle_previous(
     pool: &PgPool,
     row: i64,
 ) -> sqlx::Result<Option<PreviousProviderSession>> {
-    sqlx::query_scalar::<_, sqlx::types::Json<PreviousProviderSession>>(
-        "SELECT b.recent_context->'previous_session' FROM channel_session_clear_boundaries b
-         JOIN sessions s ON s.channel_id=b.channel_id AND b.recent_context->'idle_row'=to_jsonb(s.id)
-         WHERE s.id=$1 AND b.recent_context->'clear_generation'=to_jsonb(b.clear_generation)
-           AND b.recent_context->'previous_session'->>'provider'=s.provider
-           AND b.recent_context->'previous_session'->>'session_id' IS DISTINCT FROM COALESCE(s.raw_provider_session_id, s.claude_session_id)"
-    ).bind(row).fetch_optional(pool).await.map(|previous| previous.map(|v| v.0))
+    sqlx::query_scalar::<_, Json<PreviousProviderSession>>(concat!(
+        "SELECT boundary.recent_context->'previous_session' FROM channel_session_clear_boundaries boundary
+         JOIN sessions s ON s.channel_id=boundary.channel_id AND boundary.recent_context->'idle_row'=to_jsonb(s.id)
+         WHERE s.id=$1 AND boundary.recent_context->'previous_session'->>'provider'=s.provider
+           AND boundary.recent_context->'previous_session'->>'session_id' IS DISTINCT FROM COALESCE(s.raw_provider_session_id, s.claude_session_id) AND ",
+        pending_generation!("OFFSET CASE WHEN boundary.recent_context->>'idle_inline'='true' THEN 1 ELSE 0 END")
+    )).bind(row).fetch_optional(pool).await.map(|previous| previous.map(|v| v.0))
 }
 
 pub async fn pending_idle(pool: &PgPool, channel: u64, key: &str) -> sqlx::Result<bool> {
@@ -176,7 +196,7 @@ pub async fn pending_idle(pool: &PgPool, channel: u64, key: &str) -> sqlx::Resul
          WHERE boundary.channel_id=$1 AND s.session_key=$2 AND COALESCE(s.raw_provider_session_id, s.claude_session_id) IS NULL
            AND boundary.recent_context->'idle_row'=to_jsonb(s.id)
            AND boundary.recent_context->'previous_session'->>'provider'=s.provider AND ",
-        pending_context!(), ")"
+        pending_generation!(""), ")"
     )).bind(channel.to_string()).bind(key).fetch_one(pool).await
 }
 
@@ -302,7 +322,10 @@ async fn persist_context_boundary_tx(
              clear_generation = boundary.clear_generation + EXCLUDED.clear_generation,
              recent_context = EXCLUDED.recent_context
                  || jsonb_build_object('clear_generation', boundary.clear_generation + EXCLUDED.clear_generation)
-                 || CASE WHEN ",
+                 || CASE WHEN EXCLUDED.recent_context ? 'idle_row' AND boundary.recent_context ? 'skip_restore' AND ",
+        pending_generation!(""),
+        " THEN jsonb_build_object('skip_restore', true)
+               WHEN ",
         pending_context!(),
         " THEN jsonb_build_object(
                    'previous_session', COALESCE(NULLIF(EXCLUDED.recent_context->'previous_session', 'null'::jsonb),

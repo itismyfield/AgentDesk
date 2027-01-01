@@ -227,7 +227,7 @@ pub(super) async fn cleanup_idle_agy(
     }
 }
 
-pub(super) async fn announce(bot: Arc<poise::serenity_prelude::Http>, channel: ChannelId) {
+pub(super) async fn announce(bot: Arc<poise::serenity_prelude::Http>, channel: ChannelId) -> bool {
     use super::http;
     use poise::serenity_prelude::MessageFlags;
     let hours = crate::config::session_idle().new_session_hours;
@@ -247,10 +247,16 @@ pub(super) async fn announce(bot: Arc<poise::serenity_prelude::Http>, channel: C
         );
         if let Err(error) = http::post_embedded(&bot, channel, message, Some(&embed)).await {
             tracing::warn!(%channel, %error, "idle conversation notice failed");
+            return false;
         }
+        true
     });
-    if futures::poll!(&mut post).is_pending() {
-        tokio::spawn(post);
+    match tokio::time::timeout(std::time::Duration::from_secs(3), &mut post).await {
+        Ok(sent) => sent,
+        Err(_) => {
+            tokio::spawn(post);
+            true
+        }
     }
 }
 

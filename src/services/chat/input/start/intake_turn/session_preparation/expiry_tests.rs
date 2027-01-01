@@ -186,6 +186,7 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
                 channel,
                 ExpiryTarget {
                     cutoff: None,
+                    notice: &mut false,
                     mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                     cwd: cwd.to_str().unwrap(),
                     key: None,
@@ -269,6 +270,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
             channel,
             ExpiryTarget {
                 cutoff: None,
+                notice: &mut false,
                 mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                 cwd,
                 key: Some(key),
@@ -539,6 +541,27 @@ async fn an_expired_direct_stream_is_not_resumed_in_interactive_mode_pg() -> any
 }
 
 #[tokio::test]
+async fn idle_scan_card_rejection_does_not_block_thread_input_pg() -> anyhow::Result<()> {
+    direct_expiry(IdleCase::Rejected).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn idle_scan_accepts_the_single_node_owner_pg() -> anyhow::Result<()> {
+    let name = concat!(
+        module_path!(),
+        "::idle_scan_accepts_the_single_node_owner_pg"
+    );
+    if !crate::services::chat::test_fixtures::recorder::api_child(name, env!("CARGO_CRATE_NAME")) {
+        return Ok(());
+    }
+    crate::services::platform::SELF_INSTANCE_ID
+        .set("single-node".into())
+        .unwrap();
+    direct_expiry(IdleCase::Single).await
+}
+
+#[tokio::test]
 async fn idle_scan_posts_once_without_input_and_survives_restart_pg() -> anyhow::Result<()> {
     direct_expiry(IdleCase::Channel).await
 }
@@ -550,7 +573,9 @@ async fn idle_scan_keeps_a_conversation_with_a_waiting_message_pg() -> anyhow::R
 
 enum IdleCase {
     Thread,
+    Rejected,
     Channel,
+    Single,
     Waiting,
 }
 
@@ -573,14 +598,45 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     let pool = db.connect_and_migrate().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
-    let scheduled = matches!(case, IdleCase::Channel);
+    let scheduled = matches!(case, IdleCase::Channel | IdleCase::Single);
     let channel = ChannelId::new(match case {
         IdleCase::Thread => 11_360_490,
         IdleCase::Channel => 11_360_491,
         IdleCase::Waiting => 11_360_492,
+        IdleCase::Rejected => 11_360_493,
+        IdleCase::Single => 11_360_494,
     });
-    use crate::services::chat::{outbound::test_rest, test_fixtures::discord_http::MockDiscord};
-    let discord = MockDiscord::channel_with_first_post_error(channel.get(), !scheduled).await;
+    use crate::services::chat::{
+        outbound::test_rest,
+        test_fixtures::discord_http::{MockDiscord, message_json},
+    };
+    let discord = if matches!(case, IdleCase::Thread) {
+        MockDiscord::start_with_request(move |_, _, body| {
+            let card = String::from_utf8_lossy(body).contains("/resume");
+            async move {
+                if card {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Some((
+                    200,
+                    message_json(
+                        if card { 51 } else { 52 },
+                        channel.get(),
+                        99,
+                        "",
+                        "2026-10-02T00:00:00+00:00",
+                    ),
+                ))
+            }
+        })
+        .await
+    } else {
+        MockDiscord::channel_with_first_post_error(
+            channel.get(),
+            matches!(case, IdleCase::Rejected),
+        )
+        .await
+    };
     let _rest = test_rest::install(discord.http.clone());
     change_surface(&pool, channel.get(), |saved| {
         saved.mode = Some(Mode::Stream)
@@ -601,6 +657,34 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     record.location = None;
     record.direct = true;
     record.source_ref.initial_source = Some("fixture-relay".into());
+    #[cfg(unix)]
+    if matches!(case, IdleCase::Channel) {
+        use crate::services::agy_acp::{
+            lifecycle_tests::fake_launch,
+            plan::RecordedStdio,
+            relay::{Relay, launch::RelayLaunch},
+        };
+        let root = std::path::Path::new(&owner.runtime_root);
+        let launch = RelayLaunch::prepare(
+            &root.join("ar"),
+            RecordedStdio {
+                logical_channel: channel.get(), core: None, owner: owner.clone(),
+                identity: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
+                execution_nonce: record.execution_nonce.parse()?,
+            },
+            &fake_launch(&cwd, "uuid"), "fixture".into(), std::path::Path::new("/bin/false"),
+        )?;
+        let relay = Relay::create(launch.dir(), launch.header().clone())?;
+        let child = tokio::process::Command::new("/bin/true")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        relay.run(child).await?;
+        record.state = HostedState::Bound;
+        record.source_ref.initial_source = launch.cancel_source();
+        crate::services::chat::agy_delivery::record_custody_scan(root, [channel.get()]);
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let dir = crate::services::claude_tui::transcript_tail::claude_project_dir_for_cwd(
         &cwd,
@@ -623,11 +707,11 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     assert_eq!(resume().await.as_ref(), Some(&id));
     use super::IdleScan;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    let since = SystemTime::now() - Duration::from_secs(50 * 3600);
-    let scan = async |cutoff| {
+    let since = SystemTime::now() - Duration::from_secs(2 * 3600);
+    let scan = async |boot| {
         IdleScan {
             shared: &shared,
-            cutoff,
+            boot,
         }
         .expire_idle_conversations(&pool, "test-node")
         .await
@@ -635,6 +719,53 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     scan(since).await;
     assert_eq!(resume().await.as_ref(), Some(&id));
     file.set_modified(SystemTime::now() - Duration::from_secs(49 * 3600))?;
+    if matches!(case, IdleCase::Single) {
+        use crate::db::session_transcripts::{
+            RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
+            without_context_restore,
+        };
+        let raw = channel.to_string();
+        let boundary = RecentContextBoundary {
+            kind: RecentContextBoundaryKind::Cleared,
+            previous_session: None,
+        };
+        without_context_restore(
+            raw.clone(),
+            record_recent_context_boundary(Some(&pool), &raw, &boundary),
+        )
+        .await?;
+        sqlx::query("UPDATE sessions SET instance_id='single-node' WHERE session_key=$1")
+            .bind(&key)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation)
+                     VALUES('claude',$1,'single-node',1)")
+            .bind(channel.to_string()).execute(&pool).await?;
+    }
+    if matches!(case, IdleCase::Channel) {
+        use crate::db::postgres::shared_config::Setting;
+        let raw = channel.to_string();
+        sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,discord_token_hash,channel_id)
+            VALUES ('other-ai','codex','idle','discord_channel',$1,$2)")
+            .bind(&shared.token_hash).bind(&raw).execute(&pool).await?;
+        Setting("channel_ai", &raw)
+            .put(&pool, r#"{"provider":"codex"}"#, true)
+            .await?;
+        scan(since).await;
+        assert_eq!(resume().await.as_ref(), Some(&id));
+        Setting("channel_ai", &raw)
+            .put(&pool, r#"{"provider":"claude"}"#, true)
+            .await?;
+        sqlx::query("UPDATE sessions SET status='working' WHERE session_key='other-ai'")
+            .execute(&pool)
+            .await?;
+        scan(since).await;
+        assert_eq!(resume().await.as_ref(), Some(&id));
+        assert!(discord.every_write().is_empty());
+        sqlx::query("UPDATE sessions SET status='idle' WHERE session_key='other-ai'")
+            .execute(&pool)
+            .await?;
+    }
     if matches!(case, IdleCase::Waiting) {
         use crate::services::turn_orchestrator::test_support::queue_item;
         let mailbox = shared.mailbox(channel);
@@ -656,10 +787,10 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
         db.drop().await;
         return Ok(());
     }
-    scan(SystemTime::now() - Duration::from_secs(48 * 3600)).await;
+    scan(SystemTime::now()).await;
     IdleScan {
         shared: &shared,
-        cutoff: since,
+        boot: since,
     }
     .expire_idle_conversations(&pool, "other-node")
     .await;
@@ -683,7 +814,7 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
             );
             IdleScan {
                 shared: &busy,
-                cutoff: since,
+                boot: since,
             }
             .expire_idle_conversations(&pool, "test-node")
             .await;
@@ -704,21 +835,38 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     assert!(discord.every_write().is_empty());
     if scheduled {
         drop(transition);
-        scan(since).await;
+        let run = IdleScan {
+            shared: &shared,
+            boot: since,
+        };
+        {
+            let _settings = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+            let mut settings = crate::config::snapshot()
+                .as_deref()
+                .cloned()
+                .unwrap_or_default();
+            settings.session_idle.new_session_hours = 1;
+            crate::config_live_reload::install(settings);
+            run.expire_idle_conversations(&pool, "test-node").await;
+            assert_eq!(resume().await.as_ref(), Some(&id));
+        }
+        run.expire_idle_conversations(&pool, "test-node").await;
         assert_eq!(resume().await, None);
         scan(since).await;
         let restarted = make_shared_data_for_tests_with_storage(Some(pool.clone()));
         IdleScan {
             shared: &restarted,
-            cutoff: since,
+            boot: since,
         }
         .expire_idle_conversations(&pool, "test-node")
         .await;
     } else {
         let _thread = force_relation_for_test(channel.get(), Relation::Child { parent: 42 });
-        let (mut session, mut memento, mut reason) = (Some(id), true, "resume");
+        let (mut session, mut memento, mut reason) = (Some(id.clone()), true, "resume");
+        let mut notice = false;
         let target = ExpiryTarget {
             cutoff: None,
+            notice: &mut notice,
             mode: ExecutionMode::Interactive,
             cwd: cwd.to_str().unwrap(),
             key: Some(&key),
@@ -737,22 +885,36 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
             .await,
             Ok(true)
         );
+        assert_eq!(notice, matches!(case, IdleCase::Thread));
+        if notice {
+            assert_eq!(discord.successful_requests_for(channel.get()).len(), 1);
+            crate::services::chat::http::post_message(
+                &discord.http,
+                channel,
+                serde_json::json!({"content":"첫 답"}),
+            )
+            .await?;
+            let sent = discord.successful_requests_for(channel.get());
+            assert_eq!(sent.len(), 2);
+            assert!(sent[0].contains("/resume") && sent[1].contains("첫 답"));
+        }
         assert_eq!((session, resume().await), (None, None));
     }
     assert!(crate::db::session_transcripts::pending_idle(&pool, channel.get(), &key).await?);
-    crate::test_support::wait::poll_within(
-        async || {
-            (!discord.every_write().is_empty())
-                .then_some(())
-                .ok_or_else(|| "no card".into())
-        },
-        Duration::from_secs(3),
-        "idle cleanup notice",
-    )
-    .await
-    .map_err(anyhow::Error::msg)?;
+    if matches!(case, IdleCase::Single) {
+        let skipped: bool = sqlx::query_scalar("SELECT recent_context ? 'skip_restore' FROM channel_session_clear_boundaries WHERE channel_id=$1")
+            .bind(channel.to_string()).fetch_one(&pool).await?;
+        assert!(skipped);
+    }
     let writes = discord.every_write();
-    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        writes.len(),
+        if matches!(case, IdleCase::Thread) {
+            2
+        } else {
+            1
+        }
+    );
     assert!(writes[0].starts_with("POST "));
     let body: serde_json::Value = serde_json::from_str(writes[0].splitn(3, ' ').nth(2).unwrap())?;
     assert_eq!(body["flags"], 4096);
@@ -766,6 +928,35 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     );
     let text = body["embeds"][0]["description"].as_str().unwrap();
     assert!(text.contains("48시간") && text.contains("/resume"));
+    use crate::db::session_transcripts::{
+        PersistSessionTranscript, idle_previous, pending_idle, persist_turn_db,
+    };
+    let row: i64 = sqlx::query_scalar("SELECT id FROM sessions WHERE session_key=$1")
+        .bind(&key)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(idle_previous(&pool, row).await?.unwrap().session_id, id);
+    let raw = channel.to_string();
+    for turn_id in ["first", "second"] {
+        let turn = PersistSessionTranscript {
+            turn_id,
+            session_key: Some(&key),
+            channel_id: Some(&raw),
+            agent_id: None,
+            provider: Some("claude"),
+            user_message: "새 글",
+            assistant_message: "새 답",
+            events: &[],
+            duration_ms: None,
+            turn_started_at_millis: None,
+        };
+        assert!(persist_turn_db(Some(&pool), turn).await?);
+        assert!(!pending_idle(&pool, channel.get(), &key).await?);
+        assert_eq!(
+            idle_previous(&pool, row).await?.is_some(),
+            !scheduled && turn_id == "first"
+        );
+    }
     pool.close().await;
     db.drop().await;
     Ok(())
@@ -880,6 +1071,7 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
             channel,
             ExpiryTarget {
                 cutoff: None,
+                notice: &mut false,
                 mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                 cwd: home.to_str().unwrap(),
                 key: Some(&key),
@@ -1022,12 +1214,14 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                 begin_terminal_move(&pool, number, &note).await.unwrap();
                 thread_host::begin_switch(number, HostKind::Rex, note.resume);
             }
+            let mut notice = false;
             let expired = expire_before_resume(
                 &shared,
                 &provider,
                 channel,
                 ExpiryTarget {
                     cutoff: None,
+                    notice: &mut notice,
                     mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                     cwd: cwd.to_str().unwrap(),
                     key: Some(&key),
@@ -1039,6 +1233,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
             )
             .await;
             assert_eq!(expired, Ok(true), "{provider:?}");
+            assert!(!notice);
             #[cfg(unix)]
             if provider != ProviderKind::Antigravity {
                 use crate::services::session_host::thread_host;

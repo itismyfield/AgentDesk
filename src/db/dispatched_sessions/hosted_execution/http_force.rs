@@ -131,10 +131,27 @@ pub async fn detach_retired(
 const QUIET_CHANNEL: &str = "s.active_turn_nonce IS NULL AND s.closed_at IS NULL
     AND session_idle_status(s, NULL) = 'disconnected'
     AND NULLIF(s.thread_channel_id, '') IS NULL
-    AND (s.instance_id IS NULL OR s.instance_id = s.hosted_execution->'owner'->>'owner_node')
+    AND (NULLIF(BTRIM(s.instance_id),'') IS NULL
+        OR BTRIM(s.instance_id) = s.hosted_execution->'owner'->>'owner_node'
+        OR (runtime.single_node AND BTRIM(s.instance_id) = 'single-node'))
     AND NOT EXISTS (SELECT FROM intake_session_owners o WHERE o.provider=s.provider
         AND o.raw_channel_id=s.channel_id AND o.status='active'
-        AND o.owner_instance_id <> s.hosted_execution->'owner'->>'owner_node')";
+        AND NULLIF(BTRIM(o.owner_instance_id),'') <> s.hosted_execution->'owner'->>'owner_node'
+        AND NOT (runtime.single_node AND BTRIM(o.owner_instance_id) = 'single-node'))
+    AND NOT EXISTS (SELECT FROM kv_meta m WHERE m.setting_name='channel_ai' AND m.scope_key=s.channel_id
+        AND CASE WHEN m.setting_name='channel_ai' THEN
+          NULLIF(m.value::jsonb->>'provider','') <> s.provider OR m.value::jsonb->>'previous' IS NOT NULL END)
+    AND NOT EXISTS (SELECT FROM sessions p WHERE p.channel_id=s.channel_id AND p.provider<>s.provider
+        AND p.closed_at IS NULL AND (p.status NOT IN ('idle','disconnected','aborted')
+            OR p.active_turn_nonce IS NOT NULL OR p.active_children > 0
+            OR session_idle_status(p, NULL) <> 'disconnected'
+            OR EXISTS (SELECT FROM sessions child WHERE child.parent_session_id=p.id AND child.closed_at IS NULL)))";
+
+fn single_node() -> bool {
+    crate::services::platform::SELF_INSTANCE_ID
+        .get()
+        .is_some_and(|id| id == "single-node")
+}
 
 pub async fn idle_conversations(
     pool: &PgPool,
@@ -144,11 +161,12 @@ pub async fn idle_conversations(
 ) -> sqlx::Result<Vec<(String, String, String)>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT channel_id,session_key,cwd FROM sessions s
+         CROSS JOIN (SELECT $4::boolean AS single_node) runtime
          WHERE identity_kind='discord_channel' AND discord_token_hash=$1 AND provider=$2
            AND hosted_execution->'owner'->>'owner_node'=$3 AND hosted_execution->'ownership' IS NULL
            AND COALESCE(raw_provider_session_id, claude_session_id) IS NOT NULL AND cwd IS NOT NULL AND session_key IS NOT NULL
            AND {UNOCCUPIED} AND {QUIET_CHANNEL}"
-    ))).bind(token).bind(provider).bind(node).fetch_all(pool).await
+    ))).bind(token).bind(provider).bind(node).bind(single_node()).fetch_all(pool).await
 }
 
 impl HostedObservation {
@@ -187,6 +205,7 @@ impl HostedObservation {
                 &owner.channel_id,
                 self.session_id(),
                 previous,
+                !scheduled,
             )
             .await
             .map_err(|e| e.to_string())?;
@@ -199,6 +218,7 @@ impl HostedObservation {
              raw_provider_transcript_len_watermark = 0,
              raw_provider_transcript_watermark_session_id = NULL,
              raw_provider_transcript_growth_proven = FALSE
+         FROM (SELECT $9::boolean AS single_node) runtime
          WHERE id = $1 AND provider = $2 AND identity_kind = 'discord_channel'
            AND discord_token_hash = $3 AND channel_id = $4 AND hosted_execution = $5
            AND ($7::TEXT IS NULL OR COALESCE(raw_provider_session_id, claude_session_id) = $7)
@@ -212,6 +232,7 @@ impl HostedObservation {
         .bind(crate::db::dispatched_sessions::provider_resume_fence::new_payload())
         .bind(expiry.map(|(previous, _)| &previous.session_id))
         .bind(scheduled)
+        .bind(single_node())
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("set exact execution provider resume fence: {error}"))?;

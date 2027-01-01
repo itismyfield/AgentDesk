@@ -179,12 +179,16 @@ pub async fn forget_conversation(pool: &PgPool, channel: u64) -> Result<(), Stri
         return Ok(());
     };
     clear_move_field(pool, channel, "resume").await?;
+    forget_cached_conversation(channel, host);
+    Ok(())
+}
+
+pub fn forget_cached_conversation(channel: u64, host: HostKind) {
     if let Some(moved) = changing().switching.get_mut(&channel)
         && moved.host == host
     {
         moved.resume = None;
     }
-    Ok(())
 }
 
 pub type Opening = BoxFuture<'static, Result<bool, String>>;
