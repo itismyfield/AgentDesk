@@ -167,7 +167,6 @@ impl BootChannels {
     }
 
     fn recover_writers(&self) {
-        use super::shadow::ShadowProvider;
         use super::store::OStore;
         use super::writer::binding::{BindingEvents, BindingLog, BindingRecord};
         let Some(store) = self.store_root.as_deref().and_then(OStore::existing) else {
@@ -181,11 +180,8 @@ impl BootChannels {
                 && let Some(last) = events.into_iter().rfind(|e| {
                     e.channel_id == id && matches!(e.record, BindingRecord::Bound { .. })
                 })
+                && let Some(kind) = last.provider.provider().terminal_kind()
             {
-                let kind = match last.provider {
-                    ShadowProvider::Claude => RuntimeHandoffKind::ClaudeTui,
-                    ShadowProvider::Codex => RuntimeHandoffKind::CodexTui,
-                };
                 self.recovering().insert(id, kind);
             }
         }
@@ -471,11 +467,10 @@ impl BootChannels {
     }
 
     pub fn pane_provider(&self, channel: u64) -> Option<&'static str> {
-        match self.kind(channel) {
-            Some(RuntimeHandoffKind::ClaudeTui) => Some("claude"),
-            Some(RuntimeHandoffKind::CodexTui) => Some("codex"),
-            _ if self.agy_target(channel).is_some() => Some("antigravity"),
-            _ => None,
+        match self.kind(channel).and_then(RuntimeHandoffKind::provider) {
+            Some(provider) => Some(provider.as_str()),
+            None if self.agy_target(channel).is_some() => Some("antigravity"),
+            None => None,
         }
     }
     pub fn receives(&self, channel: u64) -> bool {
