@@ -2547,6 +2547,79 @@ esac
         db.drop().await;
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn handoff_done_starts_a_cold_thread_once_and_closes_the_card_pg() {
+        use crate::domain::{ids::ChannelId, provider::ProviderKind};
+        use crate::services::chat::admin_host_guard::tests::api_child;
+        use crate::services::chat::status::{
+            inject_hook, queue_texts,
+            test_support::{HeadlessHost, admit_child_thread},
+        };
+        use crate::services::tui_o::cutover::intake_route::provider_kind;
+
+        if !api_child(concat!(
+            module_path!(),
+            "::handoff_done_starts_a_cold_thread_once_and_closes_the_card_pg"
+        )) {
+            return;
+        }
+        for (provider, parent) in [
+            (ProviderKind::Codex, 1_286_001),
+            (ProviderKind::Claude, 1_286_011),
+        ] {
+            let parent = ChannelId::new(parent);
+            let thread = ChannelId::new(parent.get() + 1);
+            let host = HeadlessHost::with_thread(parent, thread, provider.clone()).await;
+            let hosts = crate::config::session_hosts::force_for_test(
+                Some("test-node"),
+                &[(parent.get(), "test-node")],
+            );
+            let admitted =
+                admit_child_thread(parent, thread, provider_kind(provider.as_str()).unwrap());
+            host.shared.settings.write().await.owner_user_id = Some(200);
+            sqlx::query(
+                "INSERT INTO agents (id, name, provider, discord_channel_id)
+                 VALUES ('handoff-agent', 'handoff-agent', $1, $2)",
+            )
+            .bind(provider.as_str())
+            .bind(parent.to_string())
+            .execute(&host.pool)
+            .await
+            .unwrap();
+            let bot = card_bot(&host.registry).await;
+            let root = tempfile::tempdir().unwrap();
+            let app = handoff_app(
+                root.path(),
+                Some(host.pool.clone()),
+                Some(host.registry.clone()),
+                SERVING,
+                Fake::default(),
+            );
+            for channel in [parent, thread] {
+                inject_hook::start_without_gateway(channel.get());
+            }
+            let mut create = card_request(true);
+            create["channel_id"] = json!(thread.to_string());
+            create["provider"] = json!(provider.as_str());
+            complete(&app, create, &[("authorization", BEARER)], "delivered").await;
+            wait_for_closed_card(&bot, "끝났").await;
+            assert_eq!(
+                inject_hook::started_inputs(thread.get()),
+                [
+                    "[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\nContinue after checking the window."
+                ],
+                "{provider:?}"
+            );
+            assert!(inject_hook::started_inputs(parent.get()).is_empty());
+            for channel in [parent, thread] {
+                assert!(queue_texts(&host.shared, channel.get()).await.is_empty());
+                inject_hook::clear(channel.get());
+            }
+            drop((app, admitted, hosts));
+            host.close().await;
+        }
+    }
+
     async fn complete(app: &Router, create: Value, headers: &[(&str, &str)], expected: &str) {
         let created = send(app, "POST", "/api/handoffs", LOCAL, headers, create).await;
         assert_eq!(created.status(), StatusCode::CREATED);
