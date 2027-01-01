@@ -13,7 +13,7 @@ const BUSY: &str = "native control history busy";
 const TICK: Duration = Duration::from_millis(1);
 
 fn barrier(slots: usize) -> Arc<SharedData> {
-    crate::services::chat::discord_fixture::make_shared_data_for_tests_with_barrier(
+    crate::discord_fixture::make_shared_data_for_tests_with_barrier(
         None,
         Arc::new(AtomicUsize::new(slots)),
     )
@@ -124,7 +124,7 @@ async fn refused_native_boot_releases_doctor_but_shutdown_does_not() {
     let _hold = ClaudeHold::exclusive().await;
     for shutdown in [false, true] {
         let claude = barrier(3);
-        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let registry = Arc::new(crate::new_registry());
         registry.register_standby("codex".into(), barrier(3)).await;
         let effects = Arc::new(Count::default());
         let reconcile = ReconcileBarrier::new(2, registry, 0, effects.clone());
@@ -234,7 +234,7 @@ async fn a_ready_attempt_after_sigterm_starts_nothing() {
 }
 
 const CHILD_DIR: &str = "ADK_TEST_NATIVE_BOOT_SIGTERM_DIR";
-const TESTS: &str = "services::chat::connect::boot_native_tests::";
+const TESTS: &str = "connect::boot_native_tests::";
 
 fn configure_preferred_node(root: &std::path::Path) -> (Vec<Box<dyn std::any::Any>>, String) {
     let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
@@ -279,11 +279,10 @@ fn sigterm_child(dir: std::path::PathBuf, lone: bool) {
     runtime.block_on(async move {
         let claude = barrier(if lone { 1 } else { 2 });
         let _handler = (!lone).then(|| {
-            let codex =
-                crate::services::chat::discord_fixture::make_shared_data_for_tests_with_barrier(
-                    None,
-                    claude.restart.shutdown_remaining.clone(),
-                );
+            let codex = crate::discord_fixture::make_shared_data_for_tests_with_barrier(
+                None,
+                claude.restart.shutdown_remaining.clone(),
+            );
             super::shutdown::run_bot_spawn_sigterm_handler(&codex, ProviderKind::Codex)
         });
         let release = dir.join("release");
@@ -410,7 +409,7 @@ async fn real_sigterm_ends_process_after_lease_failure_in_either_release_order()
     const TEST: &str = "real_sigterm_ends_process_after_lease_failure_in_either_release_order";
     if let Some(dir) = child_mode() {
         let claude = barrier(2);
-        let codex = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_barrier(
+        let codex = crate::discord_fixture::make_shared_data_for_tests_with_barrier(
             None,
             claude.restart.shutdown_remaining.clone(),
         );
@@ -539,12 +538,8 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
     .unwrap();
     register_preferred_node(&pool, &instance).await;
     let slots = Arc::new(AtomicUsize::new(3));
-    let make_shared = |pool| {
-        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_barrier(
-            pool,
-            slots.clone(),
-        )
-    };
+    let make_shared =
+        |pool| crate::discord_fixture::make_shared_data_for_tests_with_barrier(pool, slots.clone());
     let claude = make_shared(Some(pool));
     let codex = make_shared(None);
     let handler = run_bot_spawn_sigterm_handler(&codex, ProviderKind::Codex);
@@ -572,9 +567,7 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
         .unwrap();
         println!("PREFERRED_LEASE_HELD");
     };
-    let reconcile = ReconcileBarrier::inactive(Arc::new(
-        crate::services::chat::outbound::registry::new_registry(),
-    ));
+    let reconcile = ReconcileBarrier::inactive(0, Arc::new(crate::new_registry()));
     let mut breaker =
         GatewayHandbackBreaker::with_sources("claude", TOKEN, None, || 0, Default::default);
     let (outcome, ()) = tokio::join!(
@@ -812,7 +805,8 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
 
 #[tokio::test]
 async fn codex_child_boot_recovery_holds_replay_until_ready() {
-    use crate::services::chat::{ChannelId, queue::input_owner::ingress::restart_held};
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::queue::input_owner::ingress::restart_held;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let mut shared = barrier(1);
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
@@ -831,4 +825,43 @@ async fn codex_child_boot_recovery_holds_replay_until_ready() {
     assert!(ready);
     assert_eq!(held, [true]);
     assert!(!restart_held(&shared, channel));
+}
+
+mod owner_cleanup {
+    use crate::services::chat::recovery::boot::owner_cleanup::tests as scenarios;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn owner_cleanup_idle_wakes_on_authority_change_pg() {
+        scenarios::owner_cleanup_idle_wakes_on_authority_change_pg(
+            concat!(
+                module_path!(),
+                "::owner_cleanup_idle_wakes_on_authority_change_pg"
+            ),
+            crate::RUNTIME_PORTS,
+        )
+        .await;
+    }
+
+    #[test]
+    fn owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg() {
+        scenarios::owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg(
+            concat!(
+                module_path!(),
+                "::owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg"
+            ),
+            crate::RUNTIME_PORTS,
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_cleanup_healthy_peer_advances_without_old_end_ack_pg() {
+        scenarios::owner_cleanup_healthy_peer_advances_without_old_end_ack_pg(
+            concat!(
+                module_path!(),
+                "::owner_cleanup_healthy_peer_advances_without_old_end_ack_pg"
+            ),
+            crate::RUNTIME_PORTS,
+        )
+        .await;
+    }
 }

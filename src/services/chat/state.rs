@@ -331,3 +331,9 @@ impl SharedData {
             .await
     }
 }
+
+impl SharedData {
+    pub fn messenger(&self, channel: ChannelId) -> shared_state::Messenger {
+        (self.runtime_ports.messenger)(channel)
+    }
+}

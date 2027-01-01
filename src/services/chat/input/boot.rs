@@ -145,10 +145,10 @@ fn start_worker(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
                     IntakeTurnPort {
                         execute: |shared, token, turn: WorkerTurn, uploads| {
                             Box::pin(async move {
-                                let io = shared
-                                    .turn_io()
-                                    .ok_or("channel owner Discord REST credentials unavailable")?;
                                 let request = turn.into_request()?;
+                                let io = shared
+                                    .turn_io(request.channel_id)
+                                    .ok_or("channel owner Discord REST credentials unavailable")?;
                                 execute_intake_turn_core(io, shared, token, request, uploads).await
                             })
                         },

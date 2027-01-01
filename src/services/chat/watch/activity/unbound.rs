@@ -390,7 +390,7 @@ async fn registration_channel(
     if let Some(parent) = known_thread_parent(channel) {
         return Some(parent);
     }
-    let http = shared.turn_io()?;
+    let http = shared.turn_io(channel)?;
     let parent = http.checked_thread_parent(channel).await.ok()?;
     Some(parent.unwrap_or(channel).get())
 }

@@ -609,7 +609,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
     }
 }
 
-pub(in crate::services::chat) async fn steer_waiting(drive: Arc<Drive>) -> bool {
+pub async fn steer_waiting(drive: Arc<Drive>) -> bool {
     let waiting = || {
         drive.mailbox.v2_request(|slot| {
             let owner = slot.as_ref().ok_or("V2 not adopted")?;

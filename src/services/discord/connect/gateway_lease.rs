@@ -9,7 +9,7 @@ const GATEWAY_PREFERENCE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 #[cfg(any(test, feature = "test-support"))]
 use super::gateway_lease_recovery::gateway_lease_application_name;
 use super::gateway_lease_recovery::{preferred_gateway_holds_lease, restart_file_nonce};
-use crate::services::chat::catch_up::tenure_gate;
+use crate::services::chat::gateway_tenure as tenure_gate;
 use crate::services::tui_o::ownership::{GatewayTransition, GatewayTransitionError, OwnershipGate};
 use expiry::PreferredWaitWarning;
 #[cfg(any(test, feature = "test-support"))]

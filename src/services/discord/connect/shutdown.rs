@@ -193,15 +193,15 @@ pub(super) async fn run_bot_run_gateway_backend(
     .await;
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[path = "shutdown_sigterm_tests.rs"]
 mod sigterm_tests;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[path = "home_lifecycle_tests.rs"]
 pub(super) mod home_lifecycle_tests;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[path = "shutdown/gateway_waiter_tests"]
 mod gateway_waiter_tests {
     use super::*;
