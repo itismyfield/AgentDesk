@@ -21,7 +21,9 @@ use crate::services::routines::execution_mode::{
     ExecutionDefinition, ProviderChoice, RoutineExecutionMode, RunnerSpec,
     is_definition_constraint_violation,
 };
-use crate::services::routines::provider_choice::{RunAi, RunAiMode};
+use crate::services::routines::provider_choice::{
+    AgentProviderChannels, RunAi, RunAiMode, RunPick,
+};
 use crate::services::routines::store::{
     NewRoutine, RoutineLifecycle, RoutinePatch, RoutineStore, bind_run_turn, run_ai_for_turn,
 };
@@ -1365,6 +1367,31 @@ async fn auto_routine_keeps_one_choice_across_a_restart_pg() {
     let run = &store.list_runs(&row.id, 1).await.unwrap()[0];
     let spec = run.run_spec.as_ref().unwrap();
     assert_eq!(spec["ai"], json!(ai));
+    sqlx::query("UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE status = 'running'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.recover_stale_running_runs().await.unwrap().len(), 1);
+    let (_, recovered) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(recovered[0].status, "succeeded");
+    assert_eq!(bot.starts.lock().unwrap().len(), 1);
+    let run = &store.list_runs(&row.id, 1).await.unwrap()[0];
+    assert_eq!(run.run_spec.as_ref().unwrap()["ai"], json!(ai));
+    crate::db::agents::set_auto_channel_mode(&pool, FIRST_THREAD, PARENT, true)
+        .await
+        .unwrap();
+    let channels = AgentProviderChannels::load(&pool, "boot-agent")
+        .await
+        .unwrap();
+    for (thread, auto) in [(None, false), (Some(FIRST_THREAD), true)] {
+        let choice = ProviderChoice::default();
+        let route = channels
+            .run_route(&pool, "boot-agent", &choice, thread)
+            .await;
+        assert_eq!(matches!(route.unwrap().pick, RunPick::Auto { .. }), auto);
+    }
     pool.close().await;
     db.drop().await;
 }

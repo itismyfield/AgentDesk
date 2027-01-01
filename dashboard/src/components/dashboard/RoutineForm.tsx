@@ -42,6 +42,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     execution_mode: routine ? routine.effective_execution_mode ?? "" : "script",
   }));
   const [schedule, setSchedule] = useState("");
+  const [mode, setMode] = useState(initial.execution_mode);
   const [ai, setAi] = useState(routine?.provider ?? "");
   const savedAi = { provider: routine?.provider ?? null, model: routine?.model ?? null };
   const [saving, setSaving] = useState(false);
@@ -61,7 +62,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
       setError(m("언제 무엇을 해 주는지 한국어 한 줄로 입력해 주세요.", "Describe what happens and when in one line."));
       return;
     }
-    const chosenAi = {
+    const chosenAi = mode === "script" ? savedAi : {
       provider: ai || null,
       model: ai && ai !== "auto" ? text("model") || null : null,
     };
@@ -80,7 +81,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
       } else {
         onSaved(await createRoutine({
           name, description, is_test, script_ref: text("script_ref"), schedule: schedule.trim() || null,
-          execution_mode, agent_id: text("agent_id") || null, ...(ai ? chosenAi : {}),
+          execution_mode, agent_id: text("agent_id") || null, ...(chosenAi.provider ? chosenAi : {}),
         }));
       }
     } catch (cause) {
@@ -137,7 +138,8 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
             id={executionModeId}
             className={field}
             name="execution_mode"
-            defaultValue={initial.execution_mode}
+            value={mode}
+            onChange={e => setMode(e.target.value)}
             aria-describedby={routine ? executionModeHintId : undefined}
           >
             {!initial.execution_mode && <option value="">{m("지금 방식은 더 쓸 수 없어요. 새로 골라 주세요", "Retired mode. Choose a new one")}</option>}
@@ -147,15 +149,15 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
           </select>
           {routine && <span id={executionModeHintId} className="text-xs text-[var(--fg-muted)]">{m("바꾸면 다음 실행부터 적용돼요.", "Applies from the next run.")}</span>}
         </div>
-        <div>
+        {mode !== "script" && <div>
           <label htmlFor={`${id}-ai`} className="block">{m("답할 AI", "AI")}</label>
           <select id={`${id}-ai`} className={field} name="provider" value={ai} onChange={e => setAi(e.target.value)}>
             <option value="">{m("채널 설정대로", "Same as the channel")}</option>
             <option value="auto">{m("오토 · 실행할 때마다 고르기", "Auto · choose each run")}</option>
             {Object.entries(AI_NAMES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
           </select>
-        </div>
-        {ai !== "" && ai !== "auto" && <div key={ai}>
+        </div>}
+        {mode !== "script" && ai !== "" && ai !== "auto" && <div key={ai}>
           <label htmlFor={`${id}-model`} className="block">{m("모델 · 비우면 채널 설정대로", "Model · blank uses the channel setting")}</label>
           <input id={`${id}-model`} className={field} name="model" defaultValue={ai === savedAi.provider ? savedAi.model ?? "" : ""} />
         </div>}

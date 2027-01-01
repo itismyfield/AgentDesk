@@ -70,7 +70,9 @@ async fn resolve_routine_target(
     choice: &ProviderChoice,
     claimant: Option<&ClusterRuntime>,
 ) -> anyhow::Result<RoutineTarget> {
-    use crate::services::routines::provider_choice::{AgentProviderChannels, channel_snowflake};
+    use crate::services::routines::provider_choice::{
+        AgentProviderChannels, RunPick, channel_snowflake,
+    };
     let Some(agent) = agent.filter(|_| mode != Some("script")) else {
         return Ok(RoutineTarget::CallerDefault);
     };
@@ -85,14 +87,44 @@ async fn resolve_routine_target(
         }
     };
     let Some((route, channel)) = channels
-        .run_route(pool, agent, choice)
+        .run_route(pool, agent, choice, None)
         .await
         .ok()
         .and_then(|route| channel_snowflake(&route.channel).map(|channel| (route, channel)))
     else {
         return Ok(RoutineTarget::Unavailable("agent_channel_unresolved"));
     };
-    let placement = || placed_channel(pool, registry, &route.provider, channel, mode);
+    let others = crate::domain::provider::provider_catalog()
+        .iter()
+        .filter_map(|entry| entry.kind())
+        .filter(|provider| {
+            *provider != route.provider
+                && route.pick
+                    == RunPick::Auto {
+                        same_provider_only: false,
+                    }
+        });
+    let usual = provider_target(pool, registry, &route.provider, channel, mode, claimant).await?;
+    if matches!(usual, RoutineTarget::Unavailable(_)) {
+        for other in others {
+            let target = provider_target(pool, registry, &other, channel, mode, claimant).await?;
+            if !matches!(target, RoutineTarget::Unavailable(_)) {
+                return Ok(target);
+            }
+        }
+    }
+    Ok(usual)
+}
+
+async fn provider_target(
+    pool: &PgPool,
+    registry: &HealthRegistry,
+    provider: &ProviderKind,
+    channel: u64,
+    mode: Option<&str>,
+    claimant: Option<&ClusterRuntime>,
+) -> anyhow::Result<RoutineTarget> {
+    let placement = || placed_channel(pool, registry, provider, channel, mode);
     let Some(claimant) = claimant else {
         return placement().await;
     };
@@ -104,8 +136,7 @@ async fn resolve_routine_target(
     }
     let channel = ChannelId::new(channel);
     let owner =
-        super::runtime_resolve::resolve_direct_channel_shared(registry, channel, &route.provider)
-            .await;
+        super::runtime_resolve::resolve_direct_channel_shared(registry, channel, provider).await;
     Ok(match owner {
         Ok(owner) if owner.live_input_ready(channel) => {
             RoutineTarget::Node(claimant.instance_id().to_owned())

@@ -49,18 +49,22 @@ pub(super) async fn deliver(
         };
         store.validate_agent_input_checkpoint(checkpoint)?;
         let bot_http = bot_http.ok_or_else(|| anyhow!("routine Discord input unavailable"))?;
-        let (agent_id, route, parent) = agent_channel(store, claimed).await?;
-        let usual = route.provider.as_str();
         let state = store.check_state(&claimed.routine_id).await?;
         let mut requested = (state["input_thread_id"].as_str())
             .and_then(channel_snowflake)
             .filter(|_| !thread);
+        let (agent_id, mut route, parent) = agent_channel(store, claimed, requested).await?;
         let mut reader = None;
         if let Some(id) = requested {
-            let target = bot_http.input_target(usual, parent, thread).await?;
+            let target = bot_http
+                .input_target(route.provider.as_str(), parent, thread)
+.await?;
             match target.read_parent(id).await {
                 Ok(Some(owner)) if owner == parent => {}
-                Ok(_) | Err((404, _)) => requested = None,
+                Ok(_) | Err((404, _)) => {
+                    requested = None;
+                    (_, route, _) = agent_channel(store, claimed, None).await?;
+                }
                 Err((status, _)) => {
                     retry_lookup = Some(!(400..500).contains(&status));
                     result["thread_lookup_retry"] = json!(retry_lookup);
@@ -72,7 +76,7 @@ pub(super) async fn deliver(
         let place = (agent_id, parent, requested.unwrap_or(parent));
         let ai = run_ai(store, bot_http, claimed, &route, &state, place).await?;
         let provider = ai.provider.as_str();
-        let target = match reader.filter(|_| provider == usual) {
+        let target = match reader.filter(|_| provider == route.provider.as_str()) {
             Some(target) => target,
             None => bot_http.input_target(provider, parent, thread).await?,
         };
@@ -207,12 +211,14 @@ async fn run_ai(
 pub(super) async fn agent_channel<'a>(
     store: &RoutineStore,
     claimed: &'a ClaimedRoutineRun,
+    thread: Option<u64>,
 ) -> Result<(&'a str, ProviderRoute, u64)> {
     let agent_id = claimed
         .agent_id
         .as_deref()
         .ok_or_else(|| anyhow!("routine agent is required"))?;
-    let (_, route, _) = routine_thread_route(store.pool(), &claimed.routine_id, agent_id).await?;
+    let (_, route, _) =
+        routine_thread_route(store.pool(), &claimed.routine_id, agent_id, thread).await?;
     let parent = channel_snowflake(&route.channel)
         .ok_or_else(|| anyhow!("invalid routine input channel"))?;
     Ok((agent_id, route, parent))

@@ -183,13 +183,14 @@ impl AgentProviderChannels {
         pool: &PgPool,
         agent_id: &str,
         choice: &ProviderChoice,
+        thread: Option<u64>,
     ) -> Result<ProviderRoute, ProviderRouteError> {
         let mut route = self.route(agent_id, choice)?;
         if route.pick == RunPick::Fixed {
             return Ok(route);
         }
         let channel_auto = match channel_snowflake(&route.channel) {
-            Some(id) => crate::db::agents::auto_channel_mode(pool, id, id)
+            Some(id) => crate::db::agents::auto_channel_mode(pool, thread.unwrap_or(id), id)
                 .await
                 .map_err(|e| ProviderRouteError::Database(format!("read channel {id} AI: {e}")))?,
             None => false,
@@ -266,6 +267,7 @@ pub(super) async fn routine_thread_route(
     pool: &PgPool,
     routine_id: &str,
     agent_id: &str,
+    thread: Option<u64>,
 ) -> anyhow::Result<(ProviderChoice, ProviderRoute, AgentProviderChannels)> {
     let choice: ProviderChoice =
         sqlx::query_as("SELECT provider, model FROM routines WHERE id = $1")
@@ -275,7 +277,7 @@ pub(super) async fn routine_thread_route(
             .map_err(|error| anyhow::anyhow!("load routine {routine_id} provider choice: {error}"))?
             .unwrap_or_default();
     let channels = AgentProviderChannels::load(pool, agent_id).await?;
-    let route = channels.run_route(pool, agent_id, &choice).await?;
+    let route = channels.run_route(pool, agent_id, &choice, thread).await?;
     Ok((choice, route, channels))
 }
 

@@ -335,6 +335,9 @@ impl RoutineStore {
                     anyhow::ensure!(rejected.is_some(), "lost recovery claim");
                     return Ok(rejected);
                 }
+                if let Some(ai) = self.chosen_run_ai(&claimed.run_id).await? {
+                    self.pin_run_ai(&claimed.run_id, &ai).await?;
+                }
                 let closed = self
                     .complete_agent_input(&claimed.run_id, result.clone(), None, None)
                     .await?;

@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routineDefaults } from "../../../tests/routineDefaults";
-import type { RoutineRecord } from "../../api/routines";
+import type { RoutineRecord, RoutineRunRecord } from "../../api/routines";
 import type { TFunction } from "./model";
 
 const api = vi.hoisted(() => ({
@@ -28,6 +28,7 @@ vi.mock("../../contexts/WorkspaceContext", () => ({
 }));
 
 import { RoutineForm } from "./RoutineForm";
+import { RoutineRunAi } from "./RoutineRunAi";
 
 const koT: TFunction = (translations) => translations.ko;
 const enT: TFunction = (translations) => translations.en;
@@ -234,6 +235,42 @@ describe("RoutineForm labels and helper text accessibility", () => {
       agent_id: null,
     });
     expect(onSaved).toHaveBeenCalledWith(savedRecord);
+  });
+
+  it("offers the answering AI outside script mode and sends the chosen value", async () => {
+    api.editRoutine.mockResolvedValue({ routine: makeRoutine() });
+    const choose = async (name: string, value: string) => act(async () => {
+      const select = container.querySelector<HTMLSelectElement>(`select[name="${name}"]`)!;
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const submit = async () => act(async () => {
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    });
+    await act(async () => {
+      root.render(<RoutineForm routine={makeRoutine({ effective_execution_mode: "script" })} language="ko" t={koT} onCancel={vi.fn()} onSaved={vi.fn()} />);
+    });
+    expect(container.querySelector('select[name="provider"]')).toBeNull();
+    await choose("execution_mode", "channel");
+    await choose("provider", "auto");
+    expect(container.querySelector('input[name="model"]')).toBeNull();
+    await submit();
+    expect(api.editRoutine).toHaveBeenLastCalledWith("rt-1", { execution_mode: "channel", provider: "auto", model: null });
+    await choose("provider", "claude");
+    container.querySelector<HTMLInputElement>('input[name="model"]')!.value = "sonnet";
+    await submit();
+    expect(api.editRoutine).toHaveBeenLastCalledWith("rt-1", { execution_mode: "channel", provider: "claude", model: "sonnet" });
+  });
+
+  it.each([
+    [{ mode: "auto", provider: "codex", model: "m1", reason: "selected:상:most" }, "오토 · Codex · m1 · 난이도 상 · 남은 사용량이 가장 많음"],
+    [{ mode: "auto", provider: "claude", model: null, reason: "no_candidates" }, "오토 · Claude · 쓸 수 있는 AI가 없어 평소 AI로 실행"],
+    [{ mode: "fixed", provider: "claude", model: "sonnet" }, "고정 · Claude · sonnet"],
+  ])("shows the AI and reason of a run %#", async (ai, shown) => {
+    await act(async () => {
+      root.render(<RoutineRunAi run={{ run_spec: { ai } } as unknown as RoutineRunRecord} t={koT} />);
+    });
+    expect(container.textContent).toBe(shown);
   });
 
   async function submitNew(language: "en" | "ko", name: string, description: string) {
