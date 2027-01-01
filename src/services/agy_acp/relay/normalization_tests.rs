@@ -322,6 +322,7 @@ fn recorded_stop_rejects_foreign_identity_and_never_retires_the_next_prompt() {
         key: "foreground-prompt:1".into(),
         force: false,
         explicit: false,
+        clear: false,
     };
     {
         let mut state = log.relay.state.0.lock().unwrap();

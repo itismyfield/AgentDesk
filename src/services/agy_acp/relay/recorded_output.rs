@@ -209,6 +209,7 @@ pub struct RecordedPrompt {
     pub parent_action: Option<String>,
     pub unconfirmed: bool,
     explicit_stop: Option<bool>,
+    cleared: bool,
     permission_denied: bool,
     pub(in crate::services::agy_acp::relay) permission_timeout: bool,
     pub context_lost: bool,
@@ -318,6 +319,7 @@ impl RecordedPrompt {
             parent_action: None,
             unconfirmed: false,
             explicit_stop: None,
+            cleared: false,
             permission_denied: false,
             permission_timeout: false,
             context_lost: false,
@@ -672,7 +674,9 @@ impl PromptReader {
                 _ => None,
             };
             if prompt.user_stopped() {
-                for member in fold.members.values_mut().filter(|m| m.cancelled.is_some()) {
+                for member in fold.members.values_mut().filter(|m| {
+                    m.cancelled == Some(true) || m.cancelled.is_some() && !prompt.cleared
+                }) {
                     member.result = Some(Steered::Joined);
                     member.confirm(prompt, fold.session.turn.dialect);
                 }
@@ -783,7 +787,7 @@ struct Fold {
     effects: bool,
     frozen: bool,
     cancelling: bool,
-    cancel: Option<(u64, u64, bool)>,
+    cancel: Option<(u64, u64, bool, bool)>,
     replies: Replies,
     pending: PermissionFrames,
 }
@@ -837,11 +841,12 @@ impl Fold {
             self.effects = true;
             self.cancelling = true;
             if let Record::Accepted { epoch, action } = &entry.record
-                && let Some((at, owner, explicit)) = self.cancel.take()
+                && let Some((at, owner, explicit, clear)) = self.cancel.take()
                 && (*epoch, action.cause) == (owner, at)
                 && action.key == format!("cancel:{}", prompt_action(key))
             {
                 prompt.explicit_stop = Some(explicit);
+                prompt.cleared = clear;
             }
         }
         let open = self.written.is_none() || self.listening();
@@ -865,7 +870,7 @@ impl Fold {
                 self.cancel = body
                     .get("explicit")
                     .map_or(Some(true), Value::as_bool)
-                    .map(|v| (entry.span.start, *epoch, v));
+                    .map(|v| (entry.span.start, *epoch, v, body["clear"] == true));
             }
             Record::Intent { epoch, body } if body["kind"] == "steering_prompt" => {
                 if let Some(message) = body["message"].as_u64()

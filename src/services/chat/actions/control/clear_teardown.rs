@@ -199,7 +199,8 @@ pub(super) async fn settle_relay_before_clear(
         && !stop.refused()
         && !stop.token().is_completion_cleanup()
     {
-        stop.cancel_user().await;
+        stop.cancel_user(crate::services::provider::CLEAR_STOP)
+            .await;
     }
     let root = crate::config::runtime_root().ok_or("agy clear runtime unavailable")?;
     wait_for_channel_writers(root, provider.as_str(), channel.get(), deadline)
