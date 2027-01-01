@@ -401,14 +401,21 @@ async fn select_as_owner(pool: &sqlx::PgPool, id: Uuid, ordinal: usize) {
         StatusCode::FORBIDDEN
     );
     let [browser, button, session] = std::array::from_fn(|_| Secret::generate());
-    user_sessions::open_pairing(pool, 1, None, None, &browser.hash, "review")
-        .await
-        .unwrap();
-    let pairing =
-        user_sessions::claim_dm(pool, user_sessions::PairingFor::Browser, 1, &button.hash)
+    let user_sessions::Opened::Created(pairing) =
+        user_sessions::open_pairing(pool, 1, None, None, &browser.hash, "review")
             .await
             .unwrap()
-            .unwrap();
+    else {
+        panic!("fixture pairing was not opened");
+    };
+    let claimed = user_sessions::claim_dm(
+        pool,
+        user_sessions::PairingFor::Browser,
+        pairing.pairing_id,
+        1,
+        &button.hash,
+    );
+    assert!(claimed.await.unwrap().is_some());
     user_sessions::press(
         pool,
         user_sessions::PairingFor::Browser,
