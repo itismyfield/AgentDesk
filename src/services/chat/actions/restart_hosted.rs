@@ -663,6 +663,20 @@ async fn resume_recorded(
     } else {
         &target.record
     };
+    let Some(rebind) = resume_plan::begin_recorded_rebind_pg(
+        &target.pool,
+        request.row_id,
+        execution,
+        clear,
+        (&cwd, &native),
+    )
+    .await
+    .map_err(database)?
+    else {
+        return Err(HostedResumeError::HostUnsupported(
+            "the stored session changed or another session holds its conversation".into(),
+        ));
+    };
     if let Some((path, _)) = transcript {
         tokio::task::spawn_blocking(move || {
             std::fs::File::open(path)?.set_modified(std::time::SystemTime::now())
@@ -674,20 +688,10 @@ async fn resume_recorded(
     if !epoch.unchanged() {
         return Err(HostedResumeError::TransitionBusy);
     }
-    if !resume_plan::rebind_recorded_pg(
-        &target.pool,
-        request.row_id,
-        execution,
-        clear,
-        (&cwd, &native),
-    )
-    .await
-    .map_err(database)?
-    {
-        return Err(HostedResumeError::HostUnsupported(
-            "the stored session changed or another session holds its conversation".into(),
-        ));
-    }
+    rebind
+        .commit()
+        .await
+        .map_err(|error| HostedResumeError::Database(error.to_string()))?;
     crate::services::chat::session_runtime::rebind_channel_session(
         shared,
         request.channel,

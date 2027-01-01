@@ -605,7 +605,11 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     let _node = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    std::sync::Arc::get_mut(&mut shared)
+        .unwrap()
+        .runtime_ports
+        .archive_threads = |_, _| {};
     let provider = ProviderKind::Claude;
     let scheduled = !matches!(
         case,
@@ -801,7 +805,7 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
         Setting("channel_ai", &raw)
             .put(&pool, r#"{"provider":"claude"}"#, true)
             .await?;
-        sqlx::query("UPDATE sessions SET status='working' WHERE session_key='other-ai'")
+        sqlx::query("UPDATE sessions SET status='turn_active' WHERE session_key='other-ai'")
             .execute(&pool)
             .await?;
         scan(since).await;
