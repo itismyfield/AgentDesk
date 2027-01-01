@@ -50,11 +50,11 @@ static JOIN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:와|과|이랑|하고|이나)\s+|\s+(?:또는|혹은|아니면)\s+|\s*[,/·]\s*").unwrap()
 });
 static CLAUSE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[?？]\s+(?:아니면\s+)?|까요,\s*|지,?\s+").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:[?？]\s+|까요,\s*)(?:아니면\s+)?|지,?\s+").unwrap());
 static AMONG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s+(?:중|가운데)(?:에서?)?(?:\s.*)?$").unwrap());
 static PARTICLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:으로|로|을|를|은|는|에서|에)$").unwrap());
+    LazyLock::new(|| Regex::new(r"^(.*?\S{2})(?:으로|로|을|를|은|는|에서|에)$").unwrap());
 
 pub(super) type Choice = (String, String);
 pub(super) type Decision = (
@@ -182,13 +182,18 @@ fn clean(text: &str) -> &str {
 }
 
 fn bare(text: &str) -> &str {
-    &text[..PARTICLE.find(text).map_or(text.len(), |m| m.start())]
+    let stem = PARTICLE.captures(text).and_then(|found| found.get(1));
+    stem.map_or(text, |m| m.as_str())
 }
 
 fn inline(sentence: &str) -> Vec<Group<'_>> {
     let mut found = Vec::new();
-    let parts: Vec<&str> = JOIN.split(sentence).collect();
-    for (at, first) in parts.iter().enumerate() {
+    let joined = sentence.split(['?', '？']).map(|s| JOIN.split(s).collect());
+    let joined: Vec<Vec<&str>> = joined.collect();
+    let starts = joined
+        .iter()
+        .flat_map(|parts| (0..parts.len()).map(move |at| (parts, at)));
+    for (parts, at) in starts {
         for last in at + 1..parts.len().min(at + 5) {
             let middle = &parts[at + 1..last];
             if middle.iter().any(|s| s.split_whitespace().count() > 3) {
@@ -197,11 +202,11 @@ fn inline(sentence: &str) -> Vec<Group<'_>> {
             let ends = match AMONG.find(parts[last]) {
                 Some(among) => vec![clean(&parts[last][..among.start()])],
                 None => {
-                    let ends = words(parts[last], false, 2).into_iter().map(clean);
-                    ends.flat_map(|s| [bare(s), s]).collect()
+                    let ends = words(parts[last], false, 2).into_iter();
+                    ends.map(|s| bare(clean(s))).collect()
                 }
             };
-            for first in words(first, true, 3) {
+            for first in words(parts[at], true, 3) {
                 for end in &ends {
                     let named = std::iter::once(first).chain(middle.iter().copied());
                     found.push(named.chain([*end]).map(|s| choice(clean(s))).collect());
@@ -210,12 +215,14 @@ fn inline(sentence: &str) -> Vec<Group<'_>> {
         }
     }
     let clauses: Vec<&str> = CLAUSE.split(sentence).collect();
+    let openings = |clause| {
+        let all = words(clause, false, 3);
+        let most = all.len().saturating_sub(1).max(1);
+        all.into_iter().take(most).map(|s| bare(clean(s)))
+    };
     for pair in clauses.windows(2) {
-        for first in words(pair[0], false, 2) {
-            for last in words(pair[1], false, 2) {
-                let pair = [first, last].map(clean);
-                found.extend([pair.map(bare), pair].map(|pair| pair.map(choice).into()));
-            }
+        for first in openings(pair[0]) {
+            found.extend(openings(pair[1]).map(|last| [first, last].map(choice).into()));
         }
     }
     found.retain(|group: &Group| !group.iter().any(|(text, _)| asks(text)));
