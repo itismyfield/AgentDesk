@@ -113,8 +113,12 @@ async function generate(scope: VoiceScope, u: Utterance, settings: ModelConfig, 
   return { text, completed, usage, failure }
 }
 
+function claimsDelivery(text: string) {
+  return /맡(?:길(?:게|거|예정)|겼|기겠|겨(?:뒀|놨|줄|드릴)|깁)|(?:위임|전달|접수|배정|의뢰)(?:을|를)?(?:했|할게|하겠|됐|완료|해뒀|해놨)|(?:보냈어|넘겼어|넘길게|시켰어|내가직접할게)/.test(text.replace(/[^가-힣]/g, ''))
+}
+
 export async function answer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: VoiceTransport,
-  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: Context = {}, onText?: () => void, draft?: Draft): Promise<AnswerResult> {
+  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: Context = {}, onText?: () => void, draft?: Draft, receipt?: string): Promise<AnswerResult> {
   const start = performance.now(), generation = new AbortController()
   const cancellation = requestSignal ? AbortSignal.any([generation.signal, requestSignal]) : generation.signal
   const timing: { firstTextMs?: number; firstClipMs?: number; requests: number; rejected: number } = { requests: 0, rejected: 0 }
@@ -135,17 +139,22 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
       play(clip)
     } })
   }
-  const { text, completed, usage, failure } = await generate(scope, u, settings, io, persona, cancellation, context, partial => {
+  const { text: generated, completed, usage, failure } = await generate(scope, u, settings, io, persona, cancellation, context, partial => {
     if (timing.firstTextMs === undefined) {
       timing.firstTextMs = performance.now() - start
       onText?.()
     }
-    const segment = split && !first ? firstOfMany(partial) : undefined
+    const segment = split && receipt === undefined && !first ? firstOfMany(partial) : undefined
     if (segment?.trim()) {
       prefix = segment
       first = speak(prefix)
     }
   }, draft)
+  const text = receipt !== undefined && claimsDelivery(generated) ? receipt : generated
+  if (completed && split && receipt !== undefined && text === generated) {
+    prefix = firstOfMany(text) ?? ''
+    if (prefix) first = speak(prefix)
+  }
   if (!completed) generation.abort()
   const previous = first && await first
   if (previous && 'error' in previous) return { text, completed, usage, ...timing, audio: previous.error }

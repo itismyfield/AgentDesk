@@ -999,8 +999,7 @@ fn handback_refuses_a_live_answer_then_accepts_an_ended_execution_pg() {
 fn a_running_delegation_reads_as_started_before_its_turn_ends_pg() {
     use crate::db::agents::insert_agent_channels_for_tests as seed;
     use crate::services::agents::delegation::{
-        DelegationTerms, RequestStage, handoff_origin, observe_request_stage, record_target,
-        request_progress,
+        DelegationTerms, handoff_origin, observe_request_stage, record_target, request_progress,
     };
     direct_turns(async |rig: &mut Rig, _log: Log| {
         let pool = rig.pool.clone();
@@ -1016,12 +1015,14 @@ fn a_running_delegation_reads_as_started_before_its_turn_ends_pg() {
             .await
             .unwrap();
         rig.inputs = vec![origin.clone()];
-        observe_request_stage(&pool, &rig.inputs, rig.channel, RequestStage::Queued).await;
+        let admitted =
+            crate::services::chat::handoff::delegation_stage(rig.channel, origin.clone()).await;
+        observe_request_stage(&pool, &rig.inputs, rig.channel, admitted).await;
         let stage = async || {
             let progress = request_progress(&pool, "worker", &origin).await.unwrap();
             progress.unwrap()["stage"].as_str().unwrap().to_owned()
         };
-        assert_eq!(stage().await, "queued");
+        assert_eq!(stage().await, "posted");
         let hold = rig.root.join("hold");
         std::fs::write(&hold, "silence").unwrap();
         let request = rig.request("runs-silently");
@@ -1034,7 +1035,7 @@ fn a_running_delegation_reads_as_started_before_its_turn_ends_pg() {
         tokio::select! {
             ended = rig.produce(&request, placement, rig.channel + 11) => panic!("{ended:?}"),
             seen = tokio::time::timeout(Duration::from_secs(20), started) =>
-                seen.expect("the running delegation still reads as queued"),
+                seen.expect("the running delegation did not advance"),
         }
         std::fs::remove_file(hold).unwrap();
     });

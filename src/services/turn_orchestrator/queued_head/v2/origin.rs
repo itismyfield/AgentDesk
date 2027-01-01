@@ -30,6 +30,15 @@ fn ops_only<'a>(mut binds: impl Iterator<Item = &'a AdmissionBind>) -> bool {
 }
 
 impl SnapshotV2 {
+    pub(super) fn queued_origin(&self, origin: &str) -> Option<(usize, u64)> {
+        self.items.iter().enumerate().find_map(|(index, item)| {
+            self.queued_binds(index)
+                .flat_map(origins_of)
+                .any(|id| id == origin)
+                .then_some((index, item.message_id))
+        })
+    }
+
     pub(super) fn ops_queued(&self, index: usize) -> bool {
         ops_only(self.queued_binds(index))
     }

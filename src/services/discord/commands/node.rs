@@ -23,18 +23,19 @@ const NODE_PICKER_CUSTOM_ID: &str = "agentdesk:node-picker";
 const NODE_PICKER_RESET_VALUE: &str = "__agentdesk_node_default__";
 const NODE_PICKER_TTL: Duration = Duration::from_secs(30 * 60);
 
-static NODE_PICKER_PENDING: LazyLock<dashmap::DashMap<serenity::MessageId, NodePickerPending>> =
+type Picker = (NodePickerPending, Option<(String, MoveInput)>);
+static NODE_PICKER_PENDING: LazyLock<dashmap::DashMap<serenity::MessageId, Picker>> =
     LazyLock::new(dashmap::DashMap::new);
 
 fn prune_node_picker_pending() {
-    NODE_PICKER_PENDING.retain(|_, entry| entry.updated_at.elapsed() <= NODE_PICKER_TTL);
+    NODE_PICKER_PENDING.retain(|_, entry| entry.0.updated_at.elapsed() <= NODE_PICKER_TTL);
 }
 
 #[path = "../../chat/actions/node/choice.rs"]
 pub mod choice;
 #[path = "../../chat/actions/move_node.rs"]
 pub mod movement;
-use crate::services::turn_orchestrator::native_settlement::IdleBlock;
+use crate::services::turn_orchestrator::native_settlement::{IdleBlock, MoveInput};
 pub(in crate::services::chat) use choice::channel_node_override;
 use choice::*;
 
@@ -45,7 +46,15 @@ pub(in crate::services::chat) fn is_node_picker_custom_id(custom_id: &str) -> bo
 pub(in crate::services::chat) fn node_picker_target(custom_id: &str) -> Option<&str> {
     custom_id
         .strip_prefix(NODE_PICKER_CUSTOM_ID)?
-        .strip_prefix(':')
+        .strip_prefix(':')?
+        .split(':')
+        .next()
+}
+
+fn picker_id(operation: Uuid) -> String {
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let tag = super::super::gateway_holder::gateway_instance_tag(&local);
+    format!("{NODE_PICKER_CUSTOM_ID}:{tag}:{operation}")
 }
 
 fn node_option(
@@ -67,6 +76,7 @@ fn node_option(
 
 fn build_node_picker_components(
     nodes: &[NodeChoice],
+    operation: Uuid,
     selected_instance_id: Option<&str>,
 ) -> Vec<serenity::CreateActionRow> {
     let mut options = vec![
@@ -77,9 +87,7 @@ fn build_node_picker_components(
     let visible = nodes.iter().take(NODE_PICKER_MAX_OPTIONS - 1);
     options.extend(visible.map(|node| node_option(node, selected_instance_id)));
     let kind = serenity::CreateSelectMenuKind::String { options };
-    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let tag = super::super::gateway_holder::gateway_instance_tag(&local);
-    let menu = serenity::CreateSelectMenu::new(format!("{NODE_PICKER_CUSTOM_ID}:{tag}"), kind)
+    let menu = serenity::CreateSelectMenu::new(picker_id(operation), kind)
         .placeholder("실행할 컴퓨터 선택")
         .min_values(1)
         .max_values(1);
@@ -126,6 +134,7 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
         text.push_str(crate::services::agy_acp::NODE_REQUIRED);
     }
     let nodes = choices(registry.as_deref().unwrap_or_default(), provider);
+    let operation = Uuid::new_v4();
     let mut rows = Vec::new();
     use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
     if parent.is_some()
@@ -141,7 +150,7 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
         text.push_str("\n이 AI를 실행할 수 있는 컴퓨터가 없어요.");
     } else if preference.is_some() {
         text.push_str("\n이 채널과 스레드의 대화를 비우고, 보내기 전인 글은 새 컴퓨터로 옮겨요.");
-        rows = build_node_picker_components(&nodes, selected);
+        rows = build_node_picker_components(&nodes, operation, selected);
     }
     let names = nodes.iter().map(NodeChoice::name);
     let details =
@@ -155,14 +164,17 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
     prune_node_picker_pending();
     NODE_PICKER_PENDING.insert(
         posted,
-        NodePickerPending {
-            owner: ids::user_id(ctx.author().id),
-            target_channel_id: channel_id,
-            updated_at: Instant::now(),
-            revision,
-            operation: Uuid::new_v4(),
-            provider: ctx.data().provider.as_str().to_owned(),
-        },
+        (
+            NodePickerPending {
+                owner: ids::user_id(ctx.author().id),
+                target_channel_id: channel_id,
+                updated_at: Instant::now(),
+                revision,
+                operation,
+                provider: ctx.data().provider.as_str().to_owned(),
+            },
+            None,
+        ),
     );
     Ok(())
 }
@@ -179,12 +191,12 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
     }
 
     let message_id = component.message.id;
-    let Some(pending) = NODE_PICKER_PENDING
+    let Some((mut pending, confirmation)) = NODE_PICKER_PENDING
         .get(&message_id)
         .filter(|entry| {
-            entry.updated_at.elapsed() <= NODE_PICKER_TTL
-                && entry.target_channel_id == ids::channel_id(component.channel_id)
-                && entry.provider == data.provider.as_str()
+            entry.0.updated_at.elapsed() <= NODE_PICKER_TTL
+                && entry.0.target_channel_id == ids::channel_id(component.channel_id)
+                && entry.0.provider == data.provider.as_str()
         })
         .map(|entry| entry.clone())
     else {
@@ -195,25 +207,40 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
         return ephemeral_reply(ctx, component, "패널을 연 사람만 변경할 수 있어요.").await;
     }
 
+    let key = picker_id(pending.operation);
+    let action = component.data.custom_id.as_str();
+    let keep = action == format!("{key}:keep");
+    let selected = match &confirmation {
+        Some((selected, _)) if keep || action == format!("{key}:cancel") => Some(selected.clone()),
+        None if action == key => selected_string_value(&component.data.kind),
+        _ => None,
+    };
+    let Some(selected) = selected else {
+        return ephemeral_reply(ctx, component, "카드가 바뀌었어요. 다시 선택해 주세요.").await;
+    };
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
         .await?;
-    if NODE_PICKER_PENDING.remove(&message_id).is_none() {
+    if NODE_PICKER_PENDING
+        .remove_if(&message_id, |_, entry| {
+            entry.0.operation == pending.operation
+        })
+        .is_none()
+    {
         return Ok(());
+    }
+    if keep {
+        return finish(ctx, component, "대기 글과 실행 컴퓨터를 그대로 두었어요.").await;
     }
     if !effective_intake_routing_config().mode_is_enforce() {
         return finish(ctx, component, DISABLED).await;
     }
-    let Some(selected) = selected_string_value(&component.data.kind) else {
-        return finish(ctx, component, "선택한 컴퓨터를 확인하지 못했어요.").await;
-    };
-
     use crate::services::chat::outbound::ports::IdleClear;
     let channel = pending.target_channel_id.get();
     let warn = |why| finish(ctx, component, why);
     finish(ctx, component, "실행할 컴퓨터를 변경하고 있어요…").await?;
-    let selected = (selected != NODE_PICKER_RESET_VALUE).then_some(selected);
-    let Some(target) = selected.clone().or_else(|| default_home(channel)) else {
+    let home = (selected != NODE_PICKER_RESET_VALUE).then_some(selected.as_str());
+    let Some(target) = home.map(str::to_owned).or_else(|| default_home(channel)) else {
         return warn("이 채널의 기본 컴퓨터를 확인할 수 없어요.").await;
     };
     let Ok(nodes) = list_online_node_choices(&data.shared, &data.provider).await else {
@@ -228,21 +255,81 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
     let mut cleared = false;
     let io = turn_io(&provider_http(&data.shared.http, ctx));
     let runtime = IdleClear(&io, &data.shared);
-    let home = selected.as_deref();
-    let result = movement::apply(runtime, &pending, home, node.direct, &mut cleared).await;
+    let mut cancelled = String::new();
+    let label = |input: &MoveInput| {
+        let place = if input.channel == channel {
+            "채널"
+        } else {
+            "스레드"
+        };
+        let guild = component
+            .guild_id
+            .map_or_else(|| "@me".into(), |id| id.to_string());
+        format!(
+            "[{place}의 {}번째 글](<https://discord.com/channels/{guild}/{}/{}>)",
+            input.position, input.channel, input.message
+        )
+    };
+    let result = async {
+        if let Some((_, input)) = &confirmation {
+            movement::cancel(runtime, &pending, input).await?;
+            cancelled = format!("{}을 취소했어요. ", label(input));
+        }
+        movement::apply(runtime, &pending, home, node.direct, &mut cleared).await
+    }
+    .await;
     let content = match result {
         Ok(outcome) => format!("{} · {}", node.name(), home_write_note(&outcome)),
         Err(error) => {
             tracing::warn!(channel_id = %pending.target_channel_id, %error, "node selection refused");
             let at = error.downcast_ref::<IdleBlock>();
+            if let Some(input) = at.and_then(|at| at.waiting.as_deref()) {
+                pending.operation = Uuid::new_v4();
+                let key = picker_id(pending.operation);
+                let rows = vec![serenity::CreateActionRow::Buttons(vec![
+                    serenity::CreateButton::new(format!("{key}:cancel"))
+                        .label("취소하고 옮기기")
+                        .style(serenity::ButtonStyle::Danger),
+                    serenity::CreateButton::new(format!("{key}:keep"))
+                        .label("그대로 두기")
+                        .style(serenity::ButtonStyle::Secondary),
+                ])];
+                let mut text = format!(
+                    "글 {}개가 대기 중이에요. ‘취소하고 옮기기’를 누르면 {}은 보내지 않아요.",
+                    input.count,
+                    label(input)
+                );
+                if !cancelled.is_empty() {
+                    text.push_str(&format!(
+                        "\n{cancelled}다른 대기 글 때문에 옮기지 못했어요."
+                    ));
+                } else if confirmation.is_some() {
+                    text.push_str("\n대기 글이 바뀌어 취소하지 않았어요. 다시 확인해 주세요.");
+                }
+                NODE_PICKER_PENDING.insert(message_id, (pending, Some((selected, input.clone()))));
+                return edit_card(ctx, component, &text, rows).await;
+            }
+            if at.is_some_and(|at| at.reason == "cancel_record")
+                && let Some((_, input)) = &confirmation
+            {
+                cancelled = format!("{}을 취소했어요. ", label(input));
+            }
             if at.is_some_and(|at| at.reason == "login_required") {
                 let name = data.provider.display_name();
                 let text = format!(
-                    "선택한 컴퓨터에서 {name}에 로그인하지 않았어요. 로그인한 뒤 다시 골라 주세요."
+                    "{cancelled}선택한 컴퓨터에서 {name}에 로그인하지 않았어요. 로그인한 뒤 다시 골라 주세요."
                 );
                 return finish(ctx, component, &text).await;
             }
-            let message = at.map_or(UNCLEAR, |at| movement::message(&at.reason));
+            let message = match at.map(|at| at.reason.as_str()) {
+                Some("v2_queue" | "answering")
+                    if confirmation.is_some() && cancelled.is_empty() =>
+                {
+                    movement::message("changed")
+                }
+                Some(reason) => movement::message(reason),
+                None => UNCLEAR,
+            };
             let notice = "일부 대화가 종료됐을 수 있어요. ";
             let prefix = if cleared { notice } else { "" };
             let thread = at
@@ -254,7 +341,13 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
             format!("{prefix}{thread}{message}{reason}")
         }
     };
-    finish(ctx, component, &content).await
+    if confirmation.is_some() && cancelled.is_empty() {
+        pending.operation = Uuid::new_v4();
+        let rows = build_node_picker_components(&nodes, pending.operation, home);
+        NODE_PICKER_PENDING.insert(message_id, (pending, None));
+        return edit_card(ctx, component, &content, rows).await;
+    }
+    finish(ctx, component, &format!("{cancelled}{content}")).await
 }
 
 async fn finish(
@@ -262,9 +355,19 @@ async fn finish(
     component: &serenity::ComponentInteraction,
     text: &str,
 ) -> Result<(), Error> {
+    edit_card(ctx, component, text, vec![]).await
+}
+
+async fn edit_card(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    text: &str,
+    rows: Vec<serenity::CreateActionRow>,
+) -> Result<(), Error> {
     if component.message.content.is_empty() {
-        let card =
-            DiscordMessage::container(vec![json!({"type":10,"content":text})], json!({"parse":[]}));
+        let mut parts = vec![json!({"type":10,"content":text})];
+        parts.extend(rows.iter().map(|row| json!(row)));
+        let card = DiscordMessage::container(parts, json!({"parse":[]}));
         if ctx
             .http
             .edit_original_interaction_response(&component.token, &card, vec![])
@@ -275,7 +378,7 @@ async fn finish(
         }
     } else {
         component
-            .edit_response(ctx, text_reply::edit().content(text).components(vec![]))
+            .edit_response(ctx, text_reply::edit().content(text).components(rows))
             .await?;
     }
     Ok(())

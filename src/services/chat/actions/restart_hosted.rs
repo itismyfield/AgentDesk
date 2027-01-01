@@ -238,6 +238,10 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         (Some(_), Some(target)) => carried(target, operation.seed_identity().1).await,
         _ => Ok(None),
     };
+    let mode_switch = switch
+        .as_ref()
+        .filter(|s| s.outcome.mode.is_some())
+        .map(|s| s.outcome.clone());
     let moving = match (moved, switch) {
         (Ok(resume), Some(switch)) => switch
             .begin(resume)
@@ -258,7 +262,11 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     let ended = match target {
         None => Ok(Applied::Vacant),
         Some(target) => match expected {
-            Some(expected) => terminate(&shared, *target, expected, Arc::clone(&epoch)).await,
+            Some(expected) => {
+                terminate_restart(&shared, *target, expected, Arc::clone(&epoch), "restart")
+                    .await
+                    .map_err(failure)
+            }
             None => Ok(Applied::Retired),
         },
     };
@@ -283,7 +291,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         probe().await;
     }
     let ended = ended.map(|applied| {
-        if epoch.unchanged() {
+        if matches!(applied, Applied::Failed) || epoch.unchanged() {
             applied
         } else {
             Applied::Cleared
@@ -297,6 +305,17 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         moving.settle(ended).await;
     }
     match ended {
+        Ok(Applied::Failed) => {
+            if let Some(outcome) = mode_switch {
+                return (outcome.cleanup_failed(), None);
+            }
+            let response = format!(
+                "{}\n{} {NO_GREETING}",
+                Applied::Ended.response(),
+                Applied::Failed.response()
+            );
+            (refused(switching, response), seed.filter(|_| own))
+        }
         Ok(Applied::Cleared) => {
             if let Some(seed) = seed.take().filter(|_| own) {
                 while let Err(error) = seed.withdraw_confirmed(&mailbox).await {
@@ -325,25 +344,6 @@ pub fn greeting(status: SeedStatus) -> String {
         SeedStatus::Settled => "인사말을 시작했어요.".into(),
         SeedStatus::Retained => format!("{NO_GREETING} 실패 알림을 확인해 주세요."),
         SeedStatus::Gone | SeedStatus::Absent => NO_GREETING.into(),
-    }
-}
-
-async fn terminate(
-    shared: &Arc<SharedData>,
-    target: Target,
-    expected: http_force::Expected,
-    epoch: Arc<Epoch>,
-) -> Result<Applied, String> {
-    let applied = terminate_restart(shared, target, expected, epoch, "restart")
-        .await
-        .map_err(failure)?;
-    match applied {
-        Applied::Failed => Err(format!(
-            "{}\n{} {NO_GREETING}",
-            Applied::Ended.response(),
-            Applied::Failed.response()
-        )),
-        applied => Ok(applied),
     }
 }
 

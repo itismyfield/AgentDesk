@@ -29,6 +29,11 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub struct ChannelClearBody {
     pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<(
+        i64,
+        crate::services::turn_orchestrator::native_settlement::MoveInput,
+    )>,
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_family: Option<Vec<u64>>,
@@ -88,6 +93,7 @@ pub(super) async fn destination_login(
     }
     let body = ChannelClearBody {
         reason: LOGIN_CHECK.into(),
+        cancel: None,
         provider: Some(provider.as_str().into()),
         idle_family: Some(Vec::new()),
         discord_actor: None,

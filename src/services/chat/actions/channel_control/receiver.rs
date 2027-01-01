@@ -3,7 +3,9 @@ use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::{
     actions::{
-        control::IdleClear, node::movement::verify_family, session_owner::remote_clear_owner,
+        control::IdleClear,
+        node::movement::{cancel_here, verify_family},
+        session_owner::remote_clear_owner,
         stop::run_slash_stop,
     },
     queue::input_owner::ingress,
@@ -24,6 +26,11 @@ pub async fn receive(
     bot: Option<&str>,
 ) -> Reply {
     let provider = body.provider.as_deref();
+    if body.cancel.is_some() != (body.reason == "/node cancel")
+        || body.cancel.is_some() && (operation.is_none() || body.idle_family.is_none())
+    {
+        return Reply::error(409, "invalid_request");
+    }
     if body.reason.trim() == super::LOGIN_CHECK {
         let Some(kind) = provider.and_then(ProviderKind::from_str) else {
             return Reply::error(400, "invalid_request");
@@ -105,6 +112,18 @@ pub async fn receive(
             return Reply::error(409, "owner");
         }
         let runtime = IdleClear(&io, &shared);
+        if let Some((revision, input)) = &body.cancel {
+            if input.source != local || ids.len() != 1 || provider != Some(shared.provider.as_str())
+            {
+                return invalid();
+            }
+            return match cancel_here(runtime, channel.get(), *revision, input).await {
+                Ok(()) => Reply(200, json!({"cancelled": input.message}), None),
+                Err(error) => error
+                    .downcast::<IdleBlock>()
+                    .map_or_else(|_| invalid(), |at| Reply(409, json!(at), None)),
+            };
+        }
         let targets = match verify_family(runtime, ids, local).await {
             Ok(targets) => targets,
             Err(error) => {

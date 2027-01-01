@@ -1400,7 +1400,7 @@ pub async fn open_recorded(
     let recorded = RecordedRequest {
         prompt: "",
         cancel: Some(cancel),
-        ..recorded_request(key, request, placement)
+        ..recorded_request(key, request, placement.selector.as_deref())
     };
     prompt_on(
         (&placement.launch, screen.as_ref()),
@@ -1411,10 +1411,10 @@ pub async fn open_recorded(
     .await
 }
 
-fn recorded_request<'a>(
+pub(super) fn recorded_request<'a>(
     key: TurnKey,
     request: &'a ProviderTurnRequest,
-    placement: &'a Placement,
+    resume: Option<&'a str>,
 ) -> RecordedRequest<'a> {
     RecordedRequest {
         key,
@@ -1424,7 +1424,7 @@ fn recorded_request<'a>(
         effort: request.effort.as_deref(),
         fast: request.fast,
         cswap_account: request.auth_overlay.cswap_account.as_deref(),
-        resume: placement.selector.as_deref(),
+        resume,
         cancel: None,
         budget: request.timeout,
     }
@@ -1477,7 +1477,11 @@ async fn launch_and_prompt(
     };
     let recorded = RecordedRequest {
         cancel: turn.cancel.as_deref(),
-        ..recorded_request(turn.lease.key, turn.request, &turn.placement)
+        ..recorded_request(
+            turn.lease.key,
+            turn.request,
+            turn.placement.selector.as_deref(),
+        )
     };
     prompt_on(
         (&turn.placement.launch, screen.as_ref()),
