@@ -1079,6 +1079,7 @@ impl Fold {
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
                         member.cancelled = !dialect.streams()
+                            && (self.cancelling || self.foreground.is_some())
                             && outcome.as_ref().is_ok_and(|reply| {
                                 wire::parse_stop_reason(reply) == StopReason::Cancelled
                             });
