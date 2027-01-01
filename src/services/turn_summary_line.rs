@@ -225,7 +225,6 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         line.push_str(&format!(" · {label} {}%", percent.min(100)));
     }
     if outcome == Outcome::Completed
-        && (footer.elapsed_ms.is_some() || footer.ended.is_some())
         && let Some(quota) = footer.quota
     {
         quota.append(&mut line);
