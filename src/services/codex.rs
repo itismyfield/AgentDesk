@@ -133,10 +133,6 @@ fn clean_nonempty(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-pub fn resolve_codex_path() -> Option<String> {
-    crate::services::platform::resolve_provider_binary("codex").resolved_path
-}
-
 pub fn resolve_codex_binary() -> crate::services::platform::BinaryResolution {
     let probe = crate::services::platform::probe_provider_binary_version("codex");
     log_codex_binary_probe(&probe);
