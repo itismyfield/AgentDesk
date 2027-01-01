@@ -23,38 +23,6 @@ pub fn write_claude_session_auth(
     .map_err(|error| format!("write claude session auth marker: {error}"))
 }
 
-#[derive(Debug, Default)]
-pub struct AuthMarkers {
-    profile: Option<String>,
-    session: Option<String>,
-}
-
-impl AuthMarkers {
-    pub fn read(session_name: &str) -> Self {
-        let raw = |ext| {
-            resolve_session_temp_path(session_name, ext)
-                .and_then(|path| std::fs::read_to_string(path).ok())
-        };
-        Self {
-            profile: raw(TMUX_AUTH_PROFILE_TEMP_EXT),
-            session: raw(CLAUDE_SESSION_AUTH_TEMP_EXT),
-        }
-    }
-
-    pub fn restore(&self, session_name: &str) -> Result<(), String> {
-        for (ext, body) in [
-            (TMUX_AUTH_PROFILE_TEMP_EXT, &self.profile),
-            (CLAUDE_SESSION_AUTH_TEMP_EXT, &self.session),
-        ] {
-            if let Some(body) = body {
-                std::fs::write(session_temp_path(session_name, ext), body)
-                    .map_err(|error| format!("restore {ext} marker: {error}"))?;
-            }
-        }
-        Ok(())
-    }
-}
-
 pub fn claude_session_auth_matches(
     session_name: &str,
     session_id: &str,

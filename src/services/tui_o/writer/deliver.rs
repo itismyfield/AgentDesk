@@ -56,7 +56,7 @@ mod repost;
 mod test_access;
 mod usage_footer;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_access::{forget_posted_for_tests, last_posted, note_posted_for_tests};
+pub use test_access::{forget_posted_for_tests, last_posted};
 
 pub const POST_TIMEOUT: Duration = Duration::from_secs(60);
 

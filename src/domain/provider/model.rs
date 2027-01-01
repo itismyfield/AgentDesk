@@ -11,7 +11,6 @@ pub struct ProviderCapabilities {
 pub struct ProviderDefaultBehavior {
     pub resume_without_reset: bool,
     pub runtime_model: Option<&'static str>,
-    pub source_label: &'static str,
 }
 
 pub const CLAUDE_AUTH_CHECK: &[&str] = &["claude", "auth", "status"];

@@ -96,10 +96,8 @@ impl Default for FallbackPolicy {
 }
 
 pub fn provider_credential_env_keys(provider: &ProviderKind) -> &'static [&'static str] {
-    match provider {
-        ProviderKind::Claude => &["ANTHROPIC_API_KEY"],
-        ProviderKind::Codex => &["OPENAI_API_KEY"],
-        ProviderKind::Antigravity => &["NVIDIA_API_KEY"],
-        ProviderKind::Unsupported(_) => &[],
-    }
+    provider
+        .descriptor()
+        .map(|entry| entry.credential_env_keys)
+        .unwrap_or_default()
 }
