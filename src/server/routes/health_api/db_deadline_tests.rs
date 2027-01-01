@@ -274,8 +274,8 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
             assert_eq!(
                 detail["e2e_cells"]["alarms"],
                 json!([
-                    {"kind": "halted", "channel_id": channel},
-                    {"kind": "waiting_too_long", "channel_id": channel}
+                    {"kind": "halted", "channel_id": channel.to_string()},
+                    {"kind": "waiting_too_long", "channel_id": channel.to_string()}
                 ]),
                 "{label}: {detail}"
             );
@@ -306,7 +306,7 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
         let (_, detail, _) = http_get(addr, "/api/health/detail").await;
         assert_eq!(
             detail["e2e_cells"]["gateway_only_channels"],
-            json!([CELL]),
+            json!([CELL.to_string()]),
             "{detail}"
         );
     }

@@ -978,6 +978,10 @@ async fn owner_device_hold_ignores_member_expired_and_revoked_sessions_pg() {
 }
 
 async fn repairs() -> Lab {
+    repairs_designed_as("data").await
+}
+
+async fn repairs_designed_as(output: &str) -> Lab {
     let mut lab = Lab::new().await;
     let tools = &mut lab.workspaces.get_mut("lab").unwrap().tools;
     let deploy = tools["join"].clone();
@@ -987,7 +991,7 @@ async fn repairs() -> Lab {
         "implementer":[{"agent":"lab-agent","provider":"claude"}],
         "reviewer":[{"agent":"lab-agent","provider":"codex"}]
     },"stages":[
-        {"id":"design","name":"설계","run":{"agent":"designer","brief":"설계한다"},"outputs":{"doc":"data"}},
+        {"id":"design","name":"설계","run":{"agent":"designer","brief":"설계한다"},"outputs":{"doc":output}},
         {"id":"design_review","name":"설계 리뷰","judges":"design","run":{"agent":"reviewer","brief":"읽는다"},"criteria":"acceptance"},
         {"id":"implement","name":"구현","needs":["design"],"run":{"agent":"implementer","brief":"고친다"},"outputs":{"commit":"commit"}},
         {"id":"merge","name":"병합","needs":["implement"],"run":{"tool":"merge"},"outputs":{"main":"data"}},
@@ -1008,6 +1012,10 @@ async fn repair(lab: &Lab, id: &str, text: &str) -> Uuid {
 }
 
 async fn design(lab: &Lab, uid: Uuid, doc: u32) {
+    let doc = match lab.pipelines["code"]["stages"][0]["outputs"]["doc"].as_str() {
+        Some("commit") => json!(format!("{:040x}", 0xd0c0 + doc)),
+        _ => json!(doc),
+    };
     lab.finish(uid, "design", "", made(json!({"doc":doc})))
         .await;
     let marks = json!([{"id":"done","pass":true,"reason":"확인"}]);
@@ -1161,24 +1169,26 @@ async fn a_second_item_for_a_deployed_criterion_starts_after_saying_why_the_firs
 
 #[tokio::test]
 async fn a_twice_deployed_fix_is_not_implemented_again_without_a_newly_reviewed_design_pg() {
-    let lab = repairs().await;
-    let uid = repair(&lab, "fix", "알림이 온다").await;
-    design(&lab, uid, 1).await;
-    ship(&lab, uid, 1, 1).await;
-    ship(&lab, uid, 2, 1).await;
-    assert_eq!(held(&lab, uid).await, [json!("repeat_design")]);
-    let redo = Action::Redo {
-        stage: "design".to_owned(),
-        key: String::new(),
-        reason: "두 번 못 막았다".to_owned(),
-    };
-    let at = ("code", "fix");
-    act(&lab.pool, &lab.workspaces, at, &redo, ME)
-        .await
-        .unwrap();
-    design(&lab, uid, 2).await;
-    lab.start(uid, "implement", "").await;
-    lab.close().await;
+    for output in ["data", "commit"] {
+        let lab = repairs_designed_as(output).await;
+        let uid = repair(&lab, "fix", "알림이 온다").await;
+        design(&lab, uid, 1).await;
+        ship(&lab, uid, 1, 1).await;
+        ship(&lab, uid, 2, 1).await;
+        assert_eq!(held(&lab, uid).await, [json!("repeat_design")]);
+        let redo = Action::Redo {
+            stage: "design".to_owned(),
+            key: String::new(),
+            reason: "두 번 못 막았다".to_owned(),
+        };
+        let at = ("code", "fix");
+        act(&lab.pool, &lab.workspaces, at, &redo, ME)
+            .await
+            .unwrap();
+        design(&lab, uid, 2).await;
+        lab.start(uid, "implement", "").await;
+        lab.close().await;
+    }
 }
 
 #[tokio::test]

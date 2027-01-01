@@ -929,6 +929,12 @@ async fn self_rule_trials_promote_clean_implementations_and_drop_a_recurrence_pg
         tick(&world).await;
         let review = world.rules.try_recv().unwrap();
         let before = world.site.get(PIPE).await["pipeline"].take();
+        for group in [json!([0]), json!("0"), json!(9)] {
+            let edit = json!([{"path":BRIEF,"value":candidate,"reason":"점수 미달","group":group}]);
+            let (status, body) = send(&world, &review, json!({"proposals":edit})).await;
+            assert_eq!(status, 422, "{body}");
+            assert_eq!(body["context"]["reason"], "invalid_group", "{body}");
+        }
         reply(
             &world,
             &review,

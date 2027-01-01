@@ -178,7 +178,7 @@ pub async fn repair_ended_mailbox(
         super::session_enrichment::SessionEnrichment::load(&shared, Some(provider), channel).await;
     let (relay, _) = super::relay_snapshot::build_relay_health_snapshot(
         provider.as_str(),
-        channel.get(),
+        channel,
         &before,
         &session,
         session.tmux_session.clone(),

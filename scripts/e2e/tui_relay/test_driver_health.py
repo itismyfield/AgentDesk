@@ -109,7 +109,7 @@ def _idle_mailbox(channel_id: str = "42", provider: str = "codex") -> dict:
         "relay_stall_state": "healthy",
         "relay_health": {
             "provider": provider,
-            "channel_id": int(channel_id),
+            "channel_id": channel_id,
             "active_turn": "none",
             "delivery_active": False,
             "mailbox_has_cancel_token": False,
@@ -130,7 +130,7 @@ def _busy_mailbox(channel_id: str = "99", provider: str = "claude") -> dict:
             "agent_turn_status": "active",
             "has_cancel_token": True,
             "queue_depth": 1,
-            "active_user_message_id": 1513677517250000000,
+            "active_user_message_id": "1513677517250000000",
             "relay_stall_state": "tmux_alive_relay_dead",
         }
     )
@@ -139,9 +139,9 @@ def _busy_mailbox(channel_id: str = "99", provider: str = "claude") -> dict:
             "active_turn": "foreground",
             "delivery_active": True,
             "mailbox_has_cancel_token": True,
-            "mailbox_active_user_msg_id": 1513677517250000000,
+            "mailbox_active_user_msg_id": "1513677517250000000",
             "queue_depth": 1,
-            "pending_discord_callback_msg_id": 1514328827587000000,
+            "pending_discord_callback_msg_id": "1514328827587000000",
             "desynced": True,
         }
     )
@@ -537,7 +537,7 @@ class HealthWait(unittest.TestCase):
         self.wait([(200, detail)])
 
     def test_progressing_target_can_resume_but_stall_cannot(self):
-        for mutation, passes in ((None, True), ("recovery_started", False),
+        for mutation, passes in ((None, True), ("numeric_ids", True), ("recovery_started", False),
                                  ("queue_holds_input", False), ("mismatched_id", False),
                                  ("stalled", False), ("queue_depth", False)):
             box = _busy_mailbox("42", "codex")
@@ -545,8 +545,12 @@ class HealthWait(unittest.TestCase):
             box["relay_health"].update(queue_depth=0, pending_discord_callback_msg_id=None, desynced=False)
             if mutation in {"recovery_started", "queue_holds_input"}:
                 box[mutation] = True
+            elif mutation == "numeric_ids":
+                box["channel_id"] = box["relay_health"]["channel_id"] = 42
+                box["active_user_message_id"] = 1513677517250000000
+                box["relay_health"]["mailbox_active_user_msg_id"] = 1513677517250000000
             elif mutation == "mismatched_id":
-                box["relay_health"]["mailbox_active_user_msg_id"] += 1
+                box["relay_health"]["mailbox_active_user_msg_id"] = "1513677517250000001"
             elif mutation == "stalled":
                 box["relay_stall_state"] = "queue_blocked"
             elif mutation == "queue_depth":

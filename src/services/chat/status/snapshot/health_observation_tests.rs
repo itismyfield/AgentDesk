@@ -98,7 +98,7 @@ fn health_detail_names_the_reserved_front_and_not_the_input_before_it() {
             (entry["front_wait"].clone(), entry["queue_depth"].clone())
         };
         let (before, _) = detail(&registry).await;
-        let first = json!({"message_id":11,"queued_generation":5,"state":null});
+        let first = json!({"message_id":"11","queued_generation":5,"state":null});
         assert_eq!(front(&before), (first, json!(2)));
 
         let cancelled = handle.cancel_queued_primary_message(MessageId::new(11), persistence);
@@ -115,7 +115,7 @@ fn health_detail_names_the_reserved_front_and_not_the_input_before_it() {
         reserved.await.unwrap();
         shared.mailboxes.insert_silent_for_test(stalled);
         let (stuck, _) = detail(&registry).await;
-        let second = json!({"message_id":12,"queued_generation":5,"state":"HeadInjection"});
+        let second = json!({"message_id":"12","queued_generation":5,"state":"HeadInjection"});
         assert_eq!(front(&stuck), (second, json!(1)));
         let unanswered = vec![failed("claude", stalled, "snapshot")];
         assert_eq!(read_failures(&stuck), unanswered);

@@ -63,9 +63,9 @@ def _presence_owners(body):
         for row in rows:
             if not isinstance(row, dict):
                 return {}, "Unknown detail row malformed"
-            channel, provider, agent = row["channel_id"], row["provider"], row["agent_id"]
+            channel, provider, agent = channel_id(row["channel_id"]), row["provider"], row["agent_id"]
             reason, leaf, age, stamp = row["reason"], row["hold_leaf"], row["elapsed_secs"], row["unknown_since"]
-            if type(channel) is not int or channel_id(channel) is None or channel in seen:
+            if channel is None or channel in seen:
                 return {}, "Unknown detail channel invalid or duplicated"
             seen.add(channel)
             if (provider not in ("claude", "codex") or not isinstance(reason, str) or not ATOM.fullmatch(reason)

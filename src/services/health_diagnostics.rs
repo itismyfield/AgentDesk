@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::future::Future;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 
+use crate::domain::ids::ChannelId;
 use crate::services::hang_forensics::ProbedPool;
 
 #[derive(Clone, Debug, Serialize)]
@@ -168,7 +169,8 @@ pub fn mailbox_session_channels(json: &serde_json::Value) -> Vec<u64> {
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|mailbox| mailbox.get("channel_id")?.as_u64())
+        .filter_map(|mailbox| ChannelId::deserialize(mailbox.get("channel_id")?).ok())
+        .map(ChannelId::get)
         .collect()
 }
 
@@ -279,13 +281,10 @@ pub async fn enrich_mailbox_sessions(json: &mut serde_json::Value, sessions: &Ma
         return;
     };
     for mailbox in mailboxes {
-        let Some(channel_id) = mailbox
-            .get("channel_id")
-            .and_then(serde_json::Value::as_u64)
-        else {
+        let Ok(channel_id) = ChannelId::deserialize(&mailbox["channel_id"]) else {
             continue;
         };
-        let result = match sessions.lookups.get(&channel_id) {
+        let result = match sessions.lookups.get(&channel_id.get()) {
             Some(lookup) => lookup.as_ref().map_err(String::as_str),
             None => Err("session lookup missing for channel"),
         };

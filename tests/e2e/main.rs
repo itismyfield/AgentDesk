@@ -2471,7 +2471,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                         .as_array()
                         .and_then(|rows| {
                             rows.iter().find(|row| {
-                                row["channel_id"] == self.channel
+                                row["channel_id"] == self.channel.to_string()
                                     && row["provider"] == self.provider
                             })
                         })

@@ -44,7 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tui_relay import assertions, discord, durable_delivery, feature_accounting, lease, source_compare  # noqa: E402
 from tui_relay import channel_reset, http_auth, provider_hold, restart_guard, surface_assertions, wait_timeout
-from tui_relay import clear_fresh_session, cli_cell_smoke  # noqa: E402
+from tui_relay import clear_fresh_session, cli_cell_smoke, health_readiness  # noqa: E402
 from tui_relay.scenario_schema import normal_intake_steps, validate_scenario_schema  # noqa: E402
 from tui_relay.mailbox_evidence import (  # noqa: E402
     _as_nonnegative_int,
@@ -1695,8 +1695,7 @@ def _assert_health_target_idle(
         raise assertions.AssertionError("assert_health target relay_health must be an object")
     if (
         type(relay.get("provider")) is not str or relay["provider"] != provider
-        or type(relay.get("channel_id")) is not int
-        or relay["channel_id"] != int(channel_id)
+        or health_readiness.channel_id(relay.get("channel_id")) != int(channel_id)
     ):
         raise assertions.AssertionError("assert_health target relay identity missing/invalid/mismatched")
     for payload, bool_fields, identity_fields, text_fields in (
@@ -1710,7 +1709,8 @@ def _assert_health_target_idle(
         invalid = [key for key in bool_fields if type(payload.get(key)) is not bool]
         invalid += [
             key for key in identity_fields if key not in payload or not (
-                payload[key] is None or (type(payload[key]) is int and payload[key] >= 0)
+                payload[key] is None or (type(payload[key]) is int and payload[key] == 0)
+                or health_readiness.channel_id(payload[key]) is not None
             )
         ]
         invalid += [
@@ -1731,8 +1731,8 @@ def _assert_health_target_idle(
               and relay["active_turn"] in {"foreground", "explicit_background"}
               and mailbox["relay_stall_state"] in {"active_foreground_stream", "explicit_background_work", "healthy"}
               and mailbox["has_cancel_token"] and relay["mailbox_has_cancel_token"]
-              and mailbox["active_user_message_id"] not in (None, 0)
-              and mailbox["active_user_message_id"] == relay["mailbox_active_user_msg_id"])
+              and _truthy_identity(mailbox["active_user_message_id"])
+              and str(mailbox["active_user_message_id"]) == str(relay["mailbox_active_user_msg_id"]))
     if active:
         permitted = ("agent_turn_status=", "has_cancel_token=",
                      "active_user_message_id=", "relay_health.active_turn=", "relay_health.delivery_active=",
