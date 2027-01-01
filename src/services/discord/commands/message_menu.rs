@@ -116,9 +116,9 @@ pub async fn handle(
     tag: &str,
 ) {
     let result = match event {
-        Interaction::Command(command) => open(presses, ctx, command, data, tag).await,
-        Interaction::Component(component) => choose(presses, ctx, component, data).await,
-        Interaction::Modal(modal) => submit(presses, ctx, modal, data).await,
+        Interaction::Command(command) => Box::pin(open(presses, ctx, command, data, tag)).await,
+        Interaction::Component(component) => Box::pin(choose(presses, ctx, component, data)).await,
+        Interaction::Modal(modal) => Box::pin(submit(presses, ctx, modal, data)).await,
         _ => Ok(()),
     };
     if let Err(error) = result {
@@ -190,10 +190,10 @@ async fn open(
             let ack = serenity::CreateInteractionResponseMessage::new().ephemeral(true);
             respond(ctx, event, Response::Defer(ack)).await?;
             let answer = if name == TASK {
-                press.make_task(data, id).await
+                Box::pin(press.make_task(data, id)).await
             } else {
                 let member = command.member.as_ref().and_then(|m| m.permissions);
-                press.resend(data, id, member).await
+                Box::pin(press.resend(data, id, member)).await
             };
             return finish(ctx, event.1, answer).await;
         }
@@ -718,7 +718,7 @@ impl Press {
                 return unseen.into();
             }
         };
-        let answer = match held_back(data, pool, channel, message).await {
+        let answer = match Box::pin(held_back(data, pool, channel, message)).await {
             Ok(None) => {
                 button_cards::resend_pressed(data, id, &self.message, self.user, parent).await
             }

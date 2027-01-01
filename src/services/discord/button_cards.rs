@@ -489,7 +489,7 @@ pub async fn resend_pressed(
     user: u64,
     parent: Option<ChannelId>,
 ) -> String {
-    match resend_press(data, press, message, user, parent).await {
+    match Box::pin(resend_press(data, press, message, user, parent)).await {
         Ok(answer) => answer,
         Err(error) => match error.downcast_ref::<Refusal>() {
             Some(reason) => reason.0.into(),
@@ -515,7 +515,7 @@ async fn resend_press(
     let Some(agent) = bound_agent(parent.unwrap_or(channel)) else {
         return Ok(closed());
     };
-    let (_, model) = original_input(&http, channel, message, Some(data)).await?;
+    let (_, model) = Box::pin(original_input(&http, channel, message, Some(data))).await?;
     let token = menu_token(press);
     let provider = data.provider.as_str();
     let place = (channel.get(), parent.map(ChannelId::get), message.id.get());
@@ -542,7 +542,8 @@ async fn resend_press(
         .apply(&json!({"version":"1.0","updateDataModel":{"surfaceId":NOTICE,"value":model}}))?;
     match receipt::accept(pool, By::Discord(user), card, Input::Button).await? {
         Receipt::Recorded(token) => {
-            if let Err(error) = data.shared.deliver_card_answer(pool, &token).await {
+            let sent = Box::pin(data.shared.deliver_card_answer(pool, &token)).await;
+            if let Err(error) = sent {
                 tracing::warn!(%error, "menu resend delivery deferred");
             }
             let (state, refused) = receipt::delivery(pool, &token).await?;
