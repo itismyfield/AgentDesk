@@ -748,8 +748,14 @@ mod tests {
         for (case, age, holds, records, rests) in [
             ("nothing ran", 0, false, vec![], true),
             ("shell runs", 0, false, vec![spawned()], false),
-            ("worker runs", hour, false, vec![launch()], false),
-            ("worker is long gone", 7 * hour, false, vec![launch()], true),
+            ("worker runs", hour, false, vec![launch(), over()], false),
+            (
+                "worker is long gone",
+                7 * hour,
+                false,
+                vec![launch(), over()],
+                true,
+            ),
             ("wakes soon", 0, false, vec![wake(), over()], false),
             ("woke long ago", hour, false, vec![wake(), over()], true),
             (
