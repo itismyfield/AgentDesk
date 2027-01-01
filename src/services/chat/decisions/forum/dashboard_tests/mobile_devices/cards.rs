@@ -1,7 +1,8 @@
 use super::*;
 use crate::db::postgres::shared_config::insert_choice;
-use crate::services::chat::button_cards::fixtures::{choose, discord_press, permission_prompt};
-use crate::services::chat::session_choice::tests::queued_after_refusal;
+use crate::services::chat::button_cards::fixtures::{
+    choose, discord_press, permission_prompt, queued_after_refusal,
+};
 
 const CARDS: &str = "/api/mobile/v2/cards";
 const PERSON: &str = "9";

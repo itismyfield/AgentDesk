@@ -83,6 +83,24 @@ impl SharedData {
             DISCONNECTED
         }
     }
+
+    pub(super) async fn resume_unanswered(
+        self: &Arc<Self>,
+        pool: &PgPool,
+        card: &Card,
+    ) -> Result<(), Error> {
+        let refused = card.ended == Some(Ended::Answered) && card.timed_out();
+        if !refused
+            || !Dialect::named(self.provider.as_str()).is_some_and(Dialect::ends_turn_on_refusal)
+            || active_project_thread(pool, card.channel).await?
+        {
+            return Ok(());
+        }
+        if let Err(why) = self.resume_refused_turn(ChannelId::new(card.channel)).await {
+            tracing::warn!(channel = card.channel, %why, "refused permission left its turn ended");
+        }
+        Ok(())
+    }
 }
 
 impl Card {
@@ -1077,25 +1095,10 @@ impl Worker {
             Delivery::Reopened => Ok(pg_wakeup::FALLBACK),
             Delivery::Ended(result, ended) => {
                 self.finish(row, (result, ended), true, false).await?;
-                self.resume_refused_turn(&row.card).await?;
+                self.shared.resume_unanswered(&self.pool, &row.card).await?;
                 Ok(RETRY)
             }
         }
-    }
-
-    async fn resume_refused_turn(&self, card: &Card) -> Result<(), Error> {
-        let refused = card.ended == Some(Ended::Answered) && card.timed_out();
-        if !refused
-            || !Dialect::named(self.provider.as_str()).is_some_and(Dialect::ends_turn_on_refusal)
-            || active_project_thread(&self.pool, self.channel).await?
-        {
-            return Ok(());
-        }
-        let channel = ChannelId::new(self.channel);
-        if let Err(why) = self.shared.resume_refused_turn(channel).await {
-            tracing::warn!(channel = self.channel, %why, "refused permission left its turn ended");
-        }
-        Ok(())
     }
 
     async fn run(mut self) {
@@ -1269,52 +1272,6 @@ pub fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
 pub(super) mod tests {
     use super::*;
     use crate::services::chat::questions::deliver::{Sent, send};
-
-    pub(in crate::services::chat) async fn queued_after_refusal(
-        pool: &PgPool,
-        provider: ProviderKind,
-        card: &str,
-    ) -> Vec<String> {
-        use crate::domain::ids::UserId;
-        use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
-        use crate::services::chat::queue::input_owner::ingress::adopt;
-        use crate::services::provider::CancelToken;
-
-        let (nonce, _) = card.rsplit_once('-').unwrap();
-        let row = Row::load(pool, nonce).await.unwrap().unwrap();
-        let channel = ChannelId::new(row.card.channel);
-        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
-        shared.settings.write().await.owner_user_id = Some(77);
-        adopt(&shared, &provider, channel).await.unwrap();
-        let mailbox = shared.mailbox(channel);
-        let (running, message) = (Arc::new(CancelToken::new()), MessageId::new(401));
-        assert!(
-            mailbox
-                .try_start_turn(running, UserId::new(77), message)
-                .await
-        );
-        let worker = Worker {
-            shared,
-            pool: pool.clone(),
-            provider,
-            channel: row.card.channel,
-            nonce: None,
-            posting: None,
-            done: None,
-            covered_permission: None,
-            boot: Uuid::new_v4(),
-            lost: None,
-            preferred: None,
-            archived: false,
-        };
-        worker.resume_refused_turn(&row.card).await.unwrap();
-        let queued = mailbox.v2_request(|slot| {
-            let items = slot.iter().flat_map(|owner| &owner.snapshot.items);
-            Ok(items.map(|item| item.text.clone()).collect())
-        });
-        queued.await.unwrap()
-    }
 
     pub(in crate::services::chat) fn agy_pick(
         channel: u64,
