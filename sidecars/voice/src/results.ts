@@ -234,7 +234,7 @@ function statusNames(text: string, agents: Agent[], projects: Project[]) {
     const hits = []
     for (let i = query.indexOf(key); i >= 0; i = query.indexOf(key, i + 1)) {
       const start = query.slice(0, i).normalize('NFD').length
-      hits.push({ project, start, end: start + key.normalize('NFD').length, distance: 0 })
+      hits.push({ project, key, start, end: start + key.normalize('NFD').length, distance: 0 })
     }
     return hits
   })
@@ -242,9 +242,11 @@ function statusNames(text: string, agents: Agent[], projects: Project[]) {
   let offset = 0
   if (!exact.length) for (const letter of query) boundaries.add(offset += letter.normalize('NFD').length)
   const hits = exact.length ? exact : names.flatMap(({ project, key }) => [...key].length < 3 ? []
-    : similarSpans(key.normalize('NFD'), jamo, boundaries).map(span => ({ project, ...span })))
+    : similarSpans(key.normalize('NFD'), jamo, boundaries).map(span => ({ project, key, ...span })))
   const distance = hits.reduce((min, hit) => Math.min(min, hit.distance), Infinity)
-  const best = hits.filter(hit => hit.distance === distance)
+  const closest = hits.filter(hit => hit.distance === distance)
+  const best = closest.filter(hit => !closest.some(other =>
+    other.key !== hit.key && other.key.includes(hit.key) && other.start <= hit.start && hit.end <= other.end))
   const spoken = agentsMatching(text, agents, spokenPattern, best.length ? (start, width) =>
     best.some(hit => hit.start < start + width && start < hit.end && hit.end - hit.start > width) : undefined)
   return { spoken, projects: [...new Set(best.map(hit => hit.project))] }
