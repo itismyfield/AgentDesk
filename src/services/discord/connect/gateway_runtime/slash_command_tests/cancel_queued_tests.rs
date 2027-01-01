@@ -652,7 +652,7 @@ fn cancel_queued_t12_clear_keeps_active_token_and_held_watch_cannot_restart() {
 #[test]
 fn cancel_queued_reads_and_cancels_on_the_owner_node_pg() {
     isolated(async {
-        use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+        use adk_runtime::services::session_forwarding::loopback_seam::allow_loopback_for_test;
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
