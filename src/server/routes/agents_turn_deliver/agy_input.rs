@@ -2,43 +2,21 @@ use axum::http::StatusCode;
 
 use crate::services::imsg_reply::admission;
 use crate::services::imsg_reply::agy_input::{self, ADMITTED_DELIVERY, Admitted, WriterGate};
-use crate::services::tui_o::store::agy_spool::ImessageSource;
 
 use super::audit::DeliveryAudit;
 use super::*;
-
-pub(super) struct ValidOrigin<'a>(&'a str, ImessageSource);
-
-pub(super) fn validate_origin<'a>(
-    source: &str,
-    origin: Option<&'a str>,
-) -> Result<ValidOrigin<'a>, RouteResponse> {
-    if !matches!(source, "imessage" | "a2ui_card" | "handoff") {
-        return Err(failure(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "unsupported_input_origin",
-        ));
-    }
-    let origin = origin
-        .filter(|origin| !origin.trim().is_empty())
-        .ok_or_else(|| bad_request("origin_id_required"))?;
-    let source = if source == "a2ui_card" {
-        ImessageSource::from_card(origin)
-    } else {
-        ImessageSource::from_guid(origin)
-    }
-    .ok_or_else(|| bad_request("invalid_origin"))?;
-    Ok(ValidOrigin(origin, source))
-}
 
 pub(super) async fn deliver(
     audit: &DeliveryAudit<'_>,
     gate: WriterGate,
     mut request: HumanInputRequest,
-    (agent, ValidOrigin(origin, source), notice): (&str, ValidOrigin<'_>, Option<&str>),
+    (agent, origin, notice): (&str, &str, Option<&str>),
     approval: Option<super::card::Approval<'_>>,
     resend: Option<crate::services::chat::button_cards::ResendAttachments>,
 ) -> RouteResponse {
+    let Some(source) = agy_input::input_source(&request.source, origin) else {
+        return bad_request("invalid_origin");
+    };
     let (pool, registry, target) = (audit.pool, audit.registry, audit.target);
     let destination = target.channel_id;
     let logical_channel = target.logical_channel();
