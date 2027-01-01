@@ -462,6 +462,180 @@ async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg()
 }
 
 #[tokio::test]
+async fn stages_offer_keep_and_run_their_own_agents_to_the_end_pg() {
+    let mut world = World::with(|source| {
+        source["agents"] = json!([
+            {"id":"desk","name":"Desk","kind":"secretary"},
+            {"id":"family","name":"Family"}
+        ]);
+        source["secretary_channels"] = json!(["4646"]);
+    })
+    .await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('judge', 'Judge', 'codex', '4545'), ('desk', 'Desk', 'claude', '4747'),
+                ('family', 'Family', 'claude', '4646'), ('words', 'Words', 'claude', 'planning')",
+    )
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    world
+        .shaped("code", thread(), |body| {
+            world::commits(body);
+            let pipeline = &mut body["pipeline"];
+            pipeline["roles"]["reviewer"] = json!([{"agent": "judge", "provider": "codex"}]);
+            let stages = pipeline["stages"].as_array_mut().unwrap();
+            stages.truncate(3);
+            stages[1] = json!({
+                "id": "check", "name": "검증", "judges": "make", "criteria": "acceptance",
+                "run": {"agent": "reviewer", "brief": "검사한다"}});
+            stages[2]["run"] = json!({"agent": "writer", "brief": "정리한다"});
+        })
+        .await;
+
+    let path = "/projects/code/pipeline";
+    let shown = world.site.get(path).await;
+    let mut definition = shown["pipeline"]["definition"].clone();
+    let asked = json!({"workspace_id": "lab", "definition": definition});
+    let drafted = world.site.done("POST", "/projects/pipeline/options", asked);
+    for options in [&shown["options"], &drafted.await] {
+        for role in options["roles"].as_array().unwrap() {
+            let models = role["models"].as_array().unwrap().iter();
+            let plain = models.filter(|by| by["by"]["model"].is_null());
+            let plain: Vec<_> = plain.map(|by| by["value"].as_str().unwrap()).collect();
+            assert_eq!(
+                plain,
+                ["judge/codex//", "lab-agent/claude//", "loose/claude//"],
+                "{}",
+                role["value"]
+            );
+        }
+    }
+    let pick = |role: &str, agent: &str| {
+        let mut roles = shown["options"]["roles"].as_array().unwrap().iter();
+        let role = roles.find(|by| by["value"] == role).unwrap();
+        let mut models = role["models"].as_array().unwrap().iter();
+        models.find(|by| by["by"]["agent"] == agent).unwrap()["by"].clone()
+    };
+    definition["roles"] = json!({"writer": [pick("writer", "lab-agent")]});
+    for (index, role, agent) in [(1, "reviewer", "judge"), (2, "writer", "loose")] {
+        definition["stages"][index]["run"]["candidates"] = json!([pick(role, agent)]);
+    }
+    let save = json!({"definition": definition, "expected_revision": 1, "reason": "담당 교체"});
+    world.site.done("PUT", path, save).await;
+    let mut shown = world.site.get(path).await;
+    assert_eq!(shown["pipeline"]["definition"].take(), definition);
+    let roles = shown["options"]["roles"].as_array().unwrap().iter();
+    let roles: Vec<_> = roles.map(|by| by["value"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["writer", "reviewer"]);
+
+    let repo = world.repository();
+    let server = world.serve(SOON);
+    world.add("code", "fix", "초안").await;
+    let marks = |pass: bool| {
+        let mark = json!({"id": "done", "pass": pass, "reason": "제목이 빠졌습니다"});
+        json!({"status": "ok", "criteria": [mark]})
+    };
+    for (stage, parent, told, report) in [
+        ("make", 4242, "", json!({"text": "첫 초안"})),
+        ("check", 4545, "첫 초안", marks(false)),
+        (
+            "make",
+            4242,
+            "제목이 빠졌습니다",
+            json!({"text": "고친 초안"}),
+        ),
+        ("check", 4545, "고친 초안", marks(true)),
+        ("land", 4343, "고친 초안", json!({"text": "정리"})),
+    ] {
+        let turn = world.turn().await;
+        let work = world.work(&turn).await;
+        assert_eq!((&work["stage"]["id"], turn.parent), (&json!(stage), parent));
+        let given = match stage {
+            "make" => reasons(&work).join(" "),
+            _ => work["inputs"].to_string(),
+        };
+        assert!(given.contains(told), "{stage}: {work}");
+        let report = match stage {
+            "make" => {
+                let tree = turn.session.as_ref().unwrap().cwd.as_ref().unwrap();
+                let commit = world::git(tree, "rev-parse HEAD");
+                json!({"status": "ok", "outputs": {"doc": report, "commit": commit}})
+            }
+            "land" => json!({"status": "ok", "outputs": {"main": report}}),
+            _ => report,
+        };
+        world.report(&turn, report).await;
+    }
+    assert_eq!(
+        world.steps("code", "fix").await,
+        [
+            "make rejected",
+            "check failed",
+            "make passed",
+            "check passed",
+            "land passed"
+        ]
+    );
+    drop(repo);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn saving_names_the_stage_and_agent_that_cannot_take_work_pg() {
+    let world = World::open().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('words', 'Words', 'claude', 'planning')",
+    )
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    world.project("code", thread()).await;
+    let path = "/projects/code/pipeline";
+    let definition = world.site.get(path).await["pipeline"]["definition"].take();
+    for (agent, provider, why) in [
+        ("mute", "claude", "이 AI의 채널이 없어요"),
+        ("loose", "codex", "이 AI의 채널이 없어요"),
+        ("words", "claude", "담당 채널이 없어요"),
+        ("loose", "nothing", "쓸 수 없는 AI예요"),
+        ("absent", "claude", "등록한 에이전트가 아니에요"),
+    ] {
+        let picked = json!([{"agent": agent, "provider": provider}]);
+        let mut shared = definition.clone();
+        shared["roles"]["writer"] = picked.clone();
+        let mut own = definition.clone();
+        own["stages"][0]["run"]["candidates"] = picked;
+        let mut made = super::world::draft("other", thread());
+        made["pipeline"] = shared.clone();
+        let save = |by: Value| json!({"definition": by, "expected_revision": 1, "reason": "교체"});
+        for (method, path, body, at) in [
+            ("PUT", path, save(shared), "roles.writer[0]"),
+            ("POST", "/projects", made, "roles.writer[0]"),
+            ("PUT", path, save(own), "stages.make.run.candidates[0]"),
+        ] {
+            let refused = world.site.send(method, path, body).await;
+            let refused = refused.refused(422, "pipeline_invalid");
+            let [problem] = &refused["context"]["problems"].as_array().unwrap()[..] else {
+                panic!("{refused}")
+            };
+            assert_eq!(problem["at"], at);
+            assert_eq!(problem["code"], "unknown_name");
+            let detail = problem["detail"].as_str().unwrap();
+            for part in ["구현 단계", &format!("{agent}/{provider}"), why] {
+                assert!(detail.contains(part), "{detail}");
+            }
+        }
+    }
+    let kept = world.site.get(path).await["pipeline"].take();
+    assert_eq!(
+        (&kept["revision"], &kept["definition"]),
+        (&json!(1), &definition)
+    );
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg() {
     const LATE: &str = "UPDATE stage_runs SET evidence = evidence
          || jsonb_build_object('error_at', NOW() - INTERVAL '11 minutes') WHERE id = $1";
@@ -2001,14 +2175,32 @@ async fn a_branch_conflicting_with_main_resumes_in_its_writer_session_pg() {
 async fn a_commit_cannot_be_reviewed_by_another_agent_of_its_provider_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
+    world.channels(json!({"codex":"4343"})).await;
     let judged = |body: &mut Value| {
         world::commits(body);
-        body["pipeline"]["roles"]["reviewer"] = json!([{"agent":"loose","provider":"claude"}]);
+        body["pipeline"]["roles"]["reviewer"] = json!([codex()]);
         body["pipeline"]["stages"][1] = json!({
             "id":"check","name":"심사","judges":"make","criteria":"acceptance",
             "run":{"agent":"reviewer","brief":"검사한다"}});
     };
     world.shaped("code", thread(), judged).await;
+    let same = json!([{"agent":"loose","provider":"claude"}]);
+    let path = "/projects/code/pipeline";
+    let mut changed = world.site.get(path).await["pipeline"]["definition"].take();
+    changed["roles"]["reviewer"] = same.clone();
+    let save = json!({"definition":changed,"expected_revision":1,"reason":"교체"});
+    let refused = world.site.send("PUT", path, save).await;
+    let refused = refused.refused(422, "pipeline_invalid");
+    let problem = &refused["context"]["problems"][0];
+    assert_eq!(problem["code"], "judge_without_other_subject");
+    sqlx::query(
+        "UPDATE project_pipeline_revisions
+         SET definition = jsonb_set(definition, '{roles,reviewer}', $1)",
+    )
+    .bind(&same)
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
     let server = world.serve(SOON);
     world.add("code", "fix", "초안").await;
     let turn = world.turn().await;
@@ -3824,6 +4016,7 @@ async fn plan_with(world: &World, config: &Config, online: &[&str]) {
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn wake_at(world: &mut World, node: &'static str) -> Option<world::Turn> {
     let home = std::mem::replace(&mut world.node, node);
     wake_worker(world).await;

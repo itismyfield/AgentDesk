@@ -132,6 +132,121 @@ impl Projection for Effects {
 }
 
 #[tokio::test]
+async fn restarting_with_five_thousand_settled_replies_only_reads_open_turns() {
+    use crate::services::tui_o::store::agy_delivery as journal;
+    let f = Fixture::new();
+    let root = f.root.path();
+    let epoch = f.gate.current().epoch().unwrap();
+    let wire = Wire::default();
+    let body = "previously delivered reply";
+    let plan = Plan::sealed_answer_for_test(root, f.lease, Uuid::new_v4(), body);
+    assert!(
+        finish_recorded(root, &f.gate, epoch, &plan, &wire, &Delivery, &Settled)
+            .await
+            .unwrap()
+    );
+    let before = contents(&wire);
+    assert_eq!(before.iter().filter(|text| text.contains(body)).count(), 1);
+    let dir = root.join("o_store/7/agy-delivery/antigravity");
+    let done = dir.join("done");
+    let open = turn_lease(7, 9000);
+    let execution = Uuid::new_v4();
+    let mut cleared = serde_json::to_value(
+        Journal::live_for(
+            root,
+            open,
+            (execution, &[], None),
+            None,
+            Some("antigravity"),
+        )
+        .unwrap()
+        .state(),
+    )
+    .unwrap();
+    cleared["ended"] = serde_json::to_value(Stage::Cleared).unwrap();
+    for id in 101..5100 {
+        cleared["key"]["id"] = id.into();
+        cleared["key"]["nonce"] = Uuid::new_v4().to_string().into();
+        std::fs::write(
+            done.join(format!("{id}.json")),
+            serde_json::to_vec(&cleared).unwrap(),
+        )
+        .unwrap();
+    }
+    std::fs::rename(done.join("100.json"), dir.join("100.json")).unwrap();
+    record_custody_scan(root, [7]);
+    record_custody_scan(root, [7]);
+    assert!(done.join("100.json").is_file());
+    assert!(!dir.join("100.json").exists());
+    let (pending, opened) = journal::survey_read_count(|| unfinished(root, 7).unwrap());
+    assert_eq!(opened, 1);
+    assert!(matches!(pending.as_slice(), [one] if one.lease == open));
+    assert!(matches!(
+        settled_input(root, 7, id(100)).unwrap(),
+        Some(SettledInput::Reported)
+    ));
+    assert!(
+        finish_recorded(root, &f.gate, epoch, &plan, &wire, &Delivery, &Settled)
+            .await
+            .unwrap()
+    );
+    assert_eq!(contents(&wire), before);
+}
+
+#[tokio::test]
+async fn a_reply_archived_during_a_screen_scan_is_still_seen() {
+    use crate::services::tui_o::store::agy_delivery as journal;
+    let f = Fixture::new();
+    let root = f.root.path();
+    let epoch = f.gate.current().epoch().unwrap();
+    let wire = Wire::default();
+    let plan = Plan::sealed_answer_for_test(root, f.lease, Uuid::new_v4(), "reply");
+    let open = journal::active(root, 7).unwrap();
+    assert!(
+        finish_recorded(root, &f.gate, epoch, &plan, &wire, &Delivery, &Settled)
+            .await
+            .unwrap()
+    );
+    let states = journal::with_history(open, root, 7, &mut Default::default()).unwrap();
+    assert!(states.iter().any(|state| state.lease() == f.lease));
+}
+
+#[tokio::test]
+async fn a_rollback_duplicate_does_not_stop_the_remaining_archive_scan() {
+    let f = Fixture::new();
+    let root = f.root.path();
+    let epoch = f.gate.current().epoch().unwrap();
+    let wire = Wire::default();
+    let dir = root.join("o_store/7/agy-delivery/antigravity");
+    for message in [100, 101, 102] {
+        let lease = turn_lease(7, message);
+        let plan = Plan::sealed_answer_for_test(root, lease, Uuid::new_v4(), "reply");
+        let done = finish_recorded(root, &f.gate, epoch, &plan, &wire, &Delivery, &Settled);
+        assert!(done.await.unwrap());
+    }
+    let name = |message: u64| format!("{message}.json");
+    std::fs::copy(dir.join("done").join(name(100)), dir.join(name(100))).unwrap();
+    for message in [101, 102] {
+        std::fs::rename(
+            dir.join("done").join(name(message)),
+            dir.join(name(message)),
+        )
+        .unwrap();
+    }
+    record_custody_scan(root, [7]);
+    assert!(recovery::idle_scan_complete(root));
+    assert!(dir.join(name(100)).is_file());
+    for message in [100, 101, 102] {
+        assert!(dir.join("done").join(name(message)).is_file());
+        assert_eq!(
+            settled_input(root, 7, id(message)).unwrap(),
+            Some(SettledInput::Reported)
+        );
+    }
+    assert!(!dir.join(name(101)).exists() && !dir.join(name(102)).exists());
+}
+
+#[tokio::test]
 async fn empty_recorded_reply_runs_owner_settlement_once_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::services::chat::{
@@ -4851,6 +4966,8 @@ fn o_writer_chunks_keep_utf8_ranges_and_every_original_byte() {
     .unwrap_or_else(|error| panic!("seed=8803 {error}"));
 }
 
+pub(crate) use pending::agy_screen_takes_people;
+
 mod pending {
     use super::super::producer::{available, launch_bound, lookup};
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
@@ -5810,6 +5927,7 @@ IFS= read -r stop
     }
 
     mod prepared_tests;
+    pub(crate) use prepared_tests::agy_screen_takes_people;
 }
 
 mod thinking_translation;

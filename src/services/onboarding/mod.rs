@@ -2546,7 +2546,7 @@ mod role_map_retirement_tests {
             config.cluster.instance_id = (name != "unassigned").then(|| "node-a".into());
             body.engine = matches!(name, "hc" | "rex").then(|| name.into());
             if body.engine.is_some() {
-                use_core_binary_for_test(root.path().join(name), "/bin/true".into());
+                use_core_binary_for_test(root.path().join(name), "/usr/bin/true".into());
             }
             crate::config::save_to_path(&path, &config).unwrap();
             write_agentdesk_config(root.path(), &body, "antigravity", &channels).unwrap();

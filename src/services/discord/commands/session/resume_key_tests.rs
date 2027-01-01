@@ -45,7 +45,8 @@ fn resume_without_a_channel_name_does_not_blame_the_workspace() {
         let [reply] = replies.as_slice() else {
             panic!("one reply: {replies:?}");
         };
-        assert!(reply.contains("session_key"), "{reply}");
+        assert!(reply.contains("이어 갈 대화"), "{reply}");
+        assert!(!reply.contains("session_key"), "{reply}");
         assert!(!reply.contains("workspace"), "{reply}");
     });
 }

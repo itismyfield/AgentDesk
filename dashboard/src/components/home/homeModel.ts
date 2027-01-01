@@ -16,7 +16,7 @@ import type { PersonaState } from "../AgentPersona";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import { coerceTimestampMs } from "../agent-manager/kanban-utils";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider, type RLProvider } from "../dashboard/MiniRateLimitBarModel";
-import { formatClock, parseTime } from "../dashboard/routineModel";
+import { formatClock, isRoutineOverdue, parseTime } from "../dashboard/routineModel";
 import { decisionPath, isTestDecision } from "../decisions/decisionModel";
 import type { WaitingItem } from "../projects/projectQueries";
 import { PROJECTS_PATH, countsLine, isOpenProject, itemState, needsAttention, progressOf, projectPath, projectState, waitingLine, waitingPath } from "../projects/projectView";
@@ -265,7 +265,8 @@ const TOOL_WORDS: Record<AgentMonitorStepKind, [string, string]> = {
 
 function doingNow(turn: HomeTurn, tr: Tr): Pick<MonitorView, "kind" | "label"> {
   if (!turn.current_tool_line) return { kind: "think", label: tr(...TOOL_WORDS.think) };
-  const tool = turn.tool_events?.filter((event) => event.kind === "tool").at(-1)?.tool_name ?? "";
+  const tools = turn.tool_events?.filter((event) => event.kind === "tool");
+  const tool = tools?.filter((event) => event.status === "running").at(-1)?.tool_name ?? tools?.at(-1)?.tool_name ?? turn.current_tool_line;
   const kind = TOOL_KINDS.find(([pattern]) => pattern.test(tool))?.[1];
   return kind ? { kind, label: tr(...TOOL_WORDS[kind]) } : { kind: "think", label: tr("도구 쓰는 중", "Using a tool") };
 }
@@ -321,8 +322,10 @@ export function monitorView(turn: HomeTurn | undefined, entry: HomeAgent, tr: Tr
   }
   if (turn.status === "idle") return null;
   const updated = coerceTimestampMs(turn.updated_at);
-  const started = updated === null ? null : coerceTimestampMs(turn.started_at);
-  const plausible = started !== null && updated !== null && started <= updated + CLOCK_AHEAD_MS && now - started <= CLOCK_MAX_MS;
+  const turnStart = coerceTimestampMs(turn.started_at);
+  const running = turn.tool_events?.some((event) => event.status === "running");
+  const started = turn.current_tool_line && running && updated !== null && turnStart !== null && updated >= turnStart ? updated : turnStart;
+  const plausible = started !== null && started <= now + CLOCK_AHEAD_MS && (updated === null || started <= updated + CLOCK_AHEAD_MS) && now - started <= CLOCK_MAX_MS;
   const steps = mapTurnSteps(turn);
   const loop = detectTurnLoop(stepsFromLiveTurnEvents(turn.tool_events));
   return {
@@ -440,7 +443,10 @@ function formatTodoIssueTitle(rawTitle: string, issueNumber?: string | number | 
   return clean ? `#${issue} ${clean}` : `#${issue}`;
 }
 
-export function buildTodoItems({ decisions, waiting, tr, isKo }: {
+export const routinePath = (id: string) => "/routines?id=" + encodeURIComponent(id);
+
+export function buildTodoItems({ decisions, waiting, routines, tr, isKo }: {
+  routines?: readonly RoutineRecord[] | null;
   decisions?: ReadonlyArray<Pick<Decision, "request_id" | "title" | "created_at" | "agent_id">> | null;
   waiting?: ReadonlyArray<WaitingItem>;
   tr: Tr;
@@ -478,6 +484,13 @@ export function buildTodoItems({ decisions, waiting, tr, isKo }: {
       to: waitingPath(project.id, item),
       agentId: item.agent?.id ?? null,
     });
+  }
+  const seen = new Set<string>();
+  for (const routine of Array.isArray(routines) ? routines : []) {
+    if (seen.has(routine.id) || routine.status !== "enabled" || !["failed", "interrupted"].includes(routine.last_run?.status ?? "")) continue;
+    seen.add(routine.id);
+    items.push({ key: "routine:" + routine.id, kind: "attention", tone: "err", chip: tr("예약 실패", "Failed routine"),
+      title: plainLine(routine.name), detail: ago(routine.last_run_at) ?? "", to: routinePath(routine.id), agentId: routine.agent_id ?? null });
   }
   return items;
 }
@@ -783,6 +796,7 @@ export interface RoutineRow {
   chip: string;
   tone: HomeTone;
   finished: boolean;
+  reason?: string;
 }
 
 function sameLocalDay(left: number, right: number): boolean {
@@ -808,7 +822,9 @@ export function buildTodayRoutines(routines: RoutineRecord[], now: number, tr: T
       rows.push({ ...base, at: runAt, chip, tone, finished: true });
     }
     const due = parseTime(routine.next_due_at);
-    if (routine.status === "enabled" && due !== null && due >= now && sameLocalDay(due, now)) {
+    if (due !== null && isRoutineOverdue(routine, now)) {
+      rows.push({ key: `${routine.id}:due`, routine, at: due, chip: tr("밀림", "Overdue"), tone: "warn", finished: false, reason: routine.overdue_reason ?? tr("예약이 시작되기를 기다려요.", "Waiting for the schedule to start.") });
+    } else if (routine.status === "enabled" && due !== null && due >= now && sameLocalDay(due, now)) {
       rows.push({ key: `${routine.id}:due`, routine, at: due, chip: tr("예정", "Scheduled"), tone: "neutral", finished: false });
     }
   }

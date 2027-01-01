@@ -132,7 +132,6 @@ pub(crate) async fn run(
         pg_pool.clone().map(Arc::new),
         cluster_runtime,
     );
-    #[cfg(unix)]
     {
         worker_registry.transcript_context = || {
             if crate::config::test_instance::requested() {

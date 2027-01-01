@@ -128,9 +128,9 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
   writer-protection/aggregate pair, the nextest jobs (`rust_build`,
   `rust_tests`, `test_evidence`) and the `required_contexts` judge. The judge is
   one native job, `CI required`, the only branch-protection check. On every PR
-  event except a label other than `ci-retest` it runs under `always()`, so a failed
-  or cancelled need fails it instead of skipping it. An ignored label skips it under
-  the name `CI required (label ignored)`, because a skipped `CI required` would satisfy
+  event except a draft and a label other than `ci-retest` it runs under `always()`, so a failed
+  or cancelled need fails it instead of skipping it. A draft or an ignored label skips it under
+  the name `CI required (not run)`, because a skipped `CI required` would satisfy
   branch protection. Its judge step runs
   `scripts/ci/nextest_required.py required-gate` over `toJSON(needs)`; each of
   the contexts (`Fake Discord E2E`, `Lint`, `Script checks`, ...) is a sub-verdict printed with
@@ -153,13 +153,14 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
   The wiring table below is the single statement of the recursive `needs`
   closure of the judge and of each member's `needs` and job-level `if`;
   `scripts/ci/sync-required-gate-wiring.py` writes it from `ci-pr.yml`.
-  `scripts_*` stands for every non-cargo script shard. Every member must
-  exist and omit `continue-on-error`. Changes to the closure require review.
+  `scripts_*` stands for every other script shard with the same `needs` and
+  job-level `if` as `scripts`; a shard that differs has its own row. Every member
+  must exist and omit `continue-on-error`. Changes to the closure require review.
   <!-- required-gate-wiring -->
   | job | needs | job-level `if` |
   |---|---|---|
   | `base_compare` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
-  | `changes` | none | `${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
+  | `changes` | none | `${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') && !(github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'stitch/')) }}` |
   | `check_fast_cross_os` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
   | `check_fast_cross_os_targets` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
   | `dashboard` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}` |
@@ -167,12 +168,13 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
   | `lint` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
   | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}` |
-  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
+  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `scripts_windows`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() && !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
   | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
   | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
   | `rust_tests` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
   | `scripts_*` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
+  | `scripts_windows` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' && needs.changes.outputs.rust_compile == 'true' }}` |
   | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.result != 'skipped' }}` |
   <!-- /required-gate-wiring -->
 
@@ -469,6 +471,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/server/routes/desktop_handoff/driver.rs`
 - `src/server/routes/desktop_handoff/mod.rs`
 - `src/services/agents/delegation.rs`
+- `src/services/agy_acp/relay/mod.rs`
 - `src/services/agy_acp/relay/output.rs`
 - `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
@@ -492,6 +495,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/onboarding/mod.rs`
 - `src/services/project_engine/agent.rs`
 - `src/services/project_engine/planner.rs`
+- `src/services/routines/requests.rs`
 - `src/services/session_host/registry.rs`
 - `src/services/tui_o/store/agy_delivery.rs`
 - `src/services/tui_o/store/ledger.rs`

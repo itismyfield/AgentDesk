@@ -11,7 +11,7 @@ pub mod output;
 mod steering;
 mod transport;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 #[cfg(unix)]
@@ -79,13 +79,14 @@ struct State {
     on_tool_result: ToolResultObserver,
     header: Header,
     runtime_root: PathBuf,
+    workspace: PathBuf,
     log: Journal,
     seat: watch::Sender<u64>,
     steering: bool,
     progress: watch::Sender<Progress>,
     causes: HashSet<u64>,
     accepted: HashSet<String>,
-    upload_reads: HashSet<String>,
+    upload_reads: HashMap<String, bool>,
     streaming: Option<[Value; 3]>,
     stdout_closed: bool,
     input_failed: bool,
@@ -95,13 +96,14 @@ struct State {
 
 fn capture_images(
     root: &Path,
+    workspace: &Path,
     channel: u64,
     update: &Value,
-    upload_reads: &mut HashSet<String>,
+    upload_reads: &mut HashMap<String, bool>,
 ) -> Value {
     use super::protocol::ToolCall;
     use crate::services::image_format::{
-        MAX_IMAGE_BYTES, check_bytes, encoded_fits, is_user_upload,
+        MAX_IMAGE_BYTES, check_bytes, encoded_fits, is_private_image, is_user_upload,
     };
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::json;
@@ -112,14 +114,24 @@ fn capture_images(
         return Value::Null;
     }
     let locations = || update["locations"].as_array().into_iter().flatten();
-    if locations().any(|location| {
-        location["path"]
-            .as_str()
-            .is_some_and(|path| is_user_upload(root, channel, Path::new(path)))
-    }) {
-        upload_reads.insert(call.id.to_owned());
+    let located = || {
+        locations()
+            .filter_map(|location| location["path"].as_str())
+            .map(Path::new)
+    };
+    let private = located()
+        .chain(
+            ["file_path", "path"]
+                .into_iter()
+                .filter_map(|key| call.raw_input.get(key)?.as_str())
+                .map(Path::new)
+                .filter(|path| path.is_absolute() || call.kind == Some("read")),
+        )
+        .any(|path| is_private_image(root, &workspace.join(path)));
+    if private || located().any(|path| is_user_upload(root, channel, path)) {
+        *upload_reads.entry(call.id.to_owned()).or_default() |= private;
     }
-    if call.status != Some("completed") {
+    if call.status != Some("completed") || upload_reads.get(call.id) == Some(&true) {
         return Value::Null;
     }
     let inline = |part: &Value| {
@@ -133,16 +145,23 @@ fn capture_images(
     };
     let parts = update["content"]
         .as_array()
-        .filter(|_| !upload_reads.contains(call.id));
+        .filter(|_| !upload_reads.contains_key(call.id));
     let capture = |location: &Value| {
-        let path = std::path::Path::new(location["path"].as_str()?);
-        if !path.is_absolute() || is_user_upload(root, channel, path) {
+        let path = Path::new(location["path"].as_str()?);
+        if !path.is_absolute() {
+            return None;
+        }
+        let path = path.canonicalize().ok()?;
+        if is_private_image(root, &path) || is_user_upload(root, channel, &path) {
             return None;
         }
         let mut options = std::fs::File::options();
         options.read(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            libc::O_NONBLOCK | libc::O_NOFOLLOW,
+        );
         let mut file = options.open(path).ok()?;
         let meta = file.metadata().ok()?;
         if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES as u64 {
@@ -254,6 +273,7 @@ impl State {
         {
             *tool_images = capture_images(
                 &self.runtime_root,
+                &self.workspace,
                 self.header.destination,
                 &frame["params"]["update"],
                 &mut self.upload_reads,
@@ -569,13 +589,14 @@ impl Relay {
             on_tool_result: |_, _| {},
             header: header.clone(),
             runtime_root: dir.ancestors().nth(3).unwrap_or(dir).to_path_buf(),
+            workspace: PathBuf::new(),
             log,
             seat: watch::channel(0).0,
             steering: false,
             progress: notify,
             causes: HashSet::new(),
             accepted: HashSet::new(),
-            upload_reads: HashSet::new(),
+            upload_reads: HashMap::new(),
             streaming: None,
             stdout_closed: false,
             input_failed: false,
@@ -594,12 +615,19 @@ impl Relay {
         })
     }
 
-    pub(crate) fn observing(self, on_tool_result: ToolResultObserver) -> io::Result<Self> {
-        self.state
+    pub(crate) fn observing(
+        self,
+        on_tool_result: ToolResultObserver,
+        workspace: &Path,
+    ) -> io::Result<Self> {
+        let mut state = self
+            .state
             .0
             .lock()
-            .map_err(|_| invalid("relay state held"))?
-            .on_tool_result = on_tool_result;
+            .map_err(|_| invalid("relay state held"))?;
+        state.on_tool_result = on_tool_result;
+        state.workspace = workspace.to_path_buf();
+        drop(state);
         Ok(self)
     }
 

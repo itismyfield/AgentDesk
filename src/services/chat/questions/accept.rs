@@ -140,6 +140,7 @@ impl Row {
             return Err(Refused::Invalid);
         }
         match card.authorized(access, ask.channel, ask.user).await? {
+            true if card.overdue() => Err(Refused::Expired),
             true => Ok(index),
             false => Err(Refused::Unknown),
         }

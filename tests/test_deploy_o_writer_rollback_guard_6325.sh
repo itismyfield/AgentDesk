@@ -419,7 +419,7 @@ run_selection() {
         DEPLOY_BUILD_PROFILE=release bash -euo pipefail -c "$(declare -f _binary_build_flag \
         _external_artifact_would_skip_o_writer _resolve_default_release_binary _select_release_source _build_release_locally)
 _check_repo_remote_freshness() { :; }
-DEPLOY_RUN_STARTED=\$SECONDS
+DEPLOY_RUN_STARTED=\$SECONDS DEPLOY_LOCK_TIMEOUT_SECS=1
 _schema_order_peers() { :; }
 _peer_binary_platform() { return 1; }
 _select_peer_binary() { PEER_BINARY_ACCEPTED=0; }

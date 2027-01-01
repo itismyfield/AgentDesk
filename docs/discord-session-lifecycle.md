@@ -10,7 +10,7 @@ AgentDesk separates Discord session lifecycle actions into four categories:
 Current contract:
 
 - `/stop`, `!stop`, `/skill stop`, and turn-cancel APIs cancel the active turn.
-- Idle cleanup closes a session after `session_idle.close_minutes` (90 by default) without checking the terminal composer, so text typed there but not sent can be lost. The conversation is kept.
+- Idle cleanup closes a session after `session_idle.close_minutes` (30 by default, including structured connections) without checking the terminal composer, so text typed there but not sent can be lost. The conversation is kept.
 - Repeated lifecycle alerts are deduped in `message_outbox` by `(target, reason_code, session_key)` within a short TTL.
 
 ## Starting a conversation
@@ -153,9 +153,14 @@ for `Session paused` after a safety refusal. If the layout differs, AgentDesk di
 to the terminal and logs the mismatch without the screen text.
 `/model` stays `idle`. The limit menu was opened with `/rate-limit-options`
 on a signed-in session that had not reached a limit. The refusal menu was produced with a local
-stand-in for the API. In both, one digit closed the menu. A real limit or refusal has not been
-observed. Choosing `Edit prompt and retry` puts the prompt back in the terminal input box
-without sending it.
+stand-in for the API. In both, one digit closed the menu. A stand-in that returned a limit error
+produced the five-hour, weekly, Opus and Sonnet menus. Their second row was `Don’t continue automatically` or
+`Wait here, then continue automatically at` followed by the reset time, such as `6am` or `Jan 5, 9am`.
+Their third row, `Upgrade your plan`, appears as text.
+With a reset days away, the weekly and Sonnet menus opened on their own. With one three hours away,
+the five-hour and Opus limits showed a notice with the reset time and the menu opened with `/rate-limit-options`.
+A limit or refusal from the real service has not been observed. Choosing `Edit prompt and retry`
+puts the prompt back in the terminal input box without sending it.
 In the limit menu, only waiting for the reset, continuing or not continuing automatically, and
 switching models get buttons. Other rows appear as text because they can involve payment or an
 account request.
@@ -189,22 +194,32 @@ When Auto mode's command safety review asks for approval, that is a tool permiss
 Tool permissions cover commands (including dangerous deletions), file access, web and
 network access, and other tools. A batch or subagent can make its own request.
 
-| Prompt | Claude | Codex | agy | What, why and how to answer on the card |
-| --- | --- | --- | --- | --- |
-| Folder trust at startup | Trust or refuse for an identified folder | Trust or refuse for `startup/trust` | A notice card appears. Choose in the terminal because agy omits the folder and choices from its status. | Computer, folder and scope, risk from settings and hooks. Use Trust or Refuse only where available. If the folder is uncertain, check it in the terminal. |
-| Tool permission in screen mode | Allow once or refuse with a live permission hook, otherwise terminal | An authorized person can allow once or refuse a live hook request. Only refusal is available if the full command cannot be reviewed. Expiry denies once and closes the card. A status alone requires the terminal. | Terminal | Tool and target, reason if reported, then the available decisions. The agy relay posts a terminal notice for a screen-only wait. A status alone explains the missing controls and directs you to the terminal. |
-| Tool permission in official mode | Allow once or refuse | Allow once or refuse | Allow once or refuse | Tool description or tool name and target, reason when supplied, then the available buttons. |
-| Plan review or mode change | Permission buttons for a live hook or ACP request, otherwise terminal | Permission buttons for an ACP request, otherwise terminal | Permission buttons for an ACP request, otherwise terminal | Tool name and any supplied explanation, then permission controls for a pending request. Without them, use the terminal. |
-| Single choice in screen mode | Button for a live `AskUserQuestion` hook. Without the hook, a button for a matching terminal prompt | Button for a recorded synchronous or asynchronous question | Terminal | Question, numbered options and instructions to pick one to continue. If the options are missing, answer in the terminal. |
-| Multiple choices for one question in screen mode | Selection menu with a live hook, otherwise terminal | Terminal | Terminal | Question, numbered options and instructions to select all applicable answers. Without a live hook, answer in the terminal. |
-| Several questions in one request in screen mode | One card that asks each question in turn with a live hook, otherwise terminal | Terminal | Terminal | Question number, question, numbered options and a button or menu. AgentDesk sends all answers together after the last question. |
-| Enumerated questions in official mode | Cards for supported non-secret fields | Cards for supported non-secret fields | Cards for supported non-secret fields | Question and supported alternatives, then one button or a multiple-selection menu to continue. |
-| Free response or unsupported field types | Terminal in screen mode. Supported official forms accept written answers | Terminal in screen mode. Supported official forms accept written answers | Terminal in screen mode. The relay cancels unsupported ACP forms and posts a notice | When a status is available, the notice explains that the options could not be confirmed and directs you to the terminal. |
-| Initial setup, resume from summary, update or unidentified confirmation | Terminal | Terminal | Terminal | A reported setup or confirmation shows the available context and directs you to the terminal. Unreported screens have no card. |
-| Safeguard pause without a structured request | Numbered `Session paused` choices on Herdr Core | Numbered choices after a safety refusal on Herdr Core | No waiting menu found. The turn ends with an error | Pick one visible option for a recognized Claude or Codex menu. Otherwise only reported context is available and you check the safeguard in the terminal. |
-| Model switch without a structured request | First numbered `/model` menu on Herdr Core, including Default | Numbered model menu and recognized five-option reasoning menu on Herdr Core | `Switch Model` menu with two to nine models and an empty search field on Herdr Core | Pick one visible option. Other hosts, unrecognized menus and further reasoning options require the terminal. |
-| Usage limit with a choice of how to continue | Numbered choices on Herdr Core to wait, continue automatically or switch models, including the fallback picker | Numbered switch offer or limit increase request on Herdr Core | Terminal for the `Quota limit reached` and `Out of AI credits` menus | Pick one visible option for a recognized Claude or Codex menu. Otherwise check the limit and choose in the terminal unless a structured question supplies buttons. |
-| Sign-in, password, account consent, payment or upgrade | Use the provider directly | Use the provider directly | Use the provider directly | Sign-in notices direct you to the provider for account verification. Cards never collect credentials or payment details. |
+| Prompt | Claude | Codex | agy | What, why and how to answer on the card | Buttons for every waiting prompt? |
+| --- | --- | --- | --- | --- | --- |
+| Folder trust at startup | Trust or refuse for an identified folder | Trust or refuse for `startup/trust` | A notice card appears. Choose in the terminal because agy omits the folder and choices from its status. | Computer, folder and scope, risk from settings and hooks. Use Trust or Refuse only where available. If the folder is uncertain, check it in the terminal. | No. agy, and any folder that cannot be identified |
+| Tool permission in screen mode | Allow once or refuse with a live permission hook, otherwise terminal | An authorized person can allow once or refuse a live hook request. Only refusal is available if the full command cannot be reviewed. Expiry denies once and closes the card. A status alone requires the terminal. | Terminal | Tool and target, reason if reported, then the available decisions. The agy relay posts a terminal notice for a screen-only wait. A status alone explains the missing controls and directs you to the terminal. | No. agy, and Claude or Codex without a live hook |
+| Tool permission in official mode | Allow once or refuse | Allow once or refuse | Allow once or refuse | Tool description or tool name and target, reason when supplied, then the available buttons. | Yes |
+| Plan review or mode change | Permission buttons for a live hook or ACP request, otherwise terminal | Permission buttons for an ACP request, otherwise terminal | Permission buttons for an ACP request, otherwise terminal | Tool name and any supplied explanation, then permission controls for a pending request. Without them, use the terminal. | No. Screen mode without a live request |
+| Single choice in screen mode | Button for a live `AskUserQuestion` hook. Without the hook, a button for a matching terminal prompt | Button for a recorded synchronous or asynchronous question | Terminal | Question, numbered options and instructions to pick one to continue. If the options are missing, answer in the terminal. | No. agy, and Claude without a hook or matching prompt |
+| Multiple choices for one question in screen mode | Selection menu with a live hook, otherwise terminal | Terminal | Terminal | Question, numbered options and instructions to select all applicable answers. Without a live hook, answer in the terminal. | No. Codex and agy, and Claude without a live hook |
+| Several questions in one request in screen mode | One card that asks each question in turn with a live hook, otherwise terminal | Terminal | Terminal | Question number, question, numbered options and a button or menu. AgentDesk sends all answers together after the last question. | No. Codex and agy, and Claude without a live hook |
+| Enumerated questions in official mode | Cards for supported non-secret fields | Cards for supported non-secret fields | Cards for supported non-secret fields | Question and supported alternatives, then one button or a multiple-selection menu to continue. | Yes |
+| Free response or unsupported field types | Terminal in screen mode. Supported official forms accept written answers | Terminal in screen mode. Supported official forms accept written answers | Terminal in screen mode. The relay cancels unsupported ACP forms and posts a notice | When a status is available, the notice explains that the options could not be confirmed and directs you to the terminal. | No. Screen mode, and unsupported forms |
+| Initial setup, resume from summary, update or unidentified confirmation | Terminal | Terminal | Terminal | A reported setup or confirmation shows the available context and directs you to the terminal. Unreported screens have no card. | No. All three |
+| Safeguard pause without a structured request | Numbered `Session paused` choices on Herdr Core | Numbered choices after a safety refusal on Herdr Core | No waiting menu found. The turn ends with an error | Pick one visible option for a recognized Claude or Codex menu. Otherwise only reported context is available and you check the safeguard in the terminal. | No. Other hosts and unrecognized menus |
+| Model switch without a structured request | First numbered `/model` menu on Herdr Core, including Default | Numbered model menu and recognized five-option reasoning menu on Herdr Core | `Switch Model` menu with two to nine models and an empty search field on Herdr Core | Pick one visible option. Other hosts, unrecognized menus and further reasoning options require the terminal. | No. Other hosts, unrecognized menus and further reasoning options |
+| Usage limit with a choice of how to continue | Numbered choices on Herdr Core to wait, continue automatically or switch models, including the fallback picker | Numbered switch offer or limit increase request on Herdr Core | Terminal for the `Quota limit reached` and `Out of AI credits` menus | Pick one visible option for a recognized Claude or Codex menu. Otherwise check the limit and choose in the terminal unless a structured question supplies buttons. | No. agy menus and other hosts. Rows that involve payment or an account are an allowed exception |
+| Sign-in, password, account consent, payment or upgrade | Use the provider directly | Use the provider directly | Use the provider directly | Sign-in notices direct you to the provider for account verification. Cards never collect credentials or payment details. | Allowed exception |
+| Extra permission for one turn in official mode | Not observed | Allow or refuse | Not observed | The full scope, then the decisions. Only refusal is available if the card cannot show the whole scope. | Yes |
+| Tool server approval to run a tool in official mode | Not observed | Allow or refuse | Not observed | Tool server and tool, then the available decisions. | Yes where observed |
+| Tool server link in official mode | Buttons | Buttons | Not observed | Server name and full address. You open the link yourself. Only refusal is available if the address had to be masked. | Yes where observed |
+| Question with a time limit in official mode | Not observed | Buttons | Not observed | Question and choices. An answer after the deadline is not delivered. | Yes |
+| Retry with another model after a refusal in official mode | Buttons | Not observed | Not observed | The model stays the same unless you choose. | Yes |
+| `openai/form` request in official mode | Not observed | Not delivered, because the adapter does not support it | Not observed | No card. | No. Codex |
+| Usage limit or safeguard stop in official mode | No waiting prompt. The turn ends with a notice | No waiting prompt. The turn ends with a notice | No waiting prompt after a safeguard stop. Limit menus have not been observed | Read the notice and send a new message. | Nothing waits |
+
+The last column checks each row against the goal that only sign-in, passwords and payment lack
+buttons. The rows marked No do not meet it yet.
 
 Permission cards can offer refusal alone if AgentDesk cannot identify a unique one-time
 approval or show the full command. Some plan exits proceed automatically, as described

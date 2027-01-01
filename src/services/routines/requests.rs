@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Days, Duration, NaiveDate, NaiveTime, Utc};
+use futures::future::BoxFuture;
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -58,6 +59,7 @@ pub struct AttachRoutineBody {
     pub wake_on_check: Option<bool>,
     pub one_shot: Option<bool>,
     pub expires_at: Option<DateTime<Utc>>,
+    pub origin_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -280,6 +282,9 @@ pub struct RoutineListItem {
     execution: Option<ExecutionProjection>,
     #[cfg_attr(feature = "dashboard-ts", ts(inline))]
     last_run: Option<RoutineRunSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    overdue_reason: Option<String>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -336,6 +341,11 @@ impl<'a> Routines<'a> {
         agent_id: Option<&str>,
         status: Option<&str>,
         caller: RoutineRequester,
+        explain: impl for<'e> Fn(
+            Option<&'e str>,
+            Option<&'e str>,
+            &'e ProviderChoice,
+        ) -> BoxFuture<'e, &'static str>,
     ) -> RequestResult<Vec<RoutineListItem>> {
         let routines = self.store.list_routines(agent_id, status, caller).await?;
         let ids: Vec<String> = routines.iter().map(|routine| routine.id.clone()).collect();
@@ -348,14 +358,52 @@ impl<'a> Routines<'a> {
             .collect();
         let mut executions = self.store.load_execution_definitions(&ids).await?;
         let loader = self.shared_scripts();
-        Ok(routines
-            .into_iter()
-            .map(|routine| RoutineListItem {
-                last_run: last_runs.remove(&routine.id),
-                execution: executions.remove(&routine.id).map(|row| row.projection()),
+        let threshold = Utc::now() - Duration::minutes(1);
+        let mut items = Vec::with_capacity(routines.len());
+        let default_choice = ProviderChoice::default();
+        let mut reasons = HashMap::new();
+        for routine in routines {
+            let execution = executions.remove(&routine.id);
+            let last_run = last_runs.remove(&routine.id);
+            let overdue_reason = if routine.status == "enabled"
+                && routine.next_due_at.is_some_and(|due| due < threshold)
+                && routine.in_flight_run_id.is_none()
+                && !last_run.as_ref().is_some_and(|run| run.status == "running")
+            {
+                let choice = execution
+                    .as_ref()
+                    .map_or(&default_choice, |row| &row.choice);
+                let key = (
+                    routine.agent_id.clone(),
+                    routine.execution_mode.clone(),
+                    choice.provider.clone(),
+                    choice.model.clone(),
+                );
+                let reason = match reasons.get(&key) {
+                    Some(reason) => *reason,
+                    None => {
+                        let reason = explain(
+                            routine.agent_id.as_deref(),
+                            routine.execution_mode.as_deref(),
+                            choice,
+                        )
+                        .await;
+                        reasons.insert(key, reason);
+                        reason
+                    }
+                };
+                Some(reason.to_owned())
+            } else {
+                None
+            };
+            items.push(RoutineListItem {
+                last_run,
+                overdue_reason,
+                execution: execution.map(|row| row.projection()),
                 routine: self.public_record(loader.as_ref(), routine),
-            })
-            .collect())
+            });
+        }
+        Ok(items)
     }
 
     pub async fn view(&self, routine: RoutineRecord) -> RequestResult<Value> {
@@ -544,6 +592,12 @@ impl<'a> Routines<'a> {
     ) -> Result<(RoutineRecord, Option<String>, Value), AttachRequestError<E>> {
         validate_post_prompt(body.post_prompt)?;
         let prompt = body.prompt.take();
+        let origin_id = body.origin_id.take().map(|origin| origin.trim().to_owned());
+        if let Some(origin) = &origin_id
+            && (prompt.is_none() || origin.is_empty() || origin.len() > 128)
+        {
+            return Err(invalid("origin_id requires prompt and 1 to 128 bytes").into());
+        }
         let mut choice = ProviderChoice {
             provider: body.provider.take(),
             model: None,
@@ -704,6 +758,7 @@ impl<'a> Routines<'a> {
         let name = body.name.unwrap_or_else(|| fallback_name(name));
         let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
         let token_hash = token.as_deref().map(hook_token_hash);
+        let asked = (agent_id.clone(), body.source_message_url.clone());
         let routine = self
             .store
             .attach_routine_with_choice(
@@ -735,10 +790,17 @@ impl<'a> Routines<'a> {
                     wake_on_check,
                     one_shot,
                     expires_at: body.expires_at,
+                    origin_id,
                 },
             )
             .await
             .map_err(definition_failure)?;
+        if (&routine.agent_id, &routine.source_message_url) != (&asked.0, &asked.1) {
+            return Err(RoutineRequestError::Conflict(
+                "origin_id belongs to another routine".into(),
+            )
+            .into());
+        }
         Ok((routine, token, first_check))
     }
 

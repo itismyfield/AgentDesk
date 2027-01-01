@@ -104,6 +104,11 @@ describe("home to-dos", () => {
       { project, item: projectItemFixture({ id: "d", waiting: { reason: "agent_question", text: "담당 에이전트: ada", decision_request_id: null } }) },
     ];
     waiting[3].item.issue = { repo: "o/r", number: 812, url: "https://github.com/o/r/issues/812", title: null, state: null };
+    const routine = { id: "timer", name: "Timer", status: "enabled", last_run: { status: "failed" } } as RoutineRecord;
+    expect(buildTodoItems({ routines: [routine, routine], tr, isKo: true }).map((row) => row.to)).toEqual(["/routines?id=timer"]);
+    for (const updated of [{ ...routine, status: "paused" }, { ...routine, last_run: { ...routine.last_run, status: "succeeded" } }]) {
+      expect(buildTodoItems({ routines: [updated as RoutineRecord], tr, isKo: true })).toEqual([]);
+    }
     const items = buildTodoItems({ decisions, waiting, tr, isKo: true });
     expect(items.map((item) => [item.chip, item.to])).toEqual([
       ["결정", "/decisions?id=d-1"], ["확인 기다림", "/decisions?id=d-2"], ["보류 중", "/projects?id=p1&item=c"],
@@ -221,6 +226,20 @@ describe("home routines and usage", () => {
     ], now, tr);
     expect(rows.map((row) => [row.key, row.chip, row.finished])).toEqual([
       ["brief:run", "보냄", true], ["twice:run", "끝남", true], ["twice:due", "예정", false], ["late:due", "예정", false],
+    ]);
+  });
+
+  it("shows overdue schedules from previous days with the reason but not active or paused runs", () => {
+    const now = Date.UTC(2026, 10, 20, 12);
+    const old = new Date(now - 2 * 86_400_000).toISOString();
+    const reason = "맡은 컴퓨터가 꺼져 있어요. 켜지면 실행돼요.";
+    const row = (id: string, extra: Partial<RoutineRecord>) => ({ id, status: "enabled", next_due_at: old, overdue_reason: reason, ...extra }) as RoutineRecord;
+    const rows = buildTodayRoutines([
+      row("offline", {}), row("running", { in_flight_run_id: "run" }), row("paused", { status: "paused" }),
+      row("grace", { next_due_at: new Date(now - 60_000).toISOString() }),
+    ], now, tr);
+    expect(rows.filter(item => item.chip === "밀림").map(item => [item.key, item.reason, item.at])).toEqual([
+      ["offline:due", reason, Date.parse(old)],
     ]);
   });
 

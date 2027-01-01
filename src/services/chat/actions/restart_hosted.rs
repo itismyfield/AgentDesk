@@ -110,6 +110,7 @@ where
     let (result, finished) = tokio::sync::oneshot::channel();
     let outcome = switch.as_ref().map(|switch| switch.outcome.clone());
     let switching = subject(&switch);
+    let resumed = Arc::clone(&shared);
     tokio::spawn(async move {
         let request = Request {
             shared,
@@ -134,6 +135,9 @@ where
         };
         report(&provider, channel, (command, &requester, &host), ended);
         if let Some(outcome) = outcome {
+            if outcome.succeeded() {
+                resumed.resume_after_settings(channel).await;
+            }
             let _cleared = order(channel.get()).await;
             let inputs = list_waiting_inputs(&mailbox).await;
             let waiting = inputs.is_ok_and(|inputs| inputs.iter().any(|it| !it.retained()));

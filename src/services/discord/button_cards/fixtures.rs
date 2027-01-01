@@ -189,6 +189,18 @@ pub async fn discord_press(
 }
 
 #[cfg(unix)]
+pub fn permission_prompt(command: &str) -> Value {
+    use crate::services::chat::questions::prompt::{Answer, Prompt};
+    let mut prompt = Prompt {
+        title: "Claude 권한 요청".into(),
+        choices: vec![Answer::AllowOnce, Answer::Deny],
+        ..Default::default()
+    };
+    prompt.show_permission("작업 폴더 · /work\n".into(), command.into());
+    json!(prompt)
+}
+
+#[cfg(unix)]
 pub async fn choose(
     shared: &Arc<SharedData>,
     custom_id: &str,

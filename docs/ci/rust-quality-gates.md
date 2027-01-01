@@ -128,7 +128,7 @@ run `--bins --test '*'` and the `ClaudeBinary` compile-fail doctests in
 compare, plan, preflight, record and audit the non-PG lib tests selected by
 `scripts/ci/pg_test_classifier.py` on one worker. Both the macOS and Windows
 jobs run the non-lib targets with `cargo test` and the non-Postgres skips.
-Nightly macOS library tests run in a per-crate matrix, with two hosted jobs at most.
+Nightly macOS library tests run in a per-crate matrix, one hosted job at a time.
 
 The macOS-only `hosted_loaded_image_macos_` tests run by exact name in `full_macos`.
 `scripts/ci/hosted_loaded_image_macos_ids.txt` lists them and a static test pins it

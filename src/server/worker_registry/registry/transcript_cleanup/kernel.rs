@@ -1,9 +1,15 @@
 use adk_runtime::services::agy_acp::relay;
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::{CString, OsStr};
-use std::fs::{self, File, Metadata, OpenOptions};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::ffi::OsStr;
+#[cfg(unix)]
+use std::fs::OpenOptions;
+use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, Read};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
+#[cfg(unix)]
 use std::os::unix::{
     ffi::OsStrExt,
     fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
@@ -38,6 +44,14 @@ fn invalid() -> io::Error {
 
 fn read_optional(path: &Path) -> io::Result<Option<Metadata>> {
     match fs::symlink_metadata(path) {
+        #[cfg(windows)]
+        Ok(meta)
+            if std::os::windows::fs::MetadataExt::file_attributes(&meta)
+                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                != 0 =>
+        {
+            Err(invalid())
+        }
         Ok(meta) if meta.file_type().is_symlink() => Err(invalid()),
         Ok(meta) => Ok(Some(meta)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -100,6 +114,41 @@ struct Stamp {
 }
 
 impl Stamp {
+    fn at(_path: &Path, meta: &Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        return Self::new(meta);
+        #[cfg(windows)]
+        {
+            let _ = meta;
+            let file = crate::services::platform::windows_file_stat::transcript_handle(
+                _path, false, false,
+            )?;
+            Self::windows(&file)
+        }
+    }
+
+    #[cfg(windows)]
+    fn windows(file: &File) -> io::Result<Self> {
+        use crate::services::platform::windows_file_stat as stat;
+        use std::os::windows::fs::MetadataExt;
+        let meta = stat::file(file)?;
+        if meta.identity.1 == 0 || (!meta.is_file() && !meta.is_dir()) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            identity: meta.identity,
+            modified: meta.modified()?,
+            changed: (meta.creation_time() as i64, meta.last_write_time() as i64),
+            links: meta.links,
+            owner: u32::from(stat::transcript_owned(file)),
+            mode: meta.file_attributes(),
+            len: meta.len(),
+            dir: meta.is_dir(),
+            socket: false,
+        })
+    }
+
+    #[cfg(unix)]
     fn new(meta: &Metadata) -> io::Result<Self> {
         if meta.ino() == 0 || !(meta.is_dir() || meta.is_file() || meta.file_type().is_socket()) {
             return Err(invalid());
@@ -117,6 +166,12 @@ impl Stamp {
         })
     }
 
+    #[cfg(windows)]
+    fn owned(&self) -> bool {
+        self.owner != 0
+    }
+
+    #[cfg(unix)]
     fn owned(&self) -> bool {
         // SAFETY: geteuid has no arguments or memory preconditions.
         self.owner == unsafe { libc::geteuid() } && self.mode & 0o002 == 0
@@ -162,10 +217,10 @@ fn snapshot(
             return Err(invalid());
         }
         let meta = read_optional(&next)?.ok_or_else(invalid)?;
-        if !old(&meta, now)? || (!agy && meta.nlink() != 1) {
+        let stamp = Stamp::at(&next, &meta)?;
+        if !old(&meta, now)? || (!stamp.dir && (!agy || cfg!(windows)) && stamp.links != 1) {
             return Err(invalid());
         }
-        let stamp = Stamp::new(&meta)?;
         if stamp.socket
             && !(relay
                 && next == path.join("relay").join(relay::SOCKET)
@@ -207,7 +262,7 @@ fn candidates(
 ) -> io::Result<Vec<Candidate>> {
     let mut found = Vec::new();
     let home_meta = read_optional(home)?.ok_or_else(invalid)?;
-    if !home_meta.is_dir() || !Stamp::new(&home_meta)?.owned() {
+    if !home_meta.is_dir() || !Stamp::at(home, &home_meta)?.owned() {
         return Err(invalid());
     }
     for ancestor in home.ancestors().skip(1) {
@@ -260,7 +315,10 @@ fn candidates(
                             continue;
                         }
                         let kind = entry.file_type()?;
-                        if kind.is_dir() {
+                        if kind.is_dir()
+                            && read_optional(&entry.path())
+                                .is_ok_and(|m| m.is_some_and(|m| m.is_dir()))
+                        {
                             stack.push((entry.path(), depth + 1));
                         } else if kind.is_file()
                             && let Some(id) = codex_id(name)
@@ -346,7 +404,7 @@ fn ancestor_ids(path: &Path, home: &Path) -> io::Result<Vec<(PathBuf, (u64, u64)
             let meta = read_optional(ancestor)?
                 .filter(Metadata::is_dir)
                 .ok_or_else(invalid)?;
-            let stamp = Stamp::new(&meta)?;
+            let stamp = Stamp::at(ancestor, &meta)?;
             if ancestor.starts_with(home) && !stamp.owned() {
                 return Err(invalid());
             }
@@ -355,6 +413,7 @@ fn ancestor_ids(path: &Path, home: &Path) -> io::Result<Vec<(PathBuf, (u64, u64)
         .collect()
 }
 
+#[cfg(unix)]
 fn child_name(name: &OsStr) -> io::Result<CString> {
     let mut parts = Path::new(name).components();
     if parts.next() != Some(Component::Normal(name)) || parts.next().is_some() {
@@ -363,6 +422,7 @@ fn child_name(name: &OsStr) -> io::Result<CString> {
     CString::new(name.as_bytes()).map_err(|_| invalid())
 }
 
+#[cfg(unix)]
 fn open_child(parent: &File, name: &CString, dir: bool) -> io::Result<File> {
     let flags = libc::O_RDONLY
         | libc::O_CLOEXEC
@@ -378,6 +438,7 @@ fn open_child(parent: &File, name: &CString, dir: bool) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+#[cfg(unix)]
 fn open_directory(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
@@ -385,6 +446,7 @@ fn open_directory(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+#[cfg(unix)]
 fn unlink_verified(
     path: &Path,
     home: &Path,
@@ -456,6 +518,59 @@ fn unlink_verified(
     Ok((links > 0).then_some(after))
 }
 
+#[cfg(windows)]
+fn open_directory(path: &Path) -> io::Result<File> {
+    crate::services::platform::windows_file_stat::transcript_handle(path, false, true)
+}
+
+#[cfg(windows)]
+fn unlink_verified(
+    path: &Path,
+    home: &Path,
+    before: &Stamp,
+    expected: &[(PathBuf, (u64, u64))],
+    verify: impl FnOnce(Option<&File>) -> bool,
+) -> io::Result<Option<Stamp>> {
+    use crate::services::platform::windows_file_stat as stat;
+    use std::path::Prefix;
+    if !matches!(home.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(),Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        || !path.starts_with(home)
+    {
+        return Err(invalid());
+    }
+    let mut parents = Vec::new();
+    for (parent, identity) in expected.iter().rev() {
+        let dir = open_directory(parent)?;
+        let stamp = Stamp::windows(&dir)?;
+        if !stamp.dir || stamp.identity != *identity || (parent.starts_with(home) && !stamp.owned())
+        {
+            return Err(invalid());
+        }
+        parents.push(dir);
+    }
+    let file = stat::transcript_handle(path, true, true)?;
+    let matches = || -> io::Result<bool> {
+        let current = Stamp::windows(&file)?;
+        Ok(current.owned()
+            && if before.dir {
+                before.same_directory(&current)
+            } else {
+                *before == current && current.links == 1
+            })
+    };
+    if !matches()?
+        || (!before.dir && file.try_lock().is_err())
+        || !verify(Some(&file))
+        || !matches()?
+    {
+        return Err(invalid());
+    }
+    stat::unlink_transcript(&file)?;
+    drop(file);
+    drop(parents);
+    Ok(None)
+}
+
 fn latest<'a>(relinked: &'a BTreeMap<(u64, u64), Stamp>, scanned: &'a Stamp) -> &'a Stamp {
     relinked.get(&scanned.identity).unwrap_or(scanned)
 }
@@ -509,6 +624,7 @@ struct RuntimeCandidates {
     publication: Option<File>,
 }
 
+#[cfg(unix)]
 fn relay_bases(root: &Path) -> io::Result<BTreeMap<PathBuf, Stamp>> {
     let ar = root.join("ar");
     let mut bases = BTreeMap::new();
@@ -528,6 +644,7 @@ fn relay_bases(root: &Path) -> io::Result<BTreeMap<PathBuf, Stamp>> {
     Ok(bases)
 }
 
+#[cfg(unix)]
 fn runtime_candidates(
     root: &Path,
     now: SystemTime,
@@ -637,6 +754,9 @@ pub(super) fn cleanup(
         return report;
     }
     let (codex_known, agy_known) = protection();
+    #[cfg(windows)]
+    let runtime = RuntimeCandidates::default();
+    #[cfg(unix)]
     let runtime = agy_known
         .as_ref()
         .and_then(|held| runtime_candidates(runtime_root, now, held).ok())
@@ -1118,7 +1238,76 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn an_expired_local_transcript_is_removed_but_current_protected_and_open_files_stay() {
+        use std::fs::OpenOptions;
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let dir = home.join(".codex-test").join("sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now();
+        let ids = [
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        ];
+        let files = ids.map(|id| {
+            let path = dir.join(format!("rollout-2027-01-01T00-00-00-{id}.jsonl"));
+            fs::write(
+                &path,
+                format!(
+                    "{}\n",
+                    serde_json::json!({"type":"session_meta","payload":{"id":id}})
+                ),
+            )
+            .unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(now - MAX_AGE - Duration::from_secs(60))
+                .unwrap();
+            path
+        });
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&files[1])
+            .unwrap()
+            .set_modified(now)
+            .unwrap();
+        let hold = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&files[3])
+            .unwrap();
+        let report = cleanup(
+            &home,
+            &home,
+            now,
+            || false,
+            || {
+                (
+                    Some(TranscriptProtection {
+                        ids: HashSet::from([ids[2]]),
+                        ..Default::default()
+                    }),
+                    None,
+                )
+            },
+        );
+        assert_eq!(report.codex_deleted_files, 1);
+        assert_eq!(files.map(|f| f.exists()), [false, true, true, true]);
+        drop(hold);
+    }
+}
+
+#[cfg(all(test, unix))]
 mod relay_retention_tests {
     use super::*;
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
