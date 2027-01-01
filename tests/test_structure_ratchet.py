@@ -83,3 +83,36 @@ class ModuleRenameTests(unittest.TestCase):
 
     def test_same_files_without_a_git_rename_are_not_evidence(self):
         self.assertEqual([e["code"] for e in self.revisions(rename=False)], ["new-cyclic-dependency"])
+
+
+class ProviderNameTests(unittest.TestCase):
+    def test_new_provider_name_outside_the_table_is_rejected(self):
+        with TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            table = repo / "src/domain/provider"
+            table.mkdir(parents=True)
+            (repo / "Cargo.toml").write_text('[package]\nname="example"\nversion="0.1.0"\n')
+            (repo / "src/lib.rs").write_text("pub mod domain;\npub mod other;\n")
+            (repo / "src/domain/mod.rs").write_text("pub mod provider;\n")
+            (table / "mod.rs").write_text("pub mod catalog;\n")
+            catalog, other = table / "catalog.rs", repo / "src/other.rs"
+            quiet = 'pub fn run() -> &\'static str { "codex" }\n'
+
+            def measured(table_source, other_source):
+                catalog.write_text(table_source)
+                other.write_text(other_source)
+                return analyze(repo, measure_structure=True)["structure"]
+
+            base = measured("", quiet)
+            added = measured("pub fn is(p: ProviderKind) -> bool { p == ProviderKind::Codex }\n", quiet)
+            self.assertEqual(compare(base, added)["errors"], [])
+            codes = []
+            for source in (
+                "pub fn is(p: ProviderKind) -> bool { p == ProviderKind::Codex }\n",
+                'pub fn is(p: &str) -> bool { p == "codex" }\n',
+                'pub fn is(p: &str) -> bool { match p { "claude" | "codex" => true, _ => false } }\n',
+            ):
+                grown = measured("", quiet + source)
+                codes.append([error["code"] for error in compare(base, grown)["errors"]])
+                self.assertEqual(compare(grown, base)["errors"], [])
+            self.assertEqual(codes, [["provider-names-growth"]] * 3)

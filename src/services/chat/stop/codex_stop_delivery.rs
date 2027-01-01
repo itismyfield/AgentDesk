@@ -118,10 +118,8 @@ pub(super) async fn stop_restarted(
         return Refused("transition");
     };
     let id = channel.get();
-    let kind = match provider {
-        ProviderKind::Claude => ShadowProvider::Claude,
-        ProviderKind::Codex => ShadowProvider::Codex,
-        _ => return Refused("provider"),
+    let Some(kind) = ShadowProvider::parse(provider.as_str()) else {
+        return Refused("provider");
     };
     let reader = provider.clone();
     let read = super::claude_stop_foreground::spawn_blocking(move || {

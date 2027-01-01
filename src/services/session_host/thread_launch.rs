@@ -162,12 +162,10 @@ impl<'a> ThreadLaunchFacts<'a> {
                 }
             }
         }
-        match provider {
-            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity => {
-                hosted(endpoint, HostedLaunchKind::ChildFresh)
-            }
-            ProviderKind::Unsupported(_) => hold("unsupported thread provider"),
+        if !provider.is_supported() {
+            return hold("unsupported thread provider");
         }
+        hosted(endpoint, HostedLaunchKind::ChildFresh)
     }
 
     fn matches_bound(&self, provider: &ProviderKind, endpoint: &ChannelEndpoint) -> bool {

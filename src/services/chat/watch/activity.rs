@@ -475,11 +475,7 @@ pub(super) fn source_busy(
     binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
     #[cfg(any(test, feature = "test-support"))] root: Option<std::path::PathBuf>,
 ) -> Option<bool> {
-    let shadow = match provider {
-        ProviderKind::Claude => ShadowProvider::Claude,
-        ProviderKind::Codex => ShadowProvider::Codex,
-        _ => return None,
-    };
+    let shadow = ShadowProvider::parse(provider.as_str())?;
     with_tmux_source_authority(tmux, |authority| {
         let current = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
         if (
@@ -569,10 +565,8 @@ async fn read_now(
 ) -> Reading {
     initialize_tail();
     let unstamped = |observed| Reading::bound(observed, None, None, None);
-    let shadow = match provider {
-        ProviderKind::Claude => ShadowProvider::Claude,
-        ProviderKind::Codex => ShadowProvider::Codex,
-        _ => return unstamped(observed(Activity::Unknown, "provider_unsupported")),
+    let Some(shadow) = ShadowProvider::parse(provider.as_str()) else {
+        return unstamped(observed(Activity::Unknown, "provider_unsupported"));
     };
     #[cfg(unix)]
     let tick = _quiet.map_or_else(Instant::now, |(_, now)| now.into_std());

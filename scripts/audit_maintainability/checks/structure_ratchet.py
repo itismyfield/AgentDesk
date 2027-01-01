@@ -1,5 +1,6 @@
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath
+import re
 from statistics import median
 import subprocess
 
@@ -17,7 +18,15 @@ HUB_PATHS = (
 )
 HUBS = frozenset("::".join(path) for path in HUB_PATHS)
 LOCKS = frozenset({"Mutex", "RwLock", "ReentrantMutex", "DashMap", "DashSet"})
+PROVIDER_NAMES = frozenset({"claude", "codex", "antigravity"})
+PROVIDER_TABLES = {
+    "src/domain/provider": "the capability table that defines each provider",
+    "src/services/agy_acp/dialect.rs": "the one place holding wire differences of the shared structured connection",
+}
+COMPARED_BEFORE = re.compile(r"[=!]=\s*\Z")
+COMPARED_AFTER = re.compile(r'(?:b?r#*)?b?"\w+"#*\s*(?:==|!=|=>|\|)')
 TOTALS = {
+    "provider-names": "provider names outside the provider tables",
     "multi-area-tables": "tables written by two or more areas",
     "shared-data-functions": "functions taking SharedData",
     "locked-statics": "global statics holding a lock",
@@ -26,7 +35,8 @@ TOTALS = {
 
 
 def new_state():
-    return {"files": {}, "modules": defaultdict(set), "sources": Inventory(), "functions": set(), "statics": set()}
+    return {"files": {}, "modules": defaultdict(set), "sources": Inventory(), "functions": set(), "statics": set(),
+            "providers": set()}
 
 
 def observe_sources(state, inventory):
@@ -62,11 +72,24 @@ def _parameters(values, tokens, source, index):
     return values[index:]
 
 
+def _names_provider(values, tokens, source, index):
+    token = tokens[index]
+    if token.kind == "string":
+        return token.value in PROVIDER_NAMES and bool(
+            COMPARED_BEFORE.search(source[max(0, token.start - 80):token.start])
+            or COMPARED_AFTER.match(source, token.start))
+    return (token.value == "ProviderKind" and values[index + 1:index + 3] == [":", ":"]
+            and "".join(values[index + 3:index + 4]).lower() in PROVIDER_NAMES)
+
+
 def observe_state(state, path, modules, tokens, source):
     for module in modules:
         state["modules"][module].add(path)
     values = [token.value for token in tokens]
+    in_table = any(path in (table, table + ".rs") or path.startswith(table + "/") for table in PROVIDER_TABLES)
     for index, token in enumerate(tokens):
+        if not in_table and _names_provider(values, tokens, source, index):
+            state["providers"].add((path, token.start))
         if token.kind != "ident" or index + 1 >= len(tokens) or tokens[index + 1].kind != "ident":
             continue
         if token.value == "fn" and "SharedData" in _parameters(values, tokens, source, index + 2):
@@ -96,6 +119,7 @@ def measure_state(graph, state, repo, *, cache_parent=None):
     cycles = [component for component in graph["sccs"] if len(component) > 1]
     return {
         "totals": {
+            "provider-names": len(state["providers"]),
             "multi-area-tables": sum(len(areas) > 1 for areas in tables.values()),
             "shared-data-functions": len(state["functions"]),
             "locked-statics": len(state["statics"]),

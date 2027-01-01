@@ -1,5 +1,5 @@
 use crate::domain::provider::ProviderKind;
-use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::session_host::surface_policy;
 use crate::services::tui_o::channel_policy::{Adoption::Committed, Candidate};
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::turn_mode::TurnConfig;
@@ -17,10 +17,8 @@ pub fn confirm_turn_channels(
 
 pub fn confirm_at_boot(provider: &ProviderKind, config: Option<&TuiOConfig>) -> Vec<u64> {
     confirm_turn_channels(config.map(|c| &c.turn), || {
-        let kind = match provider {
-            ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
-            ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
-            _ => return Vec::new(),
+        let Some(kind) = surface_policy::provider_kind(provider.as_str()) else {
+            return Vec::new();
         };
         let committed = |c: &Option<Candidate>| c.as_ref().is_some_and(|c| c.peek() == Committed);
         crate::services::tui_o::cutover::boot_ownership()

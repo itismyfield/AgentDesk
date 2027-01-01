@@ -37,10 +37,8 @@ impl Bound {
 }
 
 pub fn bound(provider: &ProviderKind, channel: u64, tmux: &str) -> Result<Option<Bound>, String> {
-    let shadow = match provider {
-        ProviderKind::Claude => ShadowProvider::Claude,
-        ProviderKind::Codex => ShadowProvider::Codex,
-        _ => return Ok(None),
+    let Some(shadow) = ShadowProvider::parse(provider.as_str()) else {
+        return Ok(None);
     };
     let history = BindingLog.binding_history(channel)?;
     let found = history.iter().rev().find_map(|event| {
