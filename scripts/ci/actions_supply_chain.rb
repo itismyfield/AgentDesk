@@ -13,11 +13,11 @@ module ActionsSupplyChain
     "ci-main.yml" => {"red_tests" => CONTENTS, "reuse_pr_sweep" => SWEEP, "rust_build" => ACTIONS},
     "ci-main-build.yml" => {"rust_build" => ACTIONS},
     "ci-nightly.yml" => {"rust_build" => ACTIONS},
-    "ci-platform.yml" => {"candidate" => ACTIONS, "failure_range" => SWEEP},
+    "ci-platform.yml" => {"candidate" => ACTIONS, "failure_range" => ACTIONS},
     "ci-pr.yml" => {"changes" => SWEEP, "rust_build" => ACTIONS, "base_compare" => ACTIONS,
                     "rust_scope" => ACTIONS, "rust_tests" => ACTIONS},
     "ci-pr-infra-retry.yml" => {"retry" => PR_FILES.merge("actions" => "write")},
-    "main-ci-triage.yml" => {"triage" => TRIAGE, "record" => TRIAGE.merge(PR_FILES)},
+    "main-ci-triage.yml" => {"triage" => TRIAGE, "record" => TRIAGE},
     "release.yml" => {"native" => ACTIONS, "publish" => {"contents" => "write"}},
   }.freeze
 

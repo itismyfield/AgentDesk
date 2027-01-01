@@ -125,10 +125,12 @@ def report(run, attempt, head):
     print(f"- 변경 범위: [{span}](https://github.com/{REPO}/compare/{span})")
     numbers = set()
     try:
-        for commit in pages(f"compare/{span}", "commits", "total_commits"):
-            for pr in pages(f"commits/{sha(commit['sha'])}/pulls"):
-                if pr["merged_at"] and pr["base"]["ref"] == "main" and pr["base"]["repo"]["full_name"] == REPO:
-                    numbers.add(int(pr["number"]))
+        commits = {commit["sha"]: commit for commit in pages(f"compare/{span}", "commits", "total_commits")}
+        while commit := commits.pop(head, None):
+            title = commit["commit"]["message"].partition("\n")[0]
+            if match := re.match(r"Merge pull request #(\d+) |.*\(#(\d+)\)$", title):
+                numbers.add(int(match[1] or match[2]))
+            head = sha(commit["parents"][0]["sha"])
     except API_ERRORS:
         print("- 합쳐진 PR: 조회 실패")
         return
