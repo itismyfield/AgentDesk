@@ -85,23 +85,54 @@ struct State {
     progress: watch::Sender<Progress>,
     causes: HashSet<u64>,
     accepted: HashSet<String>,
+    upload_reads: HashSet<String>,
     stdout_closed: bool,
     input_failed: bool,
     prompts: cancel::Prompts,
     idle: idle::Activity,
 }
 
-fn capture_images(root: &Path, channel: u64, update: &Value) -> Value {
+fn capture_images(
+    root: &Path,
+    channel: u64,
+    update: &Value,
+    upload_reads: &mut HashSet<String>,
+) -> Value {
     use super::protocol::ToolCall;
-    use crate::services::image_format::{MAX_IMAGE_BYTES, check_bytes, is_user_upload};
+    use crate::services::image_format::{
+        MAX_IMAGE_BYTES, check_bytes, encoded_fits, is_user_upload,
+    };
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::json;
     use std::io::Read;
 
     let call = ToolCall::from_update(update);
-    if call.id.is_empty() || call.status != Some("completed") {
+    if call.id.is_empty() {
         return Value::Null;
     }
+    let locations = || update["locations"].as_array().into_iter().flatten();
+    if locations().any(|location| {
+        location["path"]
+            .as_str()
+            .is_some_and(|path| is_user_upload(root, channel, Path::new(path)))
+    }) {
+        upload_reads.insert(call.id.to_owned());
+    }
+    if call.status != Some("completed") {
+        return Value::Null;
+    }
+    let inline = |part: &Value| {
+        let image = part
+            .get("content")
+            .filter(|image| image["type"] == "image")?;
+        let data = image["data"]
+            .as_str()
+            .filter(|data| encoded_fits(data.len()))?;
+        Some(json!({"type":"image","media_type":image["mimeType"].as_str()?,"data":data}))
+    };
+    let parts = update["content"]
+        .as_array()
+        .filter(|_| !upload_reads.contains(call.id));
     let capture = |location: &Value| {
         let path = std::path::Path::new(location["path"].as_str()?);
         if !path.is_absolute() || is_user_upload(root, channel, path) {
@@ -127,11 +158,11 @@ fn capture_images(root: &Path, channel: u64, update: &Value) -> Value {
         check_bytes(mime, &bytes).ok()?;
         Some(json!({"type":"image","media_type":mime,"data":STANDARD.encode(bytes)}))
     };
-    let content: Vec<_> = update["locations"]
-        .as_array()
+    let content: Vec<_> = parts
         .into_iter()
         .flatten()
-        .filter_map(capture)
+        .filter_map(inline)
+        .chain(locations().filter_map(capture))
         .collect();
     if content.is_empty() {
         Value::Null
@@ -209,8 +240,7 @@ impl State {
             || matches!(kind, Some("agent_message_chunk" | "agent_thought_chunk"))
                 && !self.idle.has_open_prompt())
         .then(|| chrono::Utc::now().timestamp_millis());
-        if agy
-            && tool
+        if matches!(kind, Some("tool_call" | "tool_call_update"))
             && let Record::Inbound { tool_images, .. } = &mut record
             && let Some(frame) = &frame
         {
@@ -218,6 +248,7 @@ impl State {
                 &self.runtime_root,
                 self.header.destination,
                 &frame["params"]["update"],
+                &mut self.upload_reads,
             );
         }
         Ready {
@@ -516,6 +547,7 @@ impl Relay {
             progress: notify,
             causes: HashSet::new(),
             accepted: HashSet::new(),
+            upload_reads: HashSet::new(),
             stdout_closed: false,
             input_failed: false,
             prompts: cancel::Prompts::default(),
