@@ -260,3 +260,29 @@ it("omits pending and optional facts and uses only observed thread data after se
   expect(facts()).toContain("컴퓨터확인 불가쓴 모델turn-model");
   expect(facts()).not.toMatch(/later|private/);
 });
+
+it("shows cloud location, failure and only an HTTPS session link for a cloud run", async () => {
+  const link = "https://cloud.example.org/session/one";
+  const reason = "클라우드 실행 시간이 끝났어요";
+  respond = (id) => ({
+    ...run(id), node_id: id === "local" ? "here" : "cloud:lab-a", state: id === "active" ? "started" : "settled",
+    outcome: id === "active" ? null : "errored", handle: { session: "private-session", url: id === "active" || id === "local" ? link
+      : id === "http" ? "http://cloud.example.org/session/one" : id === "credential" ? "https://user:password@cloud.example.org/" : "javascript:alert(1)" },
+    evidence: id === "active" ? {} : { error: reason },
+  });
+  await show("active");
+  await expand();
+  expect(container.textContent).toContain("실행 위치클라우드 · lab-a");
+  const a = container.querySelector<HTMLAnchorElement>("li dl a");
+  expect(a?.href).toBe(link);
+  expect(a?.rel).toBe("noopener noreferrer");
+  expect(container.textContent).not.toContain("private-session");
+  for (const id of ["http", "credential", "script", "local"]) {
+    await show(id);
+    await expand();
+    expect(container.querySelector("li dl a")).toBeNull();
+    expect(container.textContent).toContain(reason);
+    expect(container.textContent?.includes("클라우드 · lab-a")).toBe(id !== "local");
+  }
+  expect(calls.filter((call) => !call.startsWith("GET "))).toEqual([]);
+});

@@ -1147,3 +1147,445 @@ async fn task_inline_and_completion_payloads_reach_discord_in_their_own_format()
         }
     }
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lost {
+    Request,
+    Reply,
+}
+
+#[derive(Clone)]
+struct Posted {
+    room: String,
+    id: String,
+    text: String,
+    nonce: Option<String>,
+    edits: usize,
+}
+
+struct Board {
+    limit: usize,
+    id: fn(usize) -> String,
+    posts: Mutex<Vec<Posted>>,
+    lose: Mutex<Option<Lost>>,
+}
+
+impl Board {
+    fn new(limit: usize, id: fn(usize) -> String) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
+            id,
+            posts: Mutex::default(),
+            lose: Mutex::default(),
+        })
+    }
+
+    fn post(&self, room: &str, text: &str, nonce: Option<&str>) -> Result<String, Lost> {
+        let lost = self.lose.lock().unwrap().take();
+        if lost == Some(Lost::Request) || text.encode_utf16().count() > self.limit {
+            return Err(Lost::Request);
+        }
+        let mut posts = self.posts.lock().unwrap();
+        let kept = posts
+            .iter()
+            .find(|post| nonce.is_some() && post.room == room && post.nonce.as_deref() == nonce)
+            .map(|post| post.id.clone());
+        let id = kept.unwrap_or_else(|| {
+            let id = (self.id)(posts.len() + 1);
+            posts.push(Posted {
+                room: room.into(),
+                id: id.clone(),
+                text: text.into(),
+                nonce: nonce.map(str::to_owned),
+                edits: 0,
+            });
+            id
+        });
+        lost.map_or(Ok(id), Err)
+    }
+
+    fn edit(&self, room: &str, id: &str, text: &str) -> bool {
+        let mut posts = self.posts.lock().unwrap();
+        let found = posts
+            .iter_mut()
+            .find(|post| post.room == room && post.id == id);
+        found.is_some_and(|post| {
+            post.text = text.into();
+            post.edits += 1;
+            text.encode_utf16().count() <= self.limit
+        })
+    }
+
+    fn remove(&self, room: &str, id: &str) {
+        let gone = |post: &Posted| post.room == room && post.id == id;
+        self.posts.lock().unwrap().retain(|post| !gone(post));
+    }
+
+    fn all(&self) -> Vec<Posted> {
+        self.posts.lock().unwrap().clone()
+    }
+}
+
+mod lettered {
+    use super::*;
+    use crate::db::chat_cards::{View, displayed};
+    use crate::domain::ids::ChannelId;
+    use crate::domain::outbound::{
+        DeliveryResult, OutboundDelivery, OutboundIntent, OutboundOperationKey, OutboundTargetKey,
+        result::DeliveredMessage,
+    };
+    use crate::services::chat::shared_state::{
+        ChannelCache, Connection, Messenger, PortFuture, RuntimeHttpCache,
+    };
+    use crate::services::chat::state::test_fixture::MESSENGER;
+
+    pub(super) const LIMIT: usize = 4000;
+    pub(super) const ROOM: &str = "room-abc";
+
+    pub(super) fn key(name: &str) -> u64 {
+        u64::from_be_bytes(name.as_bytes().try_into().unwrap())
+    }
+
+    fn name(key: u64) -> String {
+        String::from_utf8(key.to_be_bytes().to_vec()).unwrap()
+    }
+
+    pub(super) fn message(number: usize) -> String {
+        format!(
+            "msg-{}",
+            ["aaaa", "bbbb", "cccc", "dddd", "eeee", "ffff", "gggg"][number - 1]
+        )
+    }
+
+    struct Letters(Arc<Board>);
+
+    fn letters(cache: &RuntimeHttpCache) -> &Letters {
+        cache.gateway.get().unwrap().client.downcast_ref().unwrap()
+    }
+
+    pub(super) fn connection(board: Arc<Board>) -> Connection {
+        Connection {
+            reactions: Arc::new(Letters(board.clone())),
+            channels: ChannelCache {
+                category: Arc::new(|_, _| None),
+                info: Arc::new(|_| None),
+            },
+            client: Box::new(Letters(board)),
+        }
+    }
+
+    impl OutboundDelivery for Letters {
+        fn deliver(&self, intent: OutboundIntent) -> PortFuture<'_, DeliveryResult> {
+            Box::pin(async move {
+                let OutboundTargetKey::Channel { channel } = intent.target;
+                let room = name(channel.get());
+                let (text, nonce) = (&intent.content, intent.nonce.as_deref());
+                let sent = match intent.operation {
+                    OutboundOperationKey::Send => self.0.post(&room, text, nonce),
+                    OutboundOperationKey::Edit { message_id } => {
+                        let id = name(message_id.get());
+                        let edited = self.0.edit(&room, &id, text);
+                        edited.then_some(id).ok_or(Lost::Request)
+                    }
+                    other => panic!("unexpected operation {other:?}"),
+                };
+                match sent {
+                    Ok(id) => DeliveryResult::Sent {
+                        dedup_key: intent.idempotency.key_for(intent.target, intent.operation),
+                        messages: vec![DeliveredMessage::single_raw(channel, key(&id).to_string())],
+                    },
+                    Err(lost) => DeliveryResult::TransientFailure {
+                        reason: "lettered messenger failed".into(),
+                        unsent: lost == Lost::Request,
+                    },
+                }
+            })
+        }
+    }
+
+    impl TaskCardTransport for Letters {
+        fn message_limit(&self) -> usize {
+            LIMIT
+        }
+
+        async fn post_card(
+            &self,
+            _bot: &CardBot,
+            channel: u64,
+            content: &str,
+            nonce: &str,
+            _status: Option<&'static str>,
+        ) -> Result<u64, TaskCardTransportError> {
+            let posted = self.0.post(&name(channel), content, Some(nonce));
+            posted
+                .map(|id| key(&id))
+                .map_err(|_| TaskCardTransportError::Transient("card post failed".into()))
+        }
+
+        async fn edit_card(
+            &self,
+            _bot: &CardBot,
+            channel: u64,
+            message: u64,
+            content: &str,
+            _status: Option<&'static str>,
+        ) -> Result<(), TaskCardTransportError> {
+            let edited = self.0.edit(&name(channel), &name(message), content);
+            edited
+                .then_some(())
+                .ok_or_else(|| TaskCardTransportError::Transient("card edit failed".into()))
+        }
+
+        async fn delete_card(
+            &self,
+            _bot: &CardBot,
+            channel: u64,
+            message: u64,
+        ) -> Result<(), TaskCardTransportError> {
+            self.0.remove(&name(channel), &name(message));
+            Ok(())
+        }
+    }
+
+    pub(super) fn messenger(_: ChannelId) -> Messenger {
+        Messenger {
+            outbound: |shared, _| Some(Arc::new(Letters(letters(&shared.http).0.clone()))),
+            deliver_card: |shared, provider, _, event| {
+                Box::pin(async move {
+                    let bots = CardDeliveryClients::new([CardBot::new(provider_bot_key(provider))]);
+                    ensure_card_with_shared(shared, &bots, letters(&shared.http), &event.named())
+                        .await
+                        .map(drop)
+                })
+            },
+            draw_card: |cache, pool, token, card| {
+                Box::pin(async move {
+                    let (room, id) = (
+                        name(card.channel_id as u64),
+                        name(card.card_message_id as u64),
+                    );
+                    assert!(letters(cache).0.edit(&room, &id, &card.delivery_state));
+                    let shown = card.revision - i64::from(card.delivery_state == "pending");
+                    displayed(pool, token, shown, View::Shown)
+                        .await
+                        .map_err(|error| error.to_string())
+                })
+            },
+            ..MESSENGER
+        }
+    }
+}
+
+async fn same_messenger_contract(
+    shared: &Arc<super::super::SharedData>,
+    board: &Board,
+    (channel, room): (crate::domain::ids::ChannelId, &str),
+) {
+    use super::receipt::{At, By, Receipt, accept, open, publish_button};
+    use crate::domain::outbound::{OutboundOperationKey, intent::direct_intent};
+    use crate::services::chat::questions::Input;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+    use axum::http::Method;
+
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let provider = shared.provider.as_str();
+    let first = direct_intent(channel, "첫 글", false);
+    let message = shared.deliver(first).await.unwrap().unwrap();
+    let edit =
+        direct_intent(channel, "고친 글", false).with_operation(OutboundOperationKey::Edit {
+            message_id: message,
+        });
+    assert_eq!(shared.deliver(edit).await, Ok(Some(message)));
+    let [post] = board.all().try_into().ok().unwrap();
+    assert_eq!(
+        (post.room.as_str(), post.text.as_str(), post.edits),
+        (room, "고친 글", 1)
+    );
+
+    let full = "가".repeat(board.limit);
+    shared.say(channel, &full, false).await.unwrap();
+    assert!(
+        shared
+            .say(channel, &format!("{full}나"), false)
+            .await
+            .is_err()
+    );
+    assert_eq!(board.all().len(), 2);
+    assert_eq!(board.all()[1].text, full);
+
+    let card = |id: &str, answer: String| {
+        TaskCardEvent::from_subagent_answer(channel.get(), provider, "contract", id.into(), answer)
+    };
+    let deliver = shared.messenger(channel).deliver_card;
+    for (id, units, parts) in [
+        ("whole", board.limit - 100, 1),
+        ("split", board.limit * 3 / 2, 2),
+    ] {
+        board.posts.lock().unwrap().clear();
+        let event = card(id, format!("{}\n", "나".repeat(49)).repeat(units / 50));
+        deliver(shared, provider, channel, &event).await.unwrap();
+        let posts = board.all();
+        assert_eq!(posts.len(), parts, "{id}");
+        let joined: String = posts.iter().map(|post| post.text.as_str()).collect();
+        assert_eq!(joined, event.payload.render(1));
+        assert!(posts.iter().all(|post| post.room == room));
+    }
+
+    board.posts.lock().unwrap().clear();
+    let message = shared
+        .deliver(direct_intent(channel, "고를 글", false))
+        .await
+        .unwrap()
+        .unwrap();
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let place = (channel.get(), None, message.get());
+    publish_button(pool, &token, place, ("relay", provider), ("go", "진행"))
+        .await
+        .unwrap();
+    let at = At {
+        token: &token,
+        revision: 0,
+        index: 0,
+        channel,
+        message,
+    };
+    let press = async || match open(pool, at, provider, |_, _| true).await.unwrap() {
+        Some(card) => accept(pool, By::Discord(9), card, Input::Button)
+            .await
+            .unwrap(),
+        None => Receipt::Lost,
+    };
+    assert!(matches!(press().await, Receipt::Recorded(own) if own == token));
+    assert!(matches!(press().await, Receipt::Lost));
+    let inputs = MockDiscord::start_with(Arc::new(|method, path| {
+        let input = *method == Method::POST && path == "/api/agents/relay/turn/deliver";
+        input.then(|| (200, serde_json::json!({"delivery":"started"})))
+    }))
+    .await;
+    for _ in 0..2 {
+        let sent = crate::services::chat::local_api::with_scoped_for_tests(
+            inputs.port,
+            Some(pool.clone()),
+            shared.deliver_card_answer(pool, &token),
+        );
+        assert!(sent.await.unwrap());
+    }
+    let [input] = inputs.every_write().try_into().ok().unwrap();
+    assert!(
+        input.contains(&format!("\"channel_id\":\"{channel}\"")),
+        "{input}"
+    );
+    let [drawn] = board.all().try_into().ok().unwrap();
+    assert!(drawn.edits > 0 && drawn.text != "고를 글");
+    let state: (String, String, bool) = sqlx::query_as(
+        "SELECT status,delivery_state,displayed_revision=revision FROM discord_chat_cards WHERE card_token=$1",
+    )
+    .bind(&token)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(state, ("closed".into(), "confirmed".into(), true));
+
+    for (lost, name) in [(Lost::Request, "request"), (Lost::Reply, "reply")] {
+        board.posts.lock().unwrap().clear();
+        let committed = usize::from(lost == Lost::Reply);
+        let notice = || {
+            shared.lifecycle_notice(
+                channel,
+                None,
+                "다시 올릴 글",
+                format!("contract-{channel}"),
+                name.into(),
+                None,
+            )
+        };
+        *board.lose.lock().unwrap() = Some(lost);
+        assert!(notice().await.is_err());
+        assert_eq!(board.all().len(), committed);
+        let posted = notice().await.unwrap().unwrap();
+        assert_eq!(notice().await, Ok(Some(posted)));
+        assert_eq!(board.all().len(), 1, "{name}");
+
+        board.posts.lock().unwrap().clear();
+        let event = card(name, "다시 올릴 카드".into());
+        *board.lose.lock().unwrap() = Some(lost);
+        assert!(deliver(shared, provider, channel, &event).await.is_err());
+        assert_eq!(board.all().len(), committed);
+        for _ in 0..2 {
+            deliver(shared, provider, channel, &event).await.unwrap();
+        }
+        let [post] = board.all().try_into().ok().unwrap();
+        assert_eq!(post.text, event.payload.render(1));
+    }
+}
+
+async fn contract_database() -> (
+    crate::db::test_postgres_db::TestPostgresDb,
+    Arc<super::super::SharedData>,
+) {
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    (db, make_shared_data_for_tests_with_storage(Some(pool)))
+}
+
+#[tokio::test]
+async fn messenger_contract_holds_for_discord_pg() {
+    use crate::domain::message_split::DISCORD_MSG_LIMIT;
+    use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
+    use axum::http::Method;
+
+    const CHANNEL: u64 = 7_991_021;
+    let board = Board::new(DISCORD_MSG_LIMIT, |number| (9_000 + number).to_string());
+    let served = board.clone();
+    let discord = MockDiscord::start_with_request(move |method, uri, body| {
+        let body: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let card = &body["components"][0];
+        let text = [&body["content"], &card["components"][0]["content"]]
+            .into_iter()
+            .find_map(|text| text.as_str().map(str::to_owned))
+            .unwrap_or_else(|| card.to_string());
+        let path: Vec<_> = uri.path().rsplit('/').collect();
+        let answer = match (method, path.as_slice()) {
+            (&Method::POST, ["messages", room, "channels", ..]) => {
+                served.post(room, &text, body["nonce"].as_str())
+            }
+            (&Method::PATCH, [id, "messages", room, "channels", ..]) => served
+                .edit(room, id, &text)
+                .then(|| id.to_string())
+                .ok_or(Lost::Request),
+            _ => panic!("unexpected request {method} {uri}"),
+        };
+        std::future::ready(Some(match answer {
+            Ok(id) => {
+                let at = "2026-10-02T00:00:00+00:00";
+                (
+                    200,
+                    message_json(id.parse().unwrap(), CHANNEL, 99, &text, at),
+                )
+            }
+            Err(_) => (503, serde_json::json!({"code":0,"message":"unavailable"})),
+        }))
+    })
+    .await;
+    let (db, mut shared) = contract_database().await;
+    Arc::get_mut(&mut shared).unwrap().runtime_ports.messenger =
+        |_| crate::services::chat::messenger::DISCORD_MESSENGER;
+    let _rest = crate::services::chat::state::test_rest::install(discord.http.clone());
+    same_messenger_contract(&shared, &board, (CHANNEL.into(), &CHANNEL.to_string())).await;
+    shared.pg_pool.as_ref().unwrap().close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn messenger_contract_holds_for_lettered_ids_and_4000_units_pg() {
+    let board = Board::new(lettered::LIMIT, lettered::message);
+    let (db, mut shared) = contract_database().await;
+    Arc::get_mut(&mut shared).unwrap().runtime_ports.messenger = lettered::messenger;
+    let connection = lettered::connection(board.clone());
+    assert!(shared.http.gateway.set(connection).is_ok());
+    let channel = lettered::key(lettered::ROOM).into();
+    same_messenger_contract(&shared, &board, (channel, lettered::ROOM)).await;
+    shared.pg_pool.as_ref().unwrap().close().await;
+    db.drop().await;
+}

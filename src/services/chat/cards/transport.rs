@@ -50,6 +50,10 @@ pub enum TaskCardTransportError {
 
 #[allow(async_fn_in_trait)]
 pub trait TaskCardTransport: Send + Sync {
+    fn message_limit(&self) -> usize {
+        crate::domain::message_split::DISCORD_MSG_LIMIT
+    }
+
     async fn post_card(
         &self,
         bot: &CardBot,

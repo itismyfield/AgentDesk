@@ -5,7 +5,6 @@ use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{GuildId, GuildPagination, Message};
 
 use super::*;
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::chat::queue_dispatch::MailboxEnqueueOutcome;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
@@ -51,12 +50,12 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
     let Some(boot) = cutover::boot_snapshot() else {
         return;
     };
-    let kind = match provider {
-        ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
-        ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
-        ProviderKind::Antigravity if boot.agy_acp_enabled() && boot.agy_home() => None,
-        _ => return,
-    };
+    let kind = provider.terminal_kind();
+    let scans_agy =
+        *provider == ProviderKind::Antigravity && boot.agy_acp_enabled() && boot.agy_home();
+    if kind.is_none() && !scans_agy {
+        return;
+    }
     let Some(http) = api.discord_http() else {
         return;
     };

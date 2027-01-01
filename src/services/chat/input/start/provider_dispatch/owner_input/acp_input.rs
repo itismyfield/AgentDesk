@@ -96,11 +96,21 @@ pub(super) async fn wait_for_turn(
             .await?
             .ok_or("front changed")?;
         let target = (channel, seat.as_ref());
-        let queued = pending_queue_item_to_intervention(
-            item.clone(),
-            std::time::SystemTime::now(),
-            std::time::Instant::now(),
-        );
+        let queued = match context {
+            None => pending_queue_item_to_intervention(
+                item.clone(),
+                std::time::SystemTime::now(),
+                std::time::Instant::now(),
+            ),
+            Some(context) => crate::services::chat::mailbox_ops::soft_input(
+                item.message_id.into(),
+                item.author_id.into(),
+                item.text.clone(),
+                context.get("metadata"),
+                Some("http_start"),
+                None,
+            ),
+        };
         let saved = save_steering(id, &input, &queued);
         let offer = acp_steer::submit(shared, target, pool, item.message_id, (input, saved)).await;
         if offer == SteeringOffer::Joined {
@@ -186,6 +196,20 @@ async fn queued_input(
                 item.author_id,
                 &name,
                 &body,
+            )))
+        }
+        (InputOrigin::Imessage, Some(source)) => {
+            if imessage_claim(shared, channel, item, context)
+                .await
+                .is_err()
+            {
+                return Ok(None);
+            }
+            let source = source["source"].as_str().ok_or("input source missing")?;
+            let name = format!("{source}:{}", item.author_id);
+            let author = item.author_id;
+            Ok(Some(input_payload::steering_frame(
+                source, author, &name, &item.text,
             )))
         }
         _ => Ok(None),
