@@ -1068,7 +1068,10 @@ async fn dashboard_member_connects_by_own_dm_and_only_the_owner_manages_users_pg
     assert_eq!(mine.body["decisions"][0]["request_id"], id);
     let read = http(&app, ("GET", &detail), &session, Value::Null).await;
     assert_eq!(read.status, 200);
-    assert!(read.body["decision"]["discord"]["thread_url"].is_null());
+    assert_eq!(
+        read.body["decision"]["discord"]["thread_url"],
+        "https://discord.com/channels/@me/909/9001"
+    );
     let chosen = http(&app, ("POST", &select), &session, pick).await;
     assert_eq!(chosen.status, 201, "{}", chosen.body);
     rig.run_worker().await;

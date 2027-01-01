@@ -1,3 +1,4 @@
+import { useDeviceSession } from "../common/personalData";
 import { z } from "zod";
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getAgentTurn } from "../../api/agentActivity";
@@ -24,7 +25,9 @@ const TURN_READ_GAP_MS = 30_000;
 export const TURN_TOPICS: readonly string[] = ["turn", "agent"];
 export const NO_TOPICS: readonly string[] = [];
 
-export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[], enabled = true): Loaded<T> {
+export const useStartCardVisit = () => useDeviceSession().showStart;
+
+export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[], enabled = true, revision = 0): Loaded<T> {
   const [state, setState] = useState<Loaded<T>>({ data: null, failed: false, at: null });
   useEffect(() => {
     if (!enabled) return;
@@ -70,7 +73,7 @@ export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[]
       recheck.cancel();
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [load, topics, enabled]);
+  }, [load, topics, enabled, revision]);
   return state;
 }
 
