@@ -2,7 +2,7 @@ use super::*;
 
 type Found = Vec<(String, String)>;
 
-fn problems(source: &Value, workspace: &str) -> Found {
+fn refusals(source: &Value, workspace: &str) -> Vec<Problem> {
     let threads = [
         ("project-agentdesk", "claude"),
         ("project-agentdesk", "codex"),
@@ -23,8 +23,16 @@ fn problems(source: &Value, workspace: &str) -> Found {
         Ok(definition) => definition.check(&catalog),
         Err(problems) => problems,
     };
-    let found = found.into_iter().map(|by| (by.at, by.code.to_owned()));
-    found.collect()
+    for by in &found {
+        let korean = by.detail.chars().any(|c| ('가'..='힣').contains(&c));
+        assert!(korean, "{by:?}");
+    }
+    found
+}
+
+fn problems(source: &Value, workspace: &str) -> Found {
+    let found = refusals(source, workspace).into_iter();
+    found.map(|by| (by.at, by.code.to_owned())).collect()
 }
 
 fn patched(flow: &str, stage: &str, patch: Value) -> Found {
@@ -153,7 +161,18 @@ fn a_judge_needs_a_subject_left_after_every_maker_took_one() {
     source["stages"][5]["on_fail"] = json!({"default": "implement", "design": "design"});
     assert_eq!(problems(&source, "agentdesk"), []);
     source["roles"]["implementer"][0]["provider"] = json!("antigravity");
-    let found = problems(&source, "agentdesk");
+    let found = refusals(&source, "agentdesk");
     let (at, code) = ("stages.review.run.agent", "judge_without_other_subject");
-    assert_eq!(found, [(at.to_owned(), code.to_owned())]);
+    assert_eq!(found.len(), 1);
+    assert_eq!((&*found[0].at, found[0].code), (at, code));
+    for said in ["검사 담당이 만든 담당", "과 같으니", "다른 담당을 골라"] {
+        assert!(found[0].detail.contains(said), "{}", found[0].detail);
+    }
+    source["roles"]["reviewer"] = json!([{"agent": "ch-ad", "provider": "codex", "level": "top"}]);
+    let found = refusals(&source, "agentdesk");
+    assert!(found.iter().any(|by| by.at == at));
+    for by in found {
+        assert_eq!(by.code, code);
+        assert!(by.detail.contains("검사 담당이 없으니"), "{}", by.detail);
+    }
 }
