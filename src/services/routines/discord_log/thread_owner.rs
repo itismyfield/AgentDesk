@@ -28,7 +28,7 @@ pub async fn routine_thread_delivery_bot(
         Ok(owner) => owner?,
         Err(error) => return Some(Err(unread(error.to_string()))),
     };
-    let route = routine_thread_route(pool, &routine_id, &agent_id).await;
+    let route = routine_thread_route(pool, &routine_id, &agent_id, None).await;
     let (_, route, channels) = match route {
         Ok(route) => route,
         Err(error) => return Some(Err(unread(error.to_string()))),

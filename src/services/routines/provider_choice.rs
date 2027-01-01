@@ -4,7 +4,7 @@ pub use crate::config::channel_snowflake;
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_on};
 use crate::domain::provider::ProviderKind;
 
-pub use super::execution_mode::ProviderChoice;
+pub use super::execution_mode::{ProviderChoice, RunAi, RunAiMode};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -22,6 +22,57 @@ pub struct ProviderRoute {
     pub provider: ProviderKind,
     pub channel: String,
     pub model: Option<String>,
+    pub pick: RunPick,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunPick {
+    Channel,
+    Fixed,
+    Auto { same_provider_only: bool },
+}
+
+pub type KnownModel = fn(&ProviderKind, &str) -> Option<String>;
+
+pub fn requested_choice(
+    known_model: KnownModel,
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> Result<ProviderChoice, String> {
+    let given = |value: Option<&str>| {
+        value
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let (provider, model) = (given(provider), given(model));
+    let auto = |value: &str| value.eq_ignore_ascii_case(ProviderChoice::AUTO);
+    if provider.as_deref().is_some_and(auto) {
+        if let Some(model) = model.filter(|model| !auto(model)) {
+            return Err(format!("model '{model}' requires a fixed provider"));
+        }
+        return Ok(ProviderChoice {
+            provider: Some(ProviderChoice::AUTO.into()),
+            model: None,
+        });
+    }
+    let Some(provider) = provider else {
+        return match model {
+            Some(_) => Err("model requires provider".into()),
+            None => Ok(ProviderChoice::default()),
+        };
+    };
+    let provider = parse_provider(&provider)?;
+    let model = model
+        .map(|model| {
+            known_model(&provider, &model)
+                .filter(|known| !auto(known))
+                .ok_or_else(|| format!("unknown {} model '{model}'", provider.as_str()))
+        })
+        .transpose()?;
+    Ok(ProviderChoice {
+        provider: Some(provider.as_str().into()),
+        model,
+    })
 }
 
 pub struct AgentProviderChannels {
@@ -127,15 +178,52 @@ impl AgentProviderChannels {
         owners
     }
 
+    pub async fn run_route(
+        &self,
+        pool: &PgPool,
+        agent_id: &str,
+        choice: &ProviderChoice,
+        thread: Option<u64>,
+    ) -> Result<ProviderRoute, ProviderRouteError> {
+        let mut route = self.route(agent_id, choice)?;
+        if route.pick == RunPick::Fixed {
+            return Ok(route);
+        }
+        let channel_auto = match channel_snowflake(&route.channel) {
+            Some(id) => crate::db::agents::auto_channel_mode(pool, thread.unwrap_or(id), id)
+                .await
+                .map_err(|e| ProviderRouteError::Database(format!("read channel {id} AI: {e}")))?,
+            None => false,
+        };
+        if channel_auto
+            && let Some(configured) = self
+                .bindings
+                .configured_provider_for_channel(|id| id == route.channel)
+                .or_else(|| self.bindings.configured_provider_kind())
+        {
+            route.provider = configured;
+        }
+        if channel_auto || choice.is_auto() {
+            route.pick = RunPick::Auto {
+                same_provider_only: self.bindings.switchable_channel().is_none(),
+            };
+        }
+        Ok(route)
+    }
+
     pub fn route(
         &self,
         agent_id: &str,
         choice: &ProviderChoice,
     ) -> Result<ProviderRoute, ProviderRouteError> {
         let primary = self.bindings.resolved_primary_provider_kind();
-        let chosen = match choice.provider.as_deref() {
+        let chosen = match choice.fixed_provider() {
             Some(name) => Some(parse_provider(name).map_err(ProviderRouteError::UnknownProvider)?),
             None => None,
+        };
+        let pick = match &chosen {
+            Some(_) => RunPick::Fixed,
+            None => RunPick::Channel,
         };
         let provider = match chosen {
             Some(provider) if primary.as_ref() != Some(&provider) => {
@@ -151,7 +239,8 @@ impl AgentProviderChannels {
                 return Ok(ProviderRoute {
                     provider,
                     channel,
-                    model: choice.model.clone(),
+                    model: choice.fixed_model().map(str::to_owned),
+                    pick: RunPick::Fixed,
                 });
             }
             _ => primary.ok_or_else(|| {
@@ -168,7 +257,8 @@ impl AgentProviderChannels {
         Ok(ProviderRoute {
             provider,
             channel,
-            model: choice.model.clone(),
+            model: choice.fixed_model().map(str::to_owned),
+            pick,
         })
     }
 }
@@ -177,6 +267,7 @@ pub(super) async fn routine_thread_route(
     pool: &PgPool,
     routine_id: &str,
     agent_id: &str,
+    thread: Option<u64>,
 ) -> anyhow::Result<(ProviderChoice, ProviderRoute, AgentProviderChannels)> {
     let choice: ProviderChoice =
         sqlx::query_as("SELECT provider, model FROM routines WHERE id = $1")
@@ -186,7 +277,7 @@ pub(super) async fn routine_thread_route(
             .map_err(|error| anyhow::anyhow!("load routine {routine_id} provider choice: {error}"))?
             .unwrap_or_default();
     let channels = AgentProviderChannels::load(pool, agent_id).await?;
-    let route = channels.route(agent_id, &choice)?;
+    let route = channels.run_route(pool, agent_id, &choice, thread).await?;
     Ok((choice, route, channels))
 }
 
