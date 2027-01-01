@@ -695,6 +695,7 @@ mod movement_tests {
         let bound = |channel: u64, node: &str| {
             let mut owner = owner.clone();
             owner.channel_id = channel.to_string();
+            owner.logical_key = format!("fixture-{channel}");
             owner.owner_node = node.into();
             use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
             use crate::services::agy_acp::{
@@ -2816,6 +2817,12 @@ mod movement_tests {
             movement::message(&at.reason),
             "아직 답하지 않은 글이 있어요. 답이 끝나거나 글을 취소한 뒤에 다시 골라 주세요."
         );
+        let waiting = at
+            .waiting
+            .expect("missing confirmation for the queued thread");
+        assert_eq!(waiting.source, B);
+        assert_eq!((waiting.channel, waiting.message), (child, message.get()));
+        assert_eq!((waiting.position, waiting.count), (1, 1));
         let cancelled = mailbox
             .cancel_queued_primary_message(message, persistence)
             .await;

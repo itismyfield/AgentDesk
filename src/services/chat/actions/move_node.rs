@@ -520,7 +520,9 @@ async fn idle_targets(
         }
         if let Some((attached, waiting, queued)) = idle {
             if waiting {
-                let relay = at_source && uses_relay(&runtime.1.provider, channel);
+                let relay = at_source
+                    && crate::config::session_hosts::local_node().as_deref() == Some(old)
+                    && uses_relay(&runtime.1.provider, channel);
                 let (mailbox, snapshot, deliveries) =
                     routed_queue(tx, runtime, channel, old, relay).await?;
                 targets.queued.insert(channel, (mailbox, snapshot));
