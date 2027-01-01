@@ -20,7 +20,12 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
-use crate::domain::tool_summary::{class, plain_tool_summary, text as safe_text, tool_key};
+use crate::domain::message_split::{
+    DISCORD_MSG_LIMIT, byte_index_at_discord_message_units, discord_message_units,
+};
+use crate::domain::tool_summary::{
+    class, output_tail, plain_tool_summary, text as safe_text, tool_key,
+};
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
@@ -482,6 +487,17 @@ impl TurnOutput {
 
     fn waiting(&self) -> bool {
         !self.dialect.streams() && self.step == Step::Ready && self.has_open_tool()
+    }
+
+    pub(super) fn left_background(&self) -> bool {
+        self.waiting()
+            && self.open_tools.iter().all(|open| {
+                let started = self.activity.iter().find_map(|(at, item)| match item {
+                    Activity::Tool(id) if id == open => Some(*at),
+                    _ => None,
+                });
+                started.is_none_or(|at| !self.body[at..].trim().is_empty())
+            })
     }
 
     fn timer_ready(&self) -> bool {
@@ -958,6 +974,8 @@ pub const COMPLETION_ORDINAL: usize = 1 << 31;
 #[derive(Debug)]
 struct Completion {
     id: String,
+    call: Option<String>,
+    result: Option<String>,
     label: String,
     status: String,
     at: usize,
@@ -974,6 +992,13 @@ impl TurnOutput {
                 status => status,
             };
             let summary = format!("{} {ending}", done.label);
+            let mut payload = card::footer_marker(card::notice_title(&done.status, &summary));
+            if let Some(result) = &done.result {
+                let whole = format!("{payload}\n{}", fenced(result));
+                let over = discord_message_units(&whole).saturating_sub(DISCORD_MSG_LIMIT);
+                let cut = byte_index_at_discord_message_units(result, over + over.min(1));
+                payload = format!("{payload}\n{}", fenced(&result[cut..]));
+            }
             (
                 done.at,
                 RenderedActivity {
@@ -982,7 +1007,7 @@ impl TurnOutput {
                     body_offset: 0,
                     notice: false,
                     tool_end: None,
-                    payload: card::footer_marker(card::notice_title(&done.status, &summary)),
+                    payload,
                 },
             )
         })
@@ -1022,6 +1047,10 @@ impl TurnOutput {
     }
 }
 
+fn fenced(text: &str) -> String {
+    format!("```\n{text}\n```")
+}
+
 #[derive(Default)]
 pub struct SessionOutput<'a> {
     session: Cow<'a, str>,
@@ -1031,6 +1060,8 @@ pub struct SessionOutput<'a> {
     requested_model: Option<String>,
     autonomous: bool,
     tasks: BTreeMap<String, String>,
+    open_tasks: BTreeSet<String>,
+    outputs: BTreeMap<String, String>,
     completions: Vec<Completion>,
     history_reply: bool,
     pub turn: TurnOutput,
@@ -1065,16 +1096,62 @@ impl<'a> SessionOutput<'a> {
             }
     }
 
+    fn command_output(&mut self, update: &Value) {
+        const KEPT: usize = 4096;
+        let Some(call) = update["toolCallId"].as_str() else {
+            return;
+        };
+        if let Some(text) = self.turn.dialect.command_output(update) {
+            let kept = self.outputs.entry(call.to_owned()).or_default();
+            kept.push_str(text);
+            let cut = kept.ceil_char_boundary(kept.len().saturating_sub(KEPT));
+            kept.drain(..cut);
+        }
+        if wire::tool_open(false, update["status"].as_str()) != Some(false) {
+            return;
+        }
+        let output = self.outputs.remove(call);
+        let mut done = self.turn.completions.iter_mut();
+        let Some(done) = done.find(|done| done.call.as_deref() == Some(call)) else {
+            return;
+        };
+        let Some(tail) = output.and_then(|output| output_tail(&output)) else {
+            return;
+        };
+        let tail = tail.replace("```", "`\u{200b}``");
+        if self.autonomous && self.turn.body.is_empty() {
+            self.turn.body = fenced(&tail);
+        } else {
+            done.result = Some(tail);
+        }
+    }
+
+    fn ends_command(&self, update: &Value) -> bool {
+        let ended = self.turn.dialect.task(update);
+        ended.is_some_and(|(id, open)| !open && self.runs_command(id))
+    }
+
+    fn runs_command(&self, id: &str) -> bool {
+        let label = self.tasks.get(id);
+        label.is_some_and(|label| {
+            label.starts_with(crate::services::tui_task_card::BACKGROUND_COMMAND)
+        })
+    }
+
     fn begin_autonomous(&mut self) {
         self.reset_turn();
         self.autonomous = true;
     }
 
     fn background(&mut self, update: &Value, phase: Phase) {
-        let Some((id, open)) = self.turn.dialect.task(update) else {
+        let dialect = self.turn.dialect;
+        let Some((id, open)) = dialect.task(update) else {
             return;
         };
         if open {
+            if dialect.turn_task(update).is_none() {
+                self.open_tasks.insert(id.to_owned());
+            }
             if update["sessionUpdate"] == "async_task_spawned"
                 && let Some(label) = self.turn.task_label(update)
             {
@@ -1082,6 +1159,7 @@ impl<'a> SessionOutput<'a> {
             }
             return;
         }
+        self.open_tasks.remove(id);
         let Some(status) = update["state"].as_str() else {
             return;
         };
@@ -1098,9 +1176,18 @@ impl<'a> SessionOutput<'a> {
             return;
         };
         let live = phase != Phase::History;
+        let shown = !dialect.speaks_after_task()
+            && self.turn.activity.iter().any(
+                |(_, item)| matches!(item, Activity::Tool(tool) if update["toolCallId"] == tool.as_str()),
+            );
+        if shown || !live && !dialect.speaks_after_task() {
+            return;
+        }
         let at = if live { self.turn.activity.len() } else { 0 };
         let done = Completion {
             id: id.to_owned(),
+            call: update["toolCallId"].as_str().map(str::to_owned),
+            result: None,
             label,
             status: status.to_owned(),
             at,
@@ -1234,6 +1321,7 @@ impl<'a> SessionOutput<'a> {
                         }
                     }
                     self.background(update, phase);
+                    self.command_output(update);
                 }
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),

@@ -741,5 +741,105 @@ mod tests {
         assert_eq!((again, next), (saved.clone(), None));
         let (_, next) = build::progress(&rows("completed", 2, "completed"), Some(&saved)).unwrap();
         assert_eq!(next, Some(1));
+
+        #[cfg(unix)]
+        {
+            use crate::config::{TestEnvVarGuard, test_env_lock};
+            use std::os::unix::fs::PermissionsExt;
+            let _lock = test_env_lock::acquire_shared_test_env_lock();
+            let dir = tempfile::tempdir().unwrap();
+            let gh = dir.path().join("gh");
+            let script = r#"#!/bin/sh
+list=all
+while [ $# -gt 0 ]; do [ "$1" = --branch ] && list="branch-$2"; shift; done
+cat "$(dirname "$0")/$list"
+"#;
+            std::fs::write(&gh, script).unwrap();
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let _path = TestEnvVarGuard::prepend_path_after_shared_test_env_lock(dir.path());
+            let all = [
+                (1, "main", "failure"),
+                (2, "main", "success"),
+                (3, "dev", "failure"),
+                (4, "main", "failure"),
+                (5, "main", "cancelled"),
+                (6, "main", "skipped"),
+                (7, "main", "timed_out"),
+                (8, "main", "startup_failure"),
+                (9, "main", "success"),
+            ];
+            let publish = |count: usize| {
+                let list = |branch: Option<&str>| {
+                    let runs = all[..count].iter().rev();
+                    let runs = runs.filter(|run| branch.is_none_or(|name| name == run.1));
+                    let runs = runs.map(|(id, _, conclusion)| {
+                        json!({"databaseId":id,"attempt":1,"status":"completed","conclusion":conclusion})
+                    });
+                    json!(runs.collect::<Vec<_>>()).to_string()
+                };
+                std::fs::write(dir.path().join("all"), list(None)).unwrap();
+                std::fs::write(dir.path().join("branch-main"), list(Some("main"))).unwrap();
+            };
+            let input = |extra: Value| {
+                let mut input = json!({"repo":"example/project","workflow":"ci.yml"});
+                let fields = input.as_object_mut().unwrap();
+                fields.extend(extra.as_object().unwrap().clone());
+                input
+            };
+            for (extra, expected) in [
+                (json!({}), vec![2, 3, 4, 5, 6, 7, 8, 9]),
+                (json!({"branch":"main"}), vec![2, 4, 5, 6, 7, 8, 9]),
+                (json!({"failures_only":true}), vec![3, 4, 7, 8]),
+                (json!({"branch":"main","failures_only":true}), vec![4, 7, 8]),
+            ] {
+                publish(1);
+                let state = prepare(BUILD, Some(input(extra.clone())), true, false).await;
+                let state = state.unwrap_or_else(|error| panic!("{extra}: {error}"));
+                let state = state.unwrap();
+                let mut saved = state["initial_progress"].clone();
+                assert_eq!(
+                    saved,
+                    json!({"workflow":{"floor":1,"seen":["1:1"]},"seq":0}),
+                    "{extra}"
+                );
+                publish(all.len());
+                let mut reported = Vec::new();
+                for seq in 1..=12 {
+                    let action = evaluate(BUILD, "감시", state.clone(), Some(&saved), Some(seq));
+                    let (detection, checkpoint) = match action.await.unwrap() {
+                        RoutineAction::Agent {
+                            detection,
+                            checkpoint,
+                            ..
+                        } => (detection, checkpoint),
+                        RoutineAction::Skip { checkpoint, .. } => (None, checkpoint),
+                        other => panic!("{extra}: {other:?}"),
+                    };
+                    reported.extend(detection);
+                    saved = checkpoint.unwrap_or(saved);
+                }
+                let expected: Vec<_> = expected
+                    .into_iter()
+                    .map(|id: usize| {
+                        let conclusion = all[id - 1].2;
+                        format!("Build example/project run {id} attempt 1 completed: {conclusion}")
+                    })
+                    .collect();
+                assert_eq!(reported, expected, "{extra}");
+            }
+            for branch in ["", " ", "-main", "ma\nin"] {
+                let refused = prepare(BUILD, Some(input(json!({"branch":branch}))), true, false);
+                assert_eq!(
+                    refused.await.unwrap_err().to_string(),
+                    "invalid branch",
+                    "{branch:?}"
+                );
+            }
+            for extra in ["branch", "failures_only"] {
+                let mut once = json!({"repo":"example/project","run_id":1});
+                once[extra] = json!("main");
+                assert!(prepare(BUILD, Some(once), true, true).await.is_err());
+            }
+        }
     }
 }

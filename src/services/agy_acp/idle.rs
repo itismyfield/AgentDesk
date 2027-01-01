@@ -112,6 +112,16 @@ pub async fn end_relay(record: &HostedExecution, idle: bool) -> io::Result<IdleR
     }
 }
 
+pub async fn holds_background(record: &HostedExecution) -> io::Result<bool> {
+    let scope = record.clone();
+    tokio::task::spawn_blocking(move || {
+        read(&scope)?.map_or(Ok(false), |(dir, _, prefix, end)| {
+            relay::background(&dir, prefix, end)
+        })
+    })
+    .await?
+}
+
 pub async fn can_leave_quiet(record: &HostedExecution) -> io::Result<bool> {
     match inspect(record).await? {
         Some((dir, header, _, end)) => relay::check_quiet(&dir, header, end).await,
