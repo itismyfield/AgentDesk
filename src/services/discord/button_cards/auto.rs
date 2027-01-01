@@ -18,15 +18,25 @@ static ASK: LazyLock<Regex> = LazyLock::new(|| {
 static REQUEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"시면|해\s*주세요").unwrap());
 static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+)[.)]\s+(.+)$").unwrap());
 
-static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new("[①-⑳]").unwrap());
-static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)번|번호").unwrap());
-static UNCLEAR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:[①-⑳]|\d번)(?:은|는|이|가)\s|완료|끝났|끝난|제외|빼고|말고|이미\s").unwrap()
+static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[①-⑳]|\d+번").unwrap());
+static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[①-⑳]|\d+").unwrap());
+static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    let join = r"\s*(?:[,·/]|와|과|하고|이나|나|및|또는|혹은)\s*";
+    let mark = r"[①-⑳](?:(?:\s+[^\s①-⑳,]+?){1,2})?";
+    let among = r"\s*(?:둘\s*)?(?:중(?:에|\s|,)|가운데)";
+    let pick = r"(?:,?\s*(?:어느|어떤)|(?:을|를)?\s*(?:하나(?:를|만)?\s*)?(?:골라|선택))";
+    let plain = format!(r"(?:[①-⑳](?:{join}[①-⑳])+|(?:\d+번?{join})+\d+번)(?:{among}|{pick})");
+    Regex::new(&format!("{mark}(?:{join}{mark})+{among}|{plain}")).unwrap()
 });
 static BOLD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\*\*([^\s*](?:[^*]*[^\s*])?)\*\*").unwrap());
 
-pub(super) type Decision = (&'static str, &'static str, Option<Vec<String>>);
+pub(super) type Choice = (String, String);
+pub(super) type Decision = (
+    &'static str,
+    &'static str,
+    Option<(Vec<Choice>, Option<String>)>,
+);
 
 pub(super) fn excluded(text: &str) -> Option<Decision> {
     if text.contains("결정 포럼")
@@ -53,17 +63,17 @@ fn asks(text: &str) -> bool {
     ASK.is_match(text) || REQUEST.is_match(text)
 }
 
-fn asked<'a>(agent: &str, plain: &'a str) -> Option<&'a str> {
-    if !work(agent) {
-        return question(plain);
+fn requests(agent: &str, lines: &[&str]) -> Vec<usize> {
+    let shown = |s: &str| s.contains(|c: char| c != '\0' && !c.is_whitespace());
+    let lines = lines.iter().enumerate().rev();
+    let lines = lines.filter(|(_, s)| shown(s) && !ITEM.is_match(s));
+    if work(agent) {
+        lines.filter(|(_, s)| asks(s)).map(|(at, _)| at).collect()
+    } else {
+        let mut closing = lines.take(2);
+        let found = closing.find(|(_, s)| ASK.is_match(s));
+        found.map(|(at, _)| at).into_iter().collect()
     }
-    let lines = || {
-        let lines = plain.lines().rev().map(str::trim);
-        lines.filter(|s| !s.is_empty() && !ITEM.is_match(s))
-    };
-    lines()
-        .find(|s| s.trim_end_matches('*').ends_with(['?', '？']))
-        .or_else(|| lines().find(|s| asks(s)))
 }
 
 pub(super) fn quoted<'a>(
@@ -77,59 +87,89 @@ pub(super) fn quoted<'a>(
         .or_else(|| text.and_then(question))
 }
 
-fn numbered(plain: &str) -> Option<Vec<String>> {
-    let mut answers = Vec::new();
-    let mut ended = false;
-    for line in plain.lines().map(str::trim) {
-        if let Some(item) = ITEM.captures(line) {
-            let label = item[2].trim();
-            if ended
-                || label.contains('\0')
-                || item[1].parse::<usize>().ok()? != answers.len() + 1
-                || label.ends_with('…')
-                || label.ends_with("...")
-                || answers.iter().any(|x| x == label)
-            {
-                return None;
-            }
-            answers.push(label.to_owned());
-        } else if !answers.is_empty() && !line.is_empty() {
-            ended = true;
-        }
-    }
-    (2..=5).contains(&answers.len()).then_some(answers)
+fn marks(text: &str) -> Vec<(usize, Choice)> {
+    let marks: BTreeSet<char> = text
+        .matches(|c: char| ('①'..='⑳').contains(&c))
+        .flat_map(str::chars)
+        .collect();
+    let choice = |c: char| (c as usize - '①' as usize + 1, (c.into(), c.into()));
+    marks.into_iter().map(choice).collect()
 }
 
-fn choices(agent: &str, text: &str) -> Option<Vec<String>> {
-    let plain = MARKUP.replace_all(text, "\0");
-    let line = asked(agent, &plain)?;
-    let sentences = || line.split_inclusive(['.', '?', '!', '？']);
-    let request = sentences().filter(|s| asks(s)).last()?;
-    let marks = |s: &str| -> BTreeSet<String> {
-        MARK.find_iter(s).map(|m| m.as_str().to_owned()).collect()
+fn item(line: &str) -> Option<(usize, Choice)> {
+    if let Some(item) = ITEM.captures(line) {
+        let (number, text) = (&item[1], item[2].trim());
+        return Some((number.parse().ok()?, (number.into(), text.into())));
+    }
+    let mut marks = marks(line);
+    let first = marks.pop().filter(|(_, mark)| line.starts_with(&mark.0))?;
+    (marks.is_empty() && !asks(line)).then_some(first)
+}
+
+fn named(sentence: &str) -> Option<BTreeSet<&str>> {
+    let phrase = NAMED.find(sentence)?;
+    let digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+    let tokens = TOKEN.find_iter(phrase.as_str()).map(|m| m.as_str());
+    let named: BTreeSet<_> = tokens
+        .filter(|s| digit(s) == digit(phrase.as_str()))
+        .collect();
+    let rest = [&sentence[..phrase.start()], &sentence[phrase.end()..]];
+    let mut rest = rest.into_iter().flat_map(|s| NUMBER.find_iter(s));
+    let again = rest.any(|m| named.contains(m.as_str().trim_end_matches('번')));
+    (!again).then_some(named)
+}
+
+fn linked(lines: &[&str], at: usize) -> Option<Vec<Choice>> {
+    let sentences = || lines[at].split_inclusive(['.', '?', '!', '？']);
+    let scope = |s: &&str| NAMED.is_match(s) || (asks(s) && NUMBER.is_match(s));
+    let named = match sentences().rev().find(scope) {
+        Some(sentence) => match named(sentence) {
+            Some(named) => named,
+            None => return Some(Vec::new()),
+        },
+        None => BTreeSet::new(),
     };
-    let (source, found): (&str, Vec<String>) = if MARK.is_match(&plain) {
-        let source = Some(request)
-            .filter(|s| MARK.is_match(s))
-            .or_else(|| sentences().find(|s| marks(s) == marks(line)))?;
-        (source, marks(source).into_iter().collect())
-    } else {
-        let lines = plain.lines().map(str::trim).filter(|s| !s.is_empty());
-        let lines: Vec<&str> = lines.collect();
-        let at = lines.iter().rposition(|s| *s == line)?;
-        let near = &lines[at.saturating_sub(1)..lines.len().min(at + 2)];
-        if !NUMBER.is_match(line) && !near.iter().any(|s| ITEM.is_match(s)) {
-            return None;
-        }
-        let named: Vec<usize> = NUMBER
-            .captures_iter(request)
-            .filter_map(|c| c.get(1)?.as_str().parse().ok())
-            .collect();
-        let items = (1usize..).zip(numbered(&plain)?);
-        let items = items.filter(|(n, _)| named.is_empty() || named.contains(n));
-        (request, items.map(|(_, item)| item).collect())
-    };
-    ((2..=5).contains(&found.len()) && !UNCLEAR.is_match(source)).then_some(found)
+    let direct = marks(&named.iter().copied().collect::<String>());
+    if !direct.is_empty() {
+        return Some(direct.into_iter().map(|(_, mark)| mark).collect());
+    }
+    let items = lines.iter().enumerate();
+    let items: Vec<_> = items.filter_map(|(at, s)| Some((at, item(s)?))).collect();
+    let groups = items.chunk_by(|_, (_, next)| next.0 != 1).map(|group| {
+        let (first, last) = (group[0].0, group[group.len() - 1].0);
+        let between = lines.get(last + 1..at).or(lines.get(at + 1..first));
+        let between = between.unwrap_or_default();
+        let filled = lines[first..=last].iter().filter(|s| !s.is_empty());
+        let whole = filled.count() == group.len();
+        let group = group.iter().filter(|_| whole).map(|(_, item)| item.clone());
+        let near = between.iter().all(|s| s.is_empty());
+        (near.then_some(between.len().min(1)), group.collect())
+    });
+    let inline = sentences()
+        .map(marks)
+        .filter(|m| m.len() > 1 && m[m.len() - 1].0 == m.len());
+    let mut found: Vec<(_, Vec<_>)> = groups.chain(inline.map(|m| (Some(0), m))).collect();
+    let nearest = found.iter().filter_map(|(gap, _)| *gap).min();
+    if nearest.is_none() && named.is_empty() && !lines[at].contains("번호") {
+        return None;
+    }
+    found.retain(|(gap, _)| *gap == nearest);
+    let (_, bundle) = found.pop().filter(|_| found.is_empty()).unwrap_or_default();
+    let texts: BTreeSet<_> = bundle.iter().map(|(_, item)| item.1.as_str()).collect();
+    let cut = |s: &&str| s.contains('\0') || s.ends_with('…') || s.ends_with("...");
+    let ordered = bundle.iter().map(|(n, _)| *n).eq(1..=bundle.len());
+    let known = named
+        .iter()
+        .all(|n| bundle.iter().any(|(_, item)| item.0 == *n));
+    if !ordered || !known || texts.len() != bundle.len() || texts.iter().any(cut) {
+        return Some(Vec::new());
+    }
+    let items = bundle.into_iter().map(|(_, item)| item);
+    Some(
+        items
+            .filter(|x| named.is_empty() || named.contains(x.0.as_str()))
+            .collect(),
+    )
 }
 
 pub(super) fn record(agent: &str, provider: &str, (result, reason, _): &Decision) {
@@ -151,11 +191,34 @@ pub(super) async fn classify(
     text: &str,
     decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
 ) -> Decision {
-    let attach = |reason, items| ("attached", reason, Some(items));
-    let yes_no = || attach("yes_no", vec!["네".into(), "아니요".into()]);
-    let list = || match choices(agent, text) {
-        Some(items) => attach("numbered", items),
-        None => ("rule_skip", "missing_numbered", None),
+    let masked = MARKUP.replace_all(text, |found: &regex::Captures| {
+        let chars = found[0].chars();
+        chars
+            .map(|c| if c == '\n' { c } else { '\0' })
+            .collect::<String>()
+    });
+    let lines: Vec<&str> = masked.lines().map(str::trim).collect();
+    let asked = requests(agent, &lines);
+    let attach = |reason, items: Vec<Choice>, at: Option<usize>| {
+        let question = at.and_then(|at| text.lines().nth(at));
+        let question = question.map(|s| s.trim().to_owned());
+        ("attached", reason, Some((items, question)))
+    };
+    let yes_no = || {
+        let items = ["네", "아니요"].map(|s| (s.to_owned(), s.to_owned()));
+        attach("yes_no", items.into(), asked.first().copied())
+    };
+    let list = || {
+        let mut linked = asked
+            .iter()
+            .filter_map(|&at| Some((linked(&lines, at)?, at)));
+        let found = linked
+            .next()
+            .filter(|(items, _)| (2..=5).contains(&items.len()));
+        match found {
+            Some((items, at)) => attach("numbered", items, Some(at)),
+            None => ("rule_skip", "missing_numbered", None),
+        }
     };
     if !work(agent) {
         static DANGER: LazyLock<Regex> = LazyLock::new(|| {
@@ -248,20 +311,20 @@ pub(super) async fn free(
         .bind(through).fetch_one(&scope.pool).await
 }
 
-pub(super) fn snapshot(answers: &[String], start: DateTime<Utc>) -> Value {
+pub(super) fn snapshot(answers: &[Choice], start: DateTime<Utc>) -> Value {
     let mut nodes = vec![json!({"id":"root","component":"Row","children":
         (0..answers.len()).map(|i| format!("b{i}")).collect::<Vec<_>>()})];
     let shown: Vec<_> = answers
         .iter()
-        .map(|s| BOLD.replace_all(s, "$1").into_owned())
+        .map(|(_, s)| BOLD.replace_all(s, "$1").into_owned())
         .collect();
     let distinct = shown.iter().collect::<BTreeSet<_>>().len() == answers.len();
-    let shown = if distinct { &shown[..] } else { answers };
-    for (i, text) in shown.iter().enumerate() {
+    for (i, (short, text)) in answers.iter().enumerate() {
+        let text = if distinct { &shown[i] } else { text };
         let label = if text.encode_utf16().count() > 80 {
-            (i + 1).to_string()
+            short
         } else {
-            text.clone()
+            text
         };
         nodes.push(
             json!({"id":format!("b{i}"),"component":"Button","child":format!("t{i}"),
@@ -269,6 +332,7 @@ pub(super) fn snapshot(answers: &[String], start: DateTime<Utc>) -> Value {
         );
         nodes.push(json!({"id":format!("t{i}"),"component":"Text","text":label}));
     }
+    let answers: Vec<_> = answers.iter().map(|(_, text)| text).collect();
     json!({"version":"1.0","createSurface":{"catalogId":super::super::a2ui::CATALOG,
         "surfaceId":"answer","oneShot":true,"dataModel":{"start":start,"answers":answers},"components":nodes}})
 }
@@ -385,15 +449,11 @@ pub(in crate::services::chat) async fn attach(
             return Ok(());
         }
         decision = classify(agent, &post.text, answer_choice).await;
-        if let Some(answers) = &decision.2
+        if let Some((answers, question)) = &decision.2
             && available().await?
             && binding(parent) == Some((agent.clone(), provider))
         {
             let mut card = snapshot(answers, through);
-            let plain = MARKUP.replace_all(&post.text, "");
-            let mut lines = post.text.lines().rev().map(str::trim);
-            let question = asked(agent, &plain)
-                .and_then(|line| lines.find(|raw| MARKUP.replace_all(raw, "").trim() == line));
             card["createSurface"]["dataModel"]["question"] = json!(question);
             Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
             if cards::show_answer(

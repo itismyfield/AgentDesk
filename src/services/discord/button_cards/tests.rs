@@ -5641,6 +5641,16 @@ async fn classify_answer(
     text: &str,
     decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
 ) -> Option<Vec<String>> {
+    let (answers, _) = attached_answer(agent, provider, text, decide).await?;
+    Some(answers.into_iter().map(|(_, text)| text).collect())
+}
+
+async fn attached_answer(
+    agent: &str,
+    provider: &ProviderKind,
+    text: &str,
+    decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
+) -> Option<(Vec<auto::Choice>, Option<String>)> {
     let decision = match auto::excluded(text) {
         Some(skip) => skip,
         None => auto::classify(agent, text, decide).await,
@@ -5654,7 +5664,7 @@ async fn answer_labels(
     text: &str,
     decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
 ) -> Vec<String> {
-    let answers = classify_answer(agent, &ProviderKind::Claude, text, decide)
+    let (answers, _) = attached_answer(agent, &ProviderKind::Claude, text, decide)
         .await
         .unwrap_or_else(|| panic!("{text}"));
     let shown = auto::snapshot(&answers, chrono::Utc::now());
@@ -5693,7 +5703,7 @@ async fn answer_buttons_60() {
     let mut hits = 0;
     let mut skipped = 0;
     for (expected, text, label, probability) in rows {
-        let buttons = classify_answer(
+        let buttons = attached_answer(
             "ch-pd",
             &ProviderKind::Claude,
             &text,
@@ -5707,13 +5717,14 @@ async fn answer_buttons_60() {
         if expected == "생략" {
             assert_eq!(buttons, None, "{text}");
             skipped += 1;
-        } else if let Some(answers) = buttons {
+        } else if let Some((answers, _)) = buttons {
+            let snapshot = auto::snapshot(&answers, chrono::Utc::now());
+            let answers: Vec<_> = answers.into_iter().map(|(_, text)| text).collect();
             if expected == "예아니오" {
                 assert_eq!(answers, ["네", "아니요"]);
             } else {
                 assert!(answers.len() >= 2 && answers.iter().all(|s| text.contains(s)));
             }
-            let snapshot = auto::snapshot(&answers, chrono::Utc::now());
             Surface::publication(&snapshot)
                 .unwrap()
                 .card(&auto::token(8), 1, Phase::Live)
@@ -5924,7 +5935,8 @@ async fn marks_belong_to_the_offered_list() {
         .await;
         assert_eq!(got.unwrap_or_default(), expected, "{text}");
     }
-    let excluded = "1. 조사\n2. 정리\n3. 시험\n1번과 2번은 제외하고 골라 주세요.";
+    let excluded =
+        "1. 조사\n2. 정리\n3. 시험\n어느 것을 할까요?\n1번과 2번은 제외하고 골라 주세요.";
     let got = classify_answer(
         "family-trip",
         &ProviderKind::Claude,
@@ -5953,6 +5965,16 @@ async fn a_self_answer_does_not_hide_the_pending_choice() {
     })
     .await;
     assert_eq!(got.unwrap_or_default(), ["오전", "오후"]);
+    let text = "시험은 통과했나요?\n네, 전부 통과했습니다.\n진행하라고 하시면 시작하겠습니다.";
+    let got = attached_answer("ch-pd", &ProviderKind::Claude, text, async |_| {
+        Ok(json!({"answer":"예아니오","probabilities":{"예아니오":0.9}}))
+    })
+    .await;
+    let (_, question) = got.unwrap();
+    assert_eq!(
+        question.as_deref(),
+        Some("진행하라고 하시면 시작하겠습니다.")
+    );
 }
 
 fn answer_scope(
@@ -6100,7 +6122,7 @@ async fn answer_fixture() -> Fixture {
     let (http, port, server, mock) = mock_http().await;
     let token = auto::token(8);
     let card = auto::snapshot(
-        &["네".into(), "아니요".into()],
+        &["네", "아니요"].map(|s| (s.to_owned(), s.to_owned())),
         chrono::Utc::now() - chrono::Duration::minutes(1),
     );
     cards::publish(&pool, &token, (42, Some(41), 8), ("relay", "claude"), card)
