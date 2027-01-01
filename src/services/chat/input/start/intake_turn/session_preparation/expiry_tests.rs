@@ -566,6 +566,12 @@ async fn idle_scan_posts_once_without_input_and_survives_restart_pg() -> anyhow:
     direct_expiry(IdleCase::Channel).await
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn idle_scan_retires_a_bound_direct_stream_without_a_terminal_pg() -> anyhow::Result<()> {
+    direct_expiry(IdleCase::Bound).await
+}
+
 #[tokio::test]
 async fn idle_scan_keeps_a_conversation_with_a_waiting_message_pg() -> anyhow::Result<()> {
     direct_expiry(IdleCase::Waiting).await
@@ -575,6 +581,9 @@ enum IdleCase {
     Thread,
     Rejected,
     Channel,
+    #[cfg(unix)]
+    Bound,
+    #[cfg(unix)]
     Single,
     Waiting,
 }
@@ -598,13 +607,19 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     let pool = db.connect_and_migrate().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
-    let scheduled = matches!(case, IdleCase::Channel | IdleCase::Single);
+    let scheduled = !matches!(
+        case,
+        IdleCase::Thread | IdleCase::Rejected | IdleCase::Waiting
+    );
     let channel = ChannelId::new(match case {
         IdleCase::Thread => 11_360_490,
         IdleCase::Channel => 11_360_491,
         IdleCase::Waiting => 11_360_492,
         IdleCase::Rejected => 11_360_493,
+        #[cfg(unix)]
         IdleCase::Single => 11_360_494,
+        #[cfg(unix)]
+        IdleCase::Bound => 11_360_495,
     });
     use crate::services::chat::{
         outbound::test_rest,
@@ -658,7 +673,7 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     record.direct = true;
     record.source_ref.initial_source = Some("fixture-relay".into());
     #[cfg(unix)]
-    if matches!(case, IdleCase::Channel) {
+    if matches!(case, IdleCase::Bound) {
         use crate::services::agy_acp::{
             lifecycle_tests::fake_launch,
             plan::RecordedStdio,
@@ -719,12 +734,18 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     scan(since).await;
     assert_eq!(resume().await.as_ref(), Some(&id));
     file.set_modified(SystemTime::now() - Duration::from_secs(49 * 3600))?;
+    let row: i64 = sqlx::query_scalar("SELECT id FROM sessions WHERE session_key=$1")
+        .bind(&key)
+        .fetch_one(&pool)
+        .await?;
+    let raw = channel.to_string();
+    use crate::db::postgres::shared_config::{Setting, TERMINAL_MOVE};
+    #[cfg(unix)]
     if matches!(case, IdleCase::Single) {
         use crate::db::session_transcripts::{
             RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
             without_context_restore,
         };
-        let raw = channel.to_string();
         let boundary = RecentContextBoundary {
             kind: RecentContextBoundaryKind::Cleared,
             previous_session: None,
@@ -743,14 +764,38 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
             .bind(channel.to_string()).execute(&pool).await?;
     }
     if matches!(case, IdleCase::Channel) {
-        use crate::db::postgres::shared_config::Setting;
-        let raw = channel.to_string();
+        use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
+        use crate::db::session_transcripts::PreviousProviderSession;
+        let observed = HostedObservation::retired_pg(&pool, row, &record)
+            .await
+            .unwrap();
+        let previous = PreviousProviderSession {
+            provider: provider.as_str().into(),
+            session_id: id.clone(),
+            path: None,
+        };
+        let moved = serde_json::json!({"host":"rex","provider":"claude","resume":{
+            "original":null,"native_session":id,"operation":"terminal-switch","retired_nonce":"expired","required":true
+        }}).to_string();
+        Setting(TERMINAL_MOVE, &raw)
+            .put(&pool, &moved, true)
+            .await?;
         sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,discord_token_hash,channel_id)
             VALUES ('other-ai','codex','idle','discord_channel',$1,$2)")
             .bind(&shared.token_hash).bind(&raw).execute(&pool).await?;
         Setting("channel_ai", &raw)
             .put(&pool, r#"{"provider":"codex"}"#, true)
             .await?;
+        assert_eq!(
+            observed
+                .set_resume_fence_pg(&pool, Some((&previous, true)))
+                .await,
+            Ok(false)
+        );
+        let changed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM channel_session_clear_boundaries WHERE channel_id=$1 AND recent_context ? 'idle_row')")
+            .bind(&raw).fetch_one(&pool).await?;
+        assert!(!changed);
+        assert_eq!(Setting(TERMINAL_MOVE, &raw).read(&pool).await?, Some(moved));
         scan(since).await;
         assert_eq!(resume().await.as_ref(), Some(&id));
         Setting("channel_ai", &raw)
@@ -901,6 +946,13 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
         assert_eq!((session, resume().await), (None, None));
     }
     assert!(crate::db::session_transcripts::pending_idle(&pool, channel.get(), &key).await?);
+    if matches!(case, IdleCase::Channel) {
+        let saved = Setting(TERMINAL_MOVE, &raw).read(&pool).await?.unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&saved)?;
+        assert!(saved["resume"].is_null());
+        assert_eq!(saved["host"], "rex");
+    }
+    #[cfg(unix)]
     if matches!(case, IdleCase::Single) {
         let skipped: bool = sqlx::query_scalar("SELECT recent_context ? 'skip_restore' FROM channel_session_clear_boundaries WHERE channel_id=$1")
             .bind(channel.to_string()).fetch_one(&pool).await?;
@@ -931,12 +983,7 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     use crate::db::session_transcripts::{
         PersistSessionTranscript, idle_previous, pending_idle, persist_turn_db,
     };
-    let row: i64 = sqlx::query_scalar("SELECT id FROM sessions WHERE session_key=$1")
-        .bind(&key)
-        .fetch_one(&pool)
-        .await?;
     assert_eq!(idle_previous(&pool, row).await?.unwrap().session_id, id);
-    let raw = channel.to_string();
     for turn_id in ["first", "second"] {
         let turn = PersistSessionTranscript {
             turn_id,
