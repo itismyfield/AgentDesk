@@ -2330,6 +2330,14 @@ async fn save_command_provider(pool: &sqlx::PgPool, provider: &ProviderKind) {
     );
     edit.save().unwrap();
     tx.commit().await.unwrap();
+    let channel = ChannelId::new(COMMAND_CHANNEL);
+    for bot in [ProviderKind::Claude, ProviderKind::Codex] {
+        assert_eq!(
+            crate::services::chat::settings::receives(channel, None, &bot),
+            &bot == provider,
+            "receiver at commit for {provider:?}"
+        );
+    }
 }
 
 #[test]
@@ -2420,19 +2428,12 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
         registry.register("codex".into(), new.clone()).await;
         let gate = crate::services::tui_o::ownership::gate("codex");
         gate.acquired();
-        let reload = || {
-            assert!(matches!(
-                live::reload_from_path(&path, policy::writer_boot),
-                ReloadOutcome::Applied { .. }
-            ));
-            live::current().unwrap()
-        };
         if case == "rollback" {
-            let pending = reload();
+            let pending = live::current().unwrap();
             assert!(policy::reconcile_channels(&pending, |ids| idle_inputs(&registry, ids)).await);
             post_switch_input(&new, channel, first + 1).await;
             save_command_provider(&pool, &Claude).await;
-            let cancelled = reload();
+            let cancelled = live::current().unwrap();
             assert!(
                 policy::reconcile_channels(&cancelled, |ids| idle_inputs(&registry, ids)).await
             );
@@ -2456,7 +2457,7 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
             );
             save_command_provider(&pool, &Codex).await;
         }
-        let config = reload();
+        let config = live::current().unwrap();
         let applied = policy::reconcile_channels(&config, |ids| idle_inputs(&registry, ids)).await;
         let modes = (
             ingress::execution(&Claude, id),
@@ -2516,7 +2517,11 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
             Claude
         );
         save_command_provider(&pool, &Claude).await;
-        let restored = reload();
+        assert!(matches!(
+            live::reload_from_path(&path, policy::writer_boot),
+            ReloadOutcome::Applied { .. }
+        ));
+        let restored = live::current().unwrap();
         let binding = restored.agents[0].channels.get("claude").unwrap();
         assert_eq!(binding.e2e_cell, Some(true));
         assert!(binding.model.is_none() && binding.reasoning_effort.is_none());
