@@ -703,7 +703,10 @@ impl<'a> LiveReplay<'a> {
         let display = if raw.is_empty() {
             None
         } else {
-            let turn = times.map(|(start, end)| (start.timestamp_millis(), end.timestamp_millis()));
+            let turn = times.map(|(start, end)| {
+                let start = prompt.accepted_ms.unwrap_or(start.timestamp_millis());
+                (start, end.timestamp_millis())
+            });
             port.answer_display(channel, turn, &raw)
                 .await
                 .map(|display| (raw, display))
