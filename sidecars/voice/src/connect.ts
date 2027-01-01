@@ -23,7 +23,8 @@ interface Ports {
   prepared: Parameters<typeof listen>[2]
   failed(): void
 }
-type Instruction = Classified & { foreground: Promise<string | undefined>; receipts: Receipts; unconfirmed?: boolean; grave: ReturnType<typeof consequential> }
+type Preparation = { ref: string; found?: Promise<string | Memory[]>; answer?: Draft; adopt(signal: AbortSignal): void }
+type Instruction = Classified & { draft?: Preparation; foreground: Promise<string | undefined>; receipts: Receipts; unconfirmed?: boolean; grave: ReturnType<typeof consequential> }
 const options = [['voice_approve', '승인'], ['voice_decline', '거절']].map(([key, label]) => ({ key, label, recommendation_percent: 50 }))
 const stopped = new Error(dropped)
 const unknown = '음성 요청을 보냈는지 확인 못 했어. 글방을 봐 줘. 다시 보내지는 않을게.'
@@ -230,14 +231,29 @@ export function connectVoice(input: Binding, ports: Ports) {
     }
   }
   const conversation = (lines: ReturnType<typeof log.read>, asked: string[] = []) => lines.filter(x => !asked.includes(x.ref)).map(said)
-  let draft: Draft | undefined
+  const memoryContext = (u: Turn, memories: Memory[]) => ({ memories, conversation: conversation(log.read(), [reference(u)]) })
   const confirmed = (task: Task) => ['sent', 'running', 'done'].includes(task.state)
   const receiptText = (tasks: Task[]) => tasks.some(task => task.state === 'sending') ? unknown : statusText(tasks)
-  function prepareAnswer(turn: Turn, { current, receipts }: ReturnType<typeof observeWork>) {
-    const read = current(), { tasks, matches } = work.tasks(read ? read() : lastActive, receipts, turn.text)
-    if (matches?.length && !tasks.some(confirmed)) return
-    const context: Context = { conversation: conversation(log.read()), tasks, tasks_unconfirmed: !read || undefined }
-    draft = draftAnswer(scope, turn, config, io, context)
+  function prepareAnswer(turn: Turn, signal: AbortSignal, memory: boolean, { current, receipts }: ReturnType<typeof observeWork>) {
+    const cut = new AbortController(), abort = () => cut.abort()
+    signal.addEventListener('abort', abort, { once: true })
+    const draft: Preparation = { ref: reference(turn), adopt(play) {
+      signal.removeEventListener('abort', abort)
+      if (play.aborted) abort()
+      else play.addEventListener('abort', abort, { once: true })
+    } }
+    const prepare = (context: Context) => { draft.answer = draftAnswer(scope, turn, config, io, context, cut) }
+    if (memory) {
+      draft.found = recall(turn, cut.signal).then(found => {
+        if (typeof found !== 'string' && !cut.signal.aborted && valid() && scope.accepts(turn)) prepare(memoryContext(turn, found))
+        return found
+      })
+    } else {
+      const read = current(), { tasks, matches } = work.tasks(read ? read() : lastActive, receipts, turn.text)
+      if (matches?.length && !tasks.some(confirmed)) return
+      prepare({ conversation: conversation(log.read()), tasks, tasks_unconfirmed: !read || undefined })
+    }
+    return draft
   }
   async function recall(u: Turn, signal: AbortSignal): Promise<string | Memory[]> {
     const unavailable = '지금은 기억을 확인할 수 없어.'
@@ -258,8 +274,9 @@ export function connectVoice(input: Binding, ports: Ports) {
     const uncertain = actions.find(x => x === instruction.uncertain) ?? open?.uncertain
     const play = player.stream(generation, ownerId, { kind: 'reply', refs: asked }, fill && { group: fill, endMs: u.endMs })
     const mine = work.begin({ asked, uncertain, play })
-    const ready = draft
-    draft = undefined
+    const candidate = instruction.draft
+    const ready = candidate?.ref === reference(u) && !!candidate.found === (instruction.intent === 'recall') ? candidate : undefined
+    ready?.adopt(play.signal)
     let queued = false
     const speak = (clip: SpokenClip) => { if (valid()) { queued = true; play(clip) } }
     async function compose(turn: Turn, context: Context, ready?: Draft, receipt?: string) {
@@ -274,10 +291,10 @@ export function connectVoice(input: Binding, ports: Ports) {
     try {
       if (instruction.intent === 'recall') {
         if (!scope.accepts(u)) return
-        const found = await recall(u, play.signal)
-        if (!scope.accepts(u) || play.signal.aborted) return
+        const found = await (ready?.found ?? recall(u, play.signal))
+        if (!valid() || !scope.accepts(u) || play.signal.aborted) return
         if (typeof found === 'string') return await say(found, 'reply', play, false)
-        const result = await compose(u, { memories: found, conversation: conversation(log.read(), [reference(u)]) })
+        const result = await compose(u, memoryContext(u, found), ready?.answer)
         if (!valid() || play.signal.aborted || result.audio === 'ready') return
         play.close()
         return await unheard('')
@@ -301,7 +318,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         return await say(status, 'reply', play)
       const context = { conversation: conversation(lines, asked), tasks,
         uncertain_intent: uncertain, tasks_unconfirmed: instruction.unconfirmed }
-      const result = await compose({ ...u, text }, context, ready, receipt)
+      const result = await compose({ ...u, text }, context, ready?.answer, receipt)
       if (!valid() || play.signal.aborted || result.audio === 'ready') return
       if (status && result.firstClipMs === undefined) {
         if (!result.completed) { failed(); return await say(status, 'reply', play) }
@@ -317,6 +334,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       failed()
       replay(unanswered)
     } finally {
+      ready?.answer?.discard()
       if (!queued) work.end(mine)
       play.close()
     }
@@ -473,7 +491,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     const pending = work.snapshot().then(read => ready = read, () => undefined)
     return { pending, current: () => ready, receipts: work.receipts(failed, text) }
   }
-  async function decide(turn: Turn, signal: AbortSignal, observed?: { foreground: ReturnType<typeof observeWork>; grave: Instruction['grave'] }) {
+  type Observation = { foreground: ReturnType<typeof observeWork>; grave: Instruction['grave']; draft?: Preparation }
+  async function decide(turn: Turn, signal: AbortSignal, observed?: Observation) {
     const { scene, key } = context()
     if (!valid() || signal.aborted) return { key: '' }
     const asking = work.find('asking')
@@ -481,15 +500,17 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (choice !== 'other' && choice !== 'classify') return { key, choice, asking } as const
     if (!scene.opening && murmur(turn.text) && !scene.assistant_asked && (scene.speaking || !scene.waiting_decision)) return { key }
     if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
-    const seen = observed ?? {
+    const seen: Observation = observed ?? {
       foreground: observeWork(turn.text),
       grave: consequential(scope, turn, io, signal),
     }
     const result = await classify(scope, turn, io, scene, signal, action => namedRequest(turn.text, agents, action))
     if (choice === 'classify' && result?.intent === 'chat' && result.uncertain !== 'stop' && result.uncertain !== 'stop_speaking')
       return { key, choice: 'retry', asking } as const
-    const answerable = result?.route === 'conversation' && !result.uncertain
-    if (answerable && !observed && !signal.aborted && !scene.speaking && !work.busy() && !seen.foreground.receipts.size) prepareAnswer(turn, seen.foreground)
+    const memory = result?.intent === 'recall'
+    if (result && !result.uncertain && !observed && !signal.aborted && !scene.speaking && !work.busy() && valid()
+        && (memory || result.route === 'conversation' && !seen.foreground.receipts.size))
+      seen.draft = prepareAnswer(turn, signal, memory, seen.foreground)
     return { key, result, seen, ms: Date.now() - turn.endMs }
   }
   const receiveAudio = listen(ownerId, {
@@ -543,7 +564,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         if (!wait) return lastActive
       })
       void accept(turn, result && result !== 'clarify'
-        ? { ...result, foreground, receipts: guess.seen!.foreground.receipts, unconfirmed: !wait && !read || undefined, grave: guess.seen!.grave } : result, settle).catch(failed)
+        ? { ...result, draft: guess.seen!.draft, foreground, receipts: guess.seen!.foreground.receipts, unconfirmed: !wait && !read || undefined, grave: guess.seen!.grave } : result, settle).catch(failed)
     },
   }, ports.prepared)
 
