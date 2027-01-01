@@ -83,6 +83,32 @@ pub fn review_options(open: &Open, run: &Run) -> (bool, bool) {
     (retry, escalate)
 }
 
+pub(super) async fn review_turn(
+    bots: &dyn crate::services::routines::discord_port::RoutineBotHttpPort,
+    (provider, parent): (&str, u64),
+    (title, existing, private): (&str, Option<u64>, bool),
+    admission: RoutineInputClaim,
+    origin_id: String,
+    prompt: String,
+) -> Result<u64> {
+    let target = bots.input_target(provider, parent, true).await?;
+    let thread = match existing {
+        Some(id) => id,
+        None => target.open_scoped_thread(parent, title, private).await?,
+    };
+    let request = RoutineTurnStartRequest {
+        admission,
+        interrupt_policy: Some(InterruptPolicy::NextTurn),
+        provider: provider.to_owned(),
+        parent_channel_id: parent,
+        channel_id: thread,
+        prompt,
+        origin_id,
+    };
+    bots.start_agent_turn(&target, request).await?;
+    Ok(thread)
+}
+
 impl Engine {
     pub(super) async fn review(
         &self,
@@ -93,12 +119,6 @@ impl Engine {
         (task, escalate): (String, bool),
         (project, pending): (&Project, Option<Run>),
     ) -> Result<u64> {
-        let bots = self.bots.as_ref().context("담당 봇 연결 실패")?;
-        let target = bots.input_target(provider, *parent, true).await?;
-        let thread = match existing {
-            Some(id) => id,
-            None => target.open_thread(*parent, title).await?,
-        };
         let goal = origin_id.starts_with("project-goal:");
         let (submit, guide) = if goal {
             (
@@ -145,17 +165,16 @@ impl Engine {
                     && crate::db::global_stop::current(&pool).await?.is_none())
             })
         });
-        let request = RoutineTurnStartRequest {
+        let bots = self.bots.as_deref().context("담당 봇 연결 실패")?;
+        review_turn(
+            bots,
+            (provider, *parent),
+            (title, existing, false),
             admission,
-            interrupt_policy: Some(InterruptPolicy::NextTurn),
-            provider: provider.clone(),
-            parent_channel_id: *parent,
-            channel_id: thread,
-            prompt,
             origin_id,
-        };
-        bots.start_agent_turn(&target, request).await?;
-        Ok(thread)
+            prompt,
+        )
+        .await
     }
 
     async fn ask(
