@@ -1937,21 +1937,32 @@ async fn check_delegations(
             publish();
             continue;
         }
-        let view = (
+        let status = (
             card_status(&state),
             request_stage_label(&state),
-            if state["card"]["voice_room"].is_u64() {
-                ""
-            } else {
-                state["preview"].as_str().unwrap_or_default()
-            },
+            &state["done"],
+            &state["overdue"],
             &state["user_stopped_at"],
             &state["user_released_at"],
         );
-        let shown = hex::encode(Sha256::digest(serde_json::to_vec(&view)?));
+        let preview = if state["card"]["voice_room"].is_u64() {
+            ""
+        } else {
+            state["preview"].as_str().unwrap_or_default()
+        };
+        let prefix = hex::encode(Sha256::digest(serde_json::to_vec(&status)?));
+        let shown = format!(
+            "{prefix}:{}",
+            hex::encode(Sha256::digest(preview.as_bytes()))
+        );
         let unchanged =
             state["done"].is_null() && state["shown"] == shown && state["edit_error"].is_null();
-        if !unchanged && state["last"].as_i64().is_some_and(|at| at + 10000 > now) {
+        if !unchanged
+            && state["shown"]
+                .as_str()
+                .is_some_and(|previous| previous.starts_with(&prefix))
+            && state["last"].as_i64().is_some_and(|at| at + 10000 > now)
+        {
             pending = true;
             continue;
         }
