@@ -4314,6 +4314,117 @@ async fn stale_dependency_answer_keeps_the_current_order_pg() {
 }
 
 #[tokio::test]
+async fn an_item_that_cannot_start_is_told_once_per_wait_pg() {
+    use crate::domain::pipeline::WaitReason;
+    let age = async |world: &World, reason: &str, minutes: i64| {
+        let item = world.waits("code", "old", reason).await;
+        let index = item["status_reason"]["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|entry| entry["reason"] == reason)
+            .unwrap();
+        sqlx::query(
+            "UPDATE project_items SET status_reason = jsonb_set(status_reason,
+                ARRAY['waiting', $2, 'since'], to_jsonb($3::bigint)) WHERE uid = $1",
+        )
+        .bind(item["uid"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .bind(index.to_string())
+        .bind((Utc::now() - TimeDelta::minutes(minutes)).timestamp_micros())
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    };
+
+    for (reason, label, wake) in [
+        ("repo_unmapped", WaitReason::RepoUnmapped.label(), false),
+        ("repo_unmapped", WaitReason::RepoUnmapped.label(), true),
+        ("no_node", WaitReason::NoNode.label(), true),
+        ("resource", WaitReason::Resource.label(), true),
+    ] {
+        let mut world = World::with(|source| {
+            source["projects"]["max_agent_runs"] = json!(4);
+            if reason == "no_node" {
+                source["workspaces"]["lab"]["nodes"] = json!(["unavailable"]);
+            }
+        })
+        .await;
+        let _fallback = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_REPO_DIR",
+            &world.tools.path().join("absent"),
+        );
+        let mut body = draft("code", thread());
+        body["project"]["max_active_items"] = json!(4);
+        body["project"]["wake_owner"] = json!(wake);
+        body["project"]["umbrella_issue"] = Value::Null;
+        if reason == "repo_unmapped" {
+            world::commits(&mut body);
+            body["project"]["status"] = json!("planned");
+        }
+        if reason == "resource" {
+            body["pipeline"]["stages"][0]["resource"] = json!("write");
+        }
+        let created = world.site.done("POST", "/projects", body).await;
+        if reason == "repo_unmapped" {
+            let start = json!({"expected_revision":created["project"]["revision"],"status":"active"});
+            world.site.done("PATCH", "/projects/code", start).await;
+        }
+
+        if reason == "resource" {
+            world.add("code", "holder", "자원 사용").await;
+            assert!(item_lines(&world).await.is_empty());
+            let holder = world.turn().await;
+            let started = |run: &Value| run["state"] == "started";
+            let run = world.until(&holder.run(), "run", started).await;
+            assert_eq!(run["resource_held"], true);
+        }
+        world.add("code", "old", "대기 중인 일감").await;
+        assert!(item_lines(&world).await.is_empty());
+        assert!(world.quiet());
+
+        let expected = usize::from(reason != "resource");
+        let rounds = if reason == "repo_unmapped" { 2 } else { 1 };
+        for episode in 1..=rounds {
+            age(&world, reason, 14).await;
+            assert_eq!(item_lines(&world).await.len(), (episode - 1) * expected);
+            assert!(world.quiet());
+
+            age(&world, reason, 16).await;
+            let lines = item_lines(&world).await;
+            assert_eq!(lines.len(), episode * expected, "{reason}: {lines:?}");
+            assert!(lines.iter().all(|line| {
+                line.contains("구현")
+                    && line.contains("15분")
+                    && line.contains(label)
+                    && !line.contains("github.repo_dirs")
+            }));
+            if wake && expected != 0 {
+                let turn = world.turn().await;
+                assert_eq!((turn.channel, turn.parent), (4242, 4242));
+                assert!(turn.origin.starts_with("project-wake:"));
+                assert!(turn.prompt.contains(label));
+                world.leave(&turn).await;
+            }
+            assert!(world.quiet());
+            assert_eq!(item_lines(&world).await, lines);
+            assert!(world.quiet());
+
+            if episode < rounds {
+                item_action(&world, "old", "cancel").await;
+                assert_eq!(item_lines(&world).await, lines);
+                let stopped = world.status("code", "old", "cancelled").await;
+                assert!(stopped["status_reason"]["waiting"].is_null());
+                item_action(&world, "old", "reopen").await;
+                assert_eq!(item_lines(&world).await, lines);
+                world.waits("code", "old", reason).await;
+                assert!(world.quiet());
+            }
+        }
+        world.site.close().await;
+    }
+}
+
+#[tokio::test]
 async fn a_silent_item_is_told_once_per_stall_and_wakes_only_an_owner_who_asked_pg() {
     use crate::db::dispatched_sessions::session_moved_pg;
     use crate::db::projects::notices;
