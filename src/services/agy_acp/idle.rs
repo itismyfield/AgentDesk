@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::relay::{self, Header, Prefix};
+use super::dialect::Dialect;
+use super::relay::{self, Header, Prefix, Record};
+use super::wire;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 
 const POLL: Duration = Duration::from_millis(200);
@@ -57,6 +59,13 @@ fn read(record: &HostedExecution) -> io::Result<Inspected> {
     Ok(Some((dir, header, prefix, end)))
 }
 
+fn gone(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
 async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
     use IdleRelay::*;
     let Some((dir, header, mut prefix, end)) = inspect(record).await? else {
@@ -70,13 +79,8 @@ async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
     match asked {
         Ok(true) => Ok(Retiring),
         Ok(false) => Ok(Pending),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            let agy = record.owner.provider == super::dialect::Dialect::Agy.id();
+        Err(error) if gone(&error) => {
+            let agy = record.owner.provider == Dialect::Agy.id();
             let ended = tokio::task::spawn_blocking(move || {
                 let end = prefix.durable_end()?;
                 match idle {
@@ -119,6 +123,43 @@ pub async fn leave_quiet(record: &HostedExecution) -> io::Result<bool> {
         Some((dir, header, _, end)) => relay::retire_quiet(&dir, header, end).await,
         None => Ok(false),
     }
+}
+
+pub async fn outdated(record: &HostedExecution) -> io::Result<bool> {
+    let (Some(dialect), Some((_, _, mut prefix, end))) = (
+        Dialect::named(&record.owner.provider),
+        inspect(record).await?,
+    ) else {
+        return Ok(false);
+    };
+    tokio::task::spawn_blocking(move || {
+        let current = dialect.declare(wire::initialize_params());
+        while let Some(entry) = prefix.next_until(end)? {
+            let Record::Accepted { action, .. } = entry.record else {
+                continue;
+            };
+            let sent: serde_json::Value = serde_json::from_slice(&action.raw)?;
+            if sent["method"] == "initialize" {
+                let promised = &sent["params"]["clientCapabilities"];
+                return Ok(*promised != current["clientCapabilities"]);
+            }
+        }
+        Ok(false)
+    })
+    .await?
+}
+
+pub async fn leave_outdated(record: &HostedExecution) -> io::Result<bool> {
+    let Some((dir, header, prefix, end)) = inspect(record).await? else {
+        return Ok(false);
+    };
+    let left = async {
+        Ok(relay::check_quiet(&dir, header.clone(), end).await?
+            && tokio::task::spawn_blocking(move || relay::at_rest(prefix, end)).await??
+            && relay::retire_quiet(&dir, header, end).await?)
+    };
+    left.await
+        .or_else(|error: io::Error| if gone(&error) { Ok(true) } else { Err(error) })
 }
 
 pub async fn close_relay(record: &HostedExecution) -> io::Result<bool> {

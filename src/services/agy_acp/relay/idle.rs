@@ -91,6 +91,13 @@ impl Activity {
     }
 
     pub(super) fn record(&mut self, record: &Record, start: u64, now: Instant) {
+        if matches!(
+            record,
+            Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. }
+        ) {
+            return;
+        }
+        self.since = now;
         match record {
             Record::Intent { epoch, body } => {
                 let opened = body["kind"] == OPENED
@@ -152,11 +159,8 @@ impl Activity {
                 }
                 Some((false, _)) => self.unreadable |= !complete,
             },
-            Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. } => {
-                return;
-            }
+            _ => {}
         }
-        self.since = now;
     }
 
     fn prompts_for<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a Value> {
@@ -257,10 +261,11 @@ impl Activity {
         };
         self.follow_subagent(update);
         if new_call || kind == Some("tool_call_update") {
-            match self.dialect.wake(update, chrono::Local::now()) {
+            let called = chrono::Local::now() - self.since.elapsed();
+            match self.dialect.wake(update, called) {
                 Some(Wake::Repeating) => self.repeating = true,
                 Some(Wake::Once(after)) => {
-                    self.wakes_at = self.wakes_at.max(Instant::now().checked_add(after));
+                    self.wakes_at = self.wakes_at.max(self.since.checked_add(after));
                 }
                 None => {}
             }
@@ -286,12 +291,12 @@ impl Activity {
         } else if let Some(worker) = update["_meta"]["claudeCode"]["parentToolUseId"].as_str()
             && let Some(seen) = self.subagents.get_mut(worker)
         {
-            *seen = Instant::now();
+            *seen = self.since;
         }
         if wire::launches_subagent(update)
             && let Some(worker) = update["toolCallId"].as_str()
         {
-            self.subagents.insert(worker.to_owned(), Instant::now());
+            self.subagents.insert(worker.to_owned(), self.since);
         }
     }
 
@@ -403,6 +408,20 @@ impl State {
 
 pub fn sealed_quiet(prefix: Prefix, end: u64) -> io::Result<bool> {
     inactive(prefix, end, false, true, |_| {})
+}
+
+pub(in crate::services::agy_acp) fn at_rest(mut prefix: Prefix, end: u64) -> io::Result<bool> {
+    let (now, wall) = (Instant::now(), chrono::Utc::now().timestamp_millis());
+    let mut at = now;
+    let mut activity = Activity::new(now);
+    while let Some(entry) = prefix.next_until(end)? {
+        if let Some(observed) = entry.observed_ms {
+            let age = u64::try_from(wall - observed).unwrap_or_default();
+            at = now.checked_sub(Duration::from_millis(age)).unwrap_or(now);
+        }
+        activity.record(&entry.record, entry.span.start, at);
+    }
+    Ok(activity.quiet() && !activity.repeating && activity.resting(now))
 }
 
 pub(in crate::services::agy_acp) fn ended(
