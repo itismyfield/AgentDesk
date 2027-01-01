@@ -361,7 +361,7 @@ fn routine_join(turn_id: &str, origins: &str) -> String {
     format!(
         " LEFT JOIN LATERAL (
              SELECT MIN(found.routine_id) FILTER (WHERE found.ran) AS ran_routine_id,
-                    jsonb_object_agg(r.id, r.name) FILTER (WHERE r.status <> 'detached') AS routine_names
+                    jsonb_object_agg(r.id, COALESCE(d.value::jsonb->>'name', r.name)) FILTER (WHERE r.status <> 'detached') AS routine_names
                FROM (SELECT routine_id, TRUE AS ran
                        FROM routine_runs WHERE turn_id = {turn_id}
                      UNION ALL
@@ -369,6 +369,7 @@ fn routine_join(turn_id: &str, origins: &str) -> String {
                        FROM unnest({origins}) AS o(origin)
                       WHERE origin LIKE 'routine:%') found
                LEFT JOIN routines r ON r.id = found.routine_id
+               LEFT JOIN kv_meta d ON d.scope_key = r.id AND d.setting_name = 'routine-display'
          ) routine ON TRUE"
     )
 }

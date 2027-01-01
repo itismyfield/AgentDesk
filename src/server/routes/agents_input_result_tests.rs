@@ -1936,7 +1936,13 @@ async fn transcripts_say_where_each_turn_started_pg() {
     let decision = "decision:7b0c8a52-3f0e-4c57-9a4e-0d0a5b6c7d8e";
     let reference = format!("dlg:ref:{}", "a".repeat(64));
     let ran = |routine: &str| format!("routine:{routine}:run:2b8e4db0-8c75-4e21-9f30-5dac9e7f4a32");
-    let named = (Some("routine"), Some("아침 점검"));
+    let mut tx = pool.begin().await.unwrap();
+    crate::db::postgres::shared_config::Setting("routine-display", kept)
+        .put_or_merge(&mut *tx, None, serde_json::json!({"name": "소식 확인"}))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let named = (Some("routine"), Some("소식 확인"));
     let unnamed = (Some("routine"), None);
     let agent = (Some("agent"), None);
     let decided = (Some("decision"), None);
