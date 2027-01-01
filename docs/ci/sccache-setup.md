@@ -234,7 +234,7 @@ harness assignment/clearing sites:
 | `.github/workflows/ci-nightly.yml` | Same size and timeout with GHA in `READ_WRITE` mode. |
 | `.github/workflows/ci-pr.yml` | Same size and timeout. Native Windows enables GHA in `READ_ONLY` mode on PRs and `READ_WRITE` otherwise. |
 | `.github/workflows/ci-pr.yml:580-581` | Hosted macOS jobs set empty `RUSTC_WRAPPER` and `SCCACHE_GHA_ENABLED`. |
-| `.github/workflows/ci-nightly.yml:192-193`, `:901-902` | Hosted macOS jobs set the same empty pair. |
+| `.github/workflows/ci-nightly.yml:199-200`, `:901-902` | Hosted macOS jobs set the same empty pair. |
 | `scripts/run_relay_authority_mutations.sh:204` | Mutation build command unsets `RUSTC_WRAPPER` with `env -u`. |
 
 Search hits in `tests/` isolate test children. `scripts/check-ci-runner-hardening.sh` validates expected
