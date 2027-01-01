@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::time::Instant;
 
-use crate::services::chat::{ChannelId, SharedData};
 #[cfg(unix)]
-use crate::services::runtime_store::channel_prefs::choose_next;
+use crate::services::chat::runtime_store::channel_prefs::choose_next;
+use crate::services::chat::{ChannelId, SharedData};
 #[cfg(unix)]
 use crate::services::session_host::terminal_choice::Mode;
 use crate::services::turn_orchestrator::restart_operation::Operation;
