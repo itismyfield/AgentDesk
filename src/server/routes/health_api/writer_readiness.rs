@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::session_host::surface_policy::mode_evidence;
 use crate::services::session_host::thread_host::reattach_route_for;
 use crate::services::tui_o::cutover::{
     self,
@@ -32,10 +34,12 @@ pub(super) fn attach(
         .into_iter()
         .filter_map(|(channel, kind, candidate)| {
             let provider = match kind? {
-                RuntimeHandoffKind::ClaudeTui => "claude",
-                RuntimeHandoffKind::CodexTui => "codex",
+                RuntimeHandoffKind::ClaudeTui => ProviderKind::Claude,
+                RuntimeHandoffKind::CodexTui => ProviderKind::Codex,
                 _ => return None,
             };
+            let [(mode, why), (next_mode, next_why)] = mode_evidence(&provider, channel);
+            let provider = provider.as_str();
             let route = intake_route::route(provider, channel);
             let reason = match route {
                 IntakeRoute::Gateway => None,
@@ -43,6 +47,10 @@ pub(super) fn attach(
                 IntakeRoute::Unselected => Some("channel is not owned by O".into()),
             };
             let mut row = row(provider, channel, reason.as_deref());
+            row["mode"] = json!(mode);
+            row["mode_reason"] = why.into();
+            row["next_mode"] = json!(next_mode);
+            row["next_mode_reason"] = next_why.into();
             if let Some(route) = reattach_route_for(channel, provider) {
                 let endpoint = route.endpoint;
                 let local = crate::config::session_hosts::local_node();
@@ -82,7 +90,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn writer_readiness_reports_terminal_choice_over_boot_host() {
-        use crate::domain::provider::ProviderKind;
         use crate::services::session_host::registry::session_core_rig_tests::{
             FakeCore, boot_config,
         };
@@ -102,8 +109,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn writer_readiness_projects_the_admission_result_per_boot_channel() {
+    #[tokio::test]
+    async fn writer_readiness_projects_the_admission_result_per_boot_channel() {
+        use super::super::tests::health_body;
+        use crate::config::session_hosts::force_for_test;
+        use crate::services::session_host::{
+            HostKind,
+            surface_policy::{Relation, force_relation_for_test},
+            thread_host::{self, Mode},
+        };
         #[cfg(windows)]
         {
             if !test_override::isolated_binding_case(concat!(
@@ -119,16 +133,23 @@ mod tests {
             (805602, RuntimeHandoffKind::CodexTui),
         ];
         let _boot = test_override::force_channels(&channels).with_screen();
+        let _unhosted = force_for_test(None, &[]);
         let mut body = json!({});
         #[cfg(not(windows))]
         let _probe = intake_route::test_probe::answer_with(|channel| channel == 805601);
         attach(&mut body, true, None);
         let rows = body["tui_o_writer_readiness"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
+        let (mode, reason) = if cfg!(windows) {
+            ("stream", "default")
+        } else {
+            ("tui", "terminal_setting")
+        };
         assert_eq!(
             rows[0],
             json!({"provider":"claude", "channel_id":"805601", "accepts":true, "hold_reason":null,
-                "notice_pending_count":0, "notice_pending_oldest_age_secs":null})
+                "notice_pending_count":0, "notice_pending_oldest_age_secs":null,
+                "mode":mode, "mode_reason":reason, "next_mode":mode, "next_mode_reason":reason})
         );
         assert_eq!(rows[1]["provider"], "codex");
         assert_eq!(rows[1]["channel_id"], "805602");
@@ -139,6 +160,87 @@ mod tests {
                 .unwrap()
                 .contains("writer ready")
         );
+
+        let _hosted = force_for_test(None, &[(805601, "fixture"), (805602, "fixture")]);
+        thread_host::saved_mode_for_test(805602, Some(Mode::Stream));
+        let facts = |row: &Value| {
+            json!(
+                ["mode", "mode_reason", "next_mode", "next_mode_reason"]
+                    .map(|key| row.get(key).expect("mode evidence field"))
+            )
+        };
+        let report = || {
+            let mut body = json!({});
+            attach(&mut body, true, None);
+            body["tui_o_writer_readiness"].take()
+        };
+        let chosen = health_body("/health/detail", None).await["tui_o_writer_readiness"].take();
+        assert_eq!(
+            facts(&chosen[0]),
+            json!(["tui", "terminal_setting", "tui", "terminal_setting"])
+        );
+        assert_eq!(
+            facts(&chosen[1]),
+            json!(["stream", "channel_choice", "stream", "channel_choice"])
+        );
+        let repeated = health_body("/health/detail", None).await;
+        for (i, row) in chosen.as_array().unwrap().iter().enumerate() {
+            assert_eq!(facts(&repeated["tui_o_writer_readiness"][i]), facts(row));
+        }
+        assert!(
+            health_body("/health", None)
+                .await
+                .get("tui_o_writer_readiness")
+                .is_none()
+        );
+
+        let host = HostKind::HerdrCore;
+        thread_host::note_live(805602, Some((host, Mode::Tui)));
+        assert_eq!(
+            facts(&report()[1]),
+            json!(["tui", "running", "stream", "channel_choice"])
+        );
+        thread_host::begin_move(805602, host, None, Some(Mode::Stream));
+        assert_eq!(
+            facts(&report()[1]),
+            json!(["stream", "switching", "stream", "channel_choice"])
+        );
+        thread_host::end_switch(805602, false);
+        thread_host::note_live(805602, None);
+        let _child = force_relation_for_test(805601, Relation::Child { parent: 805602 });
+        assert_eq!(
+            facts(&report()[0]),
+            json!(["stream", "parent_choice", "stream", "parent_choice"])
+        );
+        thread_host::begin_move(805602, host, None, Some(Mode::Tui));
+        assert_eq!(
+            facts(&report()[0]),
+            json!(["tui", "parent_switching", "stream", "parent_choice"])
+        );
+        thread_host::end_switch(805602, false);
+        thread_host::saved_mode_for_test(805602, Some(Mode::Tui));
+        let terminal = report();
+        assert_eq!(
+            facts(&terminal[0]),
+            json!(["tui", "parent_choice", "tui", "parent_choice"])
+        );
+        assert_eq!(
+            facts(&terminal[1]),
+            json!(["tui", "channel_choice", "tui", "channel_choice"])
+        );
+        thread_host::saved_mode_for_test(805602, Some(Mode::Stream));
+        drop(_child);
+        let _unresolved = force_relation_for_test(805601, Relation::Unresolved);
+        let unread = report();
+        assert_eq!(facts(&unread[0]), json!([null, "unknown", null, "unknown"]));
+        assert_eq!(facts(&unread[1]), facts(&chosen[1]));
+        thread_host::note_live(805601, Some((host, Mode::Stream)));
+        assert_eq!(
+            facts(&report()[0]),
+            json!(["stream", "running", null, "unknown"])
+        );
+        thread_host::note_live(805601, None);
+        thread_host::saved_mode_for_test(805602, None);
     }
 
     #[cfg(unix)]

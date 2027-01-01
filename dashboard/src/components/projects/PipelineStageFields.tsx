@@ -151,6 +151,13 @@ export function PipelineStageFields({ def, s, options, edit, replace, before, co
         set={key => patch({ on_fail: { ...returns, [key]: returns.default } })} />}
       <TextField label="시간 제한 (분)" aria-label="시간 제한 (분)" type="number" min={0} step={1} value={s.timeout_min ?? ""}
         onChange={e => patch({ timeout_min: e.target.value === "" ? undefined : e.target.valueAsNumber })} />
+      {agent && <TextField label="자원 이름" aria-label="자원 이름" value={s.resource ?? ""}
+        onChange={e => {
+          const next = { ...s };
+          if (e.target.value.trim()) next.resource = e.target.value;
+          else delete next.resource;
+          replace(next);
+        }} />}
     </div>
   </>;
 }
