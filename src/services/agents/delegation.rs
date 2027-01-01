@@ -1200,10 +1200,23 @@ async fn wake_requester(
                     "{assignment}\n위임 결과를 <#{worker}>에서 직접 확인하도록 요청자에게 알려 주세요."
                 )
             } else {
+                let mut result = state["result"]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .or_else(|| state["preview"].as_str())
+                    .unwrap_or_default()
+                    .split('\n')
+                    .filter(|line| markdown_fence_marker(line).is_none())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if state["result_clipped"] == true {
+                    result.push_str(&format!(
+                        "\n결과가 길어 여기까지만 보냈어요. 전체는 <#{worker}>에서 확인하세요."
+                    ));
+                }
                 format!(
-                    "{assignment}\n위임 결과 ({}). 요청자에게 알려 주세요.\n{}\n{}",
+                    "{assignment}\n위임 결과 ({}). 요청자에게 알려 주세요.\n{result}\n{}",
                     state["phase"].as_str().unwrap_or_default(),
-                    state["preview"].as_str().unwrap_or_default(),
                     state["action"].as_str().unwrap_or_default()
                 )
             },
@@ -1583,7 +1596,11 @@ async fn finish(
         done["progress_step"] = json!(RequestStage::Processed as i64);
     }
     if !body.is_empty() && done["preview"] != body {
-        done["result"] = json!(clip(&body, CARD_TEXT_LIMIT).0);
+        let (result, clipped) = clip(&body, CARD_TEXT_LIMIT);
+        done["result"] = json!(result);
+        if clipped {
+            done["result_clipped"] = json!(true);
+        }
     } else if body.is_empty()
         && !hidden
         && !result.declared
