@@ -155,8 +155,21 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         row.try_get("current_active_children").unwrap_or(0),
     );
     let discord_channel_cdx = text("discord_channel_cdx");
-    let peer_keywords =
-        crate::db::agent_read::directory_entry(row, config).map(|(_, keywords)| keywords.to_vec());
+    let peer_keywords = crate::db::agent_read::directory_entry(row, config)
+        .map(|(_, keywords)| keywords.to_vec())
+        .or_else(|| {
+            let agent = config?
+                .agents
+                .iter()
+                .find(|a| a.id == id && a.peer_directory)?;
+            let aliases: Vec<_> = agent
+                .peer_keywords
+                .iter()
+                .filter(|k| k.starts_with("호칭:"))
+                .cloned()
+                .collect();
+            (!aliases.is_empty()).then_some(aliases)
+        });
     AgentListItem {
         id: id.to_owned(),
         name: name.to_owned(),

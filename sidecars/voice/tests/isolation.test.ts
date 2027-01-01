@@ -586,7 +586,7 @@ test('voice_lost_receipt_before_leave_delivers_one_card_to_the_original_room', a
 })
 
 test('voice_unaccepted_handoff_leaves_one_unsent_card_after_departure', async t => {
-  for (const ending of ['held', 'unlisted', 'refused during departure'])
+  for (const ending of ['held', 'unlisted', 'unlisted during departure', 'refused during departure'])
     await t.test(ending, child => resultCards(child, [ending]))
 })
 
@@ -595,8 +595,8 @@ async function resultCards(t: import('node:test').TestContext, endings: string[]
   const said = t.mock.method(console, 'error', () => {}), waits = () => said.mock.calls.filter(call => /최대 두 시간/.test(String(call.arguments[0]))).length
   for (const ending of endings) {
     const lost = ending === 'lost then restarted', late = ending === 'late then restarted', legacy = ending === 'legacy then restarted'
-    const refusal = Promise.withResolvers<Response>()
-    const unsent = ending === 'held' || ending === 'unlisted' || ending === 'refused during departure'
+    const pending = ending.endsWith(' during departure') ? Promise.withResolvers<Response>() : undefined
+    const unsent = ending === 'held' || ending === 'unlisted' || pending !== undefined
     const restart = ending === 'left and restarted' || lost || late || legacy
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
     const original = `/api/v10/channels/${settings.VOICE_CHANNEL_ID}/messages`
@@ -617,7 +617,7 @@ async function resultCards(t: import('node:test').TestContext, endings: string[]
           origins.push(body.origin_id)
           if (ending === 'held') return Response.json({ error: 'delegation_worker_cannot_delegate' }, { status: 403 })
           if (ending === 'unlisted') return Response.json({ ok: false, reason: 'unlisted' })
-          if (ending === 'refused during departure') return refusal.promise
+          if (pending) return pending.promise
           if (ending === 'timeout') return new Response(null, { status: 408 })
           if (ending === 'server error') return new Response(null, { status: 503 })
           if (lost && origins.length === 1) throw new Error('lost receipt')
@@ -669,9 +669,11 @@ async function resultCards(t: import('node:test').TestContext, endings: string[]
     if (ending === 'stopped' || ending === 'expired') await voice.stop()
     else if (ending === 'disconnected') f.disconnect()
     else f.depart()
-    if (ending === 'refused during departure') {
+    if (pending) {
       await setImmediate()
-      refusal.resolve(new Response(null, { status: 422 }))
+      pending.resolve(ending === 'unlisted during departure'
+        ? Response.json({ ok: false, reason: 'unlisted' })
+        : new Response(null, { status: 422 }))
     }
     const report = await voice.finished
     if (ending === 'post denied') assert.ok(report.failures)

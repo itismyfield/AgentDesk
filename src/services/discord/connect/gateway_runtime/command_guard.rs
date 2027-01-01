@@ -616,12 +616,8 @@ impl Data {
         &self,
         channel: ChannelId,
     ) -> Result<bool, Error> {
-        self.shared
-            .transfer_waiting(channel)
-            .await
-            .map_err(|error| {
-                tracing::warn!(%error, "queued channel transfer deferred");
-                "AI 선택은 저장했지만 새 연결 준비와 대기 글 이관을 마치지 못했어요.".into()
-            })
+        self.shared.transfer_waiting(channel).await.map_err(|_| {
+            "AI 선택은 저장했지만 새 연결 준비와 대기 글 이관을 마치지 못했어요.".into()
+        })
     }
 }
