@@ -206,6 +206,16 @@ pub(in crate::server::routes) mod fixture {
             if let Ok(frame) = std::fs::read(path.with_file_name("frame")) {
                 frames["93"] = serde_json::from_slice(&frame).unwrap();
             }
+            if let Ok(height) = std::fs::read_to_string(path.with_file_name("neighbor")) {
+                let height: u32 = height.parse().unwrap();
+                let shown = if path.exists() {
+                    height.min(973)
+                } else {
+                    height
+                };
+                frames["94"] =
+                    json!({"pid":42,"window_id":94,"x":600,"y":31,"width":540,"height":shown});
+            }
             frames["main"] = json!({"x":0,"y":0,"width":1200,"height":800});
             if let Some(id) = id {
                 assert_eq!(
