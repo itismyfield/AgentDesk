@@ -20,6 +20,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
+use crate::domain::message_split::{
+    DISCORD_MSG_LIMIT, byte_index_at_discord_message_units, discord_message_units,
+};
 use crate::domain::tool_summary::{
     class, output_tail, plain_tool_summary, text as safe_text, tool_key,
 };
@@ -991,7 +994,10 @@ impl TurnOutput {
             );
             let mut payload = card::footer_marker(card::notice_title(&done.status, &summary));
             if let Some(result) = &done.result {
-                payload = format!("{payload}\n{result}");
+                let whole = format!("{payload}\n{}", fenced(result));
+                let over = discord_message_units(&whole).saturating_sub(DISCORD_MSG_LIMIT);
+                let cut = byte_index_at_discord_message_units(result, over + over.min(1));
+                payload = format!("{payload}\n{}", fenced(&result[cut..]));
             }
             (
                 done.at,
@@ -1020,6 +1026,10 @@ impl TurnOutput {
             .or_else(|| program_name(input("command").or_else(|| update["name"].as_str())?))
             .unwrap_or_else(|| crate::services::tui_task_card::BACKGROUND_COMMAND_LABEL.into())
     }
+}
+
+fn fenced(text: &str) -> String {
+    format!("```\n{text}\n```")
 }
 
 #[derive(Default)]
@@ -1089,11 +1099,11 @@ impl<'a> SessionOutput<'a> {
         let Some(tail) = output.and_then(|output| output_tail(&output)) else {
             return;
         };
-        let result = format!("```\n{}\n```", tail.replace("```", "`\u{200b}``"));
+        let tail = tail.replace("```", "`\u{200b}``");
         if self.autonomous && self.turn.body.is_empty() {
-            self.turn.body = result;
+            self.turn.body = fenced(&tail);
         } else {
-            done.result = Some(result);
+            done.result = Some(tail);
         }
     }
 

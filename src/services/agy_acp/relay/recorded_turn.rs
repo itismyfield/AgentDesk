@@ -493,13 +493,14 @@ impl TurnDisplay {
         }
     }
 
+    pub fn background_since(&self) -> Option<Instant> {
+        let waiting = self.terminal.is_none() && !self.failed && !self.permission_pending;
+        self.background.filter(|_| waiting).map(|(_, at)| at)
+    }
+
     pub fn left_background(&self) -> bool {
-        self.terminal.is_none()
-            && !self.failed
-            && !self.permission_pending
-            && self
-                .background
-                .is_some_and(|(_, at)| at.elapsed() >= BACKGROUND_SETTLE)
+        self.background_since()
+            .is_some_and(|at| at.elapsed() >= BACKGROUND_SETTLE)
     }
 
     pub fn relay_running(&self) -> bool {

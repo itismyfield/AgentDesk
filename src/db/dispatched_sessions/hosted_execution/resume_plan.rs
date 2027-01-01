@@ -106,21 +106,24 @@ pub async fn begin_recorded_rebind_pg<'a>(
     if clear.generation != clear_generation {
         return Ok(None);
     }
+    let provider = ProviderKind::from_str(&execution.owner.provider);
+    lock_provider_session(&mut tx, native).await?;
+    if provider_session_bound_elsewhere_pg(&mut *tx, Some(row_id), provider.as_ref(), native)
+        .await?
+    {
+        return Ok(None);
+    }
     let updated = sqlx::query(
         "UPDATE sessions s SET cwd = $3, claude_session_id = $4, raw_provider_session_id = $4,
              claude_session_id_recorded_at = NOW()
          WHERE s.id = $1 AND s.hosted_execution = $2
-           AND (s.provider_resume_fence->>'token') IS NOT DISTINCT FROM $5
-           AND NOT EXISTS (
-                SELECT 1 FROM sessions other WHERE other.id <> s.id AND other.provider = $6
-                  AND ($4 = other.claude_session_id OR $4 = other.raw_provider_session_id))",
+           AND (s.provider_resume_fence->>'token') IS NOT DISTINCT FROM $5",
     )
     .bind(row_id)
     .bind(serde_json::to_value(execution)?)
     .bind(cwd)
     .bind(native)
     .bind(clear_token.map(|token| token.to_string()))
-    .bind(&execution.owner.provider)
     .execute(&mut *tx)
     .await?;
     Ok((updated.rows_affected() == 1).then_some(tx))
