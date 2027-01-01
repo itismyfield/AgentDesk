@@ -344,6 +344,14 @@ impl Run {
                 .is_some_and(|verdict| verdict.report["status"] == "exception")
     }
 
+    pub fn waiting_resource(&self) -> Option<&str> {
+        if self.state == State::Reserved {
+            self.evidence["waiting_resource"].as_str()
+        } else {
+            None
+        }
+    }
+
     pub fn occupies_item_seat(&self) -> bool {
         self.agent().is_some() && self.underway()
     }

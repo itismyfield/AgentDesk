@@ -59,3 +59,6 @@
 - [code, pre_devverify, {run: {with: {path: lifecycle}}}, stages.pre_devverify.run.with, unknown_name]
 - [code, pre_devverify, {run: {with: {paths: low}}}, stages.pre_devverify.run.with, not_allowed_here]
 - [code, review, {skip_if: {with: {kind: art}}}, stages.review.skip_if.with, not_allowed_here]
+- [code, implement, {resource: unregistered}, stages.implement.resource, unknown_name]
+- [code, precheck, {resource: land}, stages.precheck, malformed]
+- [youtube_video, approve, {resource: land}, stages.approve, malformed]
