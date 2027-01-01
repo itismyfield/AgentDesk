@@ -69,32 +69,20 @@ pub async fn target(
     if run.node_id.as_deref() != Some(thread_alias) {
         return Ok(SeatTarget::Node(run.node_id));
     }
-    let (Some(thread), Some(agent), Some(start)) = (
-        run.evidence["thread_id"].as_str(),
-        run.agent(),
-        run.started_at,
-    ) else {
+    let (Some(thread), Some(agent)) = (run.evidence["thread_id"].as_str(), run.agent()) else {
         return Ok(SeatTarget::Node(None));
     };
-    let mut hosts = sqlx::query_scalar::<_, String>(
+    let host = sqlx::query_scalar::<_, String>(
         "SELECT instance_id FROM sessions
          WHERE thread_channel_id = $1 AND agent_id = $2 AND provider = $3
-           AND last_heartbeat >= $4 AND instance_id IS NOT NULL
-           AND status IN ('turn_active', 'working') AND active_turn_nonce IS NOT NULL AND closed_at IS NULL
-           AND NOT EXISTS (SELECT FROM stage_runs r WHERE r.id <> $5
-               AND r.state IN ('consumed', 'started', 'unknown')
-               AND r.evidence->>'thread_id' = $1 AND r.executor->>'agent' = $2
-               AND r.executor->>'provider' = $3)
-         LIMIT 2",
+           AND instance_id IS NOT NULL AND closed_at IS NULL
+         ORDER BY last_heartbeat DESC NULLS LAST, id DESC LIMIT 1",
     )
     .bind(thread)
     .bind(&agent.agent)
     .bind(&agent.provider)
-    .bind(start)
-    .bind(id)
-    .fetch_all(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    let host = if hosts.len() == 1 { hosts.pop() } else { None };
     Ok(SeatTarget::Node(host))
 }
 

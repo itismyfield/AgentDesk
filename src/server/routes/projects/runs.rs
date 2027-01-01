@@ -160,7 +160,10 @@ pub async fn resource(
                         AppError::database("project resource load unavailable")
                     })?
             }
-            session_seat::SeatTarget::Node(None) => false,
+            session_seat::SeatTarget::Node(None) => {
+                tracing::warn!(%run, "project resource computer not found");
+                false
+            }
         }
     } else {
         false
