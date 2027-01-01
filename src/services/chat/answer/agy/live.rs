@@ -21,7 +21,6 @@ use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
-    prompt_action,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::provider::CancelToken;
@@ -29,7 +28,7 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::payload::echo_text;
 use crate::services::tui_o::store::agy_delivery::{
     Attempt, Card, CardImage, CardWrite, Hash, Journal, Receipt, SPEECH_PIECE, Seal, Stage, State,
-    Terminal, TranscriptSource, TurnKey, TurnLease, survey,
+    Terminal, TranscriptSource, TurnKey, TurnLease,
 };
 use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch as Display};
 use crate::services::tui_o::store::{StoreError, damage};
@@ -683,24 +682,7 @@ impl<'a> LiveReplay<'a> {
         let channel = self.lease.key.destination.get();
         let live = self.journal.state().live.as_ref();
         let own = live.and_then(|live| live.transcript.clone());
-        let started = own
-            .as_ref()
-            .and_then(replay::transcript_start)
-            .or_else(|| DateTime::from_timestamp_millis(prompt.accepted_ms?));
-        let ended = prompt
-            .terminal_at
-            .or_else(|| own.as_ref().map(|_| Utc::now()));
-        let times = started.zip(ended).filter(|(start, end)| start <= end);
-        let parent = prompt.parent_action.as_ref();
-        let source = match own {
-            None => survey(root, channel)?
-                .into_iter()
-                .filter(|state| parent.is_none_or(|id| *id == prompt_action(state.lease().key)))
-                .filter_map(|state| state.live)
-                .filter(|live| live.execution_nonce == self.execution)
-                .find_map(|live| live.transcript),
-            own => own,
-        };
+        let (times, source) = prompt.closing(root, own)?;
         let quota = recorded_quota(prompt, source.as_ref(), projection).await;
         let steering = projection.steering(prompt).await;
         let steering = steering.map_err(|error| {
@@ -721,14 +703,7 @@ impl<'a> LiveReplay<'a> {
         let display = if raw.is_empty() {
             None
         } else {
-            let turn = times.map(|(start, end)| {
-                (
-                    prompt
-                        .accepted_ms
-                        .unwrap_or_else(|| start.timestamp_millis()),
-                    end.timestamp_millis(),
-                )
-            });
+            let turn = times.map(|(start, end)| (start.timestamp_millis(), end.timestamp_millis()));
             port.answer_display(channel, turn, &raw)
                 .await
                 .map(|display| (raw, display))
@@ -862,8 +837,7 @@ impl<'a> LiveReplay<'a> {
             body.clear();
         }
         let answered = !body.trim().is_empty();
-        let background =
-            self.lease.key.is_autonomous(self.execution) && prompt.output.screen_inputs.is_empty();
+        let background = prompt.background();
         let interruption = prompt
             .interruption()
             .filter(|_| dialect.streams() && !background && !unconfirmed);

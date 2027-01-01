@@ -2658,7 +2658,7 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
     use crate::services::turn_summary_line::{Footer, Model, Outcome, render};
     use chrono::{Duration, Utc};
 
-    let started = Utc::now() - Duration::minutes(8);
+    let sent = Utc::now() - Duration::minutes(8);
     let source = TranscriptSource {
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
@@ -2667,13 +2667,14 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
         channel_name: None,
         dispatch_id: None,
         user_text: "original".into(),
-        started_at: started.to_rfc3339(),
+        started_at: sent.to_rfc3339(),
         prompt_context: None,
         channel_context: true,
         default_usage_profile: false,
         usage_profile_id: None,
     };
-    let (footer, ended) = recover_permission_turn(Some(source), &Effects::default()).await;
+    let (footer, (started, ended)) =
+        recover_permission_turn(Some(source), &Effects::default()).await;
     assert_eq!(
         footer,
         render(
@@ -2760,7 +2761,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
         };
         let (footer, _) = recover_permission_turn(Some(source), &effects).await;
         assert_completed_footer(&footer);
-        assert!(footer.starts_with("-# ⏱️ 8분"), "{footer}");
+        assert!(footer.starts_with("-# ⏱️ 0초"), "{footer}");
         assert!(footer.contains(" · Gemini (high) · 📦 37%"), "{footer}");
         assert_eq!(
             footer.lines().count(),
@@ -3683,7 +3684,7 @@ async fn recover_recorded_turn(
 async fn recover_permission_turn(
     source: Option<TranscriptSource>,
     effects: &Effects,
-) -> (String, chrono::DateTime<chrono::Utc>) {
+) -> (String, crate::services::agy_acp::relay::output::AnswerTimes) {
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::session_host::HostRecovery;
     use std::process::Stdio;
@@ -3763,13 +3764,14 @@ esac"#])
             tokio::task::yield_now().await;
         }
         running.await.unwrap().unwrap();
-        let ended = output::recorded_prompt(&relay_dir, &header, lease.key)
-            .unwrap().unwrap().terminal_at.expect("recorded prompt terminal time");
+        let prompt = output::recorded_prompt(&relay_dir, &header, lease.key).unwrap().unwrap();
+        let accepted = prompt.accepted_ms.and_then(chrono::DateTime::from_timestamp_millis);
+        let times = accepted.zip(prompt.terminal_at).expect("recorded prompt times");
         let messages = port.messages.lock().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].content, "recovered answer");
         assert_eq!(effects.releases.get(), releases + 1);
-        (messages[1].content.clone(), ended)
+        (messages[1].content.clone(), times)
     }, WAIT_CAP).await
 }
 

@@ -1574,29 +1574,56 @@ fn asked_recovered_and_spontaneous_answers_end_with_the_same_footer_pg() {
             let asked = find(&rig.root, &|key| key.id.get() == message).unwrap();
             let live = asked.live.as_ref().unwrap();
 
-            let other = tempfile::tempdir().unwrap();
-            let reserved = LiveReplay::reserve_recorded(
-                other.path(),
-                &rig.gate,
-                rig.epoch,
-                asked.lease(),
-                (live.execution_nonce, &[], live.transcript.as_ref()),
-                None,
-            );
-            drop(reserved.unwrap());
-            record_custody_scan(other.path(), [rig.channel]);
-            let wire = Wire::default();
-            let recovered = recover_custody(
-                other.path(),
-                rig.channel,
-                (&log.0, &log.1, None, None),
-                &rig.gate,
-                &wire,
-                &Delivery,
-                &collected,
-            );
-            assert!(Box::pin(recovered).await.unwrap());
-            let recovered = find(other.path(), &|_| true).unwrap();
+            let recover = async |transcript: &TranscriptSource| {
+                let other = tempfile::tempdir().unwrap();
+                let reserved = LiveReplay::reserve_recorded(
+                    other.path(),
+                    &rig.gate,
+                    rig.epoch,
+                    asked.lease(),
+                    (live.execution_nonce, &[], Some(transcript)),
+                    None,
+                );
+                drop(reserved.unwrap());
+                record_custody_scan(other.path(), [rig.channel]);
+                let wire = Wire::default();
+                let recovered = recover_custody(
+                    other.path(),
+                    rig.channel,
+                    (&log.0, &log.1, None, None),
+                    &rig.gate,
+                    &wire,
+                    &Delivery,
+                    &collected,
+                );
+                assert!(Box::pin(recovered).await.unwrap());
+                find(other.path(), &|_| true).unwrap()
+            };
+            let mut transcript = live.transcript.clone().unwrap();
+            let waited = chrono::Utc::now() - chrono::Duration::minutes(2);
+            transcript.started_at = waited.to_rfc3339();
+            let recovered = recover(&transcript).await;
+            let summary = |state: &State| footer(state).lines().next().unwrap().to_owned();
+            assert_eq!(summary(&asked), summary(&recovered), "{dialect:?}");
+
+            if dialect.streams() {
+                use crate::services::chat::runtime_store::usage_footer;
+                use crate::services::turn_summary_line::quota;
+                let named = serde_json::json!({"buckets": [
+                    {"name": "5h", "used": 21, "limit": 100, "reset": now + 7_200}
+                ]});
+                quota::publish(dialect.id(), "named", &named.to_string(), now);
+                transcript.default_usage_profile = false;
+                transcript.usage_profile_id = Some("named".into());
+                for enabled in [true, false, true] {
+                    usage_footer::update(Some(&rig.pool), rig.channel, Some(enabled))
+                        .await
+                        .unwrap();
+                    let footer = footer(&recover(&transcript).await);
+                    assert_eq!(footer.contains("\n-# 5h 21% ("), enabled, "{footer}");
+                    assert_eq!(footer.lines().count(), 1 + usize::from(enabled), "{footer}");
+                }
+            }
 
             autonomous::watch(
                 rig.root.clone(),

@@ -7,7 +7,8 @@ pub(super) use recorded::{
     AUTONOMOUS_STOP, PermissionFrames, PromptReader, session_start_intent, system_intent, timer_key,
 };
 pub use recorded::{
-    RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
+    AnswerTimes, RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
+    transcript_start,
 };
 pub use recorded::{Segments, pending_timer};
 
