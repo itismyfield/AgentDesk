@@ -1745,14 +1745,14 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
         json!({}),
         json!({"delaySeconds": 3000}),
     )];
-    for (former, updates, closes) in [
-        (true, &working[..], true),
-        (true, &wake[..], false),
-        (false, &[][..], false),
+    for (former, updates, aged, closes) in [
+        (true, &working[..], false, true),
+        (true, &[][..], true, true),
+        (true, &wake[..], false, false),
+        (false, &[][..], true, false),
     ] {
         FORMER_PROMISE.set(former);
         let check = async |rig: &mut Rig, log: Log| {
-            FORMER_PROMISE.set(false);
             let shared = rig.shared();
             let reconciled = &shared.restart.reconcile_done;
             reconciled.store(true, std::sync::atomic::Ordering::Release);
@@ -1773,6 +1773,12 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
                 if at % 2 == 0 {
                     assert_eq!(scan().await, HostedState::Bound, "{update}");
                 }
+            }
+            if aged {
+                sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '31 minutes'")
+                    .execute(&rig.pool)
+                    .await
+                    .unwrap();
             }
             let state = scan().await;
             assert_eq!(state == HostedState::Retired, closes);

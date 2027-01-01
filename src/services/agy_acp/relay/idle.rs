@@ -56,6 +56,7 @@ pub(super) struct Activity {
     tools: HashSet<(String, String)>,
     tasks: HashSet<String>,
     subagents: HashMap<String, Instant>,
+    reporting: bool,
     dialect: Dialect,
     repeating: bool,
     wakes_at: Option<Instant>,
@@ -75,6 +76,7 @@ impl Activity {
             tools: HashSet::new(),
             tasks: HashSet::new(),
             subagents: HashMap::new(),
+            reporting: false,
             dialect: Dialect::default(),
             repeating: false,
             wakes_at: None,
@@ -126,6 +128,7 @@ impl Activity {
                     .and_then(|id| self.incoming.remove_entry(id));
                 let setup = self.rpc(&action.raw, true, Some(action));
                 if self.has_open_prompt() {
+                    self.reporting = false;
                     self.prompt_admitted.get_or_insert(start);
                     self.setup = None;
                 }
@@ -254,6 +257,7 @@ impl Activity {
         if outgoing || frame["method"] != "session/update" {
             return setup;
         }
+        self.follow_report(update);
         match self.dialect.task(update) {
             Some((task, true)) => self.tasks.insert(task.to_owned()),
             Some((task, false)) => self.tasks.remove(task),
@@ -283,6 +287,30 @@ impl Activity {
             };
         }
         setup
+    }
+
+    fn follow_report(&mut self, update: &Value) {
+        let dialect = self.dialect;
+        if !dialect.streams() || self.has_open_prompt() {
+            return;
+        }
+        let says = match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk" | "agent_thought_chunk") => {
+                update["content"]["text"] != "" && !dialect.sent_by_subagent(update)
+            }
+            Some("tool_call") => {
+                !wire::starts_compaction(update) && !dialect.sent_by_subagent(update)
+            }
+            _ => false,
+        };
+        if dialect.turn_task(update) == Some(false) || dialect.turn_over(update) {
+            self.reporting = false;
+        } else if says
+            || dialect.handed_back(update).is_some()
+            || dialect.task(update).is_some_and(|(_, open)| !open)
+        {
+            self.reporting = true;
+        }
     }
 
     fn follow_subagent(&mut self, update: &Value) {
@@ -421,7 +449,7 @@ pub(in crate::services::agy_acp) fn at_rest(mut prefix: Prefix, end: u64) -> io:
         }
         activity.record(&entry.record, entry.span.start, at);
     }
-    Ok(activity.quiet() && !activity.repeating && activity.resting(now))
+    Ok(activity.quiet() && !activity.repeating && !activity.reporting && activity.resting(now))
 }
 
 pub(in crate::services::agy_acp) fn ended(

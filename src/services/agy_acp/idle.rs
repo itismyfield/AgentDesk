@@ -11,6 +11,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 
 const POLL: Duration = Duration::from_millis(200);
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
+const LEAVE_LIMIT: Duration = Duration::from_secs(6);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum IdleRelay {
@@ -125,41 +126,46 @@ pub async fn leave_quiet(record: &HostedExecution) -> io::Result<bool> {
     }
 }
 
-pub async fn outdated(record: &HostedExecution) -> io::Result<bool> {
-    let (Some(dialect), Some((_, _, mut prefix, end))) = (
+fn promised(prefix: &mut Prefix, end: u64) -> io::Result<Option<serde_json::Value>> {
+    while let Some(entry) = prefix.next_until(end)? {
+        let Record::Accepted { action, .. } = entry.record else {
+            continue;
+        };
+        let mut sent: serde_json::Value = serde_json::from_slice(&action.raw)?;
+        if sent["method"] == "initialize" {
+            return Ok(Some(sent["params"]["clientCapabilities"].take()));
+        }
+    }
+    Ok(None)
+}
+
+pub async fn outdated_rest(record: &HostedExecution) -> io::Result<Option<u64>> {
+    let (Some(dialect), Some((dir, header, mut prefix, end))) = (
         Dialect::named(&record.owner.provider),
         inspect(record).await?,
     ) else {
-        return Ok(false);
+        return Ok(None);
     };
-    tokio::task::spawn_blocking(move || {
-        let current = dialect.declare(wire::initialize_params());
-        while let Some(entry) = prefix.next_until(end)? {
-            let Record::Accepted { action, .. } = entry.record else {
-                continue;
-            };
-            let sent: serde_json::Value = serde_json::from_slice(&action.raw)?;
-            if sent["method"] == "initialize" {
-                let promised = &sent["params"]["clientCapabilities"];
-                return Ok(*promised != current["clientCapabilities"]);
-            }
-        }
-        Ok(false)
-    })
-    .await?
+    let sent = tokio::task::spawn_blocking(move || promised(&mut prefix, end)).await??;
+    let mut current = dialect.declare(wire::initialize_params());
+    if sent.is_none_or(|sent| sent == current["clientCapabilities"].take()) {
+        return Ok(None);
+    }
+    let quiet = relay::check_quiet(&dir, header.clone(), end).await;
+    if !quiet.or_else(|error| gone(&error).then_some(true).ok_or(error))? {
+        return Ok(None);
+    }
+    let rests = move || relay::at_rest(Prefix::open(&dir, &header)?, end);
+    let rests = tokio::task::spawn_blocking(rests).await??;
+    Ok(rests.then_some(end))
 }
 
-pub async fn leave_outdated(record: &HostedExecution) -> io::Result<bool> {
-    let Some((dir, header, prefix, end)) = inspect(record).await? else {
+pub async fn leave_outdated(record: &HostedExecution, end: u64) -> io::Result<bool> {
+    let Some((dir, header, _, _)) = inspect(record).await? else {
         return Ok(false);
     };
-    let left = async {
-        Ok(relay::check_quiet(&dir, header.clone(), end).await?
-            && tokio::task::spawn_blocking(move || relay::at_rest(prefix, end)).await??
-            && relay::retire_quiet(&dir, header, end).await?)
-    };
-    left.await
-        .or_else(|error: io::Error| if gone(&error) { Ok(true) } else { Err(error) })
+    let left = tokio::time::timeout(LEAVE_LIMIT, relay::retire_quiet(&dir, header, end)).await?;
+    left.or_else(|error| gone(&error).then_some(true).ok_or(error))
 }
 
 pub async fn close_relay(record: &HostedExecution) -> io::Result<bool> {

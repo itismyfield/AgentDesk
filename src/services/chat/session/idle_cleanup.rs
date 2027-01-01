@@ -214,14 +214,10 @@ pub(super) async fn cleanup_idle_agy(
         let HostedRecord::Known(candidate) = HostedRecord::decode(Some(&execution)) else {
             continue;
         };
-        if !expired && !agy_acp::outdated(&candidate).await.unwrap_or(false) {
+        let outdated = agy_acp::outdated_rest(&candidate).await.unwrap_or(None);
+        if !expired && outdated.is_none() {
             continue;
         }
-        let rest = if expired {
-            dialect.idle_limit()
-        } else {
-            Duration::ZERO
-        };
         let channel = ChannelId::from(id);
         let Ok(_transition) = SessionTransitionLease::try_acquire(shared.as_ref(), channel) else {
             continue;
@@ -232,7 +228,7 @@ pub(super) async fn cleanup_idle_agy(
             pool,
             (node, root),
             channel,
-            (&candidate.execution_nonce, rest),
+            (&candidate.execution_nonce, outdated),
         );
         if let Err(error) = retire.await {
             tracing::debug!(channel_id = id.get(), %error, "recorded ACP idle execution preserved");
@@ -279,12 +275,13 @@ async fn retire_idle_agy(
     pool: &PgPool,
     (node, root): (&str, &std::path::Path),
     channel: ChannelId,
-    (candidate_nonce, rest): (&str, Duration),
+    (candidate_nonce, outdated): (&str, Option<u64>),
 ) -> Result<(), String> {
     use crate::db::dispatched_sessions::hosted_execution::{
         self, HostedCasOutcome, HostedLookup, HostedState,
     };
     use crate::domain::intake_identity::OwnerIdentity;
+    use crate::services::chat::agy_delivery::autonomous;
 
     let raw = channel.get().to_string();
     let HostedLookup::Found(row) =
@@ -306,6 +303,7 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
+    let rest = outdated.map_or(dialect.idle_limit(), |_| Duration::ZERO);
     let db = |error: sqlx::Error| error.to_string();
     let mut tx = pool.begin().await.map_err(db)?;
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
@@ -330,9 +328,10 @@ async fn retire_idle_agy(
         return Ok(());
     }
     let setup = selector.is_none();
-    if rest.is_zero()
-        && !(agy_custody_settled(record, setup).await
-            && agy_acp::leave_outdated(record)
+    if let Some(end) = outdated
+        && (autonomous::has_running(channel.get(), dialect.id())
+            || !agy_custody_settled(record, setup).await
+            || !agy_acp::leave_outdated(record, end)
                 .await
                 .map_err(|error| error.to_string())?)
     {

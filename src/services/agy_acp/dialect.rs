@@ -425,7 +425,7 @@ impl Dialect {
             }}});
             initialize["clientCapabilities"]["session"] = json!({"notices": {}});
             #[cfg(any(test, feature = "test-support"))]
-            if FORMER_PROMISE.get() {
+            if FORMER_PROMISE.take() {
                 initialize["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"] =
                     json!(["asyncTasks"]);
             }
