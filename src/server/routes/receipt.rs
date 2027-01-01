@@ -595,7 +595,7 @@ async fn statistics(
     if !fresh
         && let Some(data) = TOKEN_ANALYTICS_CACHE.lock().ok().and_then(|m| {
             let v = m.combined.get(period)?;
-            let partial = v.data.computers.as_ref()?.missing.len() > 0;
+            let partial = !v.data.computers.as_ref()?.missing.is_empty();
             let ttl = if partial {
                 StdDuration::from_secs(60)
             } else {
