@@ -22,6 +22,16 @@ use crate::services::channel_roles::config_projection::{
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxUnreachable};
 
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub type AttachRestartedHostedSource =
+    for<'a> fn(
+        &'a sqlx::PgPool,
+        &'a crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+        u64,
+        &'a (dyn crate::services::session_host::HostedExecutionReader + Sync),
+    )
+        -> shared_state::PortFuture<'a, super::recovery::hosted_attach::HostedSourceAttach>;
+
 pub struct SharedData {
     pub engine: Arc<EngineRuntime>,
     pub prior_selector_cwds: shared_state::selector_cwd::PriorSelectorCwds,
@@ -47,17 +57,7 @@ pub struct SharedData {
     #[cfg(any(test, feature = "test-support"))]
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub attach_restarted_hosted_source: Option<
-        for<'a> fn(
-            &'a sqlx::PgPool,
-            &'a crate::db::dispatched_sessions::hosted_execution::HostedObservation,
-            u64,
-            &'a (dyn crate::services::session_host::HostedExecutionReader + Sync),
-        ) -> shared_state::PortFuture<
-            'a,
-            super::recovery::hosted_attach::HostedSourceAttach,
-        >,
-    >,
+    pub attach_restarted_hosted_source: Option<AttachRestartedHostedSource>,
     pub runtime_ports: shared_state::RuntimePorts,
 }
 

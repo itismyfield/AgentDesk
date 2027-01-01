@@ -992,7 +992,8 @@ mod tests {
     #[tokio::test]
     async fn channel_messages_read_ends_within_one_deadline_across_role_lookups() {
         let timed_out = Some((StatusCode::GATEWAY_TIMEOUT, ErrorCode::Discord));
-        let cases: [(&'static [Route], u64, u64, Option<(StatusCode, ErrorCode)>); 9] = [
+        type Case = (&'static [Route], u64, u64, Option<(StatusCode, ErrorCode)>);
+        let cases: [Case; 9] = [
             (&[("/channels/11", 0, STALL)], 11, 300, timed_out),
             (&[("/channels/11", 0, PARTIAL)], 11, 300, timed_out),
             (
