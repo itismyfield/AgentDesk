@@ -3,9 +3,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 pub use crate::services::agent_protocol::choice::{
-    CHOICE_REQUESTS, ChoiceRequest, permission_open, permission_stopped,
+    CHOICE_REQUESTS, ChoiceRequest, permission_end, permission_open,
 };
-use crate::services::agent_protocol::choice::{Pending, stop_pending, stop_requests};
+use crate::services::agent_protocol::choice::{
+    Pending, expire_pending, permission_call, stop_pending, stop_requests,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -148,7 +150,8 @@ impl Execution {
             }
         }
         self.end(Utc::now(), |w| {
-            let over = |call| permission_stopped(&finished(nonce, w.tool.agent.as_deref(), call));
+            let over =
+                |call| permission_end(&finished(nonce, w.tool.agent.as_deref(), call)).is_some();
             w.call.as_deref().is_some_and(over)
         });
         let late = self.waiting.iter().map(|w| w.id.clone());
@@ -204,6 +207,11 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: 
         }) {
             executions.remove(nonce);
         }
+        return;
+    }
+    if *kind == HookEventKind::PermissionDenied {
+        drop(executions);
+        expire_pending(nonce, payload, at);
         return;
     }
     if !payload["tool_name"].is_string() {
@@ -598,13 +606,15 @@ pub(super) async fn ask(
     };
     let (sender, mut rx) = tokio::sync::oneshot::channel();
     let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
-    let mut stopped = false;
-    if !CHOICE_REQUESTS.send_if_modified(|requests| {
+    let (mut stopped, mut opened) = (false, false);
+    let call = permission_call(nonce, &p);
+    CHOICE_REQUESTS.send_if_modified(|requests| {
         stopped = requests
             .stopped
             .get(&(nonce.to_owned(), agent.map(str::to_owned)))
             .is_some_and(|at| *at >= live.started)
             || requests.stopped.contains_key(&(live.id.clone(), None));
+        stopped |= requests.end_call(&live.id, &call, live.started);
         if stopped || requests.live.values().any(|p| p.id == live.id) {
             return false;
         }
@@ -614,6 +624,7 @@ pub(super) async fn ask(
                 provider: ctx.provider.clone(),
                 channel,
                 id: live.id.clone(),
+                call: call.clone(),
                 started: live.started,
                 nonce: nonce.to_owned(),
                 agent: p["agent_id"].clone(),
@@ -621,21 +632,33 @@ pub(super) async fn ask(
                 sender,
             },
         );
+        opened = true;
         true
-    }) {
+    });
+    if !opened {
         return if stopped { unanswered() } else { None };
     }
     loop {
         tokio::select! {
             answer = &mut rx => {
-                if let Ok((answer, receipt)) = answer && current() && !permission_stopped(&live.id) {
+                if let Ok((answer, receipt)) = answer && current() {
                     let reply = if asks {
                         live.answers(input, answer)
                     } else {
                         live.reply(answer)
                     };
-                    let _ = receipt.try_send(reply.is_some());
-                    return reply;
+                    let mut sent = false;
+                    CHOICE_REQUESTS.send_if_modified(|requests| {
+                        let ended = requests.end_call(&live.id, &call, live.started);
+                        sent = requests.end(&live.id).is_none();
+                        if sent {
+                            let _ = receipt.try_send(reply.is_some());
+                        }
+                        ended
+                    });
+                    if sent {
+                        return reply;
+                    }
                 }
                 break;
             }

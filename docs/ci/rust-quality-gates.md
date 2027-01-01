@@ -124,16 +124,15 @@ parallel with the workers. `CI required` needs it as part of N.
 
 The `lint` job runs fmt and clippy. CI Main and CI PR
 run `--bins --test '*'` and the `ClaudeBinary` compile-fail doctests in
-`fake_e2e`. Nightly Windows uses `scripts/ci/nextest-native.sh` to
+`fake_e2e`. Candidate Windows uses `scripts/ci/nextest-native.sh` to
 compare, plan, preflight, record and audit the non-PG lib tests selected by
 `scripts/ci/pg_test_classifier.py` on one worker. Both the macOS and Windows
 jobs run the non-lib targets with `cargo test` and the non-Postgres skips.
-Nightly macOS lib tests are paused due to hosted-runner memory pressure (#6082),
-except one `adk-runtime` test run by exact name in `full_macos`.
+Nightly macOS library tests run in a per-crate matrix, with two hosted jobs at most.
 
-The macOS-only `hosted_loaded_image_macos_` tests currently run outside CI.
+The macOS-only `hosted_loaded_image_macos_` tests run by exact name in `full_macos`.
 `scripts/ci/hosted_loaded_image_macos_ids.txt` lists them and a static test pins it
-to the macOS source inventory. Run them on a local Mac and compare the reported count with that list:
+to the macOS source inventory. CI compares names actually reported as passed, not just discovered tests. For local diagnosis:
 `cargo nextest run -p adk-runtime --lib hosted_loaded_image_macos_ --no-tests fail`.
 
 A broader sweep was attempted with:
@@ -160,7 +159,7 @@ test signal. It also stays default-feature-only with `cargo check --workspace
 Ubuntu lint jobs (PR `Lint runner`, main `Main lint`) are the authoritative format, clippy, and
 full workspace gates until remaining Unix-only tmux tests are made portable or
 cfg-guarded.
-`ci-nightly.yml` has the same Windows boundary today: its Windows lane runs
+`ci-platform.yml` carries the broader Windows test lane. It runs
 default-feature lib tests through nextest and the other targets with `cargo test`.
 `ci-windows-cache-warm.yml` `windows_cache_warm` builds the same Windows compile
 when a `main` push changes `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml` or

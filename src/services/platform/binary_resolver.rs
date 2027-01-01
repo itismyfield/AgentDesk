@@ -1079,6 +1079,30 @@ echo '{"Self":{"DNSName":"fixture.test.ts.net."}}'
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn login_binary_keeps_the_claude_path_and_skips_unsupported_providers() {
+        use crate::domain::provider::ProviderKind;
+        use crate::services::provider::registry::resolve_login_binary;
+
+        let _env = env_mutation_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let claude_path = temp.path().join("bin/claude");
+        write_executable_stub(&claude_path);
+        let _guard = ClaudePathOverrideGuard::set(&claude_path);
+
+        assert_eq!(
+            resolve_login_binary(&ProviderKind::Claude)
+                .and_then(|binary| binary.resolved_path)
+                .as_deref(),
+            Some(claude_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            resolve_login_binary(&ProviderKind::Unsupported("unregistered".into())),
+            None
+        );
+    }
+
     #[test]
     fn scrub_seals_only_claude_paths() {
         let sample = |provider: &str| BinaryResolution {
