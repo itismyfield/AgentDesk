@@ -255,7 +255,15 @@ export function connectVoice(input: Binding, ports: Ports) {
   const conversation = (lines: ReturnType<typeof log.read>, asked: string[] = []) => lines.filter(x => !asked.includes(x.ref)).map(said)
   const memoryContext = (memories: Memory[], asked: string[]) => ({ memories, conversation: conversation(log.read(), asked) })
   const confirmed = (task: Task) => ['sent', 'running', 'done'].includes(task.state)
-  const receiptText = (tasks: Task[]) => tasks.some(task => task.state === 'sending') ? unknown : statusText(tasks)
+  function receiptText(tasks: Task[]) {
+    if (!tasks.some(confirmed)) return tasks.some(task => task.state === 'sending') ? unknown : statusText(tasks)
+    if (tasks.every(confirmed)) return
+    return tasks.map(task => {
+      if (confirmed(task) && task.to && task.name)
+        return task.name + (task.to === self ? ' 작업은 내가 맡았어.' : ' 작업은 ' + task.to + '한테 맡겼어.')
+      return statusText([task])
+    }).join(' ')
+  }
   function prepareAnswer(turn: Turn, signal: AbortSignal, memory: boolean, { current, receipts }: ReturnType<typeof observeWork>, factLikely: boolean) {
     const cut = new AbortController(), answerCut = new AbortController(), abort = () => cut.abort()
     cut.signal.addEventListener('abort', () => answerCut.abort(), { once: true })
@@ -362,8 +370,8 @@ export function connectVoice(input: Binding, ports: Ports) {
       const lines = log.read()
       const text = lines.filter(l => asked.includes(l.ref)).map(l => l.text).join('\n')
       const { selected, group, current, ambiguous, tasks, matches } = work.tasks(active, instruction.receipts, text)
-      const receipt = tasks.some(confirmed) ? undefined : receiptText(tasks)
-      if (instruction.intent === 'chat' && matches?.length && receipt !== undefined)
+      const receipt = receiptText(tasks)
+      if (instruction.intent === 'chat' && matches?.length && !tasks.some(confirmed) && receipt !== undefined)
         return await say(receipt, 'reply', play)
       const askingStatus = instruction.intent === 'status'
       if (askingStatus && !tasks.length && !open) {
