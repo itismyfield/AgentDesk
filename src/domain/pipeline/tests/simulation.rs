@@ -155,6 +155,7 @@ fn pabcd_example_retries_implementation_and_requires_verification_evidence() {
     ci.fail_classes.clear();
     let problems = clean.case.definition.check(&Catalog {
         tools: &clean.case.tools,
+        resources: &BTreeMap::new(),
         threads: &threads,
     });
     assert!(problems.is_empty(), "{problems:?}");

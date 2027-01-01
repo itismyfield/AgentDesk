@@ -1840,6 +1840,60 @@ async fn a_tool_that_must_wait_lets_the_next_item_use_its_seat_pg() {
 }
 
 #[tokio::test]
+async fn an_agent_waiting_for_a_resource_names_it_and_leaves_its_seat_pg() {
+    let mut world = World::with(|source| {
+        source["projects"]["resources"]["desk"] = json!(1);
+    })
+    .await;
+    let server = world.serve(SOON);
+    world
+        .shaped("code", thread(), |body| {
+            body["project"]["max_active_items"] = json!(2);
+            body["pipeline"]["stages"][0]["run"]["resource"] = json!("desk");
+        })
+        .await;
+    world.add("code", "first", "초안").await;
+    let first = world.turn().await;
+    for id in ["second", "third"] {
+        world.add("code", id, "초안").await;
+        let named = |item: &Value| {
+            let text = item["pending"]["text"].as_str().unwrap_or_default();
+            text.starts_with("desk 차례를 기다려요 · ") && text.ends_with(" 단계")
+        };
+        let path = format!("/projects/code/items/{id}");
+        world.until(&path, "item", named).await;
+    }
+    assert!(world.quiet());
+    world.write(&first).await;
+
+    let second = world.turn().await;
+    let held = world
+        .until(&second.run(), "run", |run| run["state"] == "started")
+        .await;
+    assert_eq!(held["resource_held"], true);
+    assert!(held["evidence"]["resource_wait"].is_null());
+    let later = json!({"status": "pending", "started": false, "check_after_s": 3600});
+    world.report(&second, later).await;
+    world.leave(&second).await;
+    let third = world.turn().await;
+    assert_ne!(third.run(), second.run());
+    world.sql(DUE, &held).await;
+    let blocked = |run: &Value| run["evidence"]["recheck_block"] == "desk 차례를 기다려요";
+    world.until(&second.run(), "run", blocked).await;
+    assert!(world.quiet());
+    world.write(&third).await;
+    let again = world.turn().await;
+    assert_eq!(again.run(), second.run());
+    let run = world.site.get(&again.run()).await["run"].take();
+    assert_eq!(run["resource_held"], true);
+    world.write(&again).await;
+    for id in ["first", "second", "third"] {
+        assert_eq!(world.steps("code", id).await, PASSED);
+    }
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_tool_that_breaks_leaves_its_last_words_and_is_tried_again_pg() {
     let world = World::open().await;
     let server = world.serve(SOON);

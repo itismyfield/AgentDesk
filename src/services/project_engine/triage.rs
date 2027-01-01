@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{Engine, end, mark};
 use crate::config::Config;
-use crate::db::projects::runs::{self, Open, TOOL_HASH};
+use crate::db::projects::runs::{self, Open, RESOURCE_WAIT, TOOL_HASH};
 use crate::domain::pipeline::{Kind, Outcome, Run, State};
 
 impl Engine {
@@ -30,24 +30,30 @@ impl Engine {
                 .and_then(|at| at.parse().ok())
                 .unwrap_or(run.reserved_at);
             let waited = !was_resting && now > since + Duration::minutes(super::IDLE_MINUTES);
-            let idle = !resting
-                && waited
-                && (run.evidence["idle"] == true
-                    || !full && runs::free(&self.pool, &config.projects.resources, run).await?);
-            if idle != (run.evidence["idle"] == true) || resting != was_resting {
+            let free = runs::free(&self.pool, &config.projects.resources, run).await?;
+            let waiting = json!(run.resource.as_ref().filter(|_| !free));
+            let idle = !resting && waited && free && (run.evidence["idle"] == true || !full);
+            if idle != (run.evidence["idle"] == true)
+                || resting != was_resting
+                || waiting != run.evidence[RESOURCE_WAIT]
+            {
                 mark(&self.pool, config, run, |run, now| {
                     if run.state != State::Reserved {
                         return;
                     }
                     run.evidence["idle"] = json!(idle);
                     run.evidence["paused_build"] = json!(resting);
+                    run.evidence[RESOURCE_WAIT] = waiting;
+                    if !free && run.agent().is_some() {
+                        run.node_id = None;
+                    }
                     if was_resting && !resting {
                         run.evidence["unpaused_at"] = json!(now);
                     }
                 })
                 .await?;
             }
-            return Ok(false);
+            return Ok(!free && run.evidence["cancel"] != true);
         }
         let lost = run
             .node_id

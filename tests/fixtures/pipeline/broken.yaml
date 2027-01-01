@@ -20,6 +20,7 @@
 - [code, review, {pass: [{measure: skip, op: "==", value: 1}]}, stages.review, malformed]
 - [code, review, {criteria: [{id: a, text: 가}, {id: a, text: 나}]}, stages.review.criteria, malformed]
 - [code, review, {run: {agent: none}}, stages.review.run.agent, unknown_name]
+- [code, review, {run: {resource: none}}, stages.review.run.resource, unknown_name]
 - [code, review, {judges: none}, stages.review.judges, unknown_name]
 - [code, review, {judges: ci}, stages.review.judges, not_allowed_here]
 - [code, review, {skip_if: {tool: ci_status}}, stages.review.skip_if, unknown_name]

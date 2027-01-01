@@ -380,8 +380,9 @@ impl Case {
         let mut cancel = Vec::new();
         for index in 0..self.runs.len() {
             let run = &self.runs[index];
-            let deferred =
-                run.check_after.is_some() && !run.resource_held && !run.external_action();
+            let deferred = run.check_after.is_some()
+                && (run.agent().is_some() || !run.resource_held)
+                && !run.external_action();
             if !run.open() {
                 continue;
             } else if run.executor == Executor::Decision || deferred {

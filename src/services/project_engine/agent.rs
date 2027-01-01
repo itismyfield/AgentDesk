@@ -755,9 +755,23 @@ impl Engine {
         if fresh && *slots == 0 {
             return Ok(());
         }
+        let mut held = run.clone();
+        if let Some(resource) = run.resource.as_ref().filter(|_| !run.resource_held) {
+            if !due {
+                return Ok(());
+            }
+            let node = run.node_id.as_deref().unwrap_or(THREADS);
+            let seats = &config.projects.resources;
+            let taken = runs::consume(&self.pool, &config.workspaces, seats, run.id, node).await?;
+            let Some(taken) = taken.into_iter().next() else {
+                let why = format!("{resource} 차례를 기다려요");
+                return self.stalled(config, run, &why).await;
+            };
+            held = taken;
+        }
         *slots -= usize::from(fresh);
         mark(&self.pool, config, run, |next, _| {
-            if next != run {
+            if *next != held {
                 return;
             }
             if let Some(at) = run.check_after.filter(|_| retry || !late) {

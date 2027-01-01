@@ -232,6 +232,82 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agent_stages_share_the_tool_resource_lock_pg() {
+    let mut lab = Lab::new().await;
+    for (id, resource) in [("held", Some("land")), ("open", None)] {
+        let mut run = json!({"agent": "maker", "brief": "만든다"});
+        if let Some(resource) = resource {
+            run["resource"] = json!(resource);
+        }
+        lab.pipelines[id] = json!({
+            "pipeline": id,
+            "roles": {"maker": [{"agent": "lab-agent", "provider": "claude"}]},
+            "stages": [{"id": "work", "name": "작업", "run": run, "outputs": {"done": "data"}}],
+        });
+        lab.project(id, id).await;
+    }
+    lab.project("tool", "batched").await;
+    let reserve = async |project: &str, id: &str| {
+        let uid = lab.add(project, id, &[]).await.unwrap().uid;
+        lab.plan(uid).await.1.remove(0)
+    };
+    let done = || made(json!({"done": 1}));
+    let (a, b) = (reserve("held", "a").await, reserve("held", "b").await);
+    let (one, two) = tokio::join!(lab.take(a.id), lab.take(b.id));
+    let mut held = [one.unwrap(), two.unwrap()].concat();
+    assert_eq!(held.len(), 1);
+    let first = held.remove(0);
+    assert!(first.resource_held);
+    let next = if first.id == a.id { b.id } else { a.id };
+    assert!(lab.take(next).await.unwrap().is_empty());
+
+    let free = [reserve("open", "a").await.id, reserve("open", "b").await.id];
+    for id in free {
+        assert!(!lab.take(id).await.unwrap()[0].resource_held);
+    }
+
+    let later = json!({"status": "pending", "started": false, "check_after_s": 0});
+    lab.report(&first, later).await;
+    let second = lab.take(next).await.unwrap().remove(0);
+    assert!(lab.take(first.id).await.unwrap().is_empty());
+    lab.report(&second, done()).await;
+    let first = lab.take(first.id).await.unwrap().remove(0);
+    assert!(first.resource_held);
+
+    let tool = reserve("tool", "a").await;
+    assert!(lab.take(tool.id).await.unwrap().is_empty());
+    lab.report(&first, json!({"status": "failed", "reason": "안 된다"}))
+        .await;
+    let tool = lab.take(tool.id).await.unwrap().remove(0);
+    let agent = reserve("held", "c").await;
+    assert!(lab.take(agent.id).await.unwrap().is_empty());
+    lab.report(&tool, json!({"status": "failed", "reason": "안 된다"}))
+        .await;
+    let agent = lab.take(agent.id).await.unwrap().remove(0);
+
+    let tool = reserve("tool", "b").await;
+    assert!(lab.take(tool.id).await.unwrap().is_empty());
+    let (_, cancel) = stop(
+        &lab.pool,
+        &lab.workspaces,
+        "held",
+        StopMode::Immediate,
+        ME,
+        "시험",
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancel, [agent.id]);
+    assert!(lab.take(tool.id).await.unwrap().is_empty());
+    let end = |open: &mut Open| Ok(open.case.end(agent.id, Outcome::Cancelled, "중단")?);
+    change(&lab.pool, &lab.workspaces, agent.item_uid, false, ME, end)
+        .await
+        .unwrap();
+    assert!(lab.take(tool.id).await.unwrap()[0].resource_held);
+    lab.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn released_pause_does_not_admit_two_items_into_one_project_seat_pg() {
     let lab = Lab::new().await;
     lab.project("code", "reviewed").await;

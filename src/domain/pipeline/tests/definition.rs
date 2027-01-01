@@ -16,6 +16,7 @@ fn problems(source: &Value, workspace: &str) -> Found {
     let (tools, threads) = (tools(workspace), threads.into());
     let catalog = Catalog {
         tools: &tools,
+        resources: &BTreeMap::new(),
         threads: &threads,
     };
     let found = match Definition::parse(source) {

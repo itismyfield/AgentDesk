@@ -7992,7 +7992,7 @@
     "method": "PUT",
     "params": {
       "definition": {
-        "description": "Whole pipeline definition.",
+        "description": "Whole pipeline definition. An agent stage takes `run: {agent, brief, resource}`. The optional `resource` is a name from `projects.resources` in the server settings; agent and tool stages that name the same resource run only as many at once as its limit allows. An unknown name returns `unknown_name` at `stages.<id>.run.resource`.",
         "location": "body",
         "required": true,
         "type": "object"

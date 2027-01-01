@@ -115,7 +115,8 @@ macro_rules! listed {
                                      jsonb_array_elements(v.definition->'stages') s
                                  WHERE v.id = i.pipeline_revision_id AND s->>'id' = c.stage), '이 단계') END
                                  || COALESCE(run.delay, ' 결과를 기다려요')
-                             WHEN 'deploy' THEN '배포를 기다려요'
+                             WHEN 'seat' THEN COALESCE(run.resource_wait, c.labels->>c.reason)
+                             WHEN 'deploy' THEN COALESCE(run.resource_wait, '배포를 기다려요')
                              WHEN 'planned' THEN '프로젝트를 켜면 시작해요'
                              WHEN 'stopped' THEN '프로젝트를 다시 켜면 이어서 해요'
                              WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
@@ -131,6 +132,9 @@ macro_rules! listed {
                  LEFT JOIN LATERAL (
                      SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
                          ", $crate::db::projects::phases::tool_missing!(), " AS tool_missing,
+                         CASE WHEN r.state = 'reserved' THEN
+                             (r.evidence->>'resource_wait') || ' 차례를 기다려요 · ' || stage.name || ' 단계'
+                         END AS resource_wait,
                          CASE WHEN p.control='stopping' AND ", $crate::db::projects::phases::overdue_stop!("p.id"), "
                              THEN ", $crate::db::projects::phases::stop_line!(), " END AS stop_wait,
                          CASE WHEN r.evidence->'node_offline' = 'true' THEN

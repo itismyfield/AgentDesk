@@ -825,6 +825,10 @@ impl Case {
         let tool = executor.tool().and_then(|name| self.tools.get(name));
         let work = self.definition.stage(stage);
         let work = work.filter(|_| step.kind == Kind::Work);
+        let resource = match (&executor, work.map(|stage| &stage.run)) {
+            (Executor::Agent(_), Some(Work::Agent { resource, .. })) => resource.as_ref(),
+            _ => tool.and_then(|tool| tool.resource.as_ref()),
+        };
         Run {
             id: Uuid::new_v4(),
             item_uid: self.item_uid,
@@ -840,7 +844,7 @@ impl Case {
                 ask: step.ask,
                 ..input
             },
-            resource: tool.and_then(|tool| tool.resource.clone()),
+            resource: resource.cloned(),
             executor,
             control_epoch: self.control_epoch,
             evidence: json!({}),

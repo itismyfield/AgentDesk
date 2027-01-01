@@ -34,6 +34,7 @@ use active_seats::{Mate, limit_new_items};
 const TOKEN: &str = "token";
 pub const TOOL_HASH: &str = "tool_hash";
 
+pub const RESOURCE_WAIT: &str = "resource_wait";
 pub type Seats = BTreeMap<String, u32>;
 pub type Load<'a> = dyn Fn(&Stage, &str, &Candidate) -> Result<usize, W> + Sync + 'a;
 
@@ -1295,6 +1296,9 @@ pub async fn consume(
         if run.state == State::Reserved {
             run.state = State::Consumed;
             run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
+            if let Some(evidence) = run.evidence.as_object_mut() {
+                evidence.remove(RESOURCE_WAIT);
+            }
             if run.node_id.is_none() || run.agent().is_none() {
                 run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
             }

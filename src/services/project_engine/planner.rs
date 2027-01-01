@@ -261,8 +261,8 @@ impl Room {
             || self.capped.contains(&run.id)
             || run.state == State::Reserved
                 && run.agent().is_some()
-                && run.evidence["error"].is_string()
-                && run.evidence["error_at"].is_null()
+                && (run.evidence[runs::RESOURCE_WAIT].is_string()
+                    || run.evidence["error"].is_string() && run.evidence["error_at"].is_null())
     }
 
     fn cap(&mut self, opened: &[Open]) {

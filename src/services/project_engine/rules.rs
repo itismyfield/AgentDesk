@@ -6,10 +6,16 @@ use uuid::Uuid;
 use super::{DecisionConclusion, Engine, agent, decision::asker};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::pipelines::{Change, proposals, save_locked};
+use crate::db::projects::runs::Seats;
 use crate::db::projects::{self, Project, ProjectError, evals, events, invalid, pipelines};
 use crate::domain::pipeline::{Catalog, digest};
 
-pub async fn check(pool: &PgPool, ws: &WorkspaceConfig, src: &Value) -> Result<(), ProjectError> {
+pub async fn check(
+    pool: &PgPool,
+    ws: &WorkspaceConfig,
+    resources: &Seats,
+    src: &Value,
+) -> Result<(), ProjectError> {
     let def = pipelines::parse(src)?;
     let mut threads = std::collections::BTreeSet::new();
     for by in def.roles.values().flatten() {
@@ -21,7 +27,11 @@ pub async fn check(pool: &PgPool, ws: &WorkspaceConfig, src: &Value) -> Result<(
         }
     }
     let (tools, threads) = (&ws.tools, &threads);
-    let issues = def.check(&Catalog { tools, threads });
+    let issues = def.check(&Catalog {
+        tools,
+        resources,
+        threads,
+    });
     let ok = issues.is_empty().then_some(());
     ok.ok_or_else(|| pipelines::refused(issues))
 }
@@ -110,7 +120,7 @@ impl Engine {
                     .workspaces
                     .get(&project.workspace_id)
                     .context("workspace")?;
-                check(pool, ws, &def).await?;
+                check(pool, ws, &config.projects.resources, &def).await?;
                 let why = format!("구현 설명 시험 {count}건 재발 없음 · {why}");
                 save(&mut tx, &mut project, config, &def, Change::Promotion, &why).await?;
                 for mut open in events::pending_rules(&mut tx, &project.id, true).await? {
@@ -215,7 +225,7 @@ pub async fn prepare(
         if def == base.definition {
             continue;
         }
-        check(pool, ws, &def).await?;
+        check(pool, ws, &config.projects.resources, &def).await?;
         let parsed = pipelines::parse(&def)?;
         p.check_goals(&config.workspaces, &parsed)?;
         let brief = edit["brief"] == true;
