@@ -1259,6 +1259,10 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
     }
     let inputs = f.mock.lock().unwrap().inputs.clone();
     assert_eq!(inputs.len(), 2);
+    for input in &inputs {
+        let origin = input["origin_id"].as_str().unwrap();
+        assert!(origin.starts_with("a2ui-retained:"), "{origin}");
+    }
     let expired = inputs[0]["text"].as_str().unwrap();
     assert!(
         expired.contains("인용한 글") && expired.ends_with("expired"),

@@ -169,9 +169,7 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
             let outcome = switch.outcome.clone();
             let by = (id.as_str(), command, actor);
             super::restart::run_switch(data, channel, (switch, Ok(gate)), by, say).await?;
-            if outcome.response().await.is_none()
-                || !matches!(outcome.report(), "answered" | "mode_confirmed")
-            {
+            if !outcome.succeeded() {
                 return Ok(None);
             }
         }
@@ -179,6 +177,7 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
             let suffix = if wanted == Mode::Tui { "로" } else { "으로" };
             let response = format!("다음 글부터 {}{suffix} 답해요.", wanted.label());
             restart_gate::remember(&operation, response.clone());
+            data.shared.resume_after_settings(channel).await;
             say(response).await?;
         }
         Err(why) => {
