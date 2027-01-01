@@ -11,10 +11,11 @@ mod settle;
 mod tests;
 mod verdict;
 
-pub use board::{Board, Case};
+pub use board::{Board, Case, SPLIT};
 pub use definition::{
-    BUDGET_STAGE, Candidate, Catalog, CloudConfig, Criteria, Criterion, Definition, LandingRules,
-    OutputKind, Part, Price, Problem, Stage, Tool, ToolCall, Work, WorkspaceConfig, digest,
+    BUDGET_STAGE, Candidate, Catalog, CloudConfig, Criteria, Criterion, Definition, ITEMS,
+    LandingRules, OutputKind, Part, Price, Problem, Stage, Tool, ToolCall, Work, WorkspaceConfig,
+    digest,
 };
 pub(crate) use plan::WAIT_LABELS;
 pub use plan::{

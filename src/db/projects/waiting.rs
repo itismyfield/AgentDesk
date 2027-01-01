@@ -210,11 +210,16 @@ pub(super) async fn validate(
     Ok(())
 }
 
-async fn dependency(conn: &mut PgConnection, item: &Item, blocked: bool) -> Result<Value> {
+async fn dependency(
+    conn: &mut PgConnection,
+    item: &Item,
+    case: &Case,
+    blocked: bool,
+) -> Result<Value> {
     let held = match &item.hold_condition {
         Some(Condition::After { pending, .. }) if *pending == Some(true) => true,
         Some(Condition::ItemReleased { .. }) if !blocked => true,
-        None if blocked => false,
+        None if blocked && case.split().is_none() => false,
         _ => return Ok(Value::Null),
     };
     let review: Option<Value> = sqlx::query_scalar(
@@ -264,7 +269,7 @@ pub(super) async fn release_hold(
             if !ask || case.runs.iter().any(stopped) {
                 return Ok(true);
             }
-            if !dependency(conn, item, false).await?.is_null() {
+            if !dependency(conn, item, case, false).await?.is_null() {
                 return Ok(false);
             }
             let why: String = why.chars().take(240).collect();
@@ -290,7 +295,7 @@ pub(super) async fn current_review(
     case: &mut Case,
     blocked: bool,
 ) -> Result<Value> {
-    let review = dependency(conn, item, blocked).await?;
+    let review = dependency(conn, item, case, blocked).await?;
     let stale = |run: &&Run| {
         let old = &run.evidence["hold_review"];
         run.open() && old.is_object() && !same_review(old, &review)

@@ -133,7 +133,7 @@ impl Site {
         assert!(matches!(recorded, Admission::Recorded(_)));
     }
 
-    async fn project(&self, id: &str, name: &str) {
+    pub(super) async fn project(&self, id: &str, name: &str) {
         let project = json!({"id": id, "workspace_id": "lab", "name": id, "status": "active"});
         let body = json!({"project": project, "pipeline": pipeline(name)});
         self.done("POST", "/projects", body).await;
@@ -166,7 +166,7 @@ impl Site {
         self.done("POST", "/projects/code/items", item).await;
     }
 
-    async fn item(&self, id: &str) -> Value {
+    pub(super) async fn item(&self, id: &str) -> Value {
         let path = format!("/projects/code/items/{id}");
         self.get(&path).await["item"].take()
     }
@@ -188,11 +188,14 @@ impl Site {
         }
     }
 
-    async fn finish(&self, id: &str, stage: &str, report: Value) {
+    pub(super) async fn finish(&self, id: &str, stage: &str, report: Value) {
         let run = self
             .start(&format!("/projects/code/items/{id}"), stage)
             .await;
-        self.settle(&run.unwrap()["id"], report).await;
+        let Some(run) = run else {
+            panic!("{id} {stage}: {}", self.item(id).await);
+        };
+        self.settle(&run["id"], report).await;
     }
 
     async fn listen(&self) -> PgListener {
@@ -2313,4 +2316,69 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
         "a stale revision must not start another turn"
     );
     world.site.close().await;
+}
+
+#[tokio::test]
+async fn a_parent_waiting_for_its_split_items_asks_nothing_and_holds_no_seat_pg() {
+    let site = split_site().await;
+    site.split(two_items()).await;
+    for _ in 0..3 {
+        site.plan("big").await;
+    }
+    let parent = site.item("big").await;
+    let runs = site.get("/project-runs").await["runs"].take();
+    let mine = runs.as_array().unwrap().iter();
+    let mine: Vec<_> = mine
+        .filter(|run| run["item_uid"] == parent["uid"])
+        .collect();
+    assert!(mine.iter().all(|run| run["state"] == "settled"), "{mine:?}");
+    assert!(mine.iter().all(|run| run["kind"] != "ask"), "{mine:?}");
+    assert_eq!(parent["status"], "running");
+    assert_eq!(
+        parent["status_reason"]["blocked_by"],
+        json!(["big-show", "big-store"])
+    );
+    let waiting = parent["status_reason"]["waiting"].as_array().unwrap();
+    assert!(waiting.iter().all(|by| by["reason"] == "needs"));
+    assert_eq!(parent["waiting"], Value::Null);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_reopened_split_issue_is_designed_again_before_it_closes_pg() {
+    let site = split_site().await;
+    site.sql("UPDATE projects SET repo = 'owner/repo', umbrella_issue = 1")
+        .await;
+    site.sql("UPDATE project_items SET sub_issue = true").await;
+    site.split(two_items()).await;
+    for id in ["big-store", "big-show"] {
+        site.build(id).await;
+    }
+    site.finish("big", "close", ok(json!({"done": 1}))).await;
+    assert_eq!(site.item("big").await["status"], "done");
+    let mut issue = child(7);
+    issue["body"] = json!("## DoD\n- [x] 재시작해도 목록이 남는다\n- [ ] 화면에 목록이 보인다");
+    issue["timelineItems"]["nodes"] =
+        json!([{"__typename": "ReopenedEvent", "createdAt": chrono::Utc::now()}]);
+    site.synced(&[issue.clone()]).await;
+    let sources = site.get("/projects/code/items").await["sources"].take();
+    assert_eq!(sources["github"]["error"], Value::Null);
+    let parent = site.item("big").await;
+    assert_eq!(parent["status"], "running");
+    assert_eq!(parent["board_stage"], "design");
+    assert_eq!(parent["depends_on"], json!([]));
+    assert_eq!(site.item("big-store").await["status"], "done");
+    assert_eq!(site.start("/projects/code/items/big", "close").await, None);
+    let refused = site.offer(json!([])).await;
+    refused.refused(422, "items_invalid");
+    let fresh = json!([{"id": "again", "title": "다시 보여 준다", "body": "고친다",
+        "acceptance": [{"id": "dod-2", "text": "화면에 목록이 보인다"}],
+        "input": {"target_files": ["src/c.rs"], "repeat_reason": "첫 화면을 빠뜨렸다"}}]);
+    site.split(fresh).await;
+    assert_eq!(site.item("big").await["depends_on"], json!(["big-again"]));
+    assert_eq!(site.start("/projects/code/items/big", "close").await, None);
+    site.build("big-again").await;
+    site.finish("big", "close", ok(json!({"done": 2}))).await;
+    assert_eq!(site.item("big").await["status"], "done");
+    site.close().await;
 }

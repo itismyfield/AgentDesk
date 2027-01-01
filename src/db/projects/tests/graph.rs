@@ -247,3 +247,106 @@ async fn a_new_unmet_predecessor_takes_back_a_reservation_but_not_a_running_run_
     assert!(lab.plan(later).await.0.reserved.is_empty());
     lab.close().await;
 }
+
+fn split_definition() -> Value {
+    json!({"pipeline": "split", "release_after": "land", "stages": [
+        {"id": "design", "name": "설계", "optional": true, "run": {"tool": "write"},
+         "outputs": {"items": "data"}},
+        {"id": "implement", "name": "구현", "optional": true, "needs": ["design"],
+         "run": {"tool": "write"}, "outputs": {"commit": "data"}},
+        {"id": "land", "name": "머지", "optional": true, "needs": ["implement"],
+         "run": {"tool": "merge"}, "outputs": {"main": "data"}},
+        {"id": "close", "name": "이슈 닫기", "needs": ["land"],
+         "run": {"tool": "join"}, "outputs": {"done": "data"}}]})
+}
+
+fn part(id: &str, rules: &[u8], needs: &[&str]) -> Value {
+    let rules: Vec<_> = rules
+        .iter()
+        .map(|n| json!({"id": format!("dod-{n}"), "text": format!("기준 {n}")}))
+        .collect();
+    let results = needs.iter().map(|need| (need.to_string(), json!("결과")));
+    json!({"id": id, "title": format!("{id} 일"), "acceptance": rules, "depends_on": needs,
+           "required_results": serde_json::Map::from_iter(results),
+           "input": {"target_files": [format!("src/{id}.rs")]}})
+}
+
+impl Lab {
+    async fn splitting(rules: u8) -> (Self, Uuid) {
+        let mut lab = Self::new().await;
+        lab.pipelines["split"] = split_definition();
+        lab.project("code", "split").await;
+        let rules: Vec<_> = (1..=rules)
+            .map(|n| json!({"id": format!("dod-{n}"), "text": format!("기준 {n}")}))
+            .collect();
+        let big = json!({"id": "big", "title": "큰 일", "priority": "1", "acceptance": rules,
+                         "repo": "owner/repo", "issue_number": 7});
+        let big = serde_json::from_value(big).unwrap();
+        let big = items::create(&lab.pool, "code", big, ME).await.unwrap();
+        (lab, big.uid)
+    }
+
+    async fn names(&self) -> Vec<(String, ItemStatus)> {
+        let mut conn = self.pool.acquire().await.unwrap();
+        let all = items::all(&mut conn, "code", None).await.unwrap();
+        let mut all: Vec<_> = all.into_iter().map(|by| (by.id, by.status)).collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_is_made_once_however_often_it_is_reported_or_planned_pg() {
+    let (lab, big) = Lab::splitting(2).await;
+    let run = lab.start(big, "design", "").await;
+    let report = made(json!({"items": [part("a", &[1], &[]), part("b", &[2], &["a"])]}));
+    assert!(lab.report(&run, report.clone()).await.0);
+    assert!(!lab.report(&run, report).await.0);
+    assert_eq!(lab.names().await.len(), 1);
+    futures::future::join_all((0..4).map(|_| lab.plan(big))).await;
+    for _ in 0..2 {
+        assert!(lab.plan(big).await.0.reserved.is_empty());
+    }
+    let kept = [
+        ("big".to_owned(), ItemStatus::Running),
+        ("big-a".to_owned(), ItemStatus::Ready),
+        ("big-b".to_owned(), ItemStatus::Waiting),
+    ];
+    assert_eq!(lab.names().await, kept);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_split_that_cannot_be_made_leaves_no_item_and_designs_again_pg() {
+    let (lab, big) = Lab::splitting(2).await;
+    let list = json!({"items": [part("a", &[1], &[]), part("b", &[2], &["a"])]});
+    lab.finish(big, "design", "", made(list.clone())).await;
+    lab.add("code", "big-b", &[]).await.unwrap();
+    let (plan, runs) = lab.plan(big).await;
+    assert_eq!(plan.reserved.len(), 1);
+    assert!(runs[0].at("design", ""));
+    let names = lab.names().await;
+    assert_eq!(
+        names.iter().map(|by| &*by.0).collect::<Vec<_>>(),
+        ["big", "big-b"]
+    );
+    let failed = lab.runs(big).await.remove(0);
+    assert_eq!(failed.outcome, Some(Outcome::Rejected));
+    let why = &failed.failures.unwrap()[0].reasons[0];
+    assert!(
+        why.contains("b 일감이 이미 있어요. 다른 id를 쓰세요."),
+        "{why}"
+    );
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn an_empty_split_goes_on_to_build_in_the_same_item_pg() {
+    let (lab, big) = Lab::splitting(2).await;
+    lab.finish(big, "design", "", made(json!({"items": []})))
+        .await;
+    let (_, runs) = lab.plan(big).await;
+    assert!(runs[0].at("implement", ""));
+    assert_eq!(lab.names().await.len(), 1);
+    lab.close().await;
+}

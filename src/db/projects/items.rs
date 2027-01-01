@@ -386,6 +386,18 @@ pub(super) async fn followers(conn: &mut PgConnection, uid: Uuid) -> Result<Vec<
     Ok(rows.bind(uid).fetch_all(conn).await?)
 }
 
+pub fn missing_results(input: &Value) -> Vec<String> {
+    let needs = input["depends_on"].as_array().into_iter().flatten();
+    let told = |id: &&str| {
+        let result = input["required_results"][*id].as_str();
+        result.is_some_and(|text| !text.trim().is_empty())
+    };
+    let missing = needs.filter_map(Value::as_str).filter(|id| !told(id));
+    missing
+        .map(|id| format!("먼저 받아야 하는 결과를 required_results.{id}에 적으세요."))
+        .collect()
+}
+
 pub(super) fn target_files(input: &Value) -> Result<Option<Vec<String>>> {
     let Some(value) = input.get("target_files") else {
         return Ok(None);
