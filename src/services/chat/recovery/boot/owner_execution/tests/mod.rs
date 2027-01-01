@@ -225,3 +225,216 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
         "mac-a"
     );
 }
+
+#[derive(Default)]
+struct Worker(crate::services::cluster::intake_worker::IntakeWorkerLifecycle);
+
+impl crate::services::cluster::intake_worker::IntakeHost for Worker {
+    fn intake_lifecycle(&self) -> &crate::services::cluster::intake_worker::IntakeWorkerLifecycle {
+        &self.0
+    }
+
+    fn shutdown_probe(&self) -> crate::services::cluster::intake_worker::ShutdownProbe {
+        Box::new(|| false)
+    }
+}
+
+const SWITCHABLE: [ProviderKind; 3] = [
+    ProviderKind::Claude,
+    ProviderKind::Codex,
+    ProviderKind::Antigravity,
+];
+
+async fn remote_tick(pool: &sqlx::PgPool) {
+    use crate::services::cluster::{
+        intake_turn::IntakeExecution,
+        intake_worker::{IntakeTurnPort, IntakeWorkerRuntime, run_intake_worker_tick},
+    };
+    let port = || IntakeTurnPort::<Worker> {
+        execute: |_, _, _, _| Box::pin(async { Ok(IntakeExecution::Executed) }),
+        resolve_runtime: |_, _| {
+            Box::pin(async {
+                Ok(IntakeWorkerRuntime {
+                    shared: Arc::default(),
+                    token: String::new(),
+                })
+            })
+        },
+    };
+    for provider in &SWITCHABLE {
+        refresh(provider, Some(pool)).await;
+        run_intake_worker_tick(
+            pool,
+            &Arc::default(),
+            "mac-b",
+            provider.as_str(),
+            "remote",
+            &|| false,
+            port(),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn switched_thread_starts_on_the_second_remote_tick_in_every_direction_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::switched_thread_starts_on_the_second_remote_tick_in_every_direction_pg"
+    )) {
+        return;
+    }
+    use crate::domain::channel::ChannelInfo;
+    use crate::services::chat::runtime_store::channel_prefs::change_surface;
+    use crate::services::cluster::intake_router_hook::{
+        IntakeRouterDecision, IntakeRoutingMode,
+        owner_record::{OwnerIdentity, snapshot::tests::Fixture},
+        pg_tests::ctx_for_channel,
+        try_route_intake,
+    };
+    use crate::services::session_host::terminal_choice::Mode;
+
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let parent_of = |index: usize| 11_360_001 + index as u64;
+    let f = Fixture::new("11360009").await;
+    let pool = f.pool.clone();
+    for (path, source) in [
+        ("{intake_worker,providers,-1}", "'\"antigravity\"'"),
+        ("{routing_owner,control,-1}", "'\"antigravity\"'"),
+        ("{routing_owner,rest,-1}", "'\"antigravity\"'"),
+        (
+            "{intake_poller,antigravity}",
+            "capabilities#>'{intake_poller,claude}'",
+        ),
+        (
+            "{execution_readiness,providers,antigravity}",
+            "capabilities#>'{execution_readiness,providers,claude}'",
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE worker_nodes SET capabilities=jsonb_insert(capabilities,'{path}',{source},true)"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let ready: serde_json::Value =
+        sqlx::query_scalar("SELECT capabilities FROM worker_nodes WHERE instance_id='mac-b'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    for (index, provider) in SWITCHABLE.iter().enumerate() {
+        let parent = parent_of(index).to_string();
+        sqlx::query("INSERT INTO agents(id,name,provider,provider_channels,default_execution_node_id) VALUES($1,$1,$1,jsonb_build_object($1,$2),'mac-a')")
+            .bind(provider.as_str()).bind(&parent).execute(&pool).await.unwrap();
+        f.home(
+            &OwnerIdentity::new(provider.as_str(), &parent),
+            Some("mac-b"),
+        )
+        .await;
+        cutover::install_channel_lookup(
+            provider.as_str(),
+            Arc::new(|thread| {
+                let parent = thread / 1_000;
+                Box::pin(async move { Ok(Some(ChannelInfo::thread_for_test(thread, parent))) })
+            }),
+        );
+    }
+    let config = |local: &str| -> crate::config::Config {
+        serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {"enabled": true, "instance_id": local, "gateway_preferred_instance_id": "mac-a"},
+            "agents": SWITCHABLE.iter().enumerate().map(|(index, provider)| serde_json::json!({
+                "id": provider.as_str(), "name": provider.as_str(),
+                "channels": {provider.as_str(): {"id": parent_of(index).to_string(), "runtime": "tui"}}
+            })).collect::<Vec<_>>(),
+            "agy_acp": {"enabled": true},
+            "tui_o": {"writer": {"channels": [parent_of(0), parent_of(1), parent_of(2)], "all_tui": false}}
+        }))
+        .unwrap()
+    };
+    crate::services::agy_acp::install(&config("mac-b"));
+    let send = async |thread: u64, parent: u64, provider: &ProviderKind, message: &str| {
+        let _gateway =
+            cutover::test_override::force_boot(BootChannels::validate(&config("mac-a")).unwrap());
+        sqlx::query("UPDATE worker_nodes SET capabilities=$1, last_heartbeat_at=NOW()")
+            .bind(&ready)
+            .execute(&pool)
+            .await
+            .unwrap();
+        crate::db::agents::update_channel(&pool, thread, |state| {
+            state["provider"] = provider.as_str().into();
+            state["parent"] = parent.into();
+        })
+        .await
+        .unwrap();
+        change_surface(&pool, thread, |surface| surface.mode = Some(Mode::Stream))
+            .await
+            .unwrap();
+        cutover::record_thread_child(&ChannelInfo::thread_for_test(thread, parent));
+        read_mode(&pool, &ProviderKind::Claude, thread)
+            .await
+            .map_err(|error| error.reason)
+            .unwrap();
+        let (channel, policy) = (thread.to_string(), parent.to_string());
+        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &channel);
+        ctx.leader_instance_id = "mac-a";
+        ctx.policy_channel_id = &policy;
+        ctx.provider = provider.as_str();
+        ctx.user_msg_id = message;
+        let decision = try_route_intake(&pool, &ctx).await;
+        assert!(
+            matches!(&decision, IntakeRouterDecision::Forwarded { target_instance_id, .. } if target_instance_id == "mac-b"),
+            "{provider:?} on {thread}: {decision:?}"
+        );
+    };
+    let starts = async |thread: u64, message: &str| -> Vec<(String, String)> {
+        sqlx::query_as("SELECT provider, status::text FROM intake_outbox WHERE channel_id=$1 AND user_msg_id=$2 AND routing_receipt_id IS NOT NULL")
+            .bind(thread.to_string()).bind(message).fetch_all(&pool).await.unwrap()
+    };
+    let mut failures = Vec::new();
+    for (from, configured) in SWITCHABLE.iter().enumerate() {
+        for (to, current) in SWITCHABLE.iter().enumerate() {
+            let parent = parent_of(from);
+            let thread = parent * 1_000 + to as u64;
+            send(thread, parent, current, "90201").await;
+            let _worker = cutover::test_override::force_boot(
+                BootChannels::validate(&config("mac-b")).unwrap(),
+            );
+            let mut check = async |message: &str, provider: &ProviderKind, ticks: usize| {
+                let done = (provider.as_str().to_owned(), "done".to_owned());
+                let mut seen = Vec::new();
+                for _ in 0..ticks {
+                    remote_tick(&pool).await;
+                    seen.push(starts(thread, message).await);
+                }
+                if seen.last() != Some(&vec![done]) {
+                    failures.push(format!("{configured:?} -> {current:?} {message}: {seen:?}"));
+                }
+            };
+            check("90201", current, 2).await;
+            if from != to {
+                send(thread, parent, configured, "90202").await;
+                check("90202", configured, 2).await;
+                let prior = starts(thread, "90201").await;
+                assert_eq!(prior.len(), 1, "{prior:?}");
+                assert!(
+                    cutover::boot_snapshot()
+                        .unwrap()
+                        .execution_for(thread, current.as_str())
+                        .is_some_and(|view| view.permit.is_ok())
+                );
+            }
+            sqlx::query(
+                "UPDATE intake_outbox SET status='failed_pre_accept' WHERE status='pending'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
+    f.finish().await;
+    drop(root);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
