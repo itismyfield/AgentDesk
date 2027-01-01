@@ -4,21 +4,6 @@ use crate::services::routines::execution_mode::RunAi;
 
 pub const INPUT_LOCK: &str = "routine_input";
 
-pub(in crate::services::routines) fn routine_input_origin(
-    routine: &str,
-    run: &str,
-    one_shot: bool,
-    seq: Option<u64>,
-) -> String {
-    if let Some(seq) = seq {
-        format!("routine:{routine}:seq:{seq}")
-    } else if one_shot {
-        format!("routine:{routine}:once")
-    } else {
-        format!("routine:{routine}:run:{run}")
-    }
-}
-
 pub async fn bind_run_turn(pool: &PgPool, origin: &str, turn_id: &str) -> sqlx::Result<()> {
     let Some(origin) = origin.strip_prefix("routine:") else {
         return Ok(());
