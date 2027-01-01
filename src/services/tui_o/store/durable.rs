@@ -44,6 +44,8 @@ fn write_synced(
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::Write)?;
     file.write_all(bytes)?;
+    #[cfg(any(test, feature = "test-support"))]
+    fault::note_sync(path);
     file.sync_all()?;
     Ok(temp)
 }
@@ -131,9 +133,12 @@ fn replace_with(
     sync_replacement(path)
 }
 
-pub(super) fn sync_replacement(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_replacement(path: &Path) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
-    fault::strike(path, fault::Step::ReplaceDirSync)?;
+    {
+        fault::strike(path, fault::Step::ReplaceDirSync)?;
+        fault::note_sync(path);
+    }
     fsync_parent_dir(path)
 }
 
@@ -142,13 +147,23 @@ pub(super) fn append_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     append_file_synced(&mut file, path, bytes)
 }
 
-pub(crate) fn append_file_synced(file: &mut File, _path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn append_file_synced(file: &mut File, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    append_file(file, path, bytes)?;
+    sync_file(file, path)
+}
+
+pub(crate) fn append_file(file: &mut File, _path: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some((kept, error)) = fault::append(_path, bytes) {
         file.write_all(kept)?;
         return Err(error);
     }
-    file.write_all(bytes)?;
+    file.write_all(bytes)
+}
+
+pub(crate) fn sync_file(file: &File, _path: &Path) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    fault::note_sync(_path);
     file.sync_data()
 }
 
@@ -291,7 +306,7 @@ pub mod fault {
     struct Registry {
         next: u64,
         plants: Vec<Plant>,
-        watched: Vec<(u64, PathBuf, Vec<Instant>)>,
+        watched: Vec<(u64, PathBuf, [Vec<Instant>; 2])>,
     }
 
     static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
@@ -352,6 +367,9 @@ pub mod fault {
         Some((kept, error))
     }
 
+    const OPENS: usize = 0;
+    const SYNCS: usize = 1;
+
     pub struct Watch(u64);
 
     impl Drop for Watch {
@@ -362,10 +380,18 @@ pub mod fault {
 
     impl Watch {
         pub fn opens(&self) -> Vec<Instant> {
+            self.seen(OPENS)
+        }
+
+        pub fn syncs(&self) -> Vec<Instant> {
+            self.seen(SYNCS)
+        }
+
+        fn seen(&self, kind: usize) -> Vec<Instant> {
             let registry = registry();
             let watched = registry.watched.iter().find(|(id, ..)| *id == self.0);
             watched
-                .map(|(_, _, opens)| opens.clone())
+                .map(|(_, _, seen)| seen[kind].clone())
                 .unwrap_or_default()
         }
     }
@@ -374,17 +400,27 @@ pub mod fault {
         let mut registry = registry();
         registry.next += 1;
         let id = registry.next;
-        registry.watched.push((id, under.to_path_buf(), Vec::new()));
+        registry
+            .watched
+            .push((id, under.to_path_buf(), Default::default()));
         Watch(id)
     }
 
     pub fn note_open(dir: &Path) {
+        note(dir, OPENS);
+    }
+
+    pub(super) fn note_sync(path: &Path) {
+        note(path, SYNCS);
+    }
+
+    fn note(path: &Path, kind: usize) {
         let now = Instant::now();
         let mut registry = registry();
         let watched = registry
             .watched
             .iter_mut()
-            .filter(|(_, under, ..)| dir.starts_with(under));
-        watched.for_each(|(_, _, opens)| opens.push(now));
+            .filter(|(_, under, ..)| path.starts_with(under));
+        watched.for_each(|(_, _, seen)| seen[kind].push(now));
     }
 }

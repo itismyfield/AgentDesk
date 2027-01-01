@@ -48,10 +48,6 @@ pub use child_retirement::{ChildStores, drain_for_release, drained, keep_stoppab
 pub use fresh_input::initial_fresh_refusal;
 pub(super) use managed_start::BootRetry;
 use recover::Recovered;
-pub enum PaneAdoptionProvider {
-    Claude,
-    Codex,
-}
 
 pub trait HostIo: Send + Sync + 'static {
     type Port: DiscordPort;
@@ -124,13 +120,9 @@ pub trait HostIo: Send + Sync + 'static {
     }
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
-        let pane = match provider {
-            ShadowProvider::Claude => PaneAdoptionProvider::Claude,
-            ShadowProvider::Codex => PaneAdoptionProvider::Codex,
-        };
-        self.pane_adopted(channel, pane);
+        self.pane_adopted(channel, provider);
     }
-    fn pane_adopted(&self, _channel: u64, _provider: PaneAdoptionProvider) {}
+    fn pane_adopted(&self, _channel: u64, _provider: ShadowProvider) {}
     fn input_ready(&self, channel: u64, provider: ShadowProvider) {
         let _ = (channel, provider);
     }

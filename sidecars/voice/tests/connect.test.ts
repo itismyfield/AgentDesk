@@ -31,7 +31,8 @@ const missingRecord = () => ({
 
 type Task = { state: string; to?: string; name?: string; result?: string; unconfirmed?: boolean }
 
-async function room(t: TestContext, prepare?: (file: string) => void) {
+type Listed = { id: string; name: string; private: boolean }
+async function room(t: TestContext, prepare?: (file: string) => void, projects: Listed[] = []) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
   t.after(() => dir.remove())
@@ -51,7 +52,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     delivery: null as string | null, publicationDown: false,
     probabilities: {}, failedSend: '', pending: false, listing: Promise.resolve(), approvals: 0, watcherWait: Promise.resolve(),
     duringClassification: undefined as (() => void) | undefined,
-    turns: {} as Record<string, string>, projects: [] as { id: string; name: string; private: boolean }[], items: [] as object[], boardDown: false, looked: [] as string[], unknownFact: false, reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서' }, { id: 'archive', name: '서고지기' }] as Agent[], route: '', routed: [] as string[], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; routing_prompt?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string; memories?: { content: string; saved_at?: string }[] }[], instructions: [] as string[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    turns: {} as Record<string, string>, projects, items: [] as object[], boardDown: false, listDown: false, looked: [] as string[], unknownFact: false, reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서' }, { id: 'archive', name: '서고지기' }] as Agent[], route: '', routed: [] as string[], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; routing_prompt?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string; memories?: { content: string; saved_at?: string }[] }[], instructions: [] as string[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
   async function api(path: string, init: RequestInit, before?: () => void) {
@@ -134,6 +135,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     if (/^\/api\/(?:agents\/[a-z]+\/turn|projects)/.test(path)) state.looked.push(path)
     const looking = path.match(/^\/api\/agents\/([a-z]+)\/turn$/)?.[1]
     if (looking) return state.turns[looking] ? Response.json({ agent_id: looking, status: state.turns[looking], current_tool_line: '비밀 경로' }) : new Response(null, { status: 503 })
+    if (path === '/api/projects?limit=200' && state.listDown) return new Response(null, { status: 503 })
     if (path === '/api/projects?limit=200') return Response.json({ projects: state.projects })
     if (path === '/api/projects/moon' && state.boardDown) return new Response(null, { status: 503 })
     if (path.startsWith('/api/projects/')) return Response.json(path.endsWith('/status') ? { items: state.items } : { project: { board: [{ id: 'build', name: '구현' }] } })
@@ -3116,6 +3118,8 @@ test('voice_asking_what_an_agent_or_project_is_doing_reads_the_server_without_ha
     const f = await room(child)
     await f.nameFirst('오비서한테 회의록 찾아달라고 해 줘', '회의록 검색')
     f.settle(f.state.handoffs[0])
+    await f.poll()
+    f.state.looked.length = 0
     for (const answer of ['agent_status', 'status']) {
       f.state.answer = answer
       await f.say(agent)
@@ -3123,6 +3127,57 @@ test('voice_asking_what_an_agent_or_project_is_doing_reads_the_server_without_ha
       assert.equal(f.played.at(-1), '오비서가 회의록을 아직 찾아보는 중이야.')
     }
     assert.deepEqual([f.state.handoffs.length, f.state.looked], [1, []])
+  })
+})
+
+test('voice_project_status_survives_a_misheard_name_and_an_agent_name_in_front', async t => {
+  const moon = { id: 'moon', name: '달빛 도서관', private: false }, move = { id: 'move', name: '서고지기 이사 준비', private: false }
+  const items = [{ title: '대출 화면 정리', stage: 'build', status: 'running' }], idle = { archive: 'idle' }
+  const told = (name: string) => `${name}에서 대출 화면 정리, 지금 구현 단계야.`, missing = '어느 프로젝트인지 찾지 못했어.', unknown = '지금은 확인할 수 없어.'
+  for (const [name, projects, words, heard] of [
+    ['another vowel', [moon], '달빛 도소관 프로젝트 지금 어디까지 됐어?', told(moon.name)],
+    ['another first consonant', [moon], '지금 탈빛 도서관은 어디까지 됐어?', told(moon.name)],
+    ['missing last consonant with other spacing', [moon], '달비 도 서관에서 뭐 하고 있어?', told(moon.name)],
+    ['another letter', [{ ...moon, name: 'Moon Shelf' }], 'moon shalf 지금 어디까지 됐어?', told('Moon Shelf')],
+    ['two sounds away', [moon], '탈빛 도소관 지금 어디까지 됐어?', unknown],
+    ['another number', [{ ...moon, name: '달빛 도서관 1' }], '달빛 도서관 2 지금 어디까지 됐어?', unknown],
+    ['misheard private project', [{ ...moon, id: 'secret', private: true }], '달빛 도소관 지금 어디까지 됐어?', unknown],
+    ['two similar projects', [moon, { ...moon, id: 'sun', name: '잘빛 도서관' }], '탈빛 도서관 지금 어디까지 됐어?', missing],
+    ['similar private project', [moon, { ...moon, id: 'secret', name: '잘빛 도서관', private: true }], '탈빛 도서관 지금 어디까지 됐어?', missing],
+    ['exact name beside a similar one', [{ ...moon, id: 'sun', name: '잘빛 도서관' }, moon], '달빛 도서관 지금 어디까지 됐어?', told(moon.name)],
+    ['longer misheard name beside a short one', [{ ...moon, id: 'sun', name: '달빛' }, moon], '달빛 도소관 지금 어디까지 됐어?', told(moon.name)],
+    ['agent name in front', [move], '서고지기 이사 준비 지금 어디까지 됐어?', told(move.name)],
+    ['agent name in front of a misheard name', [move], '서고지기 이사 춘비는 어디까지 됐어?', told(move.name)],
+    ['own name in front', [{ ...move, name: '비서방 이사 준비' }], '비서방 이사 준비 지금 어디까지 됐어?', told('비서방 이사 준비')],
+    ['only the agent name', [move], '서고지기 지금 뭐 하고 있어?', '서고지기는 지금 하는 일이 없어.'],
+    ['project named like the agent', [{ ...move, name: '서고지기' }], '서고지기 지금 뭐 하고 있어?', '서고지기는 지금 하는 일이 없어.'],
+  ] as const) await t.test(name, async child => {
+    const f = await room(child, undefined, [...projects])
+    Object.assign(f.state, { answer: 'agent_status', items, turns: idle })
+    await f.say(words)
+    await f.drain()
+    assert.deepEqual([f.played, f.state.handoffs, f.state.looked.filter(path => path.includes('secret'))], [[heard], [], []])
+  })
+  for (const [answer, project, heard] of [
+    ['agent_status', move, told(move.name)], ['status', move, told(move.name)],
+    ['status', { ...move, name: '서고지기' }, '서고지기가 회의록을 아직 찾아보는 중이야.'],
+  ] as const) await t.test(`agent already working for this call ${answer} ${project.name}`, async child => {
+    const f = await room(child, undefined, [project])
+    Object.assign(f.state, { items, turns: idle })
+    await f.nameFirst('서고지기한테 회의록 찾아달라고 해 줘', '회의록 검색')
+    f.settle(f.state.handoffs[0])
+    await f.poll()
+    f.state.answer = answer
+    await f.say(project.name + ' 지금 어디까지 됐어?')
+    await f.drain()
+    assert.equal(f.played.at(-1), heard)
+  })
+  await t.test('project list is down', async child => {
+    const f = await room(child)
+    Object.assign(f.state, { answer: 'agent_status', turns: idle, listDown: true })
+    await f.say('서고지기 지금 뭐 하고 있어?')
+    await f.drain()
+    assert.deepEqual(f.played, ['서고지기는 지금 하는 일이 없어.'])
   })
 })
 

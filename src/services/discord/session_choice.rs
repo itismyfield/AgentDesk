@@ -29,7 +29,7 @@ use super::questions::Refused;
 use super::questions::accept::{
     Access, Ask, ClosedThread, NotAllowed, Place, Reply, WRITTEN_UNITS, place,
 };
-use super::questions::deliver::{Delivery, MOVED, RETRY, deliver};
+use super::questions::deliver::{Delivery, EXPIRED, MOVED, RETRY, deliver};
 use super::questions::prompt::{
     ATTACHMENT_FAILED, Answer, INCOMPLETE, Prompt, describe, permission_prompt, permission_window,
     tool_permission, tool_question,
@@ -574,14 +574,14 @@ impl Worker {
             }
             let asks = card.live_question().is_some();
             let missing = match card.hook() {
-                Some(id) if asks => gone(id) && !hook_server::permission_stopped(id),
+                Some(id) if asks => gone(id) && hook_server::permission_end(id).is_none(),
                 Some(id) => old && gone(id),
                 None => {
                     old && (seen.is_none()
                         || (card.recorded() || card.prompt.missing_start) && window.is_none())
                 }
             };
-            if missing {
+            if missing && card.hook().and_then(hook_server::permission_end) != Some("expired") {
                 let lost = self.lost.get_or_insert_with(Instant::now).elapsed();
                 if let Some(left) = SEEN_AGAIN_WITHIN.checked_sub(lost) {
                     self.nonce = Some(card.nonce.clone());
@@ -942,9 +942,15 @@ impl Worker {
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
                     (.., State::Sending) => DELIVERY_UNKNOWN,
                     _ if self.provider == ProviderKind::Codex
-                        && row.card.hook().is_some_and(hook_server::permission_stopped) =>
+                        && row.card.hook().and_then(hook_server::permission_end)
+                            == Some("stopped") =>
                     {
                         CODEX_UNANSWERED
+                    }
+                    _ if row.card.hook().and_then(hook_server::permission_end)
+                        == Some("expired") =>
+                    {
+                        EXPIRED
                     }
                     _ if row.card.hook().is_some() => {
                         self.shared

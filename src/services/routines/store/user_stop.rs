@@ -18,26 +18,32 @@ impl RoutineStore {
         origin: &str,
         user: impl std::fmt::Display,
     ) -> Result<Option<DateTime<Utc>>> {
-        let Some((id, run)) = origin
-            .strip_prefix("routine:")
-            .and_then(|s| s.rsplit_once(":run:"))
-        else {
+        let Some((id, run)) = origin.strip_prefix("routine:").and_then(|s| {
+            s.rsplit_once(":run:")
+                .map(|(id, run)| (id, Some(run)))
+                .or_else(|| {
+                    let (id, seq) = s.rsplit_once(":seq:")?;
+                    seq.parse::<u64>().ok().map(|_| (id, None))
+                })
+        }) else {
             return Ok(None);
         };
         let mut tx = pool.begin().await?;
         let target: Option<String> = sqlx::query_scalar(
-            "SELECT r.id FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
-             WHERE r.id=$1 AND rr.id=$2 AND r.status='enabled' AND rr.action='agent'
+            "SELECT rr.id FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
+             WHERE r.id=$1 AND (rr.id=$2 OR ($2::text IS NULL AND rr.run_spec->>'input_origin'=$3))
+             AND rr.status IN ('running','succeeded') AND r.status='enabled' AND rr.action='agent'
              AND NOT r.one_shot AND (r.schedule IS NOT NULL OR r.runner #>> '{$adk,hook,tokenSha256}' IS NOT NULL)
-             AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()) FOR UPDATE OF rr,r",
+             AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()) ORDER BY rr.started_at DESC LIMIT 1 FOR UPDATE OF rr,r",
         )
         .bind(id)
         .bind(run)
+        .bind(origin)
         .fetch_optional(&mut *tx)
         .await?;
-        if target.is_none() {
+        let Some(run) = target else {
             return Ok(None);
-        }
+        };
         let stopped: Option<DateTime<Utc>> = sqlx::query_scalar(
             "UPDATE routine_runs SET result_json=COALESCE(result_json,'{}'::jsonb)
               || jsonb_build_object('user_stopped_at',clock_timestamp())
@@ -45,7 +51,7 @@ impl RoutineStore {
                AND NOT COALESCE(result_json ? 'user_stopped_at',false)
              RETURNING (result_json->>'user_stopped_at')::timestamptz",
         )
-        .bind(run)
+        .bind(&run)
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;

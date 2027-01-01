@@ -501,29 +501,37 @@ pub struct IdleScan<'a> {
 }
 
 impl IdleScan<'_> {
-    pub async fn run(&self) {
+    pub async fn repeat(&self) {
+        loop {
+            let wait = if self.run().await { 30 } else { 1 };
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        }
+    }
+
+    pub async fn run(&self) -> bool {
         let shared = self.shared;
         use crate::services::agy_acp::dialect::Dialect;
         use std::sync::atomic::Ordering;
         let Some(dialect) = Dialect::named(shared.provider.as_str()) else {
-            return;
+            return true;
         };
         if !shared.restart.reconcile_done.load(Ordering::Acquire) {
-            return;
+            return false;
         }
         let (Some(pool), Some(node), Some(root)) = (
             shared.pg_pool.as_ref(),
             crate::config::session_hosts::local_node(),
             crate::config::runtime_root(),
         ) else {
-            return;
+            return true;
         };
         if !crate::services::chat::agy_delivery::idle_scan_complete(&root) {
-            return;
+            return false;
         }
 
         super::session_idle_cleanup::cleanup_idle_agy(shared, dialect, pool, &node, &root).await;
         self.expire_idle_conversations(pool, &node).await;
+        true
     }
 
     pub(super) async fn expire_idle_conversations(&self, pool: &sqlx::PgPool, node: &str) {

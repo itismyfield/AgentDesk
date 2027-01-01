@@ -18,9 +18,7 @@ pub use hook_event::{
     CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request, keep_choice_request,
     note_choice_hook, restore_choice_request, restore_question, settle_choice_request,
 };
-pub use hook_event::{
-    decide, permission, permission_channels, permission_open, permission_stopped,
-};
+pub use hook_event::{decide, permission, permission_channels, permission_end, permission_open};
 pub mod adoption_retry;
 pub mod observation_ingress;
 #[cfg(all(test, unix))]
@@ -48,6 +46,7 @@ pub enum HookEventKind {
     StopFailure,
     PreToolUse,
     PermissionRequest,
+    PermissionDenied,
     PostToolUse,
     PostToolUseFailure,
     PreCompact,
@@ -73,6 +72,7 @@ impl HookEventKind {
             Self::StopFailure => "stop_failure",
             Self::PreToolUse => "pre_tool_use",
             Self::PermissionRequest => "permission_request",
+            Self::PermissionDenied => "permission_denied",
             Self::PostToolUse => "post_tool_use",
             Self::PostToolUseFailure => "post_tool_use_failure",
             Self::PreCompact => "pre_compact",

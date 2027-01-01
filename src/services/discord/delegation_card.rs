@@ -547,7 +547,7 @@ async fn routine_card_terminal(
     let run: Option<RoutineRunRow> = sqlx::query_as(
         "SELECT CASE WHEN rr.status='skipped' AND rr.result_json->>'reason'='stopped'
             THEN 'cancelled' ELSE rr.status END, CASE WHEN rr.status='interrupted' THEN
-            COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false)
+            (COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false) OR (rr.run_spec ? 'watch_checkpoint' AND NOT rr.run_spec ? 'input_absent'))
             AND r.status='enabled' AND r.next_due_at IS NOT NULL
           ELSE rr.next_retry_at IS NOT NULL END,
           CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN FLOOR(EXTRACT(EPOCH FROM r.updated_at))::bigint END,

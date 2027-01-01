@@ -195,10 +195,12 @@ export function routineSchedule(routine: RoutineRecord, language: "ko" | "en" | 
 export type RoutineTone = "info" | "success" | "warn" | "neutral" | "danger";
 export const DOT_TONE: Record<RoutineTone, DotTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
 
+const UNREACHABLE = "지금은 접속되지 않아요.";
+
 export function statusTone(routine: RoutineRecord): RoutineTone {
   if (routine.user_stopped_until) return "warn";
   if (isRoutineRunning(routine)) return "info";
-  if (routine.status === "enabled") return "success";
+  if (routine.status === "enabled") return routine.last_result === UNREACHABLE ? "warn" : "success";
   if (routine.status === "paused" || routine.status === "detached") return "neutral";
   return "danger";
 }
@@ -217,6 +219,7 @@ export function statusLabel(routine: RoutineRecord, t: TFunction): string {
     return t({ ko: "실행 중", en: "Running", ja: "実行中", zh: "运行中" });
   }
   if (routine.status === "enabled") {
+    if (routine.last_result === UNREACHABLE) return t({ ko: "지금은 접속되지 않아요", en: "Cannot connect right now", ja: "今は接続できません", zh: "目前无法连接" });
     return t({ ko: "켜짐", en: "Active", ja: "有効", zh: "活跃" });
   }
   if (routine.status === "paused") {
