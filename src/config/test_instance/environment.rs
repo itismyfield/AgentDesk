@@ -303,12 +303,13 @@ pub fn provider_home(provider: &str) -> Result<Option<PathBuf>, String> {
     let Some(snapshot) = scope()? else {
         return Ok(None);
     };
-    let key = match provider {
-        "claude" => "CLAUDE_CONFIG_DIR",
-        "codex" => "CODEX_HOME",
-        _ => return Err(rejected("home_at.provider")),
-    };
-    Ok(Some(PathBuf::from(&snapshot.required[key])))
+    let home = home_at(
+        Path::new(&snapshot.required["AGENTDESK_ROOT_DIR"]),
+        provider,
+    )?;
+    Ok(Some(snapshot.login_env(provider).map_or(home, |env| {
+        PathBuf::from(&env["CLAUDE_CONFIG_DIR"])
+    })))
 }
 
 pub(crate) fn managed_profiles_root() -> Result<Option<PathBuf>, String> {
