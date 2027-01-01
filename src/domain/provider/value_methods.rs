@@ -107,6 +107,11 @@ impl ProviderKind {
             .and_then(ProviderDescriptor::kind)
     }
 
+    pub fn canonical_short_name(raw: &str) -> Option<&'static str> {
+        let entry = Self::from_str(raw)?.descriptor().ok()?;
+        (entry.id == raw).then_some(entry.short_name)
+    }
+
     pub fn from_str_or_retired(raw: &str) -> Option<Self> {
         Self::from_str(raw)
             .or_else(|| super::retired_provider_id(raw).map(|id| Self::Unsupported(id.to_string())))

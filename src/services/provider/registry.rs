@@ -18,15 +18,13 @@ impl std::ops::Deref for ProviderRegistryEntry {
 }
 
 const CLAUDE_AUTH_PATHS: &[&str] = &["~/.claude/.credentials.json"];
-const CLAUDE_AUTH_ENV: &[&str] = &["ANTHROPIC_API_KEY"];
 const CODEX_AUTH_PATHS: &[&str] = &["~/.codex/auth.json"];
-const CODEX_AUTH_ENV: &[&str] = &["OPENAI_API_KEY"];
 const PROVIDER_REGISTRY: &[ProviderRegistryEntry] = &[
     ProviderRegistryEntry {
         descriptor: &provider_catalog()[0],
         auth: ProviderAuthSpec {
             credential_paths: CLAUDE_AUTH_PATHS,
-            env_keys: CLAUDE_AUTH_ENV,
+            env_keys: provider_catalog()[0].credential_env_keys,
             auth_check_argv: Some(CLAUDE_AUTH_CHECK),
         },
     },
@@ -34,7 +32,7 @@ const PROVIDER_REGISTRY: &[ProviderRegistryEntry] = &[
         descriptor: &provider_catalog()[1],
         auth: ProviderAuthSpec {
             credential_paths: CODEX_AUTH_PATHS,
-            env_keys: CODEX_AUTH_ENV,
+            env_keys: provider_catalog()[1].credential_env_keys,
             auth_check_argv: Some(CODEX_AUTH_CHECK),
         },
     },
@@ -93,6 +91,12 @@ pub mod fixture {
             id: adapter.provider_id(),
             aliases: &[],
             display_name: "Limited CLI",
+            short_name: "Limited CLI",
+            model_hint: "모델 이름 또는 default",
+            model_aliases: &[],
+            help_limits: None,
+            card_color: 0x5865F2,
+            credential_env_keys: &[],
             channel_suffix: None,
             default_channel_provider: false,
             capabilities: adapter.supported_capabilities(),

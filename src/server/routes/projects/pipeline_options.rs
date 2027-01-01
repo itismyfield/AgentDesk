@@ -85,12 +85,8 @@ fn model(by: Value) -> (String, Value) {
     let text = |field: &str, missing| by[field].as_str().unwrap_or(missing);
     let fields = ["agent", "provider", "model", "effort"];
     let value = fields.map(|field| text(field, "")).join("/");
-    let provider = match text("provider", "") {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "antigravity" => "agy",
-        name => name,
-    };
+    let name = text("provider", "");
+    let provider = ProviderKind::canonical_short_name(name).unwrap_or(name);
     let (model, effort) = (text("model", "기본 모델"), text("effort", "기본 강도"));
     let place = text("agent", "");
     let label = [provider, model, effort, place].join(" · ");
