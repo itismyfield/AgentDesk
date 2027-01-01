@@ -16,6 +16,37 @@ static ACTIVE: LazyLock<Mutex<HashMap<Key, Held>>> = LazyLock::new(Default::defa
 use super::drive::WARN_AFTER as SLOW;
 static COMPLETED: LazyLock<Mutex<HashMap<Operation, String>>> = LazyLock::new(Default::default);
 static CHANGED: LazyLock<tokio::sync::Notify> = LazyLock::new(Default::default);
+#[cfg(unix)]
+static PRESSED: LazyLock<Mutex<HashMap<Key, Arc<()>>>> = LazyLock::new(Default::default);
+
+#[cfg(unix)]
+pub struct Press {
+    key: Key,
+    turn: Arc<()>,
+}
+
+#[cfg(unix)]
+impl Press {
+    fn latest(&self) -> bool {
+        let pressed = PRESSED.lock().unwrap_or_else(|e| e.into_inner());
+        pressed
+            .get(&self.key)
+            .is_some_and(|turn| Arc::ptr_eq(turn, &self.turn))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Press {
+    fn drop(&mut self) {
+        let mut pressed = PRESSED.lock().unwrap_or_else(|e| e.into_inner());
+        if pressed
+            .get(&self.key)
+            .is_some_and(|turn| Arc::ptr_eq(turn, &self.turn))
+        {
+            pressed.remove(&self.key);
+        }
+    }
+}
 
 pub fn completed(operation: &Operation) -> Option<String> {
     COMPLETED
@@ -133,6 +164,37 @@ impl SharedData {
             idle.and_then(|_| SwitchInProgress::check(channel.get()))
                 .map_err(|e| e.to_string())?;
             Ok((gate, operation))
+        }
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::chat) fn press_mode(&self, channel: ChannelId) -> Press {
+        let (key, turn) = (self.restart_key(channel), Arc::new(()));
+        let mut pressed = PRESSED.lock().unwrap_or_else(|e| e.into_inner());
+        pressed.insert(key.clone(), turn.clone());
+        drop(pressed);
+        CHANGED.notify_waiters();
+        Press { key, turn }
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::chat) async fn latest_mode_switch(
+        self: &Arc<Self>,
+        channel: ChannelId,
+        id: &str,
+        press: &Press,
+    ) -> Result<(Gate, Operation), String> {
+        loop {
+            let notified = CHANGED.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !press.latest() {
+                return Err("나중에 고른 모드로 바꿀게요.".into());
+            }
+            if !inflight(self.provider.as_str(), &self.token_hash, channel.get()) {
+                return self.begin_mode_switch(channel, id).await;
+            }
+            notified.await;
         }
     }
 

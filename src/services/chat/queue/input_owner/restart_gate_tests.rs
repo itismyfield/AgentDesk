@@ -83,3 +83,29 @@ async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
     );
     drop(gate_b);
 }
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn only_the_last_mode_press_goes_on_after_the_running_switch() {
+    let shared = crate::services::chat::make_shared_data_for_tests();
+    let channel = ChannelId::new(8_128_333);
+    support::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+    let _hook = WakeHook(channel);
+    let running = Gate::begin(&shared, channel, true).unwrap();
+    let second = shared.press_mode(channel);
+    let earlier = tokio::spawn({
+        let shared = shared.clone();
+        async move { shared.latest_mode_switch(channel, "13272002", &second).await }
+    });
+    tokio::task::yield_now().await;
+    let third = shared.press_mode(channel);
+    let last = tokio::spawn({
+        let shared = shared.clone();
+        async move { shared.latest_mode_switch(channel, "13272003", &third).await }
+    });
+    let refused = earlier.await.unwrap().err();
+    assert_eq!(refused.as_deref(), Some("나중에 고른 모드로 바꿀게요."));
+    assert!(!last.is_finished());
+    drop(running);
+    assert!(last.await.unwrap().is_ok());
+}

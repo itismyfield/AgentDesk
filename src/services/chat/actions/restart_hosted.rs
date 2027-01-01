@@ -297,6 +297,10 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             Applied::Cleared
         }
     });
+    let ended = match ended {
+        Ok(Applied::Failed) if mode_switch.is_some() && epoch.unchanged() => Ok(Applied::Ended),
+        ended => ended,
+    };
     if let Some(moving) = moving {
         let ended = matches!(
             &ended,

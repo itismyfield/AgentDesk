@@ -332,6 +332,12 @@ pub async fn apply_restart(
     let disconnected = disconnected
         .inspect_err(|error| tracing::warn!(%error, "restart disconnect failed"))
         .is_ok_and(|written| written);
+    if !disconnected {
+        tracing::warn!(
+            channel_id = held.channel().get(),
+            "the ended session row still holds a child, dispatch or replay link"
+        );
+    }
     if disconnected && !epoch.unchanged() {
         return clear_selector(held, pool, id).await;
     }

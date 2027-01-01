@@ -483,7 +483,12 @@ impl Outcome {
                         Mode::Stream => "mode_cleanup_failed_next_stream",
                     },
                     format!(
-                        "기존 세션은 끝났고 다음 글은 {}에서 이어 가요.",
+                        "{}기존 세션은 끝났고 다음 글은 {}에서 이어 가요.",
+                        if self.mode == Some(next) {
+                            ""
+                        } else {
+                            "모드를 바꾸지 않았어요. "
+                        },
                         next.label()
                     ),
                 ),
