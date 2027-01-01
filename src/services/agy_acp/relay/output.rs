@@ -1126,6 +1126,16 @@ impl<'a> SessionOutput<'a> {
         {
             params["sessionId"] = self.session.as_ref().into();
         }
+        if params["sessionId"] == *self.session
+            && !wire::names_tool(&params)
+            && let Some(id) = params["toolCall"]["toolCallId"].as_str()
+            && let Some(tool) = self.turn.tools.get(id)
+        {
+            let kind = tool.kind.as_deref().filter(|kind| *kind != "switch_mode");
+            let name = tool.name.as_deref().or(tool.kind.as_deref());
+            params["toolCall"]["kind"] = kind.into();
+            params["_meta"]["claudeCode"]["toolName"] = name.into();
+        }
         wire::with_deadline(params, observed_ms)
     }
 

@@ -71,7 +71,10 @@ fn a_provider_never_reviews_its_own_commit() {
             ("review", "상", Some("codex"))
         );
         checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(crate::domain::provider::ProviderKind::from_str("codex"))
+        Ok(Some(crate::domain::pipeline::Picked {
+            provider: crate::domain::provider::ProviderKind::Codex,
+            reason: None,
+        }))
     };
     let desk = Desk {
         only: Some(("review", "")),

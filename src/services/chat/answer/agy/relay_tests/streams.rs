@@ -3746,6 +3746,107 @@ async fn official_permissions_wait_for_one_decision_on_the_current_call() {
     }
 }
 
+async fn asks_with_visible_actions(agent: &mut Agent) {
+    use crate::services::agent_protocol::choice::ChoiceRequest;
+    let lines = "set -e\ncd work\nrm build.out";
+    let unknown = "무엇을 하려는지 확인하지 못했어요.";
+    for (at, tool, input, expected, about) in [
+        (
+            1,
+            Some(("Bash", "execute")),
+            json!({"command":"pwd","description":"Show folder"}),
+            "Bash\npwd",
+            Some("Show folder"),
+        ),
+        (
+            2,
+            Some(("Bash", "execute")),
+            json!({"command":lines}),
+            "Bash\nset -e\ncd work\nrm build.out",
+            None,
+        ),
+        (
+            3,
+            Some(("Write", "edit")),
+            json!({"file_path":"/tmp/notes.txt"}),
+            "Write\nnotes.txt",
+            None,
+        ),
+        (
+            4,
+            Some(("WebFetch", "fetch")),
+            json!({"url":"https://example.invalid"}),
+            "WebFetch",
+            None,
+        ),
+        (5, None, json!({"command":"pwd"}), "execute\npwd", None),
+        (6, None, json!({"command":" "}), unknown, None),
+        (7, None, json!({}), unknown, None),
+    ] {
+        let call = format!("call-{at}");
+        if let Some((name, kind)) = tool {
+            agent
+                .update(
+                    json!({"sessionUpdate":"tool_call","toolCallId":call,"kind":kind,"title":name,
+                "_meta":{"claudeCode":{"toolName":name}},"status":"pending","rawInput":input}),
+                )
+                .await;
+        }
+        let sid = agent.session();
+        agent.peer.send(json!({"jsonrpc":"2.0","id":at,"method":"session/request_permission",
+            "params":{"sessionId":sid,
+                "options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}],
+                "toolCall":{"toolCallId":call,"title":"title","rawInput":input}}})).await;
+        until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
+        let current = recorded_state(CHANNEL).unwrap();
+        let Some((
+            ..,
+            ChoiceRequest::Approval {
+                detail,
+                description,
+                ..
+            },
+        )) = &current.question
+        else {
+            panic!("missing permission")
+        };
+        assert_eq!((detail.as_str(), description.as_deref()), (expected, about));
+        assert!(current.pick("deny".into(), || {}).is_some());
+        let frame = agent.frame().await;
+        assert_eq!(frame["id"], at);
+        assert_eq!(frame["result"]["outcome"]["optionId"], "reject");
+    }
+}
+
+#[tokio::test]
+async fn claude_permission_cards_name_the_action_from_the_announced_call() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Claude).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                asks_with_visible_actions(agent).await;
+                agent.say("finished").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn claude_permission_cards_name_the_action_during_an_autonomous_turn() {
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        stream.agent.say("working").await;
+        stream.watch(&Wire::default());
+        asks_with_visible_actions(&mut stream.agent).await;
+    })
+    .await;
+}
+
 pub(super) async fn sealed(
     dialect: Dialect,
     updates: &[Value],
