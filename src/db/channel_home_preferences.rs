@@ -8,10 +8,12 @@ use crate::domain::intake_identity::OwnerIdentity;
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct Preference {
+    pub provider: String,
     pub mode: String,
     pub home_instance_id: Option<String>,
     pub revision: i64,
     pub operation_id: Uuid,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,14 +33,27 @@ pub enum WriteError {
     Storage(#[from] sqlx::Error),
 }
 
-pub const CHANNEL_HOMES_SQL: &str = "(SELECT DISTINCT ON (raw_channel_id) * FROM channel_home_preferences ORDER BY raw_channel_id, updated_at DESC, revision DESC)";
+pub fn home_sql(provider: &str, channel: &str) -> String {
+    format!(
+        "(SELECT * FROM channel_home_preferences WHERE raw_channel_id={channel}
+          ORDER BY (provider={provider}) DESC, updated_at DESC, revision DESC LIMIT 1)"
+    )
+}
+
+pub fn home_proof_sql(provider: &str, channel: &str) -> String {
+    let home = home_sql(provider, channel);
+    format!("(SELECT to_jsonb(h)-'updated_at' FROM {home} h)")
+}
 
 pub async fn read<'a>(
     pool: impl sqlx::Executor<'a, Database = Postgres>,
     identity: &OwnerIdentity,
 ) -> Result<Option<Preference>, sqlx::Error> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT mode, home_instance_id, revision, operation_id FROM {CHANNEL_HOMES_SQL} h WHERE raw_channel_id=$1")))
-        .bind(identity.raw_channel_id()).fetch_optional(pool).await
+    sqlx::query_as(sqlx::AssertSqlSafe(home_sql("$1", "$2")))
+        .bind(identity.provider())
+        .bind(identity.raw_channel_id())
+        .fetch_optional(pool)
+        .await
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -95,9 +110,9 @@ pub async fn write_on_tx(
     if stored.as_ref().map_or(0, |row| row.revision) != expected_revision {
         return Ok(WriteOutcome::Conflict(stored));
     }
-    let saved = sqlx::query_as("INSERT INTO channel_home_preferences (provider,raw_channel_id,mode,home_instance_id,revision,operation_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider,raw_channel_id) DO UPDATE SET mode=EXCLUDED.mode,home_instance_id=EXCLUDED.home_instance_id,revision=EXCLUDED.revision,operation_id=EXCLUDED.operation_id,updated_at=NOW() RETURNING mode,home_instance_id,revision,operation_id")
+    let saved = sqlx::query_as("INSERT INTO channel_home_preferences (provider,raw_channel_id,mode,home_instance_id,revision,operation_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider,raw_channel_id) DO UPDATE SET mode=EXCLUDED.mode,home_instance_id=EXCLUDED.home_instance_id,revision=EXCLUDED.revision,operation_id=EXCLUDED.operation_id,updated_at=NOW() WHERE channel_home_preferences.revision=$7 RETURNING *")
         .bind(identity.provider()).bind(identity.raw_channel_id()).bind(mode).bind(home)
-        .bind(next_revision).bind(operation_id).fetch_one(&mut **tx).await?;
+        .bind(next_revision).bind(operation_id).bind(expected_revision).fetch_one(&mut **tx).await?;
     Ok(WriteOutcome::Applied(saved))
 }
 

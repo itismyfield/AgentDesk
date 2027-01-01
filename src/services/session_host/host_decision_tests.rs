@@ -39,7 +39,7 @@ async fn a_relayed_channel_moved_to_a_node_without_a_terminal_host_still_routes_
     begin_move(relayed, HostKind::HerdrCore, None, Some(Mode::Stream));
     end_switch(relayed, true);
     for channel in [relayed, unselected] {
-        observe_home(channel, 1, Some("win".into()));
+        observe_home(channel, "codex", 1, Some("win".into()));
     }
     let decide = |channel| host_decision(None, None, Some(&ProviderKind::Codex), channel);
     assert_eq!(decide(relayed).await, HostDecision::Unconfigured);

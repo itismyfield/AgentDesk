@@ -105,11 +105,12 @@ pub fn saved_mode_for_test(channel: u64, mode: Option<Mode>) {
     }
 }
 
-pub fn observe_home(channel: u64, revision: i64, node: Option<String>) {
+pub fn observe_home(channel: u64, provider: &str, updated_at: i64, node: Option<String>) {
     let mut choices = choices();
-    let entry = choices.homes.entry(channel).or_default();
-    if revision > entry.0 {
-        *entry = (revision, node);
+    let homes = choices.homes.entry(channel).or_default();
+    let entry = homes.entry(provider.into()).or_default();
+    if updated_at > entry.0 {
+        *entry = (updated_at, node);
     }
 }
 
@@ -205,7 +206,7 @@ fn execution_home(channel: u64, policy: u64, provider: Option<&str>) -> Option<S
     super::surface_policy::EXECUTOR
         .get()
         .and_then(|read| read(channel, provider?))
-        .or_else(|| terminal_home(policy).0)
+        .or_else(|| terminal_home(policy, provider.unwrap_or_default()).0)
 }
 
 fn policy_for(

@@ -256,11 +256,16 @@ async fn switching_ai_places_and_starts_input_on_the_node_picked_for_the_channel
                 let placed = channel_node_override(&pool, &provider, channel)
                     .await
                     .unwrap()
-                    .unwrap_or_else(|| "mac".into());
+                    .unwrap_or_default();
                 let PolicyHost::Hosted { endpoint, .. } =
                     parent_policy_for(channel.get(), provider.as_str())
                 else {
                     panic!("{provider:?} has no start node")
+                };
+                let node = if provider == ProviderKind::Claude {
+                    "linux"
+                } else {
+                    node
                 };
                 assert_eq!(
                     (placed.as_str(), endpoint.execution_node.as_str()),
@@ -669,7 +674,7 @@ mod movement_tests {
         }
         restore_direct_choices(&pool).await.unwrap();
         let boot = mode(&Claude, child);
-        observe_home(parent, 2, None);
+        observe_home(parent, "claude", 2, None);
         let reset = mode(&Claude, child);
         let saved = surfaces(&pool).await.unwrap();
         pool.close().await;

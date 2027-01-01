@@ -247,7 +247,7 @@ pub(super) async fn bind(
             policy => {
                 let home = match policy {
                     PolicyHost::Hosted { endpoint, .. } => Some(endpoint.execution_node),
-                    _ => effective_home(id),
+                    _ => effective_home(id, provider.as_str()),
                 };
                 if picked && let Some(home) = home.filter(|home| *home != original.node) {
                     away = Some((id, home));

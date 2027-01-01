@@ -33,7 +33,20 @@ async fn channel_home_commit_reset_and_retry_without_owner_pg() {
         Err(WriteError::OperationMismatch)
     ));
     let second_reader = db.connect_and_migrate().await;
-    assert_eq!(read(&second_reader, &key).await.unwrap(), Some(first));
+    assert_eq!(
+        read(&second_reader, &key).await.unwrap(),
+        Some(first.clone())
+    );
+    let other = OwnerIdentity::new("codex", "7001");
+    let inherited = read(&pool, &other).await.unwrap().unwrap();
+    assert_eq!(inherited.home_instance_id.as_deref(), Some("desk-A"));
+    let automatic = write(&pool, &other, inherited.revision, Uuid::new_v4(), None)
+        .await
+        .unwrap();
+    let WriteOutcome::Applied(automatic) = automatic else {
+        panic!("another AI could not choose its own node")
+    };
+    assert_eq!(read(&pool, &key).await.unwrap(), Some(first));
     let reset_op = Uuid::new_v4();
     let WriteOutcome::Applied(reset) = write(&pool, &key, 1, reset_op, None).await.unwrap() else {
         panic!("reset did not commit")
@@ -56,13 +69,8 @@ async fn channel_home_commit_reset_and_retry_without_owner_pg() {
             .unwrap(),
         WriteOutcome::Conflict(Some(reset.clone()))
     );
-    for provider in ["claude", "codex"] {
-        let id = OwnerIdentity::new(provider, "7001");
-        assert_eq!(
-            read(&second_reader, &id).await.unwrap(),
-            Some(reset.clone())
-        );
-    }
+    assert_eq!(read(&second_reader, &key).await.unwrap(), Some(reset));
+    assert_eq!(read(&second_reader, &other).await.unwrap(), Some(automatic));
     let owners: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM intake_session_owners WHERE raw_channel_id='7001'",
     )
