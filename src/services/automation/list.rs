@@ -337,6 +337,12 @@ impl Automations {
                 agent_id: Some(agent.to_string()),
                 channel_id: Some(channel.to_string()),
                 registered_channel: Some(registered),
+                is_owner: match turn.as_ref().and_then(|input| input.user_id.clone()) {
+                    Some(user) if require_turn => {
+                        matches!(self.viewer(user).await, Viewer::Operator)
+                    }
+                    _ => false,
+                },
             },
             turn,
         ))
