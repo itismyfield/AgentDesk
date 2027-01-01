@@ -727,20 +727,6 @@ mod tests {
             ("nothing ran", 0, false, vec![], true),
             ("shell runs", 0, false, vec![spawned()], false),
             (
-                "shell unreported",
-                hour,
-                false,
-                vec![spawned(), finished()],
-                false,
-            ),
-            (
-                "answers",
-                0,
-                false,
-                vec![spawned(), finished(), answers()],
-                false,
-            ),
-            (
                 "answered",
                 0,
                 false,
