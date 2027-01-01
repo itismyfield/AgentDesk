@@ -24,7 +24,6 @@ use poise::serenity_prelude::{
     self as serenity, CreateInteractionResponse as Response, Interaction,
 };
 use serde_json::{Value, json};
-use std::sync::LazyLock;
 use std::time::Instant;
 
 pub const NAME: &str = "message-menu";
@@ -56,7 +55,21 @@ struct Press {
     opened: Instant,
 }
 
-static PRESSES: LazyLock<dashmap::DashMap<u64, Press>> = LazyLock::new(dashmap::DashMap::new);
+#[derive(Default)]
+pub struct Presses(dashmap::DashMap<u64, Press>);
+
+impl Presses {
+    fn keep(&self, id: u64, press: Press) {
+        self.0.retain(|_, press| press.opened.elapsed() < OPEN_FOR);
+        self.0.insert(id, press);
+    }
+
+    fn take(&self, id: u64, user: u64) -> Option<Press> {
+        self.0
+            .remove_if(&id, |_, kept| kept.open_to(user))
+            .map(|(_, press)| press)
+    }
+}
 
 pub fn commands() -> Vec<poise::Command<Data, Error>> {
     MENUS
@@ -91,11 +104,17 @@ fn custom_id(tag: &str, press: u64, step: &str) -> String {
     format!("{CUSTOM_ID}{tag}:{press}:{step}")
 }
 
-pub async fn handle(ctx: &serenity::Context, event: &Interaction, data: &Data, tag: &str) {
+pub async fn handle(
+    presses: &Presses,
+    ctx: &serenity::Context,
+    event: &Interaction,
+    data: &Data,
+    tag: &str,
+) {
     let result = match event {
-        Interaction::Command(command) => open(ctx, command, data, tag).await,
-        Interaction::Component(component) => choose(ctx, component, data).await,
-        Interaction::Modal(modal) => submit(ctx, modal, data).await,
+        Interaction::Command(command) => open(presses, ctx, command, data, tag).await,
+        Interaction::Component(component) => choose(presses, ctx, component, data).await,
+        Interaction::Modal(modal) => submit(presses, ctx, modal, data).await,
         _ => Ok(()),
     };
     if let Err(error) = result {
@@ -134,6 +153,7 @@ async fn finish(ctx: &serenity::Context, token: &str, text: String) -> serenity:
 }
 
 async fn open(
+    presses: &Presses,
     ctx: &serenity::Context,
     command: &serenity::CommandInteraction,
     data: &Data,
@@ -174,8 +194,7 @@ async fn open(
             return finish(ctx, event.1, answer).await;
         }
     };
-    PRESSES.retain(|_, press| press.opened.elapsed() < OPEN_FOR);
-    PRESSES.insert(id, press);
+    presses.keep(id, press);
     let reply = text_reply::response()
         .content(content)
         .components(components)
@@ -183,13 +202,8 @@ async fn open(
     respond(ctx, event, Response::Message(reply)).await
 }
 
-fn take(press: u64, user: u64) -> Option<Press> {
-    PRESSES
-        .remove_if(&press, |_, kept| kept.open_to(user))
-        .map(|(_, press)| press)
-}
-
 async fn choose(
+    presses: &Presses,
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,
@@ -208,7 +222,7 @@ async fn choose(
     let page = step
         .strip_prefix("page-")
         .and_then(|page| page.parse().ok());
-    let shown = PRESSES.get_mut(&id).filter(|press| press.open_to(user));
+    let shown = presses.0.get_mut(&id).filter(|press| press.open_to(user));
     let Some(mut press) = shown else {
         return refuse(ctx, event, PRESS_AGAIN).await;
     };
@@ -248,7 +262,7 @@ async fn choose(
             return refuse(ctx, event, PAST).await;
         };
         respond(ctx, event, Response::Acknowledge).await?;
-        let answer = match take(id, user) {
+        let answer = match presses.take(id, user) {
             Some(press) => press.schedule(data, id, due).await,
             None => PRESS_AGAIN.to_owned(),
         };
@@ -259,6 +273,7 @@ async fn choose(
 }
 
 async fn submit(
+    presses: &Presses,
     ctx: &serenity::Context,
     modal: &serenity::ModalInteraction,
     data: &Data,
@@ -292,7 +307,7 @@ async fn submit(
         None
     };
     respond(ctx, event, Response::Acknowledge).await?;
-    let answer = match (take(id, user), due) {
+    let answer = match (presses.take(id, user), due) {
         (None, _) => PRESS_AGAIN.to_owned(),
         (Some(press), Some(due)) => press.schedule(data, id, due).await,
         (Some(press), None) => press.hand_off(data, id, text).await,

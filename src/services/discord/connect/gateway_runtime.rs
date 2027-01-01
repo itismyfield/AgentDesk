@@ -180,6 +180,7 @@ pub(super) struct CommandBot {
     manager: Option<Arc<serenity::ShardManager>>,
     receiver: std::sync::OnceLock<GatewayCandidate>,
     pool: Option<sqlx::PgPool>,
+    presses: message_menu::Presses,
 }
 
 #[async_trait::async_trait]
@@ -266,6 +267,7 @@ impl CommandBot {
             manager: None,
             receiver: std::sync::OnceLock::new(),
             pool,
+            presses: message_menu::Presses::default(),
             options: poise::FrameworkOptions {
                 commands: actions::registration::command_bot_commands(),
                 ..Default::default()
@@ -549,7 +551,7 @@ impl CommandBot {
     async fn run(&self, ctx: &serenity::Context, event: &Interaction, data: &Data, name: &str) {
         if name == message_menu::NAME {
             let here = gateway_holder::gateway_instance_tag(self.cluster.instance_id());
-            return message_menu::handle(ctx, event, data, &here).await;
+            return message_menu::handle(&self.presses, ctx, event, data, &here).await;
         }
         match event {
             Interaction::Component(c) => {
