@@ -1,5 +1,6 @@
 use super::{OwnerIdentity, custody};
 use crate::db::channel_custody_lock;
+use crate::db::channel_home_preferences::CHANNEL_HOMES_SQL;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -225,24 +226,24 @@ pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<bool, sqlx
     }
 
     sqlx::query("UPDATE intake_outbox d SET routing_state='superseded' WHERE d.provider=$1 AND d.routing_state='held' AND EXISTS(SELECT 1 FROM intake_outbox r WHERE r.id=d.routing_receipt_id AND r.replay_disposition IN ('withheld','classified_normal'))").bind(provider).execute(pool).await?;
-    let ids:Vec<i64>=sqlx::query_scalar("SELECT o.id FROM intake_session_owners o JOIN LATERAL (SELECT d.* FROM intake_outbox d WHERE d.provider=o.provider AND d.channel_id=o.raw_channel_id AND d.routing_wait_owner_generation=o.generation AND d.routing_state='held' ORDER BY d.id LIMIT 1) d ON TRUE WHERE o.provider=$1 AND d.routing_state='held' AND d.routing_home_revision=COALESCE((SELECT revision FROM channel_home_preferences h WHERE h.provider=d.provider AND h.raw_channel_id=d.channel_id),0) AND (o.routing_cleanup_state IN ('ended','needs_operator','identity_changed','deferred') OR o.routing_cleanup_attempts>=3 OR (o.routing_cleanup_deadline<=NOW() AND (o.routing_cleanup_seen IS NULL OR o.routing_cleanup_seen+make_interval(secs=>COALESCE((o.routing_cleanup->>'control_seconds')::INT,12)::DOUBLE PRECISION)<=NOW()))) ORDER BY o.routing_cleanup_deadline,o.id LIMIT 32")
+    let ids:Vec<i64>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT o.id FROM intake_session_owners o JOIN LATERAL (SELECT d.* FROM intake_outbox d WHERE d.provider=o.provider AND d.channel_id=o.raw_channel_id AND d.routing_wait_owner_generation=o.generation AND d.routing_state='held' ORDER BY d.id LIMIT 1) d ON TRUE WHERE o.provider=$1 AND d.routing_state='held' AND d.routing_home_revision=COALESCE((SELECT revision FROM {CHANNEL_HOMES_SQL} h WHERE h.raw_channel_id=d.channel_id),0) AND (o.routing_cleanup_state IN ('ended','needs_operator','identity_changed','deferred') OR o.routing_cleanup_attempts>=3 OR (o.routing_cleanup_deadline<=NOW() AND (o.routing_cleanup_seen IS NULL OR o.routing_cleanup_seen+make_interval(secs=>COALESCE((o.routing_cleanup->>'control_seconds')::INT,12)::DOUBLE PRECISION)<=NOW()))) ORDER BY o.routing_cleanup_deadline,o.id LIMIT 32")))
         .bind(provider).fetch_all(pool).await?;
     for id in ids {
         advance(pool, id).await?;
     }
     let stale: Vec<(String, serde_json::Value)> = sqlx::query_as(
-        "SELECT d.channel_id,p.proof FROM intake_outbox d
+        sqlx::AssertSqlSafe(format!("SELECT d.channel_id,p.proof FROM intake_outbox d
          CROSS JOIN LATERAL (SELECT d.routing_plan->'home_proof' AS proof) p
          WHERE d.provider=$1 AND d.routing_state='held' AND d.routing_plan IS NOT NULL
-           AND (d.routing_home_revision<>COALESCE((SELECT revision FROM channel_home_preferences h WHERE h.provider=d.provider AND h.raw_channel_id=d.channel_id),0)
-             OR (p.proof->>'policy_channel'<>d.channel_id AND COALESCE((p.proof#>>'{parent,revision}')::bigint,0)
-                 <>COALESCE((SELECT revision FROM channel_home_preferences h WHERE h.provider=d.provider AND h.raw_channel_id=p.proof->>'policy_channel'),0))
+           AND (d.routing_home_revision<>COALESCE((SELECT revision FROM {CHANNEL_HOMES_SQL} h WHERE h.raw_channel_id=d.channel_id),0)
+             OR (p.proof->>'policy_channel'<>d.channel_id AND COALESCE((p.proof#>>'{{parent,revision}}')::bigint,0)
+                 <>COALESCE((SELECT revision FROM {CHANNEL_HOMES_SQL} h WHERE h.raw_channel_id=p.proof->>'policy_channel'),0))
              OR EXISTS(SELECT 1 FROM jsonb_array_elements(p.proof->'agents') old_agent
                  LEFT JOIN agents a ON a.id=old_agent->>'id'
                  WHERE a.id IS NULL OR a.default_execution_node_id IS DISTINCT FROM old_agent->>'home'
                    OR COALESCE(a.execution_requirements,'null'::jsonb) IS DISTINCT FROM old_agent->'requirements'))
            AND NOT EXISTS(SELECT 1 FROM intake_outbox h WHERE h.provider=d.provider AND h.channel_id=d.channel_id AND h.routing_state='held' AND h.id<d.id)
-         ORDER BY d.id LIMIT 32")
+         ORDER BY d.id LIMIT 32")))
         .bind(provider).fetch_all(pool).await?;
     for (channel, proof) in stale {
         let id = OwnerIdentity::new(provider, &channel);

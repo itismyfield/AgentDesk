@@ -73,12 +73,13 @@ pub(crate) async fn home_rows(
 ) -> Result<Value, sqlx::Error> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT jsonb_build_object(
-         'raw',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$3 AND raw_channel_id=$2),
-         'parent',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$3 AND raw_channel_id=$1 AND $2<>$1),
+         'raw',(SELECT to_jsonb(h)-'updated_at' FROM {homes} h WHERE raw_channel_id=$2),
+         'parent',(SELECT to_jsonb(h)-'updated_at' FROM {homes} h WHERE raw_channel_id=$1 AND $2<>$1),
          'agents',(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'home',default_execution_node_id,'requirements',execution_requirements) ORDER BY id),'[]'::jsonb) FROM {}))",
-        crate::db::agents::CHANNEL_AGENTS_SQL
+        crate::db::agents::CHANNEL_AGENTS_SQL,
+        homes = crate::db::channel_home_preferences::CHANNEL_HOMES_SQL
     )))
-    .bind(policy_channel).bind(id.raw_channel_id()).bind(id.provider())
+    .bind(policy_channel).bind(id.raw_channel_id())
     .fetch_one(&mut **tx).await
 }
 
