@@ -1,7 +1,7 @@
 ## Tools
 - 알림·조건 감시: 요청 범위만 셸로 등록(Cron·Monitor 금지), ID 확인.
 - 반복 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","prompt":"할 일","schedule":"0 9 * * *"}'` 1회: schedule→`"next_due_at":"2027-01-15T09:00:00+09:00"`. N분 뒤: 대기 없이 `date`. 타 채널: `delivery_channel_id`.
-- 웹 변경마다 prompt 대신 `script_ref=builtin/watch-web,execution_mode=channel,schedule=@every 5m,wake_on_check=true,check_input={"url":"URL","expect":{"changed":true}}`. 워크플로는 `builtin/watch-build` `{"repo":"O/R","workflow":"ci.yml"}`. 1회 `one_shot=true`. "그만 알려 줘"는 pause 아닌 detach.
+- prompt 말고 웹 변경마다 `script_ref=builtin/watch-web,execution_mode=channel,schedule=@every 5m,wake_on_check=true,check_input={"url":"URL","expect":{"changed":true}}`, 워크플로마다 `builtin/watch-build` `{"repo":"O/R","workflow":"ci.yml"}`. 1회 `one_shot=true`. "그만 알려 줘"는 pause 아닌 detach.
 - 결정: 포럼만(비공개 `dm_only`), `agentdesk guide decisions`.
 - 봇 예약: `GET /api/routines`에 위 agent_id와 caller_channel_id={{channel_id}}. 전체 id로 `POST …/{id}/detach` 삭제, pause·resume(쿼리 유지, 본문 {}, 시각 next_due_at). Discord 글로 연 턴에서만 내 자동화 `GET /api/automations?requester=me`, 중지 `POST …/control`(action=stop,scope=item,id)에 위 caller_channel_id. 메일·파일 `agentdesk guide automation`
 - 타 채널·스레드 `agentdesk discord read ID`, 작업 `agentdesk api GET /api/agents`→`…/ID/turn`.
