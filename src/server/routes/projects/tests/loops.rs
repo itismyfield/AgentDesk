@@ -1741,6 +1741,95 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
 }
 
 #[tokio::test]
+async fn a_branch_conflicting_with_main_resumes_in_its_writer_session_pg() {
+    use crate::services::git::GitCommand;
+    use world::git;
+
+    let mut world = World::open().await;
+    let guard = world.repository();
+    let repo = world.tools.path().join("repo");
+    world.shaped("code", thread(), world::commits).await;
+    let server = world.serve(SOON);
+    world.add("code", "fix", "초안").await;
+    let stop = async |world: &World, turn: &world::Turn| {
+        let started = |run: &Value| run["state"] == "started";
+        world.until(&turn.run(), "run", started).await;
+        let why = json!({"mode":"immediate","reason":"점검"});
+        world.site.done("POST", "/projects/code/stop", why).await;
+        world.leave(turn).await;
+        let stopped = |project: &Value| project["control"] == "stopped";
+        world.until("/projects/code", "project", stopped).await;
+    };
+    let resume = async |world: &World| {
+        let why = json!({"reason":"재개"});
+        world.site.done("POST", "/projects/code/resume", why).await;
+    };
+    let commit = |root: &std::path::Path, name: &str, text: &str| {
+        std::fs::write(root.join(name), text).unwrap();
+        git(root, &format!("add {name}"));
+        git(root, "commit -m change");
+        git(root, "rev-parse HEAD")
+    };
+
+    let first = world.turn().await;
+    let cwd = first.session.as_ref().unwrap().cwd.clone().unwrap();
+    let tree = std::path::Path::new(&cwd);
+    commit(tree, "공유.txt", "work");
+    std::fs::write(tree.join("draft.txt"), "unsaved").unwrap();
+    let main = commit(&repo, "공유.txt", "main");
+    stop(&world, &first).await;
+    resume(&world).await;
+
+    let told = world.turn().await;
+    assert_eq!(told.session.as_ref().unwrap().cwd.as_ref(), Some(&cwd));
+    assert!(told.prompt.contains("공유.txt"), "{}", told.prompt);
+    assert!(told.prompt.contains(&main), "{}", told.prompt);
+    let read = |name: &str| std::fs::read_to_string(tree.join(name)).unwrap();
+    assert_eq!(
+        (&*read("공유.txt"), &*read("draft.txt")),
+        ("work", "unsaved")
+    );
+    assert_eq!(git(tree, "status --porcelain"), "");
+
+    let head = git(tree, "rev-parse HEAD");
+    let merge = GitCommand::new().repo(tree).args(["merge", &main]);
+    assert!(merge.run_output().is_err());
+    stop(&world, &told).await;
+    resume(&world).await;
+    let halfway = world.turn().await;
+    assert!(halfway.prompt.contains("공유.txt"), "{}", halfway.prompt);
+    assert_eq!(git(tree, "rev-parse HEAD"), head);
+    commit(tree, "공유.txt", "work and main");
+
+    let latest = commit(&repo, "other.txt", "main");
+    let lock = git(
+        tree,
+        "rev-parse --path-format=absolute --git-path index.lock",
+    );
+    stop(&world, &halfway).await;
+    std::fs::write(&lock, "").unwrap();
+    resume(&world).await;
+    let explained = |runs: &Value| {
+        let mut runs = runs.as_array().unwrap().iter();
+        runs.any(|run| {
+            let error = run["evidence"]["error"].as_str().unwrap_or_default();
+            error.contains("index.lock") && !error.contains('\n')
+        })
+    };
+    world.until("/project-runs", "runs", explained).await;
+    assert!(world.quiet());
+    std::fs::remove_file(&lock).unwrap();
+    let last = world.turn().await;
+    assert!(!last.prompt.contains("공유.txt"), "{}", last.prompt);
+    assert_eq!(git(tree, &format!("merge-base HEAD {latest}")), latest);
+    let mut report = world::built();
+    report["outputs"]["commit"] = json!(git(tree, "rev-parse HEAD"));
+    world.report(&last, report).await;
+    drop(guard);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_commit_cannot_be_reviewed_by_another_agent_of_its_provider_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
