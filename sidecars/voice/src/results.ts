@@ -158,8 +158,14 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const recipientPattern = (name: string) => new RegExp(
   `^\\s*(?:${adverb}[\\s,，]+)*${name}(?:님|씨)?(?:한테|에게|께|이?야|으?로|이|가)?` +
   '(?:\\s*(?:맡겨|맡길게|부탁해|부탁할게|시켜|해\\s*달라고\\s*해|해|보내)(?:\\s*(?:줘|줄래|주세요|봐))?)?[\\s.!?？]*$', 'u')
-export const possibleRecipient = recipientPattern('[\\p{L}\\p{N}_-]{1,16}')
+const possibleRecipient = recipientPattern('[\\p{L}\\p{N}_-]{1,16}')
 const declined = /말고|(?:하지|보내지|맡기지)\s*(?:마|말)|아니(?:야|고|라)|취소|됐어|(?<!줄래)[?？]\s*$/
+
+export function recipientReply(text: string): 'retry' | 'question' | 'other' {
+  if (!possibleRecipient.test(text)) return 'other'
+  if (!declined.test(text)) return 'retry'
+  return /[?？]\s*$/.test(text) ? 'question' : 'other'
+}
 
 export function namesOf(agent: Agent) {
   const aliases = agent.peer_keywords?.filter(k => k.startsWith('호칭:')).map(k => k.slice(3).trim()) ?? []
@@ -273,7 +279,8 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const unknown = group && rest.map(part => part.replace(/[^\p{L}\p{N}]+/gu, ' ').trim())
       .some((part, index) => !everything.test(part) && (index === rest.length - 1 || !everything.test(part + ' 일')))
     const multiple = collective || /다른일|몇개|어떤일들/.test(query)
-    const selected = matches ?? named()
+    const results = !multiple && query.includes('결과') ? matches?.filter(job => job.state !== 'failed') : undefined
+    const selected = results?.length ? results : matches ?? named()
     const ambiguous = unknown || (both ? selected.length !== 2 : !multiple && selected.length > 1)
     return { selected, matches, current, group, ambiguous }
   }

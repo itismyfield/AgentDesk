@@ -2673,3 +2673,62 @@ test('voice_review_keeps_the_question_through_side_talk_and_a_pause', async t =>
   await f.drain()
   assert.deepEqual(f.state.handoffs.map(h => h.to), ['archive'])
 })
+
+test('voice_mixed_history_keeps_confirmed_assignees_after_cancellation', async t => {
+  const f = await room(t)
+  f.state.route = 'unlisted'
+  await f.say('먼구름한테 종이배 찾아 줘')
+  await f.say('취소')
+  await f.say('helper한테 회의록 찾아 줘')
+  await f.say('archive한테 일정 찾아 줘')
+  await f.drain()
+  assert.deepEqual(f.state.handoffs.map(h => h.to), ['helper', 'archive'])
+  Object.assign(f.state, { answer: 'chat', reply: '회의록은 helper한테 맡겼고 일정은 archive한테 맡겼어.' })
+  await f.say('누가 맡았어?')
+  await f.drain()
+  assert.equal(f.played.at(-1), f.state.reply)
+})
+
+test('voice_mixed_history_explains_the_completed_retry_after_refusal', async t => {
+  const f = await room(t)
+  f.state.handoffStatus = 422
+  await f.say('helper한테 회의록 찾아 줘')
+  f.state.handoffStatus = 200
+  await f.say('archive한테 회의록 찾아 줘')
+  await f.drain()
+  f.settle(f.state.handoffs[1], '회의록 두 건을 찾았어.')
+  await f.poll()
+  await f.drain()
+  f.state.answer = 'chat'
+  f.state.compose = tasks => 'archive한테 맡긴 결과야. ' + tasks.find(task => task.state === 'done')?.result
+  await f.say('회의록 결과를 설명해 줘')
+  await f.drain()
+  assert.equal(f.played.at(-1), 'archive한테 맡긴 결과야. 회의록 두 건을 찾았어.')
+})
+
+test('voice_interrupting_stop_keeps_the_unsent_notice', async t => {
+  const f = await room(t)
+  f.state.route = 'unlisted'
+  await f.say('먼구름한테 종이배 찾아 줘')
+  await f.finishClip()
+  await f.progress(2)
+  f.state.answer = 'stop'
+  await f.say('돌고 있는 작업 멈춰 줘', owner, true)
+  await f.drain()
+  assert.ok(f.played.some(line => line.includes('앞 요청') && line.includes('보내지 않았어')))
+  assert.equal(f.state.handoffs.length, 0)
+})
+
+test('voice_recipient_question_preserves_the_retry_for_an_unclear_name', async t => {
+  const f = await room(t)
+  f.state.route = 'unlisted'
+  await f.say('먼구름한테 종이배 찾아 줘')
+  f.state.answer = 'chat'
+  await f.say('누구야?')
+  await f.say('흰바람')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /다시/)
+  await f.say('archive')
+  await f.drain()
+  assert.deepEqual(f.state.handoffs.map(h => h.to), ['archive'])
+})
