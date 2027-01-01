@@ -29,6 +29,7 @@ vi.mock("../../contexts/WorkspaceContext", () => ({
 
 import { RoutineForm } from "./RoutineForm";
 import { RoutineRunAi } from "./RoutineRunAi";
+import { formatDateTime } from "./routineModel";
 
 const koT: TFunction = (translations) => translations.ko;
 const enT: TFunction = (translations) => translations.en;
@@ -264,6 +265,15 @@ describe("RoutineForm labels and helper text accessibility", () => {
     expect(api.editRoutine).toHaveBeenLastCalledWith("rt-1", { execution_mode: "channel", provider: "claude", model: "sonnet" });
   });
 
+  it("shows when a one-time prompt runs instead of calling it manual on the English edit screen", async () => {
+    const due = "2027-01-15T00:00:00Z";
+    await act(async () => {
+      root.render(<RoutineForm routine={makeRoutine({ script_ref: "builtin/prompt", schedule: null, next_due_at: due, one_shot: true })} language="en" t={enT} onCancel={vi.fn()} onSaved={vi.fn()} />);
+    });
+    expect(container.textContent).not.toContain("Manual run");
+    expect(container.textContent).toContain(formatDateTime(due, "en-US"));
+  });
+
   it("edits the time and agent and creates prompts and watches without a script", async () => {
     api.createRoutine.mockResolvedValue(makeRoutine());
     api.editRoutine.mockResolvedValue(makeRoutine());
@@ -332,6 +342,14 @@ describe("RoutineForm labels and helper text accessibility", () => {
     await choose("frequency", "once");
     await submit();
     expect(api.createRoutine).toHaveBeenLastCalledWith({ ...web, one_shot: true });
+    await choose("expect", "contains");
+    await type("contains", "  ");
+    api.createRoutine.mockClear();
+    await submit();
+    expect(api.createRoutine).not.toHaveBeenCalled();
+    await type("contains", " 1석");
+    await submit();
+    expect(api.createRoutine.mock.lastCall![0].check_input.expect).toEqual({ contains: " 1석" });
     await choose("expect", "status");
     await type("status", "200");
     await submit();
@@ -347,11 +365,11 @@ describe("RoutineForm labels and helper text accessibility", () => {
     await submit();
     expect(api.createRoutine).toHaveBeenLastCalledWith({ ...build, one_shot: false, check_input: { repo: "example/project", workflow: "ci.yml" } });
     await choose("target", "mail");
-    await type("from_contains", "example.org");
-    await type("subject_contains", "release");
+    await type("from_contains", " example.org");
+    await type("subject_contains", "release ");
     await submit();
     expect(api.createRoutine).toHaveBeenLastCalledWith({
-      ...watch, script_ref: "builtin/watch-mail", one_shot: false, check_input: { from_contains: "example.org", subject_contains: "release" },
+      ...watch, script_ref: "builtin/watch-mail", one_shot: false, check_input: { from_contains: " example.org", subject_contains: "release " },
     });
   });
 
