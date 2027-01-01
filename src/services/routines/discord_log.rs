@@ -272,7 +272,7 @@ impl RoutineDiscordLogger {
             };
         let provider = provider.as_ref().map(|provider| provider.as_str());
         let candidates = routine_log_bot_candidates(provider, Some(agent));
-        let bot = resolve_available_log_bot(self.bot_http.as_deref(), &candidates)
+        let bot = resolve_available_log_bot(self.bot_http.as_deref(), &candidates, channel_id)
             .await
             .inspect_err(|error| {
                 tracing::warn!("routine log bot resolution failed for {agent}: {error}")
@@ -417,7 +417,8 @@ async fn create_routine_thread(
     parent_channel_id: u64,
     title: &str,
 ) -> Result<(u64, String)> {
-    let resolved = resolve_routine_thread_http(bot_http, provider_name, agent_id).await?;
+    let resolved =
+        resolve_routine_thread_http(bot_http, provider_name, agent_id, parent_channel_id).await?;
     let thread = resolved
         .target
         .open_log_thread(parent_channel_id, title)
@@ -501,6 +502,7 @@ pub(crate) fn stale_paused_session_key(routine_id: &str) -> String {
 async fn resolve_available_log_bot(
     bot_http: Option<&dyn RoutineBotHttpPort>,
     candidates: &[String],
+    channel: u64,
 ) -> Result<String, String> {
     let Some(bot_http) = bot_http else {
         return candidates
@@ -511,7 +513,7 @@ async fn resolve_available_log_bot(
 
     let mut errors = Vec::new();
     for bot in candidates {
-        match bot_http.resolve(bot).await {
+        match bot_http.resolve(bot, channel).await {
             Ok(_) => return Ok(bot.clone()),
             Err((status, error)) => errors.push(format!("{bot}: {status} {error}")),
         }

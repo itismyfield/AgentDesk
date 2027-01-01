@@ -97,7 +97,7 @@ def _load_core(repo):
         raise CoreScopeError(f"cannot read {source}: {exc}") from exc
 
 
-_OWNER_BINARIES = ("agentdesk", "adk-chat", "adk-engine", "adk-mobile", "adk-runtime")
+_OWNER_BINARIES = ("agentdesk", "adk-chat", "adk-discord", "adk-engine", "adk-mobile", "adk-runtime")
 
 
 def _index(universe):

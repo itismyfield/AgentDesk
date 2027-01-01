@@ -10,7 +10,7 @@ mod download;
 pub use super::super::dispatch::AttachmentDescriptor;
 #[cfg(any(test, feature = "test-support"))]
 pub use download::TEST_DOWNLOADS;
-pub(in crate::services::chat) use download::prepare_portable_attachments;
+pub use download::prepare_portable_attachments;
 use download::{BUNDLE_DOWNLOAD_TIMEOUT, download_all};
 
 pub fn describe_attachments(msg: &serenity::Message) -> Vec<AttachmentDescriptor> {

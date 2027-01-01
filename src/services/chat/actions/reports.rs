@@ -141,11 +141,18 @@ fn status_ai_lines(
             format!("AI: {model}{effort}{pending}"),
         );
     };
-    let reason = match choice.reason.as_str() {
-        "selected:하" => "난이도 하",
-        "selected:중" => "난이도 중",
-        "selected:상" => "난이도 상",
-        "selected:극상" => "난이도 극상",
+    let selected = choice.reason.strip_prefix("selected:").map(|selected| {
+        let (level, basis) = selected.split_once(':').unwrap_or((selected, ""));
+        let basis = match basis {
+            "most" => " · 남은 사용량이 가장 많음",
+            "usual" => " · 남은 사용량이 비슷해 평소 AI",
+            "only" => " · 지금 쓸 수 있는 AI가 하나",
+            "unknown" => " · 남은 사용량을 확인하지 못함",
+            _ => "",
+        };
+        format!("난이도 {level}{basis}")
+    });
+    let reason = selected.as_deref().unwrap_or(match choice.reason.as_str() {
         "selected" => "난이도와 가용 모델 기준",
         "unavailable" => "판정 불가로 평소 모델 사용",
         "deadline" | "expired" => "시간 초과로 평소 모델 사용",
@@ -153,7 +160,7 @@ fn status_ai_lines(
         "no_decision" => "판정 응답이 없어 평소 모델 사용",
         "no_assignment" => "배정 응답이 없어 평소 모델 사용",
         _ => "선택 이유 확인 불가",
-    };
+    });
     let display = |value: &str| {
         if value.trim().is_empty() || value.eq_ignore_ascii_case("default") {
             "기본값".to_owned()
@@ -501,14 +508,14 @@ mod auto_status_tests {
             provider: ProviderKind::Claude,
             model: "sonnet".into(),
             effort: "low".into(),
-            reason: "selected:중".into(),
+            reason: "selected:중:most".into(),
         };
         let (summary, detail) = lines(true, Some(choice.clone()));
         assert_eq!(summary, detail);
         assert_eq!(
             summary,
             format!(
-                "오토 · {} · sonnet · 추론 강도 low · 난이도 중",
+                "오토 · {} · sonnet · 추론 강도 low · 난이도 중 · 남은 사용량이 가장 많음",
                 choice.provider.display_name()
             )
         );

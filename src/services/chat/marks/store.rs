@@ -96,8 +96,9 @@ impl TurnViewReconciler {
     fn identity_lookup<'a>(
         &'a self,
         shared: &'a SharedData,
+        channel: ChannelId,
     ) -> impl Fn(Option<&str>) -> Option<Arc<dyn OutboundDelivery>> + 'a {
-        let lookup = move |hash: Option<&str>| (shared.runtime_ports.outbound)(shared, hash);
+        let lookup = move |hash: Option<&str>| (shared.messenger(channel).outbound)(shared, hash);
         #[cfg(any(test, feature = "test-support"))]
         let lookup = move |hash: Option<&str>| {
             if hash.is_some() {
@@ -128,12 +129,12 @@ impl TurnViewReconciler {
     pub(super) fn resolve_identity(
         &self,
         shared: &SharedData,
-        target_kind: TurnViewTargetKind,
+        target: TurnViewTarget,
         identity: TurnViewIdentity,
         source: &'static str,
     ) -> Option<ResolvedIdentity> {
-        ResolvedIdentity::live(&shared.token_hash, target_kind, identity, source, || {
-            self.identity_lookup(shared)(None)
+        ResolvedIdentity::live(&shared.token_hash, target.kind, identity, source, || {
+            self.identity_lookup(shared, target.channel_id)(None)
         })
     }
 
@@ -210,7 +211,7 @@ impl TurnViewReconciler {
             &record,
             &shared.token_hash,
             source,
-            self.identity_lookup(shared),
+            self.identity_lookup(shared, target.channel_id),
         )?;
         let mut legacy_queue_reactions = Vec::new();
         if record.version <= QUEUED_MARKER_ONLY_STATE_VERSION && recorded_applied.is_queue_marker()

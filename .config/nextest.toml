@@ -36,6 +36,7 @@ leak-timeout = { period = "2s", result = "fail" }
 filter = '''
 binary_id(=agentdesk) & test(/_pg$/) &
     test(/^services::chat::(input|actions|dl_turn_presence_test_host|dl_session_termination_test_host|terminal)::/)
+| (binary_id(=adk-discord) & test(/_pg$/))
 | (binary_id(=adk-chat) & test(/_pg$/) & not test(/^services::chat::finish::native_input_tests::/))
 '''
 test-group = "serial-pg-a"

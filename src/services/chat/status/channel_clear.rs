@@ -97,7 +97,8 @@ impl HealthRegistry {
             let workers = workers
                 .into_iter()
                 .filter(|w| bot.is_none_or(|id| id == w.token_hash));
-            Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io())).await?;
+            Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io(channel_id)))
+                .await?;
         }
         let (io, shared) = self.channel_runtime(channel_id, provider).await?;
         if bot.is_some_and(|token| token != shared.token_hash) {
@@ -132,7 +133,8 @@ impl HealthRegistry {
         let mut kind = provider.map_or_else(binding, ProviderKind::from_str);
         if provider.is_none() && kind.is_none() {
             let workers = self.provider_runtimes().await.into_iter();
-            Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io())).await?;
+            Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io(channel_id)))
+                .await?;
             kind = binding();
         }
         let provider = kind.ok_or(ChannelClearError::ProviderUnknown)?;

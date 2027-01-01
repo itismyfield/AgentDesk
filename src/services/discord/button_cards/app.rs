@@ -117,7 +117,7 @@ pub async fn press(
     if row.tool_question {
         let access = runtime(registry, row.parent)
             .await
-            .and_then(|shared| shared.choice_access())
+            .and_then(|shared| shared.choice_access(ChannelId::new(press.channel)))
             .ok_or_else(|| Refused::Unavailable("discord client unavailable".into()))?;
         let taken = (press.card, press.request);
         let won = crate::services::chat::questions::accept::app_answer(pool, access, owner, press)

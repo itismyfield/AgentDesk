@@ -68,64 +68,57 @@ pub fn delivery_record_rollout_health_json() -> serde_json::Value {
 }
 
 pub mod registry {
-    use super::bot_http::{BotHandles, clients};
-    use super::channel::turn_io;
-    use crate::services::chat::status::{HealthRegistry, reply_bots};
-    use std::sync::Arc;
-    pub fn new_registry() -> HealthRegistry {
-        use super::send_gate::{ManualOutboundOptions, send_manual_message};
-        use crate::services::chat::{catch_up::RUNTIME_PORTS, shared_state::RegistryPorts};
-        use crate::services::message_outbox::source_registry::SendCallerClass;
-        let handles = Arc::new(BotHandles::default());
-        HealthRegistry::with_ports(RegistryPorts {
-            api_timestamps: handles.api_timestamps.clone(),
-            clients: Box::new(handles),
-            runtime: RUNTIME_PORTS,
-            init: |r| reply_bots::init_utility_bots(clients(r)),
-            reply: |r, c| reply_bots::init_reply_bots(clients(r), c),
-            identity: |r, role| Box::pin(clients(r).utility_bot_user_id_resolution(role)),
-            routine: |r, bot| Box::pin(clients(r).routine_bot(bot)),
-            edit_delegation: |r, origin, worker, details| {
-                Box::pin(crate::services::chat::delegation_card::edit(
-                    r, origin, worker, details,
-                ))
-            },
-            channel: |r, bot| {
-                Box::pin(async move {
-                    let http = clients(r)
-                        .resolve_bot_http(bot)
-                        .await
-                        .map_err(|(_, body)| body)?;
-                    Ok(turn_io(&http))
-                })
-            },
-            delete: |r, bot, c, m| {
-                Box::pin(async move {
-                    let http = clients(r)
-                        .resolve_bot_http(bot)
-                        .await
-                        .map_err(|(_, body)| body)?;
-                    super::transport::SerenityOutboundClient::unpaced(http)
-                        .remove(c, m)
-                        .await
-                        .map_err(|error| error.to_string())
-                })
-            },
-            handoff: |r, pool, text, id, actor, visible| {
-                let post = super::manual_delivery::HandoffPost::new(pool, id, text.1, visible);
-                Box::pin(send_manual_message(
-                    r,
-                    Some(pool),
-                    text,
-                    (None, id),
-                    ManualOutboundOptions {
-                        command_audit_actor: Some(actor),
-                        handoff: Some(post),
-                        ..Default::default()
-                    },
-                    SendCallerClass::LoopbackInternal,
-                ))
-            },
+    use super::bot_http::clients;
+    use crate::domain::ids::{ChannelId, MessageId};
+    use crate::domain::outbound::key::ManualOutboundDeliveryId;
+    use crate::services::chat::command_audit::CommandActor;
+    use crate::services::chat::handoff::ManualSend;
+    use crate::services::chat::shared_state::PortFuture;
+    use crate::services::chat::status::HealthRegistry;
+
+    pub fn delete<'a>(
+        r: &'a HealthRegistry,
+        bot: &'a str,
+        c: ChannelId,
+        m: MessageId,
+    ) -> PortFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let http = clients(r)
+                .resolve_bot_http(bot)
+                .await
+                .map_err(|(_, body)| body)?;
+            super::transport::SerenityOutboundClient::unpaced(http)
+                .remove(c, m)
+                .await
+                .map_err(|error| error.to_string())
         })
     }
+
+    pub fn handoff<'a>(
+        r: &'a HealthRegistry,
+        pool: &'a sqlx::PgPool,
+        text: (&'a str, &'a str, &'a str, &'a str),
+        id: Option<ManualOutboundDeliveryId<'a>>,
+        actor: CommandActor,
+        visible: String,
+    ) -> PortFuture<'a, ManualSend> {
+        use super::send_gate::{ManualOutboundOptions, send_manual_message};
+        use crate::services::message_outbox::source_registry::SendCallerClass;
+        let post = super::manual_delivery::HandoffPost::new(pool, id, text.1, visible);
+        Box::pin(send_manual_message(
+            r,
+            Some(pool),
+            text,
+            (None, id),
+            ManualOutboundOptions {
+                command_audit_actor: Some(actor),
+                handoff: Some(post),
+                ..Default::default()
+            },
+            SendCallerClass::LoopbackInternal,
+        ))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub use crate::services::chat::discord_fixture::new_registry;
 }

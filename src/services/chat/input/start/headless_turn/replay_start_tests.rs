@@ -257,7 +257,7 @@ fn agy_standby_http_start_refuses_without_queueing_pg() {
             "mini",
         );
         let result = Box::pin(start_reserved_headless_turn_admitted(
-            &host.shared.gateway_io().unwrap(),
+            &host.shared.gateway_io(channel).unwrap(),
             channel,
             "headless",
             "caller",
@@ -316,7 +316,7 @@ fn agy_compact_without_a_conversation_keeps_waiting_files_and_the_clear_mark_pg(
             .await
             .unwrap();
         let result = start_reserved_headless_turn_with_owner(
-            &host.shared.gateway_io().unwrap(),
+            &host.shared.gateway_io(channel).unwrap(),
             channel,
             "/compact",
             "caller",
@@ -420,7 +420,7 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
             let context = serde_json::json!({
                 "source": "api", "request_owner": 7, "request_owner_name": "caller"
             });
-            let io = host.shared.gateway_io().unwrap();
+            let io = host.shared.gateway_io(channel).unwrap();
             let at = (&io, &host.shared, "test-token");
             let result =
                 start_owner_headless(at, channel, ("headless", &context), &mut Some(owner)).await;
@@ -558,7 +558,7 @@ fn opening_same_title_threads_registers_distinct_sessions_pg() {
         let open = async |channel: ChannelId| {
             begin_move(channel.get(), HostKind::HerdrCore, None, Some(Mode::Stream));
             let result = start_reserved_headless_turn_with_owner(
-                &shared.gateway_io().unwrap(),
+                &shared.gateway_io(channel).unwrap(),
                 channel,
                 "",
                 "caller",

@@ -185,7 +185,7 @@ pub async fn auto_restore_session(
 ) -> Option<String> {
     let binding = Span::current("restore_binding");
     let status = resolve_queued_channel_binding_status(
-        shared.turn_io().as_ref().unwrap_or(gateway),
+        shared.turn_io(channel_id).as_ref().unwrap_or(gateway),
         &shared.provider,
         channel_id,
     )
@@ -210,7 +210,7 @@ pub async fn auto_restore_session_force(
     let deadline = crate::utils::bridge_deadline::current();
     intake_stage::mark_current("restore_start");
     let restore = Span::current("restore");
-    let selected = shared.turn_io();
+    let selected = shared.turn_io(channel_id);
     let io = selected.as_ref().unwrap_or(gateway);
     let (live_ch_name, cat_name) = channel_routing::read_channel_category(
         io,

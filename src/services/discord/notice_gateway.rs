@@ -19,13 +19,11 @@ fn sender(http: Arc<serenity::Http>) -> NoticeSender {
     })
 }
 
-pub(in crate::services::chat) fn fallback_notice_sender(
-    cache: &super::super::RuntimeHttpCache,
-) -> Option<NoticeSender> {
+pub fn fallback_notice_sender(cache: &super::super::RuntimeHttpCache) -> Option<NoticeSender> {
     crate::services::chat::outbound::bot_http::bot(cache).map(sender)
 }
 
-pub(in crate::services::chat) async fn deliver_card(
+pub async fn deliver_card(
     shared: &Arc<SharedData>,
     provider: &str,
     channel_id: ChannelId,
@@ -75,7 +73,7 @@ pub(in crate::services::chat) async fn deliver_card(
     Ok(())
 }
 
-pub(in crate::services::chat) async fn channel_provider_sender(
+pub async fn channel_provider_sender(
     shared: &SharedData,
     provider: &str,
     channel_id: ChannelId,

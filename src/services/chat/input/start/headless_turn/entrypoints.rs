@@ -106,7 +106,7 @@ pub(in crate::services::chat::input::start) async fn planned_session_key(
     let parent = if let Some(parent) = cold_parent {
         parent
     } else if let Some(expected) = metadata_parent_channel_id(metadata) {
-        let io = shared.turn_io()?;
+        let io = shared.turn_io(channel)?;
         resolved = session_runtime::resolve_thread_parent(&io, channel).await?;
         if resolved.0 != expected {
             return None;
@@ -191,7 +191,7 @@ async fn start_channel_name(
             let id = info.parent_id.filter(|id| *id != channel).ok_or(Unnamed)?;
             let parent = match (cache.category)(info.guild_id, id) {
                 Some(name) => Some(name),
-                None => match shared.turn_io() {
+                None => match shared.turn_io(id) {
                     Some(io) => session_runtime::resolve_channel_name(&io, id)
                         .await
                         .ok()
@@ -206,7 +206,7 @@ async fn start_channel_name(
         }
         return Ok(Some(info.name));
     }
-    let looked_up = match shared.turn_io() {
+    let looked_up = match shared.turn_io(channel) {
         Some(io) if stream => session_runtime::fallback_channel_name(&io, channel)
             .await
             .map_err(|_| Unnamed),

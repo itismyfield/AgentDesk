@@ -64,14 +64,18 @@ pub fn register_candidates(
     shared.register_restart_recovery(candidates);
 }
 
-pub async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    let Some(_io) = shared.turn_io() else {
+pub async fn restore_worker_queues(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    connected: bool,
+) {
+    if !connected {
         tracing::error!(
             provider = provider.as_str(),
             "runner queue recovery needs Discord REST credentials"
         );
         return;
-    };
+    }
     restore_queued_work(shared, provider).await;
     complete_active_reconcile(shared).await;
 }
@@ -86,12 +90,14 @@ pub async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &Provide
             .chain(channels.iter().map(|&id| (id, RestartWork::History))),
     );
     channels.retain(|id| shared.restart_work_in_scope(*id, RestartWork::Owner));
-    if channels.is_empty() {
+    let ready: Vec<_> = channels
+        .iter()
+        .filter_map(|&id| shared.turn_io(id).map(|io| (id, io)))
+        .collect();
+    if ready.is_empty() {
         return;
     }
-    let Some(http) = shared.turn_io() else {
-        return;
-    };
+    let channels = ready.iter().map(|(id, _)| *id).collect();
     let boot = crate::services::tui_o::cutover::boot_snapshot();
     let Ok(local) = super::instance::local_id(
         boot.as_ref().and_then(|b| b.configured_id()),
@@ -103,7 +109,7 @@ pub async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &Provide
     };
     let token = &shared.token_hash;
     super::owner_execution::prepare_queued(shared.pg_pool.as_ref(), provider, &channels).await;
-    for channel in channels {
+    for (channel, http) in ready {
         let Ok(Some(snapshot)) = read_channel_queue(provider, token, channel) else {
             continue;
         };

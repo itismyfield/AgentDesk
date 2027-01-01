@@ -86,7 +86,7 @@ impl UnownedIdle {
         for shared in &self.runtimes {
             let settings = shared.settings.read().await.clone();
             let explicit = settings.allowed_channel_ids.contains(&self.channel.get());
-            let context = shared.gateway_io();
+            let context = shared.gateway_io(self.channel);
             if explicit
                 || (self.runtimes.len() == 1
                     && (context.is_some() || settings.allowed_channel_ids.is_empty()))

@@ -364,7 +364,7 @@ pub(super) async fn bind(
         })
         .ok_or_else(|| unavailable("binding registered; parent relation unavailable"))?;
     if provider == ProviderKind::Antigravity
-        && let Some(io) = place.shared.turn_io()
+        && let Some(io) = place.shared.turn_io(ChannelId::new(thread))
     {
         (io.replay.wake)(&place.shared, thread);
     }
@@ -458,7 +458,7 @@ pub async fn settle_ended(
         if let Err(error) = finish(owners, pool, provider, id, moved, session).await {
             if *provider == ProviderKind::Antigravity
                 && !autonomous::watching_screen(id)
-                && let Some(io) = shared.turn_io()
+                && let Some(io) = shared.turn_io(ChannelId::new(id))
             {
                 (io.replay.wake)(shared, id);
             }
