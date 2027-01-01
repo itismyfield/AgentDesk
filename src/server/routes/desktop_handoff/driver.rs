@@ -565,7 +565,7 @@ impl Desktop {
         fs::remove_file(self.path(DISPLAY).ok()?).ok()
     }
 
-    async fn settle(&self, screens: &Value, window: u64) -> Value {
+    async fn settle(&self, screens: &Value, window: u64) -> Option<Value> {
         let mut last = Value::Null;
         for turn in 0..12 {
             if turn % 6 == 0 {
@@ -578,7 +578,7 @@ impl Desktop {
             }
             last = now;
         }
-        last
+        last.is_object().then_some(last)
     }
 
     async fn put_back(&self, frames: &Value, now: &Value, except: &str) {
@@ -662,7 +662,10 @@ impl Desktop {
         self.record(&info)
             .map_err(|_| "cannot save display arrangement")?;
         if !info["others"].is_null() {
-            let now = self.settle(&info["screens"], window).await;
+            let now = self
+                .settle(&info["screens"], window)
+                .await
+                .ok_or("window layout unavailable")?;
             self.put_back(&info["others"], &now, &key).await;
             info.as_object_mut()
                 .ok_or("invalid arrangement")?
@@ -761,7 +764,7 @@ impl Desktop {
             }
             _ => {}
         }
-        let now = self.settle(&info["screens"], window).await;
+        let now = self.settle(&info["screens"], window).await?;
         let target = window.to_string();
         let first = &info["first"];
         frames
