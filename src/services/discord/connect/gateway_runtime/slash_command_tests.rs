@@ -2360,7 +2360,7 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
         use crate::config_live_reload::{self as live, ReloadOutcome};
         use crate::db::agents::{channel_ai, channel_selection};
         use crate::domain::provider::ProviderKind::{Claude, Codex};
-        use crate::services::chat::connect::owner_cleanup::idle_inputs;
+        use crate::services::chat::recovery::boot::owner_cleanup::idle_inputs;
         use crate::services::chat::queue::{
             cancel_backstop_test_support::set_owner_wake_for_tests, input_owner::ingress,
             waiting_inputs::list_waiting_inputs,

@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use tokio::time::{self, Instant};
 use tracing::Instrument as _;
 
-pub(super) async fn idle_inputs(
+pub(in crate::services::chat) async fn idle_inputs(
     registry: &status::HealthRegistry,
     channels: std::collections::BTreeSet<u64>,
 ) -> Option<Vec<tokio::sync::OwnedRwLockWriteGuard<()>>> {

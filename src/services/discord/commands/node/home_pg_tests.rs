@@ -1117,7 +1117,7 @@ mod movement_tests {
             let result = if remote {
                 use crate::services::session_forwarding::loopback_seam;
                 use axum::{Extension, Router, extract::ConnectInfo};
-                let _rest = adk_chat::services::chat::outbound::test_rest::install(http.clone());
+                let _rest = adk_chat::services::chat::state::test_rest::install(http.clone());
                 let app = {
                     use axum::{
                         extract::Request,
