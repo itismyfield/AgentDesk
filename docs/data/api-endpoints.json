@@ -4051,7 +4051,7 @@
   },
   {
     "category": "queue",
-    "description": "List the waiting mailbox inputs of a channel: the same inputs the /cancel-queued autocomplete offers (message_id, author_kind user|bot|synthetic, queued_at_ms, source queued|retained). count is the number of inputs, including queued delegations. Read-only.",
+    "description": "List the waiting mailbox inputs of a channel: the same inputs the /cancel-queued autocomplete offers (message_id, author_kind user|bot|synthetic, queued_at_ms, source queued|retained). count is the number of inputs, including queued delegations.When another node owns the channel, its answer is returned; HTTP 503 or 502 means that answer is unknown, never an empty list. Read-only.",
     "example": {
       "request": {
         "path": {
@@ -4095,7 +4095,7 @@
   },
   {
     "category": "queue",
-    "description": "Cancel waiting mailbox inputs through the same functions /cancel-queued calls: one input by message_id, or every waiting input when message_id is absent. The running turn and its session are left alone. Confirmed removals get the 🚫 reaction. audit_missing lists message IDs whose cancel_queue_discard record failed; the cancellation still returns HTTP 200. A named V1 injection awaiting settlement appears in unconfirmed_reservations; a later unsent handback is audited when it settles. Outcome is cancelled (including when continuation_cancelled is true), not_waiting (no confirmed removal), or unconfirmed (HTTP 500, persistence unproven). HTTP 409 reports conflicting runtimes or provides owner_instance_id when the active turn belongs to another node.",
+    "description": "Cancel waiting mailbox inputs through the same functions /cancel-queued calls: one input by message_id, or every waiting input when message_id is absent. The running turn and its session are left alone. Confirmed removals get the 🚫 reaction. audit_missing lists message IDs whose cancel_queue_discard record failed; the cancellation still returns HTTP 200. A named V1 injection awaiting settlement appears in unconfirmed_reservations; a later unsent handback is audited when it settles. Outcome is cancelled (including when continuation_cancelled is true), not_waiting (no confirmed removal), or unconfirmed (HTTP 500, persistence unproven). When another node owns the channel, the request is forwarded there once and its answer is returned. HTTP 503 or 502 means the owner could not be determined or reached and nothing is reported cancelled. HTTP 409 reports conflicting runtimes or a forwarded request that reached a node which no longer owns the channel.",
     "example": {
       "request": {
         "body": {
@@ -8747,6 +8747,39 @@
       }
     },
     "path": "/api/project-runs/{run}/result",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Take or give back a resource registered under projects.resources for the session working on this run. Seats taken by stages and by sessions count together against the registered limit. `acquire` answers `held: true` once taken; `held: false` keeps the session in line for 30 seconds, so repeat it until taken (`agentdesk project run acquire` does). A run holds one resource at a time (409 `resource_occupied`). `release` frees only what this session took and may be repeated. The seat is also freed when the run ends. 409 `token_mismatch` for anyone but the holder; 422 `resource_unknown` for an unregistered name.",
+    "method": "POST",
+    "params": {
+      "action": {
+        "description": "`acquire` or `release`.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "resource": {
+        "description": "Registered resource name.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "run": {
+        "description": "Run UUID.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "token": {
+        "description": "Submission token handed out when the run was consumed.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-runs/{run}/resource",
     "subcategory": "projects"
   },
   {

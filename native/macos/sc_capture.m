@@ -8,6 +8,27 @@ extern uint32_t adk_capture_pixels(double, double, double);
 extern void adk_capture_frame(void *, const void *, size_t, uint32_t, uint32_t);
 extern void adk_capture_failed(void *, bool);
 extern void adk_capture_release(void *);
+extern void adk_native_fault(const char *, const char *, const char *);
+
+static bool adk_guard(const char *place, void (NS_NOESCAPE ^body)(void)) {
+    @autoreleasepool {
+        @try {
+            body();
+            return true;
+        } @catch (NSException *fault) {
+            adk_native_fault(place, fault.name.UTF8String, fault.reason.UTF8String);
+        } @catch (...) {
+            adk_native_fault(place, NULL, NULL);
+        }
+        return false;
+    }
+}
+
+bool adk_guarded(const char *place, void (*body)(void *), void *context) {
+    return adk_guard(place, ^{
+        body(context);
+    });
+}
 
 API_AVAILABLE(macos(12.3))
 @interface ADKCapture : NSObject <SCStreamOutput, SCStreamDelegate>
@@ -27,8 +48,11 @@ API_AVAILABLE(macos(12.3))
     @synchronized (self) {
         if (_stopped) return;
         _stopped = YES;
-        [_stream stopCaptureWithCompletionHandler:nil];
+        SCStream *stream = _stream;
         _stream = nil;
+        adk_guard("capture stop", ^{
+            [stream stopCaptureWithCompletionHandler:nil];
+        });
     }
 }
 
@@ -65,36 +89,43 @@ API_AVAILABLE(macos(12.3))
     CGMainDisplayID();
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:NO
         completionHandler:^(SCShareableContent *content, NSError *error) {
-        SCContentFilter *filter = nil;
-        for (SCWindow *window in content.windows) {
-            if (window.windowID != windowID || window.owningApplication.processID != pid) continue;
-            filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
-            break;
-        }
-        if (!filter) {
-            [self failed:content != nil];
+        bool opened = adk_guard("capture open", ^{
+            [self open:content pid:pid windowID:windowID];
+        });
+        if (!opened) [self failed:NO];
+    }];
+}
+
+- (void)open:(SCShareableContent *)content pid:(pid_t)pid windowID:(CGWindowID)windowID {
+    SCContentFilter *filter = nil;
+    for (SCWindow *window in content.windows) {
+        if (window.windowID != windowID || window.owningApplication.processID != pid) continue;
+        filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+        break;
+    }
+    if (!filter) {
+        [self failed:content != nil];
+        return;
+    }
+    @synchronized (self) {
+        if (self.stopped) return;
+        self.context = [CIContext contextWithOptions:nil];
+        self.stream = [[SCStream alloc] initWithFilter:filter configuration:[self configuration:30] delegate:self];
+        dispatch_queue_t queue = dispatch_queue_create("adk.handoff.capture", DISPATCH_QUEUE_SERIAL);
+        if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen
+                       sampleHandlerQueue:queue error:NULL]) {
+            [self failed:NO];
             return;
         }
-        @synchronized (self) {
-            if (self.stopped) return;
-            self.context = [CIContext contextWithOptions:nil];
-            self.stream = [[SCStream alloc] initWithFilter:filter configuration:[self configuration:30] delegate:self];
-            dispatch_queue_t queue = dispatch_queue_create("adk.handoff.capture", DISPATCH_QUEUE_SERIAL);
-            if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen
-                           sampleHandlerQueue:queue error:NULL]) {
-                [self failed:NO];
-                return;
-            }
-            [self.stream startCaptureWithCompletionHandler:^(NSError *failure) {
-                if (failure) [self failed:NO];
-            }];
-        }
-    }];
+        [self.stream startCaptureWithCompletionHandler:^(NSError *failure) {
+            if (failure) [self failed:NO];
+        }];
+    }
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample
         ofType:(SCStreamOutputType)type {
-    @autoreleasepool {
+    bool encoded = adk_guard("capture frame", ^{
         if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sample)) return;
         NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
         NSDictionary *info = attachments.firstObject;
@@ -120,31 +151,35 @@ API_AVAILABLE(macos(12.3))
         crop = CGRectIntersection(image.extent, CGRectIntegral(crop));
         if (CGRectIsEmpty(crop)) return;
         CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        NSData *jpeg = [_context JPEGRepresentationOfImage:[image imageByCroppingToRect:crop]
+        NSData *jpeg = [self.context JPEGRepresentationOfImage:[image imageByCroppingToRect:crop]
             colorSpace:rgb options:@{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @0.72}];
         CGColorSpaceRelease(rgb);
-        if (jpeg.length) adk_capture_frame(_sender, jpeg.bytes, jpeg.length, target_w, target_h);
-    }
+        if (jpeg.length) adk_capture_frame(self.sender, jpeg.bytes, jpeg.length, target_w, target_h);
+    });
+    if (!encoded) [self failed:NO];
 }
 @end
 
 void *adk_capture_start(pid_t pid, CGWindowID windowID, void *sender) {
-    @autoreleasepool {
-        if (@available(macOS 12.3, *)) {
-            ADKCapture *capture = [ADKCapture new];
+    if (@available(macOS 12.3, *)) {
+        __block ADKCapture *capture = nil;
+        bool started = adk_guard("capture start", ^{
+            capture = [ADKCapture new];
             capture.sender = sender;
             [capture start:pid windowID:windowID];
-            return (__bridge_retained void *)capture;
-        }
-        adk_capture_release(sender);
+        });
+        if (started) return (__bridge_retained void *)capture;
+        [capture stop];
         return NULL;
     }
+    adk_capture_release(sender);
+    return NULL;
 }
 
 API_AVAILABLE(macos(12.3))
 void adk_capture_tap(void *handle) {
-    @autoreleasepool {
-        ADKCapture *capture = (__bridge ADKCapture *)handle;
+    ADKCapture *capture = (__bridge ADKCapture *)handle;
+    bool tapped = adk_guard("capture tap", ^{
         NSObject *tap = [NSObject new];
         @synchronized (capture) {
             if (!capture.lastTap) {
@@ -156,91 +191,131 @@ void adk_capture_tap(void *handle) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2),
                        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             ADKCapture *current = target;
-            @synchronized (current) {
-                if (current.lastTap != tap) return;
-                current.lastTap = nil;
-                [current.stream updateConfiguration:[current configuration:30] completionHandler:nil];
-            }
+            bool slowed = adk_guard("capture tap end", ^{
+                @synchronized (current) {
+                    if (current.lastTap != tap) return;
+                    current.lastTap = nil;
+                    [current.stream updateConfiguration:[current configuration:30] completionHandler:nil];
+                }
+            });
+            if (!slowed) [current failed:NO];
+        });
+    });
+    if (!tapped) [capture failed:NO];
+}
+
+void adk_capture_stop(void *handle) {
+    if (@available(macOS 12.3, *)) {
+        adk_guard("capture release", ^{
+            ADKCapture *capture = (__bridge_transfer ADKCapture *)handle;
+            [capture stop];
         });
     }
 }
 
-void adk_capture_stop(void *handle) {
-    @autoreleasepool {
-        if (@available(macOS 12.3, *)) {
-            ADKCapture *capture = (__bridge_transfer ADKCapture *)handle;
-            [capture stop];
-        }
+static NSDictionary *adk_frame(CGRect r) {
+    if (!isfinite(r.origin.x) || !isfinite(r.origin.y) || !isfinite(r.size.width) || !isfinite(r.size.height)) return nil;
+    return @{@"x":@(r.origin.x), @"y":@(r.origin.y), @"width":@(r.size.width), @"height":@(r.size.height)};
+}
+
+static NSData *adk_windows(NSArray *windows, bool terminal, bool titles, CGDirectDisplayID screen, uint64_t target) {
+    CGRect area = CGRectZero;
+    NSMutableDictionary *frames = [NSMutableDictionary dictionary];
+    if (target) {
+        if (screen && (CGDisplayIsMain(screen) || !CGDisplayIsActive(screen))) return nil;
+        area = CGDisplayBounds(screen ? screen : CGMainDisplayID());
+        NSDictionary *bounds = adk_frame(area);
+        if (!bounds || (screen && CGRectIsEmpty(area))) return nil;
+        frames[screen ? @"display" : @"main"] = bounds;
     }
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSDictionary *window in windows) {
+        int layer = [window[(__bridge NSString *)kCGWindowLayer] intValue];
+        if (layer && (!target || layer < 0 || layer >= NSMainMenuWindowLevel)) continue;
+        NSNumber *wid = window[(__bridge NSString *)kCGWindowNumber];
+        NSNumber *pid = window[(__bridge NSString *)kCGWindowOwnerPID];
+        if (!target) {
+            if (!wid || !pid) continue;
+            if (terminal && ![[NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue].bundleIdentifier
+                              isEqual:@"com.apple.Terminal"]) continue;
+            [rows addObject:@{@"pid":pid, @"window_id":wid,
+                              @"title":titles ? (window[(__bridge NSString *)kCGWindowName] ?: @"") : @""}];
+            continue;
+        }
+        CFDictionaryRef bounds = (__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds];
+        CGRect r;
+        bool readable = wid && pid && bounds && CGRectMakeWithDictionaryRepresentation(bounds, &r);
+        if (readable && CGRectIsNull(r)) continue;
+        NSMutableDictionary *frame = readable ? [adk_frame(r) mutableCopy] : nil;
+        if (!frame) {
+            if (screen) return nil;
+            continue;
+        }
+        frame[@"pid"] = pid;
+        frame[@"window_id"] = wid;
+        frames[wid.stringValue] = frame;
+        if (screen && CGRectIntersectsRect(area, r))
+            frames[wid.unsignedLongLongValue == target ? @"present" : @"other"] = @YES;
+    }
+    return [NSJSONSerialization dataWithJSONObject:target ? (id)frames : rows options:0 error:NULL];
+}
+
+char *adk_window_json(CFArrayRef list, bool terminal, bool titles, CGDirectDisplayID screen, uint64_t target) {
+    __block char *result = NULL;
+    adk_guard("window json", ^{
+        NSData *data = adk_windows((__bridge NSArray *)list, terminal, titles, screen, target);
+        if (data) result = strndup(data.bytes, data.length);
+    });
+    return result;
 }
 
 char *adk_window_list(bool terminal, bool titles, CGDirectDisplayID screen, uint64_t target) {
-    @autoreleasepool {
-        if (titles && !CGPreflightScreenCaptureAccess()) return NULL;
-        CGRect area = CGRectZero;
-        NSMutableDictionary *frames = [NSMutableDictionary dictionary];
-        if (target) {
-            if (screen && (CGDisplayIsMain(screen) || !CGDisplayIsActive(screen))) return NULL;
-            area = CGDisplayBounds(screen ? screen : CGMainDisplayID());
-            frames[screen ? @"display" : @"main"] = @{@"x":@(area.origin.x), @"y":@(area.origin.y),
-                                   @"width":@(area.size.width), @"height":@(area.size.height)};
-        }
+    __block char *result = NULL;
+    adk_guard("window list", ^{
+        if (titles && !CGPreflightScreenCaptureAccess()) return;
         CGWindowListOption options = kCGWindowListExcludeDesktopElements;
         if (target) options |= kCGWindowListOptionOnScreenOnly;
-        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
-        if (!windows) return NULL;
-        NSMutableArray *rows = [NSMutableArray array];
-        for (NSDictionary *window in windows) {
-            int layer = [window[(__bridge NSString *)kCGWindowLayer] intValue];
-            if (layer && (!target || layer < 0 || layer >= NSMainMenuWindowLevel)) continue;
-            NSNumber *wid = window[(__bridge NSString *)kCGWindowNumber];
-            NSNumber *pid = window[(__bridge NSString *)kCGWindowOwnerPID];
-            if (!target) {
-                if (terminal && ![[NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue].bundleIdentifier
-                                  isEqual:@"com.apple.Terminal"]) continue;
-                [rows addObject:@{@"pid":pid, @"window_id":wid,
-                                  @"title":titles ? (window[(__bridge NSString *)kCGWindowName] ?: @"") : @""}];
-                continue;
-            }
-            CGRect r;
-            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds], &r)) return NULL;
-            frames[wid.stringValue] = @{@"pid":pid, @"window_id":wid, @"x":@(r.origin.x), @"y":@(r.origin.y),
-                                        @"width":@(r.size.width), @"height":@(r.size.height)};
-            if (screen && CGRectIntersectsRect(area, r))
-                frames[wid.unsignedLongLongValue == target ? @"present" : @"other"] = @YES;
-        }
-        id result = target ? (id)frames : rows;
-        NSData *data = [NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
-        return data ? strndup(data.bytes, data.length) : NULL;
-    }
+        CFArrayRef windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID);
+        if (!windows) return;
+        result = adk_window_json(windows, terminal, titles, screen, target);
+        CFRelease(windows);
+    });
+    return result;
 }
 
 void adk_app_name(pid_t pid, char *name, size_t cap) {
-    @autoreleasepool {
+    bool read = adk_guard("app name", ^{
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         [app.localizedName getCString:name maxLength:cap encoding:NSUTF8StringEncoding];
-    }
+    });
+    if (!read && cap) name[0] = 0;
+}
+
+static size_t adk_shrink(const uint8_t *bytes, size_t len, uint8_t *dst, size_t cap) {
+    NSData *jpeg = [NSData dataWithBytesNoCopy:(void *)bytes length:len freeWhenDone:NO];
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)jpeg, NULL);
+    if (!src) return 0;
+    NSDictionary *options = @{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                              (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @360};
+    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)options);
+    CFRelease(src);
+    if (!image) return 0;
+    NSMutableData *data = [NSMutableData data];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, CFSTR("public.jpeg"), 1, NULL);
+    if (dest) CGImageDestinationAddImage(dest, image, NULL);
+    CGImageRelease(image);
+    if (!dest) return 0;
+    bool ok = CGImageDestinationFinalize(dest);
+    CFRelease(dest);
+    if (!ok || data.length > cap) return 0;
+    memcpy(dst, data.bytes, data.length);
+    return data.length;
 }
 
 size_t adk_thumbnail(const uint8_t *bytes, size_t len, uint8_t *dst, size_t cap) {
-    @autoreleasepool {
-        NSData *jpeg = [NSData dataWithBytesNoCopy:(void *)bytes length:len freeWhenDone:NO];
-        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)jpeg, NULL);
-        if (!src) return 0;
-        NSDictionary *options = @{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-                                  (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @360};
-        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)options);
-        CFRelease(src);
-        if (!image) return 0;
-        NSMutableData *data = [NSMutableData data];
-        CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, CFSTR("public.jpeg"), 1, NULL);
-        if (dest) CGImageDestinationAddImage(dest, image, NULL);
-        CGImageRelease(image);
-        if (!dest) return 0;
-        bool ok = CGImageDestinationFinalize(dest);
-        CFRelease(dest);
-        if (!ok || data.length > cap) return 0;
-        memcpy(dst, data.bytes, data.length);
-        return data.length;
-    }
+    __block size_t size = 0;
+    adk_guard("thumbnail", ^{
+        size = adk_shrink(bytes, len, dst, cap);
+    });
+    return size;
 }

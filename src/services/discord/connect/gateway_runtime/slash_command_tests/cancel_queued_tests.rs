@@ -649,3 +649,117 @@ fn cancel_queued_t12_clear_keeps_active_token_and_held_watch_cannot_restart() {
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 0);
     });
 }
+#[test]
+fn cancel_queued_reads_and_cancels_on_the_owner_node_pg() {
+    isolated(async {
+        use adk_runtime::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _loopback = allow_loopback_for_test(address);
+        let url = format!("http://{address}");
+        let mut config = crate::config::Config::default();
+        config.cluster.nodes.insert(
+            "holder-b".into(),
+            crate::config::ClusterNodeConfig {
+                trusted_forward_origin: Some(url.clone()),
+                allow_private_forwarding: true,
+                allow_insecure_http_forwarding: true,
+                ..Default::default()
+            },
+        );
+        crate::config_live_reload::install(config);
+        sqlx::query(
+            "INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at)
+             VALUES ('holder-b', 'online', $1, NOW())",
+        )
+        .bind(json!({"session_forwarding": true,
+            "agentdesk_api": {"base_url": url, "session_forwarding": true}}))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, status, provider, channel_id, instance_id, last_heartbeat)
+             VALUES ('slash-owner', 'turn_active', 'claude', $1, 'holder-b', NOW())",
+        )
+        .bind(channel().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let waiting = |id: u64| {
+            json!({"message_id": id.to_string(), "author_id": "7",
+                "queued_at_ms": 1793923200000_u64, "source": "queued", "text": "owner input"})
+        };
+        let path = format!("/api/channels/{}/queued-inputs", channel());
+        let peer = axum::Router::new()
+            .route(
+                &path,
+                axum::routing::get(move || async move {
+                    axum::Json(json!({"count": 2, "inputs": [waiting(A), waiting(B)]}))
+                }),
+            )
+            .route(
+                &format!("{path}/cancel"),
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                    let removed = match body["message_id"].as_str() {
+                        Some(id) if id == A.to_string() => vec![waiting(A)],
+                        Some(_) => Vec::new(),
+                        None => vec![waiting(A), waiting(B)],
+                    };
+                    let outcome = if removed.is_empty() {
+                        "not_waiting"
+                    } else {
+                        "cancelled"
+                    };
+                    axum::Json(
+                        json!({"outcome": outcome, "removed": removed, "kept": 1, "error": null}),
+                    )
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+        let data = Data {
+            shared: crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                Some(pool.clone()),
+            ),
+            ..data(ProviderKind::Claude)
+        };
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let rig = Rig::new().await;
+        let choices = queued_choices(&rig, &data, "").await;
+        assert_eq!(choices["choices"].as_array().unwrap().len(), 2, "{choices}");
+        let one = content(&rig.invoke_cancel(&data, Some(&A.to_string())).await);
+        assert_eq!(one.trim(), "대기 중인 글을 취소했어요.");
+        let started = content(&rig.invoke_cancel(&data, Some(&C.to_string())).await);
+        assert!(started.contains("이미 처리했거나"), "{started}");
+        let all = content(&rig.invoke_cancel(&data, None).await);
+        assert!(all.contains("대기 중인 글 2개"), "{all}");
+        assert!(all.contains("유지 1개"), "{all}");
+        sqlx::query(
+            "UPDATE worker_nodes SET status='offline', last_heartbeat_at=NOW()-INTERVAL '1 day'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        rig.writes.lock().unwrap().clear();
+        rig.replies.lock().unwrap().clear();
+        let choices = queued_choices(&rig, &data, "").await;
+        let choice = &choices["choices"][0];
+        assert_eq!(
+            choice["name"],
+            "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요."
+        );
+        let picked = content(&rig.invoke_cancel(&data, choice["value"].as_str()).await);
+        assert!(picked.contains("목록에서 글을 고르거나"), "{picked}");
+        for id in [Some(A.to_string()), None] {
+            let offline = content(&rig.invoke_cancel(&data, id.as_deref()).await);
+            assert_eq!(
+                offline.trim(),
+                "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요."
+            );
+        }
+        server.abort();
+        pool.close().await;
+        db.drop().await;
+    });
+}

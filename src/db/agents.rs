@@ -19,7 +19,8 @@ pub use channel_common::{
 };
 pub(crate) use channel_common::{agent_ai_join, discord_floor_at};
 use channel_common::{
-    channel_provider, choose_channel_ai, fixed_channel_provider, open_channel_session,
+    bound_provider, channel_provider, choose_channel_ai, fixed_channel_provider,
+    open_channel_session,
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -999,6 +1000,25 @@ pub async fn channel_selection(
     selection_from(&channel_snapshot(pool, channel).await?)
 }
 
+pub async fn shared_channel_providers(
+    pool: &PgPool,
+    channel: u64,
+    known_parent: u64,
+) -> Result<(u64, Vec<ProviderKind>)> {
+    let state = channel_snapshot(pool, channel).await?;
+    let parent = state["parent"]
+        .as_u64()
+        .filter(|id| *id != 0)
+        .unwrap_or(known_parent);
+    let owners = channel_owners_on(pool, parent).await?;
+    let (current, previous) = selection_from(&state)?.unzip();
+    let providers = [current, previous.flatten(), bound_provider(&owners, parent)]
+        .into_iter()
+        .flatten()
+        .collect();
+    Ok((parent, providers))
+}
+
 pub fn allows_channel_input(state: &Value, provider: &str) -> bool {
     state.is_object()
         && state["previous"].is_null()
@@ -1007,9 +1027,14 @@ pub fn allows_channel_input(state: &Value, provider: &str) -> bool {
 
 pub async fn can_join_turn(pool: &PgPool, channel: u64, provider: &str) -> bool {
     channel_snapshot(pool, channel).await.is_ok_and(|state| {
+        let read = &state["read"][provider];
+        let taken = &read["pending"];
         allows_channel_input(&state, provider)
             && state["reset"][provider] != true
-            && state["read"][provider]["from"].is_null()
+            && (read["from"].is_null()
+                || taken.is_object()
+                    && taken["from"].is_null()
+                    && taken["revision"] == read["revision"])
     })
 }
 

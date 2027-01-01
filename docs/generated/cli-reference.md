@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 29
-- Commands including nested subcommands: 56
+- Commands including nested subcommands: 58
 
 ## Global options
 
@@ -57,7 +57,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk config validate`](#agentdesk-config-validate) | Check that a config file loads, without applying it or opening the database |  |
 | [`agentdesk config sync-mcp`](#agentdesk-config-sync-mcp) | Sync runtime MCP servers into provider config files |  |
 | [`agentdesk routine`](#agentdesk-routine) | 루틴을 등록합니다 |  |
-| [`agentdesk routine add`](#agentdesk-routine-add) | 한국어 이름과 한 줄 설명으로 루틴 등록 |  |
+| [`agentdesk routine add`](#agentdesk-routine-add) | 이름과 한 줄 설명으로 루틴 등록 |  |
 | [`agentdesk api`](#agentdesk-api) | Call any API endpoint (curl replacement) |  |
 | [`agentdesk dashboard`](#agentdesk-dashboard) | Open the dashboard, or print its address without a display |  |
 | [`agentdesk doctor`](#agentdesk-doctor) | Environment diagnostics |  |
@@ -76,6 +76,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
 | [`agentdesk project run show`](#agentdesk-project-run-show) | Show the work, criteria, inputs, earlier failures and report form |  |
 | [`agentdesk project run submit`](#agentdesk-project-run-submit) | Submit the report |  |
+| [`agentdesk project run acquire`](#agentdesk-project-run-acquire) | Take a registered resource for this session, waiting until it is free |  |
+| [`agentdesk project run release`](#agentdesk-project-run-release) | Give back a resource this session took |  |
 | [`agentdesk project artifact`](#agentdesk-project-artifact) | Store a file a run made |  |
 | [`agentdesk project artifact put`](#agentdesk-project-artifact-put) | Upload a file and print its hash |  |
 | [`agentdesk project item`](#agentdesk-project-item) | Change one item |  |
@@ -487,11 +489,11 @@ Usage: `agentdesk routine <COMMAND>`
 
 Subcommands:
 
-- `add` — 한국어 이름과 한 줄 설명으로 루틴 등록
+- `add` — 이름과 한 줄 설명으로 루틴 등록
 
 ### `agentdesk routine add`
 
-한국어 이름과 한 줄 설명으로 루틴 등록
+이름과 한 줄 설명으로 루틴 등록
 
 Usage: `agentdesk routine add [OPTIONS]`
 
@@ -502,8 +504,8 @@ Usage: `agentdesk routine add [OPTIONS]`
 | `--agent-id <AGENT_ID>` | `String` |  |  |
 | `--requester-channel-id <REQUESTER_CHANNEL_ID>` | `String` |  | 부탁받은 채널이나 스레드 ID |
 | `--execution-mode <EXECUTION_MODE>` | `String` | `script` |  |
-| `--name <NAME>` | `String` |  | 한국어 이름 |
-| `--description <DESCRIPTION>` | `String` |  | 언제 무엇을 해 주는지 한국어 한 줄로 입력하세요 |
+| `--name <NAME>` | `String` |  | 이름 |
+| `--description <DESCRIPTION>` | `String` |  | 언제 무엇을 해 주는지 한 줄로 입력하세요 |
 | `--test` | flag |  | 시험용 루틴으로 등록합니다 |
 
 > 예) agentdesk routine add --script-ref terms.js --schedule '0 9 * * *' --execution-mode script --name '용어 정리' --description '매일 아침 9시에 새 용어 세 개와 뜻을 기록해요.'
@@ -673,6 +675,8 @@ Subcommands:
 
 - `show` — Show the work, criteria, inputs, earlier failures and report form
 - `submit` — Submit the report
+- `acquire` — Take a registered resource for this session, waiting until it is free
+- `release` — Give back a resource this session took
 
 #### `agentdesk project run show`
 
@@ -696,6 +700,32 @@ Usage: `agentdesk project run submit [OPTIONS] <ID> <FILE>`
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |
 | `--token <TOKEN>` | `String` |  | Token the assignment gave |
 | `<FILE>` | `String` |  | Report JSON path or - for stdin |
+
+#### `agentdesk project run acquire`
+
+Take a registered resource for this session, waiting until it is free
+
+Usage: `agentdesk project run acquire [OPTIONS] <ID> <RESOURCE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<ID>` | `Uuid` |  |  |
+| `<RESOURCE>` | `String` |  | Name registered under projects.resources |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `--token <TOKEN>` (required) | `String` |  | Token the assignment gave |
+
+#### `agentdesk project run release`
+
+Give back a resource this session took
+
+Usage: `agentdesk project run release [OPTIONS] <ID> <RESOURCE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<ID>` | `Uuid` |  |  |
+| `<RESOURCE>` | `String` |  | Name registered under projects.resources |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `--token <TOKEN>` (required) | `String` |  | Token the assignment gave |
 
 ### `agentdesk project artifact`
 

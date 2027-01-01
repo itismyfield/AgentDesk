@@ -74,6 +74,7 @@ impl AgyProjection {
         use crate::services::turn_orchestrator::EnqueueRefusalReason::{
             ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
         };
+        use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
         let shared = &self.0;
         let (provider, channel) = (&shared.provider, ChannelId::from(key.destination));
         let id = message.into();
@@ -103,6 +104,8 @@ impl AgyProjection {
         } else {
             Arrival::Returned(key.id.get())
         };
+        let leaving =
+            shared.mailbox(channel).v2_input_location(message).await? == InputLocation::Queued;
         let outcome = enqueue_ordered(shared, provider, channel, &input, arrival, &mut None)
             .await
             .ok_or("input owner unavailable")?;
@@ -110,6 +113,9 @@ impl AgyProjection {
             return Err(error);
         }
         match outcome.refusal_reason {
+            Some(ClaimedSinceObservation) if leaving => {
+                return Err("joined input is still leaving the queue".into());
+            }
             None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => (),
             Some(SupersededByClear) => return Ok(false),
             Some(refused) => return Err(refused.as_str().into()),
@@ -184,7 +190,7 @@ impl Projection for AgyProjection {
         entry: Entry,
     ) -> Result<(), String> {
         let provider = &self.0.provider;
-        if *provider == ProviderKind::Antigravity {
+        if !provider.supports_tui_hosting() {
             return Ok(());
         }
         let pool = self
@@ -205,7 +211,7 @@ impl Projection for AgyProjection {
         place: EntryPlace<'_>,
     ) -> Result<bool, String> {
         let provider = &self.0.provider;
-        if *provider == ProviderKind::Antigravity {
+        if !provider.supports_tui_hosting() {
             return Ok(true);
         }
         let channel = record.owner.channel_id.parse::<u64>();
@@ -218,7 +224,7 @@ impl Projection for AgyProjection {
         let channel = record.owner.channel_id.parse::<u64>();
         let channel = channel.map_err(|error| error.to_string())?;
         let here = record.location.as_ref().map(|at| at.host.as_str());
-        let recorded = self.0.provider != ProviderKind::Antigravity || record.is_recorded();
+        let recorded = self.0.provider.supports_tui_hosting() || record.is_recorded();
         if !recorded && let Some(io) = self.0.turn_io(ChannelId::new(channel)) {
             (io.replay.wake)(&self.0, channel);
         }
@@ -625,6 +631,9 @@ impl Projection for AgyProjection {
                     return Err("agy mailbox release did not confirm the turn".into());
                 }
                 saturating_decrement_global_active(shared);
+                if let Some(io) = shared.turn_io(channel) {
+                    (io.replay.wake)(shared, channel.get());
+                }
                 let projection = AgyProjection(shared.clone());
                 tokio::spawn(async move {
                     projection.note_released(lease).await;

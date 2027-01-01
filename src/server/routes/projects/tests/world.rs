@@ -608,7 +608,11 @@ impl World {
     }
 
     pub fn bots(&self) -> Arc<dyn RoutineBotHttpPort> {
-        Arc::new(Bots {
+        Arc::new(self.bots_with_site_pool())
+    }
+
+    fn bots_with_site_pool(&self) -> Bots {
+        Bots {
             setup_failure: self.setup_failure.clone(),
             http: self.discord.http.clone(),
             pool: self.site.pool.clone(),
@@ -618,7 +622,7 @@ impl World {
             busy: self.busy.clone(),
             held: self.held.clone(),
             stalled: self.stalled.clone(),
-        })
+        }
     }
 
     pub fn runner(&self) -> Arc<Runner> {
@@ -635,10 +639,14 @@ impl World {
         let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
         let (url, port) = (self.site.db.database_url.clone(), self.port);
         let (node, dir) = (self.node.to_owned(), self.tools.path().join("runs"));
-        let bots = self.bots();
+        let bots = self.bots_with_site_pool();
         let loops = async move {
             let pool = connect_test_pool_with_max_connections(&url, "project loops", 4).await;
             let pool = pool.unwrap();
+            let bots = Bots {
+                pool: pool.clone(),
+                ..bots
+            };
             let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
             let engine = Engine {
                 agent_ports: crate::server::worker_registry::project_agent_ports(),
@@ -646,7 +654,7 @@ impl World {
                 post_goal: crate::services::chat::decisions::project::POST_GOAL,
                 pool: pool.clone(),
                 node: node.clone(),
-                bots: Some(bots),
+                bots: Some(Arc::new(bots)),
             };
             let runner = runner_at(pool.clone(), node, dir, port);
             let runner = runner_loop(runner, engine.clone(), (woken(), woken()), most);

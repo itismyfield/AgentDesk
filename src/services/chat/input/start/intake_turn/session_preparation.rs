@@ -66,7 +66,7 @@ pub async fn restore_cached(
         return;
     };
     *state.reason = "no_cached_provider_session";
-    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+    if provider.supports_tui_hosting()
         && !session_locator::can_restore(shared, provider, channel_id.get(), key).await
     {
         return;

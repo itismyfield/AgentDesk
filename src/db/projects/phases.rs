@@ -191,7 +191,10 @@ macro_rules! listed {
                               AND r.evidence->>'error' IS NOT NULL AND r.evidence->>'error_at' IS NULL
                              THEN 'repo_unmapped'
                          WHEN r.started_at IS NULL AND r.evidence->>'error_at' IS NOT NULL THEN 'retry_after'
-                         WHEN r.state = 'reserved' AND r.evidence->>'waiting_resource' IS NOT NULL THEN 'resource'
+                         WHEN r.state = 'reserved' AND r.evidence->>'waiting_resource' IS NOT NULL
+                              OR r.state IN ('consumed','started')
+                                 AND (r.evidence->>'waiting_until')::timestamptz > clock_timestamp() THEN 'resource'
+                         WHEN r.state = 'reserved' AND r.evidence->'node_strained' = 'true' THEN 'node_strained'
                          WHEN r.state = 'reserved' AND r.evidence->'idle' = 'true' THEN 'no_node'
                          WHEN stage.is_review
                               AND (r.state = 'reserved' OR r.state = 'consumed' AND r.started_at IS NULL)

@@ -523,7 +523,9 @@ mod forum {
             forum.dms.push(body);
             1
         };
-        Json(message_json(id, discord_mock::BOT_ID, "")).into_response()
+        let mut sent = message_json(id, discord_mock::BOT_ID, "");
+        sent["channel_id"] = json!(DM.to_string());
+        Json(sent).into_response()
     }
 
     async fn dm_history(State(mock): State<Mock>, Query(query): Query<After>) -> Json<Vec<Value>> {
@@ -570,7 +572,14 @@ mod forum {
 
     impl Rig {
         async fn new() -> Self {
-            let _root = crate::config::TestRuntimeRootGuard::new();
+            Self::on(crate::config::TestRuntimeRootGuard::new()).await
+        }
+
+        async fn with_env_lock() -> Self {
+            Self::on(crate::config::TestRuntimeRootGuard::with_env_lock()).await
+        }
+
+        async fn on(_root: crate::config::TestRuntimeRootGuard) -> Self {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(

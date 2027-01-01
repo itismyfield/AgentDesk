@@ -57,3 +57,26 @@ fn provider_tmux_name_preserves_sanitization_byte_budget_and_thread_suffix() {
         );
     }
 }
+
+#[test]
+fn terminal_kinds_round_trip_only_for_terminal_capable_providers() {
+    use crate::domain::{runtime_handoff::RuntimeHandoffKind, unit_identity::ShadowProvider};
+
+    for provider in super::provider_catalog()
+        .iter()
+        .map(|entry| entry.kind().expect("registered provider"))
+        .chain([ProviderKind::Unsupported("unregistered".into())])
+    {
+        let expected = provider.supports_tui_hosting().then_some(&provider);
+        let handoff = [RuntimeHandoffKind::ClaudeTui, RuntimeHandoffKind::CodexTui]
+            .into_iter()
+            .find(|kind| kind.permits(&provider));
+        assert_eq!(handoff.is_some(), expected.is_some());
+        assert_eq!(handoff.and_then(RuntimeHandoffKind::provider), expected);
+        assert_eq!(
+            ShadowProvider::parse(provider.as_str()).map(ShadowProvider::provider),
+            expected
+        );
+    }
+    assert_eq!(RuntimeHandoffKind::LegacyTmuxWrapper.provider(), None);
+}

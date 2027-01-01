@@ -90,6 +90,7 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   repeat_design: ["warn", "새 설계 기다림", "Awaiting a new design"],
   repo_unmapped: ["neutral", "저장소 설정 기다림", "Waiting for repository configuration"],
   no_node: ["neutral", "컴퓨터 기다림", "Waiting for a computer"],
+  node_strained: ["neutral", "컴퓨터 여유 기다림", "Waiting for computer capacity"],
   paused_build_nodes: ["neutral", "컴퓨터 재개 기다림", "Waiting for a computer"],
   budget: ["warn", "예산 확인 기다림", "Awaiting budget"],
   retry_after: ["neutral", "재시도 기다림", "Awaiting retry"],

@@ -401,14 +401,21 @@ async fn select_as_owner(pool: &sqlx::PgPool, id: Uuid, ordinal: usize) {
         StatusCode::FORBIDDEN
     );
     let [browser, button, session] = std::array::from_fn(|_| Secret::generate());
-    user_sessions::open_pairing(pool, 1, None, None, &browser.hash, "review")
-        .await
-        .unwrap();
-    let pairing =
-        user_sessions::claim_dm(pool, user_sessions::PairingFor::Browser, 1, &button.hash)
+    let user_sessions::Opened::Created(pairing) =
+        user_sessions::open_pairing(pool, 1, None, None, &browser.hash, "review")
             .await
             .unwrap()
-            .unwrap();
+    else {
+        panic!("fixture pairing was not opened");
+    };
+    let claimed = user_sessions::claim_dm(
+        pool,
+        user_sessions::PairingFor::Browser,
+        pairing.pairing_id,
+        1,
+        &button.hash,
+    );
+    assert!(claimed.await.unwrap().is_some());
     user_sessions::press(
         pool,
         user_sessions::PairingFor::Browser,
@@ -1355,5 +1362,22 @@ async fn continuing_a_goal_clears_the_previous_cancellation_pg() {
         world.site.get(path).await["project"]["goals"][0]["status"],
         "일감 완료 기다림"
     );
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn a_goal_review_starts_only_when_the_leader_has_headroom_pg() {
+    use super::loops::{load_is, ready_input_worker};
+    let mut world = goal_world(&["first"]).await;
+    ready_input_worker(&world.site.pool, world.node, "codex").await;
+    load_is(&world, world.node, 60, 100.0, 600_000).await;
+    for _ in 0..4 {
+        tick(&world).await;
+    }
+    assert!(world.quiet());
+    load_is(&world, world.node, 60, 20.0, 600_000).await;
+    tick(&world).await;
+    let turn = deliver_goal(&mut world).await;
+    assert!(turn.prompt.contains("first"));
     world.site.close().await;
 }

@@ -1619,6 +1619,31 @@ esac
         assert!(dir.join("virtual").exists());
         assert_eq!(std::fs::read_to_string(dir.join("added")).unwrap(), "add\n");
         assert_eq!(queue_texts(&runtime, 7_896_451).await.len(), 1);
+
+        std::fs::write(dir.join("unlisted"), []).unwrap();
+        let body = json!({"agent_id":"handoff-agent","id":ids[1]});
+        let auth = [("authorization", BEARER)];
+        let closed = send(&app, "POST", "/api/handoffs/close", LOCAL, &auth, body).await;
+        assert_eq!(closed.status(), StatusCode::OK);
+        let settled = async |gone: &dyn Fn() -> bool, what: &str| {
+            let sample = async || gone().then_some(()).ok_or_else(|| "pending".into());
+            crate::test_support::wait::poll_within(sample, WAIT_CAP, what)
+                .await
+                .unwrap();
+        };
+        let cards = dir.join("runtime/handoff-cards");
+        let no_cards = || std::fs::read_dir(&cards).unwrap().next().is_none();
+        settled(&no_cards, "close the card while windows are unreadable").await;
+        assert!(!dir.join("virtual").exists());
+        assert_eq!(read()["frame"], before["frame"]);
+        drop(app);
+        std::fs::remove_file(dir.join("unlisted")).unwrap();
+        let app = handoff_app(dir, Some(pool.clone()), None, SERVING, Fake::mac(dir));
+        let no_record = || !dir.join("handoff-display").exists();
+        settled(&no_record, "restore the display after a restart").await;
+        let restored: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("frame")).unwrap()).unwrap();
+        assert_eq!(restored, before["frame"]);
         drop(app);
         pool.close().await;
         db.drop().await;
@@ -3232,6 +3257,7 @@ mod dashboard_response_types {
         bindings.response::<super::super::projects::runs::ProjectRunsResponse>();
         bindings.response::<super::super::projects::runs::ProjectRunDetailResponse>();
         bindings.response::<super::super::projects::runs::ProjectRunSubmitResponse>();
+        bindings.response::<super::super::projects::runs::ProjectRunResourceResponse>();
         bindings.response::<super::super::projects::runs::ProjectEvalBatchResponse>();
         bindings.response::<super::super::projects::artifacts::ProjectArtifactResponse>();
         bindings.response::<crate::db::projects::evals::ProjectEvalReportResponse>();

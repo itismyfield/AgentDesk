@@ -11,6 +11,9 @@ pub const BUTTON_UNITS: usize = 80;
 pub const MENU_CHARS: usize = 45;
 pub const QUESTION_CHARS: usize = 900;
 pub const QUESTION_UNITS: usize = 2400;
+
+const UNKNOWN_ACTION: &str = "무엇을 하려는지 확인하지 못했어요.";
+
 pub(crate) const CLAUDE_RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT";
 
 #[derive(Default)]
@@ -126,10 +129,12 @@ impl ChoiceRequest {
                 .take(80)
                 .collect::<String>()
         };
-        let name = if name.is_empty() { "도구" } else { name };
-        let mut detail = format!("{} {}", label(agent), label(name))
-            .trim()
-            .to_owned();
+        let shown = if name.is_empty() {
+            UNKNOWN_ACTION.to_owned()
+        } else {
+            label(name)
+        };
+        let mut detail = format!("{} {shown}", label(agent)).trim().to_owned();
         let target = if command {
             input["command"].as_str().filter(|c| !c.trim().is_empty())
         } else if matches!(name, "Edit" | "Write" | "Read" | "edit" | "read") {
@@ -157,7 +162,7 @@ impl ChoiceRequest {
             description: field("description")
                 .filter(|text| !text.trim().is_empty())
                 .map(|text| {
-                    if command || name == "Task" {
+                    if command || matches!(name, "" | "Task") {
                         text
                     } else {
                         format!("{} · {text}", label(name))

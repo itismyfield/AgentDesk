@@ -303,6 +303,151 @@ async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
     lab.close().await;
 }
 
+async fn seat(lab: &Lab, run: &Run, action: SeatAction) -> Result<bool> {
+    let request = SeatRequest {
+        run: run.id,
+        token: run.evidence["token"].as_str().unwrap(),
+        resource: "land",
+        action,
+    };
+    session_seat(&lab.pool, &lab.workspaces, &lab.seats, request, ME).await
+}
+
+async fn working_sessions<const N: usize>(lab: &Lab) -> [Run; N] {
+    lab.project("code", "reviewed").await;
+    sqlx::query("UPDATE projects SET max_active_items=9 WHERE id='code'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let mut runs = Vec::new();
+    for number in 0..N {
+        let uid = lab
+            .add("code", &format!("s{number}"), &[])
+            .await
+            .unwrap()
+            .uid;
+        lab.finish(uid, "make", "", made(json!({"doc": number})))
+            .await;
+        runs.push(lab.start(uid, "review", "").await);
+    }
+    runs.try_into().unwrap()
+}
+
+async fn resource_wait(lab: &Lab, id: &str) -> Option<String> {
+    let mut conn = lab.pool.acquire().await.unwrap();
+    let only = board::ItemFilter {
+        id: Some(id),
+        ..board::ItemFilter::default()
+    };
+    let cards = board::items(&mut conn, "code", only, None, 1)
+        .await
+        .unwrap();
+    let card = json!(cards[0].1);
+    (card["pending"]["reason"] == "resource")
+        .then(|| card["pending"]["text"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_take_a_resource_in_turn_and_only_their_own_pg() {
+    use SeatAction::{Acquire, Release};
+    let lab = Lab::new().await;
+    let [a, b, c] = working_sessions(&lab).await;
+    for _ in 0..20 {
+        let (one, two) = tokio::join!(seat(&lab, &a, Acquire), seat(&lab, &b, Acquire));
+        assert!(one.unwrap() ^ two.unwrap());
+        for run in [&a, &b] {
+            assert!(!seat(&lab, run, Release).await.unwrap());
+        }
+    }
+    for _ in 0..2 {
+        assert!(seat(&lab, &a, Acquire).await.unwrap());
+    }
+    assert!(!seat(&lab, &b, Acquire).await.unwrap());
+    assert!(!seat(&lab, &c, Acquire).await.unwrap());
+    assert!(resource_wait(&lab, "s1").await.unwrap().contains("land"));
+
+    let mut forged = a.clone();
+    forged.evidence["token"] = b.evidence["token"].clone();
+    let refused = seat(&lab, &forged, Release).await.unwrap_err();
+    assert_eq!(reason(&refused), "token_mismatch");
+    assert!(!seat(&lab, &b, Release).await.unwrap());
+    assert!(!seat(&lab, &b, Acquire).await.unwrap());
+    assert!(get(&lab.pool, a.id).await.unwrap().resource_held);
+
+    for _ in 0..2 {
+        assert!(!seat(&lab, &a, Release).await.unwrap());
+    }
+    assert!(!seat(&lab, &b, Acquire).await.unwrap());
+    sqlx::query(
+        "UPDATE stage_runs SET evidence = jsonb_set(evidence, '{waiting_until}',
+             to_jsonb(clock_timestamp())) WHERE id = $1",
+    )
+    .bind(c.id)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    assert!(resource_wait(&lab, "s2").await.is_none());
+    assert!(seat(&lab, &b, Acquire).await.unwrap());
+    assert!(resource_wait(&lab, "s1").await.is_none());
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn stage_and_session_seats_share_one_limit_pg() {
+    let mut lab = Lab::new().await;
+    lab.seats.insert("land".to_owned(), 2);
+    let [a, b] = working_sessions(&lab).await;
+    lab.project("tools", "batched").await;
+    let uid = lab.add("tools", "stage", &[]).await.unwrap().uid;
+    let stage = lab.start(uid, "land", "").await;
+    assert!(stage.resource_held);
+    assert!(seat(&lab, &a, SeatAction::Acquire).await.unwrap());
+    assert!(!seat(&lab, &b, SeatAction::Acquire).await.unwrap());
+    lab.report(&stage, made(json!({"pr": 1}))).await;
+    assert!(seat(&lab, &b, SeatAction::Acquire).await.unwrap());
+    let uid = lab.add("tools", "late", &[]).await.unwrap().uid;
+    let late = lab.plan(uid).await.1.remove(0);
+    assert!(lab.take(late.id).await.unwrap().is_empty());
+    seat(&lab, &a, SeatAction::Release).await.unwrap();
+    assert_eq!(lab.take(late.id).await.unwrap().len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_session_seat_outlives_a_progress_report_and_ends_with_the_run_pg() {
+    let lab = Lab::new().await;
+    let [done, died, cancelled, next] = working_sessions(&lab).await;
+    for run in [&done, &died, &cancelled] {
+        assert!(seat(&lab, run, SeatAction::Acquire).await.unwrap());
+        for started in [true, false] {
+            let rest = json!({"status":"pending","started":started,"check_after_s":600});
+            assert!(lab.report(run, rest).await.0);
+            assert!(get(&lab.pool, run.id).await.unwrap().resource_held);
+            assert!(!seat(&lab, &next, SeatAction::Acquire).await.unwrap());
+        }
+        if run.id == done.id {
+            let pass =
+                json!({"status":"ok","criteria":[{"id":"done","pass":true,"reason":"확인"}]});
+            assert!(lab.report(run, pass).await.0);
+        } else {
+            let outcome = match run.id == died.id {
+                true => Outcome::Errored,
+                false => Outcome::Cancelled,
+            };
+            let end = |open: &mut Open| Ok(open.case.end(run.id, outcome, "끝남")?);
+            change(&lab.pool, &lab.workspaces, run.item_uid, false, ME, end)
+                .await
+                .unwrap();
+        }
+        assert!(!get(&lab.pool, run.id).await.unwrap().resource_held);
+        assert!(seat(&lab, &next, SeatAction::Acquire).await.unwrap());
+        seat(&lab, &next, SeatAction::Release).await.unwrap();
+        let refused = seat(&lab, run, SeatAction::Acquire).await.unwrap_err();
+        assert_eq!(reason(&refused), "run_not_ready");
+    }
+    lab.close().await;
+}
+
 async fn retake(lab: &Lab, id: Uuid) -> Run {
     sqlx::query("UPDATE stage_runs SET check_after = clock_timestamp() WHERE id = $1")
         .bind(id)
@@ -718,10 +863,16 @@ async fn connect_device(lab: &Lab, member: Option<&str>, presser: u64, session_h
     .unwrap() else {
         panic!("fixture pairing was not opened");
     };
-    let claimed = device::claim_dm(&lab.pool, device::PairingFor::Browser, OWNER, &button.hash)
-        .await
-        .unwrap()
-        .unwrap();
+    let claimed = device::claim_dm(
+        &lab.pool,
+        device::PairingFor::Browser,
+        pair.pairing_id,
+        1,
+        &button.hash,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(claimed.pairing_id, pair.pairing_id);
     assert_eq!(
         device::may_press(

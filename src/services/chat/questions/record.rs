@@ -11,10 +11,11 @@ use crate::services::chat::Error;
 use crate::services::chat::a2ui::OPENUI;
 use crate::services::chat::watch::activity::choice_window::{ChoiceWindow, QuestionInput::Text};
 use crate::services::session_host::model::BlockedKind;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use std::time::Duration;
 use uuid::Uuid;
 
 pub(crate) const CHOICE: &str = "session_choice";
@@ -26,6 +27,14 @@ pub(crate) const WRITE: &str = "직접 쓰기";
 pub(crate) const DELIVERY_UNKNOWN: &str =
     "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
 pub(crate) const FIELD: &str = "answer";
+
+pub(crate) const TIMED_OUT: &str = "10분 동안 누르지 않아 거절했어요.";
+
+const PERMISSION_WAIT: TimeDelta = TimeDelta::minutes(10);
+
+const REFUSAL_RETRY: TimeDelta = TimeDelta::minutes(1);
+
+const TIMEOUT: &str = "timeout";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,6 +94,10 @@ pub(crate) struct Card {
     pub(crate) answered_by: Option<String>,
     #[serde(default)]
     pub(crate) ended: Option<Ended>,
+    #[serde(default)]
+    pub(crate) notified: Option<u64>,
+    #[serde(default)]
+    pub(crate) deadline: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,11 +136,38 @@ impl Card {
         }
     }
 
+    pub(crate) fn start_deadline(&mut self) {
+        let permission = matches!(self.question_kind(), Some(("permission", _)));
+        self.deadline = permission.then(|| Utc::now() + PERMISSION_WAIT);
+    }
+
+    pub(crate) fn refusal_due(&self) -> Option<(usize, Duration)> {
+        let deny = |choice: &Answer| *choice == Answer::Deny;
+        let index = self.prompt.choices.iter().position(deny)?;
+        let left = self.deadline?.signed_duration_since(Utc::now());
+        Some((index, left.to_std().unwrap_or_default()))
+    }
+
+    pub(crate) fn time_out(&mut self, index: usize, owner: u64) {
+        self.select(index, owner, Vec::new(), None);
+        self.answered_by = Some(TIMEOUT.into());
+    }
+
+    pub(crate) fn timed_out(&self) -> bool {
+        self.answered_by.as_deref() == Some(TIMEOUT)
+    }
+
     pub(crate) fn reopen(&mut self) {
+        if self.deadline.is_some() && !self.timed_out() {
+            self.start_deadline();
+        }
         (self.state, self.picked, self.answered_by) = (State::Open, None, None);
     }
 
     pub(crate) fn refused(&mut self, live: bool) {
+        if self.timed_out() {
+            self.deadline = Some(Utc::now() + REFUSAL_RETRY);
+        }
         self.reopen();
         self.revision += 1;
         self.permission_window = None;
@@ -156,6 +196,7 @@ impl Card {
             .and_then(|(index, _)| self.prompt.choices.get(index))
         {
             Some(Answer::AllowOnce) => "allow_once".to_owned(),
+            Some(Answer::Deny) if self.timed_out() => "deny_timeout".to_owned(),
             Some(Answer::Deny) => "deny".to_owned(),
             Some(Answer::Trust) => "trust".to_owned(),
             Some(Answer::Option(number, _)) => format!("option_{number}"),
