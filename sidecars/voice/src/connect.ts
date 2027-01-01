@@ -469,7 +469,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (choice !== 'other' && choice !== 'classify') return { key, choice, asking } as const
     if (!scene.opening && murmur(turn.text) && !scene.assistant_asked && (scene.speaking || !scene.waiting_decision)) return { key }
     if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
-    const seen = observed ?? { foreground: observeWork(turn.text), grave: consequential(scope, turn, io, signal) }
+    const seen = observed ?? { foreground: observeWork(turn.text), grave: consequential(scope, turn, io, signal, called(turn.text, agents).length === 1) }
     const result = await classify(scope, turn, io, scene, signal, action => namedRequest(turn.text, agents, action))
     if (choice === 'classify' && result?.intent === 'chat' && result.uncertain !== 'stop' && result.uncertain !== 'stop_speaking')
       return { key, choice: 'retry', asking } as const

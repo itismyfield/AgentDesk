@@ -172,13 +172,26 @@ export function namesOf(agent: Agent) {
   return [agent.name_ko, agent.name, agent.id, ...aliases].filter((s): s is string => !!s)
 }
 
+function addressPattern(spoken: string) {
+  const name = String.raw`${spoken}\s*(?:님|씨)?`
+  const end = String.raw`(?:\s*(?:줘|줄래|주세요))?[\s.!?？]*$`
+  const order = String.raw`[^.!?？]*라고\s*(?:해|전해)${end}`
+  const recipient = String.raw`${name}(?:한테|에게|께)`
+  return new RegExp([
+    String.raw`^\s*${spoken}(?:님|씨|야|아)?\s*[.,!?]`,
+    String.raw`${name}(?:더러\s*|보고\s+)${order}`,
+    String.raw`${recipient}(?:${order}|[^.!?？]*(?:맡겨|물어봐|시켜)${end})`,
+    String.raw`^\s*${recipient}\s+[^.!?？]*[가-힣][아어해]\s*(?:줘|줄래|주세요)[\s.!?？]*$`,
+    String.raw`${name}\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\p{L}\p{N}])`,
+  ].join('|'), 'u')
+}
+
 export function called(text: string, agents: Agent[], answering = false) {
   if (answering && declined.test(text)) return []
   const heard = text.normalize('NFKC').toLowerCase()
   const hits = agents.flatMap(agent => namesOf(agent).flatMap(name => {
     const key = letters(name), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
-    const address = answering ? recipientPattern(spoken)
-      : new RegExp(`${spoken}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?!서)|\\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\\p{L}\\p{N}]))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'u')
+    const address = answering ? recipientPattern(spoken) : addressPattern(spoken)
     return (key.length > 1 || key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name)) && address.test(heard) ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))

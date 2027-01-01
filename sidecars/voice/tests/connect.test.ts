@@ -386,8 +386,10 @@ test('voice_joining_and_a_later_arrival_say_nothing_aloud', async t => {
 
 test('voice_grave_request_goes_to_a_decision_post_and_is_not_handed_over', async t => {
   for (const [effect, answer, text] of [['delete', 'work', '지난달 회의록 문서 삭제해'], ['pay', 'work', '장바구니에 담아 둔 키보드 결제해 줘'],
-    ['send', 'research', '써 둔 답장 그대로 발송해 줘'], ['publish', 'work', '오비서한테 그 저장소 공개로 바꾸라고 해 줘']] as const) await t.test(effect, async child => {
+    ['send', 'research', '써 둔 답장 그대로 발송해 줘'],
+    ['send', 'work', '물결한테 거래처로 견적서를 보내라고 해'], ['publish', 'work', '오비서한테 그 저장소 공개로 바꾸라고 해 줘']] as const) await t.test(effect, async child => {
     const f = await room(child)
+    f.state.agents[1].peer_keywords = ['호칭:물결']
     Object.assign(f.state, { effect, answer })
     await f.say(text)
     await f.drain()
@@ -2808,4 +2810,23 @@ test('voice_vague_recipient_retries_once_and_only_sends_the_selected_request', a
   await f.say('archive')
   await f.drain()
   assert.equal(f.state.handoffs.length, 2)
+})
+
+test('voice_distinguishes_delegation_from_a_letter_recipient_and_viewing', async t => {
+  for (const [text, to] of [
+    ['드라마 연출한테 보낼 편지 초안을 써 줘', 'agent'],
+    ['현황판 보고 숫자가 맞는지 조사해 줘', 'agent'],
+    ['연출한테 일정표 초안 맡겨 줘', 'helper'],
+    ['물결보고 조사하라고 해', 'archive'],
+    ['현황판한테 물어봐 줘', 'archive'],
+    ['현황판 보고 연출한테 조사 맡겨 줘', 'helper'],
+  ]) await t.test(text, async child => {
+    const f = await room(child)
+    f.state.agents[1].peer_keywords = ['호칭:연출']
+    f.state.agents[2].peer_keywords = ['호칭:현황판', '호칭:물결']
+    f.state.answer = 'work'
+    await f.say(text)
+    await f.drain()
+    assert.deepEqual(f.state.handoffs.map(h => h.to), [to])
+  })
 })
