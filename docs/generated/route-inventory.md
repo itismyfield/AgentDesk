@@ -12,12 +12,12 @@
 | `POST` | `/api/agents` | `agents_crud::create_agent` | `src/server/routes/agents_crud.rs:329` | `src/server/routes/domains/agents.rs:14` |
 | `GET` | `/api/agents/diag/{identifier}` | `agents::agent_diag` | `src/server/routes/agents.rs:60` | `src/server/routes/domains/agents.rs:19` |
 | `POST` | `/api/agents/setup` | `agents_setup::setup_agent` | `src/server/routes/agents_setup.rs:205` | `src/server/routes/domains/agents.rs:18` |
-| `DELETE` | `/api/agents/{id}` | `agents_crud::delete_agent` | `src/server/routes/agents_crud.rs:535` | `src/server/routes/domains/agents.rs:20` |
+| `DELETE` | `/api/agents/{id}` | `agents_crud::delete_agent` | `src/server/routes/agents_crud.rs:551` | `src/server/routes/domains/agents.rs:20` |
 | `GET` | `/api/agents/{id}` | `agents_crud::get_agent` | `src/server/routes/agents_crud.rs:293` | `src/server/routes/domains/agents.rs:20` |
-| `PATCH` | `/api/agents/{id}` | `agents_crud::update_agent` | `src/server/routes/agents_crud.rs:378` | `src/server/routes/domains/agents.rs:20` |
+| `PATCH` | `/api/agents/{id}` | `agents_crud::update_agent` | `src/server/routes/agents_crud.rs:390` | `src/server/routes/domains/agents.rs:20` |
 | `GET` | `/api/agents/{id}/anchors` | `prompt_audit::anchors` | `src/server/routes/prompt_audit.rs:116` | `src/server/routes/domains/runtime.rs:156` |
 | `GET` | `/api/agents/{id}/dispatched-sessions` | `agents::agent_dispatched_sessions` | `src/server/routes/agents.rs:156` | `src/server/routes/domains/runtime.rs:125` |
-| `POST` | `/api/agents/{id}/duplicate` | `agents_crud::duplicate_agent` | `src/server/routes/agents_crud.rs:467` | `src/server/routes/domains/agents.rs:34` |
+| `POST` | `/api/agents/{id}/duplicate` | `agents_crud::duplicate_agent` | `src/server/routes/agents_crud.rs:479` | `src/server/routes/domains/agents.rs:34` |
 | `GET` | `/api/agents/{id}/execution-node` | `execution_requirements::get_node` | `src/server/routes/execution_requirements.rs:27` | `src/server/routes/domains/agents.rs:30` |
 | `PUT` | `/api/agents/{id}/execution-node` | `execution_requirements::put_node` | `src/server/routes/execution_requirements.rs:44` | `src/server/routes/domains/agents.rs:30` |
 | `POST` | `/api/agents/{id}/handoff` | `agents::agent_handoff` | `src/server/routes/agents.rs:509` | `src/server/routes/domains/agents.rs:36` |
@@ -206,7 +206,7 @@
 | `POST` | `/api/routines/{id}/resume` | `routines::resume_routine` | `src/server/routes/routines/handlers.rs:185` | `src/server/routes/domains/ops.rs:43` |
 | `POST` | `/api/routines/{id}/run-now` | `routines::run_routine_now` | `src/server/routes/routines/handlers.rs:352` | `src/server/routes/domains/ops.rs:45` |
 | `GET` | `/api/routines/{id}/runs` | `routines::list_routine_runs` | `src/server/routes/routines/handlers.rs:95` | `src/server/routes/domains/ops.rs:41` |
-| `GET` | `/api/sessions` | `agents_crud::list_sessions` | `src/server/routes/agents_crud.rs:558` | `src/server/routes/domains/runtime.rs:157` |
+| `GET` | `/api/sessions` | `agents_crud::list_sessions` | `src/server/routes/agents_crud.rs:574` | `src/server/routes/domains/runtime.rs:157` |
 | `GET` | `/api/sessions/adopt-external` | `super::super::session_termination::list` | `src/server/routes/session_termination.rs:164` | `src/server/routes/domains/runtime.rs:363` |
 | `POST` | `/api/sessions/adopt-external` | `super::super::session_termination::adopt` | `src/server/routes/session_termination.rs:142` | `src/server/routes/domains/runtime.rs:363` |
 | `DELETE` | `/api/sessions/adopt-external/{thread_id}` | `super::super::session_termination::unbind` | `src/server/routes/session_termination.rs:180` | `src/server/routes/domains/runtime.rs:368` |
