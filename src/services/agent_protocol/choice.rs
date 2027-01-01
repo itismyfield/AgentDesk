@@ -57,13 +57,10 @@ pub fn stop_pending(nonce: &str, at: DateTime<Utc>, agent: Option<&Value>) -> bo
 }
 
 pub(crate) fn permission_call(nonce: &str, payload: &Value) -> String {
-    let call = [
-        &Value::from(nonce),
-        &payload["agent_id"],
-        &payload["tool_name"],
-        &payload["tool_input"],
-    ];
-    blake3::hash(serde_json::json!(call).to_string().as_bytes()).to_string()
+    let nonce = Value::from(nonce);
+    let parts = ["agent_id", "tool_name", "tool_input"].map(|key| &payload[key]);
+    let call: Value = std::iter::once(&nonce).chain(parts).cloned().collect();
+    blake3::hash(call.to_string().as_bytes()).to_string()
 }
 
 pub(crate) fn expire_pending(nonce: &str, payload: &Value, at: DateTime<Utc>) {
