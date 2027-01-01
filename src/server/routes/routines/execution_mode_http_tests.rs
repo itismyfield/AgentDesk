@@ -3493,7 +3493,8 @@ async fn routine_display_patch_survives_router_reload_pg() {
     drop(app);
     let app = conditional_router(conditional_state(pool.clone(), scripts.path()));
     for value in [
-        json!("English"),
+        json!("Every hour, read the news."),
+        json!(" "),
         json!(42),
         json!("첫\n줄"),
         json!("새 기본 설명"),
@@ -3513,7 +3514,7 @@ async fn routine_display_patch_survives_router_reload_pg() {
         assert_eq!(row["is_test"], true);
         assert_eq!(
             row["script_description"],
-            if value == "새 기본 설명" {
+            if value == "새 기본 설명" || value == "Every hour, read the news." {
                 value
             } else {
                 Value::Null

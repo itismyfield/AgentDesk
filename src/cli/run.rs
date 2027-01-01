@@ -33,14 +33,12 @@ fn routine_body(
             None => ask(flag, prompt)?,
         };
         let value = value.trim();
-        if value.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
-            || !value.chars().any(|ch| ('가'..='힣').contains(&ch))
-        {
-            return Err(format!("{flag} 값을 한국어 한 줄로 입력해 주세요."));
+        if value.contains(['\r', '\n', '\u{2028}', '\u{2029}']) || value.is_empty() {
+            return Err(format!("{flag} 값을 한 줄로 입력해 주세요."));
         }
         Ok(value.to_owned())
     };
-    let name = line("--name", "한국어 이름", name)?;
+    let name = line("--name", "이름", name)?;
     let description = line("--description", "언제 무엇을 해 주나요?", description)?;
     Ok(serde_json::json!({
         "name": name,
@@ -531,7 +529,7 @@ mod exit_json_tests {
     }
 
     #[test]
-    fn routine_add_requests_missing_korean_fields_before_post() {
+    fn routine_add_accepts_any_language_and_rejects_blank_or_multiline_fields() {
         let add = || RoutineAction::Add {
             script_ref: "watch.js".into(),
             schedule: None,
@@ -550,18 +548,31 @@ mod exit_json_tests {
                 .unwrap_err()
                 .contains("--name")
         );
-        assert!(routine_body(add(), |_, _| Ok("internal".into())).is_err());
+        for rejected in ["  ", "first\nsecond"] {
+            for rejected_flag in ["--name", "--description"] {
+                let error = routine_body(add(), |flag, _| {
+                    Ok(if flag == rejected_flag {
+                        rejected
+                    } else {
+                        "Water"
+                    }
+                    .into())
+                })
+                .unwrap_err();
+                assert!(error.contains(rejected_flag), "{error}");
+            }
+        }
         let body = routine_body(add(), |flag, _| {
             Ok(if flag == "--name" {
-                " 확인 "
+                " Water reminder "
             } else {
-                "실행할 때 새 글을 확인해요."
+                "Remind me to drink water every hour."
             }
             .into())
         })
         .unwrap();
-        assert_eq!(body["name"], "확인");
-        assert_eq!(body["description"], "실행할 때 새 글을 확인해요.");
+        assert_eq!(body["name"], "Water reminder");
+        assert_eq!(body["description"], "Remind me to drink water every hour.");
         assert_eq!(body["is_test"], true);
         assert_eq!(body["requester_channel_id"], "123");
     }

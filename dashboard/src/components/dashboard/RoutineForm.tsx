@@ -19,6 +19,7 @@ const field = "mt-1 block min-h-11 w-full min-w-0 rounded-[var(--r-sm)] border b
 
 export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) {
   const m = (ko: string, en: string) => t({ ko, en, ja: en, zh: en });
+  const fitsLanguage = (text: string) => language !== "ko" || /[가-힣]/.test(text);
   const id = useId();
   const nameId = `${id}-name`;
   const descriptionId = `${id}-description`;
@@ -31,7 +32,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
   const scheduleId = `${id}-schedule`;
   const scheduleHintId = `${id}-schedule-hint`;
   const isTestId = `${id}-is-test`;
-  const hasScriptDescription = Boolean(routine?.script_description);
+  const hasScriptDescription = Boolean(routine?.script_description && fitsLanguage(routine.script_description));
   const agents = useWorkspaceAgents();
   const [initial] = useState(() => ({
     name: routine ? storedRoutineName(routine) : "",
@@ -50,13 +51,13 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     const data = new FormData(event.currentTarget);
     const text = (key: string) => String(data.get(key) ?? "").trim();
     const name = text("name"), description = text("description"), is_test = data.has("is_test"), execution_mode = text("execution_mode");
-    if ((!routine || name !== initial.name) && !/[가-힣]/.test(name)) {
-      setError(m("이름을 한국어로 입력해 주세요.", "Enter a Korean name."));
+    if ((!routine || name !== initial.name) && (!name || !fitsLanguage(name))) {
+      setError(m("이름을 한국어로 입력해 주세요.", "Enter a name."));
       return;
     }
     const checkDescription = !routine || (description !== "" && description !== initial.description);
-    if (checkDescription && (!/[가-힣]/.test(description) || /[\r\n\u2028\u2029]/.test(description))) {
-      setError(m("언제 무엇을 해 주는지 한국어 한 줄로 입력해 주세요.", "Describe what happens and when in Korean."));
+    if (checkDescription && (!description || !fitsLanguage(description) || /[\r\n\u2028\u2029]/.test(description))) {
+      setError(m("언제 무엇을 해 주는지 한국어 한 줄로 입력해 주세요.", "Describe what happens and when in one line."));
       return;
     }
     const chosenAi = {
@@ -93,11 +94,11 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     <form onSubmit={save} className="min-w-0 text-sm text-[var(--fg)]">
       <fieldset disabled={saving} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
         <div>
-          <label htmlFor={nameId} className="block">{m("한국어 이름", "Korean name")}</label>
+          <label htmlFor={nameId} className="block">{m("한국어 이름", "Name")}</label>
           <input id={nameId} className={field} name="name" defaultValue={initial.name} required={!routine} />
         </div>
         <div>
-          <label htmlFor={descriptionId} className="block">{m("언제 무엇을 해 주나요?", "What happens and when? (Korean)")}</label>
+          <label htmlFor={descriptionId} className="block">{m("언제 무엇을 해 주나요?", "What happens and when?")}</label>
           <textarea
             id={descriptionId}
             rows={3}
@@ -105,7 +106,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
             name="description"
             defaultValue={initial.description}
             required={!routine}
-            placeholder="매일 아침 9시에 새 용어 세 개와 뜻을 기록해요."
+            placeholder={m("매일 아침 9시에 새 용어 세 개와 뜻을 기록해요.", "Every morning at 9, record three new terms and their meanings.")}
             aria-describedby={hasScriptDescription ? descriptionHintId : undefined}
           />
         </div>

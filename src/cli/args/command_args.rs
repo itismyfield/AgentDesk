@@ -194,7 +194,7 @@ pub(crate) struct DiscordSendcardArgs {
 #[derive(Subcommand)]
 pub(crate) enum RoutineAction {
     #[command(
-        about = "한국어 이름과 한 줄 설명으로 루틴 등록",
+        about = "이름과 한 줄 설명으로 루틴 등록",
         after_help = "예) agentdesk routine add --script-ref terms.js --schedule '0 9 * * *' --execution-mode script --name '용어 정리' --description '매일 아침 9시에 새 용어 세 개와 뜻을 기록해요.'
 내장 감시는 처음 등록한 이름을 지시문으로 사용합니다."
     )]
@@ -218,9 +218,9 @@ pub(crate) enum RoutineAction {
         model: Option<String>,
         #[arg(long, requires = "provider", value_parser = ["하", "중", "상", "극상"], help = "auto일 때 작업 난이도")]
         difficulty: Option<String>,
-        #[arg(long, help = "한국어 이름")]
+        #[arg(long, help = "이름")]
         name: Option<String>,
-        #[arg(long, help = "언제 무엇을 해 주는지 한국어 한 줄로 입력하세요")]
+        #[arg(long, help = "언제 무엇을 해 주는지 한 줄로 입력하세요")]
         description: Option<String>,
         #[arg(long, help = "시험용 루틴으로 등록합니다")]
         test: bool,

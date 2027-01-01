@@ -94,9 +94,11 @@ async fn call_queued_inputs(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
+async fn waiting_inputs_are_read_and_cancelled_on_the_owner_node_pg() {
     use crate::domain::ids::{ChannelId, MessageId};
-    use crate::services::chat::status::register_inject_runtime;
+    use crate::services::chat::status::{
+        register_inject_runtime, register_inject_runtime_for_provider,
+    };
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -104,54 +106,144 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     let channel = ChannelId::new(7_849_847);
     let message = MessageId::new(1_000_000_000_000_849_747);
     sqlx::query(
-        "INSERT INTO sessions (session_key, status, channel_id, instance_id, last_heartbeat)
-                 VALUES ('queued-input-owner', 'turn_active', $1, 'holder-b', NOW())",
+        "INSERT INTO sessions (session_key, status, provider, channel_id, thread_channel_id, instance_id, last_heartbeat)
+                 VALUES ('queued-input-owner', 'turn_active', 'claude', '7849846', $1, 'holder-b', NOW())",
     )
     .bind(channel.get().to_string())
     .execute(&pool)
     .await
     .unwrap();
     let owner = Arc::new(crate::services::chat::outbound::registry::new_registry());
-    let shared = register_inject_runtime(&owner, &[channel.get()], Some(pool.clone())).await;
-    let pending = serde_json::from_value(serde_json::json!({
-        "author_id": 7, "message_id": message.get(), "source_message_ids": [message.get()],
-        "channel_id": channel.get(), "queued_generation": 5, "text": "remote input"
-    }))
-    .unwrap();
-    let queued = pending_queue_item_to_intervention(
-        pending,
-        std::time::SystemTime::now(),
-        std::time::Instant::now(),
-    );
-    let mailbox = shared.mailbox(channel);
-    let persistence = adk_chat::services::chat::queue_dispatch::persistence_context(
-        &shared,
-        &crate::domain::provider::ProviderKind::Claude,
-        channel,
-    );
-    crate::services::turn_orchestrator::test_support::admit_v2_fixture(
-        &mailbox,
-        channel,
-        queued,
-        &persistence,
+    let admit = async |shared: &crate::services::chat::SharedData, id: u64| {
+        let pending = serde_json::from_value(serde_json::json!({
+            "author_id": 7, "message_id": id, "source_message_ids": [id],
+            "channel_id": channel.get(), "queued_generation": 5, "text": "remote input"
+        }))
+        .unwrap();
+        let queued = pending_queue_item_to_intervention(
+            pending,
+            std::time::SystemTime::now(),
+            std::time::Instant::now(),
+        );
+        let mailbox = shared.mailbox(channel);
+        let persistence = adk_chat::services::chat::queue_dispatch::persistence_context(
+            shared,
+            &shared.provider,
+            channel,
+        );
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &mailbox,
+            channel,
+            queued,
+            &persistence,
+        )
+        .await
+        .unwrap();
+        mailbox
+    };
+    let channels = [channel.get()];
+    let claude = register_inject_runtime(&owner, &channels, Some(pool.clone())).await;
+    let codex = register_inject_runtime_for_provider(
+        &owner,
+        &channels,
+        Some(pool.clone()),
+        crate::domain::provider::ProviderKind::Codex,
     )
+    .await;
+    let mailbox = admit(&claude, message.get()).await;
+    let other_provider = admit(&codex, message.get() + 1).await;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _loopback =
+        crate::services::session_forwarding::loopback_seam::allow_loopback_for_test(address);
+    let url = format!("http://{address}");
+    let mut config = crate::config::Config::default();
+    config.cluster.nodes.insert(
+        "holder-b".into(),
+        crate::config::ClusterNodeConfig {
+            trusted_forward_origin: Some(url.clone()),
+            allow_private_forwarding: true,
+            allow_insecure_http_forwarding: true,
+            ..Default::default()
+        },
+    );
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at)
+         VALUES ('holder-b', 'online', $1, NOW())",
+    )
+    .bind(serde_json::json!({"session_forwarding": true,
+        "agentdesk_api": {"base_url": url, "session_forwarding": true}}))
+    .execute(&pool)
     .await
     .unwrap();
-
+    let holder = app_with(config.clone(), Some(pool.clone()), Some(owner), "holder-b");
+    let peer = Router::new().nest("/api", holder);
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            peer.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
     let other = app_with(
-        crate::config::Config::default(),
+        config,
         Some(pool.clone()),
         Some(Arc::new(
             crate::services::chat::outbound::registry::new_registry(),
         )),
         "holder-a",
     );
-    let path = format!("/channels/{}/queued-inputs/cancel", channel.get());
+    let list = format!("/channels/{}/queued-inputs", channel.get());
+    let cancel = format!("{list}/cancel");
     let request = serde_json::json!({"message_id": message.get().to_string()});
-    let (status, body) = call_queued_inputs(&other, "POST", &path, Some(request)).await;
-    assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
+
+    let (status, body) = call_queued_inputs(&other, "GET", &list, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["count"], 1, "{body}");
+
+    let forwarded = [
+        ("x-agentdesk-forwarded-by", "holder-c"),
+        ("x-agentdesk-session-owner", "holder-a"),
+    ];
+    let (status, body) = post(&other, &cancel, &forwarded, &request.to_string()).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["owner_instance_id"], "holder-b", "{body}");
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
+
+    let (status, body) = call_queued_inputs(&other, "POST", &cancel, Some(request.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "cancelled", "{body}");
+    assert_eq!(
+        body["removed"][0]["message_id"],
+        message.get().to_string(),
+        "{body}"
+    );
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 0);
+
+    admit(&claude, message.get() + 2).await;
+    let (status, body) = call_queued_inputs(&other, "POST", &cancel, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["removed_count"], 1, "{body}");
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 0);
+    assert_eq!(other_provider.snapshot().await.queue_depth(), 1);
+
+    sqlx::query(
+        "UPDATE worker_nodes SET status='offline', last_heartbeat_at=NOW()-INTERVAL '1 day'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (method, path, body) in [("GET", &list, None), ("POST", &cancel, Some(request))] {
+        let (status, body) = call_queued_inputs(&other, method, path, body).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["code"], "worker_node_stale", "{body}");
+        assert!(
+            body["count"].is_null() && body["outcome"].is_null(),
+            "{body}"
+        );
+    }
+    server.abort();
     pool.close().await;
     db.drop().await;
 }
