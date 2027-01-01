@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::ids::ChannelId;
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
@@ -30,7 +30,7 @@ pub enum MailboxExecution {
 #[derive(Debug, Serialize)]
 pub(super) struct MailboxHealthSnapshot {
     pub(super) provider: String,
-    pub(super) channel_id: u64,
+    pub(super) channel_id: ChannelId,
     pub(super) execution: MailboxExecution,
     pub(super) has_cancel_token: bool,
     pub(super) queue_depth: usize,
@@ -39,8 +39,8 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) front_wait: Option<crate::services::chat::queue::input_owner::hold_once::FrontWait>,
     pub(super) queue_holds_input: Option<bool>,
     pub(super) recovery_started: bool,
-    pub(super) active_request_owner: Option<u64>,
-    pub(super) active_user_message_id: Option<u64>,
+    pub(super) active_request_owner: Option<UserId>,
+    pub(super) active_user_message_id: Option<MessageId>,
     pub(super) agent_turn_status: &'static str,
     pub(super) watcher_attached: bool,
     pub(super) frontier_provenance: FrontierProvenanceReport,

@@ -44,7 +44,10 @@ fn health_unknown_reasons_follow_publication_and_recovery() {
         let detail = health_body("/health/detail", Some(registry.clone())).await;
         let expected = "turn_presence_unknown:claude:~:binding_unreadable:none:1:61";
         assert_eq!(unknown_reasons(&detail), vec![expected]);
-        assert_eq!(detail["turn_presence_unknown"][0]["channel_id"], CHANNEL);
+        assert_eq!(
+            detail["turn_presence_unknown"][0]["channel_id"],
+            CHANNEL.to_string()
+        );
         assert_eq!(detail["turn_presence_unknown"][0]["elapsed_secs"], 61);
         assert_eq!(
             detail["turn_presence_unknown"][0]["reason"],
