@@ -21,7 +21,8 @@ use crate::services::agy_acp::{
     turn_outcome::{INLINE_MEDIA, PromptBaseline, TurnFailure, prompt_failure},
     wire::{self, SessionUpdate},
 };
-use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease, survey};
+use crate::services::tui_o::store::StoreError;
+use crate::services::tui_o::store::agy_delivery::{TranscriptSource, TurnKey, TurnLease, survey};
 
 const REFUSAL: &str = "\n권한을 확인할 수 없어 요청을 거절했어요.\n";
 
@@ -160,6 +161,16 @@ pub enum RecordedTerminal {
     Exited,
 }
 
+pub fn transcript_start(source: &TranscriptSource) -> Option<chrono::DateTime<chrono::Utc>> {
+    source
+        .started_at
+        .parse()
+        .ok()
+        .or_else(|| crate::services::turn_summary_line::quota::legacy_started(&source.started_at))
+}
+
+pub type AnswerTimes = (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>);
+
 pub struct RecordedPrompt {
     eligible: bool,
     rpc_error: Option<rpc::RpcError>,
@@ -183,6 +194,7 @@ pub struct RecordedPrompt {
     pub unproven: BTreeMap<u64, String>,
     pub declined: BTreeMap<u64, String>,
     pub accepted_ms: Option<i64>,
+    launched_ms: Option<i64>,
     pub parent_action: Option<String>,
     pub unconfirmed: bool,
     explicit_stop: Option<bool>,
@@ -195,6 +207,39 @@ pub struct RecordedPrompt {
 }
 
 impl RecordedPrompt {
+    pub fn background(&self) -> bool {
+        self.key.is_autonomous(self.execution_nonce) && self.output.screen_inputs.is_empty()
+    }
+
+    pub fn closing(
+        &self,
+        root: &Path,
+        own: Option<TranscriptSource>,
+    ) -> Result<(Option<AnswerTimes>, bool, Option<TranscriptSource>), StoreError> {
+        let sent = own.as_ref().and_then(transcript_start);
+        let dated = sent.is_some() || self.key.is_autonomous(self.execution_nonce);
+        let started = self
+            .launched_ms
+            .or(self.accepted_ms)
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .or(sent);
+        let ended = self
+            .terminal_at
+            .or_else(|| sent.map(|_| chrono::Utc::now()));
+        let times = started.zip(ended).filter(|(start, end)| start <= end);
+        let parent = self.parent_action.as_ref();
+        let source = match own {
+            None => survey(root, self.key.destination.get())?
+                .into_iter()
+                .filter(|state| parent.is_none_or(|id| *id == prompt_action(state.lease().key)))
+                .filter_map(|state| state.live)
+                .filter(|live| live.execution_nonce == self.execution_nonce)
+                .find_map(|live| live.transcript),
+            own => own,
+        };
+        Ok((times, dated, source))
+    }
+
     pub fn permission_timeout(&self) -> bool {
         self.permission_timeout
             && !self.explicit_stop.unwrap_or(self.permission_denied)
@@ -258,6 +303,7 @@ impl RecordedPrompt {
             unproven: BTreeMap::new(),
             declined: BTreeMap::new(),
             accepted_ms: None,
+            launched_ms: None,
             parent_action: None,
             unconfirmed: false,
             explicit_stop: None,
@@ -543,6 +589,12 @@ impl PromptReader {
                         )
                     };
                     reader.prefix.replay_before(entry.span.start, |earlier| {
+                        if let Record::Accepted { epoch: of, action } = &earlier.record
+                            && of == epoch
+                            && action.direction == Direction::Request
+                        {
+                            prompt.launched_ms = prompt.launched_ms.or(earlier.observed_ms);
+                        }
                         fold.observe(&mut prompt, &earlier)
                     })?;
                     prompt.output.dialect = fold.session.turn.dialect;
@@ -1271,7 +1323,7 @@ impl Segments {
                             .filter(|_| wire::starts_compaction(update))
                             .map(str::to_owned);
                         if let Some(segment) = &mut self.current {
-                            segment.compact = self.compaction.is_some();
+                            segment.followup = self.compaction.is_some();
                         }
                     }
                     over = match dialect.turn_task(update) {
