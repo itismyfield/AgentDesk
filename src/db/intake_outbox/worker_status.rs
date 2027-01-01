@@ -308,6 +308,23 @@ async fn update_status(
             .push_bind(age)
             .push("::BIGINT * INTERVAL '1 second')");
     }
+    if matches!(
+        change,
+        Change::Done | Change::FailedPre | Change::FailedPost
+    ) && let Ok(channel) = row.channel_id.parse::<u64>()
+    {
+        sql.push(
+            " RETURNING io.routing_receipt_id IS NOT NULL AND EXISTS(
+            SELECT 1 FROM kv_meta WHERE setting_name='channel_ai' AND scope_key=io.channel_id
+            AND (CASE WHEN setting_name='channel_ai' THEN value::jsonb END)->>'previous'=io.provider
+        )",
+        );
+        let changed: Option<bool> = sql.build_query_scalar().fetch_optional(&mut **tx).await?;
+        if changed == Some(true) {
+            crate::db::agents::wake_switch_receiver(&mut **tx, channel).await?;
+        }
+        return Ok(changed.is_some());
+    }
     Ok(sql.build().execute(&mut **tx).await?.rows_affected() == 1)
 }
 
