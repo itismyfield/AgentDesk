@@ -56,6 +56,12 @@ impl ClaudeKind {
     }
 }
 
+fn unanswered_notice(raw: &Value) -> bool {
+    raw["type"] == "user"
+        && raw["origin"]["kind"] == "task-notification"
+        && raw["queueTranscriptOnly"] == true
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ClaudeRecord<'a> {
     pub(crate) raw: &'a Value,
@@ -72,7 +78,11 @@ impl<'a> ClaudeRecord<'a> {
         let message = &raw["message"];
         Self {
             raw,
-            kind: ClaudeKind::classify(raw["type"].as_str(), raw["subtype"].as_str()),
+            kind: if unanswered_notice(raw) {
+                ClaudeKind::Metadata
+            } else {
+                ClaudeKind::classify(raw["type"].as_str(), raw["subtype"].as_str())
+            },
             message,
             content: &message["content"],
             meta: raw["isMeta"] == true,
