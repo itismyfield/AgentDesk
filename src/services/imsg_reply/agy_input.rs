@@ -87,6 +87,14 @@ pub fn ready(
     selected(provider, destination, logical_channel)?.ready
 }
 
+pub fn input_source(source: &str, origin: &str) -> Option<ImessageSource> {
+    if source == "a2ui_card" {
+        ImessageSource::from_card(origin)
+    } else {
+        ImessageSource::from_guid(origin)
+    }
+}
+
 pub fn request_hash(input: &AdmissionInput<'_>, logical_channel: u64) -> String {
     format!(
         "{HASH_PREFIX}{logical_channel}:{}",
@@ -218,7 +226,7 @@ pub(crate) async fn reject(
     } else if origin.starts_with("handoff:") {
         "넘겨받기 완료를 전달하지 못했습니다. 이 채널에 이어서 진행해 달라고 보내 주세요."
     } else {
-        "아이메시지를 전달하지 못했습니다. 같은 내용을 새 메시지로 보내 주세요."
+        "글을 전달하지 못했습니다. 같은 내용을 새 메시지로 보내 주세요."
     };
     enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
         tx,
@@ -240,33 +248,22 @@ pub fn restore_bound(
     row: &Obligation,
     provider: &ProviderKind,
     (channel, message): (u64, u64),
-    author: u64,
+    (author, source): (u64, &str),
     text: &str,
 ) -> Result<ClaimedInput, RestoreError> {
     let mismatch = || RestoreError::Mismatch(row.origin_id.clone());
     let parent = split_hash(&row.request_hash).0.ok_or_else(mismatch)?;
-    let card = ImessageSource::from_card(&row.origin_id).filter(|_| row.source == "external");
-    let mut input = AdmissionInput {
+    let input = AdmissionInput {
         origin_id: &row.origin_id,
         agent_id: &row.agent_id,
         provider: provider.as_str(),
         channel_id: channel,
         author_id: author,
-        source: if card.is_some() {
-            "a2ui_card"
-        } else {
-            "imessage"
-        },
+        source,
         text,
     };
-    if row.source == "external"
-        && row.origin_id.starts_with("handoff:")
-        && row.request_hash != request_hash(&input, parent)
-    {
-        input.source = "handoff";
-    }
     let bound = match row.request_hash.split_once('|') {
-        Some((_, queued)) => card.is_some() && queued == admission::request_hash(&input),
+        Some((_, queued)) => source == "a2ui_card" && queued == admission::request_hash(&input),
         None => row.request_hash == request_hash(&input, parent),
     };
     if Some(row.person_id) != i64::try_from(author).ok()
@@ -276,9 +273,7 @@ pub fn restore_bound(
     {
         return Err(mismatch());
     }
-    let source = card
-        .or_else(|| ImessageSource::from_guid(&row.origin_id))
-        .ok_or_else(mismatch)?;
+    let source = input_source(source, &row.origin_id).ok_or_else(mismatch)?;
     let selection = lookup(provider, channel, parent)
         .map_err(RestoreError::Retry)?
         .ok_or_else(mismatch)?

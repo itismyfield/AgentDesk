@@ -2,15 +2,25 @@ use crate::services::chat::ids;
 
 use poise::CreateReply;
 
-use super::super::{Error, check_auth, formatting::Context};
+use super::super::models::settings::save_auto_model_mode;
+use super::super::{Error, check_auth, formatting::Context, formatting::text_reply};
 use super::config::{
     build_model_picker_components_from_snapshot, build_model_picker_embed_from_snapshot,
     effective_model_snapshot, model_picker_auto_mode, remember_model_picker_pending,
 };
 
+#[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
+enum ModelMode {
+    #[name = "auto"]
+    Auto,
+}
+
 #[doc = "이 채널에서 쓸 모델을 골라요"]
 #[poise::command(slash_command, rename = "model")]
-pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(), Error> {
+pub(in crate::services::chat) async fn cmd_model(
+    ctx: Context<'_>,
+    #[description = "auto면 바로 오토로 바꿔요 (비우면 고르는 카드)"] mode: Option<ModelMode>,
+) -> Result<(), Error> {
     let user_id = ids::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
@@ -18,6 +28,15 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
     }
 
     let channel_id = ids::channel_id(ctx.channel_id());
+    if let Some(ModelMode::Auto) = mode {
+        ctx.defer().await?;
+        log_command_received!(channel_id.get(), user_name, "/model auto");
+        let answer = save_auto_model_mode(ctx.data(), channel_id, user_id, user_name)
+            .await
+            .unwrap_or_else(|error| error.to_string());
+        text_reply::say(ctx, answer).await?;
+        return Ok(());
+    }
     let selected = ctx
         .data()
         .selected_for_command(channel_id, user_id, user_name)
@@ -45,7 +64,7 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
         override_model.as_deref(),
         (!can_switch).then_some("모델을 선택한 뒤 저장하세요."),
         can_switch,
-        auto_mode,
+        &auto_mode,
     );
     let components = build_model_picker_components_from_snapshot(
         snapshot,
