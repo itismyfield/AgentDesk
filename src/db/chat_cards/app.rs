@@ -37,6 +37,21 @@ pub struct AppCard {
     pub answerable_until: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub after_turn_id: Option<String>,
+    #[sqlx(skip)]
+    pub tool_question: bool,
+}
+
+impl AppCard {
+    pub fn listed(&self) -> Listed {
+        Listed {
+            card_token: self.card_token.clone(),
+            agent_id: self.agent_id.clone(),
+            provider: self.provider.clone(),
+            parent: self.parent,
+            mark: self.mark.clone(),
+            created_at: self.created_at,
+        }
+    }
 }
 
 macro_rules! listed {
