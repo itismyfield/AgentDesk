@@ -1,4 +1,4 @@
-use super::super::store::{PAUSE_REASON_FAILURE, ROUTINE_HISTORY_GUIDANCE};
+use super::super::store::{PAUSE_REASON_FAILURE, PAUSE_REASON_MANUAL, ROUTINE_HISTORY_GUIDANCE};
 use super::failure_alert::*;
 use super::*;
 
@@ -26,7 +26,7 @@ pub(super) fn resume_hint(routine: &RoutineRecord, target: &str) -> String {
     let resumable = routine.status == "paused"
         && matches!(
             routine.pause_reason.as_deref(),
-            Some(PAUSE_REASON_FAILURE) | None
+            Some(PAUSE_REASON_FAILURE | PAUSE_REASON_MANUAL) | None
         )
         && routine.expires_at.is_none_or(|at| at > chrono::Utc::now())
         && target

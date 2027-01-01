@@ -49,13 +49,9 @@ impl ListRoutinesQuery {
             (_, None) if listing => Ok(RoutineRequester::default()),
             (None, None) if self.status.is_none() => Ok(RoutineRequester::default()),
             (Some(agent), Some(channel)) if channel != 0 => {
-                let caller = Automations::new(state)?
+                Automations::new(state)?
                     .routine_requester(agent, &channel.to_string(), true)
-                    .await?;
-                if caller.user_id.is_none() && caller.registered_channel == Some(channel) {
-                    return Err(forbidden("routine_requester_thread_required"));
-                }
-                Ok(caller)
+                    .await
             }
             _ => Err(forbidden("routine_caller_required")),
         }
@@ -208,6 +204,12 @@ pub async fn detach_routine(
 ) -> AppResult<Json<RoutineLifecycleResult>> {
     let routines = routines(&state)?;
     let caller = query.caller(&state, false).await?;
+    if caller.user_id.is_none()
+        && query.caller_channel_id.is_some()
+        && caller.registered_channel == query.caller_channel_id
+    {
+        return Err(forbidden("routine_requester_thread_required"));
+    }
     routines
         .detach(&routine_id, caller)
         .await

@@ -62,11 +62,13 @@ fn operation(topic: &str) -> Option<String> {
 
 내 자동 작업은 Discord 글로 연 턴에서만 조회·중지할 수 있고, 세션 창에 직접 입력한 턴에서는 요청자를 확인할 수 없다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
 
-특정 예약을 지우거나 멈추라는 부탁에는 봇이나 다른 에이전트가 연 턴에서도 다음 절차를 쓴다. ID는 내 에이전트 ID로, 123은 현재 스레드나 채널 ID로 바꾼다. 스레드라면 부모 ID를 쓰지 않는다.
-- `agentdesk api GET '/api/routines?agent_id=ID&caller_channel_id=123'` 결과에서 직접 만든 해당 예약 하나의 전체 id를 확인한다. 모호하면 되묻는다.
+특정 예약을 지우거나 멈추거나 다시 켜 달라는 부탁에는 봇이나 다른 에이전트가 연 턴에서도 다음 절차를 쓴다. ID는 내 에이전트 ID로, 123은 현재 스레드나 채널 ID로 바꾼다. 스레드라면 부모 ID를 쓰지 않는다.
+- `agentdesk api GET '/api/routines?agent_id=ID&caller_channel_id=123'` 결과에서 해당 예약 하나의 전체 id를 확인한다. 등록된 주인은 이 채널에서 요청자가 기록되지 않은 예약도 관리할 수 있다. 모호하면 되묻는다.
 - 삭제·취소는 `agentdesk api POST '/api/routines/{id}/detach?agent_id=ID&caller_channel_id=123'`로 지운다. detached가 되고 다음 시각이 사라진다. 봇 턴의 삭제는 자기 스레드에서만 된다.
 - 지금 실행은 `agentdesk api --agent ID POST '/api/routines/{id}/run-now?agent_id=ID&caller_channel_id=123'`을 쓴다. 사용자가 멈춘 뒤 새로 쓴 글로 시작한 턴에서는 쉬는 중에도 다시 시작할 수 있다.
-- 멈춤·일시중지는 `agentdesk api POST '/api/routines/{id}/pause?agent_id=ID&caller_channel_id=123'`로 다음 시각을 남긴다. 거절되면 범위를 빼거나 다른 동작으로 대신하지 말고 실패를 알린다.
+- 멈춤·일시중지는 `agentdesk api POST '/api/routines/{id}/pause?agent_id=ID&caller_channel_id=123'`로 다음 시각을 남긴다.
+- 다시 켜기는 `agentdesk api POST '/api/routines/{id}/resume?agent_id=ID&caller_channel_id=123' '{}'`를 쓴다. 반복 일정과 다음 시각이 모두 없으면 사용자에게 시각을 확인하고 본문을 `'{"next_due_at":"2027-01-15T09:00:00+09:00"}'`처럼 보낸다.
+거절되면 범위를 빼거나 다른 동작으로 대신하지 말고 실패를 알린다.
 
 내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 웹 변경·빌드·메일 및 첫 감지로 끝내는 요청은 `one_shot`을 true로, 종료 시각이 있으면 `expires_at`으로 지정한다.
 - 웹 페이지가 바뀌면 알리기 (본문 최대 2 MiB). 방문자 수나 시각만 매번 달라져도 알림이 온다. `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","name":"페이지가 바뀌면 알려 줘","script_ref":"builtin/watch-web","execution_mode":"channel","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"https://example.org","expect":{"changed":true}}}'`

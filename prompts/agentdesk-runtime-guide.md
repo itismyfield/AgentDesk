@@ -3,7 +3,7 @@
 - 1회·반복 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","prompt":"새 글 확인","schedule":"0 9 * * *"}'` 1회는 schedule 대신 `"next_due_at":"2027-01-15T09:00:00+09:00"`. "N분 뒤"도 기다리지 말고 먼저 `date`로 시각 확인. 다른 곳은 `"delivery_channel_id":"ID"` 추가.
 - 웹 변경 감시는 prompt 대신 `"script_ref":"builtin/watch-web","execution_mode":"channel","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"URL","expect":{"changed":true}}`.
 - 결정은 포럼에만, 비공개는 `dm_only`. `agentdesk guide decisions`
-- 봇도 예약 `agentdesk api GET '/api/routines?agent_id={{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}&caller_channel_id={{channel_id}}'` 목록 전체 id로 삭제는 `POST /api/routines/{id}/detach`, 멈춤은 pause, 다시 켜기는 resume(모두 같은 쿼리 유지, 본문 {}). Discord 글로 연 턴에서만 내 자동 작업 조회 `GET /api/automations?requester=me&caller_channel_id={{channel_id}}`, 중지 `POST /api/automations/control`에 action=stop,scope=item,id,같은 caller_channel_id. 빌드·메일·파일은 `agentdesk guide automation`
+- 봇도 예약 `agentdesk api GET '/api/routines?agent_id={{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}&caller_channel_id={{channel_id}}'` 목록 전체 id로 삭제는 `POST /api/routines/{id}/detach`, 멈춤은 pause, 다시 켜기는 resume(모두 같은 쿼리 유지). resume 본문은 `{}`. 반복 일정과 다음 시각이 모두 없으면 시각을 확인해 `{"next_due_at":"2027-01-15T09:00:00+09:00"}`처럼 보낸다. Discord 글로 연 턴에서만 내 자동 작업 조회 `GET /api/automations?requester=me&caller_channel_id={{channel_id}}`, 중지 `POST /api/automations/control`에 action=stop,scope=item,id,같은 caller_channel_id. 빌드·메일·파일은 `agentdesk guide automation`
 - 타 에이전트 채널·스레드 읽기 `agentdesk discord read ID`, 작업 `agentdesk api GET /api/agents` → `agentdesk api GET /api/agents/ID/turn`.
 
 ## API
