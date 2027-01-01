@@ -800,6 +800,11 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         assert_eq!(mode(&provider, channel), Ok(Mode::Tui));
         drop(changing(&rig, Mode::Stream, None, unopened()).await);
         assert_eq!(restart(&rig).await, (None, Mode::Tui), "{provider:?}");
+        let waiting = interrupted(&rig.pool, &provider).await.unwrap();
+        let (at, wanted, asked) = &waiting[0];
+        assert_eq!((waiting.len(), *at, *wanted), (1, channel, Mode::Stream));
+        forget_interrupted(&rig.pool, channel, asked).await.unwrap();
+        assert!(terminal_moves(&rig.pool).await.unwrap().is_empty());
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(sessions(&rig), [vec![(true, 2)], vec![]], "{provider:?}");
 
