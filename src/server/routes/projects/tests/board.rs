@@ -2005,6 +2005,10 @@ async fn an_item_merged_elsewhere_resumes_at_merge_and_is_rebuilt_only_after_ver
     assert_eq!(world.calls("write-fix").len(), 2);
     world.lift("merge-fix.hold");
     let steps = world.steps("code", "fix").await;
+    sync_merged(&world.site).await;
+    let lines = item_lines(&world).await;
+    let merged = lines.iter().filter(|line| line.contains("합쳐졌어요"));
+    assert_eq!(merged.count(), 1, "{lines:?}");
     let begun = [
         "make rejected",
         "review passed",

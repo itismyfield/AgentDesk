@@ -73,8 +73,35 @@ macro_rules! stop_line {
 }
 pub(super) use stop_line;
 
+macro_rules! moved_at {
+    () => {
+        "GREATEST(r.started_at, (r.evidence->>'called_at')::timestamptz, (SELECT max(s.last_progress_at) FROM sessions s
+             WHERE COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id) = r.evidence->>'thread_id'))"
+    };
+}
+pub(super) use moved_at;
+
+macro_rules! progress {
+    () => {
+        concat!(
+            "LEFT JOIN LATERAL (
+             SELECT jsonb_build_object('started_at', r.started_at, 'last_moved_at', ",
+            $crate::db::projects::phases::moved_at!(),
+            ",
+                 'reason', CASE WHEN r.verdict->'report'->>'status' = 'pending'
+                     THEN NULLIF(r.verdict->'report'->>'reason', '') END,
+                 'next_check_at', r.check_after) AS progress
+             FROM stage_runs r
+             WHERE r.item_uid = i.uid AND r.state <> 'settled' AND r.revoked_at IS NULL
+               AND r.executor->>'type' <> 'decision'
+             ORDER BY r.started_at NULLS LAST, r.reserved_at, r.id LIMIT 1) work ON true"
+        )
+    };
+}
+pub(super) use progress;
+
 macro_rules! listed {
-    ($labels:literal, $rest:literal) => {
+    ($labels:literal, $($rest:expr),+ $(,)?) => {
         concat!(
             "WITH approvals AS (
                  SELECT DISTINCT ON (r.item_uid) r.item_uid, d.request_id, d.created_at, r.stage_id,
@@ -93,7 +120,7 @@ macro_rules! listed {
                      GREATEST(i.stage_entered_at, a.created_at,
                          CASE WHEN i.status IN ('running','needs_decision') AND i.board_stage <> run.stage_id
                               THEN run.since END) AS since,
-                     run.phases AS active, run.choice_url, c.stage AS pending_stage,
+                     run.phases AS active, run.choice_url, run.id AS pending_run, c.stage AS pending_stage,
                      CASE
                          WHEN f.user_stopped THEN 'user_stopped'
                          WHEN i.status IN ('draft','done','cancelled','failed') THEN i.status
@@ -130,7 +157,7 @@ macro_rules! listed {
                  LEFT JOIN approvals a ON a.item_uid = i.uid
                  ", $crate::db::projects::phases::latest_stop!(), "
                  LEFT JOIN LATERAL (
-                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
+                     SELECT r.id, r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
                          ", $crate::db::projects::phases::tool_missing!(), " AS tool_missing,
                          CASE WHEN p.control='stopping' AND ", $crate::db::projects::phases::overdue_stop!("p.id"), "
                              THEN ", $crate::db::projects::phases::stop_line!(), " END AS stop_wait,
@@ -271,7 +298,7 @@ macro_rules! listed {
                          'round', 0,
                          'kind', COALESCE(pause, 'running'))) END AS phases
                  FROM placed) ",
-            $rest
+            $($rest),+
         )
     };
 }
