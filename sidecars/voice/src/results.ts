@@ -173,7 +173,7 @@ export function namesOf(agent: Agent) {
 }
 
 const assignedPattern = (name: string) => new RegExp(
-  `^\\s*${name}(?:\\s*(?:님|씨))?(?:\\s*(?:한테|에게|께)?\\s*(?:맡겨|시켜|물어봐)|(?:더러|보고)\\s[^.,!?]*[^이]라고\\s*해)` +
+  `^\\s*${name}(?:\\s*(?:님|씨))?\\s*(?:한테|에게|께)?\\s*(?:맡겨|시켜|물어봐)` +
   '(?:\\s*(?:줘|줄래|주세요))?[\\s.!?]*$', 'u')
 const mentionPattern = (name: string) => new RegExp(
   `${name}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고|\\s*(?:맡겨|시켜|물어봐)|(?:야|아)\\s|(?:야|아)?\\s*[.,!?])`, 'u')

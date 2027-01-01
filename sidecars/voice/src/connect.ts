@@ -192,7 +192,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       let r = await submit(job.agent)
       if (job.agent === 'auto' && !r.ok) {
         if (job.halted) throw stopped
-        if (r.reason === 'unlisted' || r.reason === 'undecided' && mentioned(job.request!, agents).length) {
+        if (r.reason === 'unlisted') {
           work.store(job, 'judging')
           return askWho(job)
         }
@@ -362,8 +362,8 @@ export function connectVoice(input: Binding, ports: Ports) {
         ...requester, select_only: true, routing_prompt: u.text,
       }).catch(() => undefined)
       if (job.state !== 'judging') return
-      if (pick?.reason === 'unlisted' || !pick?.ok && mentioned(text, agents).length) return askWho(job)
-      if (pick?.ok && pick.to_agent_id) worker = pick.to_agent_id
+      if (!pick || pick.reason === 'unlisted') return askWho(job)
+      if (pick.ok && pick.to_agent_id) worker = pick.to_agent_id
     }
     return submitJob(job, worker)
   }

@@ -97,7 +97,7 @@ fn letters(text: &str) -> String {
         .collect()
 }
 
-fn directly_assigned(text: &str, name: &str, alias: bool) -> bool {
+fn names_agent(text: &str, name: &str, alias: bool, before: &str, after: &str) -> bool {
     let key = letters(name);
     if key.is_empty() || !alias && key.chars().count() == 1 {
         return false;
@@ -107,10 +107,23 @@ fn directly_assigned(text: &str, name: &str, alias: bool) -> bool {
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(r"[\s_-]*");
-    regex::Regex::new(&format!(
-        r"(?i)^\s*{spoken}(?:\s*(?:님|씨))?(?:\s*(?:한테|에게|께)?\s*(?:맡겨|시켜|물어봐)|(?:더러|보고)\s[^.,!?]*[^이]라고\s*해)(?:\s*(?:줘|줄래|주세요))?[\s.!?]*$"
-    ))
-    .is_ok_and(|pattern| pattern.is_match(text))
+    regex::Regex::new(&format!("(?i){before}{spoken}{after}"))
+        .is_ok_and(|pattern| pattern.is_match(text))
+}
+
+fn directly_assigned(text: &str, name: &str, alias: bool) -> bool {
+    names_agent(
+        text,
+        name,
+        alias,
+        r"^\s*",
+        r"(?:\s*(?:님|씨))?\s*(?:한테|에게|께)?\s*(?:맡겨|시켜|물어봐)(?:\s*(?:줘|줄래|주세요))?[\s.!?]*$",
+    )
+}
+
+fn hands_over(text: &str) -> bool {
+    regex::Regex::new(r"한테|에게|더러|맡겨|시켜|물어봐|라고\s*해")
+        .is_ok_and(|pattern| pattern.is_match(text))
 }
 
 fn names(id: &str, fields: &[String], row: &sqlx::postgres::PgRow) -> Vec<(String, bool)> {
@@ -170,8 +183,20 @@ pub(super) async fn pick_agent(
         let elapsed_ms = started.elapsed().as_millis();
         tracing::info!(%reason, %http_status, elapsed_ms, "handoff selection");
     };
+    let spoken =
+        |name: &str, alias| names_agent(&input_text, name, alias, r"(?:^|[^\p{L}\p{N}])", "");
+    let addressed = hands_over(&input_text)
+        || candidates.iter().any(|(id, fields, row)| {
+            names(id, fields, row)
+                .iter()
+                .any(|(name, alias)| spoken(name, *alias))
+        });
+    let unlisted = || ok(json!({"ok":false,"reason":"unlisted"}));
     let undecided = |reason: &str, status| {
         record(reason, status);
+        if addressed {
+            return unlisted();
+        }
         let peers: Vec<_> = candidates
             .iter()
             .map(|(id, keywords, row)| {
@@ -200,14 +225,9 @@ pub(super) async fn pick_agent(
         record("named", None);
         return Ok((*id).to_owned());
     }
-    let heard = letters(&input_text);
-    let spoken = |name: &str| {
-        let key = letters(name);
-        !key.is_empty() && heard.contains(&key)
-    };
     let gate = installed().ok_or_else(|| undecided(OffReason::NotInstalled.as_str(), None))?;
     let mut options = vec![
-        ("none".into(), "누구에게 맡기라는 말이 없고 특정 담당의 일이 아니거나 애매함. 호칭이 편지 상대나 들여다볼 자료로만 나온 말도 포함".into()),
+        ("none".into(), "누구에게 맡기라는 말이 없고 특정 담당의 일이 아니거나 애매함. 남에게 맡기지 말라거나 네가 직접 하라는 말, 호칭이 글을 주고받는 상대나 들여다볼 자료로만 나온 말은 분야가 맞아도 여기다".into()),
         (
             "unlisted".into(),
             "목록에 없는 이름을 불러 일을 시키거나, 이름 없이 다른 담당이나 다른 사람에게 맡기라고만 함. 내용에 등장한 사람은 제외".into(),
@@ -216,7 +236,7 @@ pub(super) async fn pick_agent(
     for (index, (id, fields, row)) in candidates.iter().enumerate() {
         let keywords = names(id, fields, row)
             .iter()
-            .filter(|(name, alias)| !alias && spoken(name))
+            .filter(|(name, alias)| !alias && spoken(name, false))
             .map(|(name, _)| format!("호칭:{name}"))
             .chain(fields.iter().cloned())
             .collect::<Vec<_>>()
@@ -231,9 +251,9 @@ pub(super) async fn pick_agent(
     let request = DecisionRequest {
         scope: Scope { feature: Feature::Api },
         template_version: "handoff-v2".into(),
-        input_text,
+        input_text: input_text.clone(),
         question: Question::Choice {
-            instructions: "호칭: 뒤는 담당 이름이다. 호칭이 나왔다고 모두 담당은 아니다. «누구한테 해 줘, 누구보고 하라고 해»처럼 일을 맡긴 호칭이면 분야와 관계없이 그 담당을 고른다. 편지를 주고받는 상대와 «무엇 보고 해 줘»의 무엇은 일을 맡은 담당이 아니라 글의 상대와 들여다볼 자료다. 부른 이름이 목록에 없거나 여러 담당의 호칭이면 unlisted. 이름 없이 다른 담당이나 다른 사람에게 맡기라고만 해도 unlisted. 누구에게 맡기라는 말이 없으면 호칭은 무시하고 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
+            instructions: "호칭: 뒤는 담당 이름이다. 호칭이 나왔다고 모두 담당은 아니다. «누구한테 해 줘, 누구보고 하라고 해»처럼 일을 맡긴 호칭이면 분야와 관계없이 그 담당을 고른다. 편지를 주고받는 상대와 «무엇 보고 해 줘»의 무엇은 일을 맡은 담당이 아니라 글의 상대와 들여다볼 자료다. 할 일 없이 «누구더러 언제라고 해»처럼 말만 전하라고 한 상대도 담당이 아니다. 부른 이름이 목록에 없거나 여러 담당의 호칭이면 unlisted. 이름 없이 다른 담당이나 다른 사람에게 맡기라고만 해도 unlisted. 맡기지 말라거나 직접 하라는 말, 말만 전하라는 말, 호칭이 상대나 자료로만 나온 말은 분야가 맞아도 none. 호칭도 맡기라는 말도 없으면 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
             options,
         },
     };
@@ -252,31 +272,27 @@ pub(super) async fn pick_agent(
         }) => (id, probabilities),
         _ => return Err(invalid()),
     };
-    match id.as_str() {
+    let picked = match id.as_str() {
         "unlisted" => {
             record("unlisted", status);
-            Err(ok(json!({"ok":false,"reason":"unlisted"})))
+            return Err(unlisted());
         }
-        "none" => Ok(from.into()),
-        _ => {
-            let (picked, fields, row) = id
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| candidates.get(index))
-                .ok_or_else(invalid)?;
-            if probabilities[&id] > 0.6 {
-                return Ok((*picked).to_owned());
-            }
-            if names(picked, fields, row)
-                .iter()
-                .any(|(name, _)| spoken(name))
-            {
-                return Err(undecided("below_threshold", status));
-            }
-            record("below_threshold", status);
-            Ok(from.into())
-        }
+        "none" => from,
+        _ => id
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| candidates.get(index))
+            .map(|(id, _, _)| *id)
+            .ok_or_else(invalid)?,
+    };
+    if probabilities[&id] > 0.6 {
+        return Ok(picked.to_owned());
     }
+    record("below_threshold", status);
+    if addressed || probabilities["unlisted"] >= 0.2 {
+        return Err(unlisted());
+    }
+    Ok(from.into())
 }
 
 fn unavailable() -> Reply {
