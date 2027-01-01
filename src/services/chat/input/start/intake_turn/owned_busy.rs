@@ -228,7 +228,7 @@ impl OwnerTurn {
         let Some(owner) = owner else {
             return Ok(None);
         };
-        if owner.late.own_turn || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        if owner.late.own_turn || !provider.supports_tui_hosting() {
             return Ok(Some(owner));
         }
         let Some(session) = session.filter(|session| !session.is_empty()) else {

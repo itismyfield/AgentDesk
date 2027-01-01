@@ -115,6 +115,65 @@ async fn first_window_capture_in_a_windowless_process_does_not_abort() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn native_exception_fails_the_window_list_without_aborting() {
+    use std::ffi::{CStr, c_char, c_void};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    type Object = *mut c_void;
+    type Text = unsafe extern "C-unwind" fn(Object, Object, *const c_char) -> Object;
+    type Build = unsafe extern "C-unwind" fn(Object, Object, Object, Object, Object) -> Object;
+    #[link(name = "objc")]
+    unsafe extern "C-unwind" {
+        fn objc_getClass(name: *const c_char) -> Object;
+        fn sel_registerName(name: *const c_char) -> Object;
+        fn class_getClassMethod(class: Object, name: Object) -> Object;
+        fn method_setImplementation(method: Object, code: *const c_void) -> *const c_void;
+        fn objc_exception_throw(exception: Object) -> !;
+        fn objc_msgSend();
+    }
+    static RAISED: AtomicBool = AtomicBool::new(false);
+    fn class(name: &CStr) -> Object {
+        unsafe { objc_getClass(name.as_ptr()) }
+    }
+    fn selector(name: &CStr) -> Object {
+        unsafe { sel_registerName(name.as_ptr()) }
+    }
+    unsafe extern "C-unwind" fn raise(_: Object, _: Object, _: Object, _: usize, _: Object) {
+        RAISED.store(true, Ordering::SeqCst);
+        unsafe {
+            let text: Text = std::mem::transmute(objc_msgSend as *const ());
+            let build: Build = std::mem::transmute(objc_msgSend as *const ());
+            let make = |value: &CStr| {
+                text(
+                    class(c"NSString"),
+                    selector(c"stringWithUTF8String:"),
+                    value.as_ptr(),
+                )
+            };
+            objc_exception_throw(build(
+                class(c"NSException"),
+                selector(c"exceptionWithName:reason:userInfo:"),
+                make(c"HandoffFixture"),
+                make(c"window list fixture"),
+                std::ptr::null_mut(),
+            ))
+        }
+    }
+    let encoder = unsafe {
+        class_getClassMethod(
+            class(c"NSJSONSerialization"),
+            selector(c"dataWithJSONObject:options:error:"),
+        )
+    };
+    let original = unsafe { method_setImplementation(encoder, raise as *const c_void) };
+    let failed = capture::window_list(false, false, None, 0);
+    unsafe { method_setImplementation(encoder, original) };
+    assert!(RAISED.load(Ordering::SeqCst));
+    assert!(failed.is_none());
+    assert!(capture::window_list(false, false, None, 0).is_some());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn windows_without_a_position_are_left_out_of_the_layout() {
     use std::{ffi::c_void, ptr};
     unsafe extern "C" {
@@ -254,6 +313,9 @@ pub(in crate::server::routes) mod fixture {
         }
         fn layout(&self, id: Option<u32>, target: u64) -> Result<Value, HandoffError> {
             let path = self.monitor.as_ref().unwrap();
+            if path.with_file_name("unlisted").exists() {
+                return Err(HandoffError::Unavailable);
+            }
             if path.with_file_name("hidden").exists() {
                 return Ok(json!({}));
             }

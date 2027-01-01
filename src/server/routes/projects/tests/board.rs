@@ -2103,13 +2103,21 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
             Some("https://example.test".into())
         })));
     let [browser, button, session] = std::array::from_fn(|_| Secret::generate());
-    user_sessions::open_pairing(&pool, 1, None, None, &browser.hash, "draft")
-        .await
-        .unwrap();
-    let pair = user_sessions::claim_dm(&pool, user_sessions::PairingFor::Browser, 1, &button.hash)
-        .await
-        .unwrap()
-        .unwrap();
+    let user_sessions::Opened::Created(pair) =
+        user_sessions::open_pairing(&pool, 1, None, None, &browser.hash, "draft")
+            .await
+            .unwrap()
+    else {
+        panic!("fixture pairing was not opened");
+    };
+    let claimed = user_sessions::claim_dm(
+        &pool,
+        user_sessions::PairingFor::Browser,
+        pair.pairing_id,
+        1,
+        &button.hash,
+    );
+    assert!(claimed.await.unwrap().is_some());
     user_sessions::press(
         &pool,
         user_sessions::PairingFor::Browser,

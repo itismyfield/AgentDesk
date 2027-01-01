@@ -5,7 +5,7 @@ use crate::services::chat::finish::terminal_handler::native_supply::native_compl
 
 pub fn owns(provider: &ProviderKind, channel: ChannelId) -> bool {
     !crate::services::session_host::surface_policy::uses_relay(provider, channel.get())
-        && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+        && provider.supports_tui_hosting()
         && crate::services::tui_o::cutover::owns_output(channel.get())
 }
 

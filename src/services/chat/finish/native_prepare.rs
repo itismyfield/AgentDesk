@@ -86,7 +86,7 @@ async fn verify_hosted_target(
 }
 
 pub async fn ingress_ready(shared: &SharedData, channel: ChannelId) -> bool {
-    if !matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if !shared.provider.supports_tui_hosting() {
         return true;
     }
     let Some(owners) = shared.restart.native_channel_owners.get() else {

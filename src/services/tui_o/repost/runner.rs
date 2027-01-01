@@ -16,7 +16,7 @@ use super::admission::{
 use super::dispatch::{self, Admission, DispatchPermit, GuardReason, RepostWriter};
 use super::o_piece_attempts::{self, GrantOutcome, GrantRequest, Intent};
 use super::o_piece_delivery::{
-    self, AdmitOutcome, Failure, LedgerError, PieceKey, ReceiptOutcome, kind_name, provider_name,
+    self, AdmitOutcome, Failure, LedgerError, PieceKey, ReceiptOutcome, kind_name,
 };
 use super::probe::evidence::{EvidenceScope, NotFoundEvidence, RunScope};
 use super::probe::matcher::AttributionSnapshot;
@@ -131,7 +131,7 @@ impl Runner {
             );
             let owner = keys.iter().find(|key| {
                 let unit = key.unit();
-                provider_name(unit.provider) == provider
+                unit.provider.provider().as_str() == provider
                     && kind_name(unit.kind) == kind
                     && unit.native_key == native
                     && i64::from(key.piece_index()) == index
