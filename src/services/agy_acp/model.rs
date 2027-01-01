@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 const MODEL_CONFIG: &str = "model";
 const DEFAULT_MODEL: &str = "antigravity-default";
+pub(super) const CLAUDE_EFFORT_CONFIG: &str = "effort";
 pub(super) const EFFORT_CONFIG: &str = "thought_level";
 
 pub type Settings = (Option<String>, Option<String>);
@@ -105,18 +106,13 @@ impl ModelOptions {
         })
     }
 
-    pub(super) fn selected(
-        &self,
-        dialect: super::dialect::Dialect,
-        requested: Option<&str>,
-    ) -> Option<SelectedModel> {
+    pub(super) fn selected(&self, config: &str, requested: Option<&str>) -> Option<SelectedModel> {
         let id = self.current().filter(|s| !s.is_empty())?;
-        let config = dialect.effort_config();
         let name = self
             .resolve(id)
             .and_then(|listed| self.choices(MODEL_CONFIG).find(|o| o["value"] == listed))
             .and_then(|o| {
-                if dialect == super::dialect::Dialect::Claude && id == "default" {
+                if config == CLAUDE_EFFORT_CONFIG && id == "default" {
                     o["description"]
                         .as_str()
                         .and_then(crate::services::turn_summary_line::model_name)

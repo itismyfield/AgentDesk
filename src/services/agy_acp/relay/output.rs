@@ -935,9 +935,10 @@ impl<'a> SessionOutput<'a> {
     }
 
     fn select_model(&mut self) {
-        self.turn.model = self
-            .options
-            .selected(self.turn.dialect, self.requested_model.as_deref());
+        self.turn.model = self.options.selected(
+            self.turn.dialect.effort_config(),
+            self.requested_model.as_deref(),
+        );
         if self.turn.dialect == Dialect::Claude {
             self.turn.claude_fast = self.options.runs("fast", &json!("on"));
             self.turn.claude_ultracode = self.options.runs("ultracode", &json!("on"));
