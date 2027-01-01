@@ -61,7 +61,7 @@ async fn enqueue_source(handle: &ChannelMailboxHandle, ids: &[u64], source: Opti
                 item(id),
                 format!("ticket-{id}"),
                 json!({"origin":"headless","source":source,
-            "metadata":{"human_input":{"source":source,"origin_id":format!("origin-{id}")}}}),
+            "metadata":{"human_input":{"origin_id":format!("origin-{id}")}}}),
             )
             .await
             .unwrap();

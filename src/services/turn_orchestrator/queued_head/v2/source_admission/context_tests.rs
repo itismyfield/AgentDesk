@@ -42,7 +42,7 @@ fn person_selection_moves_items_and_ticket_binds_atomically_across_restart() {
         .admit_with_context(
             &first,
             ticket(2),
-            json!({"origin":"headless", "source":"imessage", "metadata":{"human_input":{"source":"imessage"}}}),
+            json!({"origin":"headless", "source":"imessage"}),
         )
         .unwrap();
     let second = by(3, 7, "둘째 사람");
@@ -106,7 +106,7 @@ fn person_selection_moves_items_and_ticket_binds_atomically_across_restart() {
             .admit_with_context(
                 &resumed,
                 ticket(2),
-                json!({"origin":"headless", "source":"imessage", "metadata":{"human_input":{"source":"imessage"}}})
+                json!({"origin":"headless", "source":"imessage"})
             )
             .unwrap(),
         Admitted::Duplicate

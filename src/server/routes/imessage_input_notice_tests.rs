@@ -842,7 +842,7 @@ async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_start_cannot_claim_to_be_a_person_pg() {
+async fn a_start_cannot_claim_to_be_a_new_app_person_pg() {
     use crate::services::turn_orchestrator::{ActiveTurnKind, read_channel_queue};
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let f = Fixture::new(7_811_341, false).await;
@@ -850,7 +850,7 @@ async fn a_start_cannot_claim_to_be_a_person_pg() {
     let claimed = |source: &str| json!({"human_input":{"source":source,"origin_id":source}});
     let starts = [
         json!({"prompt":"1","source":"phone","metadata":claimed("phone")}),
-        json!({"prompt":"2","source":"imessage","metadata":claimed("imessage")}),
+        json!({"prompt":"existing imessage","source":"imessage","metadata":claimed("imessage")}),
         json!({"prompt":"3","origin_id":"no-source"}),
     ];
     for body in &starts {
@@ -867,7 +867,8 @@ async fn a_start_cannot_claim_to_be_a_person_pg() {
     .into_items();
     assert_eq!(waiting.len(), starts.len());
     for item in waiting {
-        assert!(item.author_is_bot, "{}", item.text);
+        let person = item.text.contains("existing imessage");
+        assert_eq!(item.author_is_bot, !person, "{}", item.text);
     }
     f.close().await;
 }

@@ -215,4 +215,44 @@ mod tests {
             InputOrigin::Imessage
         );
     }
+
+    #[test]
+    fn only_new_apps_must_name_themselves_and_number_their_input() {
+        let human = |fields: serde_json::Value| serde_json::json!({"human_input": fields});
+        let routine = serde_json::json!({"routine_id": "r1"});
+        let rows = [
+            ("imessage", serde_json::json!({}), true),
+            (
+                "imessage",
+                human(serde_json::json!({"origin_id": "guid-1"})),
+                true,
+            ),
+            ("imessage", routine, false),
+            (
+                "a2ui_card",
+                human(serde_json::json!({"source": "a2ui_card"})),
+                true,
+            ),
+            (
+                "phone",
+                human(serde_json::json!({"source": "phone", "origin_id": "p-1"})),
+                true,
+            ),
+            (
+                "phone",
+                human(serde_json::json!({"source": "phone"})),
+                false,
+            ),
+            (
+                "phone",
+                human(serde_json::json!({"origin_id": "p-1"})),
+                false,
+            ),
+        ];
+        for (source, metadata, person) in rows {
+            let context = headless(source, metadata);
+            let read = InputOrigin::from_context(Some(&context));
+            assert_eq!(read.is_person(), person, "{context}");
+        }
+    }
 }
