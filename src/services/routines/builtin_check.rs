@@ -533,6 +533,75 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn repeating_web_watch_treats_an_unreachable_page_as_unmatched() {
+        let down = async |_: Url| Err(unresponsive(WEB_OPEN_ERROR).into());
+        let silent = async |_: Url| std::future::pending().await;
+        for expect in [json!({"status":200}), json!({"contains":"yes"})] {
+            let input = json!({"url":"https://example.org","expect":expect});
+            let register = register_web(input.clone(), false, silent).await.unwrap();
+            assert_eq!(register["initial_progress"]["matched"], false);
+            let state = register_web(input, false, down).await.unwrap();
+            assert_eq!(state["initial_result"], "지금은 접속되지 않아요.");
+            let mut previous = state["initial_progress"].clone();
+            for (up, fires) in [
+                (false, false),
+                (true, true),
+                (true, false),
+                (false, false),
+                (true, true),
+            ] {
+                let seq = super::super::execution_mode::next_sequence(WEB, false, Some(&previous))
+                    .unwrap();
+                let (state, previous_value) = (state.clone(), previous.clone());
+                let before = Some(&previous_value);
+                let result = if up {
+                    evaluate_with_fetch(WEB, "감시", state, before, seq, page(200, "yes")).await
+                } else {
+                    evaluate_with_fetch(WEB, "감시", state, before, seq, down).await
+                }
+                .unwrap();
+                assert_eq!(result.action_name() == "agent", fires);
+                if let RoutineAction::Skip { reason, .. } = &result {
+                    let shown = reason.as_deref() == Some("지금은 접속되지 않아요.");
+                    assert_eq!(shown, !up);
+                }
+                if let RoutineAction::Agent {
+                    checkpoint: Some(p),
+                    ..
+                }
+                | RoutineAction::Skip {
+                    checkpoint: Some(p),
+                    ..
+                } = result
+                {
+                    previous = p;
+                }
+            }
+            assert_eq!(previous["seq"], 2);
+            assert!(
+                evaluate_with_fetch(WEB, "감시", state.clone(), None, None, down)
+                    .await
+                    .is_err()
+            );
+            let stalled =
+                reqwest::Body::wrap_stream(futures::stream::pending::<std::io::Result<Vec<u8>>>());
+            if state["check_input"]["expect"]["contains"].is_string() {
+                let slow = evaluate_with_fetch(
+                    WEB,
+                    "감시",
+                    state,
+                    Some(&previous),
+                    Some(3),
+                    page(200, stalled),
+                );
+                assert_eq!(slow.await.unwrap_err().to_string(), WEB_TIMEOUT);
+            }
+        }
+        let changed = json!({"url":"https://example.org","expect":{"changed":true}});
+        assert!(register_web(changed, false, down).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn stalled_web_watch_is_an_expected_failure() {
         let stalled =
             reqwest::Body::wrap_stream(futures::stream::pending::<std::io::Result<Vec<u8>>>());

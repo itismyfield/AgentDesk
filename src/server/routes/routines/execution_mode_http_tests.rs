@@ -2750,6 +2750,29 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     let (watch_b, _) = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST
         .scope("", register(watch("agent-b", "8540002")))
         .await;
+    let mut unreachable = watch("agent-b", "8540002");
+    unreachable["schedule"] = json!("@every 5m");
+    unreachable["check_input"]["url"] = json!("https://watch.invalid/");
+    let (status, down) = call("POST", "/api/routines", unreachable).await;
+    assert_eq!(status, StatusCode::CREATED, "{down}");
+    assert_eq!(down["routine"]["last_result"], "지금은 접속되지 않아요.");
+    let down = down["routine"]["id"].as_str().unwrap();
+    let (_, listed) = call("GET", "/api/automations", Value::Null).await;
+    for item in listed["items"].as_array().unwrap() {
+        let notice = (item["id"] == format!("routine:{down}")).then_some("지금은 접속되지 않아요.");
+        assert_eq!(item["notice"], json!(notice), "{item}");
+    }
+    let (_, listed) = call("GET", "/api/routines?agent_id=agent-b", Value::Null).await;
+    assert!(listed.to_string().contains("지금은 접속되지 않아요."));
+    let told: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM message_outbox WHERE content LIKE '%만들었어요. 지금은 접속되지 않아요.')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(told);
+    let (status, body) = call("POST", &format!("/api/routines/{down}/detach"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let (unknown, _) = register(json!({"agent_id": "agent-a"})).await;
     let refused = json!({
         "script_ref": "daily.js", "agent_id": "agent-a", "requester_channel_id": "8540002",
