@@ -107,6 +107,8 @@ mod tui_hosted_settings_tests;
 pub mod tui_passthrough;
 #[path = "../../discord/commands/tuimode.rs"]
 pub(in crate::services::chat) mod tuimode;
+#[cfg(unix)]
+pub use tuimode::resume_interrupted;
 #[path = "../../discord/commands/usage_footer.rs"]
 mod usage_footer;
 pub mod waiting_owner;

@@ -3180,7 +3180,7 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_agy_phone_input_reaches_channel_owner_once_pg() {
-        await_within(Scenario::agy_phone_input_with_channel_owner(), WAIT_CAP).await;
+    async fn fake_discord_agy_origins_reach_channel_owner_once_pg() {
+        await_within(Scenario::agy_origins_with_channel_owner(), WAIT_CAP).await;
     }
 }

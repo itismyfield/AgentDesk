@@ -600,7 +600,7 @@ impl<'a> ClaudeRecord<'a> {
     }
 
     pub(crate) fn native_notification(self) -> bool {
-        self.kind == Kind::User && self.raw["origin"]["kind"] == "task-notification"
+        self.raw["type"] == "user" && self.raw["origin"]["kind"] == "task-notification"
     }
 
     fn requests_tool(self) -> bool {
