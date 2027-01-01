@@ -512,8 +512,12 @@ pub(super) async fn resolve_automatic_input(
     .await?;
     if let crate::services::chat::models::auto::ConversationRoute::Assigned(choice) = &result
         && choice.provider != selected.provider
+        && let Err(reason) = receiver.complete_channel_switch(channel).await
     {
-        receiver.complete_channel_switch(channel).await;
+        let _ = receiver
+            .shared
+            .say(channel, &reason.to_string(), false)
+            .await;
     }
     Ok(Some(result))
 }

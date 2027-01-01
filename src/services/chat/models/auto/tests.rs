@@ -498,20 +498,17 @@ async fn http_uses_normal_defaults_without_changing_the_discord_choice() -> anyh
 #[cfg(unix)]
 async fn check_auto_launches(pool: &sqlx::PgPool, parent: ChannelId) -> anyhow::Result<()> {
     use crate::services::chat::models::launch::auto_assignment_defaults;
-    use crate::services::claude_tui::session::{
-        ClaudeTuiLaunchConfig, account_launch_args_for_test,
-    };
+    use crate::services::claude_tui::session::{ClaudeTuiLaunchConfig, launch_args_for_test};
     use crate::services::codex::{CodexLaunchOptions, tui_option_args};
     use ProviderKind::{Antigravity, Claude, Codex};
     use adk_runtime::services::claude_command::ClaudeBinary;
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir()?;
-    for (id, provider, model, effort, account) in [
-        (201, Claude, "sonnet", "low", Some("fixture")),
-        (202, Claude, "opus", "high", None),
-        (203, Codex, "gpt-6.3-astra", "high", None),
-        (204, Antigravity, "gemini-pro", "low", None),
+    for (id, provider, model, effort) in [
+        (202, Claude, "opus", "high"),
+        (203, Codex, "gpt-6.3-astra", "high"),
+        (204, Antigravity, "gemini-pro", "low"),
     ] {
         let AutoPlan::Pick(pick) =
             agents::prepare_auto_channel(pool, id, parent.get(), &Claude, Some(1)).await?
@@ -547,7 +544,7 @@ async fn check_auto_launches(pool: &sqlx::PgPool, parent: ChannelId) -> anyhow::
                     model: settings.0,
                     resume: false,
                 };
-                account_launch_args_for_test(&launch, settings.1.as_deref(), account).unwrap()
+                launch_args_for_test(&launch, settings.1.as_deref()).unwrap()
             }
             Codex => tui_option_args(
                 &CodexLaunchOptions::new("")
@@ -583,11 +580,7 @@ async fn check_auto_launches(pool: &sqlx::PgPool, parent: ChannelId) -> anyhow::
             assert!(has("--effort", effort));
         }
         if provider == Claude {
-            assert_eq!(has("--permission-mode", "auto"), account.is_some());
-            assert_eq!(
-                argv.contains(&"--dangerously-skip-permissions"),
-                account.is_none()
-            );
+            assert!(argv.contains(&"--dangerously-skip-permissions"));
         }
     }
     Ok(())

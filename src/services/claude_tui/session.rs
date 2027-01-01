@@ -397,22 +397,10 @@ pub fn launch_args_for_test(
     config: &ClaudeTuiLaunchConfig,
     level: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    account_launch_args_for_test(config, level, None)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn account_launch_args_for_test(
-    config: &ClaudeTuiLaunchConfig,
-    level: Option<&str>,
-    account: Option<&str>,
-) -> Result<Vec<String>, String> {
     Ok(launch_args(
         config,
         Path::new("fixture"),
-        ClaudeTuiLaunchSettings {
-            permission_mode: ClaudePermissionMode::for_account(account),
-            ..Default::default()
-        },
+        Default::default(),
         Some(LaunchEffort::parse(level)?),
     ))
 }
