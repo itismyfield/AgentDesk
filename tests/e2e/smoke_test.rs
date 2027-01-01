@@ -2569,6 +2569,172 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_auto_gate_selects_and_falls_back_on_first_human_message_pg() {
+        use crate::discord_mock::{CHANNEL_ID, DecisionFixture};
+        use adk_runtime::db::agents::auto_channel_status;
+
+        await_within(async {
+            let marker = "Compare the synthetic sample.";
+            let answer = "synthetic comparison complete";
+            let mut baseline = None;
+            for (name, enabled, fixture, expected_reason, expected_model, expected_effort) in [
+                ("auto-disabled", false, DecisionFixture::Answer, None, "gpt-5-codex", "medium"),
+                ("auto-selected", true, DecisionFixture::Answer, Some("selected:중"), "gpt-5.1-codex", "high"),
+                ("auto-error", true, DecisionFixture::Error, Some("no_decision"), "gpt-5-codex", "medium"),
+                ("auto-timeout", true, DecisionFixture::Timeout, Some("deadline"), "gpt-5-codex", "medium"),
+            ] {
+                let mut test = Scenario::auto_gate_fixture(name, enabled,
+                    json!({(marker):{"answer":answer}})).await;
+                test.restart().await;
+                test.auto_gate_capacity().await;
+                let pool = sqlx::PgPool::connect(&test.database.url).await.unwrap();
+                let id = test.slash("model", "auto-picker").await;
+                let card = test.mock.history.lock().unwrap().iter().find(|m| m["id"] == id).unwrap().clone();
+                let options = |card: &Value| card["components"].as_array().unwrap().iter()
+                    .flat_map(|row| row["components"].as_array().unwrap())
+                    .flat_map(|menu| menu["options"].as_array().into_iter().flatten())
+                    .filter(|option| option["value"] == "__agentdesk_auto__").count();
+                assert_eq!(options(&card), usize::from(enabled), "{name} auto option");
+                if enabled {
+                    let menu = card["components"].as_array().unwrap().iter()
+                        .flat_map(|row| row["components"].as_array().unwrap())
+                        .find(|menu| menu["options"].as_array().is_some_and(|values| values.iter()
+                            .any(|option| option["value"] == "__agentdesk_auto__"))).unwrap();
+                    let picked = test.model_component("auto-pick", &card, json!({
+                        "component_type":3,"custom_id":menu["custom_id"],"values":["__agentdesk_auto__"]
+                    })).await;
+                    let save = picked["components"].as_array().unwrap().iter()
+                        .flat_map(|row| row["components"].as_array().unwrap())
+                        .find(|button| button["label"] == "저장").unwrap();
+                    assert_eq!(save["disabled"], false);
+                    let saved = test.model_component("auto-save", &picked,
+                        json!({"component_type":2,"custom_id":save["custom_id"]})).await;
+                    assert!(saved["content"].as_str().unwrap().contains("오토를 저장했어요"));
+                    assert_eq!(auto_channel_status(&pool, CHANNEL_ID, CHANNEL_ID).await.unwrap(), (true, None));
+                    if fixture == DecisionFixture::Answer {
+                        test.drain().await;
+                        test.restart().await;
+                        test.auto_gate_capacity().await;
+                    }
+                    let id = test.slash("model", "auto-reopened-picker").await;
+                    let card = test.mock.history.lock().unwrap().iter().find(|m| m["id"] == id).unwrap().clone();
+                    assert_eq!(options(&card), 1);
+                    assert!(card["embeds"][0]["description"].as_str().unwrap().contains("모델 선택 방식 · 오토"));
+                } else {
+                    assert_eq!(auto_channel_status(&pool, CHANNEL_ID, CHANNEL_ID).await.unwrap(), (false, None));
+                }
+                *test.mock.decision_fixture.lock().unwrap() = Some(fixture);
+                let sent = Instant::now();
+                let event = test.send(marker);
+                test.visible(answer).await;
+                let first_reply = sent.elapsed();
+                test.upgrade_completed(&event).await;
+                test.assert_inputs(&[marker]);
+                assert_eq!(test.count(answer), 1);
+                let inputs = test.receipts("inputs");
+                let starts = test.receipts("starts");
+                assert_eq!(inputs.len(), 1, "{name}");
+                assert_eq!(starts.len(), 1, "{name}");
+                assert_eq!(inputs[0]["pid"], starts[0]["pid"], "{name}");
+                assert_eq!(starts[0]["model"], expected_model, "{name}");
+                assert_eq!(starts[0]["effort"], expected_effort, "{name}");
+
+                let (mode, assignment) = auto_channel_status(&pool, CHANNEL_ID, CHANNEL_ID).await.unwrap();
+                assert_eq!(mode, enabled);
+                if let Some(reason) = expected_reason {
+                    let assignment = assignment.expect("auto assignment persisted");
+                    assert_eq!(assignment.provider.as_str(), "codex");
+                    assert_eq!(assignment.model, expected_model);
+                    assert_eq!(assignment.effort, expected_effort);
+                    assert_eq!(assignment.reason, reason, "{name}");
+                } else {
+                    assert!(assignment.is_none());
+                }
+                assert_eq!(test.mock.decision_calls.load(Ordering::SeqCst), usize::from(enabled), "{name}");
+                let picks = std::fs::read_to_string(test.root.path().join("chat-picks.jsonl")).unwrap_or_default();
+                assert_eq!(picks.lines().count(), usize::from(enabled && fixture == DecisionFixture::Answer), "{name}");
+                if !picks.is_empty() {
+                    assert_eq!(serde_json::from_str::<Value>(picks.trim()).unwrap(),
+                        json!(["codex",expected_model,expected_effort]));
+                }
+                eprintln!("fake auto case={name} first_reply_ms={} decision_calls={} first_answers=1",
+                    first_reply.as_millis(), test.mock.decision_calls.load(Ordering::SeqCst));
+                if !enabled {
+                    baseline = Some(first_reply);
+                } else if fixture != DecisionFixture::Answer {
+                    let overhead = first_reply.saturating_sub(baseline.unwrap());
+                    eprintln!("fake auto case={name} extra_delay_ms={}", overhead.as_millis());
+                    assert!(overhead <= Duration::from_secs(5), "{name} extra delay {overhead:?}");
+                }
+                pool.close().await;
+                test.assert_handled();
+            }
+        }, WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_auto_gate_rejects_missing_isolation_and_external_gateway_pg() {
+        await_within(
+            async {
+                let test = Scenario::auto_gate_fixture("auto-isolation", true, json!({})).await;
+                test.rejected_auto_gate(
+                    |cmd| {
+                        cmd.env_remove("AGENTDESK_ROOT_DIR");
+                    },
+                    "fake decision fixture isolation rejected",
+                )
+                .await;
+                test.rejected_auto_gate(
+                    |cmd| {
+                        cmd.env_remove("AGENTDESK_DISCORD_API_BASE_URL");
+                    },
+                    "fake decision fixture isolation rejected",
+                )
+                .await;
+                test.rejected_auto_gate(
+                    |cmd| {
+                        cmd.env("AGENTDESK_DISCORD_API_BASE_URL", "http://192.0.2.1:1234");
+                    },
+                    "AGENTDESK_DISCORD_API_BASE_URL rejected",
+                )
+                .await;
+                test.rejected_auto_gate(
+                    |cmd| {
+                        cmd.arg("synthetic-forbidden-bot-token");
+                    },
+                    "fake decision fixture isolation rejected",
+                )
+                .await;
+                test.rejected_auto_gate(
+                    |cmd| {
+                        cmd.env("GEMINI_API_KEY", "synthetic-forbidden-gate-key");
+                    },
+                    "fake decision fixture isolation rejected",
+                )
+                .await;
+                let path = test.root.path().join("agentdesk.yaml");
+                let original = std::fs::read(&path).unwrap();
+                let mut config: Value = serde_yaml::from_slice(&original).unwrap();
+                config["projects"]["pick_order_command"] = json!(["/usr/bin/false"]);
+                std::fs::write(&path, serde_yaml::to_string(&config).unwrap()).unwrap();
+                test.rejected_auto_gate(|_| {}, "fake decision fixture isolation rejected")
+                    .await;
+                std::fs::write(&path, original).unwrap();
+                *test.mock.gateway_reply.lock().unwrap() =
+                    Some(json!({"url":"ws://192.0.2.1:1234/gateway"}));
+                test.rejected_auto_gate(|_| {}, "loopback host without credentials required")
+                    .await;
+                assert_eq!(test.mock.decision_calls.load(Ordering::SeqCst), 0);
+                assert_eq!(test.mock.ready.load(Ordering::SeqCst), 0);
+                assert!(test.receipts("starts").is_empty());
+                test.assert_handled();
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_hc_model_save_does_not_refuse_three_followups_pg() {
         await_within(
             async {

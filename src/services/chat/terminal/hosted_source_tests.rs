@@ -801,7 +801,7 @@ fn idle_polls_leave_the_hosted_source(
                 let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
                 codex_source_phase(shared, &mut next).await;
             } else {
-                claude_source_phase(shared).await;
+                claude_source_phase(shared, &mut Default::default()).await;
             }
         });
         assert_eq!(hosted.bound(), bound);

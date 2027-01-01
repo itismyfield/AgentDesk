@@ -492,7 +492,7 @@ pub(in crate::services::chat) mod thread_role_inheritance_tests {
         };
         let built = super::super::super::super::prompt::build_system_prompt_with_manifest(
             "discord",
-            &[],
+            None,
             workspace.to_str().unwrap(),
             child,
             parent.0,

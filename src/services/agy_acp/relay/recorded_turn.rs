@@ -1795,13 +1795,7 @@ async fn drive(
         }
         driver.next_id += 1;
         let prompt_id = driver.next_id;
-        let (params, changed) = wire::foreground_prompt(
-            &id,
-            request.prompt,
-            system,
-            applied,
-            crate::services::agy_acp::compose_envelope,
-        );
+        let (params, changed) = wire::foreground_prompt(&id, request.prompt, system, applied);
         let message = rpc::request(prompt_id, "session/prompt", params);
         let mut action = output::prompt_action(request.key);
         if recover {
@@ -1810,7 +1804,7 @@ async fn drive(
         let mut intent = recovery_intent.take().unwrap_or_else(|| {
             let mut intent = output::prompt_intent(request.key);
             if let Some(hash) = changed {
-                intent["system_hash"] = hash.to_string().into();
+                hash.record(&mut intent);
             }
             intent
         });
@@ -3718,6 +3712,141 @@ done"#, [trace.to_string_lossy().into_owned()]);
             assert!(finished.steered.is_empty());
             assert_eq!(relay.accepted("session/prompt"), 2);
         }, WAIT_CAP).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn resident_replays_only_confirmed_system_sections_across_providers() {
+        use crate::services::agy_acp::{Launch, compose_envelope};
+        use crate::services::response_sanitizer::PromptSection;
+        let base = PromptSection::Base.frame("stable");
+        let guide = PromptSection::RuntimeGuide.frame("guide");
+        let changed = PromptSection::RuntimeGuide.frame("수정된 안내");
+        let memory = PromptSection::Memory.frame("memory");
+        let recalled = PromptSection::Memory.frame("기억");
+        let role = PromptSection::RoleBinding.frame("binding");
+        let initial = format!("{base}\n\n{guide}\n\n{role}\n\nwriter\n\n{memory}");
+        let updated = initial.replace(&guide, &changed);
+        let remembered = updated.replace(&memory, &recalled);
+        let reassigned = remembered.replace("writer", "reviewer");
+        let extra = "[Shared Agent Knowledge]\nnew";
+        let expanded = format!("{reassigned}\n\n{extra}");
+        for (dialect, name) in [
+            (Dialect::Agy, "antigravity"),
+            (Dialect::Claude, "@agentclientprotocol/claude-agent-acp"),
+            (Dialect::Codex, "@agentclientprotocol/codex-acp"),
+        ] {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let session = if dialect == Dialect::Codex {
+                "7c9e6679-7425-70de-944b-e07fc1f90ae7"
+            } else {
+                "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+            };
+            let script = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) result='{"protocolVersion":1,"agentInfo":{"name":"'"$1"'"},"agentCapabilities":{"sessionCapabilities":{"systemPrompt":{}}}}' ;;
+    *'"method":"session/new"'*) result='{"sessionId":"'"$2"'","configOptions":[{"id":"mode","currentValue":"'"$3"'"}]}' ;;
+    *'"method":"session/set_config_option"'*'"configId":"agentdesk-session-presence"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"unknown config option"}}\n' "$id"
+      continue ;;
+    *'"method":"session/prompt"'*interrupt*) result='{"stopReason":"cancelled"}' ;;
+    *'"method":"session/prompt"'*) result='{"stopReason":"end_turn"}' ;;
+    *) exit 2 ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#;
+            let agent = Launch {
+                program: "/bin/sh".into(),
+                resolution: None,
+                args: [
+                    "-c",
+                    script,
+                    "fixture",
+                    name,
+                    session,
+                    dialect.permission_mode(None).unwrap_or_default(),
+                ]
+                .map(String::from)
+                .to_vec(),
+                cwd: root.path().to_owned(),
+                env: Vec::new(),
+                unset_env: Vec::new(),
+            };
+            let mut plan = TestRelay::plan();
+            plan.logical_channel = 808_169;
+            plan.owner.channel_id = plan.logical_channel.to_string();
+            plan.owner.provider = dialect.id().into();
+            let mut relay = TestRelay::start_approved(root.path(), &agent, plan, None);
+            let gate = OwnershipGate::default();
+            let authority = (&gate, gate.acquired());
+            let turns = [
+                (&initial, "[User: first (ID: 10)] one", None),
+                (&initial, "[User: second (ID: 20)] two", None),
+                (&initial, "[User: relay-bot (ID: 30)] three", None),
+                (&updated, "interrupt", Some(changed.as_str())),
+                (&updated, "retry", Some(changed.as_str())),
+                (&updated, "after restart", None),
+                (&remembered, "memory", Some(recalled.as_str())),
+                (&reassigned, "role", Some("reviewer")),
+                (&expanded, "interrupt addition", Some(extra)),
+                (
+                    &reassigned,
+                    "revert",
+                    Some("[Shared Agent Knowledge] 안내를 더 이상 적용하지 않는다."),
+                ),
+                (&reassigned, "done", None),
+            ];
+            for (i, (system, message, delta)) in turns.into_iter().enumerate() {
+                let mut request = relay.request(None);
+                request.key.id = NonZeroU64::new(19 + i as u64).unwrap();
+                request.key.nonce = Uuid::new_v4();
+                request.resume = (i != 0).then_some(session);
+                request.system = Some(system);
+                request.prompt = message;
+                prompt_recorded(
+                    &relay.launch,
+                    request,
+                    authority,
+                    &mut Observation::default(),
+                )
+                .await
+                .unwrap_or_else(|err| panic!("{dialect:?} {message}: {err:?}"));
+                let expected = if i == 0 && !dialect.streams() {
+                    compose_envelope(system, message)
+                } else if let Some(section) = delta {
+                    compose_envelope(
+                        &format!(
+                            "아래가 지금의 안내이고 시작할 때 받은 같은 안내를 대신한다.\n{section}"
+                        ),
+                        message,
+                    )
+                } else {
+                    message.to_owned()
+                };
+                assert_eq!(
+                    relay.params("session/prompt")[i]["prompt"][0]["text"],
+                    expected,
+                    "{dialect:?} {message}"
+                );
+                relay.reattach();
+            }
+            let probe = json!({"sessionId": session, "configId": "agentdesk-session-presence", "value": "check"});
+            let count = if dialect.streams() {
+                turns.len() - 1
+            } else {
+                0
+            };
+            assert_eq!(
+                relay.params("session/set_config_option"),
+                vec![probe; count]
+            );
+            assert_eq!(relay.accepted("session/new"), 1);
+            assert_eq!(
+                dialect.opened_system(&relay.params("session/new")[0]),
+                dialect.streams().then_some(initial.as_str())
+            );
         }
     }
 

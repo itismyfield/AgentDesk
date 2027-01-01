@@ -1,3 +1,4 @@
+use super::super::agy_delivery::autonomous::relay_logs;
 use super::super::recovery::session_reader::reconnect_restarted_sessions_with_shared;
 use super::*;
 use crate::services::claude_tui::hook_server;
@@ -35,7 +36,7 @@ pub(super) async fn claude_rehydrate_source_phase(
     .await;
 }
 
-pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) {
+pub(super) async fn claude_source_phase(shared: &Arc<SharedData>, known: &mut Transcripts) {
     for (tmux_session_name, binding) in
         crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::ClaudeTui)
     {
@@ -54,37 +55,33 @@ pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) {
             );
         }
     }
-    structured_source_phase(shared).await;
+    for (channel, transcript) in structured_transcripts(known).await {
+        (shared.runtime_ports.observe)(shared, ChannelId::new(channel), &transcript);
+    }
 }
 
-async fn structured_source_phase(shared: &Arc<SharedData>) {
-    use super::super::{
-        agy_delivery::autonomous::relay_logs, previous_provider_session::channel_transcript,
-        subagent_events::native_session,
-    };
-    static TRANSCRIPTS: LazyLock<dashmap::DashMap<PathBuf, PathBuf>> =
-        LazyLock::new(dashmap::DashMap::new);
-    (shared.runtime_ports.start_observing)();
-    for (channel, log) in relay_logs(shared.provider.as_str()) {
-        let known = TRANSCRIPTS.get(&log).map(|path| path.clone());
-        let source = if shared.provider == ProviderKind::Codex {
-            Some(log)
-        } else if known.is_some() {
-            known
-        } else {
+pub(super) type Transcripts = HashMap<PathBuf, PathBuf>;
+
+async fn structured_transcripts(known: &mut Transcripts) -> Vec<(u64, PathBuf)> {
+    use super::super::previous_provider_session::channel_transcript;
+    use super::super::subagent_events::native_session;
+    let logs = relay_logs(ProviderKind::Claude.as_str());
+    known.retain(|log, _| logs.iter().any(|(_, live)| live == log));
+    let mut found = Vec::new();
+    for (channel, log) in logs {
+        if !known.contains_key(&log) {
+            let source = log.clone();
             let find = move || {
-                let (session, cwd) = native_session(&log).ok()??;
-                let path =
-                    channel_transcript(&ProviderKind::Claude, channel, &session, Some(&cwd))?;
-                TRANSCRIPTS.insert(log, path.clone());
-                Some(path)
+                let (session, cwd) = native_session(&source).ok()??;
+                channel_transcript(&ProviderKind::Claude, channel, &session, Some(&cwd))
             };
-            tokio::task::spawn_blocking(find).await.ok().flatten()
-        };
-        if let Some(source) = source {
-            (shared.runtime_ports.observe)(shared, ChannelId::new(channel), &source);
+            if let Ok(Some(transcript)) = tokio::task::spawn_blocking(find).await {
+                known.insert(log.clone(), transcript);
+            }
         }
+        found.extend(known.get(&log).map(|path| (channel, path.clone())));
     }
+    found
 }
 
 pub(super) async fn codex_source_phase(
@@ -97,5 +94,7 @@ pub(super) async fn codex_source_phase(
         reconnect_restarted_sessions_with_shared(&shared, provider);
     })
     .await;
-    structured_source_phase(target).await;
+    for (channel, log) in relay_logs(target.provider.as_str()) {
+        (target.runtime_ports.observe)(target, ChannelId::new(channel), &log);
+    }
 }
