@@ -7,20 +7,34 @@ use std::{collections::BTreeSet, process::Command};
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Target {
-    Run { repo: String, run_id: u64 },
-    Workflow { repo: String, workflow: String },
+    Run {
+        repo: String,
+        run_id: u64,
+    },
+    Workflow {
+        repo: String,
+        workflow: String,
+        branch: Option<String>,
+        #[serde(default)]
+        failures_only: bool,
+    },
+}
+
+fn plain(value: &str) -> bool {
+    !value.trim().is_empty() && !value.starts_with('-') && !value.chars().any(char::is_control)
 }
 
 fn target(input: &Value, once: bool) -> Result<Target> {
     let target: Target = serde_json::from_value(input.clone())?;
     let repo = match &target {
         Target::Run { repo, run_id } if once && *run_id > 0 => repo,
-        Target::Workflow { repo, workflow }
-            if !once
-                && !workflow.trim().is_empty()
-                && !workflow.starts_with('-')
-                && !workflow.chars().any(char::is_control) =>
-        {
+        Target::Workflow {
+            repo,
+            workflow,
+            branch,
+            ..
+        } if !once && plain(workflow) => {
+            ensure!(branch.as_deref().is_none_or(plain), "invalid branch");
             repo
         }
         _ => bail!("watch-build needs run_id for one_shot or workflow for a repeating watch"),
@@ -44,9 +58,16 @@ pub(super) struct Run {
     attempt: u64,
     status: String,
     conclusion: Option<String>,
+    #[serde(skip)]
+    ignored: bool,
 }
 
-async fn window(repo: &str, workflow: &str) -> Result<Vec<Run>> {
+async fn window(
+    repo: &str,
+    workflow: &str,
+    branch: Option<&str>,
+    failures_only: bool,
+) -> Result<Vec<Run>> {
     let mut cmd = Command::new("gh");
     cmd.args([
         "run",
@@ -60,6 +81,9 @@ async fn window(repo: &str, workflow: &str) -> Result<Vec<Run>> {
         "--limit",
         "50",
     ]);
+    if let Some(branch) = branch {
+        cmd.args(["--branch", branch]);
+    }
     let output = checked_output(cmd, 32 * 1024, "gh run list failed").await?;
     let mut runs: Vec<Run> = serde_json::from_slice(&output)?;
     ensure!(
@@ -71,6 +95,13 @@ async fn window(repo: &str, workflow: &str) -> Result<Vec<Run>> {
                     || r.conclusion.as_deref().is_some_and(|c| !c.is_empty()))),
         "invalid workflow window"
     );
+    for run in &mut runs {
+        run.ignored = failures_only
+            && !matches!(
+                run.conclusion.as_deref(),
+                Some("failure" | "timed_out" | "startup_failure")
+            );
+    }
     runs.sort_unstable_by_key(|r| (r.database_id, r.attempt));
     Ok(runs)
 }
@@ -96,9 +127,9 @@ pub(super) fn progress(runs: &[Run], previous: Option<&Value>) -> Result<(Value,
     {
         let key = format!("{}:{}", r.database_id, r.attempt);
         if seen.contains(&key)
-            || (r.status == "completed" && (previous.is_none() || next.is_none()))
+            || (r.status == "completed" && (previous.is_none() || next.is_none() || r.ignored))
         {
-            if previous.is_some() && !seen.contains(&key) {
+            if previous.is_some() && !r.ignored && !seen.contains(&key) {
                 next = Some(i);
             }
             kept.insert(key);
@@ -109,8 +140,14 @@ pub(super) fn progress(runs: &[Run], previous: Option<&Value>) -> Result<(Value,
 
 pub(super) async fn baseline(input: &Value, once: bool) -> Result<Option<Value>> {
     match target(input, once)? {
-        Target::Workflow { repo, workflow } => {
-            let (p, _) = progress(&window(&repo, &workflow).await?, None)?;
+        Target::Workflow {
+            repo,
+            workflow,
+            branch,
+            failures_only,
+        } => {
+            let runs = window(&repo, &workflow, branch.as_deref(), failures_only).await?;
+            let (p, _) = progress(&runs, None)?;
             Ok(Some(json!({"workflow":p, "seq":0})))
         }
         Target::Run { .. } => Ok(None),
@@ -123,8 +160,13 @@ pub(super) async fn evaluate(
     once: bool,
 ) -> Result<(Option<String>, Option<Value>)> {
     match target(input, once)? {
-        Target::Workflow { repo, workflow } => {
-            let runs = window(&repo, &workflow).await?;
+        Target::Workflow {
+            repo,
+            workflow,
+            branch,
+            failures_only,
+        } => {
+            let runs = window(&repo, &workflow, branch.as_deref(), failures_only).await?;
             let saved = &previous["workflow"];
             let (p, next) = progress(&runs, Some(saved))?;
             let detail = next.map(|i| {
