@@ -1320,7 +1320,7 @@ async fn pipeline_save_keeps_running_work_on_its_revision_and_starts_new_work_on
     let controls = &world.site.get("/projects/code").await["project"]["controls"];
     assert_eq!(controls["sessions"], 1);
     assert!(controls["graph_denied"].is_null());
-    world.site.done("PUT", path, save(2, true)).await;
+    world.site.done("PUT", path, save(2, false)).await;
 
     world.add("code", "last", "초안").await;
     let turn = world.turn().await;
@@ -1331,7 +1331,7 @@ async fn pipeline_save_keeps_running_work_on_its_revision_and_starts_new_work_on
     world.site.done("POST", "/projects/code/stop", stop).await;
     world
         .site
-        .send("PUT", path, save(2, false))
+        .send("PUT", path, save(3, false))
         .await
         .refused(409, "project_stopping");
     world.write(&turn).await;
@@ -1341,7 +1341,7 @@ async fn pipeline_save_keeps_running_work_on_its_revision_and_starts_new_work_on
     idle_session(&world, &turn).await;
     world
         .site
-        .send("PUT", path, save(2, false))
+        .send("PUT", path, save(3, false))
         .await
         .refused(409, "project_session_live");
     world.close(server).await;
