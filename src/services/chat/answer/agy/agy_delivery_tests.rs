@@ -2257,6 +2257,7 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
 
     let sent = Utc::now() - Duration::minutes(8);
     let source = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
@@ -2336,6 +2337,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             .unwrap();
         let started = now - Duration::minutes(8);
         let source = TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "fixture".into(),
@@ -2433,6 +2435,7 @@ async fn imessage_agy_screen_opener_preserves_the_settled_answer_pg() {
     let root = temp.path();
     let start = chrono::Utc::now();
     let source = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
@@ -2544,6 +2547,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
     let header = Header::new(7, Uuid::new_v4(), "fixture".into());
     let lease = turn_lease(7, 100);
     let source = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
@@ -2842,6 +2846,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
         ToolCardSwitch::Tool.set(root, 7, visible, 456).unwrap();
         let header = Header::new(7, Uuid::new_v4(), "fixture".into());
         let source = TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "fixture".into(),
@@ -3004,6 +3009,7 @@ fn answer_time_starts_at_its_own_first_request_after_failed_setup_and_media_retr
     let second = chrono::Utc::now().timestamp() - 600;
     let at = |offset: i64| chrono::DateTime::from_timestamp(second + offset, 0).unwrap();
     let transcript = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: None,
         session_key: "fixture".into(),
@@ -3203,6 +3209,7 @@ async fn recorded_start_in_the_same_second_keeps_buttons() {
     let snowflake = |ms: i64| ((second + ms - 1_420_070_400_000) as u64) << 22;
     let started = chrono::DateTime::from_timestamp_millis(second + 700).unwrap();
     let transcript = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
@@ -3370,6 +3377,7 @@ async fn recover_recorded_turn(
         (terminal_at, serde_json::json!({"stopReason":"end_turn"})),
     );
     let transcript = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
@@ -5158,6 +5166,7 @@ IFS= read -r stop
             )
             .unwrap();
             let transcript = TranscriptSource {
+                person_wrote: false,
                 resumed: Vec::new(),
                 typing_bot: Some("fixture".into()),
                 session_key: format!(

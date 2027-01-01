@@ -17,6 +17,7 @@ async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn
         channel + 100,
         "settle prompt".into(),
     );
+    original.person_wrote = true;
     original.session_key = Some("native-lease-original".into());
     original.started_at = "2026-12-15T08:41:55.123456789+00:00".into();
     let confirmed = DateTime::parse_from_rfc3339("2026-12-15T08:44:20Z")
@@ -75,7 +76,12 @@ async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn
     assert_eq!(
         receipt,
         (
-            vec![origin.into(), "session".into(), "started".into()],
+            vec![
+                origin.into(),
+                crate::db::turns::human_origin(&turn_id),
+                "session".into(),
+                "started".into()
+            ],
             "completed".into()
         )
     );

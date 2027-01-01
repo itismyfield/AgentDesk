@@ -186,7 +186,7 @@ async fn send_held(
 }
 
 #[cfg(unix)]
-pub(in crate::server::routes) fn hold_recorded(channel: u64, message: u64, origin: &str) {
+pub(in crate::server::routes) fn hold_recorded(channel: u64, message: u64, origins: &[String]) {
     use crate::services::chat::agy_delivery::{LiveReplay, TurnLease};
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -200,8 +200,7 @@ pub(in crate::server::routes) fn hold_recorded(channel: u64, message: u64, origi
         },
         revision: std::num::NonZeroU64::MIN,
     };
-    let origins = [origin.to_string()];
-    let recorded = (uuid::Uuid::new_v4(), origins.as_slice(), None);
+    let recorded = (uuid::Uuid::new_v4(), origins, None);
     let root = crate::config::runtime_root().unwrap();
     LiveReplay::reserve_for_test(&root, &gate, epoch, lease, recorded);
 }
@@ -398,7 +397,7 @@ async fn follow_live_owner(token: bool, outcome: crate::db::turns::TerminalOutco
     let (status, accepted) = ask(uri).await;
     assert_eq!(status, StatusCode::OK, "{accepted}");
     assert_eq!(accepted["consumption"], "accepted");
-    hold_recorded(channel, 77, origin);
+    hold_recorded(channel, 77, &[origin.to_string()]);
     handle
         .v2_request(|slot| {
             let owner = slot.as_mut().ok_or("no owner")?;
@@ -1661,7 +1660,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         }
         #[cfg(unix)]
         if origin == "agy-compatibility" {
-            hold_recorded(channel, (index + 20) as u64, origin);
+            hold_recorded(channel, (index + 20) as u64, &[origin.to_string()]);
             let (status, body) = local_get(&app, &uri).await;
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body.get("terminal"), Some(&Value::Null), "{body}");
@@ -1917,17 +1916,26 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
 async fn transcripts_say_where_each_turn_started_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    sqlx::raw_sql(
-        "INSERT INTO agents (id, name) VALUES ('origin-agent', 'Origin agent');
-         INSERT INTO routines (id, agent_id, script_ref, name, status)
-         VALUES ('kept', 'origin-agent', 's', '아침 점검', 'enabled'),
-                ('gone', 'origin-agent', 's', '지운 점검', 'detached');",
+    let kept = "0f6c2b9e-6a53-4c0f-9d1e-3b8a7c5d2e10";
+    let gone = "1a7d3caf-7b64-4d10-8e2f-4c9b8d6e3f21";
+    sqlx::query("INSERT INTO agents (id, name) VALUES ('origin-agent', 'Origin agent')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO routines (id, agent_id, script_ref, name, status)
+         VALUES ($1, 'origin-agent', 's', '아침 점검', 'enabled'),
+                ($2, 'origin-agent', 's', '지운 점검', 'detached'),
+                ('kept', 'origin-agent', 's', '다른 점검', 'enabled')",
     )
+    .bind(kept)
+    .bind(gone)
     .execute(&pool)
     .await
     .unwrap();
     let decision = "decision:7b0c8a52-3f0e-4c57-9a4e-0d0a5b6c7d8e";
     let reference = format!("dlg:ref:{}", "a".repeat(64));
+    let ran = |routine: &str| format!("routine:{routine}:run:2b8e4db0-8c75-4e21-9f30-5dac9e7f4a32");
     let named = (Some("routine"), Some("아침 점검"));
     let unnamed = (Some("routine"), None);
     let agent = (Some("agent"), None);
@@ -1954,9 +1962,9 @@ async fn transcripts_say_where_each_turn_started_pg() {
         let cases = [
             (1, vec![wrote(1), arrived(1)], None, person),
             (2, vec!["G-phone".into(), wrote(2)], None, person),
-            (3, vec![], Some("kept"), named),
-            (4, vec!["routine:kept:run:4".into()], None, named),
-            (5, vec!["routine:gone:run:5".into()], Some("gone"), unnamed),
+            (3, vec![], Some(kept), named),
+            (4, vec![ran(kept)], None, named),
+            (5, vec![ran(gone)], Some(gone), unnamed),
             (6, vec!["G-delegated".into(), reference.clone()], None, agent),
             (7, vec!["dlg:42:0123456789abcdef:origin-agent".into()], None, agent),
             (8, vec!["dlg-wake:5f".into()], None, agent),
@@ -1964,11 +1972,22 @@ async fn transcripts_say_where_each_turn_started_pg() {
             (10, vec![], None, unknown),
             (11, vec![arrived(11), decision.into()], None, unknown),
             (12, vec!["G-script".into()], None, unknown),
-            (13, vec![wrote(13), arrived(13), "routine:kept:run:13".into()], None, person),
-            (14, vec!["routine:kept:run:14".into(), decision.into()], Some("kept"), named),
-            (15, vec!["routine:kept:run:15".into(), decision.into()], None, unknown),
-            (16, vec!["routine:kept:run:16".into(), wrote(1), arrived(1)], None, named),
+            (13, vec![wrote(13), arrived(13), ran(kept)], None, person),
+            (14, vec![ran(kept), decision.into()], Some(kept), named),
+            (15, vec![ran(kept), decision.into()], None, unknown),
+            (16, vec![ran(kept), wrote(1), arrived(1)], None, named),
             (17, vec!["G-archived".into(), reference.clone()], None, agent),
+            (18, vec!["routine:kept".into()], None, unknown),
+            (19, vec!["decision-result:import".into()], None, unknown),
+            (20, vec![format!("decision-result:{kept}")], None, decided),
+            (21, vec![format!("routine:{kept}:once")], None, named),
+            (22, vec![format!("routine:{kept}:seq:3")], None, named),
+            (23, vec!["routine:kept".into()], Some(kept), named),
+            (24, vec!["routine:kept".into(), ran(kept)], None, named),
+            (25, vec![format!("routine:{kept}")], None, unknown),
+            (26, vec![format!("routine:{kept}:run:nightly")], None, unknown),
+            (27, vec!["routine:kept:once".into()], None, unknown),
+            (28, vec![ran(kept) + ":again"], None, unknown),
         ];
         for (id, origins, run, _) in &cases {
             let receipt = crate::db::turns::TurnReceipt {
@@ -2818,7 +2837,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
 
     let (_, claude) = hold_inputs(Claude, bound, &[(55, origin.as_str())]).await;
     send_held(&claude, "claude", Vec::new()).await;
-    hold_recorded(thread, 77, &origin);
+    hold_recorded(thread, 77, &[origin.to_string()]);
     observe_request_stage(
         &pool,
         std::slice::from_ref(&origin),

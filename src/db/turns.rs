@@ -457,6 +457,35 @@ pub fn human_origin(turn_id: &str) -> String {
     format!("dlg:{turn_id}#human")
 }
 
+pub fn routine_input_origin(routine: &str, run: &str, one_shot: bool, seq: Option<u64>) -> String {
+    if let Some(seq) = seq {
+        format!("routine:{routine}:seq:{seq}")
+    } else if one_shot {
+        format!("routine:{routine}:once")
+    } else {
+        format!("routine:{routine}:run:{run}")
+    }
+}
+
+pub fn routine_of_input_origin(origin: &str) -> Option<&str> {
+    let named = |id: &str| uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.to_string() == id);
+    let mut parts = origin.strip_prefix("routine:")?.split(':');
+    let routine = parts.next().filter(|id| named(id))?;
+    let made = match (parts.next()?, parts.next(), parts.next()) {
+        ("once", None, None) => true,
+        ("run", Some(run), None) => named(run),
+        ("seq", Some(seq), None) => seq.parse::<u64>().is_ok_and(|n| n.to_string() == seq),
+        _ => false,
+    };
+    made.then_some(routine)
+}
+
+pub fn recorded_origins(turn_id: &str, inputs: &[String], person_wrote: bool) -> Vec<String> {
+    let mut origins = inputs.to_vec();
+    origins.extend(person_wrote.then(|| human_origin(turn_id)));
+    origins
+}
+
 fn u64_to_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }

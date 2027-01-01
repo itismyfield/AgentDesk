@@ -8,7 +8,7 @@ use tokio::time::Instant;
 
 use crate::db::session_agent_resolution::parse_channel_name_from_session_key;
 use crate::db::session_transcripts::TRANSCRIPT_RETENTION_DAYS;
-use crate::db::turns::{delivery_origin, human_origin};
+use crate::db::turns::{delivery_origin, human_origin, routine_of_input_origin};
 use crate::utils::api::clamp_api_limit;
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -23,14 +23,14 @@ pub enum TurnOrigin {
 
 impl TurnOrigin {
     fn of_input(origin: &str) -> Option<Self> {
-        use crate::db::decisions::{discussion::RESULT_ORIGIN, event_of_origin};
+        use crate::db::decisions::{discussion::request_of_result, event_of_origin};
         let delegated = |rest: &str| {
             let channel = rest.split_once(':').map_or("", |(channel, _)| channel);
             channel == "ref" || (!channel.is_empty() && channel.bytes().all(|b| b.is_ascii_digit()))
         };
-        if origin.starts_with("routine:") {
+        if routine_of_input_origin(origin).is_some() {
             Some(Self::Routine)
-        } else if event_of_origin(origin).is_some() || origin.starts_with(RESULT_ORIGIN) {
+        } else if event_of_origin(origin).is_some() || request_of_result(origin).is_some() {
             Some(Self::Decision)
         } else if origin.strip_prefix("dlg:").is_some_and(delegated)
             || origin.starts_with("dlg-wake:")
@@ -140,10 +140,16 @@ fn valid_cost(cost: &Number) -> bool {
 
 impl TranscriptView {
     fn set_origin(&mut self, row: &PgRow) -> Result<(), sqlx::Error> {
-        let ran = row.try_get::<Option<bool>, _>("routine_ran")? == Some(true);
-        self.origin = TurnOrigin::of_turn(&self.turn_id, &self.input_origin_ids, ran);
+        let ran: Option<String> = row.try_get("ran_routine_id")?;
+        self.origin = (self.origin)
+            .or_else(|| TurnOrigin::of_turn(&self.turn_id, &self.input_origin_ids, ran.is_some()));
         if self.origin == Some(TurnOrigin::Routine) {
-            self.routine_name = row.try_get("routine_name")?;
+            let names: Option<Value> = row.try_get("routine_names")?;
+            let mut named =
+                (self.input_origin_ids.iter()).filter_map(|origin| routine_of_input_origin(origin));
+            self.routine_name = (ran.as_deref().or_else(|| named.next()))
+                .and_then(|id| names.as_ref()?[id].as_str())
+                .map(str::to_owned);
         }
         Ok(())
     }
@@ -354,16 +360,15 @@ fn owned_query(
 fn routine_join(turn_id: &str, origins: &str) -> String {
     format!(
         " LEFT JOIN LATERAL (
-             SELECT found.ran AS routine_ran,
-                    CASE WHEN r.status <> 'detached' THEN r.name END AS routine_name
-               FROM (SELECT routine_id, TRUE AS ran, 0 AS nth
+             SELECT MIN(found.routine_id) FILTER (WHERE found.ran) AS ran_routine_id,
+                    jsonb_object_agg(r.id, r.name) FILTER (WHERE r.status <> 'detached') AS routine_names
+               FROM (SELECT routine_id, TRUE AS ran
                        FROM routine_runs WHERE turn_id = {turn_id}
                      UNION ALL
-                     SELECT split_part(origin, ':', 2), FALSE, nth
-                       FROM unnest({origins}) WITH ORDINALITY AS o(origin, nth)
+                     SELECT split_part(origin, ':', 2), FALSE
+                       FROM unnest({origins}) AS o(origin)
                       WHERE origin LIKE 'routine:%') found
                LEFT JOIN routines r ON r.id = found.routine_id
-              ORDER BY found.nth LIMIT 1
          ) routine ON TRUE"
     )
 }
@@ -378,7 +383,7 @@ pub async fn fill_live_origins(
     let (ids, routines): (Vec<_>, Vec<_>) = turns
         .iter()
         .map(|LiveTranscriptView { turn, .. }| {
-            let routine = |origin: &&String| origin.starts_with("routine:");
+            let routine = |origin: &&String| routine_of_input_origin(origin).is_some();
             (
                 turn.turn_id.clone(),
                 turn.input_origin_ids.iter().find(routine).cloned(),
@@ -386,7 +391,7 @@ pub async fn fill_live_origins(
         })
         .unzip();
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT routine_ran, routine_name
+        "SELECT ran_routine_id, routine_names
            FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS live(turn_id, origin, n){}
           ORDER BY live.n",
         routine_join("live.turn_id", "ARRAY[live.origin]")
@@ -471,7 +476,7 @@ async fn transcript_page(
                   CASE WHEN t.cache_read_tokens > 0 THEN t.cache_read_tokens END AS cache_read_tokens,
                   parents.parent_turn_id, children.child_turn_ids,
                   COALESCE(t.consumed_origin_ids || ta.consumed_origin_ids, '{}') AS input_origin_ids,
-                  routine.routine_ran, routine.routine_name, "#);
+                  routine.ran_routine_id, routine.routine_names, "#);
     query.push(if summary {
         "'[]'::jsonb AS events, ev.*,"
     } else {

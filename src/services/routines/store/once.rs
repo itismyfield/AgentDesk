@@ -3,21 +3,6 @@ use crate::services::platform::resolve_self_instance_id_without_config as node;
 
 pub const INPUT_LOCK: &str = "routine_input";
 
-pub(in crate::services::routines) fn routine_input_origin(
-    routine: &str,
-    run: &str,
-    one_shot: bool,
-    seq: Option<u64>,
-) -> String {
-    if let Some(seq) = seq {
-        format!("routine:{routine}:seq:{seq}")
-    } else if one_shot {
-        format!("routine:{routine}:once")
-    } else {
-        format!("routine:{routine}:run:{run}")
-    }
-}
-
 impl RoutineStore {
     pub(in crate::services::routines) async fn input_origin(
         &self,
