@@ -1204,6 +1204,17 @@ pub async fn consume(
     id: Uuid,
     node: &str,
 ) -> Result<Vec<Run>> {
+    consume_expected(pool, workspaces, seats, id, node, None).await
+}
+
+pub async fn consume_expected(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    seats: &Seats,
+    id: Uuid,
+    node: &str,
+    expected: Option<&Option<String>>,
+) -> Result<Vec<Run>> {
     let mut tx = pool.begin().await?;
     let lead = one(&mut tx, id).await?;
     if lead.executor == Executor::Decision {
@@ -1264,6 +1275,11 @@ pub async fn consume(
     let Some(lead) = runs.iter().find(|run| run.id == id).cloned() else {
         return Err(conflict("run_not_ready", "이미 맡았거나 멈춘 실행입니다."));
     };
+    if expected.is_some_and(|node| *node != lead.node_id)
+        || lead.agent().is_some() && lead.waiting_resource().is_some()
+    {
+        return Ok(Vec::new());
+    }
     limit_new_items(&mut tx, &caps, &mates, &mut runs).await?;
     if !runs.iter().any(|run| run.id == id) {
         return Ok(Vec::new());
@@ -1294,6 +1310,9 @@ pub async fn consume(
     for run in &mut runs {
         if run.state == State::Reserved {
             run.state = State::Consumed;
+            if let Some(fields) = run.evidence.as_object_mut() {
+                fields.remove("waiting_resource");
+            }
             run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
             if run.node_id.is_none() || run.agent().is_none() {
                 run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));

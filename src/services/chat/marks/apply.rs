@@ -83,7 +83,7 @@ impl TurnViewReconciler {
                 .then(|| self.current_view(shared, target, source))
                 .flatten();
             let Some(identity) = previous.map(|view| view.identity).or_else(|| {
-                self.resolve_identity(shared, target.kind, TurnViewIdentity::IntakeShared, source)
+                self.resolve_identity(shared, target, TurnViewIdentity::IntakeShared, source)
             }) else {
                 break 'marker TurnViewDelivery::Failed;
             };

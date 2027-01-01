@@ -38,25 +38,14 @@ impl Sample {
         }
     }
 
-    pub(super) fn has_capacity(
-        &self,
-        model: Option<&str>,
-        danger: u64,
-        now: DateTime<Utc>,
-    ) -> bool {
-        let available = |group: Group| {
-            group.into_iter().all(|entry| {
-                entry.is_some_and(|usage| {
-                    usage.reset.is_some_and(|at| at <= now)
-                        || usage.percent < danger.min(100) as f64
-                })
+    fn at_limit(&self, model: &str, danger: u64, now: DateTime<Utc>) -> bool {
+        self.group(model)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|usage| {
+                usage.reset.is_none_or(|at| at > now) && usage.percent >= danger.min(100) as f64
             })
-        };
-        fresh(self.fetched, now)
-            && match model {
-                Some(id) => self.group(id).is_some_and(available),
-                None => available(self.gemini) || available(self.third_party),
-            }
     }
 
     pub(super) fn for_prompt(
@@ -84,35 +73,24 @@ pub fn publish(account: Option<&str>, buckets: Option<&[Value]>, fetched: DateTi
     }
 }
 
-pub fn for_prompt(
-    account: Option<&str>,
-    model_id: Option<&str>,
-    now: DateTime<Utc>,
-) -> Option<Quota> {
-    CACHE
-        .try_read()
-        .ok()?
-        .antigravity
-        .as_ref()?
-        .for_prompt(account, model_id, now)
+fn measured<R>(now: DateTime<Utc>, read: impl FnOnce(&Sample) -> Option<R>) -> Option<R> {
+    let cache = CACHE.try_read().ok()?;
+    let sample = cache.antigravity.as_ref()?;
+    (sample.account == crate::services::provider_auth_profile::DEFAULT_PROFILE_ID
+        && fresh(sample.fetched, now))
+    .then(|| read(sample))?
 }
 
-fn has_capacity(model: Option<&str>, danger: u64, now: DateTime<Utc>) -> bool {
-    let Ok(cache) = CACHE.try_read() else {
-        return false;
-    };
-    cache.antigravity.as_ref().is_some_and(|sample| {
-        sample.account == crate::services::provider_auth_profile::DEFAULT_PROFILE_ID
-            && sample.has_capacity(model, danger, now)
+pub fn model_at_limit(model: &str, danger: u64, now: DateTime<Utc>) -> bool {
+    measured(now, |sample| Some(sample.at_limit(model, danger, now))).unwrap_or(false)
+}
+
+pub fn model_week(model: &str, now: DateTime<Utc>) -> Option<(f64, i64)> {
+    measured(now, |sample| {
+        let [_, week] = sample.group(model)?;
+        let week = week?;
+        Some((week.percent, week.reset?.timestamp()))
     })
-}
-
-pub fn model_has_capacity(model: &str, danger: u64, now: DateTime<Utc>) -> bool {
-    has_capacity(Some(model), danger, now)
-}
-
-pub fn any_model_has_capacity(danger: u64, now: DateTime<Utc>) -> bool {
-    has_capacity(None, danger, now)
 }
 
 pub async fn for_recorded_prompt(pool: &sqlx::PgPool, model_id: Option<&str>) -> Option<Quota> {

@@ -3,7 +3,7 @@ use crate::domain::provider::ProviderKind;
 use adk_failure_policy::{Failure, resolve};
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::services::chat::connect) enum SelfFenceReason {
+pub(in crate::connect) enum SelfFenceReason {
     PreferredYield,
     LeaseHeld,
     LeaseUnverified,
@@ -19,7 +19,7 @@ impl SelfFenceReason {
     }
 }
 
-pub(in crate::services::chat::connect) fn create_gateway_self_fence_restart_request(
+pub(in crate::connect) fn create_gateway_self_fence_restart_request(
     root: &std::path::Path,
     provider: &ProviderKind,
     nonce: &str,

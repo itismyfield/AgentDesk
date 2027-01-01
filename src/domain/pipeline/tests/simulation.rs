@@ -156,6 +156,7 @@ fn pabcd_example_retries_implementation_and_requires_verification_evidence() {
     let problems = clean.case.definition.check(&Catalog {
         tools: &clean.case.tools,
         threads: &threads,
+        resources: &resources(),
     });
     assert!(problems.is_empty(), "{problems:?}");
     let status = clean.drive(|flow, id| {
@@ -432,4 +433,40 @@ fn code_always_ends_whatever_fails() {
 #[test]
 fn video_always_ends_whatever_fails() {
     chaos("youtube_video", 0..100);
+}
+
+#[test]
+fn an_agent_resting_on_a_resource_lets_it_go_when_released_or_stopped() {
+    type Leave = fn(&mut Case) -> Vec<Uuid>;
+    let leaves: [(Leave, State, Option<Outcome>); 2] = [
+        (
+            |case| {
+                case.release(|_| false);
+                Vec::new()
+            },
+            State::Consumed,
+            Some(Outcome::NotStarted),
+        ),
+        (|case| case.halt(false), State::Started, None),
+    ];
+    for (leave, state, closed) in leaves {
+        let mut flow = Flow::new("code", 0);
+        flow.case.spec.skip = vec!["design".to_owned()];
+        flow.plan();
+        let id = flow.only("implement");
+        let now = flow.case.now;
+        let run = flow.case.runs.iter_mut().find(|run| run.id == id).unwrap();
+        run.resource_held = true;
+        run.state = state;
+        run.started_at = (state == State::Started).then_some(now);
+        run.check_after = Some(now);
+        let cancel = leave(&mut flow.case);
+        assert_eq!(flow.run(id).outcome, closed);
+        assert_eq!(cancel == [id], closed.is_none());
+        assert_eq!(flow.run(id).resource_held, closed.is_none());
+        flow.case
+            .end(id, Outcome::Cancelled, "중단했습니다.")
+            .unwrap();
+        assert!(!flow.run(id).open() && !flow.run(id).resource_held);
+    }
 }

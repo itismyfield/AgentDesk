@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::shared_state::{
-    TurnIo,
+    ThreadOpen, TurnIo,
     channel::{ChannelRead, GuildKind, ReadMode},
 };
 use crate::domain::ids::ChannelId;
@@ -49,7 +49,7 @@ pub async fn external_owned(shared: &SharedData, channel: ChannelId) -> Result<b
 }
 
 async fn discord_reads_no_thread(shared: &SharedData, channel: ChannelId) -> bool {
-    let Some(io) = shared.turn_io() else {
+    let Some(io) = shared.turn_io(channel) else {
         return false;
     };
     let read = (io.read)(channel, ReadMode::Timed("external_ownership"));
@@ -160,7 +160,7 @@ async fn place(
         .await
         .ok_or_else(|| unserved(parent))?;
     let io = shared
-        .turn_io()
+        .turn_io(parent)
         .ok_or_else(|| unavailable("the provider bot is not connected"))?;
     let (parent, kind) = guild_channel(&io, parent).await?;
     if cutover::boot_snapshot().is_none_or(|snapshot| {
@@ -176,9 +176,14 @@ async fn place(
     }
     let name = format!("{} {}", provider.as_str(), directory.to_string_lossy());
     let name = name.chars().take(100).collect();
-    let thread = (shared.runtime_ports.open_thread)(&shared.http, parent.id, name)
-        .await
-        .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
+    let thread = (shared.messenger(parent.id).open_thread)(
+        &shared.http,
+        parent.id,
+        name,
+        ThreadOpen::Session,
+    )
+    .await
+    .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
     Ok(Place {
         shared,
         io,
@@ -232,7 +237,7 @@ impl Place {
     }
 
     async fn discard(self) {
-        let close = self.shared.runtime_ports.close_thread;
+        let close = self.shared.messenger(self.thread).close_thread;
         if let Err(error) = close(&self.shared.http, self.thread).await {
             tracing::warn!(thread = %self.thread, %error, "unused adoption thread not archived");
         }

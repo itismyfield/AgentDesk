@@ -1,7 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use adk_chat::services::chat::connect::answer_host;
+use adk_discord::connect::answer_host;
 
 use super::*;
 use crate::domain::{ids::ChannelId, provider::ProviderKind};

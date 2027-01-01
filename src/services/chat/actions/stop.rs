@@ -119,7 +119,7 @@ async fn forward_stop(
     if mailbox_has_blocking_active_turn_or_unreachable(shared, channel).await {
         return Some(FORWARD_FAILED.into());
     }
-    if let Some(io) = shared.turn_io()
+    if let Some(io) = shared.turn_io(channel)
         && ingress::command_thread(&io, channel).await.is_err()
     {
         return Some(FORWARD_FAILED.into());

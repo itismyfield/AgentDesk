@@ -121,6 +121,11 @@ pub mod fixture {
             supports_restricted_tool_policy: false,
             supports_tui_hosting: false,
             system_prompt_transport: "none",
+            model_tiers: crate::domain::provider::ModelTiers {
+                lowest: &[],
+                middle: &[],
+                highest: &[],
+            },
         }
     }
     pub const fn registration(descriptor: &'static ProviderDescriptor) -> ProviderRegistryEntry {

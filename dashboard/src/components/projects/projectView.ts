@@ -84,6 +84,7 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   verifying: ["info", "배포 뒤 확인 중", "Verifying deployment"],
   closing: ["info", "이슈 닫는 중", "Closing issue"],
   seat: ["neutral", "자리 기다림", "Waiting for a slot"],
+  resource: ["neutral", "자원 기다림", "Waiting for a resource"],
   file_conflict: ["neutral", "앞선 일감 기다림", "Waiting for another item"],
   repeat_reason: ["warn", "앞 고침이 못 막은 까닭 기다림", "Awaiting why the last fix failed"],
   repeat_design: ["warn", "새 설계 기다림", "Awaiting a new design"],

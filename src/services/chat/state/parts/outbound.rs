@@ -8,12 +8,13 @@ use crate::domain::outbound::result::delivery_message_id;
 use crate::domain::outbound::{DiscordOutboundPolicy, OutboundDelivery, OutboundIntent};
 
 impl SharedData {
-    pub fn outbound(&self) -> Result<Arc<dyn OutboundDelivery>, String> {
-        (self.runtime_ports.outbound)(self, None).ok_or_else(|| "no http".to_string())
+    pub fn outbound(&self, channel: ChannelId) -> Result<Arc<dyn OutboundDelivery>, String> {
+        (self.messenger(channel).outbound)(self, None).ok_or_else(|| "no http".to_string())
     }
 
     pub async fn deliver(&self, intent: OutboundIntent) -> Result<Option<MessageId>, String> {
-        delivery_message_id(self.outbound()?.deliver(intent).await)
+        let OutboundTargetKey::Channel { channel } = intent.target;
+        delivery_message_id(self.outbound(channel)?.deliver(intent).await)
     }
 
     pub async fn say(&self, channel: ChannelId, content: &str, paced: bool) -> Result<(), String> {

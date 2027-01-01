@@ -191,9 +191,35 @@ impl Scope {
 
     async fn check(&self, workspace: &str, source: &Value) -> AppResult<()> {
         let workspace = self.workspace(workspace)?;
-        crate::services::project_engine::rules::check(&self.pool, workspace, source)
-            .await
-            .map_err(error)
+        crate::services::project_engine::rules::check(
+            &self.pool,
+            workspace,
+            &self.config.projects.resources,
+            source,
+        )
+        .await
+        .map_err(error)
+    }
+
+    async fn save_definition(
+        &self,
+        id: &str,
+        wanted: (i64, bool),
+        source: &Value,
+        actor: &str,
+        why: &str,
+    ) -> AppResult<pipelines::Saved> {
+        pipelines::save(
+            &self.pool,
+            id,
+            wanted,
+            source,
+            actor,
+            why,
+            &self.config.workspaces,
+        )
+        .await
+        .map_err(error)
     }
 
     async fn asks(&self, workspace: &str, agent: Option<&str>) -> AppResult<()> {
@@ -482,32 +508,156 @@ async fn pipeline_threads(
     agents.extend(saved.iter().filter_map(|by| by["agent"].as_str()));
     let mut threads = Vec::new();
     for agent in agents {
-        let Some(channels) = scope.channels(agent).await? else {
-            continue;
-        };
-        for kind in channels.owner_providers() {
-            let provider = kind.as_str();
-            if crate::services::project_engine::agent::registered_parent(
-                &channels,
-                agent,
-                Some(provider),
-            )
-            .is_err()
-            {
-                continue;
-            }
-            threads.push(json!({"agent": agent, "provider": provider}));
-            threads.extend(
-                saved
-                    .iter()
-                    .filter(|by| {
-                        by["lane"].is_null() && by["agent"] == agent && by["provider"] == provider
-                    })
-                    .cloned(),
-            );
+        if let Some(channels) = scope.channels(agent).await? {
+            append_threads(&mut threads, &channels, agent, &saved);
         }
     }
     Ok(threads)
+}
+
+fn append_threads(
+    threads: &mut Vec<Value>,
+    channels: &AgentProviderChannels,
+    agent: &str,
+    saved: &[Value],
+) {
+    for kind in channels.owner_providers() {
+        let provider = kind.as_str();
+        if crate::services::project_engine::agent::registered_parent(
+            channels,
+            agent,
+            Some(provider),
+        )
+        .is_err()
+        {
+            continue;
+        }
+        threads.push(json!({"agent": agent, "provider": provider}));
+        threads.extend(
+            saved
+                .iter()
+                .filter(|by| {
+                    by["lane"].is_null() && by["agent"] == agent && by["provider"] == provider
+                })
+                .cloned(),
+        );
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftGoal {
+    workspace_id: String,
+    project_id: Option<String>,
+    expected_revision: Option<i64>,
+    goal: String,
+}
+
+pub async fn generate_draft(
+    axum::extract::State(site): axum::extract::State<Site>,
+    scope: Scope,
+    Extension(origin): Extension<OriginRule>,
+    headers: HeaderMap,
+    body: Body<DraftGoal>,
+) -> AppResult<Response> {
+    use crate::services::project_engine::rules;
+    let user = super::request_actor::require_connected(&site.dashboard, &headers, false).await?;
+    same_origin(&origin, &headers)?;
+    let actor = &user.user.user_id;
+    let body = strict_body(body)?;
+    let ws = scope.workspace(&body.workspace_id)?;
+    let goal = body.goal.trim();
+    if goal.is_empty() || goal.chars().count() > 2000 {
+        return Err(error(invalid(
+            "draft_goal",
+            "목표를 1~2,000자로 적어 주세요.",
+        )));
+    }
+    static DRAFT_SEATS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _seat = DRAFT_SEATS
+        .try_acquire()
+        .map_err(|_| error(conflict("draft_busy", "다른 초안을 만드는 중이에요.")))?;
+    let mut who = ws.decision_agent.clone();
+    let base = body.project_id.as_deref().zip(body.expected_revision);
+    let mut definition = Value::Null;
+    let mut saved = Vec::new();
+    let confirm = |p: &Project, rev: i64| -> AppResult<()> {
+        if p.private && p.owner_user_id != actor.as_str() && !user.is_owner {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Policy,
+                "이 프로젝트의 초안을 요청할 수 없어요.",
+            ));
+        }
+        if p.workspace_id != body.workspace_id || p.pipeline_revision != rev {
+            return Err(error(conflict(
+                "pipeline_revision_conflict",
+                "그사이 단계가 바뀌었어요.",
+            )));
+        }
+        Ok(())
+    };
+    if let Some((id, rev)) = base {
+        let p = scope.project(id).await?;
+        confirm(&p, rev)?;
+        who = crate::services::project_engine::decision::asker(&scope.config, &p).to_owned();
+        definition = pipelines::get(&mut *scope.conn().await?, id, rev)
+            .await
+            .map_err(error)?
+            .definition;
+        scope
+            .save_definition(id, (rev, true), &definition, actor, "초안")
+            .await?;
+        saved = pipelines::candidates(&scope.pool, id)
+            .await
+            .map_err(error)?;
+    } else if body.project_id.is_some() || body.expected_revision.is_some() {
+        return Err(error(invalid(
+            "draft_base",
+            "프로젝트와 정의 판을 함께 지정해 주세요.",
+        )));
+    }
+    let mut threads = Vec::new();
+    for (agent, bindings) in crate::db::agents::load_all_agent_channel_bindings_pg(&scope.pool)
+        .await
+        .map_err(error)?
+    {
+        append_threads(&mut threads, &bindings.into(), &agent, &saved);
+    }
+    let tools = ws
+        .tools
+        .iter()
+        .map(|(id, t)| json!({"id":id, "measures":t.measures,"fail_classes":t.fail_classes}));
+    let tools: Vec<_> = tools.collect();
+    let data = json!({"goal":goal, "definition":definition, "agents":threads, "tools":tools});
+    if data.to_string().len() > 128 * 1024 {
+        return Err(error(invalid("draft_size", "정의와 목록이 너무 커요.")));
+    }
+    let bots = scope
+        .bots
+        .as_deref()
+        .ok_or_else(|| error(conflict("draft_agent_offline", "담당이 연결되지 않았어요.")))?;
+    let proposed = rules::draft(&scope.pool, bots, &who, &body.workspace_id, base, data).await;
+    if let Some((id, rev)) = base {
+        confirm(&scope.project(id).await?, rev)?;
+    }
+    let proposed = proposed.map_err(error)?;
+    if !pipeline_options::bounded_draft(&proposed) {
+        return Err(error(invalid(
+            "pipeline_draft",
+            "단계는 30개 이내로 적고 역할 목록을 확인해 주세요.",
+        )));
+    }
+    scope.check(&body.workspace_id, &proposed).await?;
+    if let Some((id, rev)) = base {
+        scope
+            .save_definition(id, (rev, true), &proposed, actor, "초안")
+            .await?;
+    }
+    let options = pipeline_options::list(&ws.tools, &proposed, &threads, true);
+    Ok(user.answer(Json(
+        json!({"definition":proposed,"options":options,"revision":body.expected_revision}),
+    )))
 }
 
 #[derive(Deserialize)]
@@ -577,17 +727,10 @@ pub async fn save(
     scope.check(&project.workspace_id, &body.definition).await?;
     let reason = explained(&body.reason)?;
     let (wanted, definition) = ((body.expected_revision, body.dry_run), &body.definition);
-    let saved = pipelines::save(
-        &scope.pool,
-        &id,
-        wanted,
-        definition,
-        &actor,
-        reason,
-        &scope.config.workspaces,
-    )
-    .await;
-    json_result(saved)
+    scope
+        .save_definition(&id, wanted, definition, &actor, reason)
+        .await
+        .map(Json)
 }
 
 fn explained(reason: &str) -> AppResult<&str> {

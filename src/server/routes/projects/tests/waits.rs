@@ -1985,6 +1985,142 @@ async fn a_tool_that_must_wait_lets_the_next_item_use_its_seat_pg() {
 }
 
 #[tokio::test]
+async fn named_agent_stages_wait_for_resources_without_blocking_other_items_pg() {
+    let mut world = World::with(|source| {
+        source["projects"]["max_agent_runs"] = json!(2);
+        source["projects"]["resources"]["land"] = json!(1);
+        source["workspaces"]["lab"]["tools"]["land"]["resource"] = json!("land");
+    })
+    .await;
+    let server = world.serve(SOON);
+    for (i, project) in ["first", "next", "last"].into_iter().enumerate() {
+        world
+            .shaped(project, thread(), |body| {
+                body["project"]["umbrella_issue"] = json!(100 + i);
+                body["project"]["max_active_items"] = json!(1);
+                body["pipeline"]["stages"] = json!([
+                    {"id":"named","name":"자원 작업","optional":true,"limit":1,
+                     "resource":"land","run":{"agent":"writer","brief":"만든다"},"outputs":{"doc":"data"}},
+                    {"id":"plain","name":"일반 작업","optional":true,
+                     "run":{"agent":"writer","brief":"만든다"},"outputs":{"doc":"data"}}
+                ]);
+            })
+            .await;
+    }
+    world
+        .shaped("tools", headless(), |body| {
+            body["project"]["umbrella_issue"] = json!(103);
+            body["pipeline"]["stages"] = json!([
+                {"id":"land","name":"착지","run":{"tool":"land"},"outputs":{"main":"data"}}
+            ]);
+        })
+        .await;
+    let add = async |world: &World, project: &str, id: &str, skip: &str| {
+        world
+            .site
+            .done(
+                "POST",
+                &format!("/projects/{project}/items"),
+                json!({"id":id,"title":"초안","priority":"1","skip":[skip],
+                    "acceptance":[{"id":"done","text":"된다"}]}),
+            )
+            .await;
+    };
+    let started = |run: &Value| run["state"] == "started";
+    let ended = |run: &Value| run["state"] == "settled" && run["resource_held"] == false;
+
+    add(&world, "first", "holder", "plain").await;
+    let holder = world.turn().await;
+    let held = world.until(&holder.run(), "run", started).await;
+    assert_eq!(held["resource_held"], true);
+    add(&world, "next", "waiter", "plain").await;
+    let waiter = world.waits("next", "waiter", "resource").await;
+    assert!(
+        waiter["pending"]["text"].as_str().unwrap().contains("land"),
+        "{waiter}"
+    );
+    let queued = world.runs(&waiter).await;
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["state"], "reserved");
+    assert_eq!(queued[0]["resource_held"], false);
+    assert!(world.quiet());
+
+    add(&world, "next", "independent", "named").await;
+    let independent = world.turn().await;
+    assert_eq!(world.work(&independent).await["stage"]["id"], "plain");
+    let running = world.until(&independent.run(), "run", started).await;
+    assert!(running["resource"].is_null());
+    assert_eq!(
+        world.site.get(&holder.run()).await["run"]["state"],
+        "started"
+    );
+    world
+        .report(&holder, json!({"status":"failed","reason":"검사 실패"}))
+        .await;
+    world.leave(&holder).await;
+    let failed = world.until(&holder.run(), "run", ended).await;
+    assert_eq!(failed["outcome"], "failed");
+    let waiter_path = format!("/project-runs/{}", queued[0]["id"].as_str().unwrap());
+    world
+        .until(&waiter_path, "run", |run| {
+            run["state"] == "reserved" && run["evidence"]["waiting_resource"].is_null()
+        })
+        .await;
+    assert!(world.quiet());
+    world.write(&independent).await;
+    world.status("next", "independent", "done").await;
+    let successor = world.turn().await;
+    assert_eq!(world.work(&successor).await["stage"]["id"], "named");
+    assert_eq!(
+        world.until(&successor.run(), "run", started).await["id"],
+        queued[0]["id"]
+    );
+
+    world
+        .report(
+            &successor,
+            json!({"status":"pending","started":false,"check_after_s":3600}),
+        )
+        .await;
+    let deferred = world
+        .until(&successor.run(), "run", |run| {
+            run["check_after"].is_string()
+        })
+        .await;
+    assert_eq!(deferred["resource_held"], true);
+    world.answers("land-tool-job", &pending(json!({"job":1})));
+    world.add("tools", "tool-job", "초안").await;
+    let tool = world.waits("tools", "tool-job", "resource").await;
+    assert!(tool["pending"]["text"].as_str().unwrap().contains("land"));
+    assert!(world.calls("land-tool-job").is_empty());
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/next/stop",
+            json!({"mode":"immediate","reason":"점검"}),
+        )
+        .await;
+    let stopped = world.until(&successor.run(), "run", ended).await;
+    assert_eq!(stopped["outcome"], "cancelled");
+    world.reached("land-tool-job", 1).await;
+
+    add(&world, "last", "after-tool", "plain").await;
+    world.waits("last", "after-tool", "resource").await;
+    assert!(world.quiet());
+    world.answers(
+        "land-tool-job",
+        &json!({"status":"ok","outputs":{"main":1}}),
+    );
+    world.status("tools", "tool-job", "done").await;
+    let last = world.turn().await;
+    assert!(last.prompt.contains("after-tool"), "{}", last.prompt);
+    world.write(&last).await;
+    world.status("last", "after-tool", "done").await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_tool_that_breaks_leaves_its_last_words_and_is_tried_again_pg() {
     let world = World::open().await;
     let server = world.serve(SOON);

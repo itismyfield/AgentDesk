@@ -2611,25 +2611,25 @@ mod fake_discord {
                         "auto-selected",
                         true,
                         DecisionFixture::Answer,
-                        Some("selected:중"),
-                        "gpt-5.1-codex",
+                        Some("selected:중:only"),
+                        "gpt-6.2-sol",
                         "high",
                     ),
                     (
                         "auto-error",
                         true,
                         DecisionFixture::Error,
-                        Some("no_decision"),
-                        "gpt-5-codex",
-                        "medium",
+                        Some("selected:중:only"),
+                        "gpt-6.2-sol",
+                        "high",
                     ),
                     (
                         "auto-timeout",
                         true,
                         DecisionFixture::Timeout,
-                        Some("deadline"),
-                        "gpt-5-codex",
-                        "medium",
+                        Some("selected:중:only"),
+                        "gpt-6.2-sol",
+                        "high",
                     ),
                 ] {
                     let mut test = Scenario::auto_gate_fixture(
@@ -2754,19 +2754,6 @@ mod fake_discord {
                         usize::from(enabled),
                         "{name}"
                     );
-                    let picks = std::fs::read_to_string(test.root.path().join("chat-picks.jsonl"))
-                        .unwrap_or_default();
-                    assert_eq!(
-                        picks.lines().count(),
-                        usize::from(enabled && fixture == DecisionFixture::Answer),
-                        "{name}"
-                    );
-                    if !picks.is_empty() {
-                        assert_eq!(
-                            serde_json::from_str::<Value>(picks.trim()).unwrap(),
-                            json!(["codex", expected_model, expected_effort])
-                        );
-                    }
                     eprintln!(
                         "fake auto case={name} first_reply_ms={} decision_calls={} first_answers=1",
                         first_reply.as_millis(),
@@ -3190,5 +3177,10 @@ mod fake_discord {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_default_node_new_thread_pg() {
         await_within(Scenario::default_node_new_thread(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_origins_reach_channel_owner_once_pg() {
+        await_within(Scenario::agy_origins_with_channel_owner(), WAIT_CAP).await;
     }
 }

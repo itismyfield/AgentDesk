@@ -908,7 +908,11 @@ impl Effects for LiveEffects {
         if !self.supervises(channel) && self.relay_typing(channel) != Some(turn) {
             return Err("typing owner changed".into());
         }
-        (self.shared.runtime_ports.typing)(&self.shared.http, ChannelId::new(channel)).await
+        (self.shared.messenger(ChannelId::new(channel)).typing)(
+            &self.shared.http,
+            ChannelId::new(channel),
+        )
+        .await
     }
 
     fn kickoff(&self, channel: u64) {

@@ -296,17 +296,17 @@ pub(super) async fn recover(
                     if let Some((dir, header)) = attached {
                         prompt.recover_display(dir, header, (gate, epoch));
                     }
+                    let (cards, thoughts) =
+                        resumed_cards(root, channel, &prompt, &mut activity.changes());
+                    activity
+                        .record(cards)
+                        .map_err(failed("activity capture held"))?;
+                    translations.start(thoughts);
                     plan = Some(
-                        seal_resumed(
-                            port,
-                            root,
-                            &prompt,
-                            live.transcript.as_ref(),
-                            &mut activity,
-                            &mut translations,
-                            projection,
-                        )
-                        .await?,
+                        activity
+                            .seal_answer(root, &prompt, projection, port)
+                            .await
+                            .map_err(failed("source seal held"))?,
                     );
                 }
             } else if let Recovery::Screen(screen) = source {
@@ -356,79 +356,6 @@ pub(super) async fn recover(
         settled &= done;
     }
     Ok(settled && matches!(source, Recovery::Relay(..)))
-}
-
-async fn seal_resumed(
-    port: &impl LiveTransport,
-    root: &Path,
-    prompt: &RecordedPrompt,
-    source: Option<&super::TranscriptSource>,
-    activity: &mut LiveReplay<'_>,
-    translations: &mut Translations,
-    projection: &impl Projection,
-) -> Result<Plan, StoreError> {
-    let channel = prompt.ownership().0.destination.get();
-    let (cards, thoughts) = resumed_cards(root, channel, prompt, &mut activity.changes());
-    activity
-        .record(cards)
-        .map_err(failed("activity capture held"))?;
-    translations.start(thoughts);
-    let times = source
-        .and_then(replay::transcript_start)
-        .zip(Some(prompt.terminal_at.unwrap_or_else(chrono::Utc::now)))
-        .filter(|(started, ended)| started <= ended);
-    let quota = if times.is_some() {
-        recorded_quota(prompt, source, projection).await
-    } else {
-        None
-    };
-    let steering = projection.steering(prompt).await;
-    let steering = steering.map_err(StoreError::Rejected)?;
-    activity
-        .seal_answer(prompt, times, steering, quota, port)
-        .await
-        .map_err(failed("source seal held"))
-}
-
-pub(super) async fn recorded_quota(
-    prompt: &RecordedPrompt,
-    source: Option<&super::TranscriptSource>,
-    projection: &impl Projection,
-) -> Option<crate::services::turn_summary_line::quota::Quota> {
-    let channel = prompt.ownership().0.destination.get();
-    let dialect = prompt.output.dialect;
-    let default_profile = source.is_some_and(|source| source.default_usage_profile);
-    let profile = source.and_then(|source| {
-        use adk_runtime::services::provider_auth_profile::DEFAULT_PROFILE_ID;
-        source
-            .usage_profile_id
-            .as_deref()
-            .or_else(|| default_profile.then_some(DEFAULT_PROFILE_ID))
-    });
-    if let Some(pool) = projection.usage_pool()
-        && match dialect {
-            Dialect::Agy => default_profile,
-            Dialect::Claude => true,
-            Dialect::Codex => profile.is_some(),
-        }
-        && crate::services::chat::runtime_store::usage_footer::enabled(Some(pool), channel).await
-    {
-        use crate::services::turn_summary_line::quota;
-
-        match dialect.streams() {
-            true => {
-                prompt
-                    .output
-                    .stream_quota((dialect.id(), profile), channel, chrono::Utc::now())
-            }
-            false => {
-                let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
-                quota::antigravity::for_recorded_prompt(pool, model).await
-            }
-        }
-    } else {
-        None
-    }
 }
 
 pub struct RecoveryScope<'a> {

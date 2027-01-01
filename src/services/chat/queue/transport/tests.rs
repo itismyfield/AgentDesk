@@ -23,13 +23,14 @@ impl MockRequests {
 #[tokio::test]
 async fn rest_worker_queue_transport_requires_credentials_but_not_gateway() {
     let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
-    assert!(QueueTransport::from_runtime(&shared).is_none());
+    assert!(QueueTransport::from_runtime(&shared, ChannelId::new(42001)).is_none());
     shared
         .http
         .cached_bot_token
         .set("worker-queue-test-token".into())
         .unwrap();
-    let transport = QueueTransport::from_runtime(&shared).expect("REST worker transport");
+    let transport = QueueTransport::from_runtime(&shared, ChannelId::new(42001))
+        .expect("REST worker transport");
     let deps = transport.intake_deps(&shared);
     assert!(deps.cache.is_none());
     assert!(deps.ctx_for_chained_dispatch.is_none());

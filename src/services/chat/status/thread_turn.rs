@@ -51,7 +51,7 @@ impl ThreadTurnRuntime {
         }
         use crate::services::chat::shared_state::channel::ReadMode;
         use crate::services::session_host::surface_policy::VerifiedSurface;
-        let io = shared.turn_io().ok_or("no http")?;
+        let io = shared.turn_io(channel).ok_or("no http")?;
         let read = match (io.read)(channel, ReadMode::Direct).await {
             Ok(read) => read.checked(channel)?,
             Err(error) if error.missing => None,
@@ -202,7 +202,7 @@ impl ThreadTurnRuntime {
         if !shared.live_input_ready(self.channel) {
             return Err("thread_boot_unverified");
         }
-        if shared.turn_io().is_none() || shared.http.cached_bot_token.get().is_none() {
+        if shared.turn_io(self.channel).is_none() || shared.http.cached_bot_token.get().is_none() {
             return Err("thread_runtime_unavailable");
         }
         if !self.parent_consistent() {
@@ -240,7 +240,9 @@ impl ThreadTurnRuntime {
         let (channel_name, _path, _parent_name) = match known {
             Some((name, path)) => (name.ok_or("thread_boot_unverified")?, path, None),
             None => {
-                let io = shared.turn_io().ok_or("thread_runtime_unavailable")?;
+                let io = shared
+                    .turn_io(self.channel)
+                    .ok_or("thread_runtime_unavailable")?;
                 let parent = session_runtime::resolve_thread_parent_and_record(&io, self.channel)
                     .await
                     .filter(|(parent, _)| *parent == self.parent)
@@ -358,7 +360,9 @@ impl ThreadTurnRuntime {
     ) -> Result<String, &'static str> {
         use super::super::input::start::provider_isolation::resolve_thread_workspace;
         let shared = &self.shared;
-        let io = shared.turn_io().ok_or("thread_runtime_unavailable")?;
+        let io = shared
+            .turn_io(self.channel)
+            .ok_or("thread_runtime_unavailable")?;
         session_runtime::auto_restore_session(shared, self.channel, &io).await;
         let core = shared.core.lock().await;
         if let Some(session) = core.sessions.get(&self.channel) {

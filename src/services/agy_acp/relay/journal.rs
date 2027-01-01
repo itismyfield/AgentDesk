@@ -315,7 +315,8 @@ impl Action {
             && self.dedup_key() == format!("reply:{}", self.cause)
             && serde_json::from_slice::<Value>(&self.raw).is_ok_and(|frame| {
                 let result = &frame["result"];
-                result["action"] == "accept" || result["outcome"]["outcome"] == "selected"
+                matches!(result["action"].as_str(), Some("accept" | "decline"))
+                    || result["outcome"]["outcome"] == "selected"
             })
     }
 }

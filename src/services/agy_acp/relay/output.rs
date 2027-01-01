@@ -7,7 +7,8 @@ pub(super) use recorded::{
     AUTONOMOUS_STOP, PermissionFrames, PromptReader, session_start_intent, system_intent, timer_key,
 };
 pub use recorded::{
-    RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
+    AnswerTimes, RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
+    transcript_start,
 };
 pub use recorded::{Segments, pending_timer};
 
@@ -811,8 +812,7 @@ impl TurnOutput {
                     tool.merge(call, data);
                     tool.merge_stream(&call, data);
                     tool.compaction |= wire::starts_compaction(data);
-                    tool.background |=
-                        data["_meta"]["claudeCode"]["toolResponse"]["status"] == "async_launched";
+                    tool.background |= wire::launches_subagent(data);
                     if tool.background
                         && let Some(text) = data["content"][0]["content"]["text"].as_str()
                         && let Some((_, rest)) = text.split_once("agentId: ")
@@ -1076,14 +1076,14 @@ impl<'a> SessionOutput<'a> {
         self.observe_entry(entry, Phase::Live);
     }
 
-    fn request_params(&self, mut params: Value) -> Value {
+    fn request_params(&self, mut params: Value, observed_ms: Option<i64>) -> Value {
         if self.turn.dialect == Dialect::Codex
             && let Some(id) = params["sessionId"].as_str()
             && self.turn.open_tools.contains(&format!("subagent:{id}"))
         {
             params["sessionId"] = self.session.as_ref().into();
         }
-        params
+        wire::with_deadline(params, observed_ms)
     }
 
     fn observe_entry(&mut self, entry: &Entry, phase: Phase) {

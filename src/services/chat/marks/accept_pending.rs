@@ -25,7 +25,7 @@ impl TurnViewReconciler {
                 return false;
             }
             let Some(identity) =
-                self.resolve_identity(shared, target.kind, TurnViewIdentity::IntakeShared, source)
+                self.resolve_identity(shared, target, TurnViewIdentity::IntakeShared, source)
             else {
                 display_result(target, TurnViewState::Pending, "identity_unavailable");
                 return false;

@@ -482,7 +482,10 @@ impl NativeEffectPorts<'_> {
             if !ended
                 && can_receive
                 && claim.outcome().disposition == Disposition::Executed
-                && let Some(retire) = (self.shared.runtime_ports.safety_reset)(channel_id)
+                && let Some(retire) = (self
+                    .shared
+                    .messenger(ChannelId::new(channel_id))
+                    .safety_reset)(channel_id)
             {
                 retire.await;
             }
@@ -616,11 +619,10 @@ impl NativeEffectPorts<'_> {
             }
             Step::CloseRefusal => {
                 let notice_key = self.close_refusal(claim).await?;
-                (self.shared.runtime_ports.safety_refused)(
-                    &self.shared.http,
-                    claim.channel(),
-                    notice_key,
-                );
+                (self
+                    .shared
+                    .messenger(ChannelId::new(claim.channel()))
+                    .safety_refused)(&self.shared.http, claim.channel(), notice_key);
                 Ok(Confirm::Done)
             }
             Step::Projection => Ok(Confirm::ProjectionRetired),

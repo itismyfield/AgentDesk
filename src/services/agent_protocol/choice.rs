@@ -235,16 +235,28 @@ impl ChoiceRequest {
         message: Option<&str>,
     ) -> Option<Self> {
         let array = field == "const" && q["type"] == "array";
+        let listed = ["oneOf", "anyOf", "enum"]
+            .iter()
+            .any(|key| q.get(key).is_some());
+        let kind = q["type"].as_str().filter(|_| field == "const" && !listed);
+        let written = matches!(kind, Some("string" | "integer" | "number"));
+        let yes_no = Value::from(vec!["예", "아니요"]);
         let multiple = array || q["multiSelect"] == true;
         let source = if array { &q["items"] } else { q };
-        let (items, field) = if field == "const" && source["enum"].is_array() {
+        let (items, field) = if kind == Some("boolean") {
+            (&yes_no, "")
+        } else if field == "const" && source["enum"].is_array() {
             (&source["enum"], "")
         } else if field == "const" && source["anyOf"].is_array() {
             (&source["anyOf"], field)
         } else {
             (&source[options], field)
         };
-        let mut items = items.as_array()?.as_slice();
+        let mut items = match items.as_array() {
+            Some(items) => items.as_slice(),
+            None if written => &[],
+            None => return None,
+        };
         if let [rest @ .., last] = items
             && field == "const"
             && last["const"] == "None of the above"
@@ -256,7 +268,7 @@ impl ChoiceRequest {
         if q["isSecret"] == true
             || q["format"] == "password"
             || source["format"] == "password"
-            || !(1..=max).contains(&items.len())
+            || !written && !(1..=max).contains(&items.len())
         {
             return None;
         }
@@ -299,7 +311,7 @@ impl ChoiceRequest {
             title,
             options,
             multiple,
-            written: false,
+            written,
         })
     }
 }

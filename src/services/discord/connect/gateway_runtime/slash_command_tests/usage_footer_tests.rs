@@ -18,10 +18,9 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
             .unwrap();
         let rig = Rig::new().await;
         let mut data = data(ProviderKind::Claude);
-        data.shared =
-            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-                gateway_pool.clone(),
-            ));
+        data.shared = crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            gateway_pool.clone(),
+        ));
         data.shared.settings.write().await.owner_user_id = Some(42);
         let channel = discord_mock::CHANNEL_ID;
         let mut worker = FooterWriter::new(channel, writer_pool.clone());
@@ -58,55 +57,29 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
         let untouched = worker_turn(&mut other, "other-channel").await;
         assert!(untouched.contains("\n-# 5h 24% ("), "{untouched}");
 
-        use crate::services::agy_acp::{dialect::Dialect, relay::output::TurnOutput};
-        use crate::services::chat::agy_delivery::footer_quota;
-        use crate::services::provider_auth_profile::ProviderAuthOverlay;
-        use crate::services::turn_summary_line::{Outcome, quota};
-        let now = chrono::Utc::now();
-        let sample = json!({"buckets": [{"name": "5h", "used": 37, "limit": 100,
-            "reset": now.timestamp() + 18000}]})
-        .to_string();
-        for (dialect, name) in [
-            (Dialect::Claude, "example-cc"),
-            (Dialect::Codex, "example-cdx"),
+        use crate::services::chat::runtime_store::usage_footer;
+        for (provider, name) in [
+            (ProviderKind::Claude, "example-cc"),
+            (ProviderKind::Codex, "example-cdx"),
         ] {
             let rig = Rig::new_for_channel(name).await;
-            let mut overlay = ProviderAuthOverlay::default_for(dialect.provider());
-            overlay.profile_id = format!("footer-{}", uuid::Uuid::new_v4());
-            quota::publish(dialect.id(), &overlay.profile_id, &sample, now.timestamp());
-            let mut output = TurnOutput::default();
-            output.dialect = dialect;
             let official = Data {
-                provider: dialect.provider(),
+                provider,
                 token: data.token.clone(),
                 shared: data.shared.clone(),
             };
-            let plain = output.summary_footer(Outcome::Completed, Some(1250), None, None, None);
             for action in ["on", "off", "on"] {
                 rig.forget();
                 let result = rig
                     .invoke_inner(&official, "usage-footer", Some(("action", action)), false)
                     .await;
-                assert_eq!(result["allowed"], true, "{dialect:?} {action}: {result}");
-                let observed = footer_quota(&writer_pool, channel, &overlay, &output, now).await;
-                let footer =
-                    output.summary_footer(Outcome::Completed, Some(1250), None, None, observed);
-                if action == "off" {
-                    assert_eq!(footer, plain);
-                } else {
-                    let usage = footer
-                        .strip_prefix(&format!("{plain}\n-# "))
-                        .expect(&footer);
-                    assert!(
-                        usage.starts_with("5h 37% (") && usage.lines().count() == 1,
-                        "{footer}"
-                    );
-                }
+                assert_eq!(result["allowed"], true, "{name} {action}: {result}");
+                let shown = usage_footer::enabled(Some(&writer_pool), channel).await;
+                assert_eq!(shown, action == "on", "{name}");
             }
-            quota::publish(dialect.id(), &overlay.profile_id, "{}", now.timestamp());
         }
 
-        let toggle = crate::services::chat::runtime_store::usage_footer::update;
+        let toggle = usage_footer::update;
         let (a, b) = tokio::join!(
             toggle(Some(&gateway_pool), channel + 1, None),
             toggle(Some(&writer_pool), channel + 1, None),
@@ -136,9 +109,7 @@ fn first_slash_commands_in_a_thread_start_from_its_parents_settings_pg() {
         let rig = Rig::network("example-cc", network).await;
         let mut data = data(ProviderKind::Claude);
         data.shared =
-            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            ));
+            crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         data.shared.settings.write().await.owner_user_id = Some(42);
         let parent = discord_mock::CHANNEL_ID + 10;
         let model = "claude-parent-choice";
