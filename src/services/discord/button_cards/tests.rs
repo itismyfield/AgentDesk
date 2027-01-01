@@ -3548,7 +3548,8 @@ fn survey_answers_once_in_one_card() {
             let root = {
                 let mut root = child.clone();
                 root.as_object_mut().unwrap().remove("agent_id");
-                root["tool_input"]["questions"][0]["question"] = json!("Which size?");
+                root["tool_input"]["questions"][0] = json!({"question":"Which size?",
+                    "options":[{"label":"Red"},{"label":"Blue"}]});
                 root
             };
             desk.hook("PreToolUse", tool, Some("q3"), root.clone())
