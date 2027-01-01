@@ -50,9 +50,13 @@ pub(super) async fn deliver(
         let provider = route.provider.as_str();
         let target = bot_http.input_target(provider, parent, thread).await?;
         let mut requested = if thread {
-            store
+            match store
                 .previous_watch_thread(&claimed.routine_id, checkpoint)
                 .await?
+            {
+                Some(id) => Some(id),
+                None => store.run_spec(&claimed.run_id).await?["input_thread_id"].as_u64(),
+            }
         } else {
             let state = store.check_state(&claimed.routine_id).await?;
             state["input_thread_id"]
@@ -65,7 +69,6 @@ pub(super) async fn deliver(
                 Ok(_) | Err((404, _)) => requested = None,
                 Err((status, _)) => {
                     retry_lookup = Some(!(400..500).contains(&status));
-                    result["thread_lookup_retry"] = json!(retry_lookup);
                     bail!("requested routine thread {id} lookup failed under {parent} (status {status})");
                 }
             }

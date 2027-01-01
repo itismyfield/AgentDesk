@@ -197,6 +197,77 @@ pub fn gateway_transport_lost(shared: &SharedData) {
     shared.restart.legacy_lease_lost();
 }
 
+pub(in crate::services::chat) async fn claim_routine(
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
+    (parent, channel): (u64, u64),
+) -> Result<(), String> {
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        AcquireOutcome, OwnerIdentity, acquire_owner_in_tx, custody, read_latest_owner_in_tx,
+    };
+    let Some(snapshot) = cutover::boot_snapshot() else {
+        return Ok(());
+    };
+    let Ok(local) = super::instance::local_id(snapshot.configured_id(), Duration::ZERO).await
+    else {
+        return Ok(());
+    };
+    let name = provider.as_str();
+    if !execution::away_from_home(name, parent, &local) {
+        return Ok(());
+    }
+    let identity = OwnerIdentity::new(name, &channel.to_string());
+    let unavailable = |error: sqlx::Error| error.to_string();
+    let mut tx = pool.begin().await.map_err(unavailable)?;
+    custody::lock(&mut tx, &identity)
+        .await
+        .map_err(unavailable)?;
+    let owner = read_latest_owner_in_tx(&mut tx, &identity)
+        .await
+        .map_err(unavailable)?
+        .filter(|owner| owner.status == "active");
+    match owner {
+        Some(owner) if owner.owner_instance_id != local => {
+            return Err(format!(
+                "channel execution owner is {}",
+                owner.owner_instance_id
+            ));
+        }
+        Some(_) => {}
+        None => {
+            if let AcquireOutcome::Blocked { reason } =
+                acquire_owner_in_tx(&mut tx, &identity, &local)
+                    .await
+                    .map_err(unavailable)?
+            {
+                return Err(reason);
+            }
+        }
+    }
+    tx.commit().await.map_err(unavailable)?;
+    let _refresh = snapshot.lock_execution_refresh(channel).await;
+    let installed = snapshot
+        .execution_for(channel, name)
+        .and_then(|view| view.permit.ok())
+        .is_some_and(|permit| {
+            permit.executor == local && permit.gate().current().epoch().is_some()
+        });
+    if installed {
+        return Ok(());
+    }
+    let read = async {
+        read_mode(pool, provider, channel).await?;
+        execution::read_observation(pool, name, channel, &local).await
+    };
+    let permit = read
+        .await
+        .map_err(|error| error.reason)?
+        .ok_or("channel execution owner is not confirmed")?;
+    snapshot.observe_for(name, channel, Ok(Some(permit)));
+    remember_installed(&snapshot, provider, channel);
+    Ok(())
+}
+
 #[derive(PartialEq)]
 struct Authority {
     managed: bool,
@@ -262,10 +333,14 @@ async fn read_authority(
                 let binding = executor.as_deref().and_then(|node| {
                     execution::SessionRef::from_hosted(binding.as_ref(), provider, &ch, node).ok()
                 });
+                let channel = ch.parse().ok()?;
+                let away = executor
+                    .as_deref()
+                    .is_some_and(|node| execution::away_from_home(provider, channel, node));
                 Some((
-                    ch.parse().ok()?,
+                    channel,
                     Authority {
-                        managed,
+                        managed: managed || away,
                         external,
                         owner: executor.zip(generation),
                         binding,

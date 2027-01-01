@@ -171,7 +171,7 @@ use std::{net::SocketAddr, path::Path as FsPath, sync::Arc};
 use tower::ServiceExt;
 
 use crate::services::routines::RoutineScriptLoader;
-use crate::services::routines::test_support::run_due_tick;
+use crate::services::routines::test_support::{elapse_start_retry, run_due_tick};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn conditional_state(pool: sqlx::PgPool, dir: &FsPath) -> AppState {
@@ -345,12 +345,13 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
         created["routine"]["id"].as_str().unwrap().to_owned()
     };
     let loader = RoutineScriptLoader::new().unwrap();
-    register(&PROMPT_CLAUDE.to_string()).await;
+    let first = register(&PROMPT_CLAUDE.to_string()).await;
     for _ in 0..4 {
         let (_, runs) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
             .await
             .unwrap();
         assert_eq!(runs[0].status, "failed");
+        elapse_start_retry(&pool, &first).await;
     }
     let notices = async || -> Vec<String> {
         sqlx::query_scalar("SELECT content FROM message_outbox WHERE source='routine-runtime'")
@@ -367,6 +368,11 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
         Arc::new(Http::new("test")),
         ("claude", PROMPT_CLAUDE, false),
     );
+    sqlx::query("UPDATE routines SET next_due_at=NOW() WHERE id=$1")
+        .bind(&first)
+        .execute(&pool)
+        .await
+        .unwrap();
     run_due_tick(&store, &loader, Some(&port), None, 1, false)
         .await
         .unwrap();
@@ -407,10 +413,13 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     let gone = store.get_routine(&id).await.unwrap().unwrap();
     assert!(gone.status == "detached" && gone.next_due_at.is_none());
     let failed_id = register("8484181").await;
-    let (_, failed) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
-        .await
-        .unwrap();
-    assert_eq!(failed[0].status, "failed");
+    for _ in 0..4 {
+        let (_, failed) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
+            .await
+            .unwrap();
+        assert_eq!(failed[0].status, "failed");
+        elapse_start_retry(&pool, &failed_id).await;
+    }
     let path =
         format!("/api/routines/{failed_id}/detach?agent_id=prompt-agent&caller_channel_id=8484182");
     let refused = conditional_request(&app, "POST", &path, "127.0.0.1:1", "")
@@ -513,10 +522,13 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
         ))
         .await;
     let loader = RoutineScriptLoader::new().unwrap();
-    let (_, runs) = run_due_tick(&store, &loader, None, None, 1, true)
-        .await
-        .unwrap();
-    assert_eq!(runs[0].status, "failed");
+    for _ in 0..4 {
+        let (_, runs) = run_due_tick(&store, &loader, None, None, 1, true)
+            .await
+            .unwrap();
+        assert_eq!(runs[0].status, "failed");
+        elapse_start_retry(&pool, id).await;
+    }
     start(PROMPT_AGY, owner, 112).await;
     let (status, _, other) = call(PROMPT_AGY, "list").await;
     assert_eq!(status, StatusCode::OK, "{other}");
@@ -1275,6 +1287,7 @@ async fn thread_prompt_lands(
     let retried_once = thread_answer == 403 && schedule.is_none() && !auto_pause;
     if retried_once {
         assert_eq!(tick(None).await.status, "failed");
+        elapse_start_retry(&pool, id).await;
     }
     let outcome = tick(Some(&port)).await;
     let after = store.get_routine(id).await.unwrap().unwrap();
@@ -1291,8 +1304,10 @@ async fn thread_prompt_lands(
         assert_eq!(outcome.status, "failed");
         if thread_answer == 503 {
             assert_eq!(after.status, "enabled");
-            assert_eq!(after.next_due_at, original.next_due_at);
-            for port in [Some(&port), None] {
+            let wait = after.next_due_at.unwrap() - chrono::Utc::now();
+            assert!((1..=30).contains(&wait.num_seconds()), "{wait}");
+            for port in [Some(&port), None, Some(&port)] {
+                elapse_start_retry(&pool, id).await;
                 assert_eq!(tick(port).await.status, "failed");
             }
             let notices: Vec<(String, String)> = sqlx::query_as(
@@ -1302,7 +1317,7 @@ async fn thread_prompt_lands(
                 notices,
                 [(
                     format!("channel:{thread}"),
-                    String::from("routine_consecutive_failures")
+                    String::from("routine_run_attention")
                 )]
             );
         } else {

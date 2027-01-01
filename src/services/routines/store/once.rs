@@ -34,8 +34,11 @@ impl RoutineStore {
             one_shot,
             claimed.checkpoint.as_ref(),
         )?;
-        let origin = routine_input_origin(&claimed.routine_id, &claimed.run_id, one_shot, seq);
-        if !one_shot && seq.is_none() {
+        let origin = match spec["input_origin"].as_str().filter(|_| seq.is_none()) {
+            Some(origin) => origin.to_owned(),
+            None => routine_input_origin(&claimed.routine_id, &claimed.run_id, one_shot, seq),
+        };
+        if !one_shot && seq.is_none() && spec["scheduled_start"] != true {
             return Ok(origin);
         }
         let mut location = json!({"node":node(),"input_provider":provider,"input_channel_id":parent,"input_origin":origin});

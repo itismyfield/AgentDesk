@@ -260,6 +260,11 @@ pub fn project_binding(
     })
 }
 
+pub fn away_from_home(provider: &str, channel: u64, executor: &str) -> bool {
+    crate::services::tui_o::cutover::intake_route::site_home(provider, channel)
+        .is_some_and(|(_, home, _)| home != executor)
+}
+
 pub async fn read_observation(
     pool: &PgPool,
     provider: &str,
@@ -331,9 +336,9 @@ pub async fn read_observation_on(
     .await
     .map_err(ReadError::postgres)?;
     let requires_owner = managed.is_some()
-        || owner
-            .as_ref()
-            .is_some_and(|(_, _, run)| selected || run.is_some());
+        || owner.as_ref().is_some_and(|(executor, _, run)| {
+            selected || run.is_some() || away_from_home(provider, channel, executor)
+        });
     if !requires_owner
         && owner
             .as_ref()

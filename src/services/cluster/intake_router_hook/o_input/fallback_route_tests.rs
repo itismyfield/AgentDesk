@@ -549,6 +549,32 @@ async fn screen_first_input_and_routine_follow_agent_default_pg() {
 }
 
 #[tokio::test]
+async fn person_message_follows_the_computer_that_took_the_routine_pg() {
+    use crate::services::tui_o::{cutover, ownership::execution};
+    let _config = install(|_| {});
+    let f = Fixture::new("8486047").await;
+    let _boot = home_boot(&f.channel, None);
+    let _core = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(8486047, "mac-a")]);
+    let _mode = ParentMode::set(8486047, Mode::Tui);
+    let mut tx = f.pool.begin().await.unwrap();
+    let id = OwnerIdentity::new("claude", &f.channel);
+    owner_record::acquire_owner_in_tx(&mut tx, &id, "mac-b")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let seen = execution::read_observation(&f.pool, "claude", 8486047, "mac-a").await;
+    assert!(seen.is_err());
+    cutover::boot_snapshot()
+        .unwrap()
+        .observe_for("claude", 8486047, seen);
+    let mut ctx = home_input(&f.channel);
+    ctx.mode = IntakeRoutingMode::Enforce;
+    let pending = forwarded(&f, &ctx).await;
+    assert_eq!(row(&f, pending).await.1, "mac-b");
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
     use crate::db::intake_outbox as outbox;
     use crate::services::tui_o::{cutover, ownership::execution};

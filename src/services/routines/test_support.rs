@@ -42,6 +42,21 @@ pub async fn run_due_tick<'a>(
     .await)
 }
 
+pub async fn elapse_start_retry(pool: &sqlx::PgPool, id: &str) {
+    let now = chrono::Utc::now() - chrono::Duration::milliseconds(5);
+    sqlx::query(
+        "WITH due AS (SELECT id, next_due_at FROM routines WHERE id=$1),
+              moved AS (UPDATE routine_runs rr SET next_retry_at=$2 FROM due
+                        WHERE rr.routine_id=due.id AND rr.next_retry_at=due.next_due_at)
+         UPDATE routines SET next_due_at=$2 WHERE id=$1 AND next_due_at IS NOT NULL",
+    )
+    .bind(id)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 impl RoutineStore {
     pub async fn claim_due_runs(&self, limit: u32) -> Result<Vec<ClaimedRoutineRun>> {
         if limit == 0 {

@@ -13,6 +13,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::adk_session::registered_channel_fallback_name;
 use crate::services::chat::agentdesk_config::thread_inheritance_enabled;
 use crate::services::chat::input::HeadlessTurnStartError;
+use crate::services::chat::recovery::boot::owner_execution::claim_routine;
 impl RoutineOwner {
     fn owns(self, target: &RoutineInputTarget) -> bool {
         target.owns(self.owner)
@@ -347,6 +348,21 @@ pub(super) async fn start_routine_turn(
     let channel = ChannelId::new(request.channel_id);
     let provider = ProviderKind::from_str(&request.provider)
         .ok_or_else(|| anyhow!("unknown routine channel provider"))?;
+    let owner = super::runtime_resolve::resolve_direct_channel_shared(registry, parent, &provider)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let (bot, pool) = ready_owner(&owner, parent)?;
+    if !bot.owns(target) {
+        bail!("routine channel owner changed before start");
+    }
+    if channel != parent {
+        ThreadTurnRuntime::read(registry, parent, &provider, channel)
+            .await
+            .map_err(anyhow::Error::msg)?;
+    }
+    claim_routine(pool, &provider, (parent.get(), channel.get()))
+        .await
+        .map_err(anyhow::Error::msg)?;
     let thread = if channel != parent {
         let thread = ThreadTurnRuntime::startable(registry, parent, &provider, channel)
             .await

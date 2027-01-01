@@ -74,7 +74,7 @@ impl RoutineDiscordLogger {
         let run_id = &outcome.run_id;
         let routine =
             &load_logged_routine(store, &outcome.routine_id, &format!("run {run_id}")).await?;
-        let (status, mode, has_card, once, due): (String, Option<String>, bool, bool, Option<String>) = sqlx::query_as(
+        let (status, mode, has_card, once, due, retrying, retried): (String, Option<String>, bool, bool, Option<String>, bool, bool) = sqlx::query_as(
             "SELECT status, run_spec ->> 'execution_mode',
                     EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='routine_card'
                            AND a.detail->>'post' IN ('posted','done')
@@ -82,7 +82,7 @@ impl RoutineDiscordLogger {
                            AND (a.detail->>'run_id' = routine_runs.id OR a.entity_id = routine_runs.run_spec->>'input_origin')),
                     (SELECT r.schedule IS NULL AND r.runner #>> '{$adk,hook,tokenSha256}' IS NULL
                      FROM routines r WHERE r.id = routine_runs.routine_id),
-                    run_spec ->> 'scheduled_for'
+                    run_spec ->> 'scheduled_for', next_retry_at IS NOT NULL, retry_count > 0
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
         .bind(run_id)
@@ -90,6 +90,9 @@ impl RoutineDiscordLogger {
         .fetch_one(&*self.pool)
         .await
         .map_err(|error| error.to_string())?;
+        if retrying {
+            return Ok(false);
+        }
         let attention = attention_target(mode.as_deref(), routine.requester_thread_id.is_some());
         if attention == AttentionTarget::None {
             return Ok(false);
@@ -102,11 +105,10 @@ impl RoutineDiscordLogger {
         let message = match status.as_str() {
             "failed" => {
                 let streak = failure_streak(&self.pool, &routine.id, run_id, !thread, include_run);
-                let (count, fresh, lookup_retry, error) =
-                    streak.await.map_err(|e| e.to_string())?;
+                let (count, error) = streak.await.map_err(|e| e.to_string())?;
                 let threshold = self.failure_threshold;
                 repeated = threshold > 1 && count == i64::from(threshold);
-                let first = !has_card && !lookup_retry && (fresh == 1 || once && fresh > 1);
+                let first = (!has_card || retried) && (count == 1 || once && count > 1);
                 let summary = if repeated {
                     format!("{threshold}번 연속 실패했어요.\n마지막 실패 이유: ")
                 } else if first {
@@ -119,10 +121,16 @@ impl RoutineDiscordLogger {
                     "enabled" if routine.next_due_at.is_some() => {
                         "\n예약은 켜져 있고 다음 시각에 다시 해요."
                     }
+                    "enabled" if once && retried => "\n예약 작업이 멈췄어요.",
                     _ => "",
                 };
                 let error = error.as_deref().or(outcome.error.as_deref());
-                let reason = failure_reason(error, "알 수 없어요.");
+                let unknown = if retried {
+                    "여러 번 다시 해 봤지만 시작하지 못했어요."
+                } else {
+                    "알 수 없어요."
+                };
+                let reason = failure_reason(error, unknown);
                 let name = super::super::text::compact_multiline(public_name(routine), 80);
                 format!("### {name}\n{summary}{reason}{next}")
             }
