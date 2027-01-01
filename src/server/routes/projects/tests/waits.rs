@@ -4133,6 +4133,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     let mut told = orders(&world).await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("‘초안’ 일감이") && told[0].contains("‘remote 확인’(취소)"));
+    assert!(told[0].contains("남은 앞 일감을 기다려요"));
     assert!(!told[0].contains("시작") && !told[0].contains("other"));
     item_action(&world, "other", "cancel").await;
     idle_tick(&world).await;
@@ -4176,6 +4177,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     let lines = item_lines(&world).await;
     let person = lines.iter().filter(|line| line.contains("사람의 답을"));
     assert_eq!(person.count(), 2, "{lines:?}");
+    assert_eq!(orders(&world).await, told);
     let last = json!({"id":"last","title":"마지막 확인","priority":"1","depends_on":["check"],
         "acceptance":[{"id":"one","text":"확인"}],"required_results":{"check":"시험 결과"}});
     world.site.done("POST", items, last).await;
@@ -4211,7 +4213,25 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
         let line = lines.iter().find(|line| line.contains(&by)).unwrap();
         assert!(line.contains("‘시험 채널 확인’(실패)") && line.contains("시작해요"));
     }
-    told = lines;
+    let scan = json!({"id":"scan","title":"자료 확인"});
+    world.site.done("POST", items, scan).await;
+    world.add("code", "publish", "발행").await;
+    hold(&world, "publish", after(&world, "scan").await).await;
+    item_action(&world, "scan", "cancel").await;
+    idle_tick(&world).await;
+    idle_tick(&world).await;
+    let asked = world.turn().await;
+    assert!(asked.prompt.contains("자료 확인"));
+    review_reply(&world, &asked, "go").await;
+    told = orders(&world).await;
+    assert_eq!(told.len(), 4, "{told:?}");
+    assert_eq!(told[..3], lines);
+    assert!(told[3].contains("‘발행’ 일감이") && told[3].contains("‘자료 확인’(취소)"));
+    assert!(told[3].contains("시작해요"));
+    for line in &told {
+        assert_eq!(line.lines().count(), 1, "{line}");
+        assert!(line.contains("담당이 순서에서 뺀 앞 일감"), "{line}");
+    }
     assert_eq!(orders(&world).await, told);
     assert!(world.quiet());
 
