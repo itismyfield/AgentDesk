@@ -60,11 +60,12 @@ pub(crate) fn project_agent_ports() -> crate::services::project_engine::AgentPor
             use adk_runtime::services::tui_turn_state::latest_provider_record_unix_nanos;
             let provider = crate::domain::provider::ProviderKind::from_str(provider)?;
             let binding = runtime_binding_for_tmux_session(session)?;
-            let path = match provider {
-                crate::domain::provider::ProviderKind::Codex => &*binding.output_path,
-                _ => binding.relay_output_path(),
-            };
-            latest_provider_record_unix_nanos(&provider, std::path::Path::new(path))
+            [&*binding.output_path, binding.relay_output_path()]
+                .into_iter()
+                .filter_map(|path| {
+                    latest_provider_record_unix_nanos(&provider, std::path::Path::new(path))
+                })
+                .max()
         },
     }
 }
