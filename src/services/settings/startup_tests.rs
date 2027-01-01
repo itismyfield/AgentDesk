@@ -272,6 +272,61 @@ provider_auth_fallbacks:
     database.drop().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_startup_takes_the_hub_gateway_and_terminal_engine_pg() {
+    use crate::services::session_host::registry::use_core_binary_for_test;
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let socket = root.path().join("runner.sock");
+    let _socket = root.set_value("HC_SOCKET", socket.to_str().unwrap());
+    let binary = root.path().join("fake-core");
+    std::fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    use_core_binary_for_test(socket.clone(), binary.clone());
+    use_core_binary_for_test(root.path().join("hc"), binary);
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    let hub: Config = serde_yaml::from_str(
+        "server: {}
+cluster: {enabled: true, role: hub, instance_id: hub, gateway_preferred_instance_id: hub}
+session_hosts: {herdr_core: {default_endpoint: main, endpoints: {main: {execution_node: hub, socket_path: /hub/hc.sock}}}}
+agents: [{id: worker, name: Worker, channels: {codex: '431'}}]
+workspaces: {lab: {name: Lab, decision_agent: worker, nodes: [runner], tools_dir: tools}}
+",
+    )
+    .unwrap();
+    startup_reseed(&pool, &hub).await.unwrap();
+    join::publish(&pool, &hub).await.unwrap();
+    let path = root.path().join("agentdesk.yaml");
+    let start = async |extra: &str| {
+        let text = "server: {}\ncluster: {enabled: true, role: runner, instance_id: runner";
+        std::fs::write(&path, format!("{text}{extra}\n")).unwrap();
+        for _ in 0..2 {
+            let mut runner = crate::config::load_from_path(&path).unwrap();
+            join::prepare_server(&pool, &mut runner).await.unwrap();
+        }
+        crate::config::load_from_path(&path).unwrap()
+    };
+    let joined = start("}").await;
+    assert_eq!(joined.cluster.preferred_node().as_deref(), Some("hub"));
+    let core = &joined.session_hosts.herdr_core;
+    let engine = &core.endpoints[core.default_endpoint.as_ref().unwrap()];
+    assert_eq!(engine.execution_node, "runner");
+    assert_eq!(engine.socket_path, socket);
+    assert_eq!(core.endpoints.len(), 1);
+    let kept = start(", gateway_preferred_instance_id: local}\nsession_hosts: {herdr_core: {endpoints: {own: {execution_node: runner, socket_path: /own/hc.sock}}}}").await;
+    assert_eq!(kept.cluster.preferred_node().as_deref(), Some("local"));
+    let core = &kept.session_hosts.herdr_core;
+    assert!(core.default_endpoint.is_none());
+    assert_eq!(
+        core.endpoints["own"].socket_path.to_str(),
+        Some("/own/hc.sock")
+    );
+    pool.close().await;
+    database.drop().await;
+}
+
 async fn configuration_snapshot(pool: &PgPool) -> BTreeMap<&'static str, serde_json::Value> {
     let mut snapshot = BTreeMap::new();
     for (table, query) in [

@@ -178,7 +178,9 @@ impl Prompt {
             self.title,
             u64::MAX
         );
-        let room = TEXT_LIMIT.saturating_sub(discord_message_units(&reserved));
+        let room = TEXT_LIMIT
+            .saturating_sub(discord_message_units(&reserved))
+            .saturating_sub(discord_message_units(&refusal_line(9_999_999_999)));
         let display = if discord_message_units(&detail) > room {
             let preview = preview(&detail, room.saturating_sub(64).min(900));
             self.file = Some(detail);
@@ -188,6 +190,11 @@ impl Prompt {
         };
         self.text = format!("{intro}```\n{display}\n```");
     }
+}
+
+pub(crate) fn refusal_line(at: i64) -> String {
+    let at = at.to_string();
+    ["<t:", &at, ":T>까지 누르지 않으면 자동으로 거절해요."].concat()
 }
 
 pub(crate) fn preview(text: &str, limit: usize) -> String {

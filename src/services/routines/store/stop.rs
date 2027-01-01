@@ -37,6 +37,7 @@ pub struct AutomationRow {
     pub requester_agent_id: Option<String>,
     pub check_input: Option<Value>,
     pub stoppable: bool,
+    pub last_result: Option<String>,
     pub run_status: Option<String>,
     pub run_action: Option<String>,
     pub run_reason: Option<String>,
@@ -54,7 +55,7 @@ impl RoutineStore {
                     run.result_json->>'reason' AS run_reason, ", rest_until!(), " AS user_stopped_until
              FROM (SELECT id, name, agent_id, provider, script_ref, status, pause_reason, wake_on_check,
                           one_shot, next_due_at, expires_at, requester_user_id, requester_agent_id,
-                          runner #> '{$adk,check_input}' AS check_input, created_at, ",
+                          runner #> '{$adk,check_input}' AS check_input, last_result, created_at, ",
             stoppable!(),
             " AS stoppable FROM routines
                    WHERE CASE WHEN $1::text IS NULL
@@ -132,18 +133,18 @@ impl RoutineStore {
     }
 
     async fn admission_settled(&self, id: &str, stop: RoutineStop) -> Result<RoutineStop> {
-        let stopped: Option<(String, bool)> = sqlx::query_as(
-            "SELECT id, COALESCE(run_spec->>'one_shot' = 'true', FALSE) FROM routine_runs
+        let stopped: Option<(String, bool, Option<String>)> = sqlx::query_as(
+            "SELECT id, COALESCE(run_spec->>'one_shot' = 'true', FALSE), run_spec->>'input_origin' FROM routine_runs
              WHERE routine_id = $1 AND result_json->>'reason' = 'stopped'
              ORDER BY started_at DESC LIMIT 1",
         )
         .bind(id)
         .fetch_optional(self.pool())
         .await?;
-        let Some((run, one_shot)) = stopped else {
+        let Some((run, one_shot, pinned)) = stopped else {
             return Ok(stop);
         };
-        let origin = routine_input_origin(id, &run, one_shot);
+        let origin = pinned.unwrap_or_else(|| routine_input_origin(id, &run, one_shot, None));
         let settled = async {
             let lock = PooledAdvisoryLock::acquire(self.pool(), INPUT_LOCK, &origin).await?;
             lock.unlock().await

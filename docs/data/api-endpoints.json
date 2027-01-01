@@ -4577,7 +4577,7 @@
   },
   {
     "category": "ops",
-    "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default. Unmeasured Codex buckets return used and remaining as null after refresh. A missing Codex reset is null.",
+    "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default. Unmeasured Codex buckets return used and remaining as null after refresh. A missing Codex reset is null. auto_first_company maps each Auto difficulty to the provider id to use first when it is available, or null when remaining usage decides.",
     "example": {
       "request": {},
       "response": {
