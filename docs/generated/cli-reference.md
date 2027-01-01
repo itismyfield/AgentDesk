@@ -705,27 +705,27 @@ Usage: `agentdesk project run submit [OPTIONS] <ID> <FILE>`
 
 Take a registered resource for this session, waiting until it is free
 
-Usage: `agentdesk project run acquire [OPTIONS] <ID> <RESOURCE>`
+Usage: `agentdesk project run acquire [OPTIONS] <RUN_OR_RESOURCE> [RESOURCE]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `<ID>` | `Uuid` |  |  |
-| `<RESOURCE>` | `String` |  | Name registered under projects.resources |
+| `<RUN_OR_RESOURCE>` | `String` |  | Run the assignment gave, or only the resource to take it as this agent session |
+| `[RESOURCE]` | `String` |  | Name registered under projects.resources |
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |
-| `--token <TOKEN>` (required) | `String` |  | Token the assignment gave |
+| `--token <TOKEN>` | `String` |  | Token the assignment gave |
 
 #### `agentdesk project run release`
 
 Give back a resource this session took
 
-Usage: `agentdesk project run release [OPTIONS] <ID> <RESOURCE>`
+Usage: `agentdesk project run release [OPTIONS] <RUN_OR_RESOURCE> [RESOURCE]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `<ID>` | `Uuid` |  |  |
-| `<RESOURCE>` | `String` |  | Name registered under projects.resources |
+| `<RUN_OR_RESOURCE>` | `String` |  | Run the assignment gave, or only the resource to take it as this agent session |
+| `[RESOURCE]` | `String` |  | Name registered under projects.resources |
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |
-| `--token <TOKEN>` (required) | `String` |  | Token the assignment gave |
+| `--token <TOKEN>` | `String` |  | Token the assignment gave |
 
 ### `agentdesk project artifact`
 

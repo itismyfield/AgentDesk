@@ -33,6 +33,7 @@ use active_seats::{Mate, limit_new_items};
 
 const TOKEN: &str = "token";
 pub const TOOL_HASH: &str = "tool_hash";
+const REST_MINUTES: i32 = 60;
 
 pub type Seats = BTreeMap<String, u32>;
 pub type Load<'a> = dyn Fn(&Stage, &str, &Candidate) -> Result<usize, W> + Sync + 'a;
@@ -1195,19 +1196,62 @@ pub(super) async fn hold_resource_line(conn: &mut PgConnection, resource: &str) 
     Ok(())
 }
 
-pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run, ahead: i64) -> Result<bool> {
-    let Some(resource) = &run.resource else {
+pub struct InLine<'a> {
+    pub resource: Option<&'a str>,
+    pub since: DateTime<Utc>,
+    pub who: String,
+}
+
+impl<'a> From<&'a Run> for InLine<'a> {
+    fn from(run: &'a Run) -> Self {
+        Self {
+            resource: run.resource.as_deref(),
+            since: run.reserved_at,
+            who: run.id.to_string(),
+        }
+    }
+}
+
+pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, place: InLine<'_>) -> Result<bool> {
+    let Some(resource) = place.resource else {
         return Ok(true);
     };
-    let held: i64 = sqlx::query_scalar(
-        "SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
-         WHERE resource = $1 AND resource_held",
+    let taken: i64 = sqlx::query_scalar(
+        "WITH lapsed AS (
+             UPDATE sessions s SET resource_seat = NULL
+             WHERE s.resource_seat->>'resource' = $1 AND s.resource_seat->'held' = 'true'
+               AND ((s.resource_seat->>'rested_at')::TIMESTAMPTZ
+                        < clock_timestamp() - make_interval(mins => $4)
+                    OR EXISTS (SELECT FROM worker_nodes n WHERE n.instance_id = s.instance_id
+                        AND n.last_heartbeat_at < clock_timestamp() - make_interval(mins => $4)))
+             RETURNING s.id),
+         line AS (
+             SELECT id::TEXT AS who, CASE WHEN state = 'reserved' THEN reserved_at
+                 ELSE (evidence->>'waiting_since')::TIMESTAMPTZ END AS since
+             FROM stage_runs
+             WHERE state <> 'settled' AND NOT resource_held
+               AND CASE WHEN state = 'reserved' THEN resource
+                   ELSE evidence->>'waiting_resource' END = $1
+               AND (evidence->>'waiting_until')::TIMESTAMPTZ > clock_timestamp()
+               AND evidence->'cancel' IS DISTINCT FROM 'true'::JSONB
+             UNION ALL
+             SELECT id::TEXT, (resource_seat->>'since')::TIMESTAMPTZ FROM sessions
+             WHERE resource_seat->>'resource' = $1 AND resource_seat->'held' = 'false'
+               AND (resource_seat->>'until')::TIMESTAMPTZ > clock_timestamp())
+         SELECT (SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
+                 WHERE resource = $1 AND resource_held)
+              + (SELECT COUNT(*) FROM sessions WHERE resource_seat->>'resource' = $1
+                 AND resource_seat->'held' = 'true' AND id NOT IN (SELECT id FROM lapsed))
+              + (SELECT COUNT(*) FROM line WHERE (since, who) < ($2, $3))",
     )
     .bind(resource)
+    .bind(place.since)
+    .bind(place.who)
+    .bind(REST_MINUTES)
     .fetch_one(by)
     .await?;
     let limit = seats.get(resource);
-    Ok(limit.is_none_or(|limit| held + ahead < i64::from(*limit)))
+    Ok(limit.is_none_or(|limit| taken < i64::from(*limit)))
 }
 
 pub async fn consume(
@@ -1306,7 +1350,7 @@ pub async fn consume_expected(
             return Ok(Vec::new());
         }
         let limited = lead.resource.iter().all(|name| seats.contains_key(name));
-        if !limited || !free(&mut *tx, seats, &lead, 0).await? {
+        if !limited || !free(&mut *tx, seats, (&lead).into()).await? {
             return Ok(Vec::new());
         }
         let batch = (most > 1).then(Uuid::new_v4);
@@ -1322,6 +1366,7 @@ pub async fn consume_expected(
             run.state = State::Consumed;
             if let Some(fields) = run.evidence.as_object_mut() {
                 fields.remove("waiting_resource");
+                fields.remove("waiting_until");
                 fields.remove(NODE_STRAINED);
             }
             run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
