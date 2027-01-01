@@ -248,6 +248,8 @@ mod forum {
         lose_post: bool,
         fail_post: bool,
         forbid_post: bool,
+        refuse_image_post: Option<StatusCode>,
+        refused_images: Vec<Value>,
         partial_archive: bool,
         limit_post: bool,
         post_attempts: Vec<std::time::Instant>,
@@ -326,6 +328,12 @@ mod forum {
         }
         if forum.forbid_post {
             return refused(StatusCode::FORBIDDEN);
+        }
+        if let Some(status) = forum.refuse_image_post
+            && body["message"].to_string().contains("attachment://")
+        {
+            forum.refused_images.push(body["message"].clone());
+            return refused(status);
         }
         if std::mem::take(&mut forum.fail_post) {
             return refused(StatusCode::BAD_GATEWAY);
@@ -1195,6 +1203,121 @@ mod forum {
             assert!(forum.archived && forum.locked);
         }
         rig.close().await;
+
+        for (status, project, lost_receipt) in [
+            (StatusCode::PAYLOAD_TOO_LARGE, true, false),
+            (StatusCode::BAD_REQUEST, true, true),
+            (StatusCode::PAYLOAD_TOO_LARGE, false, false),
+            (StatusCode::BAD_GATEWAY, true, true),
+        ] {
+            let rig = Rig::new().await;
+            let ask = Rig::ask_body(json!({
+                "record_only":true,
+                "images":[{
+                    "caption":"화면-전",
+                    "file":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                }]
+            }));
+            let stage = if project {
+                let stage: Uuid = sqlx::query_scalar(
+                    "WITH p AS (
+                         INSERT INTO projects (id, workspace_id, name, status, pipeline_revision)
+                         VALUES ('fixture','fixture','fixture','active',1) RETURNING id
+                     ), v AS (
+                         INSERT INTO project_pipeline_revisions (id,project_id,revision,definition,actor,reason)
+                         SELECT gen_random_uuid(),id,1,'{}','asker','fixture' FROM p RETURNING id,project_id
+                     ), i AS (
+                         INSERT INTO project_items (uid,project_id,id,title,status,pipeline_revision_id)
+                         SELECT gen_random_uuid(),project_id,'fixture','fixture','running',id FROM v
+                         RETURNING uid,pipeline_revision_id
+                     )
+                     INSERT INTO stage_runs (id,item_uid,pipeline_revision_id,stage_id,attempt,kind,
+                                             owner,input_digest,input,executor,control_epoch,state)
+                     SELECT gen_random_uuid(),uid,pipeline_revision_id,'question',1,'work',
+                            'server',decode('00','hex'),'{}','{}',1,'reserved' FROM i RETURNING id",
+                )
+                .fetch_one(&rig.pool)
+                .await
+                .unwrap();
+                Some(stage)
+            } else {
+                None
+            };
+            let (id, ..) = super::super::store(&rig.pool, &ask, (CHANNEL, CHILD), CAPABILITY)
+                .await
+                .unwrap();
+            if let Some(stage) = stage {
+                sqlx::query("UPDATE decision_requests SET stage_run_id=$2 WHERE request_id=$1")
+                    .bind(id)
+                    .bind(stage)
+                    .execute(&rig.pool)
+                    .await
+                    .unwrap();
+            }
+            {
+                let mut forum = rig.mock.lock().unwrap();
+                forum.refuse_image_post = (status != StatusCode::BAD_GATEWAY).then_some(status);
+                forum.lose_post = lost_receipt;
+            }
+            rig.sweep().await;
+            rig.sweep().await;
+            let shown = rig.read(id).await;
+            assert!(shown.uploads.is_empty());
+            {
+                let forum = rig.mock.lock().unwrap();
+                if status == StatusCode::BAD_GATEWAY {
+                    assert!(forum.refused_images.is_empty());
+                    assert_eq!(shown.publication.publication, PublicationState::Disabled);
+                    assert_eq!((forum.post_attempts.len(), forum.posts), (1, 1));
+                    assert_eq!(shown.images.len(), 1);
+                    assert_eq!(shown.context, "배경");
+                    assert!(forum.starter.to_string().contains("attachment://"));
+                } else if project {
+                    assert_eq!(forum.refused_images.len(), 1);
+                    assert_eq!(shown.publication.publication, PublicationState::Disabled);
+                    assert_eq!((forum.post_attempts.len(), forum.posts), (2, 1));
+                    assert!(shown.images.is_empty());
+                    assert_eq!(shown.context, "배경\n빠진 사진: 화면-전(올리지 못함)");
+                    let handles = |card: &Value| {
+                        card["components"][0]["components"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(|part| {
+                                part["accessory"]["custom_id"].as_str().map(str::to_owned)
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(handles(&forum.refused_images[0]), handles(&forum.initial));
+                    for card in [&forum.initial, &forum.starter] {
+                        let card = card.to_string();
+                        assert!(!card.contains("attachment://"));
+                        assert!(card.contains("화면-전(올리지 못함)"));
+                    }
+                } else {
+                    assert_eq!(forum.refused_images.len(), 1);
+                    assert_eq!(shown.publication.publication, PublicationState::PostFailed);
+                    assert_eq!((forum.post_attempts.len(), forum.posts), (1, 0));
+                    assert_eq!(shown.images.len(), 1);
+                    assert_eq!(shown.context, "배경");
+                }
+            }
+            if project && status != StatusCode::BAD_GATEWAY {
+                let chosen = click(&shown, OWNER, &shown.button_handles[1], 800);
+                assert_eq!(
+                    discussion::select(&chosen, &rig.shared).await.unwrap(),
+                    discussion::Selection::Recorded
+                );
+                rig.sweep().await;
+                let closed = rig.read(id).await;
+                assert_eq!(closed.lifecycle, Lifecycle::Closed);
+                let forum = rig.mock.lock().unwrap();
+                assert_eq!(forum.posts, 1);
+                assert!(!forum.starter.to_string().contains("attachment://"));
+                assert!(forum.starter.to_string().contains("화면-전(올리지 못함)"));
+            }
+            rig.close().await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

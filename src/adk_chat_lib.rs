@@ -411,6 +411,7 @@ pub mod services {
         #[path = "session/previous.rs"]
         pub mod previous_provider_session;
         pub mod prompt;
+        pub mod questions;
         pub mod queue;
         #[path = "queue/dispatch.rs"]
         pub mod queue_dispatch;
