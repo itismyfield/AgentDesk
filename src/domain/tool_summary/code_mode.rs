@@ -71,7 +71,9 @@ fn is_member(tokens: &[Token], at: usize) -> bool {
     at > 0 && tokens[at - 1] == Token::Mark('.')
 }
 
+#[derive(Clone)]
 pub(crate) enum ShownUploads {
+    Private,
     All,
     Each(Vec<bool>),
 }
@@ -79,13 +81,25 @@ pub(crate) enum ShownUploads {
 pub(crate) fn shown_uploads(
     source: &str,
     is_upload: impl Fn(&str) -> bool,
+    is_private: impl Fn(&str) -> bool,
 ) -> Option<ShownUploads> {
     let mut chars = source.chars().peekable();
     let tokens: Vec<_> = std::iter::from_fn(|| next_token(&mut chars)).collect();
     let fully_read = chars.peek().is_none();
-    let uploads = calls(&tokens)
-        .filter(|call| viewed_path(call).is_some_and(&is_upload))
-        .count();
+    let literal = calls(&tokens).filter_map(|call| viewed_path(&call).map(str::to_owned));
+    let named = NAMED_VIEW.captures_iter(source);
+    let named = named.filter_map(|view| constant_path(source, &view[1]));
+    let (mut views, mut uploads) = (0, 0);
+    for path in literal.chain(named) {
+        if is_private(&path) {
+            return Some(ShownUploads::Private);
+        }
+        views += 1;
+        uploads += usize::from(is_upload(&path));
+    }
+    if mentions(source, "view_image") != views {
+        return Some(ShownUploads::Private);
+    }
     let image_sources = tokens
         .iter()
         .filter(|token| matches!(token, Token::Word(word) if word == "tools" || word == "load"))
@@ -102,6 +116,28 @@ pub(crate) fn shown_uploads(
     });
     let each = shown.map(|at| shown_path(&tokens, at + 2).is_some_and(|path| is_upload(&path)));
     Some(ShownUploads::Each(each.collect()))
+}
+
+static NAMED_VIEW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\btools\.view_image\(\s*\{\s*(?:path\s*:\s*)?(\w+)\s*,?\s*\}\s*\)")
+        .expect("view_image call with a named path")
+});
+
+fn mentions(source: &str, name: &str) -> usize {
+    let words = source.split(|ch| !word_char(&ch));
+    words.filter(|word| *word == name).count()
+}
+
+fn constant_path(source: &str, name: &str) -> Option<String> {
+    let declared = Regex::new(&format!(r"\bconst\s+{name}\s*=")).ok()?;
+    let mut value = source[declared.find(source)?.end()..].chars().peekable();
+    let Token::String(path) = next_token(&mut value)? else {
+        return None;
+    };
+    let views = NAMED_VIEW.captures_iter(source);
+    let uses = 1 + views.filter(|view| &view[1] == name).count();
+    let only_viewed = mentions(&source.replacen(&path, " ", 1), name) == uses;
+    (only_viewed && next_token(&mut value)? == Token::Mark(';')).then_some(path)
 }
 
 fn viewed_path<'a>((name, input): &'a (&str, Value)) -> Option<&'a str> {

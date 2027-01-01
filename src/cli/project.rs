@@ -7,6 +7,8 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::domain::pipeline::{NODE_STRAINED, WaitReason};
+
 use super::client::transport::{
     LOCAL_POST_READ, LocalPostError, Sent, get_local_with, local_request, post_local_with,
 };
@@ -132,11 +134,16 @@ impl Seat {
             } else if let Ok((200, reply)) = &answer
                 && reply["held"] == false
             {
-                let holders = reply["holders"].as_str().unwrap_or("먼저 온 순서");
-                if told.as_deref() != Some(holders) {
+                let wait = if reply["reason"] == NODE_STRAINED {
+                    WaitReason::NodeStrained.label().to_owned()
+                } else {
                     let name = self.resource.as_ref().unwrap_or(&self.first);
-                    eprintln!("{name} 자원이 비기를 기다립니다. 지금 쓰는 쪽: {holders}");
-                    told = Some(holders.to_owned());
+                    let holders = reply["holders"].as_str().unwrap_or("먼저 온 순서");
+                    format!("{name} 자원이 비기를 기다립니다. 지금 쓰는 쪽: {holders}")
+                };
+                if told.as_ref() != Some(&wait) {
+                    eprintln!("{wait}");
+                    told = Some(wait);
                 }
                 heard = Some(Instant::now());
             } else {

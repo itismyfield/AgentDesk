@@ -16,6 +16,49 @@ pub(crate) fn private(meta: &std::fs::Metadata, mode: u32) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn ensure_private_directory(dir: &Path) -> io::Result<()> {
+    let parent = dir.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let meta = std::fs::symlink_metadata(parent)?;
+    if !meta.is_dir() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&meta)
+        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+        != 0
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(unix)]
+    let created =
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(dir);
+    #[cfg(windows)]
+    let created = windows::create_directory_with_children(dir, true);
+    if let Err(err) = created
+        && err.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(err);
+    }
+    check_directory(dir)
+}
+
+pub(crate) fn check_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let meta = windows::open(dir)?.metadata()?;
+    #[cfg(unix)]
+    let meta = std::fs::symlink_metadata(dir)?;
+    #[cfg(unix)]
+    private(&meta, 0o700)?;
+    if !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid private directory",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn open_private(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     let file = windows::open(path)?;
@@ -106,6 +149,13 @@ pub(crate) mod windows {
     pub(crate) fn owner_only<T>(
         operation: impl FnOnce(&mut SECURITY_ATTRIBUTES) -> io::Result<T>,
     ) -> io::Result<T> {
+        owner_attributes(0, operation)
+    }
+
+    fn owner_attributes<T>(
+        inheritance: u32,
+        operation: impl FnOnce(&mut SECURITY_ATTRIBUTES) -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut user = User::default();
         let sid = current_user(&mut user)?;
         let mut storage = [0u32; 32];
@@ -115,7 +165,7 @@ pub(crate) mod windows {
         // SAFETY: the SID, aligned single-ACE ACL and absolute descriptor live through creation.
         unsafe {
             if InitializeAcl(acl, std::mem::size_of_val(&storage) as u32, ACL_REVISION) == 0
-                || AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, sid) == 0
+                || AddAccessAllowedAceEx(acl, ACL_REVISION, inheritance, FILE_ALL_ACCESS, sid) == 0
                 || InitializeSecurityDescriptor(sd, 1) == 0
                 || SetSecurityDescriptorOwner(sd, sid, 0) == 0
                 || SetSecurityDescriptorDacl(sd, 1, acl, 0) == 0
@@ -146,8 +196,17 @@ pub(crate) mod windows {
     }
 
     pub(crate) fn create_directory(path: &Path) -> io::Result<()> {
+        create_directory_with_children(path, false)
+    }
+
+    pub(super) fn create_directory_with_children(path: &Path, inherit: bool) -> io::Result<()> {
         let path = wide(path)?;
-        owner_only(|attrs| {
+        let inheritance = if inherit {
+            CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
+        } else {
+            0
+        };
+        owner_attributes(inheritance, |attrs| {
             // SAFETY: path is terminated and attrs borrows a live descriptor.
             if unsafe { CreateDirectoryW(path.as_ptr(), attrs) } == 0 {
                 return Err(io::Error::last_os_error());

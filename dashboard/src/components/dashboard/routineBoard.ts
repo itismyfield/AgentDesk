@@ -3,7 +3,7 @@ import { localeName } from "../../i18n";
 import type { Agent } from "../../types";
 import { avatarRoster, botAvatarFor, botAvatarStill, type BotAvatar } from "../agent-avatar/botAvatar";
 import type { TFunction } from "./model";
-import { KST_OFFSET_MS, routineDisplay, routineSchedule, seoulSchedule, isRoutineRunning, parseTime, runStatusTone } from "./routineModel";
+import { KST_OFFSET_MS, routineDisplay, routineSchedule, seoulSchedule, isRoutineOverdue, isRoutineRunning, parseTime, runStatusTone } from "./routineModel";
 
 export type RoutineLanguage = "ko" | "en" | "ja" | "zh";
 export type RoutineBarState = "past" | "upcoming" | "running" | "failed";
@@ -22,6 +22,7 @@ export interface RoutineBoardRow {
   id: string;
   title: string;
   description: string;
+  overdue?: string;
   schedule: string;
   agent: string | null;
   mark: string | null;
@@ -204,12 +205,15 @@ export function buildRoutineBoard(
     return {
       id: routine.id,
       ...routineDisplay(routine, t),
+      overdue: isRoutineOverdue(routine, now)
+        ? [t({ ko: "밀림", en: "Overdue", ja: "遅延", zh: "延迟" }), routine.overdue_reason].filter(Boolean).join(" · ")
+        : undefined,
       schedule: routineSchedule(routine, language),
       agent: agent?.name ?? null,
       mark: agent?.mark ?? null,
       days: dayStarts.map((start, index) => dayBars(routine, slots[index], start, now, t)),
     };
-  }).filter((row) => row.days.some((bars) => bars.length > 0));
+  }).filter((row) => row.overdue || row.days.some((bars) => bars.length > 0));
 
   const firstMinute = (row: RoutineBoardRow) => Math.min(...row.days.flat().map((bar) => bar.startMin));
   rows.sort((a, b) => firstMinute(a) - firstMinute(b) || a.title.localeCompare(b.title));

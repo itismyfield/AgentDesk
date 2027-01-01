@@ -36,7 +36,7 @@ pub(super) async fn deliver(
     let mut claimed_input = false;
     let mut retry_lookup = None;
     let start = async {
-        let (mode, post_prompt, source_message_url) =
+        let (mode, post_prompt, source_message_url, late) =
             store.run_delivery_spec(&claimed.run_id).await?;
         let thread = match mode {
             Some(RoutineExecutionMode::Channel) => false,
@@ -92,6 +92,10 @@ pub(super) async fn deliver(
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),
             _ => prompt,
         };
+        let prompt = match late {
+            Some(due) => format!("원래 예약 시각은 {}였어요. 늦게 시작했어요.\n{prompt}", due.to_rfc3339()),
+            None => prompt,
+        };
         result["prompt_post"] = post_routine_card(
             store,
             bot_http,
@@ -99,7 +103,7 @@ pub(super) async fn deliver(
             claimed,
             (agent_id, provider, parent, channel),
             &origin_id,
-            (name, detection.filter(|_| post_prompt)),
+            (name, detection.filter(|_| post_prompt), late.map(|due| due.timestamp())),
         )
         .await;
         let outcome = bot_http
@@ -171,7 +175,7 @@ async fn post_routine_card(
     claimed: &ClaimedRoutineRun,
     (agent_id, provider, parent, channel): (&str, &str, u64, u64),
     origin_id: &str,
-    (name, detection): (&str, Option<&str>),
+    (name, detection, scheduled_for): (&str, Option<&str>, Option<i64>),
 ) -> Value {
     let result = async {
         let (description, started) = store.run_card_details(claimed).await?;
@@ -190,6 +194,7 @@ async fn post_routine_card(
                 .filter(|text| !text.is_empty()),
             detection: detection.map(|text| compact(&redact(text), 1200)),
             started: started.timestamp(),
+            scheduled_for,
         });
         bot_http.post_notice(target, channel, card).await
     };

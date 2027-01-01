@@ -373,7 +373,7 @@ pub(super) async fn is_local_routine(
         agent.as_deref(),
         mode.as_deref(),
         &choice,
-        cluster,
+        (cluster.instance_id(), cluster.is_clustered()),
     )
     .await?;
     Ok(match target {
