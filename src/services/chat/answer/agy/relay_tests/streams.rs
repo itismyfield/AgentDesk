@@ -20,6 +20,7 @@ struct Agent {
     peer: Peer,
     notices: bool,
     forms: bool,
+    leaves_subagents_running: bool,
 }
 
 impl Agent {
@@ -58,6 +59,10 @@ impl Agent {
         let id = frame["id"].as_u64().unwrap();
         self.forms = frame["params"]["clientCapabilities"]["elicitation"]["form"].is_object();
         self.notices = frame["params"]["clientCapabilities"]["session"]["notices"].is_object();
+        self.leaves_subagents_running = frame["params"]["clientCapabilities"]["_meta"]["jetbrains"]
+            ["air"]["capabilities"]
+            .as_array()
+            .is_some_and(|all| all.contains(&json!("backgroundSubagents")));
         let name = match self.dialect {
             Dialect::Agy => "antigravity",
             Dialect::Claude => "@agentclientprotocol/claude-agent-acp",
@@ -182,6 +187,7 @@ impl Stream {
                 peer,
                 notices: false,
                 forms: false,
+                leaves_subagents_running: false,
             },
         }
     }
@@ -1649,6 +1655,101 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
             }
             assert_eq!(posted, [body, footer], "{dialect:?}");
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn claude_answers_end_while_subagents_run_and_each_result_is_posted_once() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Claude).await;
+        let child = |worker: &str, id: &str, name: &str| {
+            json!({"sessionUpdate":"tool_call","toolCallId":id,"status":"pending","title":name,
+                "_meta":{"claudeCode":{"toolName":name,"parentToolUseId":worker}}})
+        };
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                for worker in ["alpha", "beta"] {
+                    agent
+                        .update(json!({"sessionUpdate":"tool_call","toolCallId":worker,
+                            "status":"pending","title":"Task",
+                            "_meta":{"claudeCode":{"toolName":"Agent"}}}))
+                        .await;
+                    agent
+                        .update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":worker,
+                            "status":"completed","_meta":{"claudeCode":{"toolResponse":{
+                                "status":"async_launched","isAsync":true}}}}),
+                        )
+                        .await;
+                }
+                agent.say("launched").await;
+                if !agent.leaves_subagents_running {
+                    std::future::pending::<()>().await;
+                }
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        stream.relay.reattach();
+        stream.agent.over().await;
+        stream.agent.update(child("alpha", "a1", "Bash")).await;
+
+        let request = stream.next();
+        let second = request.key;
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.followup().await;
+                let mut inner = text("subagent words");
+                inner["_meta"] = json!({"claudeCode":{"parentToolUseId":"beta"}});
+                agent.update(inner).await;
+                agent.say("second").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        assert_eq!(snapshot(&stream.relay, second).output.body, "second");
+        stream.relay.reattach();
+
+        for worker in ["alpha", "beta"] {
+            let report = child(worker, &format!("{worker}-report"), "SubagentHandback");
+            stream.agent.update(report).await;
+            let turn = format!("autonomous-turn-{worker}");
+            stream
+                .agent
+                .update(
+                    json!({"sessionUpdate":"async_task_spawned","asyncTaskId":turn,
+                    "taskType":"turn"}),
+                )
+                .await;
+            stream.agent.say(&format!("done {worker}")).await;
+            stream
+                .agent
+                .update(json!({"sessionUpdate":"async_task_state_update",
+                    "asyncTaskId":turn,"state":"completed"}))
+                .await;
+            stream.agent.over().await;
+        }
+        stream.logged("autonomous-turn-beta").await;
+        let wire = Wire::default();
+        for _ in 0..2 {
+            stream.watch(&wire);
+            until(|| {
+                let journals = stream.journals();
+                journals.len() == 2 && journals.iter().all(|state| state["ended"] == "Complete")
+            })
+            .await;
+            autonomous::flush(CHANNEL, WAIT_CAP).await;
+            stream.restart().await;
+        }
+        let posted = contents(&wire);
+        let bodies: Vec<_> = posted
+            .iter()
+            .filter(|line| !line.starts_with("-# "))
+            .collect();
+        assert_eq!(bodies, ["done alpha", "done beta"], "{posted:?}");
     })
     .await;
 }
