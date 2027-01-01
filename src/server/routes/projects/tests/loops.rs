@@ -4016,6 +4016,7 @@ async fn plan_with(world: &World, config: &Config, online: &[&str]) {
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn wake_at(world: &mut World, node: &'static str) -> Option<world::Turn> {
     let home = std::mem::replace(&mut world.node, node);
     wake_worker(world).await;

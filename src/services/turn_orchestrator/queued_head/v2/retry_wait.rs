@@ -7,6 +7,7 @@ const FIRST_WAIT_MS: u64 = 30_000;
 const MAX_WAIT_MS: u64 = 300_000;
 const IDLE_OBSERVER_RETRIES: u32 = 2;
 const HOST_RETRY_CAP: u32 = 5;
+const SETUP_RETRY_CAP: u32 = 3;
 
 fn retry_delay(attempts: u32) -> u64 {
     (FIRST_WAIT_MS << attempts.min(8)).min(MAX_WAIT_MS)
@@ -30,6 +31,10 @@ impl RetryWait {
         self.project_notice_at_ms.is_some() || matches!(self.cause, RetryCause::FirstScreen { .. })
     }
 
+    fn waiting(&self, admissions: u64) -> bool {
+        self.waits_at.map_or(self.armed, |at| at == admissions)
+    }
+
     fn due(&self) -> Option<u64> {
         (self.armed && !self.supervised()).then_some(self.due_at_ms)
     }
@@ -39,6 +44,7 @@ impl RetryWait {
             self.attempts = self.attempts.saturating_add(1);
         }
         self.armed = false;
+        self.waits_at = None;
     }
 }
 
@@ -46,19 +52,16 @@ impl Owner {
     pub fn retry_waiting(&self, front: &Front) -> bool {
         let wait = self.snapshot.retry_wait();
         wait.is_some_and(|wait| {
-            wait.armed
-                && !matches!(
-                    wait.cause,
-                    RetryCause::IdleUnobserved | RetryCause::AcpSetup
-                )
+            wait.waiting(self.snapshot.admission_sequence)
+                && wait.cause != RetryCause::IdleUnobserved
                 && holds(wait, front)
         })
     }
 
     pub fn retry_waiting_for_recheck(&self, front: &Front) -> bool {
-        self.snapshot
-            .retry_wait()
-            .is_some_and(|wait| wait.armed && holds(wait, front))
+        self.snapshot.retry_wait().is_some_and(|wait| {
+            wait.waiting(self.snapshot.admission_sequence) && holds(wait, front)
+        })
     }
 
     pub fn first_screen(&self) -> Option<&str> {
@@ -166,38 +169,70 @@ impl Owner {
 
     pub fn enter_retry_wait_claimed(
         &mut self,
-        claim: (&Front, u64),
-        cause: RetryCause,
-        now: u64,
-    ) -> Result<Option<u64>, String> {
-        self.retry_claimed(claim, cause, now, None)
-    }
-
-    pub fn retry_setup_claimed(
-        &mut self,
-        claim: (&Front, u64),
-        now: u64,
-        reason: Option<&'static str>,
-    ) -> Result<bool, String> {
-        let announced = self
-            .snapshot
-            .retry_wait()
-            .is_some_and(|wait| holds(wait, claim.0) && wait.cause == RetryCause::AcpSetup);
-        let entered = self.retry_claimed(claim, RetryCause::AcpSetup, now, reason)?;
-        Ok(!announced && entered.is_some())
-    }
-
-    fn retry_claimed(
-        &mut self,
         (front, number): (&Front, u64),
         cause: RetryCause,
         now: u64,
-        reason: Option<&'static str>,
     ) -> Result<Option<u64>, String> {
         if !self.owns_claim(front, number) {
             return Ok(None);
         }
-        self.enter_retry_wait(front, cause, now, None, reason)
+        self.enter_retry_wait(front, cause, now, None, None)
+    }
+
+    pub fn retry_setup_claimed(
+        &mut self,
+        (front, number): (&Front, u64),
+        now: u64,
+        reason: Option<&'static str>,
+    ) -> Result<(), String> {
+        if self.owns_claim(front, number) {
+            self.enter_retry_wait(front, RetryCause::AcpSetup, now, None, reason)?;
+        }
+        Ok(())
+    }
+
+    fn setup_notice_input(&self) -> Option<(&PendingQueueItem, &str)> {
+        use crate::domain::human_input::is_real_discord_message_id_value as real;
+        let snapshot = &self.snapshot;
+        let wait = snapshot.retry_wait()?;
+        let reason = wait
+            .owed_notice
+            .as_deref()
+            .filter(|_| wait.waiting(snapshot.admission_sequence))?;
+        let newest = (0..snapshot.items.len())
+            .rev()
+            .find(|index| self.person_at(*index) && real(snapshot.items[*index].message_id));
+        Some((&snapshot.items[newest.unwrap_or(0)], reason))
+    }
+
+    pub fn owed_setup_notice(&self) -> Result<Option<serde_json::Value>, String> {
+        self.setup_notice_input()
+            .map(|(input, reason)| RetainedInput::unattempted(input, reason.into(), None, false))
+            .map(|entry| serde_json::to_value(entry).map_err(|error| error.to_string()))
+            .transpose()
+    }
+
+    pub fn setup_notice_sent(&mut self, message: u64) -> Result<(), String> {
+        if self
+            .setup_notice_input()
+            .is_none_or(|(input, _)| input.message_id != message)
+        {
+            return Ok(());
+        }
+        let mut next = self.snapshot.clone();
+        next.retry_wait_mut()
+            .ok_or("missing setup wait")?
+            .owed_notice = None;
+        self.commit(next)
+    }
+
+    pub fn resume_setup_wait(&mut self) -> Result<bool, String> {
+        let mut next = self.snapshot.clone();
+        if !next.resume_setup() {
+            return Ok(false);
+        }
+        self.commit(next)?;
+        Ok(true)
     }
 
     fn enter_retry_wait(
@@ -216,14 +251,7 @@ impl Owner {
             .snapshot
             .retry_wait()
             .filter(|wait| matches_front(&wait.ticket, &wait.front));
-        if cause == RetryCause::AcpSetup
-            && let Some(wait) = previous.filter(|wait| wait.armed && wait.cause == cause)
-        {
-            let wait_seq = wait.wait_seq;
-            self.revoke_front();
-            self.held = Some(front.1.message_id);
-            return Ok(Some(wait_seq));
-        }
+        let setup = cause == RetryCause::AcpSetup;
         let used = self
             .snapshot
             .front_retry()
@@ -232,11 +260,15 @@ impl Owner {
             .map_or(0, |budget| budget.issued);
         let same_at_max =
             previous.is_some_and(|wait| wait.cause == cause && unproven_at_max_delay(wait));
-        let cap = HOST_RETRY_CAP + u32::from(same_at_max);
+        let cap = if setup {
+            SETUP_RETRY_CAP
+        } else {
+            HOST_RETRY_CAP + u32::from(same_at_max)
+        };
         let idle_observer = cause == RetryCause::IdleUnobserved;
         let first_screen =
             project_notice_at_ms.is_some() || matches!(cause, RetryCause::FirstScreen { .. });
-        if !idle_observer
+        let capped = !idle_observer
             && !first_screen
             && resolve(
                 Failure::Transient(RetryBudget::Attempts { used, cap }),
@@ -246,8 +278,9 @@ impl Owner {
                         ?alarm, "input host retry cap reached; unchanged authority"
                     )
                 },
-            ) == Disposition::Halt
-        {
+            ) == Disposition::Halt;
+        let parked = capped && setup && self.person_at(0);
+        if capped && !parked {
             self.retain_host_front(front, now, reason.unwrap_or("host_retry_cap"))?;
             return Ok(None);
         }
@@ -265,16 +298,17 @@ impl Owner {
             .checked_add(1)
             .ok_or("retry sequence exhausted")?;
         next.retry.seq = wait_seq;
-        if first_screen {
+        if first_screen || setup {
             next.end_episode(&member);
         }
+        let waits_at = setup.then_some(next.admission_sequence);
         let retry = next.items[0]
             .entry
             .retry
             .get_or_insert_with(Default::default);
         let backoff = retry_delay(attempts);
         let attempts = attempts.saturating_add(u32::from(idle_observer));
-        if !idle_observer && !first_screen {
+        if !idle_observer && !first_screen && !parked {
             retry.host_retries = Some(HostRetryBudget {
                 ticket: front.0.clone(),
                 front: member.clone(),
@@ -289,7 +323,10 @@ impl Owner {
             due_at_ms: now.saturating_add(backoff),
             project_notice_at_ms,
             attempts,
-            armed: true,
+            armed: !parked,
+            waits_at,
+            owed_notice: parked
+                .then(|| format!("readiness_cap: {}", reason.unwrap_or("setup_failed"))),
         });
         self.commit(next)?;
         if first_screen {
@@ -297,8 +334,11 @@ impl Owner {
             return Ok(Some(wait_seq));
         }
         self.revoke_front();
+        if setup {
+            self.granted = None;
+        }
         self.held = Some(front.1.message_id);
-        Ok(Some(wait_seq))
+        Ok((!parked).then_some(wait_seq))
     }
 
     pub fn release_retry_wait(&mut self, message: u64, wait_seq: u64) -> Result<bool, String> {
@@ -382,6 +422,14 @@ impl SnapshotV2 {
         {
             wait.consume();
         }
+    }
+
+    pub(super) fn resume_setup(&mut self) -> bool {
+        let Some(wait) = self.retry_wait_mut().filter(|wait| wait.waits_at.is_some()) else {
+            return false;
+        };
+        (wait.armed, wait.waits_at, wait.owed_notice) = (false, None, None);
+        true
     }
 
     fn retry_wait_mut(&mut self) -> Option<&mut RetryWait> {

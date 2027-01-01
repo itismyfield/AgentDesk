@@ -12,6 +12,10 @@ pub struct RetryWait {
     pub(crate) project_notice_at_ms: Option<u64>,
     pub(crate) attempts: u32,
     pub(crate) armed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) waits_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owed_notice: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
