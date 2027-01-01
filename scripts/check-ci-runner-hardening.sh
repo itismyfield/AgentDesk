@@ -34,7 +34,7 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
-verify_helper_hash scripts/ci/actions_supply_chain.rb 011756d2ae60928a22be008a69b5bc76aac1c421332065ee7a34905c4209fe0a || exit 1
+verify_helper_hash scripts/ci/actions_supply_chain.rb 3cd6eecf8efd30f8cb1700656b56e1a0bda61d350f47fccb50ae601f95f25398 || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 682955f0c5347641eb0255c7e028d538961659bb6df7bc6324d59b1bcf79b4f5 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 32d90f76589c27a595f1dd48b4faff44b07b404d8f44aef56a00005b3a6260c8 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py df4e0cc36fb7a81282fb64b59a2a4e8f419e00b786961abfd18ea65357c81791 || exit 1

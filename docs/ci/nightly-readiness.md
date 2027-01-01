@@ -32,7 +32,7 @@ containing repository, upstream run ID and upstream run_attempt. Triage's own
 attempt is irrelevant. A first create includes its marker in the body; subsequent
 failures include theirs in a comment. Keep these markers when editing the issue.
 
-Closed issues are included: an old marker means no writes; a new failure reopens
+Only issues labelled `ci-red` are read, so keep that label. Closed issues are included: an old marker means no writes; a new failure reopens
 before commenting. A replay of a pass whose comment landed but whose close failed
 only closes. Ambiguous candidates, malformed responses and GitHub API errors
 fail the triage job. If a write was applied but its response failed, rerunning
@@ -75,7 +75,7 @@ This aligns their debug-information settings with Main/PR, reducing build/link
 work at the cost of native backtrace detail. Panic/assertion text remains.
 The native Windows lib tests run through `scripts/ci/nextest-native.sh`.
 Nightly runs non-PG macOS library tests in one hosted job per workspace crate,
-two jobs at a time. Each records elapsed wall time, maximum RSS reported by
+two jobs at a time; `scripts/ci/pg_test_classifier.py` names the tests left out. Each records elapsed wall time, maximum RSS reported by
 Darwin time (bytes, not whole-host memory), and the test exit code. A timeout
 or runner loss can leave the measurement unavailable. Keep a failing crate in
 the matrix until an actual run shows the reason. `full_macos` runs the non-lib
@@ -142,14 +142,17 @@ Root must accept this reduced objective before shipping and the one actual dispa
 ## Candidate Windows result
 
 `CI Platform` starts when `CI Main` is requested on this repository’s main
-branch. The RED decision is read first. Only eligible jobs enter one Windows
-group: the running job finishes and one waiting job is kept, not every push.
-A manual test branch uses its own SHA and never writes the main incident.
+branch. The RED decision is read first, one candidate at a time. Only eligible
+jobs enter the Windows group of their branch: the running job finishes and one
+waiting job is kept, not every push. A manual test branch uses its own group and
+SHA and never writes the main incident.
 The run name records the tested SHA; a workflow-run event’s default-branch SHA
 is not the comparison head. A failed Windows command and a missing runner result
 are distinguished. Both the summary and the platform incident show the range
-from the previous successful main Windows job and its merged PRs. A lookup
-error is not an empty history. No-op runs do not recover an incident. Another
+from the previous successful main Windows job and its merged PRs, read from the
+first-parent commit titles of one comparison. A lookup error is not an empty
+history. A failed candidate decision or workflow startup is recorded too.
+No-op runs do not recover an incident. Another
 failure of the same commit advances its marker without another failure post.
 Only a newer observed pass closes the separate Windows issue.
 

@@ -20,10 +20,14 @@ if [[ "$1" == --exact ]]; then
   exit 0
 fi
 
-args=(--skip _pg --skip pg_ --skip postgres)
+python3 scripts/ci/pg_test_classifier.py classify --json-out "$RUNNER_TEMP/pg-tests.json"
+jq -r --arg crate "$1" '.pg_by_binary[$crate] | keys[]' "$RUNNER_TEMP/pg-tests.json" > "$RUNNER_TEMP/pg-tests"
+args=(--exact)
+while IFS= read -r id; do args+=(--skip "$id"); done < "$RUNNER_TEMP/pg-tests"
 if [[ "$1" == adk-runtime ]]; then
   for id in "${ids[@]}"; do args+=(--skip "$id"); done
 fi
+SECONDS=0
 rc=0
 /usr/bin/time -l gtimeout --kill-after=15s 100m cargo test -p "$1" --lib -- "${args[@]}" 2>&1 | tee "$log" || rc=$?
 peak="$(awk '/[0-9] +maximum resident set size$/ {print $1}' "$log" | tail -1)"

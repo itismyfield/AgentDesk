@@ -54,7 +54,6 @@ jobs:
       actions: read
       contents: read
       issues: write
-      pull-requests: read
     name: Record nightly or platform failure and recovery
     if: >-
       github.repository == 'itismyfield/AgentDesk' &&

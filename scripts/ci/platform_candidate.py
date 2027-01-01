@@ -96,6 +96,8 @@ def describe_job(job):
     conclusion = job["conclusion"]
     if conclusion == "timed_out":
         return "Windows 작업 시간 초과"
+    if conclusion == "skipped":
+        return "배포 후보 판별 실패로 Windows 시험을 시작하지 못했습니다."
     steps = {s["name"]: s["conclusion"] for s in job.get("steps", [])}
     if steps.get("Record Windows command failure") == "success":
         return "Windows 빌드·시험 명령 실패: " + ", ".join(name for name, result in steps.items() if result == "failure")
@@ -125,10 +127,16 @@ def report(run, attempt, head):
     print(f"- 변경 범위: [{span}](https://github.com/{REPO}/compare/{span})")
     numbers = set()
     try:
-        for commit in pages(f"compare/{span}", "commits", "total_commits"):
-            for pr in pages(f"commits/{sha(commit['sha'])}/pulls"):
-                if pr["merged_at"] and pr["base"]["ref"] == "main" and pr["base"]["repo"]["full_name"] == REPO:
-                    numbers.add(int(pr["number"]))
+        commits = {commit["sha"]: (commit["parents"][0]["sha"], commit["commit"]["message"])
+                   for commit in pages(f"compare/{span}", "commits", "total_commits")}
+        if commits and head not in commits:
+            raise ValueError("candidate missing from its range")
+        cursor = head
+        while cursor in commits:
+            cursor, message = commits.pop(cursor)
+            merged = re.match(r"Merge pull request #(\d+)\b|.*\(#(\d+)\)[ \t\r]*(?:\n|$)", message)
+            if merged:
+                numbers.add(int(merged[1] or merged[2]))
     except API_ERRORS:
         print("- 합쳐진 PR: 조회 실패")
         return
