@@ -614,10 +614,9 @@ pub(super) async fn ask(
             .get(&(nonce.to_owned(), agent.map(str::to_owned)))
             .is_some_and(|at| *at >= live.started)
             || requests.stopped.contains_key(&(live.id.clone(), None));
-        let ended = requests.end_call(&live.id, &call, live.started);
-        stopped |= ended;
+        stopped |= requests.end_call(&live.id, &call, live.started);
         if stopped || requests.live.values().any(|p| p.id == live.id) {
-            return ended;
+            return false;
         }
         requests.live.insert(
             open.0,
@@ -642,15 +641,24 @@ pub(super) async fn ask(
     loop {
         tokio::select! {
             answer = &mut rx => {
-                CHOICE_REQUESTS.send_if_modified(|r| r.end_call(&live.id, &call, live.started));
-                if let Ok((answer, receipt)) = answer && current() && permission_end(&live.id).is_none() {
+                if let Ok((answer, receipt)) = answer && current() {
                     let reply = if asks {
                         live.answers(input, answer)
                     } else {
                         live.reply(answer)
                     };
-                    let _ = receipt.try_send(reply.is_some());
-                    return reply;
+                    let mut sent = false;
+                    CHOICE_REQUESTS.send_if_modified(|requests| {
+                        let ended = requests.end_call(&live.id, &call, live.started);
+                        sent = requests.end(&live.id).is_none();
+                        if sent {
+                            let _ = receipt.try_send(reply.is_some());
+                        }
+                        ended
+                    });
+                    if sent {
+                        return reply;
+                    }
                 }
                 break;
             }

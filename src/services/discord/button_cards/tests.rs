@@ -3126,7 +3126,7 @@ fn a_permission_claude_ended_closes_its_card_and_shows_the_next_one_pg() {
             let call = json!({"tool_input":{"command":"mkdir third"}});
             let request = json!({"prompt_id":"turn","tool_name":"Bash",
                 "tool_input":{"command":"mkdir third"}});
-            let hook = permission_hook(desk, endpoint, &request, None).await;
+            let hook = permission_hook(desk, endpoint.clone(), &request, None).await;
             let card = desk.shown(1).await;
             if ended_while_down {
                 desk.stop().await;
@@ -3156,15 +3156,20 @@ fn a_permission_claude_ended_closes_its_card_and_shows_the_next_one_pg() {
                 next.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
                 "deny"
             );
-            let call = json!({"tool_name":"Bash","tool_input":{"command":"mkdir fifth"}});
-            let late = desk.permission("Bash", call.clone());
+            let call = json!({"prompt_id":"turn","tool_name":"Bash",
+                "tool_input":{"command":"mkdir fifth"}});
+            let late = permission_hook(desk, endpoint, &call, None).await;
             desk.shown(3).await;
             let (nonce, (seq, request, _)) = hook_server::permission("claude", id, None).unwrap();
             let written = hook_server::decide(&nonce, seq, &request, json!("allow"));
             let ended = hook_server::HookEventKind::PermissionDenied;
             hook_server::note_choice_hook(&nonce, &ended, &call, chrono::Utc::now());
-            assert!(late.await.unwrap()["hookSpecificOutput"].is_null());
             assert_eq!(written.unwrap().recv().await, None);
+            let output = await_within(late.wait_with_output(), WAIT_CAP)
+                .await
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(!stdout.contains("behavior"), "{stdout}");
             desk.closed_with(3, "시간이 지나 실행하지 않았어요.").await;
             assert_eq!(desk.posts(), 3);
             server.abort();

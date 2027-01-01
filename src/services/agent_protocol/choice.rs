@@ -31,6 +31,14 @@ impl Requests {
         self.expired.insert(id.to_owned(), at);
         true
     }
+
+    pub(crate) fn end(&self, id: &str) -> Option<&'static str> {
+        if self.expired.contains_key(id) {
+            return Some("expired");
+        }
+        let stopped = self.stopped.contains_key(&(id.to_owned(), None));
+        stopped.then_some("stopped")
+    }
 }
 
 pub(crate) struct Pending {
@@ -94,8 +102,7 @@ pub(crate) fn expire_pending(nonce: &str, payload: &Value, at: DateTime<Utc>) {
             }
             !ended
         });
-        let end = expired.entry(call).or_insert(at);
-        *end = (*end).max(at);
+        expired.insert(call, at);
     });
 }
 
@@ -112,12 +119,7 @@ pub fn stop_requests(ids: &[String], at: DateTime<Utc>) {
 }
 
 pub fn permission_end(id: &str) -> Option<&'static str> {
-    let requests = CHOICE_REQUESTS.borrow();
-    if requests.expired.contains_key(id) {
-        return Some("expired");
-    }
-    let stopped = requests.stopped.contains_key(&(id.to_owned(), None));
-    stopped.then_some("stopped")
+    CHOICE_REQUESTS.borrow().end(id)
 }
 
 pub fn permission_open(nonce: &str) -> bool {
