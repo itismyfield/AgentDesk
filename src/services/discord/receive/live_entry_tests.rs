@@ -1676,6 +1676,76 @@ async fn check_across_receivers(root: &Path, branch: Branch) {
 }
 
 #[test]
+fn first_input_goes_to_the_chosen_ai_outside_its_bot_channel_list_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    let branch = Branch::IdleBacklog;
+    let check = async |root: &Path| {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut config = crate::config::runtime_config_optional().unwrap();
+        let agent_id = format!("c2b-live-{}", branch as u64);
+        config.discord.channel_ai_switch = vec![agent_id];
+        crate::config_live_reload::install(config.clone());
+        crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
+            .await
+            .unwrap();
+        let (message, _) = live_fixture(branch, root).await;
+        let channel = ids::channel_id(message.channel_id);
+        let (claude, codex) = (ProviderKind::Claude, ProviderKind::Codex);
+        use crate::db::agents::{channel_ai, finish_switch};
+        channel_ai(&pool, channel.get(), channel.get(), &claude, Some(&codex))
+            .await
+            .unwrap();
+        finish_switch(&pool, channel.get(), &claude, &codex)
+            .await
+            .unwrap();
+        let transport = Transport::start().await;
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let mut runtimes = Vec::new();
+        for (provider, allowed) in [(&claude, channel.get()), (&codex, channel.get() + 900)] {
+            let (_, mut shared) = live_fixture(branch, root).await;
+            let data = Arc::get_mut(&mut shared).unwrap();
+            data.pg_pool = Some(pool.clone());
+            data.provider = provider.clone();
+            data.health_registry = Arc::downgrade(&registry);
+            shared.settings.write().await.allowed_channel_ids = vec![allowed];
+            shared.restart.reconcile_done.store(true, Ordering::Release);
+            let token = "test-token".to_string();
+            shared.http.cached_bot_token.set(token.clone()).unwrap();
+            let connected = bot_http::connection(transport.ctx.clone());
+            assert!(shared.http.gateway.set(connected).is_ok());
+            registry
+                .register(provider.as_str().into(), shared.clone())
+                .await;
+            runtimes.push(Data {
+                shared,
+                token,
+                provider: provider.clone(),
+            });
+        }
+        let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = delivered.clone();
+        let _probe = input::boot_probe::install_final_local_probe(move |submission| {
+            seen.borrow_mut().push((
+                submission.request.user_msg_id.get(),
+                submission.provider.clone(),
+            ));
+            Ok(input::IntakeExecution::Executed)
+        });
+        transport.send(&runtimes[0], message.clone()).await;
+        wait_started(&delivered, 1).await;
+        assert_eq!(*delivered.borrow(), [(message.id.get(), codex)]);
+        pool.close().await;
+        db.drop().await;
+    };
+    with_gateway(
+        "first_input_goes_to_the_chosen_ai_outside_its_bot_channel_list_pg",
+        &[branch],
+        |root, _, runtime| runtime.block_on(await_within(check(root), WAIT_CAP)),
+    );
+}
+
+#[test]
 fn forwarded_inputs_reach_live_intake() {
     use crate::services::chat::catch_up::classification_order_tests::forwarded_inputs;
     let branch = Branch::IdleBacklog;
