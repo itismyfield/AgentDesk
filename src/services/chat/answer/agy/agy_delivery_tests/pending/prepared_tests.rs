@@ -3619,7 +3619,7 @@ async fn stopping_background_commands_releases_the_next_screen_input_without_the
                 (Some("in_progress"), None)
             );
             let cards = p.output.render_with_speech(
-                false,
+                (false, 0),
                 &Default::default(),
                 |_| (Level::Detail, false),
                 |_, _, fits| fits,
