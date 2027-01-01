@@ -465,7 +465,7 @@ it.each([
   ["ko", ["시작 전", "구현", "끝남"], "프로젝트를 켜면 시작해요"],
 ] as const)("shows fixed board text in %s and leaves mixed or unknown text as sent (#13079)", async (language, names, planned) => {
   const todo = (id: string, reason: string, text: string) => projectItemFixture({ id, status: "ready", board_stage: "$todo", pending: { reason, stage: null, text } });
-  const sent = [["needs", "앞선 일감을 기다려요 · #1"], ["new_reason", "새 이유예요"]];
+  const sent = [["needs", "앞선 일감을 기다려요 · #1"], ["result", "시험 결과를 기다려요"], ["new_reason", "새 이유예요"]];
   server.items = [todo("planned", "planned", "프로젝트를 켜면 시작해요"), ...sent.map(([reason, text]) => todo(reason, reason, text)),
     projectItemFixture({ id: "b" }), projectItemFixture({ id: "c", status: "done", board_stage: "$done" })];
   await show(true, "/projects?id=p1", language);

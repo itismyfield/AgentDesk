@@ -92,7 +92,6 @@ const PENDING_TEXTS: Record<string, [ko: string, en: string]> = {
   stuck: ["이어서 할 일을 찾지 못했어요. 남은 단계의 시작 조건을 확인해 주세요", "Found nothing to do next. Check the start conditions of the remaining stages"],
   unposted: ["결정 요청이 세 번 이상 실패했어요. 담당자와 채널 연결을 확인하고 결정을 제출해 주세요", "The decision request failed three or more times. Check the assignee and channel, then submit the decision"],
   user_reply: ["사용자의 답변을 기다려요", "Waiting for your reply"],
-  result: ["시험 결과를 기다려요", "Waiting for test results"],
   deploy: ["배포를 기다려요", "Waiting for deployment"],
   planned: ["프로젝트를 켜면 시작해요", "Starts when you turn on the project"],
   stopped: ["프로젝트를 다시 켜면 이어서 해요", "Continues when you turn the project back on"],
