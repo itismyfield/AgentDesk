@@ -278,7 +278,7 @@ impl OwnerTurn {
         let _ = self.settled.send(result);
     }
 
-    pub async fn setup_failed(self, reason: String) -> Option<(String, serde_json::Value)> {
+    pub async fn setup_failed(self, reason: String) {
         use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED};
         let (front, number) = (self.claim.front().clone(), self.claim.number());
         let problem = match reason.as_str() {
@@ -300,23 +300,16 @@ impl OwnerTurn {
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let held = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            let stopped = owner.retry_setup_claimed((&front, number), now, problem)?;
-            if stopped {
-                owner.setup_notice(problem)
-            } else {
-                Ok(None)
-            }
+            owner.retry_setup_claimed((&front, number), now, problem)
         });
-        let notice = held.await.unwrap_or_else(|error| {
+        if let Err(error) = held.await {
             tracing::warn!(
                 message_id = self.claim.front().1.message_id, %error, "agy setup retry not recorded"
             );
-            None
-        });
+        }
         let _ = self
             .settled
             .send(Err(Failure::veto(NoKey::new(Cause::AcpSetup, reason))));
-        notice
     }
 }
 

@@ -1,7 +1,9 @@
 use super::ids;
 use super::models::canonical_known_model;
 use crate::db::chat_cards::{self as cards, View};
-use crate::domain::human_input::{resend_message, resend_token};
+use crate::domain::human_input::{
+    CARD_ORIGIN, RETAINED_RESEND_ORIGIN, resend_message, resend_token,
+};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
@@ -783,7 +785,12 @@ async fn accept<'a>(
     let Ok(action) = card.surface.activate(card.index, values) else {
         return Ok(None);
     };
-    commit(pool, t, provider, card, "a2ui", action).await
+    let origin = if card.surface.id() == NOTICE {
+        RETAINED_RESEND_ORIGIN
+    } else {
+        CARD_ORIGIN
+    };
+    commit(pool, t, provider, card, origin, action).await
 }
 
 async fn commit(

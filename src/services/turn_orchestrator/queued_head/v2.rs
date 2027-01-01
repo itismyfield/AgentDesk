@@ -325,6 +325,7 @@ impl Owner {
         };
         let mut restored = owner.snapshot.clone();
         owner.restore_effort_receipt(&mut restored)?;
+        restored.resume_setup();
         if owner.bytes.is_some()
             && let Some(head) = restored.head_injection.as_mut()
             && head.phase != HeadPhase::Reserved
@@ -597,11 +598,11 @@ impl Owner {
     }
 
     pub fn resume_waiting(&mut self) -> Result<bool, String> {
-        if self.snapshot.login_wait.is_none() {
+        let mut next = self.snapshot.clone();
+        let setup = next.resume_setup();
+        if next.login_wait.take().is_none() && !setup {
             return Ok(false);
         }
-        let mut next = self.snapshot.clone();
-        next.login_wait = None;
         self.commit(next)?;
         Ok(true)
     }
@@ -614,9 +615,6 @@ impl Owner {
         let mut next = self.snapshot.clone();
         let notified = next.login_wait.is_some_and(|(id, _)| id == message);
         next.login_wait = Some((message, next.admission_sequence));
-        if let Some(retry) = next.items[0].entry.retry.as_mut() {
-            retry.wait = None;
-        }
         self.commit(next)?;
         self.revoke_front();
         self.held = Some(message);

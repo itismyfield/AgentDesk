@@ -159,6 +159,7 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
             let suffix = if wanted == Mode::Tui { "로" } else { "으로" };
             let response = format!("다음 글부터 {}{suffix} 답해요.", wanted.label());
             restart_gate::remember(&operation, response.clone());
+            data.shared.resume_after_settings(channel).await;
             say(response).await?;
         }
         Err(why) => {

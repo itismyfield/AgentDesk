@@ -95,8 +95,17 @@ pub fn resend_message(token: &str) -> Option<u64> {
     (kind == RESEND).then_some(message)
 }
 
-pub fn resent_original(origin_id: &str) -> Option<u64> {
-    resend_message(origin_id.split(':').nth(1)?)
+pub const CARD_ORIGIN: &str = "a2ui";
+pub const RETAINED_RESEND_ORIGIN: &str = "a2ui-retained";
+
+pub fn resent_original(origin_id: &str) -> Option<(u64, bool)> {
+    let mut parts = origin_id.split(':');
+    let retained = match parts.next()? {
+        CARD_ORIGIN => false,
+        RETAINED_RESEND_ORIGIN => true,
+        _ => return None,
+    };
+    Some((resend_message(parts.next()?)?, retained))
 }
 
 pub fn is_real_discord_message_id_value(id: u64) -> bool {

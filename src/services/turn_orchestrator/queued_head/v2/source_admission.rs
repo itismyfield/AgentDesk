@@ -263,17 +263,22 @@ impl Custody {
             self.state = State::Done;
             return Ok(owner.acknowledge(&receipt).unwrap_or(Admitted::Duplicate));
         }
-        owner.unacknowledged.retain(|(r, _)| *r != receipt);
-        let (next, outcome) = owner.fresh_candidate(&self.original, false, known_sources)?;
-        let Some(mut next) = next else {
-            return Err(AdmitError::SourceAlreadyKnown);
-        };
-        let _ = next.bind_admitted(&receipt, outcome, &whole);
         let resend = self
             .original
             .source_message_queued_generations
             .iter()
             .find_map(|source| source.origin_id.as_deref());
+        owner.unacknowledged.retain(|(r, _)| *r != receipt);
+        if owner.resend_started(resend) {
+            let admitted = owner.admit_resent(receipt, None)?;
+            self.state = State::Done;
+            return Ok(admitted);
+        }
+        let (next, outcome) = owner.fresh_candidate(&self.original, false, known_sources)?;
+        let Some(mut next) = next else {
+            return Err(AdmitError::SourceAlreadyKnown);
+        };
+        let _ = next.bind_admitted(&receipt, outcome, &whole);
         let moved = outcome == Admitted::Queued
             && !owner.replace_resent(&mut next, resend)
             && owner.place_by_message(&mut next, history);
@@ -760,22 +765,65 @@ impl Owner {
         })
     }
 
-    fn replace_resent(&self, next: &mut SnapshotV2, origin: Option<&str>) -> bool {
-        let Some(message) = origin.and_then(crate::domain::human_input::resent_original) else {
+    fn resend_started(&self, origin: Option<&str>) -> bool {
+        let Some((message, retained)) =
+            origin.and_then(crate::domain::human_input::resent_original)
+        else {
             return false;
         };
-        if self.front_outstanding() || next.head_injection.is_some() {
-            return false;
+        let names = |item: &PendingQueueItem| {
+            item.message_id == message || item.source_message_ids.contains(&message)
+        };
+        let snapshot = &self.snapshot;
+        let fronts = self.front_grant.iter().chain(&self.front_claim);
+        let heads = snapshot.head_injection.iter();
+        fronts.map(|front| &front.1).any(names)
+            || self.claimed_followers.iter().any(names)
+            || heads.flat_map(|head| head.members()).any(names)
+            || retained
+                && snapshot.closed.terminals().any(|t| {
+                    let mut sources = t.identity.sources.iter();
+                    t.identity.primary == message || sources.any(|s| s.message_id == message)
+                })
+    }
+
+    fn admit_resent(
+        &mut self,
+        receipt: String,
+        context: Option<super::super::v2_types::AdmissionContext>,
+    ) -> Result<Admitted, AdmitError> {
+        let mut next = self.snapshot.clone();
+        next.admission_binds.push(AdmissionBind {
+            receipt: receipt.clone(),
+            at: BindAt::Settled {
+                attempt: "resent".into(),
+                source: None,
+                settled_at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
+            },
+            context,
+        });
+        let admitted = self.admit_commit(next, Some(receipt.clone()));
+        if matches!(admitted, Err(AdmitError::Pending)) {
+            self.unacknowledged.push((receipt, Admitted::Duplicate));
         }
-        let last = next.items.len() - 1;
-        let Some(at) = next.items[..last]
-            .iter()
+        admitted.map(|()| Admitted::Duplicate)
+    }
+
+    fn replace_resent(&self, next: &mut SnapshotV2, origin: Option<&str>) -> bool {
+        let Some((message, _)) = origin.and_then(crate::domain::human_input::resent_original)
+        else {
+            return false;
+        };
+        let protected = self.protected_unit();
+        let waiting = next.items[..next.items.len() - 1].iter().skip(protected);
+        let Some(at) = waiting
+            .into_iter()
             .position(|item| item.message_id == message && item.source_message_ids.len() <= 1)
         else {
             return false;
         };
-        next.take_cancelled(at);
-        next.items[at..].rotate_right(1);
+        next.take_cancelled(protected + at);
+        next.items[protected + at..].rotate_right(1);
         true
     }
 
@@ -1036,6 +1084,15 @@ impl Owner {
         if self.snapshot.knows_receipt(&receipt) {
             return Custody::with_ticket(original, ticket).advance(self);
         }
+        let resend = crate::services::agents::origin_metadata::metadata_origin_id(
+            expected
+                .execution
+                .as_ref()
+                .and_then(|context| context.get("metadata")),
+        );
+        if self.resend_started(resend.as_deref()) {
+            return self.admit_resent(receipt, Some(expected));
+        }
         let seed = ChannelMailboxHandle::restart_seed_input(expected.execution.as_ref());
         if seed && let Some(joined) = self.join_seed(&ticket)? {
             return Ok(joined);
@@ -1047,17 +1104,10 @@ impl Owner {
         let bind = next
             .bind_admitted(&receipt, outcome, &whole)
             .ok_or_else(|| AdmitError::NotCommitted("admission bind absent".into()))?;
-        let resend = (outcome == Admitted::Queued)
-            .then(|| {
-                expected
-                    .execution
-                    .as_ref()?
-                    .pointer("/metadata/human_input/origin_id")
-            })
-            .flatten()
-            .and_then(|origin| origin.as_str().map(str::to_owned));
         bind.context = Some(expected);
-        self.replace_resent(&mut next, resend.as_deref());
+        if outcome == Admitted::Queued {
+            self.replace_resent(&mut next, resend.as_deref());
+        }
         if continuation {
             next.items.rotate_right(1);
         }
