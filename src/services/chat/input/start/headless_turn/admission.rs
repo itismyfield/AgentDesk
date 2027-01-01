@@ -35,24 +35,22 @@ pub(in crate::services::chat) async fn owner_start(
 
 const RESUME_REFUSED: &str = "권한 요청에 10분 동안 답이 없어 거절됐어요. 거절된 일은 다시 요청하거나 돌려서 하지 말고, 허락이 필요 없는 다른 방법으로 남은 일을 이어 가세요. 못 한 것은 답에 적으세요.";
 
-pub async fn resume_refused_turn(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-) -> Result<(), String> {
-    let owner = shared.settings.read().await.owner_user_id;
-    let owner = owner.ok_or("no owner is configured")?;
-    let reservation = crate::services::chat::input::reserve_headless_turn();
-    let source = (Some("permission_timeout"), None);
-    let start = owner_start(
-        (shared, channel, &reservation),
-        RESUME_REFUSED,
-        (owner, "system"),
-        source,
-        (None, None),
-    );
-    match Box::pin(start).await {
-        Some(Ok(_)) => Ok(()),
-        Some(Err(refused)) => Err(refused.to_string()),
-        None => Err("the owner does not take this start".into()),
+impl SharedData {
+    pub async fn resume_refused_turn(self: &Arc<Self>, channel: ChannelId) -> Result<(), String> {
+        let owner = self.settings.read().await.owner_user_id;
+        let owner = owner.ok_or("no owner is configured")?;
+        let reservation = crate::services::chat::input::reserve_headless_turn();
+        let start = owner_start(
+            (self, channel, &reservation),
+            RESUME_REFUSED,
+            (owner, "system"),
+            (Some("permission_timeout"), None),
+            (None, None),
+        );
+        match Box::pin(start).await {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(refused)) => Err(refused.to_string()),
+            None => Err("the owner does not take this start".into()),
+        }
     }
 }

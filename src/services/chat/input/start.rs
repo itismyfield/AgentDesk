@@ -116,7 +116,6 @@ async fn try_start_intake_turn(
 pub(in crate::services::chat) use self::headless_turn::owner_start;
 #[cfg(unix)]
 pub use self::headless_turn::owner_start_session_key;
-pub use self::headless_turn::resume_refused_turn;
 pub use self::headless_turn::start_reserved_headless_turn_with_owner;
 use self::intake_turn::IntakeDeps;
 pub use self::intake_turn::{IntakeRequest, worker_entry::execute_intake_turn_core};

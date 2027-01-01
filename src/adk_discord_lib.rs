@@ -57,9 +57,6 @@ const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
         let drive = chat::input::start::runtime_owner_drive(shared, channel);
         Box::pin(chat::queue::input_owner::drive::steer_waiting(drive))
     },
-    resume_refused: |shared, channel| {
-        Box::pin(chat::input::start::resume_refused_turn(shared, channel))
-    },
     prepare_attachments: |pool, id, items| {
         Box::pin(chat::input::start::attachments::prepare_portable_attachments(pool, id, items))
     },

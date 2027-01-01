@@ -1091,8 +1091,8 @@ impl Worker {
         {
             return Ok(());
         }
-        let resume = self.shared.runtime_ports.resume_refused;
-        if let Err(why) = resume(&self.shared, ChannelId::new(self.channel)).await {
+        let channel = ChannelId::new(self.channel);
+        if let Err(why) = self.shared.resume_refused_turn(channel).await {
             tracing::warn!(channel = self.channel, %why, "refused permission left its turn ended");
         }
         Ok(())
