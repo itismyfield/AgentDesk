@@ -342,10 +342,8 @@ pub(crate) fn launch_on<T: Seat>(
     let channel = turn.channel_id;
     if let Some(child) = &child {
         child.check(&turn.owner, &turn.endpoint)?;
-        if operator.is_some() || !child.admits(&observed.record) {
-            return Err(
-                "fresh child launch predecessor changed or operator resume selected".into(),
-            );
+        if !child.admits(&observed.record) {
+            return Err("child launch predecessor changed".into());
         }
     }
     let parked = if MISSING_WRITER_CHECKS
@@ -369,6 +367,7 @@ pub(crate) fn launch_on<T: Seat>(
     let spent = super::dead_resume::spent(turn, &observed.record);
     let registered = session_host::terminal_choice::registration(channel);
     let stale = registered.is_none()
+        && operator.is_none()
         && super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
     let switched = spent.as_ref().filter(|_| {
         stale
