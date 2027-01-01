@@ -429,7 +429,7 @@ impl Rig {
                 ),
             }
             assert!(
-                matches!(name, "cancel-queued" | "effort" | "usage-footer")
+                matches!(name, "cancel-queued" | "effort" | "find" | "usage-footer")
                     || self.writes.lock().unwrap().is_empty(),
                 "unexpected non-callback HTTP write"
             );
