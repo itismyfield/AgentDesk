@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, TimeZone, Utc};
 use sqlx::PgPool;
 
+mod database;
 mod nightly_replay;
 
 use super::worker_registry::WorkerExecutionScope::{self, LeaderOnly, WorkerLocal};
@@ -96,7 +97,7 @@ pub(crate) async fn check_ops_alerts(
                     Some(agent),
                     Some("channel"),
                     &Default::default(),
-                    cluster,
+                    (cluster.instance_id(), cluster.is_clustered()),
                 )
                 .await
                 .ok()?
@@ -430,14 +431,24 @@ pub(crate) async fn scheduler_loop(
     registry: Option<Arc<HealthRegistry>>,
     cluster: ClusterRuntime,
 ) {
-    let table = job_table(prompt_manifest_retention, registry, cluster);
+    let table = job_table(prompt_manifest_retention, registry.clone(), cluster.clone());
     tracing::info!(
         scope = scope.as_doc_str(),
         job_count = jobs_in(&table, scope).count(),
         "maintenance scheduler started"
     );
     let node = crate::services::platform::hostname_short();
-    run_scheduler_loop(&pg_pool, &table, scope, &node, pg_pool.as_ref(), None).await;
+    let scheduler = run_scheduler_loop(&pg_pool, &table, scope, &node, pg_pool.as_ref(), None);
+    if scope == WorkerLocal
+        && let Some(registry) = registry
+    {
+        tokio::select! {
+            () = scheduler => {},
+            () = database::run(&pg_pool, &registry, &cluster) => {},
+        }
+    } else {
+        scheduler.await;
+    }
 }
 
 async fn run_scheduler_loop(
@@ -776,6 +787,258 @@ mod registry_membership_tests {
         assert_eq!(receipts(), Vec::<std::path::PathBuf>::new());
         pool.close().await;
         db.drop().await;
+    }
+
+    #[cfg(unix)]
+    mod database_alerts {
+        use super::*;
+
+        const DOWN: &str = "1분 넘게 연결하지 못했어요";
+        const BACK: &str = "다시 연결됐어요";
+
+        #[derive(Clone, Copy, Debug)]
+        enum Link {
+            Up,
+            Refused,
+            Silent,
+        }
+
+        async fn database_link(
+            listener: tokio::net::TcpListener,
+            upstream: (String, u16),
+            link: tokio::sync::watch::Receiver<Link>,
+        ) {
+            let mut open = tokio::task::JoinSet::new();
+            loop {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let (upstream, mut link) = (upstream.clone(), link.clone());
+                open.spawn(async move {
+                    let mut server = tokio::net::TcpStream::connect(upstream).await.unwrap();
+                    let cut = tokio::select! {
+                        biased;
+                        cut = link.wait_for(|link| !matches!(link, Link::Up)) => *cut.unwrap(),
+                        _ = tokio::io::copy_bidirectional(&mut client, &mut server) => return,
+                    };
+                    if matches!(cut, Link::Silent) {
+                        std::future::pending::<()>().await;
+                    }
+                });
+            }
+        }
+
+        struct AlertWorld {
+            pool: PgPool,
+            linked: PgPool,
+            link: tokio::sync::watch::Sender<Link>,
+            link_task: tokio::task::JoinHandle<()>,
+            posts: Arc<Mutex<Vec<String>>>,
+            unanswered: Arc<std::sync::atomic::AtomicBool>,
+            registry: HealthRegistry,
+            _rest: Box<dyn std::any::Any>,
+            db: crate::db::test_postgres_db::TestPostgresDb,
+            _live: crate::config_live_reload::TestLiveGuard,
+            _root: crate::config::TestRuntimeRootGuard,
+        }
+
+        fn route_alerts(enabled: bool) {
+            let mut config = crate::config::Config::default();
+            let space = serde_json::json!({"name": "lab", "tools_dir": "", "ops_alerts": enabled, "decision_agent": "ops-agent"});
+            config
+                .workspaces
+                .insert("lab".into(), serde_json::from_value(space).unwrap());
+            crate::config_live_reload::install(config);
+        }
+
+        impl AlertWorld {
+            async fn open() -> Self {
+                use crate::services::chat::status::register_inject_runtime;
+                use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+                let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+                let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+                route_alerts(true);
+                let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+                let pool = db.connect_and_migrate().await;
+                sqlx::query(
+                    "INSERT INTO agents (id, name, provider, discord_channel_cc)
+                 VALUES ('ops-agent', 'ops agent', 'claude', '13343')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let options = (*pool.connect_options()).clone();
+                let upstream = (options.get_host().to_owned(), options.get_port());
+                let linked = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(
+                    options
+                        .host("127.0.0.1")
+                        .port(listener.local_addr().unwrap().port()),
+                );
+                let (link, state) = tokio::sync::watch::channel(Link::Up);
+                let link_task = tokio::spawn(database_link(listener, upstream, state));
+                let posts: Arc<Mutex<Vec<String>>> = Arc::default();
+                let unanswered: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+                let (seen, hold) = (posts.clone(), unanswered.clone());
+                let discord = MockDiscord::start_with_request(move |_, uri, body| {
+                    assert!(uri.path().ends_with("/channels/13343/messages"));
+                    seen.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(body).into_owned());
+                    let hold = hold.load(Ordering::SeqCst);
+                    async move {
+                        if hold {
+                            std::future::pending::<()>().await;
+                        }
+                        None
+                    }
+                })
+                .await;
+                let rest = crate::services::chat::state::test_rest::install(discord.http.clone());
+                let registry = crate::services::chat::outbound::registry::new_registry();
+                register_inject_runtime(&registry, &[13343], None).await;
+                Self {
+                    pool,
+                    linked,
+                    link,
+                    link_task,
+                    posts,
+                    unanswered,
+                    registry,
+                    _rest: Box::new((rest, discord)),
+                    db,
+                    _live: live,
+                    _root: root,
+                }
+            }
+
+            async fn server(&self, registry: &HealthRegistry, leader: bool, script: impl Future) {
+                let node = ClusterRuntime::test_node("local", leader);
+                tokio::select! {
+                    () = database::run(&self.linked, registry, &node) => unreachable!(),
+                    _ = script => {}
+                }
+            }
+
+            async fn pass(&self, seconds: u64) {
+                for _ in 0..seconds / 10 {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(10)).await;
+                    tokio::time::resume();
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+
+            async fn outage(&self, link: Link, seconds: u64) {
+                self.pass(20).await;
+                self.link.send_replace(link);
+                self.pass(seconds).await;
+            }
+
+            async fn recover(&self) {
+                self.link.send_replace(Link::Up);
+                self.pass(50).await;
+            }
+
+            fn notices(&self) -> Vec<&'static str> {
+                let posts = std::mem::take(&mut *self.posts.lock().unwrap());
+                posts
+                    .iter()
+                    .map(|post| {
+                        let known = [DOWN, BACK].into_iter().find(|text| post.contains(text));
+                        known.unwrap_or_else(|| panic!("unexpected notice: {post}"))
+                    })
+                    .collect()
+            }
+
+            async fn close(self) {
+                self.linked.close().await;
+                self.link_task.abort();
+                let _ = self.link_task.await;
+                self.pool.close().await;
+                self.db.drop().await;
+            }
+        }
+
+        fn in_alert_world(check: impl AsyncFnOnce(&AlertWorld)) {
+            crate::config::snapshot_reader_support::isolated(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    let world = AlertWorld::open().await;
+                    check(&world).await;
+                    world.close().await;
+                });
+            });
+        }
+
+        #[test]
+        fn database_recovery_is_announced_once_after_every_possible_down_notice_pg() {
+            in_alert_world(async |world| {
+                let mut seen = Vec::new();
+                for (link, unanswered) in [
+                    (Link::Refused, false),
+                    (Link::Refused, true),
+                    (Link::Silent, false),
+                ] {
+                    world
+                        .server(&world.registry, true, async {
+                            world.unanswered.store(unanswered, Ordering::SeqCst);
+                            world.outage(link, 120).await;
+                            world.unanswered.store(false, Ordering::SeqCst);
+                            world.recover().await;
+                        })
+                        .await;
+                    seen.push(world.notices());
+                }
+                assert_eq!(seen, vec![vec![DOWN, BACK]; 3]);
+            });
+        }
+
+        #[test]
+        fn database_recovery_is_announced_once_by_the_restarted_server_pg() {
+            in_alert_world(async |world| {
+                world
+                    .server(&world.registry, true, world.outage(Link::Refused, 120))
+                    .await;
+                assert_eq!(world.notices(), [DOWN]);
+                let booting = crate::services::chat::outbound::registry::new_registry();
+                world.server(&booting, false, world.recover()).await;
+                assert_eq!(world.notices(), [""; 0]);
+                world.server(&world.registry, false, world.recover()).await;
+                assert_eq!(world.notices(), [BACK]);
+                world.server(&world.registry, true, world.recover()).await;
+                assert_eq!(world.notices(), [""; 0]);
+            });
+        }
+
+        #[test]
+        fn unannounced_or_disabled_database_outages_never_announce_a_recovery_pg() {
+            in_alert_world(async |world| {
+                for (leader, seconds) in [(true, 40), (false, 120)] {
+                    world
+                        .server(&world.registry, leader, async {
+                            world.outage(Link::Refused, seconds).await;
+                            world.recover().await;
+                        })
+                        .await;
+                    world.server(&world.registry, true, world.recover()).await;
+                    assert_eq!(world.notices(), [""; 0]);
+                }
+                world
+                    .server(&world.registry, true, async {
+                        world.outage(Link::Refused, 120).await;
+                        route_alerts(false);
+                        world.pass(20).await;
+                        route_alerts(true);
+                        world.recover().await;
+                    })
+                    .await;
+                world.server(&world.registry, true, world.recover()).await;
+                assert_eq!(world.notices(), [DOWN]);
+            });
+        }
     }
 
     #[test]

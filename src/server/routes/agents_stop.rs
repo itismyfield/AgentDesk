@@ -118,7 +118,7 @@ pub async fn stop_agent_turn(
     if session.session_key.trim().is_empty() {
         return respond::error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "active session is missing session_key",
+            "지금 실행 중인 대화를 찾지 못했어요. 새로고침한 뒤 다시 멈춰 주세요.",
         );
     }
 

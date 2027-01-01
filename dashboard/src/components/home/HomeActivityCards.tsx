@@ -20,7 +20,7 @@ usageDetail,
 type RawUsageProvider,
 type Tr
 } from "./homeModel";
-import { loadHomeRoutines, loadHomeUsage, TURN_TOPICS, useLiveRead, type Loaded } from "./useHomeData";
+import { loadHomeRoutines, nextRoutineRead, loadHomeUsage, TURN_TOPICS, useLiveRead, type Loaded } from "./useHomeData";
 
 const UsageMeter = lazyRoute(() => import("../../kit/pro/usage-meter").then(({ UsageMeter }) => ({ default: UsageMeter })));
 const PROJECT_ROWS = 4;
@@ -83,7 +83,7 @@ export function HomeProjectsCard({ projects, failed, tr, className }: { projects
 }
 
 export function HomeRoutinesCard({ tr, isKo, className }: { tr: Tr; isKo: boolean; className?: string }) {
-  const routines = useLiveRead(loadHomeRoutines, TURN_TOPICS);
+  const routines = useLiveRead(loadHomeRoutines, TURN_TOPICS, true, nextRoutineRead);
   const now = useNow(60_000);
   const t = useCallback((messages: { ko: string; en?: string }) => (isKo ? messages.ko : messages.en ?? messages.ko), [isKo]);
   const rows = buildTodayRoutines(routines.data ?? [], now, tr);
@@ -113,7 +113,10 @@ export function HomeRoutinesCard({ tr, isKo, className }: { tr: Tr; isKo: boolea
             return (
               <Row as="li" key={row.key} density="sm" data-testid={`home-routine-${row.key}`}>
                 <Cap className="w-11 shrink-0 font-display tabular-nums">{formatClock(row.at)}</Cap>
-                <span className="min-w-0 flex-1 truncate text-sm leading-5" title={description || title}>{title}</span>
+                <span className="min-w-0 flex-1 text-sm leading-5" title={description || title}>
+                  <span className="block truncate">{title}</span>
+                  {row.reason && <span className="block text-xs text-[var(--fg-muted)]">{row.reason}</span>}
+                </span>
                 <Chip tone={row.tone}>{row.chip}</Chip>
               </Row>
             );
