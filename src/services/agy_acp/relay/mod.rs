@@ -43,7 +43,7 @@ use crate::services::process::reaping::ReapingChild;
 
 pub(crate) use cancel::CancelExecution;
 pub use idle::sealed_quiet;
-pub(super) use idle::{at_rest, ended};
+pub(super) use idle::{at_rest, background, ended};
 pub use journal::{
     Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
 };
