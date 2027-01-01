@@ -3629,10 +3629,11 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
         let file = path.clone();
         let step = move |index: u64, kind: &str, text: &str, tool: Option<&str>| {
             let mut log = std::fs::File::options().append(true).open(&file).unwrap();
-            let call = tool.map(|name| serde_json::json!({"name":name,"args":{}}));
+            let call = tool
+                .map(|name| serde_json::json!({"name":name,"args":{"CommandLine":"agy -p child"}}));
             let row = serde_json::json!({"step_index":index,"type":kind,"content":text,
                 "created_at":chrono::Utc::now(),"tool_calls":Vec::from_iter(call),
-                "source":if kind == "SYSTEM_MESSAGE" { "SYSTEM" } else { "" },
+                "source":if kind == "SYSTEM_MESSAGE" { "SYSTEM" } else { "MODEL" },
                 "status":if kind == "GENERIC" { "RUNNING" } else { "DONE" }});
             writeln!(log, "{row}").unwrap();
         };
@@ -3645,13 +3646,10 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
                 }
                 screen.report("working");
                 start(0, "USER_INPUT", "<USER_REQUEST>start</USER_REQUEST>", None);
+                start(1, "PLANNER_RESPONSE", "first card", Some("run_command"));
                 if busy == Busy::Subagents {
-                    start(1, "PLANNER_RESPONSE", "first card", Some("invoke_subagent"));
                     let task = "Created At: now\nTool is running as a background task with task id: child\n";
                     start(2, "GENERIC", task, None);
-                    start(3, "PLANNER_RESPONSE", "child is running", None);
-                } else {
-                    start(3, "PLANNER_RESPONSE", "first card", Some("run_command"));
                 }
             },
         );
