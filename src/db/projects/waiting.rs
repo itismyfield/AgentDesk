@@ -235,7 +235,7 @@ async fn dependency(
                THEN concat_ws(' · ', i.hold_text, i.hold_condition->>'required_result')
                ELSE coalesce(e.payload->'changes',e.payload)->'required_results'->>d.id END,
                CASE d.status WHEN 'failed' THEN '실패' WHEN 'cancelled' THEN '취소' END), ', ' ORDER BY d.id))
-             || CASE WHEN $3 THEN jsonb_build_object('split', string_agg(d.title || '이(가) ' ||
+             || CASE WHEN $3 THEN jsonb_build_object('split', string_agg('‘' || d.title || '’ ' ||
                CASE d.status WHEN 'failed' THEN '실패' ELSE '취소' END, ', ' ORDER BY d.id)) ELSE '{}' END
            FROM project_items d WHERE (d.released_at IS NULL OR $3 AND d.id = ANY($4))
              AND d.status IN ('failed','cancelled')
@@ -346,7 +346,8 @@ pub(super) async fn reconsider(
         Some(lost) => {
             let lost: String = lost.chars().take(600).collect();
             format!(
-                "{lost}했어요. 그 일감을 다시 열면 이어 가요. 다시 나누기를 고르면 남은 완료 기준을 새 일감으로 나눠요."
+                "‘{}’에서 나눈 일감이 멈췄어요: {lost}. 그 일감을 다시 열면 이어 가요. 다시 나누기를 고르면 남은 완료 기준을 새 일감으로 나눠요.",
+                item.title
             )
         }
         None => format!("{needs} — 이 대기를 풀고 진행할까요?"),
