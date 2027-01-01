@@ -148,7 +148,7 @@ async fn deliver(
         not_echoed(0, error);
         return bad_request(error);
     }
-    let origin_id = non_empty(raw_origin.clone());
+    let origin_id = non_empty(raw_origin);
     if origin_id
         .as_ref()
         .is_some_and(|origin| origin.len() > MAX_ORIGIN_ID_LEN)
@@ -220,16 +220,10 @@ async fn deliver(
         return failure(StatusCode::CONFLICT, "card_parent_changed");
     }
     let channel_id = target.channel_id;
-    let agy = if let Some(gate) =
+    let agy = origin_id.as_deref().and_then(|origin| {
         imsg_reply::agy_input::selected(&target.provider, channel_id, target.logical_channel())
-    {
-        match agy_input::validate_origin(&source, raw_origin.as_deref()) {
-            Ok(origin) => Some((gate, origin)),
-            Err(response) => return response,
-        }
-    } else {
-        None
-    };
+            .map(|gate| (gate, origin))
+    });
     let thread = &target.thread;
     let Some(registry) = state.health_registry.as_deref() else {
         not_echoed(channel_id, "runtime_unavailable");

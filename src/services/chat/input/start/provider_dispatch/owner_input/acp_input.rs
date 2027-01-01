@@ -318,6 +318,7 @@ pub(super) async fn imessage_claim(
     shared: &Shared,
     channel: ChannelId,
     original: &PendingQueueItem,
+    context: Option<&serde_json::Value>,
 ) -> Result<Option<ClaimedInput>, RestoreError> {
     let (channel, message) = (channel.get(), original.message_id);
     let row = bound_row(
@@ -332,11 +333,17 @@ pub(super) async fn imessage_claim(
     let Some(row) = row else {
         return Ok(None);
     };
+    let author = context
+        .and_then(|context| context["request_owner"].as_u64())
+        .unwrap_or(original.author_id);
+    let source = context
+        .and_then(|context| context["source"].as_str())
+        .unwrap_or_default();
     restore_bound(
         &row,
         &shared.provider,
         (channel, message),
-        original.author_id,
+        (author, source),
         &original.text,
     )
     .map(Some)
