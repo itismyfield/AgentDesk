@@ -225,6 +225,54 @@ async fn mobile_pairing_dm_is_claimed_after_a_concurrent_reader_releases_it_pg()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_pairing_dm_follows_the_decision_dm_bot_and_loses_its_buttons_on_expiry_pg() {
+    let rig = Rig::new().await;
+    let (app, server) = rig.servers(false);
+    rig.ask_with(json!({"recipient": {"dm_only": OWNER.to_string()}}))
+        .await;
+    rig.sweep().await;
+    assert_eq!(rig.mock.lock().unwrap().dm_cards.len(), 1);
+    let others = [
+        rig.bot(discord_mock::BOT_ID + 1).await,
+        rig.bot(discord_mock::BOT_ID + 2).await,
+    ];
+
+    rig.open(&server).await;
+    assert_eq!(Phone::new().open(&app).await.status, 201);
+    for other in &others {
+        rig.pairing_turn(other).await;
+    }
+    assert_eq!(rig.mock.lock().unwrap().dms, Vec::<Value>::new());
+    let other_node = rig.bot(discord_mock::BOT_ID).await;
+    tokio::join!(rig.pairing_turn(&rig.shared), rig.pairing_turn(&other_node));
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 2);
+
+    rig.mock.lock().unwrap().dm_edits.clear();
+    rig.sql("UPDATE user_session_pairings SET expires_at = NOW()")
+        .await;
+    rig.sql("UPDATE mobile_pairings SET expires_at = NOW()")
+        .await;
+    for other in &others {
+        rig.pairing_turn(other).await;
+    }
+    assert_eq!(rig.mock.lock().unwrap().dm_edits, Vec::<Value>::new());
+    let restarted = rig.bot(discord_mock::BOT_ID).await;
+    for _ in 0..2 {
+        rig.pairing_turn(&restarted).await;
+    }
+    {
+        let forum = rig.mock.lock().unwrap();
+        assert_eq!(forum.dms.len(), 2);
+        assert_eq!(forum.dm_edits.len(), 2);
+        for edit in &forum.dm_edits {
+            assert!(edit["content"].as_str().unwrap().contains("시간이 지난"));
+            assert_eq!(edit["components"], json!([]));
+        }
+    }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mobile_device_connects_once_by_dm_and_only_its_own_fresh_signature_is_accepted_pg() {
     let rig = Rig::new().await;
     let (app, server) = rig.servers(false);

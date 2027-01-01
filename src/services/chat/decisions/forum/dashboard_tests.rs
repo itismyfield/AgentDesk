@@ -115,16 +115,35 @@ impl Rig {
         user_pairing::spawn(&self.shared);
     }
 
-    async fn second_bot(&self) -> Arc<SharedData> {
+    async fn bot(&self, id: u64) -> Arc<SharedData> {
         let shared =
             chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
         shared.settings.write().await.owner_user_id = Some(OWNER);
-        let ctx = bot_http::context(&self.shared.http).unwrap().clone();
+        let mut ctx = bot_http::context(&self.shared.http).unwrap().clone();
+        ctx.cache = Arc::new(serenity::cache::Cache::new());
+        let mut ready: serenity::ReadyEvent = serde_json::from_value(json!({
+            "v": 10, "guilds": [], "session_id": "bot", "shard": [0, 1],
+            "user": {"id": id.to_string(), "username": "bot", "discriminator": "0",
+                     "avatar": null, "bot": true},
+            "resume_gateway_url": "ws://127.0.0.1:1",
+            "application": {"id": id.to_string(), "flags": 0},
+        }))
+        .unwrap();
+        ctx.cache.update(&mut ready);
         assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
         let ordering = std::sync::atomic::Ordering::SeqCst;
         shared.bot_connected.store(true, ordering);
+        shared
+    }
+
+    async fn second_bot(&self) -> Arc<SharedData> {
+        let shared = self.bot(discord_mock::BOT_ID).await;
         user_pairing::spawn(&shared);
         shared
+    }
+
+    async fn pairing_turn(&self, bot: &SharedData) {
+        user_pairing::send_waiting(&self.pool, bot).await.unwrap();
     }
 
     async fn open(&self, app: &Router) -> Opened {
