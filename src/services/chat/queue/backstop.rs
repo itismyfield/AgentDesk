@@ -272,9 +272,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                         channel_id = event.channel_id.get(),
                         "queue-eligible completion event received; kicking idle queue channel"
                     );
-                    if let Err(error) = shared.transfer_waiting(event.channel_id).await {
-                        tracing::warn!(%error,"queued channel transfer deferred");
-                    }
+                    let _ = shared.transfer_waiting(event.channel_id).await;
                     queue_dispatch::kickoff::wake_owner(&shared, &provider, event.channel_id).await;
                     #[cfg(any(test, feature = "test-support"))]
                     cancel_backstop_test_support::listener_event_completed(event.channel_id);
