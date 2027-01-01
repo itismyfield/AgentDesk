@@ -3,7 +3,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::domain::tool_summary::code_mode::{ShownUploads, shown_uploads};
-use crate::runtime_layout::PRIVATE_IMAGES;
 use crate::services::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
@@ -102,11 +101,8 @@ pub(crate) fn opened_uploads(
             let uploads = match (str_at(call, "type"), str_at(call, "name")) {
                 (Some("function_call"), Some("view_image")) => str_at(call, "arguments")
                     .and_then(|input| opened(&serde_json::from_str(input).ok()?, "path")),
-                (Some("custom_tool_call"), Some("exec")) => {
-                    str_at(call, "input").and_then(|source| {
-                        shown_uploads(source, &is_upload, &is_private, PRIVATE_IMAGES)
-                    })
-                }
+                (Some("custom_tool_call"), Some("exec")) => str_at(call, "input")
+                    .and_then(|source| shown_uploads(source, &is_upload, &is_private)),
                 _ => None,
             };
             str_at(call, "call_id").zip(uploads).into_iter().collect()

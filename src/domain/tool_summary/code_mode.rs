@@ -82,7 +82,6 @@ pub(crate) fn shown_uploads(
     source: &str,
     is_upload: impl Fn(&str) -> bool,
     is_private: impl Fn(&str) -> bool,
-    private_folder: &str,
 ) -> Option<ShownUploads> {
     let mut chars = source.chars().peekable();
     let tokens: Vec<_> = std::iter::from_fn(|| next_token(&mut chars)).collect();
@@ -97,11 +96,8 @@ pub(crate) fn shown_uploads(
             uploads += usize::from(is_upload(path));
         }
     }
-    let mentions = |name: &str| {
-        let words = source.split(|ch| !word_char(&ch));
-        words.filter(|word| *word == name).count()
-    };
-    if mentions("view_image") > views && mentions(private_folder) > 0 {
+    let words = source.split(|ch| !word_char(&ch));
+    if words.filter(|word| *word == "view_image").count() > views {
         return Some(ShownUploads::Private);
     }
     let image_sources = tokens
