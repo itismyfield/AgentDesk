@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useNavigate } from "react-router";
 import { ApiRequestError, request } from "../../api/httpClient";
-import { getDraftPipelineOptions, type Project } from "../../api/projects";
+import { getDraftPipelineOptions, type PipelineOptions, type Project } from "../../api/projects";
 import { Button } from "../../kit/free/button-clean";
 import { Select } from "../../kit/free/select-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
@@ -12,7 +12,8 @@ import { Cap, KitCard } from "../common/KitPrimitives";
 import { projectKey, projectListKey, useWorkspaces } from "./projectQueries";
 import { projectPath, type Tr } from "./projectView";
 import { useProjectScope, type WorkspaceEntry } from "./workspaces";
-import { PipelineDraftCanvas } from "./PipelineEditor";
+import { DraftError, PipelineDraftCanvas, useNaturalDraft } from "./PipelineEditor";
+import { StageChanges } from "./PipelineHistory";
 import { draftProblems, EMPTY_DRAFT, PABCD_DRAFT, freshDefinition, isCanvasDraft } from "./pipelineDefinition";
 
 export default function ProjectCreate({ tr }: { tr: Tr }) {
@@ -38,6 +39,8 @@ function Draft({ workspace, projects, tr }: { workspace: WorkspaceEntry; project
   const [source, setSource] = useState("");
   const [definition, setDefinition] = useState(() => freshDefinition(EMPTY_DRAFT));
   const [selected, select] = useState<string>();
+  const ai = useNaturalDraft();
+  const [generated, setGenerated] = useState<{ definition: typeof definition; options: PipelineOptions } | null>(null);
   const canvas = isCanvasDraft(source);
   const options = useQuery({
     queryKey: ["project-draft-options", workspace.id, source],
@@ -45,8 +48,10 @@ function Draft({ workspace, projects, tr }: { workspace: WorkspaceEntry; project
     enabled: open && canvas,
     retry: false, staleTime: 0,
   });
-  const problems = canvas && options.data ? draftProblems(definition, options.data) : [];
-  const draftBlocked = canvas && (!options.data || options.isFetching || options.isError || problems.length > 0);
+  const choices = generated?.options ?? options.data;
+  const shown = generated?.definition ?? definition;
+  const problems = (canvas || generated) && choices ? draftProblems(shown, choices) : [];
+  const draftBlocked = ai.pending || (generated ? problems.length > 0 : canvas && (!options.data || options.isFetching || options.isError || problems.length > 0));
   const chooseSource = (value: string) => {
     setSource(value);
     if (isCanvasDraft(value)) setDefinition(freshDefinition(value));
@@ -60,7 +65,7 @@ function Draft({ workspace, projects, tr }: { workspace: WorkspaceEntry; project
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
-  const missing = !canvas && source !== "" && !projects.some(({ id }) => id === source);
+  const missing = !generated && !canvas && source !== "" && !projects.some(({ id }) => id === source);
   const title = tr("새 프로젝트", "New project");
 
   if (!spaces) return null;
@@ -74,7 +79,7 @@ function Draft({ workspace, projects, tr }: { workspace: WorkspaceEntry; project
   );
 
   const field = (name: keyof typeof blank) => ({
-    name, value: draft[name], disabled: busy,
+    name, value: draft[name], disabled: busy || ai.pending,
     onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       const value = event.target.value;
       setDraft((previous) => ({ ...previous, [name]: value }));
@@ -91,7 +96,7 @@ function Draft({ workspace, projects, tr }: { workspace: WorkspaceEntry; project
     };
     let payload: { pipeline_from: string } | { pipeline: unknown };
     try {
-      payload = canvas ? { pipeline: definition } : source ? { pipeline_from: source } : { pipeline: JSON.parse(draft.pipeline) };
+      payload = generated || canvas ? { pipeline: shown } : source ? { pipeline_from: source } : { pipeline: JSON.parse(draft.pipeline) };
     } catch {
       setError(tr("파이프라인 정의의 JSON 형식을 확인해 주세요.", "Check the JSON in the pipeline definition."));
       return;
@@ -129,8 +134,17 @@ function Draft({ workspace, projects, tr }: { workspace: WorkspaceEntry; project
             type="number" min={1} max={Number.MAX_SAFE_INTEGER} inputMode="numeric" />
         </div>
         <TextArea {...field("description")} label={tr("목표", "Goal")} minRows={2} />
-        <Select
-            label={tr("파이프라인 정의", "Pipeline definition")} value={source} disabled={busy} onChange={chooseSource}
+        <div className="flex gap-2">
+          <Button disabled={busy || ai.pending || !!generated || !draft.description.trim()} loading={ai.pending}
+            onClick={() => void ai.generate({ workspace_id: workspace.id, goal: draft.description.trim() }, result => {
+              if (result.revision !== null) throw new Error("revision");
+              setGenerated(result); select(undefined);
+            })}>{ai.error ? tr("다시 시도", "Retry") : tr("초안 만들기", "Make draft")}</Button>
+          {(generated || ai.pending) && <Button variant="secondary" disabled={busy} onClick={() => { ai.cancel(); setGenerated(null); select(undefined); }}>{tr("버리기", "Discard")}</Button>}
+        </div>
+        <DraftError ai={ai} tr={tr} />
+        {!generated && <Select
+            label={tr("파이프라인 정의", "Pipeline definition")} value={source} disabled={busy || ai.pending} onChange={chooseSource}
             options={[
               { value: "", label: tr("직접 입력", "Enter JSON") },
               ...projects.map(({ id, name }) => ({ value: id, label: name, description: id })),
@@ -140,23 +154,24 @@ function Draft({ workspace, projects, tr }: { workspace: WorkspaceEntry; project
             placeholder={tr("정의 선택", "Choose a definition")}
             error={missing ? tr("원본이 목록에서 사라졌어요. 정의를 다시 선택해 주세요.", "Source no longer listed. Choose a definition again.") : undefined}
             hint={tr("정의만 복사해요. 기존 일감과 실행 기록은 가져오지 않아요.", "Only the definition is copied. Items and run history stay behind.")}
-          />
-        {!source ? (
+          />}
+        {!generated && !source ? (
           <TextArea {...field("pipeline")} label={tr("파이프라인 정의 (JSON)", "Pipeline definition (JSON)")} required spellCheck={false} inputClassName="font-mono"
             hint={tr("pipeline 이름과 stages가 있는 정의를 붙여 넣으세요.", "Paste a definition with a pipeline name and stages.")} />
         ) : null}
-        {canvas && <section aria-label={tr("초안 편집기", "Draft editor")} className="grid min-w-0 gap-2">
+        {(canvas || generated) && <section aria-label={tr("초안 편집기", "Draft editor")} className="grid min-w-0 gap-2">
           <Cap>{tr("담당 후보를 직접 선택하고 연결과 승인 조건을 확인해 주세요. 원본은 바뀌지 않아요.", "Choose candidates and review connections and approval criteria. The original stays unchanged.")}</Cap>
-          {options.isError && <div role="alert">{tr("작업 공간의 선택 목록을 불러오지 못했어요.", "Could not load workspace options.")} <Button onClick={() => void options.refetch()}>{tr("다시 시도", "Retry")}</Button></div>}
-          {options.isFetching && <Cap>{tr("선택 목록을 불러오는 중", "Loading choices")}</Cap>}
-          {options.data && <PipelineDraftCanvas def={definition} options={options.data} selected={selected} select={select}
-            focusStage={focusStage} edit={setDefinition} busy={busy || options.isFetching || options.isError} creating />}
+          {!generated && options.isError && <div role="alert">{tr("작업 공간의 선택 목록을 불러오지 못했어요.", "Could not load workspace options.")} <Button onClick={() => void options.refetch()}>{tr("다시 시도", "Retry")}</Button></div>}
+          {!generated && options.isFetching && <Cap>{tr("선택 목록을 불러오는 중", "Loading choices")}</Cap>}
+          {generated && <StageChanges earlier={[]} stages={shown.stages} roles={shown.roles} full tr={tr} />}
+          {choices && <PipelineDraftCanvas def={shown} options={choices} selected={selected} select={select}
+            focusStage={focusStage} edit={next => generated ? setGenerated({ ...generated, definition: next }) : setDefinition(next)} busy={busy || ai.pending || (!generated && (options.isFetching || options.isError))} creating />}
           {!!problems.length && <ul className="m-0 text-[13px] text-[var(--err-fg)]">{problems.map(problem => <li key={problem}>{problem}</li>)}</ul>}
         </section>}
         {error ? <p role="alert" className="m-0 text-[13px] text-[var(--err-fg)]">{error}</p> : null}
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" loading={busy} disabled={busy || missing || draftBlocked || !draft.name.trim() || !draft.id.trim()}>{tr("초안 저장", "Save draft")}</Button>
-          <Button variant="secondary" disabled={busy} onClick={() => setOpen(false)}>{tr("접기", "Collapse")}</Button>
+          <Button type="submit" loading={busy} disabled={busy || missing || draftBlocked || !draft.name.trim() || !draft.id.trim()}>{generated ? tr("저장", "Save") : tr("초안 저장", "Save draft")}</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => { ai.cancel(); setOpen(false); }}>{tr("접기", "Collapse")}</Button>
         </div>
       </form>
     </KitCard>

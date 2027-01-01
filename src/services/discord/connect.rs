@@ -190,20 +190,21 @@ fn agy_imessage_writer(
     use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
     use crate::services::{
         chat::agy_delivery::idle_scan_complete,
-        tui_o::{cutover, ownership},
+        tui_o::cutover::{self, intake_route::relay_gate},
     };
     let enabled = crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
     if !crate::services::agy_acp::plan::allows_input(enabled, provider) {
         return None;
     }
     let ready = || {
-        let target = cutover::boot_snapshot()?.relay_target(destination)?;
+        let boot = cutover::boot_snapshot()?;
+        let target = boot.relay_target(destination)?;
         let root = crate::config::runtime_root()?;
         if !idle_scan_complete(&root) {
             return None;
         }
-        let generation =
-            std::num::NonZeroU64::new(ownership::gate(provider.as_str()).current().epoch()?)?;
+        let gate = relay_gate(&boot, provider.as_str(), destination)?;
+        let generation = std::num::NonZeroU64::new(gate.current().epoch()?)?;
         Some(WriterSelection {
             root,
             destination,

@@ -1,4 +1,5 @@
 use crate::domain::{human_input::is_real_discord_message_id_value, ids::MessageId};
+pub(super) use crate::services::agy_acp::relay::output::transcript_start;
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -170,14 +171,6 @@ pub trait Transport {
 pub enum Effect {
     SettleSession(Option<uuid::Uuid>, Option<crate::db::turns::TurnTokenUsage>),
     ReleaseLease,
-}
-
-pub(super) fn transcript_start(source: &TranscriptSource) -> Option<chrono::DateTime<chrono::Utc>> {
-    source
-        .started_at
-        .parse()
-        .ok()
-        .or_else(|| crate::services::turn_summary_line::quota::legacy_started(&source.started_at))
 }
 
 #[derive(Default)]

@@ -791,7 +791,7 @@ fn default_claude_fills_windows_from_usage_whose_weekly_reset_matches_the_sessio
 
 #[test]
 fn antigravity_idle_windows_allow_auto_without_inventing_footer_resets() {
-    use super::antigravity::{any_model_has_capacity, for_prompt, model_has_capacity, publish};
+    use super::antigravity::{Sample, any_model_has_capacity, model_has_capacity, publish};
     let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
     let account = Some("default");
     let mut buckets = [
@@ -810,8 +810,9 @@ fn antigravity_idle_windows_allow_auto_without_inventing_footer_resets() {
         80,
         now + chrono::Duration::minutes(16)
     ));
-    assert!(for_prompt(account, Some("gpt-5.3"), now).is_none());
-    let footer = for_prompt(account, Some(gemini), now).unwrap();
+    let sample = Sample::observed(account, Some(&buckets), now).unwrap();
+    assert!(sample.for_prompt(account, Some("gpt-5.3"), now).is_none());
+    let footer = sample.for_prompt(account, Some(gemini), now).unwrap();
     assert!(footer.five_hour.is_none());
     assert!(footer.seven_day.is_some());
     assert!(!model_has_capacity("unknown-1", 80, now));

@@ -1,2 +1,0 @@
-agentdesk server::routes::memory_api::request_body_tests::memento_recall_respects_agent_scope_and_distinguishes_unavailable_pg | removed | i13215-memory-save-fail-fx (landing train): test removed by the item, justification row restored at assembly
-agentdesk server::routes::memory_api::request_body_tests::memory_recall_handler_uses_local_when_memento_runtime_unavailable | removed | i13215-memory-save-fail-fx (landing train): test removed by the item, justification row restored at assembly

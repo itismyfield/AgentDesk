@@ -34,6 +34,13 @@ fn yaml(text: &str) -> Value {
     serde_yaml::from_str(text).unwrap()
 }
 
+fn resources() -> BTreeMap<String, u32> {
+    let config = yaml(include_str!(
+        "../../../../tests/fixtures/pipeline/workspaces.yaml"
+    ));
+    serde_json::from_value(config["projects"]["resources"].clone()).unwrap()
+}
+
 fn tools(workspace: &str) -> BTreeMap<String, Tool> {
     let config = yaml(include_str!(
         "../../../../tests/fixtures/pipeline/workspaces.yaml"
