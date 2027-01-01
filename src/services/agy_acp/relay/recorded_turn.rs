@@ -935,7 +935,6 @@ async fn wait_for_permission(
     say(&mut prompt.output, &notice, true);
     prompt.output.notice_ends.insert(prompt.output.body.len());
     observer.observed(prompt).await?;
-    observer.on_handed_off();
     let mut beat = Instant::now();
     while cancel.and_then(cancel_kind).is_none() {
         tokio::time::sleep(POLL).await;
@@ -1223,6 +1222,7 @@ async fn drive_screen(
         if !waiting {
             return Err(output::UNSENT.into());
         }
+        observer.on_handed_off();
         say(
             &mut prompt.output,
             "기다리던 글을 작업 창에 전달하지 못했어요. 다시 보내 주세요.",
@@ -1245,8 +1245,8 @@ async fn drive_screen(
         observer.steering_cancel(),
     );
     seat.screen_inputs().ready = true;
+    observer.on_handed_off();
     if let Some(done) = setup_done {
-        observer.on_handed_off();
         let _ = done.send(());
     }
     if let Some(token) = request.cancel {
