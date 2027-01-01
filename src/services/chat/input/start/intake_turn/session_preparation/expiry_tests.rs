@@ -1112,13 +1112,14 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
                 .await?;
         }
         let (mut session, mut memento, mut reason) = (Some(superseded.clone()), true, "resume");
+        let mut notice = false;
         let expire = expire_before_resume(
             &shared,
             &provider,
             channel,
             ExpiryTarget {
                 cutoff: None,
-                notice: &mut false,
+                notice: &mut notice,
                 mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                 cwd: home.to_str().unwrap(),
                 key: Some(&key),
