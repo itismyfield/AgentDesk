@@ -824,8 +824,7 @@ impl Engine {
             && let Some(node) = run.node_id.as_ref()
         {
             anyhow::ensure!(
-                open.workspace()
-                    .is_some_and(|w| w.nodes.first() == Some(node)),
+                open.workspace().is_some_and(|w| w.nodes.contains(node)),
                 "실행 노드의 작업 공간 설정이 배정과 다릅니다."
             );
         }
@@ -1063,6 +1062,9 @@ impl Engine {
     }
 
     pub(super) async fn refused(&self, config: &Config, run: &Run, error: AnyError) -> Result<()> {
+        if run.node_id.is_some() && runs::get(&self.pool, run.id).await?.node_id != run.node_id {
+            return Err(error);
+        }
         let since = run.evidence["error_at"].as_str();
         let since = since.and_then(|at| at.parse::<DateTime<Utc>>().ok());
         let why = error.to_string();
