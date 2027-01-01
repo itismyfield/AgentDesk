@@ -1,9 +1,8 @@
 import { useId, useLayoutEffect, useMemo, useState } from "react";
-import { ChevronDown, X } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { getProviderMeta } from "../../app/providerTheme";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
-import { IconButton } from "../../kit/free/icon-button-clean";
 import type { DispatchedSession } from "../../types";
 import AgentPersona from "../AgentPersona";
 import { Cap, KitCard, RowButton, StatusDot, cn } from "../common/KitPrimitives";
@@ -21,7 +20,7 @@ import {
   sessionSummaryCounts,
   sessionTitle,
 } from "../session-panel/SessionPanelModel";
-import { AgentOverlay } from "./AgentOverlay";
+import { AgentOverlay, AgentOverlayClose } from "./AgentOverlay";
 import type { Translator } from "./types";
 
 function isIdleSubagentToolSession(session: DispatchedSession): boolean {
@@ -194,7 +193,7 @@ export function AgentsUnlinkedSessions({
           header={(
             <div className="flex min-h-11 items-center justify-between gap-3">
               <span className="text-sm font-semibold">{label}</span>
-              <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={() => setSheetOpen(false)} />
+              <AgentOverlayClose label={tr("닫기", "Close")} onClick={() => setSheetOpen(false)} />
             </div>
           )}
         >

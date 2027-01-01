@@ -147,7 +147,7 @@ function ExpandableResult({ text, t }: { text: string; t: TFunction }) {
         </Suspense>
       </div>
       {long ? (
-        <Button variant="ghost" size="sm" className="mt-1" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
+        <Button variant="ghost" size="sm" className="mt-1 -ml-2" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
           {expanded ? t({ ko: "접기", en: "Show less", ja: "閉じる", zh: "收起" }) : t({ ko: "펼치기", en: "Show more", ja: "もっと見る", zh: "展开" })}
         </Button>
       ) : null}
