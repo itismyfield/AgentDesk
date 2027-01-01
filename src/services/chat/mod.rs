@@ -3,6 +3,12 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 #[cfg(test)]
 use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 pub use adk_chat::services::chat::*;
+
+#[allow(dead_code)]
+fn discord_boundary_probe() -> reqwest::Client {
+    adk_runtime::services::discord_http::build_discord_reqwest_client()
+}
+
 #[cfg(test)]
 use mailbox_ops::mailbox_snapshot;
 #[cfg(all(test, unix))]
