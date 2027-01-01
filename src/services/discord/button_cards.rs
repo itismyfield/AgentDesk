@@ -1,6 +1,7 @@
 use super::ids;
 use super::models::canonical_known_model;
 use crate::db::chat_cards::{self as cards, View};
+use crate::domain::human_input::{resend_message, resend_token};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
@@ -175,20 +176,8 @@ async fn publish(
     publish_card(pool, http, channels, target, card, &token, bot).await
 }
 
-const RESEND: u64 = 1;
 const NOTICE: &str = "resend-notice";
 const MISSING_FILES: &str = "첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요.";
-
-fn resend_token(message: u64) -> String {
-    uuid::Uuid::from_u64_pair(RESEND, message)
-        .simple()
-        .to_string()
-}
-
-fn resend_message(token: &str) -> Option<u64> {
-    let (kind, message) = uuid::Uuid::parse_str(token).ok()?.as_u64_pair();
-    (kind == RESEND).then_some(message)
-}
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ResendAttachments {

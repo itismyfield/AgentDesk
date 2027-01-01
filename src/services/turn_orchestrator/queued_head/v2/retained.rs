@@ -80,6 +80,7 @@ impl Owner {
 
     pub fn boot_tick(&mut self, now: u64) -> Result<(), String> {
         self.remember_boot_holds(now);
+        self.retry_setup_after_restart()?;
         self.tick(now)
     }
 

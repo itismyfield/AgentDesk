@@ -153,6 +153,11 @@ impl QueueReleaseWatch {
         self.arm_until(std::future::pending(), reason);
     }
 
+    pub fn arm_settings(mut self, reason: &'static str) {
+        self.pg = None;
+        self.arm(reason);
+    }
+
     pub fn arm_until(
         self,
         released: impl Future<Output = ()> + Send + 'static,
@@ -175,16 +180,19 @@ impl QueueReleaseWatch {
                 let (pool, release) = pg.as_mut().unwrap();
                 tokio::select! { () = release.changed() => true, _ = pool.close_event() => false }
             };
-            let changed = tokio::select! {
-                changed = config.changed() => changed.is_ok(),
-                open = pg_changed, if has_pg => open,
-                () = released => true,
+            let (changed, settings) = tokio::select! {
+                changed = config.changed() => (changed.is_ok(), true),
+                open = pg_changed, if has_pg => (open, false),
+                () = released => (true, false),
             };
             let Some(shared) = shared.upgrade() else {
                 return;
             };
             let waits = &shared.restart.queue_release_waits;
             waits.remove_if(&channel, |_, wait| wait.id() == tokio::task::id());
+            if changed && settings {
+                shared.resume_after_settings(channel).await;
+            }
             if changed {
                 schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
             }

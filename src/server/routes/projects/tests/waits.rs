@@ -3398,15 +3398,15 @@ async fn workspace_ops_alerts_count_time_across_retries_pg() {
             })
         }),
     });
-    wake(drive.clone());
+    wake(drive);
     for _ in 0..3 {
         await_within(attempts.recv(), Duration::from_secs(65))
             .await
             .unwrap();
     }
-    time::advance(Duration::from_secs(121) - start.elapsed()).await;
-    wake(drive);
-    await_within(attempts.recv(), WAIT_CAP).await.unwrap();
+    await_within(attempts.recv(), Duration::from_secs(125))
+        .await
+        .unwrap();
     time::resume();
     let prompt = held_alert_prompt(&mut world).await;
     assert_eq!(prompt.matches("810000000005").count(), 1, "{prompt}");

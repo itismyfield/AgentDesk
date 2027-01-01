@@ -82,6 +82,23 @@ pub fn is_discord_key(key: u64) -> bool {
     key != 0 && key < SYNTHETIC_KEY_BASE
 }
 
+const RESEND: u64 = 1;
+
+pub fn resend_token(message: u64) -> String {
+    uuid::Uuid::from_u64_pair(RESEND, message)
+        .simple()
+        .to_string()
+}
+
+pub fn resend_message(token: &str) -> Option<u64> {
+    let (kind, message) = uuid::Uuid::parse_str(token).ok()?.as_u64_pair();
+    (kind == RESEND).then_some(message)
+}
+
+pub fn resent_original(origin_id: &str) -> Option<u64> {
+    resend_message(origin_id.split(':').nth(1)?)
+}
+
 pub fn is_real_discord_message_id_value(id: u64) -> bool {
     id >= 100_000_000_000_000 && is_discord_key(id)
 }

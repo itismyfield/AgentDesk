@@ -269,7 +269,14 @@ impl Custody {
             return Err(AdmitError::SourceAlreadyKnown);
         };
         let _ = next.bind_admitted(&receipt, outcome, &whole);
-        let moved = outcome == Admitted::Queued && owner.place_by_message(&mut next, history);
+        let resend = self
+            .original
+            .source_message_queued_generations
+            .iter()
+            .find_map(|source| source.origin_id.as_deref());
+        let moved = outcome == Admitted::Queued
+            && !owner.replace_resent(&mut next, resend)
+            && owner.place_by_message(&mut next, history);
         let result = owner.admit_commit(next, Some(receipt.clone()));
         if moved && matches!(result, Ok(()) | Err(AdmitError::Pending)) {
             owner.revoke_front();
@@ -753,6 +760,25 @@ impl Owner {
         })
     }
 
+    fn replace_resent(&self, next: &mut SnapshotV2, origin: Option<&str>) -> bool {
+        let Some(message) = origin.and_then(crate::domain::human_input::resent_original) else {
+            return false;
+        };
+        if self.front_outstanding() || next.head_injection.is_some() {
+            return false;
+        }
+        let last = next.items.len() - 1;
+        let Some(at) = next.items[..last]
+            .iter()
+            .position(|item| item.message_id == message && item.source_message_ids.len() <= 1)
+        else {
+            return false;
+        };
+        next.take_cancelled(at);
+        next.items[at..].rotate_right(1);
+        true
+    }
+
     fn fresh_candidate(
         &self,
         original: &PendingQueueItem,
@@ -1021,7 +1047,17 @@ impl Owner {
         let bind = next
             .bind_admitted(&receipt, outcome, &whole)
             .ok_or_else(|| AdmitError::NotCommitted("admission bind absent".into()))?;
+        let resend = (outcome == Admitted::Queued)
+            .then(|| {
+                expected
+                    .execution
+                    .as_ref()?
+                    .pointer("/metadata/human_input/origin_id")
+            })
+            .flatten()
+            .and_then(|origin| origin.as_str().map(str::to_owned));
         bind.context = Some(expected);
+        self.replace_resent(&mut next, resend.as_deref());
         if continuation {
             next.items.rotate_right(1);
         }

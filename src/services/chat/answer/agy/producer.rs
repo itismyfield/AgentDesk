@@ -1031,7 +1031,6 @@ pub async fn produce_recorded<'a>(
             "agy recorded execution was not approved".into(),
         ));
     }
-    let streams = Dialect::named(&plan.owner.provider).is_some_and(Dialect::streams);
     let project = crate::services::project_engine::agent::project_input(turn.inputs).is_some();
     let source = (plan.execution_nonce, turn.inputs, Some(turn.transcript));
     let reserve = || {
@@ -1050,13 +1049,12 @@ pub async fn produce_recorded<'a>(
         reserve,
     )
     .map_err(problem)?;
-    let mode = (streams, project);
     let cancel = turn.cancel.clone();
     let failure = match launch_and_prompt(turn, (port, delivery, projection), &mut live).await {
         Ok(plan) => return Ok((plan, live)),
         Err(failure) => failure,
     };
-    failed_recorded(failure, live, projection, cancel, mode).await
+    failed_recorded(failure, live, projection, cancel, project).await
 }
 
 pub(super) async fn failed_recorded<'a>(
@@ -1064,7 +1062,7 @@ pub(super) async fn failed_recorded<'a>(
     mut live: LiveReplay<'a>,
     projection: &(impl Projection + Sync),
     cancel: Option<Arc<crate::services::provider::CancelToken>>,
-    (streams, project): (bool, bool),
+    project: bool,
 ) -> Result<(Plan, LiveReplay<'a>), ProduceFailure> {
     let login =
         matches!(&failure, ProduceFailure::Unsent(reason) if agy_acp::login_required(reason));
@@ -1077,21 +1075,7 @@ pub(super) async fn failed_recorded<'a>(
     let retry = match &failure {
         ProduceFailure::TimerWoken => true,
         ProduceFailure::Refused(_) | ProduceFailure::SettingRefused(_) => false,
-        ProduceFailure::Unsent(_) if project => true,
-        ProduceFailure::Unsent(_) if login => false,
-        ProduceFailure::Unsent(_) if streams => true,
-        ProduceFailure::Unsent(reason) => matches!(
-            reason.as_str(),
-            "relay_ended"
-                | "socket_unavailable"
-                | "pending_rpc"
-                | "activity_not_quiet"
-                | "session_mismatch"
-                | "setup_incomplete"
-                | "prompt_unsent"
-                | "cli_launch_failed"
-                | "agy recorded turn awaits custody recovery"
-        ),
+        ProduceFailure::Unsent(_) => project || !login,
         ProduceFailure::Held(_) | ProduceFailure::Disconnected(_) => return Err(failure),
     };
     if login && waiting == Some(true)

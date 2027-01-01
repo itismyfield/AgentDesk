@@ -2,6 +2,7 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::SharedData;
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_with_persistent_identity};
 use crate::services::tui_input::input_key::{is_discord_key, is_real_discord_message_id_value};
+use crate::services::turn_orchestrator::queued_head::v2_types::RetainedInput;
 #[cfg(unix)]
 use crate::services::turn_orchestrator::{PendingQueueItem, pending_queue_item_to_intervention};
 use serde_json::Value;
@@ -174,6 +175,27 @@ fn resendable(entry: &Value) -> Option<u64> {
         .filter(|id| is_real_discord_message_id_value(*id))
 }
 
+pub(crate) async fn held(
+    pool: &sqlx::PgPool,
+    provider: &str,
+    channel: u64,
+    namespace: &str,
+    input: &RetainedInput,
+    shared: &SharedData,
+) -> Result<i64, String> {
+    let entry = serde_json::to_value(input).map_err(|error| error.to_string())?;
+    let until = Instant::now() + std::time::Duration::from_secs(2);
+    enqueue(
+        pool,
+        provider,
+        channel,
+        namespace,
+        &entry,
+        Some((shared, until)),
+    )
+    .await
+}
+
 pub async fn enqueue(
     pool: &sqlx::PgPool,
     provider: &str,
@@ -209,6 +231,7 @@ pub async fn enqueue(
         _ if reason == "readiness_cap: unsupported_provider" => "이 AI는 공식 통신을 지원하지 않아 글을 보관했어요. 지원하는 AI를 선택한 뒤 다시 보내 주세요.".into(),
         _ if reason == "readiness_cap: cli_missing" => "AI의 CLI를 찾지 못해 글을 보관했어요. 설치한 뒤 다시 보내 주세요.".into(),
         _ if reason == "readiness_cap: cli_version" => "AI의 CLI 버전이 공식 통신 요구 사항에 맞지 않아 글을 보관했어요. 업데이트한 뒤 다시 보내 주세요.".into(),
+        _ if reason == "readiness_cap: setup_failed" => "AI가 켜지지 않아 글을 보관했어요. 새 글을 쓰거나 다시 보내면 보관한 글부터 다시 시도해요.".into(),
         Some("retained_retry_required") if reason == "start_rejected: hosted_session_unconfigured" => format!("{HOST_CHANGE} 원문은 보관했어요. 재시작 후 다시 보내 주세요."),
         Some("retained_retry_required") if reason == "start_rejected: host_unconfigured" => "대화를 시작할 컴퓨터가 설정되지 않았어요. 글을 전달하지 못해 원문을 보관했어요. 설정을 확인한 뒤 다시 보내 주세요.".into(),
         Some("retained_retry_required") if reason.as_str().is_some_and(|why| why.starts_with("readiness_cap: ")) => "대화 준비 시간이 초과됐어요. 글을 전달하지 못해 원문을 보관했어요. 준비가 끝나면 다시 보내 주세요.".into(),

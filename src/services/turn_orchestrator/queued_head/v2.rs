@@ -614,6 +614,9 @@ impl Owner {
         let mut next = self.snapshot.clone();
         let notified = next.login_wait.is_some_and(|(id, _)| id == message);
         next.login_wait = Some((message, next.admission_sequence));
+        if let Some(retry) = next.items[0].entry.retry.as_mut() {
+            retry.wait = None;
+        }
         self.commit(next)?;
         self.revoke_front();
         self.held = Some(message);

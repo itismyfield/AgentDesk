@@ -3,6 +3,7 @@ use crate::services::chat::agy_delivery::SettledInput;
 use crate::services::chat::input::dispatch::replay_admission::{self as admission, StartStop};
 use crate::services::chat::queue::QueueReleaseWatch;
 use crate::services::chat::queue::kick_after_transition;
+use crate::services::chat::queue::retained_notice;
 use crate::services::chat::shared_state::ReplayIo;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::turn_orchestrator::HeadlessTurnStartError;
@@ -221,11 +222,21 @@ pub async fn settle_owner_setup(
             owner.settle(OwnedEnd::NextTurn).await
         }
         SetupError::Failed(why) => {
-            if let Some(body) = owner.setup_failed(why).await
-                && let Err(error) = (replay.send)(channel, body).await
+            if let Some((namespace, held)) = owner.setup_failed(why).await
+                && let Some(pool) = shared.pg_pool.as_ref()
+                && let Err(error) = retained_notice::held(
+                    pool,
+                    shared.provider.as_str(),
+                    channel.get(),
+                    &namespace,
+                    &held,
+                    shared,
+                )
+                .await
             {
-                tracing::warn!(channel_id = channel.get(), %error, "setup retry notice failed");
+                tracing::warn!(channel_id = channel.get(), %error, "setup hold notice failed");
             }
+            return release.arm_settings(hold);
         }
     }
     release.arm(hold);
