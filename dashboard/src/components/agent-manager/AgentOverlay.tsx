@@ -21,7 +21,7 @@ export function lazyAgentOverlay<P extends { tr: Translator; locale: string }>(l
   return function LazyAgentOverlay(props: P) {
     const { tr } = props;
     const position = "fixed top-4 left-1/2 z-[90] w-max max-w-[90vw] -translate-x-1/2";
-    const loading = <div role="status" className={`${position} rounded-lg bg-(--bg-2) p-3 text-sm text-(--fg) shadow-md animate-[agent-fade-in_150ms_ease-out_350ms_backwards]`}>
+    const loading = <div role="status" className={`${position} rounded-lg bg-(--bg-2) p-3 text-sm text-(--fg) shadow-md animate-[overlay-fade-in_150ms_ease-out_350ms_backwards]`}>
       {tr("불러오는 중…", "Loading…")}
     </div>;
     return createPortal(
@@ -148,10 +148,10 @@ export function AgentOverlay({
     fullScreen
       ? "h-full"
       : sheet
-        ? "rounded-t-(--r-lg) border-t border-(--line) shadow-(--shadow-md) motion-safe:animate-[agent-sheet-in_240ms_cubic-bezier(.32,.72,0,1)]"
+        ? "rounded-t-(--r-lg) border-t border-(--line) shadow-(--shadow-md) motion-safe:animate-overlay-sheet"
         : drawer
-          ? `h-full border-l border-(--line) shadow-(--shadow-md) motion-safe:animate-[agent-drawer-in_240ms_cubic-bezier(.32,.72,0,1)] ${widthClassName ?? "max-w-[600px]"}`
-          : `max-h-[min(90dvh,960px)] rounded-(--r-lg) border border-(--line) shadow-(--shadow-md) motion-safe:animate-[agent-card-in_200ms_cubic-bezier(.23,1,.32,1)] ${widthClassName ?? "sm:max-w-3xl"}`,
+          ? `h-full border-l border-(--line) shadow-(--shadow-md) motion-safe:animate-overlay-drawer ${widthClassName ?? "max-w-[600px]"}`
+          : `max-h-[min(90dvh,960px)] rounded-(--r-lg) border border-(--line) shadow-(--shadow-md) motion-safe:animate-overlay-card ${widthClassName ?? "sm:max-w-3xl"}`,
   ].join(" ");
 
   return createPortal(
@@ -166,7 +166,7 @@ export function AgentOverlay({
             : drawer
               ? "items-stretch justify-end"
               : "items-center justify-center p-6"
-      } ${drawer ? "bg-[color-mix(in_oklch,black_18%,transparent)]" : "bg-[color-mix(in_oklch,black_45%,transparent)]"} motion-safe:animate-[agent-fade-in_160ms_ease-out]`}
+      } ${drawer ? "bg-[color-mix(in_oklch,black_18%,transparent)]" : "bg-[color-mix(in_oklch,black_45%,transparent)]"} motion-safe:animate-overlay-fade`}
       style={
         fullScreen
           ? { background: "var(--bg-2)" }
