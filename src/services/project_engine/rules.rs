@@ -252,7 +252,7 @@ impl Engine {
         let task = format!(
             r#"단계 정의를 점검하세요. 모든 제출에 "rule_review":"{project_id}"를 넣으세요. 독립 수정안은 최대 4개, 한 곳씩 교체하고 삭제는 null로 적으세요.
 {{"rule_review":"{project_id}","proposals":[{{"path":"/stages/1/run/brief","value":"새 설명","reason":"이유"}}]}}
-고칠 게 없으면 빈 배열을 내고 조용히 끝내세요. 일감마다 달라지는 완료 기준(sentence)을 제외하고 같은 실패가 두 번 이상이면 커밋을 내는 구현 단계의 설명 수정안 하나에 "group"으로 해당 groups의 번호(0부터)를 넣으세요. 새 일감 {}건에 시험해 그 실패가 다시 없을 때만 저장합니다.
+고칠 게 없으면 빈 배열을 내고 조용히 끝내세요. 일감마다 달라지는 완료 기준(sentence)을 제외하고 같은 실패가 두 번 이상이면 커밋을 내는 구현 단계의 설명 수정안 하나에 "group":0처럼 해당 groups의 번호 하나(0부터)를 숫자로 넣으세요. 새 일감 {}건에 시험해 그 실패가 다시 없을 때만 저장합니다.
 나머지는 과거 실행으로 개선이 확인된 제안만 자동 저장합니다. 판정 설명은 안마다 최대 8건을 한 번씩 비교합니다. 점검당 최대 32회, 유료 단계 실행 0회, 비용 상한 $0입니다.
 rule_approval_required가 오면 context.proposals의 각 key와 유지용 context.keep을 한 번씩 써서 decision을 제출하세요. 경로나 원문을 붙이지 말고 달라지는 점을 설명하세요. 사용자가 고른 안만 서버가 반영합니다.
 {review}
@@ -291,6 +291,19 @@ async fn save(
 ) -> Result<()> {
     let at = (p.pipeline_revision, false);
     save_locked(tx, p, at, def, change, why, &config.workspaces).await?;
+    Ok(())
+}
+
+pub fn check_group(changes: &Value, groups: &Value) -> Result<(), ProjectError> {
+    let known = groups.as_array().map_or(0, Vec::len);
+    let wrong = |edit: &Value| {
+        let group = &edit["group"];
+        !group.is_null() && !(0..known).any(|index| *group == index)
+    };
+    if changes.as_array().is_some_and(|all| all.iter().any(wrong)) {
+        let rule = r#"group에는 groups의 번호 하나만 0부터 숫자로 적으세요. 예: "group":0"#;
+        return Err(invalid("invalid_group", rule));
+    }
     Ok(())
 }
 
