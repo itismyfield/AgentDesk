@@ -55,6 +55,9 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
         if let Some(elapsed) = duration {
             text.push_str(&format!(" · {elapsed}"));
         }
+        if let Some(due) = state["scheduled_for"].as_i64() {
+            text.push_str(&format!("\n원래 예약 시각: <t:{due}:f>"));
+        }
         if let Some(description) = state["description"].as_str().filter(|s| !s.is_empty()) {
             text.push_str(&format!("\n{description}"));
         }
@@ -357,12 +360,15 @@ pub async fn post_routine_card(
     );
     let bot = admitted(http.get_current_user()).await?.id.get();
     let nonce = hex::encode(Sha256::digest(format!("routine-card:{}", notice.origin_id)));
-    let state = json!({
+    let mut state = json!({
         "run_id":notice.run_id,"origin_id":notice.origin_id,"agent_id":notice.agent_id,
         "provider":notice.provider,"channel":channel,"parent":parent,"guild":verified.guild_id.get(),"bot":bot,
         "title":notice.name,"description":notice.description,"detection":notice.detection,"start":notice.started,
         "nonce":&nonce[..24],"post":"prepared"
     });
+    if let Some(due) = notice.scheduled_for {
+        state["scheduled_for"] = json!(due);
+    }
     let lock = PooledAdvisoryLock::acquire(&notice.pool, "routine_card", &notice.origin_id).await?;
     let existing: Option<(i64, Value)> = sqlx::query_as(
         "SELECT id,detail FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1 ORDER BY id LIMIT 1"
@@ -541,7 +547,7 @@ async fn routine_card_terminal(
     let run: Option<RoutineRunRow> = sqlx::query_as(
         "SELECT CASE WHEN rr.status='skipped' AND rr.result_json->>'reason'='stopped'
             THEN 'cancelled' ELSE rr.status END, CASE WHEN rr.status='interrupted' THEN
-            COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false)
+            (COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false) OR (rr.run_spec ? 'watch_checkpoint' AND NOT rr.run_spec ? 'input_absent'))
             AND r.status='enabled' AND r.next_due_at IS NOT NULL
           ELSE rr.next_retry_at IS NOT NULL END,
           CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN FLOOR(EXTRACT(EPOCH FROM r.updated_at))::bigint END,

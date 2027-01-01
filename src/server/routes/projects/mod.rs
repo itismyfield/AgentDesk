@@ -5,7 +5,7 @@ pub(super) mod runs;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -40,6 +40,7 @@ use crate::services::chat::agentdesk_config::save_worktree_dirs;
 use crate::services::git::project_repo;
 use crate::services::git::worktree_resolver::{mount_point, real_place, writable_place};
 use crate::services::platform::lasting_node_name;
+use crate::services::project_engine::agent::registered_parent;
 use crate::services::routines::discord_port::{RoutineBotHttpPort, forward_receipt};
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,
@@ -309,7 +310,7 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
             decision_agent: Some(by.decision_agent.clone()),
             nodes: by.nodes.clone(),
             worktree_dirs: by.worktree_dirs.clone(),
-            tools: by.tools.keys().cloned().collect(),
+            tools: by.regular_tools().into_keys().collect(),
         });
     }
     for (id, project_count) in counts {
@@ -580,9 +581,9 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
         let options = None;
         return Ok(Json(PipelineResponse { pipeline, options }));
     };
-    let threads = pipeline_threads(&scope, ws, saved).await?;
+    let threads = agent_threads(&scope, &saved).await?;
     let options = Some(pipeline_options::list(
-        &ws.tools,
+        &ws.regular_tools(),
         &pipeline.definition,
         &threads,
         false,
@@ -590,49 +591,27 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
     Ok(Json(PipelineResponse { pipeline, options }))
 }
 
-async fn pipeline_threads(
-    scope: &Scope,
-    ws: &WorkspaceConfig,
-    saved: Vec<Value>,
-) -> AppResult<Vec<Value>> {
-    let mut agents = BTreeSet::from([ws.decision_agent.as_str()]);
-    agents.extend(saved.iter().filter_map(|by| by["agent"].as_str()));
+async fn agent_threads(scope: &Scope, saved: &[Value]) -> AppResult<Vec<Value>> {
+    let agents = crate::db::agents::load_all_agent_channel_bindings_pg(&scope.pool).await;
     let mut threads = Vec::new();
-    for agent in agents {
-        if let Some(channels) = scope.channels(agent).await? {
-            append_threads(&mut threads, &channels, agent, &saved);
+    for (agent, bindings) in agents.map_err(error)? {
+        let channels = AgentProviderChannels::from(bindings);
+        for kind in channels.owner_providers() {
+            let provider = kind.as_str();
+            let Ok((_, parent)) = registered_parent(&channels, &agent, Some(provider)) else {
+                continue;
+            };
+            if scope.config.secretary_scope(parent, Some(&agent)).is_some() {
+                continue;
+            }
+            threads.push(json!({"agent": agent, "provider": provider}));
+            let same = |by: &&Value| {
+                by["lane"].is_null() && by["agent"] == *agent && by["provider"] == provider
+            };
+            threads.extend(saved.iter().filter(same).cloned());
         }
     }
     Ok(threads)
-}
-
-fn append_threads(
-    threads: &mut Vec<Value>,
-    channels: &AgentProviderChannels,
-    agent: &str,
-    saved: &[Value],
-) {
-    for kind in channels.owner_providers() {
-        let provider = kind.as_str();
-        if crate::services::project_engine::agent::registered_parent(
-            channels,
-            agent,
-            Some(provider),
-        )
-        .is_err()
-        {
-            continue;
-        }
-        threads.push(json!({"agent": agent, "provider": provider}));
-        threads.extend(
-            saved
-                .iter()
-                .filter(|by| {
-                    by["lane"].is_null() && by["agent"] == agent && by["provider"] == provider
-                })
-                .cloned(),
-        );
-    }
 }
 
 #[derive(Deserialize)]
@@ -708,15 +687,9 @@ pub async fn generate_draft(
             "프로젝트와 정의 판을 함께 지정해 주세요.",
         )));
     }
-    let mut threads = Vec::new();
-    for (agent, bindings) in crate::db::agents::load_all_agent_channel_bindings_pg(&scope.pool)
-        .await
-        .map_err(error)?
-    {
-        append_threads(&mut threads, &bindings.into(), &agent, &saved);
-    }
-    let tools = ws
-        .tools
+    let threads = agent_threads(&scope, &saved).await?;
+    let tools = ws.regular_tools();
+    let tools = tools
         .iter()
         .map(|(id, t)| json!({"id":id, "measures":t.measures,"fail_classes":t.fail_classes}));
     let tools: Vec<_> = tools.collect();
@@ -745,7 +718,7 @@ pub async fn generate_draft(
             .save_definition(id, (rev, true), &proposed, actor, "초안")
             .await?;
     }
-    let options = pipeline_options::list(&ws.tools, &proposed, &threads, true);
+    let options = pipeline_options::list(&ws.regular_tools(), &proposed, &threads, true);
     Ok(user.answer(Json(
         json!({"definition":proposed,"options":options,"revision":body.expected_revision}),
     )))
@@ -772,9 +745,12 @@ pub async fn draft_options(
             "편집할 단계와 역할을 확인해 주세요.",
         )));
     }
-    let threads = pipeline_threads(&scope, ws, Vec::new()).await?;
+    let threads = agent_threads(&scope, &[]).await?;
     Ok(Json(pipeline_options::list(
-        &ws.tools, source, &threads, true,
+        &ws.regular_tools(),
+        source,
+        &threads,
+        true,
     )))
 }
 

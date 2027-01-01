@@ -1,3 +1,5 @@
+use crate::services::claude_command::ClaudeBinary;
+use crate::services::platform::{BinaryResolution, resolve_agy_binary, resolve_provider_binary};
 use crate::services::provider_auth::ProviderAuthSpec;
 
 use crate::domain::provider::{
@@ -62,13 +64,11 @@ pub fn intern_provider_id(raw: &str) -> Option<&'static str> {
         .map(|entry| entry.id)
 }
 
-pub(super) fn resolve_kind_runtime_path(kind: &ProviderKind) -> Option<String> {
-    match kind {
-        ProviderKind::Claude => {
-            crate::services::platform::resolve_provider_binary("claude").resolved_path
-        }
-        ProviderKind::Codex => crate::services::codex::resolve_codex_path(),
-        ProviderKind::Antigravity => crate::services::platform::resolve_agy_binary().resolved_path,
+pub fn resolve_login_binary(provider: &ProviderKind) -> Option<BinaryResolution> {
+    match provider {
+        ProviderKind::Claude => ClaudeBinary::resolve().ok().map(|(_, binary)| binary),
+        ProviderKind::Codex => Some(resolve_provider_binary("codex")),
+        ProviderKind::Antigravity => Some(resolve_agy_binary()),
         ProviderKind::Unsupported(_) => None,
     }
 }

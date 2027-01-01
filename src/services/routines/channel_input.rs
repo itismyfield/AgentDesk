@@ -36,7 +36,7 @@ pub(super) async fn deliver(
     let mut claimed_input = false;
     let mut retry_lookup = None;
     let start = async {
-        let (mode, post_prompt, source_message_url) =
+        let (mode, post_prompt, source_message_url, late) =
             store.run_delivery_spec(&claimed.run_id).await?;
         let thread = match mode {
             Some(RoutineExecutionMode::Channel) => false,
@@ -49,10 +49,16 @@ pub(super) async fn deliver(
         let (agent_id, route, parent) = agent_channel(store, claimed).await?;
         let provider = route.provider.as_str();
         let target = bot_http.input_target(provider, parent, thread).await?;
-        let state = store.check_state(&claimed.routine_id).await?;
-        let mut requested = (state["input_thread_id"].as_str())
-            .and_then(channel_snowflake)
-            .filter(|_| !thread);
+        let mut requested = if thread {
+            store
+                .previous_watch_thread(&claimed.routine_id, checkpoint)
+                .await?
+        } else {
+            let state = store.check_state(&claimed.routine_id).await?;
+            state["input_thread_id"]
+                .as_str()
+                .and_then(channel_snowflake)
+        };
         if let Some(id) = requested {
             match target.read_parent(id).await {
                 Ok(Some(owner)) if owner == parent => {}
@@ -71,19 +77,24 @@ pub(super) async fn deliver(
         result = json!({"agent_id":agent_id, "provider":provider, "delivery":"turn_start"});
         let (name, script) = (&claimed.display_name, &claimed.script_ref);
         let name = super::execution_mode::shown_name(name, script, post_prompt);
-        let channel = if thread {
-            let thread = target.open_thread(parent, name).await?;
-            result["input_thread_id"] = json!(thread.to_string());
-            thread
-        } else {
-            requested.unwrap_or(parent)
+        let channel = match requested {
+            Some(id) => id,
+            None if thread => target.open_thread(parent, name).await?,
+            None => parent,
         };
+        if thread {
+            result["input_thread_id"] = json!(channel.to_string());
+        }
         let origin_id = store
-            .input_origin(claimed, provider, parent, channel)
+            .input_origin(claimed, provider, parent, channel, checkpoint)
             .await?;
         let prompt = match source_message_url {
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),
             _ => prompt,
+        };
+        let prompt = match late {
+            Some(due) => format!("원래 예약 시각은 {}였어요. 늦게 시작했어요.\n{prompt}", due.to_rfc3339()),
+            None => prompt,
         };
         result["prompt_post"] = post_routine_card(
             store,
@@ -92,7 +103,7 @@ pub(super) async fn deliver(
             claimed,
             (agent_id, provider, parent, channel),
             &origin_id,
-            (name, detection.filter(|_| post_prompt)),
+            (name, detection.filter(|_| post_prompt), late.map(|due| due.timestamp())),
         )
         .await;
         let outcome = bot_http
@@ -164,7 +175,7 @@ async fn post_routine_card(
     claimed: &ClaimedRoutineRun,
     (agent_id, provider, parent, channel): (&str, &str, u64, u64),
     origin_id: &str,
-    (name, detection): (&str, Option<&str>),
+    (name, detection, scheduled_for): (&str, Option<&str>, Option<i64>),
 ) -> Value {
     let result = async {
         let (description, started) = store.run_card_details(claimed).await?;
@@ -183,6 +194,7 @@ async fn post_routine_card(
                 .filter(|text| !text.is_empty()),
             detection: detection.map(|text| compact(&redact(text), 1200)),
             started: started.timestamp(),
+            scheduled_for,
         });
         bot_http.post_notice(target, channel, card).await
     };

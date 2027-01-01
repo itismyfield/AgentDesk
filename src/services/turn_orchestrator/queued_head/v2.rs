@@ -109,11 +109,10 @@ impl ChannelMailboxHandle {
         context.is_none_or(|context| {
             context["origin"] == "imessage"
                 || (context["origin"] == "headless"
-                    && (context["source"] == "imessage"
-                        || Self::decision_input(context)
-                        || (matches!(context["source"].as_str(), Some("a2ui_card" | "handoff"))
-                            && context["metadata"]["human_input"]["source"] == context["source"]))
-                    && context["metadata"].get("routine_id").is_none())
+                    && crate::domain::agent_handoff::is_person_input(
+                        context["source"].as_str(),
+                        context.get("metadata"),
+                    ))
         })
     }
 
@@ -329,6 +328,7 @@ impl Owner {
         };
         let mut restored = owner.snapshot.clone();
         owner.restore_effort_receipt(&mut restored)?;
+        restored.resume_setup();
         if owner.bytes.is_some()
             && let Some(head) = restored.head_injection.as_mut()
             && head.phase != HeadPhase::Reserved
@@ -601,11 +601,11 @@ impl Owner {
     }
 
     pub fn resume_waiting(&mut self) -> Result<bool, String> {
-        if self.snapshot.login_wait.is_none() {
+        let mut next = self.snapshot.clone();
+        let setup = next.resume_setup();
+        if next.login_wait.take().is_none() && !setup {
             return Ok(false);
         }
-        let mut next = self.snapshot.clone();
-        next.login_wait = None;
         self.commit(next)?;
         Ok(true)
     }

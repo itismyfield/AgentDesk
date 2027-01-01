@@ -13,16 +13,14 @@ mod verdict;
 
 pub use board::{Board, Case};
 pub use definition::{
-    BUDGET_STAGE, Candidate, Catalog, Criteria, Criterion, Definition, LandingRules, OutputKind,
-    Part, Price, Problem, Stage, Tool, ToolCall, Work, WorkspaceConfig, digest,
+    BUDGET_STAGE, Candidate, Catalog, CloudConfig, Criteria, Criterion, Definition, LandingRules,
+    OutputKind, Part, Price, Problem, Stage, Tool, ToolCall, Work, WorkspaceConfig, digest,
 };
 pub(crate) use plan::WAIT_LABELS;
-pub use plan::{
-    Desk, NODE_STRAINED, PickOrder, PickRequest, Picked, Plan, StageView, WaitReason, Waiting,
-};
+pub use plan::{Desk, PickOrder, PickRequest, Picked, Plan, StageView, WaitReason, Waiting};
 pub use run::{
-    Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, Outcome, Ref, Run, Spec,
-    State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
+    Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, NODE_STRAINED, Outcome, Ref,
+    Run, Spec, State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
 };
 pub use verdict::{Refusal, goal_met};
 

@@ -1038,6 +1038,72 @@ async fn assert_success_post(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn scheduled_card_and_input_show_the_original_time_only_after_ten_minutes_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let prompt = "예정된 일을 시작해 줘.";
+    let (loader, script) = input_script(temp.path(), prompt);
+    for (minutes, manual) in [(0, false), (10, false), (11, false), (11, true)] {
+        let id = attach_input(&store, &script, Some(RoutineExecutionMode::Channel), None).await;
+        let due: chrono::DateTime<Utc> = sqlx::query_scalar("UPDATE routines SET next_due_at=date_trunc('second', NOW()) - $2 * interval '1 minute' WHERE id=$1 RETURNING next_due_at")
+            .bind(&id).bind(minutes as f64).fetch_one(&pool).await.unwrap();
+        let run = if manual {
+            store.claim_run_now(&id).await.unwrap().unwrap()
+        } else {
+            store.claim_due_runs(1).await.unwrap().pop().unwrap()
+        };
+        let run_id = run.run_id.clone();
+        let started: chrono::DateTime<Utc> = sqlx::query_scalar("UPDATE routine_runs SET started_at=$2::timestamptz + $3 * interval '1 minute' WHERE id=$1 RETURNING started_at")
+            .bind(&run_id).bind(due).bind(minutes as f64).fetch_one(&pool).await.unwrap();
+        let mock = input_discord(None).await;
+        let bot = InputBotHttp::new(mock.http.clone());
+        let output = crate::services::routines::execute_claimed_script_run(
+            &store,
+            &loader,
+            Some(&bot),
+            run,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(output.status, "succeeded");
+        let late = minutes > 10 && !manual;
+        let expected = if late {
+            format!(
+                "원래 예약 시각은 {}였어요. 늦게 시작했어요.\n{prompt}",
+                due.to_rfc3339()
+            )
+        } else {
+            prompt.into()
+        };
+        bot.assert_start(PARENT, &expected, &id, &run_id);
+        let payload = posted_messages(&mock, PARENT);
+        assert_eq!(payload.len(), 1);
+        let due_line = if late {
+            format!("\n원래 예약 시각: <t:{}:f>", due.timestamp())
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "### input\n**실행 중** · <t:{}:t>{due_line}\nStored routine description / second line",
+            started.timestamp()
+        );
+        let expected = crate::domain::outbound::alert_origin::mailbox_content(
+            &text,
+            payload[0]["nonce"].as_str().unwrap(),
+        );
+        assert_eq!(posted_bodies(&mock, PARENT), [expected]);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
     use crate::domain::outbound::alert_origin::encode_origin_marker;
     use crate::services::chat::delegation_card::post_routine_card;
@@ -1058,6 +1124,7 @@ async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
             description: None,
             detection: None,
             started,
+            scheduled_for: None,
         };
         let lost = input_discord(Some((1, 200))).await;
         assert!(
@@ -2350,6 +2417,196 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     let row = store.get_routine(&id).await.unwrap().unwrap();
     assert_eq!(row.pause_reason.as_deref(), Some("completed"));
     assert!(row.in_flight_run_id.is_none());
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn attach_web_watch(store: &RoutineStore, mode: RoutineExecutionMode) -> String {
+    use crate::services::routines::builtin_check::{WATCH_PAGE_FOR_TEST, prepare};
+    let script = "builtin/watch-web";
+    let mut new = routine(script, "fresh", None);
+    new.schedule = Some("@every 5m".into());
+    let input = json!({"url":"https://watch.example/","expect":{"changed":true}});
+    let check_state = WATCH_PAGE_FOR_TEST
+        .scope("A", prepare(script, Some(input), true, false))
+        .await
+        .unwrap();
+    store
+        .attach_routine_with_choice(
+            new,
+            Some(&ExecutionDefinition {
+                mode,
+                runner: RunnerSpec::quickjs(script),
+            }),
+            3,
+            &Default::default(),
+            None,
+            crate::services::routines::store::RoutineLifecycle {
+                wake_on_check: true,
+                check_state,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+async fn web_watch_tick(
+    store: &RoutineStore,
+    id: &str,
+    page: &'static str,
+    port: Option<&dyn RoutineBotHttpPort>,
+) -> crate::services::routines::runtime::RoutineRunOutcome {
+    let patch = RoutinePatch {
+        next_due_at: Some(Some(Utc::now() - Duration::seconds(1))),
+        ..Default::default()
+    };
+    store.patch_routine(id, patch).await.unwrap().unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let (count, outcomes) = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST
+        .scope(page, run_due_tick(store, &loader, port, None, 1, false))
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    outcomes.into_iter().next().unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recurring_web_changes_open_one_turn_each_across_restart_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let original = store(&pool);
+    let id = attach_web_watch(&original, RoutineExecutionMode::Channel).await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    let tick = async |current: &RoutineStore,
+                      page: &'static str,
+                      port: Option<&dyn RoutineBotHttpPort>| {
+        web_watch_tick(current, &id, page, port).await
+    };
+    assert_eq!(tick(&original, "A", Some(&bot)).await.status, "skipped");
+    bot.interrupt_after_accept.store(true, Ordering::SeqCst);
+    tokio::select! {
+        _=bot.accepted.notified()=>{}
+        _=tick(&original,"B",Some(&bot))=>panic!("expected interrupted delivery"),
+    }
+    let peer = db.connect_and_migrate().await;
+    let reopened = store(&peer);
+    sqlx::query("UPDATE routine_runs SET lease_expires_at=NOW()-interval '1 second' WHERE routine_id=$1 AND status='running'")
+        .bind(&id).execute(&peer).await.unwrap();
+    assert_eq!(
+        reopened.recover_stale_running_runs().await.unwrap().len(),
+        1
+    );
+    let uncertain = tick(&reopened, "A", None).await;
+    assert_eq!(
+        uncertain.result_json.unwrap()["reason"],
+        "delivery_unconfirmed"
+    );
+    let recovered = tick(&reopened, "A", Some(&bot)).await;
+    assert!(recovered.result_json.unwrap()["recovered_run"].is_string());
+    for (page, status) in [
+        ("A", "succeeded"),
+        ("A", "skipped"),
+        ("B", "succeeded"),
+        ("B", "skipped"),
+    ] {
+        assert_eq!(tick(&reopened, page, Some(&bot)).await.status, status);
+    }
+    let origins = bot
+        .starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.origin_id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        origins,
+        (1..=3)
+            .map(|seq| format!("routine:{id}:seq:{seq}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(posted_messages(&mock, PARENT).len(), 3);
+    assert!(
+        reopened
+            .get_routine(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .checkpoint
+            .is_some_and(|p| p["seq"] == 3)
+    );
+    peer.close().await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recurring_web_failure_after_accept_keeps_the_next_change_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let id = attach_web_watch(&store, RoutineExecutionMode::Channel).await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    bot.reject_start.store(true, Ordering::SeqCst);
+    let failed = web_watch_tick(&store, &id, "B", Some(&bot)).await;
+    assert_eq!(failed.status, "failed");
+    bot.reject_start.store(false, Ordering::SeqCst);
+    let recovered = web_watch_tick(&store, &id, "C", Some(&bot)).await;
+    assert_eq!(
+        recovered.result_json.unwrap()["recovered_run"],
+        failed.run_id
+    );
+    let next = web_watch_tick(&store, &id, "C", Some(&bot)).await;
+    assert_eq!(next.status, "succeeded");
+    let starts = std::mem::take(&mut *bot.starts.lock().unwrap());
+    assert_eq!(
+        starts.iter().map(|r| &r.origin_id).collect::<Vec<_>>(),
+        [
+            &format!("routine:{id}:seq:1"),
+            &format!("routine:{id}:seq:2")
+        ]
+    );
+
+    bot.reject_start.store(true, Ordering::SeqCst);
+    let lost = web_watch_tick(&store, &id, "D", Some(&bot)).await;
+    assert_eq!(lost.status, "failed");
+    bot.starts.lock().unwrap().clear();
+    bot.reject_start.store(false, Ordering::SeqCst);
+    let resent = web_watch_tick(&store, &id, "D", Some(&bot)).await;
+    assert_eq!(resent.status, "succeeded");
+    assert!(resent.result_json.unwrap()["recovered_run"].is_null());
+    assert_eq!(bot.starts.lock().unwrap().len(), 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recurring_web_thread_retry_keeps_its_thread_and_card_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let id = attach_web_watch(&store, RoutineExecutionMode::Thread).await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    bot.reject_start.store(true, Ordering::SeqCst);
+    let failed = web_watch_tick(&store, &id, "B", Some(&bot)).await;
+    assert_eq!(failed.status, "failed");
+    bot.starts.lock().unwrap().clear();
+    bot.reject_start.store(false, Ordering::SeqCst);
+    for (page, thread) in [("B", FIRST_THREAD), ("C", FIRST_THREAD + 1)] {
+        let sent = web_watch_tick(&store, &id, page, Some(&bot)).await;
+        let result = sent.result_json.unwrap();
+        assert_eq!(result["prompt_post"]["status"], "ok", "{result}");
+        assert_eq!(result["input_thread_id"], thread.to_string());
+        assert_eq!(bot.starts.lock().unwrap().pop().unwrap().channel_id, thread);
+        assert_eq!(posted_messages(&mock, thread).len(), 1);
+    }
     pool.close().await;
     db.drop().await;
 }

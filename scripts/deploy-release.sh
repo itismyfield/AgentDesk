@@ -147,6 +147,8 @@ RESOLVED_RELEASE_SIGNING_MODE=""
 DASHBOARD_SOURCE=""
 STAGED_BINARY=""
 SOURCE_RECORD=""
+RUNNER_ARTIFACT_DIR=""
+RUNNER_SOURCE_ID=""
 PG_TUNNEL_PREFLIGHT_PID=""
 PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
 PG_TUNNEL_PREFLIGHT_PASSWORD_FILE=""
@@ -270,7 +272,7 @@ fi
 
 _clean_release_build_cache_after_staging() {
     [ "${AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP:-0}" != "1" ] || return 0
-    [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "${PEER_BINARY_ACCEPTED:-0}" != 1 ] || return 0
+    _build_release_locally || return 0
 
     local -a clean_cmd=(cargo clean --profile "$DEPLOY_BUILD_PROFILE")
     echo "▸ Cleaning ${DEPLOY_BUILD_PROFILE} build cache after staging binary (under build token)..."
@@ -285,7 +287,7 @@ _clean_release_build_cache_after_staging() {
 _cleanup_on_exit() {
     local status=${1:-$?}
     trap - EXIT
-    trap '' INT TERM
+    trap '' HUP INT TERM
     _cleanup_owned_pg_tunnel_preflight
     if [ "$status" -ne 0 ]; then
         _rollback_pg_tunnel_migration || true
@@ -318,6 +320,7 @@ _cleanup_on_exit() {
         rm -f "$STAGED_BINARY" "$STAGED_BINARY.source.json" 2>/dev/null || true
     fi
     [ -z "${SOURCE_RECORD:-}" ] || rm -f "$SOURCE_RECORD" 2>/dev/null || true
+    [ -z "${RUNNER_ARTIFACT_DIR:-}" ] || rm -r -- "$RUNNER_ARTIFACT_DIR" || true
     if [ -n "${DEPLOY_MKDIR_LOCK_DIR:-}" ] && [ -d "$DEPLOY_MKDIR_LOCK_DIR" ]; then
         rm -rf "$DEPLOY_MKDIR_LOCK_DIR" 2>/dev/null || true
     fi
@@ -333,6 +336,7 @@ _handle_cleanup_signal() {
 }
 
 trap _cleanup_on_exit EXIT
+trap '_handle_cleanup_signal 129' HUP
 trap '_handle_cleanup_signal 130' INT
 trap '_handle_cleanup_signal 143' TERM
 
@@ -493,7 +497,7 @@ campaign_ledger_begin || true
 _preflight_release
 
 _select_release_source
-if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then
+if _build_release_locally; then
     if [ "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-0}" != 1 ] && [ -f "$ADK_REL/config/deploy-builder.txt" ]; then
         deploy_builder="$(_deploy_builder_host)"
         if [ -n "$deploy_builder" ] && [ "$(hostname -s)" != "$deploy_builder" ]; then
@@ -502,7 +506,7 @@ if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; th
             exit 1
         fi
     fi
-    _preflight_resource_contention canonical-build-token || exit 1
+    _preflight_resource_contention canonical-build-token wait "$DEPLOY_LOCK_TIMEOUT_SECS" || exit 1
     SOURCE_BINARY="$(_resolve_default_release_binary "$DEPLOY_BUILD_PROFILE")"
     export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-15G}"
     if setup_sccache_env; then
@@ -565,7 +569,7 @@ fi
 # macro) or code changes, leading to runtime migration-mismatch errors. Opt out
 # with AGENTDESK_DEPLOY_SKIP_FRESHNESS=1 when intentional (e.g. bisecting, or
 # when AGENTDESK_DEPLOY_BINARY points at a validated artifact from elsewhere).
-if [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" != "1" ] && [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then
+if [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" != "1" ] && _build_release_locally; then
     HEAD_EPOCH=$(git -C "$REPO" log -1 --format=%ct 2>/dev/null || echo 0)
     BIN_EPOCH=$(stat -f %m "$SOURCE_BINARY" 2>/dev/null || stat -c %Y "$SOURCE_BINARY" 2>/dev/null || echo 0)
     if [ "$BIN_EPOCH" -lt "$HEAD_EPOCH" ]; then
@@ -606,6 +610,10 @@ if [ "${PEER_BINARY_ACCEPTED:-0}" = 1 ]; then
         "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR/manifest.json" "$STAGED_BINARY" --peer)"
 elif [ -n "$SOURCE_RECORD" ]; then
     STAGED_SOURCE_ID="$(python3 "$SCRIPT_DIR/release_source.py" inspect "$SOURCE_RECORD" "$STAGED_BINARY")"
+fi
+if [ -n "${RUNNER_SOURCE_ID:-}" ] && [ "$STAGED_SOURCE_ID" != "$RUNNER_SOURCE_ID" ]; then
+    echo "✗ Runner binary changed before signing" >&2
+    exit 1
 fi
 _check_release_signing_identifier "$ADK_REL/bin/agentdesk"
 sign_binary_with_fallback "$STAGED_BINARY"

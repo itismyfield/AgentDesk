@@ -82,10 +82,10 @@ pub async fn create(
     let stage = definition.stage(&input.stage);
     let role = stage.map_or("", role);
     let gate = stage.and_then(|stage| stage.gate(role, &input.candidate));
-    let known = definition
-        .roles
-        .get(role)
-        .is_some_and(|by| by.contains(&input.candidate));
+    let known = stage.is_some_and(|stage| {
+        let assigned = definition.assigned(stage, role);
+        assigned.contains(&input.candidate)
+    });
     let Some(gate) = gate.filter(|_| known && !input.samples.is_empty()) else {
         let rule = "판정 단계와 그 역할의 후보, 표본이 있어야 합니다.";
         return Err(invalid("eval_invalid", rule));

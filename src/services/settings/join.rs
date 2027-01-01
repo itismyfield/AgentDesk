@@ -1,4 +1,4 @@
-use crate::config::{self, AgentDef, ClusterRole, Config, WorkspaceConfig};
+use crate::config::{self, AgentDef, ClusterRole, Config, WorkspaceConfig, session_hosts};
 use crate::db::postgres::shared_config;
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider_auth_profile::{DEFAULT_PROFILE_ID, FallbackPolicy};
@@ -9,7 +9,7 @@ use crate::services::provider_auth_profile::{
     ManagedHomeValidationMode, detect_relative_paths, extra_account_home,
     validate_managed_profile_home,
 };
-use crate::services::{org_catalog, runtime_store};
+use crate::services::{org_catalog, runtime_store, session_host::registry};
 use crate::utils::{format::expand_tilde_path, redact, secret_file};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,6 +26,8 @@ pub struct JoinSettings {
     agents: Vec<AgentDef>,
     workspaces: BTreeMap<String, WorkspaceConfig>,
     resources: BTreeMap<String, u32>,
+    gateway: Option<String>,
+    engine: Option<String>,
 }
 
 fn check(value: &Value, at: &str) -> Result<(), String> {
@@ -90,6 +92,8 @@ pub(super) fn document(config: &Config, org: &Path) -> Result<String, String> {
         "codex_primary": catalog.as_ref().and_then(|auth| auth.primary_profiles.get("codex")),
         "codex_fallback": catalog.as_ref().and_then(|auth| auth.fallback_policies.get("codex")),
         "workspaces": workspaces, "resources": config.projects.resources,
+        "gateway": config.cluster.preferred_node(),
+        "engine": session_hosts::onboarding_default(config),
     });
     check(&data, "settings")?;
     Ok(data.to_string())
@@ -152,6 +156,13 @@ impl JoinSettings {
                 config.agents.push(agent.clone());
             }
         }
+        if config.cluster.preferred_node().is_none() {
+            config
+                .cluster
+                .gateway_preferred_instance_id
+                .clone_from(&self.gateway);
+        }
+        self.fill_engine(config);
         config::validate_config(config).map_err(|_| "invalid runner execution settings")?;
         if !self.profiles.is_empty() || self.has_codex_accounts() {
             let org = path.with_file_name("org.yaml");
@@ -160,6 +171,19 @@ impl JoinSettings {
                 .map_err(|_| "cannot add project accounts to org.yaml")?;
         }
         Ok(())
+    }
+
+    fn fill_engine(&self, config: &mut Config) {
+        if cfg!(windows) || self.workspaces.is_empty() || config.session_hosts != Default::default()
+        {
+            return;
+        }
+        let choice = self.engine.as_deref();
+        if let Err(error) =
+            session_hosts::configure_onboarding_core(config, choice, registry::onboarding_core)
+        {
+            tracing::warn!(%error, "could not set the hub's terminal engine on this runner");
+        }
     }
 
     fn fill_org(&self, raw: &str) -> io::Result<Option<String>> {
@@ -328,8 +352,13 @@ async fn supplement(pool: &PgPool, config: &mut Config, path: &Path) -> Result<(
     if let Some(message) = settings.unassigned_message(&node) {
         tracing::warn!("{message}");
     }
-    settings.fill(&mut draft, path)?;
-    settings.report_missing_codex();
+    let at = path.to_path_buf();
+    let filled = tokio::task::spawn_blocking(move || {
+        settings.fill(&mut draft, &at)?;
+        settings.report_missing_codex();
+        Ok::<_, String>(draft)
+    });
+    let draft = filled.await.map_err(|_| "runner settings task stopped")??;
     if draft != *config {
         config::save_to_path(path, &draft).map_err(|_| "cannot save runner settings")?;
         *config = draft;

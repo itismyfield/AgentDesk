@@ -12,6 +12,7 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
             "health" => (0, "서버 상태"),
             "usage" => (0, "사용량"),
             "help" => (0, "명령 안내"),
+            "find" => (0, "지난 대화 찾기"),
             "system-prompt" => (0, "기본 지침"),
             "queue" => (1, "대기 중인 글"),
             "cancel-queued" => (1, "대기 취소"),

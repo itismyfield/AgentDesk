@@ -151,7 +151,7 @@ fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> 
 }
 
 fn model_for(provider: &ProviderKind, difficulty: &str, rows: &[Candidate]) -> Option<Candidate> {
-    let (.., tier, strength) = AUTO_DIFFICULTIES
+    let (_, _, tier, strength, _) = AUTO_DIFFICULTIES
         .iter()
         .find(|(name, ..)| *name == difficulty)?;
     let newest = |model: &str| {
@@ -185,17 +185,31 @@ fn model_for(provider: &ProviderKind, difficulty: &str, rows: &[Candidate]) -> O
         .cloned()
 }
 
-fn company(leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind) -> (usize, &'static str) {
+fn company(
+    leads: &[(ProviderKind, Option<f64>)],
+    usual: &ProviderKind,
+    difficulty: &str,
+) -> (usize, &'static str) {
+    let first = AUTO_DIFFICULTIES
+        .iter()
+        .find(|(name, ..)| *name == difficulty)
+        .and_then(|(.., first)| *first)
+        .and_then(|first| {
+            leads
+                .iter()
+                .position(|(provider, _)| provider.as_str() == first)
+        });
     let usual = leads.iter().position(|(provider, _)| provider == usual);
     let most = leads
         .iter()
         .enumerate()
         .filter_map(|(at, (_, lead))| Some((at, (*lead)?)))
         .max_by(|(_, a), (_, b)| a.total_cmp(b));
-    match most {
+    match (first, most) {
         _ if leads.len() == 1 => (0, "only"),
-        None => (usual.unwrap_or(0), "unknown"),
-        Some((most, top)) => match usual {
+        (Some(first), _) => (first, "hardest"),
+        (None, None) => (usual.unwrap_or(0), "unknown"),
+        (None, Some((most, top))) => match usual {
             Some(usual)
                 if usual != most
                     && leads[usual]
@@ -387,13 +401,8 @@ async fn candidate_ready(
         return None;
     }
     let kind = provider.clone();
-    let resolution = tokio::task::spawn_blocking(move || match kind {
-        ProviderKind::Claude => adk_runtime::services::claude_command::ClaudeBinary::resolve()
-            .ok()
-            .map(|(_, binary)| binary),
-        ProviderKind::Codex => Some(platform::resolve_provider_binary("codex")),
-        ProviderKind::Antigravity => Some(platform::resolve_agy_binary()),
-        ProviderKind::Unsupported(_) => None,
+    let resolution = tokio::task::spawn_blocking(move || {
+        adk_runtime::services::provider::registry::resolve_login_binary(&kind)
     })
     .await
     .ok()??;
@@ -440,7 +449,7 @@ async fn choose(
     let permitted = crate::domain::provider::provider_catalog()
         .iter()
         .filter_map(|entry| entry.kind())
-        .filter(|p| !(pick.fixed || input.same_provider_only) || p == &pick.provider);
+        .filter(|p| !(pick.fixed || input.same_provider_only) || p == &pick.current);
     let verified: Vec<_> = futures::future::join_all(permitted.map(|p| async move {
         let profile = timeout_at(probe, candidate_ready(registry, input, &p, danger))
             .await
@@ -494,7 +503,7 @@ async fn choose(
         .iter()
         .map(|(provider, profile, model, _)| (provider.clone(), lead(provider, profile, model)))
         .collect();
-    let (at, basis) = company(&leads, &pick.provider);
+    let (at, basis) = company(&leads, &pick.provider, &level);
     let (provider, _, model, effort) = picks.swap_remove(at);
     tracing::info!(
         ai = provider.as_str(),
@@ -573,7 +582,7 @@ pub(in crate::services::chat) async fn resolve_conversation(
             AutoPlan::Pick(pick) => pick,
         };
         let selected = select_or_usual(
-            usual_assignment(registry, &input, &pick.provider, choice),
+            usual_assignment(registry, &input, &pick.current, choice),
             choose(pool, registry, &input, &pick, choice),
             choice,
         )

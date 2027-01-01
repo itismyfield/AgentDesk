@@ -11,12 +11,13 @@ use super::definition::{
 };
 use crate::domain::provider::ProviderKind;
 
-use super::run::{Ask, Executor, Failure, Input, ItemStatus, Kind, Outcome, Run, State};
+use super::run::{
+    Ask, Executor, Failure, Input, ItemStatus, Kind, NODE_STRAINED, Outcome, Run, State,
+};
 
 const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 const REPOST_MINUTES: i64 = 60;
 const RECENT_ROUNDS: usize = 3;
-pub const NODE_STRAINED: &str = "node_strained";
 
 enum Release {
     Clock,
@@ -50,7 +51,7 @@ waits! {
     Seat, "seat", Event, "시작할 자리가 나기를 기다려요";
     Resource, "resource", Event, "자원을 쓰는 다른 일감이 끝나기를 기다려요";
     AgentRunsFull, "agent_runs_full", Event, "시작할 자리가 나기를 기다려요";
-    NodeStrained, "node_strained", Event, "컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요";
+    NodeStrained, "node_strained", Event, "컴퓨터의 메모리에 여유가 나기를 기다려요";
     ProviderLogin, "provider_login", Clock, "다시 로그인해야 해요.\n이 단계를 실행할 컴퓨터에서 AI 계정에 로그인해 주세요.";
     ProviderLimited, "provider_limited", Clock, "AI 사용 한도가 풀리기를 기다려요";
     ProviderPaused, "provider_paused", Action, "AI 서비스가 멈춰 있어요. 서비스의 일시 정지 설정을 확인해 주세요";
@@ -417,7 +418,13 @@ impl Case {
                 Reserved | Consumed if evidence["worktree_dir_missing"].is_string() => W::WorkDisk,
                 Reserved if run.waiting_resource().is_some() => W::Resource,
                 Reserved if evidence[NODE_STRAINED] == true => W::NodeStrained,
-                Consumed | Started if run.session_waits(self.now) => W::Resource,
+                Consumed | Started if run.session_waits(self.now) => {
+                    if evidence[NODE_STRAINED] == true {
+                        W::NodeStrained
+                    } else {
+                        W::Resource
+                    }
+                }
                 Reserved if evidence["idle"] == true => W::NoNode,
                 Reserved | Consumed | Started | Settled => continue,
             };
@@ -691,7 +698,7 @@ impl Case {
         let mut reason = W::NoCandidate;
         let mut ranked = Vec::new();
         let mut unavailable: BTreeMap<&str, W> = BTreeMap::new();
-        let pool = self.definition.pool(role, self.level.as_deref());
+        let pool = self.definition.pool(stage, role, self.level.as_deref());
         for by in &pool {
             let by = *by;
             let mine = || past().filter(|run| run.agent() == Some(by));

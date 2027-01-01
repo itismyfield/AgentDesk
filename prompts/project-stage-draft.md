@@ -7,4 +7,5 @@
 - 검사 단계의 judges는 검사할 만드는 단계의 id 하나를 적은 문자열이다. 목록으로 적지 않고, 그 id를 검사 단계의 needs에 다시 적지 않는다.
 - 검사 단계가 아닌 모든 에이전트·도구 단계에는 새로 더한 단계까지 outputs(이름→data, file 또는 commit)를 하나 이상 적는다. 검사 단계에는 outputs를 적지 않는다.
 - 답의 맨 바깥에는 definition 하나만 둔다. goal, agents, tools를 되풀이하지 않고 definition 껍데기를 빼지 않는다.
-- 검사 담당은 만든 담당과 agent나 provider가 달라야 한다. 그런 담당이 agents에 없으면 missing으로 답한다.
+- 같은 역할을 쓰는 단계끼리 담당을 달리하려면 역할 이름을 나누지 않고 그 단계의 run에 "candidates":[{"agent":"<agent>","provider":"<그 provider>"}]를 더한다. 적은 단계는 roles 대신 이 목록을 쓴다. 단계 바로 아래의 candidates는 시안 수를 뜻하는 숫자이므로 섞어 쓰지 않는다.
+- 검사 담당은 만든 담당과 agent나 provider가 달라야 한다. commit을 내는 에이전트 단계를 검사하는 담당은 provider가 달라야 한다. 그런 담당이 agents에 없으면 missing으로 답한다.

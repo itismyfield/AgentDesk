@@ -34,6 +34,26 @@ workspaces:
 Opening a pull request, reading its checks, and merging it are tools you supply.
 Without a merge tool, a project cannot merge.
 
+## Optional cloud implementation stages
+
+Leave `workspaces.<workspace>.clouds` empty to run everything on your computers.
+To opt in, register a dedicated adapter under `tools` and configure a cloud name
+with a provider, its tool, a seat limit, exact `owner/repo` names and stage IDs.
+Adapters are not regular pipeline tools. Update all participating computers
+before adding this setting. Check that pushes to temporary branches cannot
+access production secrets or trigger deployment. No service adapter is bundled.
+
+Only an issue-backed, non-private implementation stage with a deadline and one
+commit output is eligible. If its input includes a person’s decision, an
+unrecognized field, a detected secret or an internal address, it stays local.
+The adapter receives a run ID, an approved task, and a branch at a verified
+remote commit. It does not receive the submission token or the server environment.
+
+The item’s run record shows the cloud and its HTTPS session link, if supplied.
+After a restart, AgentDesk looks up the same run instead of starting it again.
+If the adapter cannot confirm a stop, the run says the session may still be
+active. Check it before retrying paid work.
+
 ## Start a project
 
 1. Open **Projects** in the dashboard and create a project.

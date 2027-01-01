@@ -246,6 +246,7 @@ pub(in crate::server::routes) mod fixture {
         pub name: Option<&'static str>,
         pub status_code: Option<StatusCode>,
         monitor: Option<PathBuf>,
+        pub display_reads: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl Fake {
@@ -306,7 +307,7 @@ pub(in crate::server::routes) mod fixture {
             let path = self.monitor.as_ref()?;
             path.exists().then(|| {
                 std::fs::read_to_string(path.with_file_name("added"))
-                    .unwrap()
+                    .unwrap_or_default()
                     .lines()
                     .count() as u32
             })
@@ -340,16 +341,29 @@ pub(in crate::server::routes) mod fixture {
                 assert_eq!(
                     id as usize,
                     std::fs::read_to_string(path.with_file_name("added"))
-                        .unwrap()
+                        .unwrap_or_default()
                         .lines()
                         .count()
                 );
                 assert!(path.exists());
-                frames["display"] = json!({"x":1200,"y":0,"width":720,"height":960});
+                let [width, height] = std::fs::read(path.with_file_name("resolution"))
+                    .map(|bytes| serde_json::from_slice::<[u32; 2]>(&bytes).unwrap())
+                    .unwrap_or([720, 960]);
+                frames["display"] = json!({"x":1200,"y":0,"width":width,"height":height});
+                self.display_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 frames["present"] = json!(frames["93"]["x"] == 1200);
                 frames["other"] = json!(path.with_file_name("other").exists());
             }
             Ok(frames)
+        }
+        fn display_bounds(&self, id: &str) -> Option<Value> {
+            let x = match id {
+                "side" => 1200,
+                "far" => 2200,
+                _ => return None,
+            };
+            Some(json!({"x":x,"y":0,"width":1000,"height":800}))
         }
         async fn status(&self, url: &str) -> Option<reqwest::Response> {
             let code = self.status_code?;
@@ -362,6 +376,11 @@ pub(in crate::server::routes) mod fixture {
                         .unwrap_or_else(|_| "virtual".into());
                     screens.push(json!({"id":id,"name":"TailRemote Display",
                         "pixelWidth":720,"pixelHeight":960,"virtual":true,"primary":false}));
+                }
+                if path.with_file_name("second").exists() {
+                    for id in ["far", "side"] {
+                        screens.push(json!({"id":id,"name":"Monitor","primary":false}));
+                    }
                 }
                 if path.with_file_name("empty").exists() {
                     json!({})

@@ -1109,6 +1109,7 @@ async fn autonomous_reply_survives_the_first_history_failure() {
                 .count(),
             1
         );
+        assert_eq!(*wire.turn_posts.lock().unwrap(), [(CHANNEL, None)]);
         stream.restart().await;
     })
     .await;
@@ -1989,10 +1990,11 @@ fn agy_answer_after_restart_reaches_discord_once_pg() {
     restarted_turns(Restart::AgyQuestion);
 }
 
-use joined_turn::{Busy, screen_turn_takes_people, switch_ai, wait_behind};
+use joined_turn::screen_turn_takes_people;
+pub(crate) use joined_turn::{Busy, send_people, switch_ai, wait_behind};
 
 mod joined_turn {
-    use super::{Arc, Path, TestPostgresDb, Value, json};
+    use super::{Arc, Path, TestPostgresDb, Value, admit_phone, json};
     use crate::config::session_hosts::force_config_for_test;
     use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
     use crate::domain::human_input::native_source::Source;
@@ -2030,14 +2032,14 @@ mod joined_turn {
     use std::{fs::File, io::Write, sync::atomic::Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum Busy {
+    pub(crate) enum Busy {
         RoutineFirst,
         Subagents,
         Restarted,
         Switched,
     }
 
-    pub(super) async fn switch_ai(
+    pub(crate) async fn switch_ai(
         pool: &sqlx::PgPool,
         channel: u64,
         provider: &ProviderKind,
@@ -2076,15 +2078,14 @@ mod joined_turn {
         assert!(!state["read"][new]["from"].is_null(), "{state}");
     }
 
-    pub(super) async fn wait_behind(
+    pub(crate) async fn wait_behind(
         shared: &Arc<SharedData>,
         channel: u64,
         first: u64,
         busy: Busy,
-    ) -> (Vec<(u64, String)>, Vec<u64>) {
+    ) -> (Vec<(u64, String)>, Vec<(u64, String)>) {
         let target = ChannelId::new(channel);
-        let provider = &shared.provider;
-        let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
+        let persistence = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
         hydrate(&shared.mailbox(target), persistence, target).await;
         let mut waits = Vec::new();
         if matches!(busy, Busy::RoutineFirst | Busy::Restarted) {
@@ -2104,9 +2105,36 @@ mod joined_turn {
                 .await
                 .unwrap();
         }
-        let people: Vec<u64> = (first + 4..first + 11).collect();
-        let texts = people.iter().map(|id| (*id, format!("person {id}")));
-        for (id, text) in waits.iter().skip(2).cloned().chain(texts) {
+        send(shared, channel, waits.iter().skip(2).cloned()).await;
+        let people = send_people(shared, channel, first + 4..first + 11).await;
+        (waits, people)
+    }
+
+    pub(crate) async fn send_people(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        ids: std::ops::Range<u64>,
+    ) -> Vec<(u64, String)> {
+        let mut people = Vec::new();
+        for id in ids {
+            let text = format!("person {id}");
+            let sent = if id % 2 == 0 {
+                admit_phone(shared, channel, &text).await
+            } else {
+                send(shared, channel, std::iter::once((id, text.clone()))).await;
+                id
+            };
+            people.push((sent, text));
+        }
+        people
+    }
+
+    async fn send(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        texts: impl Iterator<Item = (u64, String)>,
+    ) {
+        for (id, text) in texts {
             let input = chat::mailbox_ops::soft_input(
                 id.into(),
                 7.into(),
@@ -2115,10 +2143,9 @@ mod joined_turn {
                 Some("discord"),
                 None,
             );
-            let queued = enqueue(shared, provider, target, &input).await;
+            let queued = enqueue(shared, &shared.provider, ChannelId::new(channel), &input).await;
             assert!(queued.unwrap().enqueued);
         }
-        (waits, people)
     }
 
     pub(super) fn screen_turn_takes_people(provider: ProviderKind, busy: Busy) {
@@ -2333,12 +2360,13 @@ mod joined_turn {
                     "arguments":"{}"}})
             });
         }
-        let (mut waits, people) = wait_behind(&shared, channel, first, busy).await;
+        let (mut waits, mut people) = wait_behind(&shared, channel, first, busy).await;
         if busy == Busy::Restarted {
             waits.rotate_right(1);
             shared = open(shared).await;
             let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
             hydrate(&shared.mailbox(target), persistence, target).await;
+            people.extend(send_people(&shared, channel, first + 11..first + 14).await);
             assert!(!shared.mailbox(target).has_active_turn().await.unwrap());
         } else {
             b2b_active(&turn, &shared).await;
@@ -2362,10 +2390,9 @@ mod joined_turn {
                 let left = queue(&shared.mailbox(target)).await;
                 let places: Vec<_> = people
                     .iter()
-                    .map(|id| {
-                        let name = format!("person {id}");
-                        let at = typed.find(&name)?;
-                        (typed.rfind(&name) == Some(at)).then_some(at)
+                    .map(|(_, text)| {
+                        let at = typed.find(text)?;
+                        (typed.rfind(text) == Some(at)).then_some(at)
                     })
                     .collect();
                 (left == waits
@@ -2392,19 +2419,12 @@ mod joined_turn {
 
 #[test]
 fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
+    use crate::services::chat::agy_delivery::recovery_tests::agy_screen_takes_people;
     let mut waited = Vec::new();
     for (dialect, screen) in Dialect::ALL
         .into_iter()
         .flat_map(|dialect| [(dialect, false), (dialect, true)])
     {
-        if dialect == Dialect::Agy && screen {
-            use crate::services::session_host::surface_policy::uses_relay;
-            assert!(
-                uses_relay(&dialect.provider(), CHANNEL),
-                "Antigravity has no screen mode in a channel"
-            );
-            continue;
-        }
         for busy in [
             Busy::RoutineFirst,
             Busy::Subagents,
@@ -2412,6 +2432,7 @@ fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
             Busy::Switched,
         ] {
             let row = || match screen {
+                true if dialect == Dialect::Agy => agy_screen_takes_people(busy),
                 true => screen_turn_takes_people(dialect.provider(), busy),
                 false => restarted_turns(Restart::Join(dialect, busy)),
             };
@@ -2438,6 +2459,32 @@ enum Restart {
     Adopt,
     AgyQuestion,
     Woken,
+}
+
+async fn admit_phone(
+    shared: &Arc<crate::services::chat::SharedData>,
+    channel: u64,
+    text: &str,
+) -> u64 {
+    use crate::services::chat::queue::input_owner::{
+        admission::{Admission, admit_with_context},
+        start::{HeadlessProvenance, original},
+    };
+    let mailbox = shared.mailbox(channel.into());
+    let mut context = HeadlessProvenance {
+        owner: (7, "phone:7"),
+        source: Some("phone"),
+        metadata: Some(json!({"human_input":{"source":"phone","origin_id":text}})),
+        channel_hint: None,
+        dm: None,
+    }
+    .json("");
+    let (item, ticket) = original(&mailbox, ("", channel, text), &mut context)
+        .await
+        .unwrap();
+    let admitted = admit_with_context(&mailbox, &item, ticket, context).await;
+    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+    item.message_id
 }
 
 fn restarted_turns(restart: Restart) {
@@ -2627,7 +2674,7 @@ fn restarted_turns(restart: Restart) {
             assert!(dialect == Dialect::Agy || mode(&provider, channel) == Ok(wanted));
             let persistence =
                 || QueuePersistenceContext::new(&provider, &owner.discord_token_hash, None);
-            let (waits, people) = wait_behind(&shared, channel, first, busy).await;
+            let (waits, mut people) = wait_behind(&shared, channel, first, busy).await;
             assert!(can_join_turn(pool, channel, provider.as_str()).await);
             let steering = if dialect == Dialect::Agy {
                 "session/prompt"
@@ -2636,20 +2683,18 @@ fn restarted_turns(restart: Restart) {
             };
             let join_all = async |agent: &mut Agent,
                                   shared: &Arc<crate::services::chat::SharedData>,
-                                  prompt: u64| {
+                                  prompt: u64,
+                                  people: &[(u64, String)]| {
                 let mut open = vec![prompt];
                 let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
-                for id in &people {
+                for (id, text) in people {
                     let steer = tokio::select! {
                         biased;
                         frame = agent.frame() => frame,
                         early = &mut offer => panic!("{busy:?}: {id} was not steered: {early}"),
                     };
                     assert_eq!(steer["method"], steering);
-                    assert!(
-                        steer.to_string().contains(&format!("person {id}")),
-                        "{steer}"
-                    );
+                    assert!(steer.to_string().contains(text.as_str()), "{steer}");
                     if dialect == Dialect::Agy {
                         open.push(steer["id"].as_u64().unwrap());
                     } else {
@@ -2698,7 +2743,7 @@ fn restarted_turns(restart: Restart) {
                 if busy == Busy::Restarted {
                     gate.lost();
                 } else {
-                    join_all(agent, &shared, prompt).await;
+                    join_all(agent, &shared, prompt, &people).await;
                 }
                 prompt
             });
@@ -2709,6 +2754,7 @@ fn restarted_turns(restart: Restart) {
                 drop(shared);
                 shared = open();
                 hydrate(&shared.mailbox(target), persistence(), target).await;
+                people.extend(send_people(&shared, channel, first + 11..first + 14).await);
                 let wire = Wire::default();
                 let projection = AgyProjection(shared.clone());
                 let recovery = async {
@@ -2733,7 +2779,7 @@ fn restarted_turns(restart: Restart) {
                 };
                 tokio::join!(Box::pin(recovery), async {
                     until(|| active_for(channel, dialect.id()).is_some()).await;
-                    join_all(&mut stream.agent, &shared, prompt).await;
+                    join_all(&mut stream.agent, &shared, prompt, &people).await;
                 });
             } else {
                 done.unwrap();
@@ -2825,7 +2871,12 @@ fn restarted_turns(restart: Restart) {
                     target,
                     routine.into(),
                 );
-                assert!(cancelled.await.removed.is_some());
+                let cancelled = cancelled.await;
+                assert!(
+                    cancelled.removed.is_some(),
+                    "{:?}",
+                    cancelled.persistence_error
+                );
             };
             let (queue_file, _) = v2_queue(&persistence(), target).unwrap();
             let before_join = std::fs::read(&queue_file).unwrap();
@@ -2918,7 +2969,9 @@ fn restarted_turns(restart: Restart) {
             for pass in 0..2 {
                 if replace || pass == 1 {
                     stream.restart().await;
+                    let previous = Arc::downgrade(&shared);
                     drop(shared);
+                    until(|| previous.strong_count() == 0).await;
                     shared = open();
                 }
                 let mailbox = shared.mailbox(target);
@@ -3783,6 +3836,8 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
         (7, None, json!({}), unknown, None),
     ] {
         let call = format!("call-{at}");
+        let why = (at == 2).then_some("3 consecutive actions were blocked.");
+        let told = why.map(|why| format!("Reason: {why}"));
         if let Some((name, kind)) = tool {
             agent
                 .update(
@@ -3794,6 +3849,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
         let sid = agent.session();
         agent.peer.send(json!({"jsonrpc":"2.0","id":at,"method":"session/request_permission",
             "params":{"sessionId":sid,
+                "_meta":{"jetbrains":{"air":{"permission":{"title":"title","description":told}}}},
                 "options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}],
                 "toolCall":{"toolCallId":call,"title":"title","rawInput":input}}})).await;
         until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
@@ -3803,6 +3859,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
             ChoiceRequest::Approval {
                 detail,
                 description,
+                reason,
                 ..
             },
         )) = &current.question
@@ -3810,6 +3867,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
             panic!("missing permission")
         };
         assert_eq!((detail.as_str(), description.as_deref()), (expected, about));
+        assert_eq!(reason.as_deref(), why);
         assert!(current.pick("deny".into(), || {}).is_some());
         let frame = agent.frame().await;
         assert_eq!(frame["id"], at);
@@ -4145,6 +4203,26 @@ async fn unprompted_compaction_ends_silently_and_the_next_input_runs_once() {
 }
 
 #[tokio::test]
+async fn stopped_unprompted_compaction_still_ends_silently() {
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let wire = Wire::default();
+        stream.watch(&wire);
+        stream.agent.update(compaction_started()).await;
+        until(|| !stream.journals().is_empty()).await;
+        while autonomous::stop_for(CHANNEL, "claude").await.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (&mut stream.relay.running).await.unwrap().unwrap();
+        until(|| !autonomous::watched(CHANNEL, stream.execution())).await;
+        let (body, footer, _) = stream.sealed().expect("sealed silently");
+        assert_eq!((body.as_str(), footer.as_str()), ("", ""));
+        assert!(contents(&wire).is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn compaction_reports_done_cancelled_or_failed() {
     let mut failed = compaction_started();
     failed["status"] = json!("failed");
@@ -4218,6 +4296,197 @@ async fn agy_does_not_complete_empty_or_refused_tool_turns() {
         assert_eq!(shown(&journal), (None, footer));
         assert!(to_post.is_empty());
     }
+}
+
+#[tokio::test]
+async fn provider_refusal_notices_and_posted_turn_effects_survive_recovery() {
+    use crate::services::chat::agy_delivery::{
+        LiveReplay, TranscriptSource, finish_recorded, record_custody_scan, recover_custody,
+    };
+
+    const SAFETY: &str = "안전 검토로 답변이 멈췄어요.";
+    let gate = Arc::new(OwnershipGate::default());
+    let wire = Wire::default();
+    let channel = CHANNEL + 10_000_001;
+    let mut refusal_keys = Vec::new();
+    for (index, (dialect, target, reason, lose_receipt)) in [
+        (Dialect::Claude, channel, "refusal", true),
+        (Dialect::Claude, channel, "refusal", false),
+        (Dialect::Claude, channel, "end_turn", false),
+        (Dialect::Claude, channel, "refusal", false),
+        (Dialect::Claude, channel, "no_reply", false),
+        (Dialect::Claude, channel, "refusal", false),
+        (Dialect::Claude, channel, "empty", false),
+        (Dialect::Claude, channel + 1, "refusal", false),
+        (Dialect::Claude, channel, "error", false),
+        (Dialect::Claude, channel, "auth_required", false),
+        (Dialect::Claude, channel, "quota_exceeded", false),
+        (Dialect::Claude, channel, "session_not_found", false),
+        (Dialect::Claude, channel, "other_session_not_found", false),
+        (Dialect::Claude, channel, "invalid_request", false),
+        (Dialect::Claude, channel, "model_not_found", false),
+        (Dialect::Claude, channel, "rate_limit", false),
+        (Dialect::Claude, channel, "cancelled", false),
+        (Dialect::Agy, channel, "refusal", false),
+        (Dialect::Codex, channel, "modelNotFound", false),
+        (Dialect::Codex, channel, "contextWindowExceeded", false),
+        (Dialect::Codex, channel, "cyberPolicy", false),
+        (Dialect::Codex, channel, "responseStreamDisconnected", false),
+        (Dialect::Codex, channel, "rateLimitExceeded", false),
+        (
+            Dialect::Codex,
+            channel,
+            "responseTooManyFailedAttempts",
+            false,
+        ),
+        (Dialect::Codex, channel, "other", false),
+        (Dialect::Codex, channel, "refusal", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        within(async {
+            let mut stream = Stream::with_gate(dialect, target, Path::new("/tmp"), gate.clone()).await;
+            stream.relay.key.id = NonZeroU64::new(19 + index as u64).unwrap();
+            let key = stream.relay.key;
+            let lease = TurnLease {
+                key,
+                revision: NonZeroU64::MIN,
+            };
+            let (dir, header) = stream.source();
+            let root = stream.root.path();
+            let transcript = TranscriptSource {
+                resumed: Vec::new(),
+                typing_bot: None,
+                session_key: format!("{}/fixture", dialect.id()),
+                logical_channel: target,
+                channel_name: None,
+                dispatch_id: None,
+                user_text: "original".into(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                channel_context: true,
+                prompt_context: None,
+                default_usage_profile: false,
+                usage_profile_id: None,
+            };
+            let mut live = LiveReplay::reserve_recorded(
+                root, &gate, stream.epoch, lease, (header.execution_nonce, &[], Some(&transcript)), None,
+            ).unwrap();
+            let cancel = Arc::new(CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string())));
+            let request = stream.relay.request(Some(&cancel));
+            let mut seen = Observation::default();
+            let drive = prompt_recorded(&stream.relay.launch, request, (&gate, stream.epoch), &mut seen);
+            let agent = &mut stream.agent;
+            let (done, ()) = tokio::join!(drive, async {
+                let id = agent.open().await;
+                if reason == "end_turn" {
+                    agent.say("normal answer").await;
+                } else if reason == "no_reply" {
+                    agent.say("NO_REPLY").await;
+                } else if reason == "refusal" && dialect == Dialect::Claude && !lose_receipt {
+                    agent.say("refusal explanation").await;
+                } else if reason == "cancelled" {
+                    cancel_prompt(key, cancel.clone(), "explicit_stop").await;
+                    assert_eq!(agent.frame().await["method"], "session/cancel");
+                }
+                if dialect == Dialect::Codex && reason != "refusal" {
+                    let info = if reason == "responseStreamDisconnected" {
+                        json!({"responseStreamDisconnected":{"httpStatusCode":null}})
+                    } else if reason == "responseTooManyFailedAttempts" {
+                        json!({"responseTooManyFailedAttempts":{"httpStatusCode":429}})
+                    } else {
+                        json!(reason)
+                    };
+                    agent.refuse(id, json!({"code":-32603, "message":"Internal error", "data":{"message":"Codex turn failed.","codexErrorInfo":info}})).await;
+                } else if matches!(reason, "session_not_found" | "other_session_not_found") {
+                    let session = if reason == "session_not_found" { agent.session() } else { THREAD };
+                    agent.refuse(id, json!({"code":-32002, "message":"Resource not found", "data":{"sessionId":session}})).await;
+                } else if matches!(reason, "invalid_request" | "model_not_found" | "rate_limit") {
+                    agent.refuse(id, json!({"code":-32603, "message":"Internal error", "data":{"errorKind":reason}})).await;
+                } else if let Some(code) = match reason {
+                    "error" => Some(-32603),
+                    "auth_required" => Some(-32000),
+                    "quota_exceeded" => Some(-32003),
+                    _ => None,
+                } {
+                    agent.refuse(id, json!({"code":code, "message":reason})).await;
+                } else {
+                    let stop = if matches!(reason, "no_reply" | "empty") { "end_turn" } else { reason };
+                    agent.reply(id, json!({"stopReason":stop})).await;
+                }
+            });
+            done.unwrap();
+            let prompt = snapshot(&stream.relay, key);
+            assert_eq!(prompt.ownership(), (key, header.execution_nonce));
+            live.capture(root, &prompt.output, prompt.terminal.as_ref()).unwrap();
+            let plan = live.seal(&prompt, None, Default::default(), None).unwrap();
+            drop(live);
+            let claude_refusal = reason == "refusal" && dialect == Dialect::Claude;
+            let safety = claude_refusal || reason == "cyberPolicy";
+            let footer = &plan.footer.payload;
+            assert_eq!(footer.matches(SAFETY).count(), usize::from(safety), "{dialect:?} {reason}: {footer}");
+            match (dialect, reason) {
+                (_, "end_turn" | "no_reply" | "empty") => assert_eq!(plan.outcome(), TerminalOutcome::Completed),
+                (_, "cancelled") => assert_eq!(plan.outcome(), TerminalOutcome::Cancelled),
+                _ => assert_eq!(plan.outcome(), TerminalOutcome::Failed),
+            }
+            if matches!(reason, "no_reply" | "empty") {
+                assert_eq!(plan.done_body(), Some("NO_REPLY"));
+                assert!(plan.body.is_empty());
+            }
+            if dialect == Dialect::Agy {
+                assert!(footer.contains("계정 사용량 한도에 도달했어요."), "{footer}");
+            }
+            let detail = match (dialect, reason) {
+                (Dialect::Codex, "modelNotFound") => Some("잠시 모델을 부르지 못했어요."),
+                (Dialect::Codex, "contextWindowExceeded") => Some("이어 온 대화를 모델에 더 보낼 수 없어요."),
+                (Dialect::Codex, "responseStreamDisconnected") => Some("모델 서버에 연결하지 못했어요."),
+                (Dialect::Codex, "other" | "refusal" | "rateLimitExceeded" | "responseTooManyFailedAttempts") | (_, "error") => Some("답을 끝까지 받지 못했어요."),
+                (_, "auth_required") => Some("계정 인증에 실패했어요."),
+                (_, "quota_exceeded" | "rate_limit") => Some("계정 사용량 한도에 도달했어요."),
+                (_, "session_not_found") => Some("이어 온 대화를 모델에 더 보낼 수 없어요."),
+                (_, "other_session_not_found" | "invalid_request") => Some("답을 끝까지 받지 못했어요."),
+                (_, "model_not_found") => Some(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE),
+                _ => None,
+            };
+            if let Some(detail) = detail {
+                assert!(footer.contains(detail), "{dialect:?} {reason}: {footer}");
+            }
+            let before = wire.turn_posts.lock().unwrap().len();
+            let sent = wire.messages.lock().unwrap().len();
+            if lose_receipt {
+                *wire.lose_ack_for.lock().unwrap() = Some(footer.clone());
+                assert!(!finish_recorded(root, &gate, stream.epoch, &plan, &wire, &Delivery, &Settled).await.unwrap());
+                assert_eq!(wire.turn_posts.lock().unwrap().len(), before);
+                gate.lost();
+                gate.acquired();
+            }
+            record_custody_scan(root, [target]);
+            for _ in 0..2 {
+                assert!(recover_custody(root, target, (&dir, &header, None, None), &gate, &wire, &Delivery, &Settled).await.unwrap());
+            }
+            let messages = wire.messages.lock().unwrap();
+            assert!(messages[sent..].iter().all(|post| post.channel == target));
+            assert_eq!(messages[sent..].iter().filter(|post| post.content == *footer).count(), 1);
+            assert_eq!(messages[sent..].iter().map(|post| post.content.matches(SAFETY).count()).sum::<usize>(), usize::from(safety));
+            drop(messages);
+            let reported = wire.turn_posts.lock().unwrap();
+            if claude_refusal {
+                let [(destination, Some(refusal))] = &reported[before..] else {
+                    panic!("one confirmed refusal expected: {:?}", &reported[before..]);
+                };
+                assert_eq!(*destination, target);
+                assert_eq!(refusal, &format!("recorded:{}:{}:{}", key.destination, key.id, key.nonce));
+                assert!(!refusal_keys.contains(refusal));
+                refusal_keys.push(refusal.clone());
+            } else if matches!(reason, "end_turn" | "no_reply" | "empty") {
+                assert_eq!(reported[before..], [(target, None)]);
+            } else {
+                assert_eq!(reported.len(), before);
+            }
+        }).await;
+    }
+    assert_eq!(refusal_keys.len(), 5);
 }
 
 #[tokio::test]

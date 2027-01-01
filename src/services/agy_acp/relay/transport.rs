@@ -56,6 +56,8 @@ enum Request {
     Retire {
         header: Header,
         end: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idle_seconds: Option<u64>,
     },
     Close(Header),
     Intent(Value),
@@ -217,9 +219,19 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
             .await?;
         return write(&mut socket, &Reply::Retiring(admitted)).await;
     }
-    if let Request::Retire { header, end } = first {
+    if let Request::Retire {
+        header,
+        end,
+        idle_seconds,
+    } = first
+    {
+        let limit = idle_seconds
+            .map(Duration::from_secs)
+            .unwrap_or_else(|| crate::config::SessionIdleConfig::default().close_after());
         let admitted = shared
-            .with(move |state| Ok(state.retire_idle(&header, end, std::time::Instant::now())))
+            .with(move |state| {
+                Ok(state.retire_idle(&header, end, std::time::Instant::now(), limit))
+            })
             .await?;
         return write(&mut socket, &Reply::Retiring(admitted)).await;
     }
@@ -461,7 +473,16 @@ pub(crate) async fn fence_steering(
 }
 
 pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
-    retire(dir, Request::Retire { header, end }).await
+    let idle_seconds = Some(crate::config::session_idle().close_after().as_secs());
+    retire(
+        dir,
+        Request::Retire {
+            header,
+            end,
+            idle_seconds,
+        },
+    )
+    .await
 }
 
 pub(crate) async fn check_quiet(dir: &Path, header: Header, end: u64) -> io::Result<bool> {

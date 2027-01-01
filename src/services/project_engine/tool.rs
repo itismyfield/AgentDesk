@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{WHY_LIMIT, end, mark, submit, work};
+use super::{WHY_LIMIT, cloud, end, mark, submit, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
@@ -120,6 +120,14 @@ pub(super) fn pause_restricted(run: &Run, workspace: Option<&WorkspaceConfig>) -
     run.executor.tool().is_some_and(|tool| !safe(tool))
 }
 
+pub async fn node_strained(pool: &PgPool, config: &Config, node: &str) -> Result<bool> {
+    let nodes = list_worker_nodes(pool, config.cluster.lease_ttl_secs)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let matching = |worker: &&Value| worker["instance_id"] == node && worker["status"] == "online";
+    Ok(nodes.iter().find(matching).is_some_and(strained))
+}
+
 impl Runner {
     pub async fn round(
         self: &Arc<Self>,
@@ -130,9 +138,29 @@ impl Runner {
         let mut cancelled = BTreeSet::new();
         let stopped = crate::db::global_stop::current(&self.pool).await?.is_some();
         let callable = runs::callable(&self.pool, &self.node).await?;
-        let unclaimed = callable.iter().any(|(run, _)| run.node_id.is_none());
-        let strained = unclaimed && self.strained(config).await?;
+        let adapters = cloud::adapters(config, &self.node);
         for (run, workspace) in callable {
+            if let Some(name) = run.cloud() {
+                if let Some(driver) = adapters.get(&(workspace.clone(), name.to_owned()))
+                    && (!stopped || run.state != State::Reserved)
+                    && let Some(task) = cloud::claim(
+                        &self.pool,
+                        &self.node,
+                        config,
+                        &workspace,
+                        &run,
+                        driver.clone(),
+                    )
+                    .await?
+                {
+                    let runner = self.clone();
+                    calls.push(tokio::spawn(async move {
+                        task.await;
+                        runner.called.notify_one();
+                    }));
+                }
+                continue;
+            }
             if run.evidence["cancel"] == true {
                 cancelled.insert(run.id);
             }
@@ -154,8 +182,7 @@ impl Runner {
                     tracing::warn!(run = %run.id, %error, "missing project tool not noted");
                 }
             }
-            let held = rests || strained && !ours && run.evidence["cancel"] != true;
-            if stopped || !(ours || here) || halted(&run) || held || !called.insert(lock) {
+            if stopped || !(ours || here) || halted(&run) || rests || !called.insert(lock) {
                 continue;
             }
             let taken = match ours && run.check_after.is_none() {
@@ -174,17 +201,21 @@ impl Runner {
             }));
         }
         self.cancelled.send_replace(cancelled);
+        let mut ids: Vec<_> = adapters
+            .keys()
+            .map(|(_, name)| format!("cloud:{name}"))
+            .collect();
+        ids.push(self.node.clone());
         let next = sqlx::query_scalar(
-            "SELECT MIN(check_after) FROM stage_runs WHERE node_id = $1 AND state <> 'settled'",
+            "SELECT MIN(check_after) FROM stage_runs WHERE node_id = ANY($1) AND state <> 'settled' AND (node_id = $2 OR check_after > clock_timestamp())",
         );
-        Ok((next.bind(&self.node).fetch_one(&self.pool).await?, calls))
-    }
-
-    async fn strained(&self, config: &Config) -> Result<bool> {
-        let nodes = list_worker_nodes(&self.pool, config.cluster.lease_ttl_secs).await;
-        let nodes = nodes.map_err(anyhow::Error::msg)?;
-        let mine = |node: &&Value| node["instance_id"] == self.node && node["status"] == "online";
-        Ok(nodes.iter().find(mine).is_some_and(strained))
+        Ok((
+            next.bind(&ids)
+                .bind(&self.node)
+                .fetch_one(&self.pool)
+                .await?,
+            calls,
+        ))
     }
 
     async fn note_missing(&self, config: &Config, run: &Run, file: Option<PathBuf>) -> Result<()> {

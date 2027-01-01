@@ -1,14 +1,20 @@
 use super::{SharedData, session_transition::SessionTransitionLease};
-use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedRecord};
 use crate::db::dispatched_sessions::termination;
 use crate::domain::ids::ChannelId;
 use crate::services::chat::session_canonical_identity::lookup_hosted;
 use crate::services::{
-    agy_acp::{self, IdleRelay},
+    agy_acp::{
+        self, IdleRelay, Outdated,
+        relay::{Header, output::Segments},
+    },
     session_host::registry,
+    tui_o::store::agy_delivery::survey,
 };
 use sqlx::PgPool;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 async fn clear_specific_idle_recap_card<F>(
     pool: &PgPool,
@@ -183,19 +189,20 @@ pub(super) async fn cleanup_idle_agy(
     node: &str,
     root: &std::path::Path,
 ) {
-    let candidates: Vec<(String, String)> = match sqlx::query_as(
-        "SELECT channel_id, hosted_execution->>'execution_nonce' FROM sessions
+    let candidates: Vec<(String, serde_json::Value, bool)> = match sqlx::query_as(
+        "SELECT channel_id, hosted_execution,
+                COALESCE(last_heartbeat,created_at) <= NOW() - make_interval(secs => $4)
+         FROM sessions
          WHERE provider=$3 AND identity_kind='discord_channel'
            AND channel_id IS NOT NULL AND discord_token_hash=$1 AND instance_id=$2
            AND status IN ('idle','disconnected') AND active_turn_nonce IS NULL
            AND hosted_execution->>'state'='bound' AND hosted_execution->'ownership' IS NULL
-           AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL
-           AND COALESCE(last_heartbeat,created_at) <= NOW() - make_interval(secs => $4)",
+           AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
     )
     .bind(&shared.token_hash)
     .bind(node)
     .bind(dialect.id())
-    .bind(dialect.idle_limit().as_secs_f64())
+    .bind(crate::config::session_idle().close_after().as_secs_f64())
     .fetch_all(pool)
     .await
     {
@@ -205,10 +212,24 @@ pub(super) async fn cleanup_idle_agy(
             return;
         }
     };
-    for (raw_channel, candidate_nonce) in candidates {
+    for (raw_channel, execution, expired) in candidates {
         let Ok(id) = raw_channel.parse::<std::num::NonZeroU64>() else {
             continue;
         };
+        let HostedRecord::Known(candidate) = HostedRecord::decode(Some(&execution)) else {
+            continue;
+        };
+        let mut outdated = agy_acp::outdated_rest(&candidate).await.unwrap_or(None);
+        if let Some(found) = &outdated
+            && !all_posted(root, id.get(), &found.relay)
+                .await
+                .unwrap_or(false)
+        {
+            outdated = None;
+        }
+        if !expired && outdated.is_none() {
+            continue;
+        }
         let channel = ChannelId::from(id);
         let Ok(_transition) = SessionTransitionLease::try_acquire(shared.as_ref(), channel) else {
             continue;
@@ -219,12 +240,36 @@ pub(super) async fn cleanup_idle_agy(
             pool,
             (node, root),
             channel,
-            &candidate_nonce,
+            (&candidate.execution_nonce, outdated),
         );
         if let Err(error) = retire.await {
             tracing::debug!(channel_id = id.get(), %error, "recorded ACP idle execution preserved");
         }
     }
+}
+
+async fn all_posted(
+    root: &Path,
+    channel: u64,
+    (dir, header): &(PathBuf, Header),
+) -> Result<bool, String> {
+    let (dir, header) = (dir.clone(), header.clone());
+    let read = move || {
+        let mut segments = Segments::open(&dir, &header)?;
+        segments.advance(false).map(|()| segments)
+    };
+    let segments = tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    let states = survey(root, channel).map_err(|error| format!("{error:?}"))?;
+    Ok(segments.current.is_none()
+        && segments.closed.iter().all(|segment| {
+            let key = segment.ownership().0;
+            states
+                .iter()
+                .any(|state| state.is_terminal() && state.lease().key == key)
+        }))
 }
 
 pub(super) async fn announce(bot: Arc<poise::serenity_prelude::Http>, channel: ChannelId) -> bool {
@@ -266,10 +311,10 @@ async fn retire_idle_agy(
     pool: &PgPool,
     (node, root): (&str, &std::path::Path),
     channel: ChannelId,
-    candidate_nonce: &str,
+    (candidate_nonce, outdated): (&str, Option<Outdated>),
 ) -> Result<(), String> {
     use crate::db::dispatched_sessions::hosted_execution::{
-        self, HostedCasOutcome, HostedLookup, HostedRecord, HostedState,
+        self, HostedCasOutcome, HostedLookup, HostedState,
     };
     use crate::domain::intake_identity::OwnerIdentity;
 
@@ -293,6 +338,11 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
+    let rest = if outdated.is_some() {
+        Duration::ZERO
+    } else {
+        crate::config::session_idle().close_after()
+    };
     let db = |error: sqlx::Error| error.to_string();
     let mut tx = pool.begin().await.map_err(db)?;
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
@@ -303,7 +353,7 @@ async fn retire_idle_agy(
     if !locked {
         return Ok(());
     }
-    let Some(selector) = idle_agy_selector(&mut tx, row.session_id(), record)
+    let Some(selector) = idle_agy_selector(&mut tx, row.session_id(), record, rest)
         .await
         .map_err(db)?
     else {
@@ -312,12 +362,21 @@ async fn retire_idle_agy(
     if selector
         .as_deref()
         .is_some_and(|id| !dialect.is_session_id(id))
-        || !inputs_idle(shared, channel, Some(dialect.idle_limit())).await
+        || !inputs_idle(shared, channel, Some(rest)).await
     {
         return Ok(());
     }
-    if end_agy_relay(record, selector.is_none()).await? != IdleRelay::Sealed
-        || !inputs_idle(shared, channel, Some(dialect.idle_limit())).await
+    let setup = selector.is_none();
+    if let Some(outdated) = outdated
+        && (!agy_custody_settled(record, setup).await
+            || !agy_acp::leave_outdated(outdated)
+                .await
+                .map_err(|error| error.to_string())?)
+    {
+        return Ok(());
+    }
+    if end_agy_relay(record, setup).await? != IdleRelay::Sealed
+        || !inputs_idle(shared, channel, Some(rest)).await
     {
         return Ok(());
     }
@@ -432,11 +491,8 @@ async fn idle_agy_selector(
     tx: &mut sqlx::PgConnection,
     id: i64,
     record: &HostedExecution,
+    rest: Duration,
 ) -> Result<Option<Option<String>>, sqlx::Error> {
-    let provider = record.owner.provider.as_str();
-    let Some(dialect) = crate::services::agy_acp::dialect::Dialect::named(provider) else {
-        return Ok(None);
-    };
     sqlx::query_scalar::<_, Option<String>>(
         "SELECT raw_provider_session_id FROM sessions
          WHERE id=$1 AND hosted_execution=$2 AND provider=$6
@@ -451,8 +507,8 @@ async fn idle_agy_selector(
     .bind(&record.owner.discord_token_hash)
     .bind(&record.owner.channel_id)
     .bind(&record.owner.owner_node)
-    .bind(provider)
-    .bind(dialect.idle_limit().as_secs_f64())
+    .bind(&record.owner.provider)
+    .bind(rest.as_secs_f64())
     .fetch_optional(tx)
     .await
 }
@@ -460,7 +516,7 @@ async fn idle_agy_selector(
 pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) -> bool {
     use super::agy_delivery::{Plan, custody_for};
     use crate::services::agy_acp::{dialect::Dialect, recorded_steering::active_for};
-    use crate::services::tui_o::store::agy_delivery::survey;
+    use crate::services::tui_o::store::agy_delivery::active;
     let id = channel.get();
     let provider = shared.provider.as_str();
     if Dialect::ALL
@@ -474,7 +530,7 @@ pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) 
         return !custody_for(id, provider);
     }
     crate::config::runtime_root().is_some_and(|root| {
-        survey(&root, id).is_ok_and(|states| states.iter().all(Plan::delivered))
+        active(&root, id).is_ok_and(|states| states.iter().all(Plan::delivered))
     })
 }
 
@@ -519,11 +575,13 @@ pub(super) async fn inputs_idle(
 mod agy_idle_tests {
     use super::*;
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
-        load_hosted_execution_pg, retire_pg, test_support::record,
+        HostedCasOutcome, HostedLookup, HostedLookupKey, HostedState, load_hosted_execution_pg,
+        retire_pg, test_support::record,
     };
     use crate::domain::provider::ProviderKind::Antigravity;
     use crate::services::turn_host::expected_owner;
+
+    const LIMIT: Duration = Duration::from_secs(30 * 60);
 
     #[tokio::test]
     async fn expired_agy_retire_keeps_the_selector_and_rejects_a_successor_pg() {
@@ -569,7 +627,9 @@ mod agy_idle_tests {
         let seen = lookup().await;
         let mut tx = pool.begin().await.unwrap();
         assert_eq!(
-            idle_agy_selector(&mut tx, id, &current).await.unwrap(),
+            idle_agy_selector(&mut tx, id, &current, LIMIT)
+                .await
+                .unwrap(),
             None
         );
         tx.rollback().await.unwrap();
@@ -583,13 +643,18 @@ mod agy_idle_tests {
             .execute(&mut *tx)
             .await
             .unwrap();
-        assert_eq!(idle_agy_selector(&mut tx, id, &next).await.unwrap(), None);
+        assert_eq!(
+            idle_agy_selector(&mut tx, id, &next, LIMIT).await.unwrap(),
+            None
+        );
         assert_eq!(status().fetch_one(&mut *tx).await.unwrap(), "idle");
         tx.rollback().await.unwrap();
         let seen_next = lookup().await;
         let mut tx = pool.begin().await.unwrap();
         assert_eq!(
-            idle_agy_selector(&mut tx, id, &current).await.unwrap(),
+            idle_agy_selector(&mut tx, id, &current, LIMIT)
+                .await
+                .unwrap(),
             None
         );
         assert_eq!(
@@ -598,7 +663,7 @@ mod agy_idle_tests {
         );
         assert_eq!(status().fetch_one(&mut *tx).await.unwrap(), "idle");
         assert_eq!(
-            idle_agy_selector(&mut tx, id, &next).await.unwrap(),
+            idle_agy_selector(&mut tx, id, &next, LIMIT).await.unwrap(),
             Some(Some(session.to_owned()))
         );
         assert_eq!(

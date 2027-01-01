@@ -8,9 +8,9 @@ use futures::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::tool::{Runner, TOOL_MISSING, pause_restricted};
+use super::tool::{Runner, pause_restricted};
 use super::triage::Held;
-use super::{ACTOR, Engine, agent, cancel, decision, end};
+use super::{ACTOR, Engine, agent, cancel, decision, end, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::events::record;
 use crate::db::projects::runs::{self, Open, Seat};
@@ -140,11 +140,21 @@ struct Slots {
 
 impl Slots {
     fn on(&mut self, node: &str) -> &mut usize {
-        self.left.entry(node.to_owned()).or_insert(self.each)
+        let initial = if node.starts_with("cloud:") {
+            0
+        } else {
+            self.each
+        };
+        self.left.entry(node.to_owned()).or_insert(initial)
     }
 
     fn free(&self, node: &str) -> usize {
-        self.left.get(node).copied().unwrap_or(self.each)
+        let initial = if node.starts_with("cloud:") {
+            0
+        } else {
+            self.each
+        };
+        self.left.get(node).copied().unwrap_or(initial)
     }
 
     fn startable(&self, node: &str) -> usize {
@@ -270,6 +280,9 @@ impl Room {
     }
 
     fn parked(&self, run: &Run) -> bool {
+        if run.cloud().is_some() && run.state != State::Reserved {
+            return false;
+        }
         self.resting.contains(&run.id)
             || run.waiting_resource().is_some()
             || self.capped.contains(&run.id)
@@ -325,25 +338,12 @@ impl Room {
         self.online.iter().filter(listed)
     }
 
-    fn held_by_load(&self, config: &Config, open: &Open, run: &Run, homes: &[String]) -> bool {
-        if run.state != State::Reserved || run.node_id.is_some() {
-            return false;
-        }
-        let strained = |node: &String| self.strained.contains(node);
-        if run.agent().is_some() {
-            return self.slots.roomiest(homes).is_none() && homes.iter().any(strained);
-        }
-        let Some(workspace) = open.workspace() else {
-            return false;
-        };
-        let restricted = pause_restricted(run, Some(workspace));
-        let paused = &config.projects.paused_build_nodes;
-        let mut able = self
-            .eligible(workspace)
-            .filter(|node| !(restricted && paused.contains(*node)))
-            .filter(|node| !run.evidence[TOOL_MISSING][node.as_str()].is_string())
-            .peekable();
-        able.peek().is_some() && able.all(strained)
+    fn held_by_load(&self, run: &Run, homes: &[String]) -> bool {
+        run.state == State::Reserved
+            && run.node_id.is_none()
+            && run.agent().is_some()
+            && self.slots.roomiest(homes).is_none()
+            && homes.iter().any(|node| self.strained.contains(node))
     }
 
     fn add(&mut self, config: &Config, open: &Open, reserved: impl IntoIterator<Item = Run>) {
@@ -354,7 +354,7 @@ impl Room {
             self.reviews += usize::from(reviewing(&run));
             if run.agent().is_some() && !assigned(&run) {
                 let homes = self.homes(open, &run);
-                let homes = homes.unwrap_or_else(|_| self.hosts(open));
+                let homes = homes.unwrap_or_else(|_| self.physical_hosts(open));
                 self.homes.insert(run.id, homes);
             }
             self.open.push(run);
@@ -396,6 +396,12 @@ impl Room {
     fn spare(&self, config: &Config, planned: bool) -> Slots {
         let mut slots = Slots {
             each: config.projects.max_agent_runs as usize,
+            left: config
+                .workspaces
+                .values()
+                .flat_map(|workspace| workspace.clouds.iter())
+                .map(|(name, cloud)| (format!("cloud:{name}"), cloud.seats as usize))
+                .collect(),
             strained: self.strained.clone(),
             ..Slots::default()
         };
@@ -425,28 +431,58 @@ impl Room {
         slots
     }
 
-    fn hosts(&self, open: &Open) -> Vec<String> {
+    fn physical_hosts(&self, open: &Open) -> Vec<String> {
         let listed = open.workspace().map_or(&[][..], |by| &by.nodes);
         if listed.is_empty() {
-            return vec![self.leader.clone()];
+            return (!self.leader.starts_with("cloud:"))
+                .then(|| self.leader.clone())
+                .into_iter()
+                .collect();
         }
-        let online = listed.iter().filter(|node| self.online.contains(*node));
+        let online = listed
+            .iter()
+            .filter(|node| !node.starts_with("cloud:") && self.online.contains(*node));
         let online: Vec<_> = online.cloned().collect();
         if online.is_empty() {
-            listed.to_vec()
+            listed
+                .iter()
+                .filter(|node| !node.starts_with("cloud:"))
+                .cloned()
+                .collect()
         } else {
             online
         }
     }
 
+    fn hosts(&self, open: &Open) -> Vec<String> {
+        let mut hosts = self.physical_hosts(open);
+        if let Some(workspace) = open.workspace() {
+            hosts.extend(workspace.clouds.keys().map(|name| format!("cloud:{name}")));
+        }
+        hosts
+    }
+
+    fn available(&self, node: &str) -> bool {
+        node.starts_with("cloud:") || self.online.contains(node)
+    }
+
     fn homes(&self, open: &Open, run: &Run) -> Result<Vec<String>, W> {
         let listed = open.workspace().map_or(0, |by| by.nodes.len());
-        let Some(by) = run.agent().filter(|_| listed > 1) else {
-            return Ok(self.hosts(open));
+        let clouds = open.workspace().is_some_and(|by| !by.clouds.is_empty());
+        let Some(by) = run.agent().filter(|_| listed > 1 || clouds) else {
+            return Ok(self.physical_hosts(open));
         };
         let stage = open.case.definition.stage(&run.stage_id);
+        let work = run.kind == Kind::Work && run.evidence["cancel"] != true;
         let makes = run.kind == Kind::Work && stage.is_some_and(|stage| stage.judges().is_none());
-        Ok(self.login(open, by, makes)?.0)
+        let stage = stage.filter(|_| work);
+        let homes = self
+            .login(open, by, makes, stage, Some(run))
+            .map(|(homes, _)| homes);
+        if listed <= 1 && !clouds {
+            return Ok(self.physical_hosts(open));
+        }
+        homes
     }
 
     fn settle(&mut self, run: Uuid, node: Option<String>) {
@@ -477,7 +513,8 @@ impl Room {
         if asked.is_none() && judged.is_some_and(|key| !self.trusted.contains(&key)) {
             return Err(W::JudgeNotEvaluated);
         }
-        let (homes, _) = self.login(open, by, makes)?;
+        let cloud_stage = Some(stage).filter(|stage| stage.role() == Some(role));
+        let (homes, _) = self.login(open, by, makes, cloud_stage, None)?;
         self.provider(&by.provider, Some((code, makes)))?;
         if self.spare(config, true).roomiest(&homes).is_none() {
             let strained = homes.iter().any(|node| self.strained.contains(node));
@@ -491,7 +528,14 @@ impl Room {
         Ok(taken.filter(|run| run.agent() == Some(by)).count())
     }
 
-    fn login(&self, open: &Open, by: &Candidate, makes: bool) -> Result<(Vec<String>, bool), W> {
+    fn login(
+        &self,
+        open: &Open,
+        by: &Candidate,
+        makes: bool,
+        stage: Option<&Stage>,
+        run: Option<&Run>,
+    ) -> Result<(Vec<String>, bool), W> {
         let (agent, provider) = by.subject();
         let profiles = self
             .routes
@@ -500,7 +544,71 @@ impl Room {
             .as_ref()
             .map_err(|why| *why)?;
         let (mut ready, mut known, mut refused) = (Vec::new(), false, W::NoCandidate);
+        let board = stage
+            .filter(|_| run.is_none() && open.workspace().is_some_and(|by| !by.clouds.is_empty()))
+            .map(|_| open.case.board());
+        let prospect = (|| {
+            let stage = stage?;
+            let (digest, input) = board.as_ref()?.single_input(&stage.id)?;
+            let attempt = open
+                .case
+                .runs
+                .iter()
+                .filter(|old| old.at(&stage.id, ""))
+                .map(|old| old.attempt)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            Some(Run {
+                item_uid: open.item.uid,
+                pipeline_revision_id: open.case.revision_id,
+                control_epoch: open.case.control_epoch,
+                stage_id: stage.id.clone(),
+                kind: Kind::Work,
+                input_digest: digest.to_owned(),
+                input: input.clone(),
+                executor: Executor::Agent(by.clone()),
+                attempt,
+                ..Run::default()
+            })
+        })();
+        let run = run.or(prospect.as_ref());
+        let digest = run.map(|run| run.input_digest.as_str());
         for node in self.hosts(open) {
+            if let Some(name) = node.strip_prefix("cloud:") {
+                let Some((stage, digest)) = stage.zip(digest) else {
+                    continue;
+                };
+                let Some(cloud) = open
+                    .workspace()
+                    .and_then(|workspace| workspace.clouds.get(name))
+                else {
+                    continue;
+                };
+                let errored = open.case.runs.iter().any(|past| {
+                    past.stage_id == stage.id
+                        && past.input_digest == digest
+                        && (past.ended(Outcome::Errored) && past.node_id.as_ref() == Some(&node)
+                            || past.evidence["cloud_avoid"]
+                                .as_array()
+                                .is_some_and(|nodes| {
+                                    nodes.iter().any(|by| by.as_str() == Some(node.as_str()))
+                                }))
+                });
+                let avoided = run.is_some_and(|run| {
+                    run.evidence["cloud_avoid"].as_array().is_some_and(|nodes| {
+                        nodes.iter().any(|by| by.as_str() == Some(node.as_str()))
+                    })
+                });
+                if !errored
+                    && !avoided
+                    && work::cloud_request(open, stage, by, cloud, run).is_some()
+                {
+                    ready.push(node);
+                    known = true;
+                }
+                continue;
+            }
             match self.login_on(&node, provider, profiles.as_deref(), makes) {
                 Ok(checked) => {
                     known |= checked;
@@ -508,6 +616,9 @@ impl Room {
                 }
                 Err(why) => refused = refused.min(why),
             }
+        }
+        if ready.iter().any(|node| node.starts_with("cloud:")) {
+            ready.retain(|node| self.available(node));
         }
         if ready.is_empty() {
             Err(refused)
@@ -582,7 +693,10 @@ impl Engine {
                 }) else {
                     return Ok(());
                 };
-                if run.node_id.as_ref() != Some(&self.node) || !worker_handles(run) {
+                if run.cloud().is_some()
+                    || run.node_id.as_ref() != Some(&self.node)
+                    || !worker_handles(run)
+                {
                     return Ok(());
                 }
                 if let Some(by) = run.agent() {
@@ -677,6 +791,7 @@ impl Engine {
                     if let Err(error) = tended.map_err(Error::from).flatten() {
                         tracing::warn!(run = %run.id, %error, "project run not advanced");
                         if run.agent().is_some()
+                            && run.cloud().is_none()
                             && agent::overdue(open, run)
                             && let Err(error) = self
                                 .stalled(config, run, "재호출 조건을 확인하지 못했어요")
@@ -772,6 +887,14 @@ impl Engine {
         let ttl = config.cluster.lease_ttl_secs;
         let nodes = list_worker_nodes(&self.pool, ttl).await;
         let nodes = nodes.map_err(Error::msg)?;
+        let nodes: Vec<_> = nodes
+            .into_iter()
+            .filter(|node| {
+                node["instance_id"]
+                    .as_str()
+                    .is_some_and(|id| !id.starts_with("cloud:"))
+            })
+            .collect();
         let of = |status: &str| {
             nodes
                 .iter()
@@ -783,7 +906,10 @@ impl Engine {
         let online = if config.cluster.enabled {
             of("online")
         } else {
-            BTreeSet::from([self.node.clone()])
+            (!self.node.starts_with("cloud:"))
+                .then(|| self.node.clone())
+                .into_iter()
+                .collect()
         };
         Ok((of("offline"), online, nodes))
     }
@@ -819,7 +945,7 @@ impl Engine {
         };
         for open in opened {
             if open.project.live() || open.item.eval.is_some() {
-                for by in open.case.definition.roles.values().flatten() {
+                for by in open.case.definition.candidates() {
                     let (agent, provider) = by.subject();
                     let key = (agent.to_owned(), provider.to_owned());
                     if let std::collections::btree_map::Entry::Vacant(route) =
@@ -916,14 +1042,22 @@ impl Engine {
                 }
             }
             let pipeline = &open.case.definition;
-            for (role, candidates) in &pipeline.roles {
-                let makes = pipeline
-                    .stages
-                    .iter()
-                    .any(|stage| stage.role() == Some(role.as_str()) && stage.judges().is_none());
+            let stages = &pipeline.stages;
+            let shared = pipeline.roles.iter().map(|(role, listed)| {
+                let makes = stages.iter().any(|stage| {
+                    stage.role() == Some(role.as_str())
+                        && stage.candidates().is_none()
+                        && stage.judges().is_none()
+                });
+                (makes, listed.as_slice())
+            });
+            let own = stages
+                .iter()
+                .filter_map(|stage| Some((stage.judges().is_none(), stage.candidates()?)));
+            for (makes, candidates) in shared.chain(own) {
                 for by in candidates {
                     let key = (&open.project.id, &by.provider);
-                    let missing = match room.login(open, by, makes) {
+                    let missing = match room.login(open, by, makes, None, None) {
                         Err(W::ProviderLogin) => Some(by),
                         Ok((_, true)) | Err(W::ProviderLimited) => None,
                         _ => continue,
@@ -978,6 +1112,9 @@ impl Engine {
         if stopped && run.evidence["cancel"].is_null() {
             return cancel(&self.pool, config, run).await;
         }
+        if run.cloud().is_some() {
+            return self.tend_cloud(config, open, run, room).await;
+        }
         let worker = run
             .node_id
             .as_deref()
@@ -986,9 +1123,9 @@ impl Engine {
         let homes = if run.state == State::Reserved && run.agent().is_some() {
             room.homes(open, run)
         } else {
-            Ok(room.hosts(open))
+            Ok(room.physical_hosts(open))
         };
-        let ready = |nodes: &[String]| nodes.iter().any(|node| room.online.contains(node));
+        let ready = |nodes: &[String]| nodes.iter().any(|node| room.available(node));
         if run.state == State::Reserved
             && let Some(node) = worker
             && (!room.online.contains(node) || !cancelling && room.strained.contains(node))
@@ -998,9 +1135,12 @@ impl Engine {
             let next = room.slots.roomiest(homes).cloned();
             let dir = next.as_deref().map(|node| agent::worktree_dir(open, node));
             let mut moved = false;
-            super::mark(&self.pool, config, run, |r, _| {
+            super::mark(&self.pool, config, run, |r, now| {
                 if r.state == State::Reserved && r.node_id == run.node_id {
                     r.node_id.clone_from(&next);
+                    if r.cloud().is_some() {
+                        r.evidence["cloud_assigned_at"] = json!(now);
+                    }
                     if let Some(fields) = r.evidence.as_object_mut() {
                         for field in [
                             "error",
@@ -1078,7 +1218,7 @@ impl Engine {
         let held = Held {
             full,
             resting: room.resting.contains(&run.id),
-            strained: !cancelling && room.held_by_load(config, open, run, &homes),
+            strained: !cancelling && room.held_by_load(run, &homes),
         };
         if self.watch(config, open, run, offline, &held).await? || held.strained {
             return Ok(());
@@ -1105,15 +1245,23 @@ impl Engine {
             let Some(workspace) = open.workspace() else {
                 return Ok(());
             };
-            if !workspace.nodes.is_empty() {
-                let node = room.slots.roomiest(&homes);
-                if let Some(node) = node.filter(|node| !full && room.online.contains(*node)) {
+            let node = room.slots.roomiest(&homes);
+            let cloud = node.is_some_and(|node| node.starts_with("cloud:"));
+            if cloud || !workspace.nodes.is_empty() {
+                if let Some(node) = node.filter(|node| !full && room.available(node)) {
                     let dir = agent::worktree_dir(open, node);
                     let mut placed = false;
-                    super::mark(&self.pool, config, run, |r, _| {
+                    super::mark(&self.pool, config, run, |r, now| {
                         if r.state == State::Reserved && r.node_id.is_none() {
                             r.node_id = Some(node.clone());
                             r.evidence["worktree_dir"] = json!(dir);
+                            if r.cloud().is_some() {
+                                r.evidence["cloud_assigned_at"] = json!(now);
+                                if let Some(fields) = r.evidence.as_object_mut() {
+                                    fields.remove("node_offline");
+                                    fields.remove("waiting_node");
+                                }
+                            }
                             placed = true;
                         }
                     })
@@ -1124,6 +1272,9 @@ impl Engine {
                 }
                 return Ok(());
             }
+            if !workspace.clouds.is_empty() && !homes.contains(&room.leader) {
+                return Ok(());
+            }
         }
         let danger = room.danger;
         let node = worker.unwrap_or(&room.leader);
@@ -1131,6 +1282,48 @@ impl Engine {
         let slots = room.slots.on(node);
         self.tend_thread(config, open, run, by, (slots, danger, strained))
             .await
+    }
+
+    async fn tend_cloud(
+        &self,
+        config: &Config,
+        open: &Open,
+        run: &Run,
+        room: &mut Room,
+    ) -> Result<()> {
+        if run.state != State::Reserved || run.evidence["cancel"] == true {
+            return self.watch_cloud(config, open, run).await;
+        }
+        let Some(node) = run.node_id.as_ref() else {
+            return Ok(());
+        };
+        let allowed = room
+            .homes(open, run)
+            .is_ok_and(|homes| homes.contains(node));
+        let assigned_at = run.evidence["cloud_assigned_at"]
+            .as_str()
+            .and_then(|at| at.parse::<DateTime<Utc>>().ok())
+            .unwrap_or(run.reserved_at);
+        let idle = open.case.now >= assigned_at + chrono::Duration::minutes(super::IDLE_MINUTES);
+        if !allowed || idle {
+            let mut moved = false;
+            super::mark(&self.pool, config, run, |current, _| {
+                if current.state != State::Reserved || current.node_id != run.node_id {
+                    return;
+                }
+                moved = current.release_cloud_before_start(if idle {
+                    "클라우드 실행을 시작할 컴퓨터가 없어 다시 배정합니다."
+                } else {
+                    "클라우드 실행 조건이 바뀌어 다시 배정합니다."
+                });
+            })
+            .await?;
+            if moved {
+                room.settle(run.id, None);
+            }
+            return Ok(());
+        }
+        Ok(())
     }
 
     async fn plan(
@@ -1249,7 +1442,25 @@ impl Engine {
         }
         let requests = Mutex::new(BTreeSet::new());
         let spare = room.spare(config, true);
-        let hosts = room.hosts(open);
+        let mut hosts = room.physical_hosts(open);
+        if open.workspace().is_some_and(|by| !by.clouds.is_empty()) {
+            for stage in &open.case.definition.stages {
+                let Some(role) = stage.role() else { continue };
+                let Some(candidates) = open.case.definition.roles.get(role) else {
+                    continue;
+                };
+                let makes = stage.judges().is_none();
+                for candidate in candidates {
+                    if let Ok((ready, _)) = room.login(open, candidate, makes, Some(stage), None) {
+                        for node in ready.into_iter().filter(|node| node.starts_with("cloud:")) {
+                            if !hosts.contains(&node) {
+                                hosts.push(node);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let remaining = hosts.iter().map(|node| spare.startable(node)).sum();
         let pick = |request| {
             let mut asks = requests.lock().map_err(|_| W::Seat)?;
@@ -1268,8 +1479,33 @@ impl Engine {
         if requests.is_empty() {
             active
         } else {
+            let mut homes = room.physical_hosts(open);
+            if open.workspace().is_some_and(|by| !by.clouds.is_empty()) {
+                for request in &requests {
+                    let Some(stage) = open.case.definition.stage(&request.stage) else {
+                        continue;
+                    };
+                    let Some(role) = stage.role() else { continue };
+                    let Some(candidates) = open.case.definition.roles.get(role) else {
+                        continue;
+                    };
+                    let makes = stage.judges().is_none();
+                    for candidate in candidates {
+                        if let Ok((ready, _)) =
+                            room.login(open, candidate, makes, Some(stage), None)
+                        {
+                            for node in ready.into_iter().filter(|node| node.starts_with("cloud:"))
+                            {
+                                if !homes.contains(&node) {
+                                    homes.push(node);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             room.picking.insert(open.item.uid, requests.len());
-            room.homes.insert(open.item.uid, hosts);
+            room.homes.insert(open.item.uid, homes);
             pending.push((open, requests));
             true
         }

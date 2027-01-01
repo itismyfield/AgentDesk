@@ -6,7 +6,7 @@ use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
 use crate::domain::token_usage::TurnTokenUsage;
 
-const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
+pub const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
 
 #[path = "session_transcripts/event.rs"]
 mod event;
@@ -968,6 +968,83 @@ mod tests {
         assert_eq!(body, "next body");
         assert_eq!(events, serde_json::to_value(next_events)?);
         assert!(context);
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn part_of_a_word_finds_every_known_agents_turn_newest_first_pg() -> Result<()> {
+        use crate::services::transcript_view::{
+            TranscriptSearch, search_transcripts_pg, transcript_search_deadline,
+        };
+        use clear_fence_pg_tests::{create_pool, entry};
+
+        let (db, pool) = create_pool().await;
+        sqlx::query("INSERT INTO agents (id, name) VALUES ('ada', 'Ada'), ('bob', 'Bob')")
+            .execute(&pool)
+            .await?;
+        for (turn, agent, answer) in [
+            ("older", Some("ada"), "내일 세 시로 예약했어요"),
+            ("other-word", Some("ada"), "내일 약속했어요"),
+            ("newer", Some("bob"), "회의실도 예약했어요"),
+            ("ownerless", None, "누군가 예약했어요"),
+        ] {
+            let mut row = entry(turn, "41", 0);
+            row.turn_started_at_millis = None;
+            row.session_key = None;
+            row.agent_id = agent;
+            row.user_message = "부탁해";
+            row.assistant_message = answer;
+            assert!(persist_turn_db(Some(&pool), row).await?);
+        }
+        let search = || {
+            search_transcripts_pg(
+                &pool,
+                TranscriptSearch {
+                    q: "예약",
+                    agent_id: None,
+                    from: None,
+                    until: None,
+                    before: None,
+                    limit: 10,
+                    deadline: transcript_search_deadline(),
+                },
+                None,
+            )
+        };
+        let page = search().await?;
+        let found: Vec<_> = page
+            .results
+            .iter()
+            .map(|hit| (hit.agent_id.as_str(), hit.turn_id.as_str()))
+            .collect();
+        assert_eq!(found, [("bob", "newer"), ("ada", "older")]);
+        assert!(page.results[0].sentence.contains("예약했어요"));
+        assert_eq!(page.next_before, None);
+
+        let mut blocker = pool.begin().await?;
+        sqlx::query("LOCK TABLE session_transcripts IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await?;
+        let stopped = search().await?;
+        assert!(stopped.results.is_empty());
+        assert!(stopped.next_before.is_some());
+        blocker.rollback().await?;
+
+        sqlx::raw_sql(
+            "UPDATE session_transcripts SET created_at = NOW() - INTERVAL '3 hours'
+              WHERE turn_id = 'older';
+             ALTER VIEW transcript_records RENAME TO quick_records;
+             CREATE VIEW transcript_records AS SELECT * FROM quick_records
+              WHERE created_at > NOW() - INTERVAL '2 hours' OR pg_sleep(5)::text = ''",
+        )
+        .execute(&pool)
+        .await?;
+        let narrowed = search().await?;
+        assert_eq!(narrowed.results.len(), 1);
+        assert_eq!(narrowed.results[0].turn_id, "newer");
+        assert!(narrowed.next_before.is_some());
         pool.close().await;
         db.drop().await;
         Ok(())

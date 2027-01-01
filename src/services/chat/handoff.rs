@@ -42,7 +42,7 @@ pub struct AgentHandoffError {
 }
 
 impl AgentHandoffError {
-    fn bad_request(message: impl Into<String>) -> Self {
+    pub fn bad_request(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             body: json!({"error": message.into()}),

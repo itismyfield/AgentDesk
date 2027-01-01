@@ -29,7 +29,7 @@ use super::questions::Refused;
 use super::questions::accept::{
     Access, Ask, ClosedThread, NotAllowed, Place, Reply, WRITTEN_UNITS, place,
 };
-use super::questions::deliver::{Delivery, MOVED, RETRY, deliver};
+use super::questions::deliver::{Delivery, EXPIRED, MOVED, RETRY, deliver};
 use super::questions::prompt::{
     ATTACHMENT_FAILED, Answer, INCOMPLETE, Prompt, describe, permission_prompt, permission_window,
     tool_permission, tool_question,
@@ -574,14 +574,14 @@ impl Worker {
             }
             let asks = card.live_question().is_some();
             let missing = match card.hook() {
-                Some(id) if asks => gone(id) && !hook_server::permission_stopped(id),
+                Some(id) if asks => gone(id) && hook_server::permission_end(id).is_none(),
                 Some(id) => old && gone(id),
                 None => {
                     old && (seen.is_none()
                         || (card.recorded() || card.prompt.missing_start) && window.is_none())
                 }
             };
-            if missing {
+            if missing && card.hook().and_then(hook_server::permission_end) != Some("expired") {
                 let lost = self.lost.get_or_insert_with(Instant::now).elapsed();
                 if let Some(left) = SEEN_AGAIN_WITHIN.checked_sub(lost) {
                     self.nonce = Some(card.nonce.clone());
@@ -811,6 +811,9 @@ impl Worker {
             row.change(&self.pool, |card| {
                 (card.boot, card.opened) = (self.boot, window.opened);
                 card.prompt = prompt;
+                if notice {
+                    card.tool_permission = tool_permission(window);
+                }
                 if card.deadline.is_none() {
                     card.start_deadline();
                 }
@@ -842,6 +845,7 @@ impl Worker {
             notified: owner.filter(|_| tool_permission(&window)),
             deadline: None,
             tool_question: tool_question(&window, &prompt),
+            tool_permission: tool_permission(&window),
             home: Some(Home {
                 parent: server.parent,
                 agent: server.agent,
@@ -937,15 +941,19 @@ impl Worker {
                 let ours = row.card.boot == self.boot;
                 let recorded = row.card.recorded();
                 let seen = ours && CHOICE_WINDOWS.borrow().active.contains_key(&self.channel);
+                let expired =
+                    row.card.hook().and_then(hook_server::permission_end) == Some("expired");
                 let why = match (ours, recorded || seen, row.card.state) {
                     _ if row.card.prompt.missing_start => "시작 대기가 끝났어요.",
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
                     (.., State::Sending) => DELIVERY_UNKNOWN,
                     _ if self.provider == ProviderKind::Codex
-                        && row.card.hook().is_some_and(hook_server::permission_stopped) =>
+                        && row.card.hook().and_then(hook_server::permission_end)
+                            == Some("stopped") =>
                     {
                         CODEX_UNANSWERED
                     }
+                    _ if expired => EXPIRED,
                     _ if row.card.hook().is_some() => {
                         self.shared
                             .permission_hook_end(self.channel.into(), &row.card.nonce)
@@ -965,6 +973,7 @@ impl Worker {
                     && (row.card.hook().is_some() || recorded || !seen);
                 let ended = match row.card.state {
                     State::Sending => Ended::Unknown,
+                    _ if expired => Ended::ByAi,
                     _ => Ended::Withdrawn,
                 };
                 let result = (why.to_owned(), ended);
@@ -980,6 +989,7 @@ impl Worker {
                 let prompt = prompt.clone();
                 row.change(&self.pool, |card| {
                     card.tool_question = tool_question(window, &prompt);
+                    card.tool_permission = tool_permission(window);
                     (card.prompt, card.result) = (prompt, None);
                     card.revision += 1;
                 })
@@ -1282,6 +1292,7 @@ pub(super) mod tests {
             prompt: describe(&window, false).unwrap(),
             home: None,
             tool_question: true,
+            tool_permission: false,
             answer_request: None,
             answered_by: None,
             ended: None,

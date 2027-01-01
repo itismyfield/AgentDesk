@@ -1,4 +1,4 @@
-use super::driver::{CARDS, Desktop, Target};
+use super::driver::{CARDS, Desktop, Target, release_terminal};
 use super::error::HandoffError::{self, Unavailable};
 use crate::db::postgres::shared_config;
 use crate::domain::bot_role::UtilityBotRole;
@@ -16,11 +16,11 @@ use poise::serenity_prelude::{
     Builder, CreateActionRow, CreateAllowedMentions, CreateAttachment, CreateButton, CreateEmbed,
     CreateEmbedFooter, EditMessage, Http,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 type AppState = crate::app_state::AppState<HealthRegistry>;
@@ -31,6 +31,7 @@ pub(super) struct Request {
     pub task: String,
     pub reason: String,
     pub no_thumbnail: bool,
+    pub terminal: Option<PathBuf>,
 }
 
 pub(super) struct Card {
@@ -100,9 +101,14 @@ impl Request {
         let address = format!("{channel}-{message}");
         let path = dir.join(remote.map_or(address.as_str(), |(hash, _)| hash));
         let persisted = || {
-            if let Some((_, target)) = remote {
+            let saved = match (remote, &self.terminal) {
+                (Some((_, target)), _) => Some(json!(target)),
+                (None, Some(terminal)) => Some(json!({"terminal":terminal})),
+                (None, None) => None,
+            };
+            if let Some(saved) = saved {
                 writeln!(marker, "{role} {address}").ok()?;
-                serde_json::to_writer(&mut marker, target).ok()?;
+                serde_json::to_writer(&mut marker, &saved).ok()?;
             }
             marker.persist_noclobber(&path).ok()
         };
@@ -190,10 +196,10 @@ impl Card {
     }
 
     async fn recover(state: &AppState, path: PathBuf, s: &Desktop) -> Option<Self> {
-        let remote = fs::read_to_string(&path).ok()?;
+        let receipt = fs::read_to_string(&path).ok()?;
         let name = path.file_name()?.to_str()?;
         let native = (UtilityBotRole::Notify.alias(), name);
-        let (role, address) = remote
+        let (role, address) = receipt
             .lines()
             .next()
             .and_then(|line| line.split_once(' '))
@@ -204,7 +210,7 @@ impl Card {
         let lock = File::options().read(true).write(true).open(&path).ok()?;
         lock.try_lock().ok()?;
         let author = bot(state, role, channel).await;
-        if !remote.is_empty() {
+        if name.len() == 64 {
             let pool = state.pg_pool_ref()?;
             let key = format!("{name}:{address}");
             let device = shared_config::Setting("handoff_device", &key);
@@ -226,6 +232,11 @@ impl Card {
                 let _ = shared_config::delete_settings(pool, &["handoff_device"], &key).await;
             }
             let _ = s.restore(Some(name)).await;
+        }
+        let saved = receipt.split_once('\n').map(|(_, saved)| saved);
+        let saved: Option<Value> = saved.and_then(|saved| serde_json::from_str(saved).ok());
+        if let Some(terminal) = saved.as_ref().and_then(|saved| saved["terminal"].as_str()) {
+            release_terminal(Path::new(terminal), true);
         }
         Some(Self {
             http: author?,

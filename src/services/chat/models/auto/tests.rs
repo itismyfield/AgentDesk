@@ -310,32 +310,61 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
 #[test]
 fn auto_picks_company_by_weekly_lead_and_model_by_difficulty() {
     use ProviderKind::{Antigravity, Claude, Codex};
-    for (leads, usual, expected) in [
+    let mut wrong = Vec::new();
+    for (level, leads, usual, expected) in [
         (
+            "중",
             [Some(10.0), Some(30.0), Some(20.0)],
             Claude,
             (Codex, "most"),
         ),
         (
+            "중",
             [Some(26.0), Some(30.0), Some(20.0)],
             Claude,
             (Claude, "usual"),
         ),
         (
+            "중",
             [Some(-40.0), Some(-20.0), None],
             Antigravity,
             (Codex, "most"),
         ),
-        ([None, None, None], Codex, (Codex, "unknown")),
+        ("중", [None, None, None], Codex, (Codex, "unknown")),
+        (
+            "극상",
+            [Some(-39.5), Some(-24.5), None],
+            Codex,
+            (Claude, "hardest"),
+        ),
+        (
+            "극상",
+            [Some(12.0), Some(9.0), None],
+            Codex,
+            (Claude, "hardest"),
+        ),
+        ("극상", [None, None, None], Codex, (Claude, "hardest")),
+        (
+            "상",
+            [Some(-39.5), Some(-24.5), None],
+            Codex,
+            (Codex, "most"),
+        ),
     ] {
         let leads: Vec<_> = [Claude, Codex, Antigravity]
             .into_iter()
             .zip(leads)
             .collect();
-        let (at, basis) = company(&leads, &usual);
-        assert_eq!((leads[at].0.clone(), basis), expected, "{leads:?}");
+        let (at, basis) = company(&leads, &usual, level);
+        let got = (leads[at].0.clone(), basis);
+        if got != expected {
+            wrong.push((level, leads, got, expected));
+        }
     }
-    assert_eq!(company(&[(Codex, None)], &Claude), (0, "only"));
+    let without_claude = [(Codex, Some(-24.5)), (Antigravity, Some(-10.0))];
+    assert_eq!(company(&without_claude, &Codex, "극상"), (1, "most"));
+    assert_eq!(company(&[(Codex, None)], &Claude, "극상"), (0, "only"));
+    assert!(wrong.is_empty(), "{wrong:#?}");
 
     let offer = |provider: &ProviderKind, models: &[&str], levels: &[&str]| -> Vec<Candidate> {
         models
@@ -393,6 +422,126 @@ fn auto_picks_company_by_weekly_lead_and_model_by_difficulty() {
         }
         assert!(model_for(&provider, "상", &rows[..1]).is_some());
     }
+}
+
+#[tokio::test]
+async fn similar_usage_picks_the_configured_ai_instead_of_the_last_answer_pg() -> anyhow::Result<()>
+{
+    use crate::db::session_transcripts::{
+        RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
+    };
+    use ProviderKind::{Antigravity, Claude, Codex};
+
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    agents::insert_agent_channels_for_tests(&pool, "auto-solo", None, Some("103")).await;
+    let pick = async |id, initial: &ProviderKind| -> anyhow::Result<agents::AutoPick> {
+        let AutoPlan::Pick(pick) =
+            agents::prepare_auto_channel(&pool, id, 103, initial, None).await?
+        else {
+            panic!("expected a new conversation in {id}")
+        };
+        Ok(pick)
+    };
+    let choice = |(provider, basis), level: &str| ChannelAssignment {
+        provider,
+        model: "selected".into(),
+        effort: "medium".into(),
+        reason: format!("selected:{level}:{basis}"),
+    };
+    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let card = async |current: &ProviderKind| {
+        crate::services::chat::actions::build_status_report(&shared, current, ChannelId::new(103))
+            .await
+            .0
+            .environment
+    };
+    let similar = [
+        (Claude, Some(12.0)),
+        (Codex, Some(10.0)),
+        (Antigravity, Some(11.0)),
+    ];
+    let chosen_at = |leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind, level: &str| {
+        let (at, basis) = company(leads, usual, level);
+        (leads[at].0.clone(), basis)
+    };
+    let chosen =
+        |leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind| chosen_at(leads, usual, "중");
+
+    agents::set_auto_channel_mode(&pool, 103, 103, true).await?;
+    let hardest = pick(103, &Codex).await?;
+    let behind = [(Claude, Some(-39.5)), (Codex, Some(-24.5))];
+    let selected = chosen_at(&behind, &hardest.provider, "극상");
+    hardest.finish(&pool, choice(selected, "극상")).await?;
+    assert_eq!(
+        card(&Codex).await,
+        "오토 · Claude · selected · 추론 강도 medium · 난이도 극상 · 가장 어려운 일에 먼저 쓰는 AI\n작업 폴더 없음"
+    );
+    agents::finish_switch(&pool, 103, &Codex, &Claude).await?;
+    let cleared = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session: None,
+    };
+    record_recent_context_boundary(Some(&pool), "103", &cleared).await?;
+    assert_eq!(
+        agents::channel_ai(&pool, 103, 103, &Codex, None).await?,
+        Claude
+    );
+    let next = pick(103, &Claude).await?;
+    assert_eq!(chosen(&similar, &next.provider), (Codex, "usual"));
+    assert_eq!(next.current, Claude);
+
+    assert_eq!(
+        agents::channel_ai(&pool, 203, 103, &Codex, None).await?,
+        Claude
+    );
+    let thread = pick(203, &Claude).await?;
+    assert_eq!(chosen(&similar, &thread.provider), (Codex, "usual"));
+
+    let selected = chosen(&similar, &next.provider);
+    next.finish(&pool, choice(selected, "중")).await?;
+    assert_eq!(
+        card(&Claude).await,
+        "오토 · Codex · selected · 추론 강도 medium · 난이도 중 · 남은 사용량이 비슷해 평소 AI\n작업 폴더 없음"
+    );
+    assert_eq!(
+        agents::channel_selection(&pool, 103).await?,
+        Some((Codex, Some(Claude)))
+    );
+    agents::finish_switch(&pool, 103, &Claude, &Codex).await?;
+    record_recent_context_boundary(Some(&pool), "103", &cleared).await?;
+
+    for id in [204, 103] {
+        agents::channel_ai(&pool, id, 103, &Codex, None).await?;
+        agents::channel_ai(&pool, id, 103, &Codex, Some(&Claude)).await?;
+        agents::finish_switch(&pool, id, &Codex, &Claude).await?;
+        assert!(matches!(
+            agents::prepare_auto_channel(&pool, id, 103, &Claude, None).await?,
+            AutoPlan::Ready(ConversationRoute::Current)
+        ));
+        assert_eq!(
+            agents::channel_ai(&pool, id, 103, &Codex, None).await?,
+            Claude
+        );
+    }
+    agents::set_auto_channel_mode(&pool, 205, 103, true).await?;
+    assert_eq!(pick(205, &Claude).await?.provider, Claude);
+
+    sqlx::query(
+        "UPDATE agents SET provider='antigravity', discord_channel_cdx=NULL,
+            provider_channels='{\"antigravity\":\"103\"}' WHERE id='auto-solo'",
+    )
+    .execute(&pool)
+    .await?;
+    agents::set_auto_channel_mode(&pool, 103, 103, true).await?;
+    let agy = pick(103, &Claude).await?;
+    assert_eq!(chosen(&similar, &agy.provider), (Antigravity, "usual"));
+    assert_eq!(chosen(&similar[..2], &agy.provider), (Claude, "most"));
+    pool.close().await;
+    db.drop().await;
+    Ok(())
 }
 
 #[tokio::test]
