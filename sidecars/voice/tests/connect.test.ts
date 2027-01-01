@@ -3110,6 +3110,8 @@ test('voice_asking_what_an_agent_or_project_is_doing_reads_the_server_without_ha
     ['misheard longer project than an agent alias', { ...status, agents: alias, ...busy }, shifted, heardProject],
     ['unsure project status', { ...status, confidence: 0.47, unknownFact: true }, '달빛 도서관은 지금 뭐 해?', heardProject],
     ['two closest projects', { ...status, projects: [...projects, near] }, shifted, '달빛 도서관, 달빛 도수관 중 어느 프로젝트야?'],
+    ['longer of two nested projects', { ...status, projects: [...projects, { id: 'app', name: '달빛 도서관 앱', private: false }] }, '달빛 도서관 앱은 지금 뭐 해?', '달빛 도서관 앱에서 대출 화면 정리, 지금 구현 단계야.'],
+    ['public project containing a private name', { ...status, projects: [{ ...projects[0], private: true }, { id: 'app', name: '달빛 도서관 앱', private: false }] }, '달빛 도서관 앱은 지금 뭐 해?', '달빛 도서관 앱에서 대출 화면 정리, 지금 구현 단계야.'],
     ['exact before a private near match', { ...status, projects: [...projects, { ...near, private: true }] }, '달빛 도서관은 지금 뭐 해?', heardProject],
     ['misheard private name', status, '그늘 창구 프로젝트는 지금 뭐 해?', unclear],
     ['private among the closest', { ...status, projects: [...projects, { ...near, private: true }] }, shifted, unclear],
