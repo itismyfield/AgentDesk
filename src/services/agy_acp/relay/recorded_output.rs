@@ -22,7 +22,9 @@ use crate::services::agy_acp::{
     wire::{self, SessionUpdate},
 };
 use crate::services::tui_o::store::StoreError;
-use crate::services::tui_o::store::agy_delivery::{TranscriptSource, TurnKey, TurnLease, survey};
+use crate::services::tui_o::store::agy_delivery::{
+    TranscriptSource, TurnKey, TurnLease, active, archived_clear, known_inputs, survey,
+};
 
 const REFUSAL: &str = "\n권한을 확인할 수 없어 요청을 거절했어요.\n";
 
@@ -1455,18 +1457,39 @@ pub fn pending_timer(
     if keys.is_empty() {
         return Ok(None);
     }
-    let states = survey(root, header.destination).map_err(|e| format!("{e:?}"))?;
-    Ok(keys
-        .into_iter()
-        .find(|key| {
-            !states.iter().any(|state| {
-                state.is_terminal()
-                    && (state.lease().key == *key
-                        || state.cleared() && state.lease().key.nonce == key.nonce)
-            })
-        })
-        .map(|key| TurnLease {
+    let states = active(root, header.destination).map_err(|e| format!("{e:?}"))?;
+    let mut settled = std::collections::HashSet::new();
+    let mut pending = None;
+    for key in keys {
+        let cleared = states
+            .iter()
+            .any(|s| s.cleared() && s.lease().key.nonce == key.nonce)
+            || archived_clear(root, key).map_err(|e| format!("{e:?}"))?;
+        if cleared {
+            settled.insert(key);
+            continue;
+        }
+        let exact = known_inputs(root, header.destination, key.id).map_err(|e| format!("{e:?}"))?;
+        if let Some(state) = exact
+            .iter()
+            .find(|s| s.is_terminal() && s.lease().key == key)
+        {
+            if !state.unsent_failure() {
+                settled.insert(key);
+            }
+            continue;
+        }
+        pending = Some(TurnLease {
             key,
             revision: NonZeroU64::MIN,
-        }))
+        });
+        break;
+    }
+    if !settled.is_empty()
+        && let Some((log, size, keys)) = cache().get_mut(&header.destination)
+        && (*log, *size) == (header.log_id, end)
+    {
+        keys.retain(|key| !settled.contains(key));
+    }
+    Ok(pending)
 }

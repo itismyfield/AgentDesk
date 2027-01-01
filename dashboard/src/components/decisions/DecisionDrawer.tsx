@@ -1,7 +1,8 @@
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink } from "lucide-react";
-import { useId, useRef, useState } from "react";
-import { answeredFirst, refusalReason, selectOptions, sendOpinion, type Answered, type Decision } from "../../api/decisions";
+import * as Dialog from "@radix-ui/react-dialog";
+import { useEffect, useId, useRef, useState } from "react";
+import { getDecisionImage, answeredFirst, refusalReason, selectOptions, sendOpinion, type Answered, type Decision } from "../../api/decisions";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
@@ -23,6 +24,37 @@ type Answer = { ordinals: number[] } | { text: string; key: string };
 
 const OPINION_LIMIT = 1_800;
 const HEADING = "m-0 text-[13.5px] leading-5 font-semibold";
+
+function DecisionImage({ decision, index, tr }: { decision: Decision; index: number; tr: Tr }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const id = decision.request_id;
+  useEffect(() => {
+    const abort = new AbortController();
+    let objectUrl: string | undefined;
+    setSrc(null);
+    setFailed(false);
+    void getDecisionImage(id, index, abort.signal).then(blob => {
+      if (!abort.signal.aborted) { objectUrl = URL.createObjectURL(blob); setSrc(objectUrl); }
+    }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
+    return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [id, index]);
+  const name = decision.images[index]?.caption ?? tr("결정 그림 ", "Decision image ") + (index + 1);
+  if (failed) return <div role="status">{name}: {tr("그림을 열지 못했어요.", "Image unavailable.")} {decision.discord.thread_url &&
+    <a href={decision.discord.thread_url} target="_blank" rel="noopener noreferrer">{tr("Discord 글 보기", "Open Discord post")}</a>}</div>;
+  if (!src) return <span role="status">{tr("그림 불러오는 중", "Loading image")}</span>;
+  return <Dialog.Root><Dialog.Trigger asChild>
+    <button type="button" className="grid min-w-0 gap-2 rounded border border-[var(--line-soft)] p-2 text-left" aria-label={name + " · " + tr("크게 보기", "Enlarge")}>
+      <img src={src} alt={name} onError={() => setFailed(true)} className="h-24 max-w-full object-contain" />{name}
+    </button>
+  </Dialog.Trigger><Dialog.Portal>
+    <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/80" />
+    <Dialog.Content aria-describedby={undefined} className="fixed inset-0 z-[101] flex flex-col items-center justify-center gap-3 p-4 text-white">
+      <Dialog.Title className="text-base">{name}</Dialog.Title>
+      <img src={src} alt={name} className="max-h-[78dvh] max-w-full object-contain" />
+      <Dialog.Close asChild><button className="rounded border border-white px-4 py-2" type="button">{tr("닫기", "Close")}</button></Dialog.Close>
+    </Dialog.Content></Dialog.Portal></Dialog.Root>;
+}
 
 function Options({ decision, picked, onPick, busy, tr }: {
   decision: Decision;
@@ -159,12 +191,9 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
 
       <DiscordText>{decision.context}</DiscordText>
 
-      {decision.images.length ? (
-        <div className="grid gap-1 text-[13px] leading-5 text-[var(--fg-dim)]">
-          <span>{tr(`그림 ${decision.images.length}장은 Discord 글에서 볼 수 있어요.`, `${decision.images.length} images are in the Discord post.`)}</span>
-          {decision.images.map((image) => image.caption ? <Cap key={image.filename}>{image.caption}</Cap> : null)}
-        </div>
-      ) : null}
+      {decision.images.length > 0 && <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+        {decision.images.map((image, index) => <DecisionImage key={image.filename} decision={decision} index={index} tr={tr} />)}
+      </div>}
 
       <section className="grid min-w-0 gap-3">
         <h3 className={HEADING}>{decision.selectable ? tr("무엇으로 할까요?", "Which one?") : tr("선택지", "Options")}</h3>

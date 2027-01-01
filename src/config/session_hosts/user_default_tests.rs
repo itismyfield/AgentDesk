@@ -35,12 +35,12 @@ fn idle_cleanup_threshold_is_shared() {
                 }
             );
         };
-        check(90, 48);
+        check(30, 48);
         fixture.install(
             "{}",
             "session_idle: {close_minutes: 25, new_session_hours: 1}",
         );
-        check(90, 48);
+        check(30, 48);
         reload();
         check(25, 1);
 
@@ -57,12 +57,12 @@ fn idle_cleanup_threshold_is_shared() {
         check(25, 1);
         fixture.write("{}");
         reload();
-        check(90, 48);
+        check(30, 48);
 
         let original = "server: {}\nextra: 'kept' # untouched\nsession_hosts:\n  herdr:\n    idle_workspace_minutes: 17\n";
         fs::write(&fixture.path, original).unwrap();
         fixture.reload();
-        check(90, 48);
+        check(30, 48);
         assert_eq!(fs::read_to_string(&fixture.path).unwrap(), original);
     });
 }
