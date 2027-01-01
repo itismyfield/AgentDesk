@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::message_split::{DISCORD_MSG_LIMIT, inline_parts, split_message_with_limit};
 
 pub(super) fn needs_reconciliation(
     event: &TaskCardEvent,
@@ -81,11 +82,13 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
         _ => event.payload.render(claimed.update_count),
     };
     let status = event.payload.card_status();
-    let parts = crate::domain::message_split::inline_parts(&content);
+    let split = |text: &str| match transport.message_limit() {
+        DISCORD_MSG_LIMIT => inline_parts(text),
+        limit => split_message_with_limit(text, limit),
+    };
+    let parts = split(&content);
     let old_len = match claimed.action {
-        store::ClaimAction::Edit { .. } => {
-            crate::domain::message_split::inline_parts(&claimed.rendered_content).len()
-        }
+        store::ClaimAction::Edit { .. } => split(&claimed.rendered_content).len(),
         store::ClaimAction::Post => 0,
     };
     let (claimed, outcome) = send_part(
