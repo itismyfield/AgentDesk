@@ -2291,7 +2291,12 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let running = tokio::spawn(relay.run(child));
+        let host = rig.core.shared_world();
+        let running = tokio::spawn(async move {
+            let ended = relay.run(child).await;
+            host.lock().unwrap().sessions[0].end(Some(0));
+            ended
+        });
         let mut controller = Controller::attach(launch.dir(), launch.header()).await.unwrap();
         for (id, method) in [(1, "initialize"), (2, "session/new")] {
             let cause = controller.intent(json!({"kind": method})).await.unwrap().start;
@@ -2400,10 +2405,19 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
             crate::services::chat::resume_launch_state_for_tests(&node.shared, channel()).await,
             Some((Some(conversation.into()), own.into())),
         );
+        sqlx::query("UPDATE sessions SET cwd = $2 WHERE session_key = $1")
+            .bind(&node.key).bind(rotated.to_str().unwrap()).execute(&node.pool).await.unwrap();
+        assert!(matches!(
+            resume(ResumePreviousOptions::default()).await,
+            Err(crate::services::session_resume::ResumeRebindError::NoPreviousSession)
+        ));
 
         let pick = |id: &str| ResumePreviousOptions { session_id: Some(id.into()), cwd: None };
         let resumed = resume(pick(past)).await.unwrap();
         assert_eq!((resumed.target_cwd.as_str(), resumed.target_session_id.as_str()), (own, past));
+        if !unhosted {
+            until("the process of the left conversation is closed", async || running.is_finished()).await;
+        }
         let renewed = std::fs::metadata(&transcripts[0]).unwrap().modified().unwrap();
         assert!(renewed.elapsed().unwrap() < Duration::from_secs(86_400));
         for refused in [taken, elsewhere, expired] {
@@ -2454,6 +2468,15 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
             ).await;
             assert_eq!(expired, Ok(true));
             drop(transition);
+            let raw_channel = CHANNEL.to_string();
+            let turn = crate::db::session_transcripts::PersistSessionTranscript {
+                turn_id: "after-card", session_key: Some(&node.key), channel_id: Some(&raw_channel),
+                agent_id: None, provider: Some("antigravity"), user_message: "새 글", assistant_message: "새 답",
+                events: &[], duration_ms: None, turn_started_at_millis: None,
+            };
+            assert!(crate::db::session_transcripts::persist_turn_db(Some(&node.pool), turn).await.unwrap());
+            sqlx::query("UPDATE sessions SET claude_session_id = $2, raw_provider_session_id = $2 WHERE session_key = $1")
+                .bind(&node.key).bind(conversation).execute(&node.pool).await.unwrap();
             let restored = resume(ResumePreviousOptions::default()).await.unwrap();
             assert_eq!(restored.target_session_id, past);
             assert_eq!(agy_delivery::recorded_resume_selector(
