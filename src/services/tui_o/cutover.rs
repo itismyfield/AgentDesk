@@ -35,9 +35,10 @@ fn judge_boot_ownership(
 ) -> BootOwnership {
     let kind = snapshot.kind(channel);
     let hosted = snapshot.hosts_output(channel);
-    let blocked = snapshot
-        .execution(channel)
-        .is_some_and(|view| view.permit.is_err());
+    let blocked = match snapshot.execution(channel) {
+        Some(view) => view.permit.is_err(),
+        None => snapshot.child(channel).is_some() && snapshot.site(channel) != &Site::Home,
+    };
     let candidate = snapshot.output_candidate(channel).filter(|candidate| {
         let adoption = candidate.peek();
         hosted

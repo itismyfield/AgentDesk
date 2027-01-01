@@ -350,6 +350,8 @@ jobs:
               - 'src/services/discord/catch_up.rs'
               - 'src/services/discord/catch_up/**'
               - 'src/services/discord/button_cards/**'
+              - 'src/services/chat/cards/receipt.rs'
+              - 'src/services/chat/cards/receipt/**'
               - 'src/services/chat/actions/**'
               - 'src/services/discord/commands/**'
               - 'src/services/chat/decisions/**'

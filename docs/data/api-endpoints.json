@@ -7995,7 +7995,7 @@
         "type": "string"
       },
       "project": {
-        "description": "id, workspace_id, name and optional repo, umbrella_issue, status, max_active_items, decision_agent, goals. Supply at most ten goals with unique id, text, stage (free tool judge), measure (registered), op (>=, <=, ==), numeric value and optional reports keyed by stage. Invalid goals return 422.",
+        "description": "id, workspace_id, name and optional repo, umbrella_issue, status, max_active_items, decision_agent, wake_owner (default false; opens one owner turn when an item stays stuck after its retries or stops moving), goals. Supply at most ten goals with unique id, text, stage (free tool judge), measure (registered), op (>=, <=, ==), numeric value and optional reports keyed by stage. Invalid goals return 422.",
         "location": "body",
         "required": true,
         "type": "object"
@@ -8021,7 +8021,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one project including optional goals with latest measurement, run and status, the latest 100 goal_activity entries when goals are present, and all its non-evaluation items in one read-only snapshot. Each item reports its current stage, stage-entered time, elapsed_seconds, blocked_reason, and any current linked decision request and Discord post URL. The URL is null until publication. A selected decision remains linked while its required owner device is still awaited. An open provider choice card can supply the URL without a decision request ID when its guild is known. Exact project ID wins. A unique name also resolves, and ambiguous names return 409 project_name_ambiguous. 404 project_not_found.",
+    "description": "Read one project including optional goals with latest measurement, run and status, the latest 100 goal_activity entries when goals are present, and all its non-evaluation items in one read-only snapshot. Each item reports its current stage, stage-entered time, elapsed_seconds, `progress` (started_at, last_moved_at, pending reason and next_check_at of its open run, or null), blocked_reason, and any current linked decision request and Discord post URL. The URL is null until publication. A selected decision remains linked while its required owner device is still awaited. An open provider choice card can supply the URL without a decision request ID when its guild is known. Exact project ID wins. A unique name also resolves, and ambiguous names return 409 project_name_ambiguous. 404 project_not_found.",
     "method": "GET",
     "params": {
       "id": {
@@ -8213,7 +8213,7 @@
   },
   {
     "category": "queue",
-    "description": "List items, newest first, in the shape of a board card: issue, `board_stage`, `waiting`, `pending`, `pull_request`, `agent` and labels. `waiting` is what a person has to answer or look at, except reason `agent_question`, whose `text` says which agent was asked what and when. `pending` is `{reason, stage, text}` for an unfinished item that is not running now and will go on by itself; `text` is the sentence the dashboard shows. Only an `agent_question` can come with `pending`. A failed item keeps the stage where it stopped and carries `waiting` with reason `failed`. Values not known are null. Bodies, criteria and `stages` are only in the single item. 400 `invalid_query` or `invalid_cursor`; 404 `project_not_found`. Carries an ETag.",
+    "description": "List items, newest first, in the shape of a board card: issue, `board_stage`, `waiting`, `pending`, `pull_request`, `agent` and labels. `waiting` is what a person has to answer or look at, except reason `agent_question`, whose `text` says which agent was asked what and when. `pending` is `{reason, stage, text}` for an unfinished item that is not running now and will go on by itself; `text` is the sentence the dashboard shows. Only an `agent_question` can come with `pending`. `progress` is `{started_at, last_moved_at, reason, next_check_at}` of the item's open run: when it started, when its session last moved, why it reported pending and when it is checked again. A failed item keeps the stage where it stopped and carries `waiting` with reason `failed`. Values not known are null. Bodies, criteria and `stages` are only in the single item. 400 `invalid_query` or `invalid_cursor`; 404 `project_not_found`. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {
