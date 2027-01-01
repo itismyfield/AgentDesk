@@ -622,7 +622,7 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
         IdleCase::Bound => 11_360_495,
     });
     use crate::services::chat::{
-        outbound::test_rest,
+        state::test_rest,
         test_fixtures::discord_http::{MockDiscord, message_json},
     };
     let discord = if matches!(case, IdleCase::Thread) {
