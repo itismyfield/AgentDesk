@@ -3013,19 +3013,21 @@ fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() 
             if case == PressedFirst {
                 assert!(desk.press(1, &card, 0).await);
             }
-            let left = Duration::seconds(if case == TimeLeftAfterRestart { 3 } else { -1 });
+            let left = Duration::seconds(if matches!(case, Running | TimeLeftAfterRestart) {
+                3
+            } else {
+                -1
+            });
             let deadline = Utc::now() + left;
             sqlx::query(
                 "UPDATE kv_meta SET value=jsonb_set(value::jsonb,'{deadline}',to_jsonb($1::text))::text
-                 WHERE key LIKE 'session_choice:%'",
+                 WHERE key LIKE 'session_choice:%' RETURNING pg_notify('adk_session_choice','')",
             )
             .bind(deadline.to_rfc3339())
             .execute(desk.rig.pool())
             .await
             .unwrap();
-            if case == Running {
-                desk.tick().await;
-            } else {
+            if case != Running {
                 desk.serving = tokio::spawn(super::super::session_choice::follow(
                     Arc::downgrade(&desk.rig.shared),
                     ProviderKind::Claude,
@@ -4023,6 +4025,12 @@ E
 }
 
 #[cfg(unix)]
+fn command_file(parts: &mut Value) -> &mut Value {
+    let parts = parts[0]["components"].as_array_mut().unwrap();
+    parts.iter_mut().find(|part| part["type"] == 13).unwrap()
+}
+
+#[cfg(unix)]
 #[test]
 fn an_incomplete_command_leaves_only_refusal_pg() {
     use crate::services::session_host::HostKind::HerdrCore;
@@ -4077,7 +4085,7 @@ fn an_incomplete_command_leaves_only_refusal_pg() {
                     }
                     BadFile(path, value) => {
                         let (_, _, parts) = http.upload.as_mut().unwrap();
-                        *parts[0]["components"][2].pointer_mut(path).unwrap() = value;
+                        *command_file(parts).pointer_mut(path).unwrap() = value;
                         true
                     }
                 }
@@ -4191,9 +4199,9 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
         );
         assert!(card.to_string().contains("echo before TOKEN=***"));
         let mut minimal = upload;
-        let file = minimal.2[0]["components"][2].as_object_mut().unwrap();
-        file.remove("name");
-        file.remove("size");
+        let file = command_file(&mut minimal.2).as_object_mut().unwrap();
+        assert!(file.remove("name").is_some());
+        assert!(file.remove("size").is_some());
         desk.discord.lock().unwrap().upload = Some(minimal);
         assert!(desk.press(8, &card, 0).await);
         assert_eq!(
