@@ -364,6 +364,29 @@ fn a_codex_session_start_whose_first_send_fails_is_resent_before_the_prompt() {
 }
 
 #[test]
+fn a_permission_claude_ended_while_the_receiver_was_down_is_resent() {
+    let _locks = TqLocks::take();
+    current_thread().block_on(async {
+        let rule: Rule = Arc::new(|_, event, attempt| match (event, attempt) {
+            ("PermissionDenied", 1) => Fate::Drop,
+            _ => Fate::Forward,
+        });
+        let tq = Retry::new(7_542, "claude-permission-ended", rule);
+        let session = tq.a.clone();
+        let ended = json!({ "session_id": session, "tool_name": "Bash",
+            "tool_input": { "command": "mkdir third" }, "tool_use_id": "t1" });
+        tq.send("claude", "PermissionDenied", &session, ended);
+        tq.until("the ended permission", |tq| {
+            tq.attempts("PermissionDenied").len() == 2
+        })
+        .await;
+        let attempts = tq.attempts.lock().unwrap().clone();
+        assert_eq!(attempts[0].0, attempts[1].0, "same request id");
+        assert_eq!(tq.markers("claude"), 0);
+    });
+}
+
+#[test]
 fn a_withheld_hosted_pane_switch_is_resent_through_the_relay_until_admitted() {
     use crate::services::tui_prompt_dedupe::{admit_hosted_execution, withhold_hosted_execution};
     const CHILD: &str = "ADK_TEST_WITHHELD_HOSTED_RELAY_CHILD";

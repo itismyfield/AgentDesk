@@ -3688,7 +3688,8 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
         }
         let (waits, mut people) = wait_behind(&shared, CHANNEL, first, busy).await;
         assert!(can_join_turn(&rig.pool, CHANNEL, provider.as_str()).await);
-        let join = async |shared: &Arc<crate::services::chat::SharedData>, people: &[u64]| {
+        let join = async |shared: &Arc<crate::services::chat::SharedData>,
+                          people: &[(u64, String)]| {
             let joined = async || {
                 (shared.runtime_ports.steer_waiting)(shared, target).await;
                 let (typed, left) = (typed(), queue(&shared.mailbox(target)).await);
@@ -3696,7 +3697,7 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
                     && typed[1..]
                         .iter()
                         .zip(people)
-                        .all(|(text, id)| text.contains(&format!("person {id}")));
+                        .all(|(typed, (_, text))| typed.contains(text.as_str()));
                 (entered && left == waits)
                     .then_some(())
                     .ok_or_else(|| format!("{busy:?}: waiting {left:?} typed {typed:?}"))

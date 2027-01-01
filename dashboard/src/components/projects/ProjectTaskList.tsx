@@ -86,7 +86,7 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
               <KitCard id={`${id}-${section.id}`}>
                 {visible.map((item) => {
                   const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
-                  const why = waitingLine(item);
+                  const why = waitingLine(item, tr);
                   return (
                     <button
                       key={item.id}

@@ -18,7 +18,6 @@ pub struct ProviderRuntimeProbe {
 pub trait ProviderRuntimeExt: Sized {
     fn registry_entry(&self) -> Option<&'static ProviderRegistryEntry>;
     fn from_channel_suffix(channel_name: &str) -> Option<Self>;
-    fn resolve_runtime_path(&self) -> Option<String>;
     fn probe_runtime(&self) -> Option<ProviderRuntimeProbe>;
     fn resolve_channel_provider(
         channel_name: Option<&str>,
@@ -49,10 +48,6 @@ impl ProviderRuntimeExt for ProviderKind {
             })
             .as_deref()
             .and_then(Self::from_str_or_retired)
-    }
-
-    fn resolve_runtime_path(&self) -> Option<String> {
-        super::registry::resolve_kind_runtime_path(self)
     }
 
     fn probe_runtime(&self) -> Option<ProviderRuntimeProbe> {

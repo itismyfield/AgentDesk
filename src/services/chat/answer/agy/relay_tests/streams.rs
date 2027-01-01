@@ -1993,7 +1993,7 @@ use joined_turn::screen_turn_takes_people;
 pub(crate) use joined_turn::{Busy, send_people, switch_ai, wait_behind};
 
 mod joined_turn {
-    use super::{Arc, Path, TestPostgresDb, Value, json};
+    use super::{Arc, Path, TestPostgresDb, Value, admit_phone, json};
     use crate::config::session_hosts::force_config_for_test;
     use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
     use crate::domain::human_input::native_source::Source;
@@ -2082,7 +2082,7 @@ mod joined_turn {
         channel: u64,
         first: u64,
         busy: Busy,
-    ) -> (Vec<(u64, String)>, Vec<u64>) {
+    ) -> (Vec<(u64, String)>, Vec<(u64, String)>) {
         let target = ChannelId::new(channel);
         let persistence = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
         hydrate(&shared.mailbox(target), persistence, target).await;
@@ -2112,11 +2112,20 @@ mod joined_turn {
     pub(crate) async fn send_people(
         shared: &Arc<SharedData>,
         channel: u64,
-        people: std::ops::Range<u64>,
-    ) -> Vec<u64> {
-        let texts = people.clone().map(|id| (id, format!("person {id}")));
-        send(shared, channel, texts).await;
-        people.collect()
+        ids: std::ops::Range<u64>,
+    ) -> Vec<(u64, String)> {
+        let mut people = Vec::new();
+        for id in ids {
+            let text = format!("person {id}");
+            let sent = if id % 2 == 0 {
+                admit_phone(shared, channel, &text).await
+            } else {
+                send(shared, channel, std::iter::once((id, text.clone()))).await;
+                id
+            };
+            people.push((sent, text));
+        }
+        people
     }
 
     async fn send(
@@ -2380,10 +2389,9 @@ mod joined_turn {
                 let left = queue(&shared.mailbox(target)).await;
                 let places: Vec<_> = people
                     .iter()
-                    .map(|id| {
-                        let name = format!("person {id}");
-                        let at = typed.find(&name)?;
-                        (typed.rfind(&name) == Some(at)).then_some(at)
+                    .map(|(_, text)| {
+                        let at = typed.find(text)?;
+                        (typed.rfind(text) == Some(at)).then_some(at)
                     })
                     .collect();
                 (left == waits
@@ -2450,6 +2458,32 @@ enum Restart {
     Adopt,
     AgyQuestion,
     Woken,
+}
+
+async fn admit_phone(
+    shared: &Arc<crate::services::chat::SharedData>,
+    channel: u64,
+    text: &str,
+) -> u64 {
+    use crate::services::chat::queue::input_owner::{
+        admission::{Admission, admit_with_context},
+        start::{HeadlessProvenance, original},
+    };
+    let mailbox = shared.mailbox(channel.into());
+    let mut context = HeadlessProvenance {
+        owner: (7, "phone:7"),
+        source: Some("phone"),
+        metadata: Some(json!({"human_input":{"source":"phone","origin_id":text}})),
+        channel_hint: None,
+        dm: None,
+    }
+    .json("");
+    let (item, ticket) = original(&mailbox, ("", channel, text), &mut context)
+        .await
+        .unwrap();
+    let admitted = admit_with_context(&mailbox, &item, ticket, context).await;
+    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+    item.message_id
 }
 
 fn restarted_turns(restart: Restart) {
@@ -2649,20 +2683,17 @@ fn restarted_turns(restart: Restart) {
             let join_all = async |agent: &mut Agent,
                                   shared: &Arc<crate::services::chat::SharedData>,
                                   prompt: u64,
-                                  people: &[u64]| {
+                                  people: &[(u64, String)]| {
                 let mut open = vec![prompt];
                 let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
-                for id in people {
+                for (id, text) in people {
                     let steer = tokio::select! {
                         biased;
                         frame = agent.frame() => frame,
                         early = &mut offer => panic!("{busy:?}: {id} was not steered: {early}"),
                     };
                     assert_eq!(steer["method"], steering);
-                    assert!(
-                        steer.to_string().contains(&format!("person {id}")),
-                        "{steer}"
-                    );
+                    assert!(steer.to_string().contains(text.as_str()), "{steer}");
                     if dialect == Dialect::Agy {
                         open.push(steer["id"].as_u64().unwrap());
                     } else {
@@ -2839,7 +2870,12 @@ fn restarted_turns(restart: Restart) {
                     target,
                     routine.into(),
                 );
-                assert!(cancelled.await.removed.is_some());
+                let cancelled = cancelled.await;
+                assert!(
+                    cancelled.removed.is_some(),
+                    "{:?}",
+                    cancelled.persistence_error
+                );
             };
             let (queue_file, _) = v2_queue(&persistence(), target).unwrap();
             let before_join = std::fs::read(&queue_file).unwrap();
@@ -2932,7 +2968,9 @@ fn restarted_turns(restart: Restart) {
             for pass in 0..2 {
                 if replace || pass == 1 {
                     stream.restart().await;
+                    let previous = Arc::downgrade(&shared);
                     drop(shared);
+                    until(|| previous.strong_count() == 0).await;
                     shared = open();
                 }
                 let mailbox = shared.mailbox(target);
@@ -3797,6 +3835,8 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
         (7, None, json!({}), unknown, None),
     ] {
         let call = format!("call-{at}");
+        let why = (at == 2).then_some("3 consecutive actions were blocked.");
+        let told = why.map(|why| format!("Reason: {why}"));
         if let Some((name, kind)) = tool {
             agent
                 .update(
@@ -3808,6 +3848,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
         let sid = agent.session();
         agent.peer.send(json!({"jsonrpc":"2.0","id":at,"method":"session/request_permission",
             "params":{"sessionId":sid,
+                "_meta":{"jetbrains":{"air":{"permission":{"title":"title","description":told}}}},
                 "options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}],
                 "toolCall":{"toolCallId":call,"title":"title","rawInput":input}}})).await;
         until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
@@ -3817,6 +3858,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
             ChoiceRequest::Approval {
                 detail,
                 description,
+                reason,
                 ..
             },
         )) = &current.question
@@ -3824,6 +3866,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
             panic!("missing permission")
         };
         assert_eq!((detail.as_str(), description.as_deref()), (expected, about));
+        assert_eq!(reason.as_deref(), why);
         assert!(current.pick("deny".into(), || {}).is_some());
         let frame = agent.frame().await;
         assert_eq!(frame["id"], at);
