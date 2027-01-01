@@ -8,22 +8,22 @@
 
 | 전이 | 구현 |
 |---|---|
-| Init, Recheck | src/db/projects/events.rs:125, src/services/project_engine/rules.rs:335 |
-| Measure | src/db/projects/evals.rs:569, src/db/projects/evals.rs:472 |
-| Review | src/services/project_engine/rules.rs:421, src/services/project_engine/rules.rs:298, src/services/project_engine/rules.rs:487 |
-| Accept, More | src/services/project_engine/rules.rs:561, src/db/projects/evals.rs:475 |
-| Cancel | src/services/project_engine/rules.rs:343 |
-| Other | src/services/project_engine/rules.rs:594, src/services/project_engine/rules.rs:376 |
-| Disagree, Propose | src/services/project_engine/rules.rs:556, src/services/project_engine/rules.rs:508 |
-| Reject, Ask | src/services/chat/decisions/project.rs:688, src/services/chat/decisions/project.rs:704 |
-| Close, Keep | src/services/project_engine/rules.rs:262, src/services/project_engine/rules.rs:239 |
-| SiblingChoice | src/db/projects/mod.rs:205, src/services/project_engine/rules.rs:230 |
-| Reset, Change | src/db/projects/mod.rs:198, src/db/projects/mod.rs:614 |
-| Save | src/db/projects/pipelines.rs:135, src/db/projects/events.rs:151 |
-| Late | src/services/chat/decisions/project.rs:118, src/services/chat/decisions/project.rs:682, src/services/project_engine/rules.rs:230 |
-| Finish, ReMeasure | src/db/projects/runs.rs:475, src/services/project_engine/rules.rs:301, src/services/project_engine/rules.rs:335 |
-| Complete | src/services/project_engine/planner.rs:352 |
-| StopResume | src/db/projects/control.rs:30, src/db/projects/control.rs:66, src/services/chat/decisions/project.rs:104, src/services/project_engine/rules.rs:221 |
-| Restart | src/db/projects/events.rs:125, src/services/project_engine/rules.rs:282, src/services/chat/decisions/project.rs:682 |
+| Init, Recheck | src/db/projects/events.rs:125, src/services/project_engine/rules.rs:544 |
+| Measure | src/db/projects/evals.rs:528, src/db/projects/evals.rs:431 |
+| Review | src/services/project_engine/rules.rs:630, src/services/project_engine/rules.rs:507, src/services/project_engine/rules.rs:696 |
+| Accept, More | src/services/project_engine/rules.rs:770, src/db/projects/evals.rs:434 |
+| Cancel | src/services/project_engine/rules.rs:552 |
+| Other | src/services/project_engine/rules.rs:803, src/services/project_engine/rules.rs:585 |
+| Disagree, Propose | src/services/project_engine/rules.rs:765, src/services/project_engine/rules.rs:717 |
+| Reject, Ask | src/services/chat/decisions/project.rs:784, src/services/chat/decisions/project.rs:800 |
+| Close, Keep | src/services/project_engine/rules.rs:471, src/services/project_engine/rules.rs:448 |
+| SiblingChoice | src/db/projects/mod.rs:207, src/services/project_engine/rules.rs:439 |
+| Reset, Change | src/db/projects/mod.rs:200, src/db/projects/mod.rs:634 |
+| Save | src/db/projects/pipelines.rs:163, src/db/projects/events.rs:151 |
+| Late | src/services/chat/decisions/project.rs:174, src/services/chat/decisions/project.rs:778, src/services/project_engine/rules.rs:439 |
+| Finish, ReMeasure | src/db/projects/runs.rs:562, src/services/project_engine/rules.rs:510, src/services/project_engine/rules.rs:544 |
+| Complete | src/services/project_engine/planner.rs:559 |
+| StopResume | src/db/projects/control.rs:30, src/db/projects/control.rs:66, src/services/chat/decisions/project.rs:160, src/services/project_engine/rules.rs:430 |
+| Restart | src/db/projects/events.rs:125, src/services/project_engine/rules.rs:491, src/services/chat/decisions/project.rs:778 |
 
 TLC 2.19가 상태 108,731개를 생성하고 서로 다른 상태 27,048개를 확인했다. 최대 깊이는 38이며 미탐색 상태는 0개다. NoFalseDone, Once, UserOnly, Bound 위반은 없었다. Once는 같은 목표와 단계 정의, 완료 번호에서 담당자의 첫 점검과 결정 글을 각각 한 번으로 제한한다. 반대 의견과 문구 심사 거절 뒤의 재검토는 별도 전이다. 여러 목표의 묶음 제출과 실제 채널 전달, 토큰과 트랜잭션은 이 유한 모델에서 확인할 수 없다.
