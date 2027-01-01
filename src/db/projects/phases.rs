@@ -167,7 +167,9 @@ macro_rules! listed {
                          END AS offline_wait,
                          ' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
                              AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"') || '부터 멈췄어요 · ' || d.why AS delay,
-                         '‘' || (r.evidence->>'waiting_resource') || '’ 자원을 쓰는 다른 일감이 끝나기를 기다려요' AS resource_wait,
+                         '‘' || (r.evidence->>'waiting_resource') || '’ 자원을 쓰는 ' || COALESCE(
+                             ", $crate::db::projects::session_seat::seat_holders!("r.evidence->>'waiting_resource'"), " || '의 작업',
+                             '다른 일감') || '이 끝나기를 기다려요' AS resource_wait,
                          CASE WHEN y.why = 'retry_after' THEN
                              stage.name || ' 단계를 시작하지 못했어요 · ' || (r.evidence->>'error') END AS start_refused,
                          max(COALESCE(r.started_at, r.reserved_at))
@@ -218,9 +220,9 @@ macro_rules! listed {
                               AND r.evidence->>'error' IS NOT NULL AND r.evidence->>'error_at' IS NULL
                              THEN 'repo_unmapped'
                          WHEN r.started_at IS NULL AND r.evidence->>'error_at' IS NOT NULL THEN 'retry_after'
-                         WHEN r.state = 'reserved' AND r.evidence->>'waiting_resource' IS NOT NULL
-                              OR r.state IN ('consumed','started')
-                                 AND (r.evidence->>'waiting_until')::timestamptz > clock_timestamp() THEN 'resource'
+                         WHEN r.state = 'reserved' AND r.evidence->>'waiting_resource' IS NOT NULL THEN 'resource'
+                         WHEN r.state IN ('consumed','started') AND (r.evidence->>'waiting_until')::timestamptz > clock_timestamp()
+                              THEN CASE WHEN r.evidence->'node_strained' = 'true' THEN 'node_strained' ELSE 'resource' END
                          WHEN r.state = 'reserved' AND r.evidence->'node_strained' = 'true' THEN 'node_strained'
                          WHEN r.state = 'reserved' AND r.evidence->'idle' = 'true' THEN 'no_node'
                          WHEN stage.is_review

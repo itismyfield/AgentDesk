@@ -5,7 +5,7 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::pipeline::Tool;
-pub use crate::domain::pipeline::WorkspaceConfig;
+pub use crate::domain::pipeline::{CloudConfig, WorkspaceConfig};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -88,6 +88,7 @@ pub(super) fn validate(
     for (name, seats) in &projects.resources {
         ensure!(*seats > 0, "projects.resources.{name} takes 1 or more");
     }
+    let mut cloud_names = BTreeSet::new();
     for (id, workspace) in workspaces {
         for (field, value) in [
             ("name", &workspace.name),
@@ -97,10 +98,75 @@ pub(super) fn validate(
             let empty = value.trim().is_empty();
             ensure!(!empty, "workspaces.{id}.{field} must not be empty");
         }
+        ensure!(
+            workspace
+                .nodes
+                .iter()
+                .all(|node| !node.trim().starts_with("cloud:")),
+            "workspaces.{id}.nodes: cloud: is reserved for cloud locations"
+        );
+        let plain = |name: &str| {
+            (1..=64).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        };
+        let repo = |name: &str| {
+            let part = |p: &str| {
+                !matches!(p, "" | "." | "..")
+                    && p.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            };
+            name.split_once('/')
+                .is_some_and(|(owner, project)| part(owner) && part(project))
+        };
+        for (name, cloud) in &workspace.clouds {
+            let at = format!("workspaces.{id}.clouds.{name}");
+            ensure!(
+                plain(name) && cloud_names.insert(name),
+                "{at}: cloud name must be unique and plain"
+            );
+            ensure!(
+                crate::domain::provider::ProviderKind::from_str(&cloud.provider)
+                    .is_some_and(|p| p.is_supported() && p.as_str() == cloud.provider),
+                "{at}.provider must be a registered provider"
+            );
+            ensure!(
+                cloud.seats > 0 && cloud.seats <= i32::MAX as u32,
+                "{at}.seats takes 1 or more"
+            );
+            ensure!(
+                !cloud.repos.is_empty() && cloud.repos.iter().all(|name| repo(name)),
+                "{at}.repos needs exact owner/repo names"
+            );
+            ensure!(
+                !cloud.stages.is_empty() && cloud.stages.iter().all(|name| plain(name)),
+                "{at}.stages needs explicit stage IDs"
+            );
+            let cloud_tool = workspace.tools.get(&cloud.tool);
+            ensure!(
+                cloud_tool.is_some_and(|tool| {
+                    tool.resource.is_none()
+                        && tool.paid.is_none()
+                        && tool.batch_max.is_none()
+                        && tool.batch_wait_s == 0
+                        && tool.params.is_empty()
+                }),
+                "{at}.tool must be a registered dedicated cloud adapter"
+            );
+            ensure!(
+                !workspace.pause_safe_tools.contains(&cloud.tool)
+                    && !workspace
+                        .landing_rules
+                        .as_ref()
+                        .is_some_and(|r| r.verifier == cloud.tool || r.tools.contains(&cloud.tool)),
+                "{at}.tool must not be a normal project tool"
+            );
+        }
         for name in &workspace.pause_safe_tools {
             ensure!(
-                workspace.tools.contains_key(name),
-                "workspaces.{id}.pause_safe_tools: {name} must be a registered tool"
+                workspace.regular_tool(name).is_some(),
+                "workspaces.{id}.pause_safe_tools: {name} must be a registered normal tool"
             );
         }
         if let Some(rules) = &workspace.landing_rules {
@@ -115,7 +181,7 @@ pub(super) fn validate(
                         && !output.contains('.')),
                 "{at}.input must be stage.output"
             );
-            let verifier = workspace.tools.get(&rules.verifier);
+            let verifier = workspace.regular_tool(&rules.verifier);
             ensure!(
                 verifier.is_some_and(|tool| {
                     let needed = ["production_scale", "workload_size", "before_after"];
@@ -126,7 +192,7 @@ pub(super) fn validate(
             );
             for name in &rules.tools {
                 ensure!(
-                    workspace.tools.contains_key(name)
+                    workspace.regular_tool(name).is_some()
                         && name != &rules.verifier
                         && !workspace.pause_safe_tools.contains(name),
                     "{at}.tools: {name} must be a registered landing tool, distinct from the verifier and not pause-safe"

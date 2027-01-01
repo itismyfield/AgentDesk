@@ -86,7 +86,7 @@ export function ProjectItemForm({ project, item, task, locked, busy, run, tr }: 
       if (!disabled) run({ kind: item ? "edit" : "create", id: data.id, revision: item?.revision, fields });
     }}>
       {task && <div className="grid gap-1">
-        <strong>{[taskName(task), itemState(task, tr).text, waitingLine(task)].filter(Boolean).join(" · ")}</strong>
+        <strong>{[taskName(task), itemState(task, tr).text, waitingLine(task, tr)].filter(Boolean).join(" · ")}</strong>
         <span>{tr("바로 뒤따르는 일감", "Direct successors")} · {followers.map(taskName).join(", ") || "—"}</span>
         <span>{tr("이 일감이 끝나면 시작할 수 있는 일감", "Ready on release")} · {followers.filter((t) => t.ready_after === task.id).map(taskName).join(", ") || "—"}</span>
       </div>}

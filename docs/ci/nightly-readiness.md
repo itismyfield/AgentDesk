@@ -1,6 +1,6 @@
 # Nightly failure notification and readiness (#6006)
 
-`Main CI Triage` receives completed `CI Main` and `CI Nightly` runs. Both the
+`Main CI Triage` receives completed `CI Main`, `CI Nightly` and `CI Platform` runs. Both the
 workflow and helper require the trusted repository and `main`. Main keeps its
 push/streak/recovery policy. Nightly accepts schedule or workflow_dispatch and
 records each completed workflow failure, including runner shutdowns, without
@@ -32,14 +32,14 @@ containing repository, upstream run ID and upstream run_attempt. Triage's own
 attempt is irrelevant. A first create includes its marker in the body; subsequent
 failures include theirs in a comment. Keep these markers when editing the issue.
 
-Closed issues are included: an old marker means no writes; a new failure reopens
+Only issues labelled `ci-red` are read, so keep that label. Closed issues are included: an old marker means no writes; a new failure reopens
 before commenting. A replay of a pass whose comment landed but whose close failed
 only closes. Ambiguous candidates, malformed responses and GitHub API errors
 fail the triage job. If a write was applied but its response failed, rerunning
 reads persisted state first. Lookup/write is not a transaction or exactly-once
 promise. Marker deletion and manual concurrent edits require operator inspection.
 
-Only eligible nightly failure jobs enter a fixed concurrency group with
+Eligible Nightly and Platform result writers each use their own concurrency group with
 `cancel-in-progress: false` and `queue: max`. GitHub currently documents up to 100
 pending runs; full queues can cancel additional jobs. Queue entry order is not
 upstream event order. See [GitHub concurrency documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
@@ -69,14 +69,21 @@ change PostgreSQL filters, profiles, timeouts or repair those other failing lane
 
 ## N1 mitigation: profiles and macOS tmux (Refs #6006)
 
-`full_macos`, `full_windows`, `rust_build`, `postgres_full` and `relay_authority_mutations_full`
+`full_macos`, the candidate’s `full_windows`, `rust_build`, `postgres_full` and `relay_authority_mutations_full`
 set both `CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG` to `"0"` at job level.
 This aligns their debug-information settings with Main/PR, reducing build/link
 work at the cost of native backtrace detail. Panic/assertion text remains.
 The native Windows lib tests run through `scripts/ci/nextest-native.sh`.
-The macOS job runs non-PG, non-lib targets while its lib build is paused for
-hosted-runner memory pressure (#6082). The one exception is the `adk-runtime`
-test `mac_reads_the_start_of_another_users_process`, run by exact name.
+Nightly runs non-PG macOS library tests in one hosted job per workspace crate,
+one at a time after `full_macos`, because the account shares about five macOS
+runners with other repositories; `scripts/ci/pg_test_classifier.py` names the tests left out. `cargo nextest` gives every
+test its own process, as in PR, Main and Windows. Each records elapsed wall time, maximum RSS reported by
+Darwin time (bytes, not whole-host memory), and the test exit code. A timeout
+or runner loss can leave the measurement unavailable. Keep a failing crate in
+the matrix until an actual run shows the reason. `full_macos` checks that
+the whole workspace compiles and runs the non-lib targets, the process start test and every exact hosted loaded-image name;
+missing or extra executed names fail. The runtime matrix delegates only these
+names to the exact job.
 macOS installs tmux and prints `tmux -V`; three historical failures directly
 reported missing tmux, two were inferred. Inspect all five, not a promised 55→50.
 
@@ -132,3 +139,27 @@ resources were adequate between them. Container OOMKilled concerns that containe
 not Cargo's host. This trades mid-run 143-investigation evidence for a smaller,
 coherent implementation while retaining profile mitigation and real PG execution.
 Root must accept this reduced objective before shipping and the one actual dispatch.
+
+
+## Candidate Windows result
+
+`CI Platform` starts when `CI Main` is requested on this repository’s main
+branch. The RED decision is read first, one candidate at a time. Only eligible
+jobs enter the Windows group of their branch: the running job finishes and one
+waiting job is kept, not every push. A manual test branch uses its own group and
+SHA and never writes the main incident.
+The run name records the tested SHA; a workflow-run event’s default-branch SHA
+is not the comparison head. A failed Windows command and a missing runner result
+are distinguished. Both the summary and the platform incident show the range
+from the previous successful main Windows job and its merged PRs, read from the
+first-parent commit titles of one comparison. A lookup error is not an empty
+history. A failed candidate decision or workflow startup is recorded too.
+No-op runs do not recover an incident. Another
+failure of the same commit advances its marker without another failure post.
+Only a newer observed pass closes the separate Windows issue.
+
+Before merging these definitions, dispatch Nightly on the proposed branch and
+inspect every crate’s result/peak RSS and the exact executed names. After
+merge, collect three candidate Windows results and deployment durations versus
+the preceding three candidates, then compare the PR runner queue for 20 runs on
+each side. A workflow definition or local fixture is not hosted-run evidence.

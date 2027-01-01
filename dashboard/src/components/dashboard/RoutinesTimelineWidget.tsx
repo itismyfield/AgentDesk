@@ -21,7 +21,7 @@ import type { TFunction } from "./model";
 import { RoutineArchiveCalendar } from "./RoutineArchiveCalendar";
 import { buildRoutineBoard, DAY_LABELS, resolveRoutineAgent, toKstDateKey } from "./routineBoard";
 import { RoutineDetailBody, routineDetailTitle } from "./RoutineDetail";
-import { routineDisplay, routineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, canChangeRoutine, parseTime, ROUTINE_FILTERS, runInputQueued, runSummaryLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, DOT_TONE } from "./routineModel";
+import { isRoutineOverdue, routineDisplay, routineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, canChangeRoutine, parseTime, ROUTINE_FILTERS, runInputQueued, runSummaryLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, DOT_TONE } from "./routineModel";
 import { RoutineTimeline, type RoutineTimelineScale } from "./RoutineTimeline";
 
 let cachedGuildId: string | null = null;
@@ -45,7 +45,7 @@ function restartKey(routine: RoutineRecord): string | undefined {
 
 type ReturnTarget = { element: HTMLElement | null; routineId: string | null };
 
-export function RoutinesTimelineWidget({ t, localeTag, language, archive = false, autoOpenCreate = false, onAutoOpenConsumed }: { autoOpenCreate?: boolean; onAutoOpenConsumed?: () => void; archive?: boolean; t: TFunction; localeTag: string; language: "ko" | "en" | "ja" | "zh" }) {
+export function RoutinesTimelineWidget({ t, localeTag, language, archive = false, autoOpenCreate = false, onAutoOpenConsumed, linkedId, onCloseLinked }: { linkedId?: string | null; onCloseLinked?: () => void; autoOpenCreate?: boolean; onAutoOpenConsumed?: () => void; archive?: boolean; t: TFunction; localeTag: string; language: "ko" | "en" | "ja" | "zh" }) {
   const m = (ko: string, en: string, ja = en, zh = en) => t({ ko, en, ja, zh });
   const [scheduleFilter, setFilter] = useState<RoutineFilter>("all");
   const filter = archive ? "archive" : scheduleFilter;
@@ -59,7 +59,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [selection, setSelection] = useState<{ id: string; archive: boolean } | null>(null);
-  const selectedRoutineId = selection?.archive === archive ? selection.id : null;
+  const selectedRoutineId = selection?.archive === archive ? selection.id : !archive ? linkedId ?? null : null;
   const [selectedRuns, setSelectedRuns] = useState<RoutineRunRecord[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState(false);
@@ -210,6 +210,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     setSelection({ id: routineId, archive });
   };
   const closeDetail = () => {
+    if (linkedId) onCloseLinked?.();
     pendingFocus.current = returnTarget.current;
     setEditing(null);
     setSelection(null);
@@ -353,8 +354,10 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                     const nextText = !enabled ? statusLabel(routine, t) : due != null ? formatScheduleAbsolute(due, now, localeTag, t) : m("다음 시각 미정", "Not scheduled");
                     const relative = enabled && due != null ? formatRelative(due, localeTag, now) : null, latest = runSummaryLabel(routine.last_run, t), threadUrl = threadUrlFor(routine);
                     const sourceUrl = normalizeDiscordMessageUrl(routine.source_message_url);
-                    const nextPhrase = enabled && due != null ? `${m("다음", "next", "次回", "下次")} ${nextText}` : nextText;
-                    const rowLabel = [title, description, owner, schedule, nextPhrase, enabled && statusLabel(routine, t), latest].filter(Boolean).join(", ");
+                    const overdue = isRoutineOverdue(routine, now);
+                    const reason = overdue ? routine.overdue_reason ?? m("예약이 시작되기를 기다려요.", "Waiting for the schedule to start.") : null;
+                    const nextPhrase = overdue ? `${m("밀림", "Overdue")} · ${nextText}` : enabled && due != null ? `${m("다음", "next", "次回", "下次")} ${nextText}` : nextText;
+                    const rowLabel = [title, description, owner, schedule, nextPhrase, reason, enabled && statusLabel(routine, t), latest].filter(Boolean).join(", ");
                     const runningNow = runningIds.has(routine.id) || Boolean(routine.in_flight_run_id), switchLocked = !canChangeRoutine(routine), switchPending = pendingIds.has(routine.id);
                     const restart = restartKey(routine) ? m("지금 다시 시작", "Restart now", "今すぐ再開", "立即重启") : undefined;
                     const switchLabel = routine.status === "detached" ? m(`${title} 자동 실행 · 분리된 루틴이라 켜고 끌 수 없어요`, `${title} automatic runs · detached routines cannot be switched`) : m(`${title} 자동 실행`, `${title} automatic runs`);
@@ -366,6 +369,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                             <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-[13px] leading-5 [overflow-wrap:anywhere] @max-[48rem]/routine-list:basis-[85%]">
                               <strong className={enabled ? "font-medium text-[var(--fg)]" : "font-medium text-[var(--fg-muted)]"}>{title}</strong>
                               {description && <span className="text-[var(--fg-muted)]">{description}</span>}
+                              {reason && <span className="text-[var(--fg-muted)]">{reason}</span>}
                             </span>
                             <span className="flex w-44 min-w-0 flex-col text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere] @max-[48rem]/routine-list:ml-5 @max-[48rem]/routine-list:w-auto">
                               <span>{schedule}</span>

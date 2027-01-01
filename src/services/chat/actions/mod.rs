@@ -53,8 +53,12 @@ pub mod diagnostics;
 pub mod effort;
 #[path = "../../discord/commands/fast_mode.rs"]
 mod fast_mode;
+#[path = "../../discord/commands/find.rs"]
+mod find;
 #[path = "../../discord/commands/help.rs"]
 mod help;
+#[path = "../../discord/commands/message_menu.rs"]
+pub mod message_menu;
 #[path = "../../discord/commands/model_picker.rs"]
 mod model_picker;
 #[path = "../../discord/commands/model_ui.rs"]

@@ -106,10 +106,9 @@ async fn rejected_inputs(cases: &[(u64, i32)], reset: bool) {
                 LiveReplay::reserve_recorded(root, &stream.gate, stream.epoch, lease, source, None)
                     .unwrap();
             let projection = AgyProjection(shared.clone());
-            let (plan, live) =
-                failed_recorded(done.unwrap_err(), live, &projection, None, (true, false))
-                    .await
-                    .unwrap();
+            let (plan, live) = failed_recorded(done.unwrap_err(), live, &projection, None, false)
+                .await
+                .unwrap();
             drop(live);
             let wire = Wire::default();
             for seconds in [5_u64, 30, 120] {

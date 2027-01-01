@@ -84,6 +84,9 @@ mod runtime_results {
         let Some(cutoff) = runtime_retention::cutoff(now) else {
             return;
         };
+        if let Err(error) = crate::services::tui_o::store::agy_delivery::purge_done(root, now) {
+            tracing::warn!(?error, "delivery archive retention held");
+        }
         let runtime = root.join("runtime");
         if !fs::symlink_metadata(&runtime).is_ok_and(|meta| meta.is_dir()) {
             return;
@@ -96,6 +99,8 @@ mod runtime_results {
             cutoff,
             crate::runtime_layout::is_valid_commit_sha,
         );
+        let private = crate::runtime_layout::checked_private_images_dir(root)
+            .map_or(0, |dir| prune(&dir, cutoff, |_| true));
         let doctor = runtime.join("doctor");
         let startup = if fs::symlink_metadata(&doctor).is_ok_and(|meta| meta.is_dir())
             && let Ok(current) = crate::runtime_layout::boot_id::current_boot_id_at(root)
@@ -113,11 +118,127 @@ mod runtime_results {
         tracing::info!(
             deploy,
             review,
+            private,
             startup,
             checkpoints,
             "runtime result retention completed"
         );
     }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn an_old_archived_reply_expires_but_live_and_pending_clear_records_remain() {
+            use crate::services::tui_o::store::agy_delivery::{
+                Journal, TurnKey, TurnLease, finish_clear,
+            };
+            use std::{num::NonZeroU64, time::Duration};
+            use uuid::Uuid;
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let make = |n| {
+                let key = TurnKey {
+                    destination: NonZeroU64::new(7).unwrap(),
+                    id: NonZeroU64::new(n).unwrap(),
+                    nonce: Uuid::new_v4(),
+                };
+                let lease = TurnLease {
+                    key,
+                    revision: NonZeroU64::new(1).unwrap(),
+                };
+                let execution = Uuid::new_v4();
+                drop(
+                    Journal::live_for(
+                        root,
+                        lease,
+                        (execution, &[], None),
+                        None,
+                        Some("antigravity"),
+                    )
+                    .unwrap(),
+                );
+                (lease, execution)
+            };
+            let _live = make(20);
+            let (clearing, a) = make(21);
+            assert!(Journal::close_cleared(root, clearing, a, false).unwrap());
+            let (archived, b) = make(22);
+            assert!(Journal::close_cleared(root, archived, b, false).unwrap());
+            finish_clear(root, "antigravity", archived, b).unwrap();
+            let dir = root.join("o_store/7/agy-delivery/antigravity");
+            let done = dir.join("done/22.json");
+            let now = SystemTime::now();
+            sweep(root, now);
+            assert!(done.is_file());
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(dir.join("20.json"), dir.join("done/23.json")).unwrap();
+            sweep(root, now + Duration::from_secs(31 * 86400));
+            assert!(!done.exists());
+            assert!(dir.join("20.json").is_file());
+            assert!(dir.join("21.json").is_file());
+            #[cfg(unix)]
+            assert!(dir.join("done/23.json").is_symlink());
+            assert!(!dir.join("22.lock").exists());
+            assert!(dir.join("20.lock").is_file());
+        }
+
+        #[test]
+        fn expiry_keeps_replies_a_connection_can_still_replay_and_skips_damaged_records() {
+            use crate::services::tui_o::store::agy_delivery::{
+                Journal, TurnKey, TurnLease, archived_clear, finish_clear,
+            };
+            use std::{num::NonZeroU64, time::Duration};
+            use uuid::Uuid;
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let later = SystemTime::now() + Duration::from_secs(31 * 86400);
+            let mut relays = Vec::new();
+            for (channel, provider) in [(7, "claude"), (8, "codex"), (9, "antigravity")] {
+                let channel_id = NonZeroU64::new(channel).unwrap();
+                let execution = Uuid::new_v4();
+                let relay = root.join("ar").join(execution.simple().to_string());
+                fs::create_dir_all(&relay).unwrap();
+                let key = TurnKey::autonomous(channel_id, execution, 5);
+                let plain = TurnKey {
+                    destination: channel_id,
+                    id: NonZeroU64::new(22).unwrap(),
+                    nonce: Uuid::new_v4(),
+                };
+                for (key, execution) in [(key, execution), (plain, Uuid::new_v4())] {
+                    let lease = TurnLease {
+                        key,
+                        revision: NonZeroU64::MIN,
+                    };
+                    let source = (execution, &[][..], None);
+                    drop(Journal::live_for(root, lease, source, None, Some(provider)).unwrap());
+                    assert!(Journal::close_cleared(root, lease, execution, false).unwrap());
+                    finish_clear(root, provider, lease, execution).unwrap();
+                }
+                let done = root.join(format!("o_store/{channel}/agy-delivery/{provider}/done"));
+                for damaged in 1..20 {
+                    let path = done.join(format!("{damaged}.json"));
+                    fs::write(path, b"{").unwrap();
+                }
+                relays.push((channel, key, relay, done));
+            }
+            sweep(root, later);
+            for (channel, key, relay, done) in &relays {
+                let record = done.join(format!("{}.json", key.id));
+                assert!(record.is_file(), "{channel}");
+                assert!(archived_clear(root, *key).unwrap(), "{channel}");
+                assert!(!done.join("22.json").exists(), "{channel}");
+                assert!(done.join("1.json").is_file(), "{channel}");
+                fs::remove_dir(relay).unwrap();
+            }
+            sweep(root, later);
+            for (channel, key, _, done) in &relays {
+                let record = done.join(format!("{}.json", key.id));
+                assert!(!record.exists(), "{channel}");
+                assert!(!archived_clear(root, *key).unwrap(), "{channel}");
+            }
+        }
+    }
+
     fn last_message_checkpoints(root: &Path) -> usize {
         let Ok(providers) = fs::read_dir(root) else {
             return 0;

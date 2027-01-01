@@ -14,6 +14,15 @@ type Props = { item: ProjectItemDetail; stage: ProjectItemStage; tr: Tr };
 const record = (v?: JsonValue): Record<string, JsonValue> => v && typeof v === "object" && !Array.isArray(v) ? v : {};
 const publicText = (v?: JsonValue) => typeof v === "string" ? redactSecrets(v.trim()) : "";
 const sha = (v?: JsonValue) => publicText(v).match(/^(?:[a-f0-9]{40}|sha256:[a-f0-9]{64})$/i)?.[0] ?? "";
+function cloudUrl(v?: JsonValue) {
+  if (typeof v !== "string" || !v.startsWith("https://") || publicText(v) !== v) return null;
+  try {
+    const url = new URL(v);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 const readOnly = { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const event = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (dispatch|refused|exit|inspect|cancelled) turn=[1-9]\d{0,8}( code=-?\d{1,3})?$/;
 
@@ -101,7 +110,9 @@ function Results({ item, stage, tr }: Props) {
   const { run, refs, name, expectsOutputs, expectsChecks } = query.data;
   const { executor, verdict } = run;
   const handle = record(run.handle);
-  const lane = executor.type === "agent" && executor.lane && handle.run_id === run.id && handle.provider === executor.provider;
+  const cloud = executor.type === "agent" && run.node_id?.startsWith("cloud:") ? publicText(run.node_id.slice(6)) : "";
+  const link = cloud ? cloudUrl(handle.url) : null;
+  const lane = !cloud && executor.type === "agent" && executor.lane && handle.run_id === run.id && handle.provider === executor.provider;
   const host = lane && (handle.host === "mac" || handle.host === "wsl") ? handle.host : null;
   const log = host && Array.isArray(handle.log) ? handle.log.slice(-24).filter((line) => typeof line === "string" && event.test(line)) : [];
   const evidence = record(run.evidence);
@@ -136,7 +147,12 @@ function Results({ item, stage, tr }: Props) {
         : executor.type === "tool" ? tr("자동 도구", "Tool") : tr("사람", "Person"))}
       {row(tr("배정 이유", "Assignment reason"), publicText(evidence.assignment_reason))}
       {row(tr("고른 이유", "Pick reason"), publicText(evidence.pick_reason))}
-      {row(tr("컴퓨터", "Computer"), Object.hasOwn(computers, computer) ? computers[computer] : computer, ran)}
+      {row(tr("다시 부른 이유", "Why it was called again"), publicText(evidence.recalled))}
+      {cloud ? row(tr("실행 위치", "Location"), `${tr("클라우드", "Cloud")} · ${cloud}`) :
+        row(tr("컴퓨터", "Computer"), Object.hasOwn(computers, computer) ? computers[computer] : computer, ran)}
+      {link && row(tr("세션", "Session"), <a className="inline-flex min-w-0 items-center gap-1 text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-11" href={link} target="_blank" rel="noopener noreferrer">
+        {tr("세션 열기", "Open session")} <ExternalLink size={13} aria-hidden />
+      </a>)}
       {row(tr("쓴 모델", "Model used"), publicText(evidence.model), ran)}
       {stage.attempt > 1 && row(tr("회차 / 시도", "Round / attempt"), `${stage.attempt} / ${run.attempt}`)}
       {row(tr("판정 이유", "Reasons"), [...new Set(reasons.filter(Boolean))].join("\n"), settled && (run.outcome === "failed" || run.outcome === "errored"))}

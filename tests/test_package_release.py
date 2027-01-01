@@ -92,16 +92,20 @@ class ReleasePackagingTests(unittest.TestCase):
         validation = textwrap.dedent(workflow.split("python - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
         output = Path(self.temp.name) / "outputs"
 
-        for linux_only, publish in [("false", "false"), ("true", "false"), ("true", "true")]:
+        for linux_only, mac_only, publish, rejected in [
+            ("false", "false", "false", None), ("true", "false", "false", None),
+            ("false", "true", "false", None), ("true", "false", "true", "linux_only"),
+            ("false", "true", "true", "mac_only"), ("true", "true", "false", "mac_only"),
+        ]:
             output.write_text("")
             result = subprocess.run([sys.executable, "-c", validation], cwd=ROOT, capture_output=True, text=True,
                                     env={**os.environ, "GITHUB_EVENT_NAME": "workflow_dispatch",
                                          "GITHUB_OUTPUT": str(output), "REQUEST_PUBLISH": publish,
-                                         "REQUEST_LINUX_ONLY": linux_only})
+                                         "REQUEST_LINUX_ONLY": linux_only, "REQUEST_MAC_ONLY": mac_only})
             data = dict(row.split("=", 1) for row in output.read_text().splitlines())
-            if publish == "true":
+            if rejected:
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("linux_only", result.stderr)
+                self.assertIn(rejected, result.stderr)
                 self.assertFalse(data)
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -176,6 +180,9 @@ class ReleasePackagingTests(unittest.TestCase):
             if path == "/api/health/detail":
                 self.assertNotIn("AGENTDESK_API_URL", kwargs["env"])
                 if blocked:
+                    raise subprocess.CalledProcessError(1, args)
+                if self.fault == "starting" and len(self.restarts) > self.before_boot and "starting" not in self.events:
+                    self.events.append("starting")
                     raise subprocess.CalledProcessError(1, args)
                 busy = self.fault in ("boot-build", "advance", "rollout") and "turn" not in self.events
                 if self.fault == "late-turn" and "sync" in self.events and "turn" not in self.events:
@@ -486,7 +493,9 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertEqual((live / "assets/old.js").read_text(), "original")
                 self.assertEqual((live / "index.html").read_text(), "<html>test</html>")
                 self.assertFalse((live / "assets/second.js").exists())
-            self.run_wsl()
+            restarts = len(self.restarts)
+            self.run_wsl("starting" if old == "old" else "")
+            self.assertEqual(len(self.restarts), restarts + 1)
             self.assertEqual((live / "index.html").read_text(), new)
             self.assertFalse((live / f"assets/{old}.js").exists())
             self.assertEqual((live / f"assets/{new}.js").read_text(), new)
@@ -1248,6 +1257,7 @@ class ReleasePackagingTests(unittest.TestCase):
             "{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}": "a" * 32,
             "{{channel_id}}": str(2**64 - 1),
             "{{sendfile_key}}": "discord_" + "x" * 16,
+            "{{private_images}}": "/Users/" + "a" * 40 + "/Library/Application Support/AgentDesk/runtime/private_images",
             "{{bot.name}}": "p" * 32,
             "{{bot.command}}": "command",
             "{{bot.notify}}": "notify",

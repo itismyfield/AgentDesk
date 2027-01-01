@@ -519,6 +519,10 @@ impl Outcome {
         self.reply.get().map_or("answered", |reply| reply.0)
     }
 
+    pub fn succeeded(&self) -> bool {
+        self.begun.load(Ordering::Acquire) && matches!(self.report(), "answered" | "mode_confirmed")
+    }
+
     pub fn cleanup_failed(&self, why: &str) -> String {
         let response = self
             .reply

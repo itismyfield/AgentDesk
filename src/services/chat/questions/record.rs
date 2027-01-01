@@ -1,4 +1,4 @@
-use super::prompt::{Answer, Prompt};
+use super::prompt::{Answer, Prompt, refusal_line};
 use crate::config::session_hosts::local_node;
 use crate::db::chat_cards::app::AppCard;
 use crate::db::postgres::shared_config;
@@ -51,6 +51,7 @@ pub(crate) enum Ended {
     Answered,
     Unknown,
     Withdrawn,
+    ByAi,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -88,6 +89,8 @@ pub(crate) struct Card {
     pub(crate) home: Option<Home>,
     #[serde(default)]
     pub(crate) tool_question: bool,
+    #[serde(default)]
+    pub(crate) tool_permission: bool,
     #[serde(default)]
     pub(crate) answer_request: Option<String>,
     #[serde(default)]
@@ -151,6 +154,10 @@ impl Card {
     pub(crate) fn time_out(&mut self, index: usize, owner: u64) {
         self.select(index, owner, Vec::new(), None);
         self.answered_by = Some(TIMEOUT.into());
+    }
+
+    pub(crate) fn overdue(&self) -> bool {
+        self.state == State::Open && self.refusal_due().is_some_and(|(_, left)| left.is_zero())
     }
 
     pub(crate) fn timed_out(&self) -> bool {
@@ -243,20 +250,40 @@ impl Card {
     }
 
     pub(crate) fn app_home(&self) -> Option<&Home> {
-        self.home.as_ref().filter(|_| self.tool_question)
+        let asks = self.tool_question || self.tool_permission;
+        self.home
+            .as_ref()
+            .filter(|_| asks && !self.prompt.choices.contains(&Answer::Trust))
+    }
+
+    fn ended_reason(&self) -> Option<&'static str> {
+        if self.state != State::Closed {
+            return self.overdue().then_some("timed_out");
+        }
+        Some(match self.ended {
+            Some(Ended::Answered) if self.timed_out() => "timed_out",
+            Some(Ended::Answered) => "answered",
+            Some(Ended::Unknown) => "unconfirmed",
+            Some(Ended::ByAi) => "ended_by_ai",
+            Some(Ended::Withdrawn) | None => "withdrawn",
+        })
     }
 
     pub(crate) fn app_card(&self) -> Option<AppCard> {
         let home = self.app_home()?;
         let state = match (self.state, self.ended) {
             (State::Open, _) if self.prompt.choices.is_empty() => "view",
+            (State::Open, _) if self.overdue() => "expired",
             (State::Open, _) => "open",
             (State::Clicked | State::Sending, _) => "sending",
             (State::Closed, Some(Ended::Answered)) => "answered",
             (State::Closed, Some(Ended::Unknown)) => "unknown",
-            (State::Closed, Some(Ended::Withdrawn) | None) => "withdrawn",
+            (State::Closed, Some(Ended::Withdrawn | Ended::ByAi) | None) => "withdrawn",
         };
-        let answer = self.picked.and_then(|(at, _)| self.answer_name(at));
+        let undelivered = self.tool_permission && state == "withdrawn";
+        let picked = self.picked.filter(|_| !undelivered);
+        let answer = picked.and_then(|(at, _)| self.answer_name(at));
+        let answered_by = self.answered_by.clone();
         Some(AppCard {
             card_token: self.token(),
             agent_id: home.agent.clone(),
@@ -272,13 +299,19 @@ impl Card {
             revision: self.revision as i64,
             state: state.into(),
             refused: self.result.clone().filter(|_| state == "open"),
-            answered_by: self.answered_by.clone(),
+            answered_by: answered_by.filter(|_| !undelivered && !self.timed_out()),
             answer: answer.map(|name| QuestionText.render(&name, &mut CardChanges::default())),
             answer_request: self.answer_request.clone(),
-            answerable_until: None,
+            answerable_until: self.deadline.filter(|_| self.tool_permission),
             created_at: home.created_at,
             after_turn_id: None,
             tool_question: true,
+            asks: Some(if self.tool_permission {
+                "permission"
+            } else {
+                "question"
+            }),
+            ended_reason: self.ended_reason(),
         })
     }
 
@@ -296,7 +329,7 @@ impl Card {
         let mut children = vec![json!("text")];
         let whole = self.prompt.whole.as_ref().filter(|_| app);
         let mut body = whole.unwrap_or(&self.prompt.text).clone();
-        if self.prompt.file.is_some() {
+        if !app && self.prompt.file.is_some() {
             body.push_str("\n명령 앞부분만 보여요. 전체 명령은 첨부 파일에서 확인해 주세요.");
         }
         let mut nodes = vec![text("text", &body)];
@@ -310,6 +343,10 @@ impl Card {
         if let Some(line) = line {
             children.push(json!("line"));
             nodes.push(text("line", line));
+        }
+        if let Some(end) = self.deadline.filter(|_| !app && self.state == State::Open) {
+            children.push(json!("until"));
+            nodes.push(text("until", &refusal_line(end.timestamp())));
         }
         for (row, choices) in self.prompt.choices.chunks(5).enumerate() {
             let mut buttons = Vec::new();

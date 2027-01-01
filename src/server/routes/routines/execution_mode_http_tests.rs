@@ -1694,6 +1694,37 @@ async fn wake_on_check_follows_the_script_at_registration_and_stays_fixed_on_pat
     db.drop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn overdue_routine_names_the_global_stop_until_it_is_lifted_pg() {
+    let scripts = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let app = conditional_router(conditional_state(pool.clone(), scripts.path()));
+    let peer = "100.64.0.1:1";
+    let path = "/api/routines";
+    let body = r#"{"script_ref":"daily.js"}"#;
+    let (status, _, created) = conditional_request(&app, "POST", path, peer, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    sqlx::query("UPDATE routines SET next_due_at = NOW() - INTERVAL '2 minutes'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reason = async || {
+        let (status, _, listed) = conditional_request(&app, "GET", path, peer, "").await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        listed["routines"][0]["overdue_reason"].clone()
+    };
+    crate::db::global_stop::stop(&pool, None).await.unwrap();
+    assert_eq!(
+        reason().await,
+        "모두 멈춤 상태예요. 다시 시작하면 실행돼요."
+    );
+    crate::db::global_stop::resume(&pool).await.unwrap();
+    assert_eq!(reason().await, "컴퓨터가 예약을 시작하기를 기다려요.");
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn wake_check_timeout_rejects_registration_and_explains_a_failed_run_pg() {
@@ -2734,7 +2765,9 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
             },
         })
     };
-    let (watch_a, _) = register(watch("agent-a", "8540001")).await;
+    let (watch_a, _) = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST
+        .scope("", register(watch("agent-a", "8540001")))
+        .await;
     let (schedule_a, _) = register(json!({
         "agent_id": "agent-a", "one_shot": true, "execution_mode": "channel",
         "requester_channel_id": "8540001",
@@ -2745,7 +2778,45 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         "check_input": {"repo": "private-js-8540"},
     }))
     .await;
-    let (watch_b, _) = register(watch("agent-b", "8540002")).await;
+    let (watch_b, _) = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST
+        .scope("", register(watch("agent-b", "8540002")))
+        .await;
+    let mut unreachable = watch("agent-b", "8540002");
+    unreachable["schedule"] = json!("@every 5m");
+    unreachable["check_input"]["url"] = json!("https://watch.invalid/");
+    let (status, down) = call("POST", "/api/routines", unreachable).await;
+    assert_eq!(status, StatusCode::CREATED, "{down}");
+    assert_eq!(down["routine"]["last_result"], "지금은 접속되지 않아요.");
+    let down = down["routine"]["id"].as_str().unwrap();
+    let (_, listed) = call("GET", "/api/automations", Value::Null).await;
+    for item in listed["items"].as_array().unwrap() {
+        let notice = (item["id"] == format!("routine:{down}")).then_some("지금은 접속되지 않아요.");
+        assert_eq!(item["notice"], json!(notice), "{item}");
+    }
+    let (_, listed) = call("GET", "/api/routines?agent_id=agent-b", Value::Null).await;
+    assert!(listed.to_string().contains("지금은 접속되지 않아요."));
+    sqlx::query("UPDATE routines SET runner=jsonb_set(runner,'{$adk,requested_in_thread}','true') WHERE id=$1")
+        .bind(down)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let logged = crate::services::routines::RoutineDiscordLogger::new(Arc::new(pool.clone()), None)
+        .log_routine_event_by_id(
+            &super::helpers::routine_store(&state).unwrap(),
+            down,
+            crate::services::routines::RoutineLifecycleEvent::Attached,
+        )
+        .await;
+    assert_eq!(logged.status, "ok", "{:?}", logged.warning);
+    let told: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM message_outbox WHERE content LIKE '%만들었어요. 지금은 접속되지 않아요.')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(told);
+    let (status, body) = call("POST", &format!("/api/routines/{down}/detach"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let (unknown, _) = register(json!({"agent_id": "agent-a"})).await;
     let refused = json!({
         "script_ref": "daily.js", "agent_id": "agent-a", "requester_channel_id": "8540002",
@@ -3078,11 +3149,11 @@ async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_
         created["routine"]["id"].as_str().unwrap().to_string()
     };
     let routine = register(json!({})).await;
-    let watch = register(json!({
+    let watch = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST.scope("",register(json!({
         "script_ref": "builtin/watch-web", "execution_mode": "channel", "agent_id": "agent-a",
         "wake_on_check": true, "requester_channel_id": "8540001",
         "check_input": {"url": "https://example.com/", "expect": {"status": 200}},
-    }))
+    })))
     .await;
     let off = register(json!({})).await;
     let path = format!("/api/routines/{off}/pause");

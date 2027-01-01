@@ -8,7 +8,7 @@ use super::{ACTOR, Engine, IDLE_MINUTES, agent, decision, work};
 use crate::config::Config;
 use crate::db::dispatched_sessions::session_moved_pg;
 use crate::db::projects::events::record;
-use crate::db::projects::notices::{self, Notice};
+use crate::db::projects::notices::{self, Notice, PRESTART_MINUTES};
 use crate::db::projects::{self, Project};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
@@ -32,11 +32,16 @@ fn line(project: &str, notice: &Notice) -> String {
         "gave_up" | "stuck" => format!("{stage} 단계에서 실패해 멈췄어요"),
         "person" => format!("{stage} 단계에서 사람의 답을 기다려요"),
         "stalled" => format!("{stage} 단계에서 {IDLE_MINUTES}분 넘게 움직이지 않아요"),
+        "prestart" => format!("{stage} 단계를 {PRESTART_MINUTES}분 넘게 시작하지 못했어요"),
         _ => format!("{stage} 단계에서 실패했어요"),
     };
     let title = shown_title(&notice.title);
     let place = notice.place.as_deref().unwrap_or("프로젝트 화면");
-    format!("{project} 프로젝트의 ‘{title}’ 일감이 {happened}. 볼 곳: {place}")
+    let why = notice
+        .wait_reason
+        .as_ref()
+        .map_or_else(String::new, |reason| format!(" {}.", reason.0.label()));
+    format!("{project} 프로젝트의 ‘{title}’ 일감이 {happened}.{why} 볼 곳: {place}")
 }
 
 impl Engine {

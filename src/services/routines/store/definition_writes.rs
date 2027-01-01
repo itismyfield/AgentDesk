@@ -121,6 +121,7 @@ impl RoutineStore {
             (None, Some(schedule)) => Some(self.next_due_from_now(schedule).await?),
             (next_due_at, _) => next_due_at,
         };
+        let mut last_result = None;
         let mut runner = execution
             .map(|definition| definition.runner.clone())
             .or_else(|| {
@@ -134,25 +135,34 @@ impl RoutineStore {
         if let (Some(hash), Some(runner)) = (hook_token_sha256, runner.as_mut()) {
             runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
         }
-        if let (Some(serde_json::Value::Object(fields)), Some(runner)) =
+        if let (Some(serde_json::Value::Object(mut fields)), Some(runner)) =
             (lifecycle.check_state, runner.as_mut())
         {
+            if let Some(seed) = fields.remove("initial_progress") {
+                new_routine.checkpoint = Some(seed);
+            }
+            last_result = fields.remove("initial_result");
             for (key, value) in fields {
                 runner["$adk"][key] = value;
             }
         }
-        let id = Uuid::new_v4().to_string();
+        let id = match &lifecycle.origin_id {
+            Some(origin) => Uuid::new_v5(&Uuid::NAMESPACE_OID, origin.as_bytes()),
+            None => Uuid::new_v4(),
+        }
+        .to_string();
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
+        let inserted = sqlx::query(
             r#"
             INSERT INTO routines (
                 id, agent_id, script_ref, name, status, execution_strategy,
                 schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
                 fallback_agent_id, max_retries, execution_mode, runner,
                 headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at, post_prompt,
-                requester_user_id, requester_agent_id, requester_channel_id, source_message_url
+                requester_user_id, requester_agent_id, requester_channel_id, source_message_url, last_result
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+            ON CONFLICT (id) DO NOTHING
             "#,
         )
         .bind(&id)
@@ -181,9 +191,13 @@ impl RoutineStore {
         .bind(lifecycle.requester.agent_id)
         .bind(lifecycle.requester.channel_id)
         .bind(new_routine.source_message_url)
+        .bind(last_result.as_ref().and_then(serde_json::Value::as_str))
         .execute(&mut *tx)
         .await
         .map_err(|e| map_definition_write_error("attach routine", e))?;
+        if inserted.rows_affected() == 0 {
+            return finish_write(tx, &id, None, None, None).await;
+        }
         finish_write(
             tx,
             &id,

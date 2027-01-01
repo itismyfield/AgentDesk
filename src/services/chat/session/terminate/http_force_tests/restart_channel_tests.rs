@@ -671,6 +671,126 @@ fn terminal_waits_for_first_input_and_keeps_both_waiting_messages_pg() {
     });
 }
 
+async fn hold_waiting_input(node: &Node) {
+    waiting(node).await;
+    let mailbox = node.shared.mailbox(channel());
+    for attempt in 0..4 {
+        if attempt > 0 {
+            mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    owner.tick(owner.deadline_due().ok_or("retry due missing")?)
+                })
+                .await
+                .unwrap();
+        }
+        let front = mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().unwrap();
+                let front = owner.front().ok_or("no front")?;
+                owner.grant_front(&front)?;
+                Ok(front)
+            })
+            .await
+            .unwrap();
+        let claim = drive::claim_turn(&mailbox, front.1.message_id, &front)
+            .await
+            .unwrap()
+            .unwrap();
+        mailbox
+            .v2_request(move |slot| {
+                slot.as_mut()
+                    .unwrap()
+                    .retry_setup_claimed((&front, claim.number()), 0, None)
+            })
+            .await
+            .unwrap();
+    }
+    assert!(holds_waiting_input(node).await);
+}
+
+async fn holds_waiting_input(node: &Node) -> bool {
+    assert_eq!(items(node).await, [WAITING]);
+    let mailbox = node.shared.mailbox(channel());
+    let held = mailbox.v2_request(|slot| {
+        let owner = slot.as_ref().unwrap();
+        assert!(owner.deadline_due().is_none());
+        Ok(owner.retry_waiting(&owner.front().unwrap()))
+    });
+    held.await.unwrap()
+}
+
+#[test]
+fn only_a_finished_mode_switch_resumes_the_held_input_pg() {
+    use crate::services::chat::runtime_store::channel_prefs::settle_move;
+    let name = "restart_channel_tests::only_a_finished_mode_switch_resumes_the_held_input_pg";
+    let Some((rig, cores, runtime, _root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        hold_waiting_input(&node).await;
+        let data = data(&node);
+        let failed = switch_mode_for_tests(&data, channel(), "900812861", failed_open(&node));
+        let told = tokio::time::timeout(WAIT, failed).await.unwrap().unwrap();
+        assert!(told.last().unwrap().contains("열지 못했어요"), "{told:?}");
+        assert!(holds_waiting_input(&node).await, "{told:?}");
+
+        let pool = node.pool.clone();
+        let open = Box::new(move || {
+            Box::pin(async move {
+                settle_move(&pool, CHANNEL, Some("herdr_core")).await?;
+                Ok(false)
+            }) as _
+        });
+        let switched = switch_mode_for_tests(&data, channel(), "900812862", open);
+        let told = tokio::time::timeout(WAIT, switched).await.unwrap().unwrap();
+        assert_eq!(told.last().unwrap(), "공식 통신 방식으로 바꿨어요.");
+        assert!(!holds_waiting_input(&node).await, "{told:?}");
+        node.finish().await;
+    });
+}
+
+#[test]
+fn only_a_started_terminal_switch_resumes_the_held_input_pg() {
+    let name = "restart_channel_tests::only_a_started_terminal_switch_resumes_the_held_input_pg";
+    let Some((rig, cores, runtime, _root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        hold_waiting_input(&node).await;
+        let data = data(&node);
+        let ask = |id| switch_terminal_for_tests(&data, channel(), "rex", id);
+        sqlx::query(
+            "ALTER TABLE kv_meta ADD CONSTRAINT unsaved CHECK (key NOT LIKE '%terminal_move%')",
+        )
+        .execute(&node.pool)
+        .await
+        .unwrap();
+        let told = tokio::time::timeout(WAIT, ask("900812863")).await;
+        let told = told.unwrap().unwrap();
+        assert!(switching(CHANNEL).is_none(), "{told:?}");
+        assert!(holds_waiting_input(&node).await, "{told:?}");
+
+        sqlx::query("ALTER TABLE kv_meta DROP CONSTRAINT unsaved")
+            .execute(&node.pool)
+            .await
+            .unwrap();
+        let (handed, previous) = hand_waiting_inputs(&node, true);
+        let told = tokio::time::timeout(WAIT, ask("900812864")).await;
+        let told = told.unwrap().unwrap();
+        assert!(!holds_waiting_input(&node).await, "{told:?}");
+        assert_eq!(
+            handed.lock().unwrap().first().cloned(),
+            Some((WAITING.into(), Some(HostKind::Rex))),
+            "{told:?}"
+        );
+        wake_probe::set_owner_wake_for_tests(channel(), previous);
+        node.finish().await;
+    });
+}
+
 #[test]
 fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
     use crate::services::chat::actions::{control::clear_audit::failure_reply, while_switching};

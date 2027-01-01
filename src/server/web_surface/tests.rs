@@ -53,6 +53,11 @@ async fn runner_entry_keeps_execution_routes_protected_and_absent_routes_not_fou
     for (method, path, status) in [
         (Method::GET, "/api/health/detail", StatusCode::UNAUTHORIZED),
         (
+            Method::GET,
+            "/api/transcripts?q=a",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
             Method::POST,
             "/api/sessions/example/force-kill",
             StatusCode::UNAUTHORIZED,

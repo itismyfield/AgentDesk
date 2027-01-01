@@ -80,6 +80,8 @@ pub struct Item {
     pub parent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     pub one_shot: bool,
     pub next_check_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,
@@ -223,6 +225,8 @@ fn routine_item(row: AutomationRow, agents: &BTreeMap<String, AgentChannelBindin
         requester: known(row.requester_user_id, row.requester_agent_id),
         target: (row.script_ref.as_deref().zip(row.check_input.as_ref()))
             .and_then(|(script, input)| builtin_check::public_target(script, input)),
+        notice: (row.last_result)
+            .filter(|text| row.status == "enabled" && text == builtin_check::WEB_UNREACHABLE),
         next_check_at: row.next_due_at.filter(|_| row.status == "enabled"),
         name: Some(row.name),
         agent_id: row.agent_id,
@@ -262,6 +266,7 @@ fn delegation_item(row: DelegationRow, inputs: &[(String, LiveInput)]) -> Item {
         user_stopped_until: row.user_stopped_until,
         parent_id: None,
         target: None,
+        notice: None,
         one_shot: true,
         next_check_at: (row.next_check_at_ms.filter(|_| live))
             .and_then(DateTime::from_timestamp_millis),
@@ -522,6 +527,7 @@ impl Automations {
                 state,
                 parent_id: parents.into_iter().next(),
                 target: None,
+                notice: None,
                 one_shot: false,
                 next_check_at: None,
                 expires_at: None,

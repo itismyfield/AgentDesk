@@ -556,6 +556,18 @@ pub async fn dispatch_channel_card(
     post_message(http, channel_id, without_link_previews(card)?).await
 }
 
+pub async fn dispatch_channel_card_once(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    card: &impl serde::Serialize,
+) -> serenity::Result<()> {
+    let payload = serde_json::to_vec(&without_link_previews(card)?)?;
+    let request = post_request(channel_id).body(Some(payload));
+    super::outbound::rest::discord_request_with_retry(http, request, "post", false)
+        .await
+        .map(drop)
+}
+
 pub(super) fn post_request(channel_id: ChannelId) -> Request<'static> {
     Request::new(
         Route::ChannelMessages {

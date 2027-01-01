@@ -1,6 +1,5 @@
 name: CI PR
 on:
-  # PR-only: drafts defer runners; the always() judge rejects drafts and cancelled needs.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
 concurrency:
@@ -1229,7 +1228,7 @@ jobs:
   # The one branch-protection check: every context nextest_required.py judges over these needs.
   # always(): a failed or cancelled need fails it; under success() it would skip, and a skip passes.
   required_contexts:
-    name: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') && 'CI required' || 'CI required (label ignored)' }}
+    name: ${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') && 'CI required' || 'CI required (not run)' }}
     needs:
       - changes
       - rust_build
@@ -1247,20 +1246,12 @@ jobs:
       - check_fast_cross_os
       - check_fast_cross_os_targets
       - fake_e2e
-    if: ${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}
+    if: ${{ always() && !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - name: Reject draft PR
-        if: github.event.pull_request.draft
-        env:
-          BASH_ENV: /dev/null
-        shell: bash
-        run: |
-          echo "draft PR: CI runs when the PR is marked ready for review"
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1280,7 +1271,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py b5708248090f5448ca14e3466a35216fdb384ff91df816dd3bbc636be34f789c
-          pin scripts/check-ci-runner-hardening.sh 42d0c92b4e6a6502bb0ca2a94593501fce936a8502c76f2f9b3400e550ca5021
+          pin scripts/check-ci-runner-hardening.sh ee9ad9dd3158f61f3a97599d0551d102a0ff26865cc57fbf0cec6661f290dbf9
           scripts/check-ci-runner-hardening.sh
       - name: Mark cancelled run
         id: cancellation

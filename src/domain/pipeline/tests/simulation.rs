@@ -145,9 +145,9 @@ fn pabcd_example_retries_implementation_and_requires_verification_evidence() {
         };
         *candidates = json!([{"agent":"project-agentdesk","provider":provider}]);
     }
-    let threads = BTreeSet::from([
-        ("project-agentdesk".into(), "claude".into()),
-        ("project-agentdesk".into(), "codex".into()),
+    let threads = BTreeMap::from([
+        (("project-agentdesk".into(), "claude".into()), Ok(())),
+        (("project-agentdesk".into(), "codex".into()), Ok(())),
     ]);
     let mut clean = Flow::of(bound.clone(), "agentdesk", 0);
     let ci = clean.case.tools.get_mut("ci_status").unwrap();

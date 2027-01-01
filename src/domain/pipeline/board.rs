@@ -44,6 +44,13 @@ pub(super) struct Merged<'a> {
 pub struct Board(BTreeMap<String, Option<BTreeMap<String, Slot>>>);
 
 impl Board {
+    pub fn single_input(&self, stage: &str) -> Option<(&str, &Input)> {
+        let slots = self.slots(stage)?;
+        let slot = (slots.len() == 1).then(|| slots.get(""))??;
+        let input = slot.input.as_ref()?;
+        (!slot.digest.is_empty()).then_some((slot.digest.as_str(), input))
+    }
+
     pub(super) fn slots(&self, stage: &str) -> Option<&BTreeMap<String, Slot>> {
         self.0.get(stage)?.as_ref()
     }
@@ -296,6 +303,7 @@ impl Case {
         run.outcome = Some(outcome);
         run.settled_at = Some(self.now);
         run.resource_held = false;
+        run.leave_session_line();
         let id = run.id;
         let watches = |run: &Run| run.open() && run.target_run_id == Some(id);
         if let Some(watcher) = self.runs.iter().position(watches) {

@@ -311,10 +311,13 @@ async fn agy_external_origin_delivers_and_restores_once_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn agy_card_origin_delivers_once_pg() {
+    use crate::domain::human_input::{RETAINED_RESEND_ORIGIN, resend_token};
     for (channel, prefix, resend) in [
         (7_896_459, "a2ui", false),
         (7_896_460, "a2ui-modal", false),
         (7_896_461, "a2ui", true),
+        (7_896_462, RETAINED_RESEND_ORIGIN, false),
+        (7_896_463, RETAINED_RESEND_ORIGIN, true),
     ] {
         let fixture = Fixture::new(channel).await;
         let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
@@ -328,7 +331,11 @@ async fn agy_card_origin_delivers_once_pg() {
             .await
         } else {
             let mut body = assistant_input(channel);
-            let token = uuid::Uuid::new_v4().simple().to_string();
+            let token = if prefix == RETAINED_RESEND_ORIGIN {
+                resend_token(100_000_000_090_123)
+            } else {
+                uuid::Uuid::new_v4().simple().to_string()
+            };
             let origin = format!("{prefix}:{token}:r1:0");
             body["origin_id"] = json!(origin);
             body["source"] = json!("a2ui_card");
@@ -641,9 +648,8 @@ fn agy_human_input_after_turn_and_queued_handoff_pg() {
                     assert_eq!(fixture.request(denied).await.0, StatusCode::FORBIDDEN);
                     assert_eq!(fixture.request(input.clone()).await, (status, reply));
                     assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 1);
-                } else {
-                    assert_eq!(sent.0, 200);
                 }
+                assert_eq!(sent.0, 200, "{source}");
                 assert!(queue_texts(&fixture.shared, id).await.is_empty());
             }
             fixture.finish().await;

@@ -19,13 +19,13 @@ extract_function() {
         printing { print }
         printing && /^}$/ { exit }
     ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_lock.sh" "${DEPLOY_SH%/*}/lib/deploy_source.sh" \
-        "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh"
+        "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh" "${DEPLOY_SH%/*}/lib/deploy_assets.sh"
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for fn in _peer_binary_platform _peer_binary_platform_difference _peer_binary_signature _verify_peer_binary \
-    _select_release_source _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
+    _select_release_source _select_runner_binary _build_release_locally _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
     _deploy_peer_env_prelude _deploy_builder_host _deploy_to_one_peer _spawn_detached_helper \
-    _emit_terminal_deploy_marker _check_release_signing_identifier; do
+    _emit_terminal_deploy_marker _check_release_signing_identifier _ship_release_dsym; do
     body="$(extract_function "$fn")"
     [ -z "$body" ] || eval "$body"
     printf '%s\n' "$body" >>"$WORK/functions.sh"
@@ -76,6 +76,61 @@ cat >"$WORK/tools/cargo" <<'STUB'
 echo "${BUILD_NODE:-build}" >>"$TRACE"
 cp "$WORK/good-binary" "$WORK/built"
 chmod +x "$WORK/built"
+STUB
+cat >"$WORK/tools/gh" <<'STUB'
+#!/usr/bin/env python3
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+work = Path(os.environ["WORK"])
+trace = Path(os.environ["TRACE"])
+sha = os.environ["EXPECTED_SHA"]
+mode = os.environ.get("RUNNER_FIXTURE", "none")
+def arg(name):
+    return args[args.index(name) + 1]
+if arg("--repo") != "github.com/itismyfield/AgentDesk":
+    sys.exit(2)
+if args[:2] == ["run", "list"]:
+    if (arg("--workflow"), arg("--branch"), arg("--commit"), arg("--event")) != ("release.yml", "main", sha, "workflow_dispatch"):
+        sys.exit(2)
+    run = dict(databaseId=7, headSha=sha, headBranch="main", event="workflow_dispatch", displayTitle="Deploy macOS arm64",
+               status="completed", conclusion="success")
+    changes = {"pending": {"status": "in_progress", "conclusion": ""}, "failed": {"conclusion": "failure"},
+               "pr": {"event": "pull_request"}, "branch": {"headBranch": "topic"}, "head": {"headSha": "0" * 40},
+               "ordinary": {"displayTitle": "Release"}}
+    print(json.dumps([] if mode == "none" else [dict(run, **changes.get(mode, {}))]))
+elif args[:3] == ["run", "download", "7"] and arg("--name") == "deploy-aarch64-apple-darwin":
+    with trace.open("a") as f:
+        print("download", file=f)
+    if mode == "download-failed":
+        sys.exit(1)
+    dst = Path(arg("--dir"))
+    image = dst / "agentdesk"
+    image.write_text('#!/bin/sh\necho runner-probe >>"$TRACE"\ntest "$1" = build-info && test "$RUNNER_FIXTURE" != bad-info\n')
+    source = "f" * 40 if mode == "wrong-commit" else sha
+    target = "x86_64-apple-darwin" if mode == "wrong-target" else "aarch64-apple-darwin"
+    subprocess.run([sys.executable, str(work / "repo/scripts/release_source.py"), "seal", image, source, target], check=True)
+    (dst / "release-source.json").write_text(json.dumps(dict(repo_head=sha, repo_dirty="false",
+        build_profile="release-fast" if mode == "wrong-profile" else "release")))
+    symbols = dst / "agentdesk.dSYM"
+    if mode != "no-symbols":
+        symbols.mkdir()
+        (symbols / "Info.plist").write_text("runner-symbols")
+    if mode == "linked-symbols":
+        (symbols / "outside").symlink_to(work)
+    if mode == "tampered":
+        with image.open("a") as f:
+            print("exit 0", file=f)
+    if mode == "linked":
+        shutil.move(image, work / "outside-binary")
+        image.symlink_to(work / "outside-binary")
+else:
+    sys.exit(2)
 STUB
 cat >"$WORK/tools/ssh" <<'STUB'
 #!/usr/bin/env bash
@@ -373,7 +428,7 @@ _schema_order_peers() { echo peer; }
 _staged_deploy_binary_path() { echo "$ADK_REL/bin/staged"; }
 sign_binary_with_fallback() { echo leader-sign >>"$TRACE"; }
 xattr() { :; }
-git() { echo "$EXPECTED_SHA"; }
+git() { if [ "$3" != status ]; then echo "$EXPECTED_SHA"; fi; }
 _extract_yaml_server_port_shell() { :; }
 _send_shared_config_to_peer() { echo config-sync >>"$TRACE"; }
 _wait_for_peer_deploy_verdict() { echo peer-health >>"$TRACE"; }
@@ -385,6 +440,7 @@ if [ "$1" = leader-live ]; then
     . "$WORK/leader-promote-block"
 fi
 echo leader-ready >>"$TRACE"
+if [[ "$1" == runner-* ]]; then REL_BINARY="$ADK_REL/bin/agentdesk"; _ship_release_dsym; exit 0; fi
 _deploy_to_one_peer peer
 DRIVER
 
@@ -613,7 +669,7 @@ PY
 )
 
 run_entry_case() (
-    local scenario=$1 rc=0 expected_rc=1 reason='cpu-idle' expected_builds=0
+    local scenario=$1 rc=0 expected_rc=1 reason='mem-free' expected_builds=0
     local release="$WORK/leader" repo="$WORK/repo" entry=scripts/entry.sh
     local stdout="$WORK/$scenario.log" helper
     local -a args=()
@@ -706,7 +762,7 @@ run_entry_case() (
             reason='Building release binary'
             ;;
         low-headroom-install|low-headroom-dashboard|low-headroom-fallback)
-            export FAKE_FREE=24
+            export FAKE_FREE=14 ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS=1
             reason='mem-free'
             printf 'fixture-builder\n' >"$builder_file"
             export AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_TARGET_SHA="$EXPECTED_SHA"
@@ -722,14 +778,14 @@ run_entry_case() (
             expected_rc=0
             reason='verified; using signed release binary'
             if [ "$scenario" = low-headroom-dashboard ]; then
-                export FAKE_IDLE=29
+                export FAKE_IDLE=9
                 rm -f "$release/dashboard/dist/.build-commit"
             elif [ "$scenario" = low-headroom-fallback ]; then
                 expected_rc=1
                 reason='mem-free'
             fi
             ;;
-        low-headroom-source) export FAKE_IDLE=29 ;;
+        low-headroom-source) export FAKE_FREE=14 ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS=1 ;;
         peer-leg-no-artifact)
             export AGENTDESK_DEPLOY_PEER_INVOCATION=1
             reason='DEPLOY_FAILED_PEER: no signed binary received'
@@ -796,8 +852,36 @@ run_entry_case() (
     echo "PASS $scenario"
 )
 
+run_runner_case() (
+    export RUNNER_FIXTURE=${1#runner-}
+    unset AGENTDESK_DEPLOY_BINARY AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR
+    : >"$TRACE"
+    mkdir -p "$WORK/leader/bin/agentdesk.dSYM"
+    echo old-symbols >"$WORK/leader/bin/agentdesk.dSYM/Info.plist"
+    bash "$WORK/leader-driver.sh" "$1" >"$WORK/$1.log" 2>&1 || { cat "$WORK/$1.log"; fail "$1"; }
+    grep -qx leader-sign "$TRACE" || fail "$1 did not stage for signing"
+    if [ "$RUNNER_FIXTURE" = valid ]; then
+        grep -qx runner-probe "$TRACE" || fail "$1 did not verify build-info"
+        ! grep -qx leader-build "$TRACE" || fail "$1 built locally"
+        grep -q runner-probe "$WORK/leader/bin/staged" || fail "$1 did not stage the verified runner image"
+        [ "$(python3 "$ROOT/scripts/release_source.py" inspect "$WORK/leader/bin/staged.source.json" "$WORK/leader/bin/staged")" = "$EXPECTED_SHA aarch64-apple-darwin" ] || fail "$1 lost source proof"
+        grep -qx runner-symbols "$WORK/leader/bin/agentdesk.dSYM/Info.plist" || fail "$1 kept older debug symbols"
+    else
+        grep -qx leader-build "$TRACE" || fail "$1 did not fall back"
+        case "$RUNNER_FIXTURE" in
+            bad-info) grep -qx runner-probe "$TRACE" || fail "$1 did not check usability" ;;
+            *) ! grep -qx runner-probe "$TRACE" || fail "$1 ran unverified bytes" ;;
+        esac
+        case "$RUNNER_FIXTURE" in
+            none|pending|failed|pr|branch|head|ordinary) ! grep -qx download "$TRACE" || fail "$1 downloaded an ineligible run" ;;
+        esac
+    fi
+    echo "PASS $1"
+)
+
 run_scenario() {
     case "$1" in
+        runner-*) run_runner_case "$1" ;;
         builder-*|cluster-*|external-*|detached-root-*|reject-*|low-headroom-*|peer-leg-no-artifact) run_entry_case "$1" ;;
         *) run_case "$1" ;;
     esac
@@ -807,7 +891,7 @@ if [ "$#" -gt 0 ]; then
     run_scenario "$1"
 else
     count=0
-    for scenario in success dashboard-hash dashboard-missing codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target \
+    for scenario in runner-valid runner-wrong-commit runner-wrong-target runner-wrong-profile runner-tampered runner-linked runner-no-symbols runner-linked-symbols runner-bad-info runner-pending runner-none runner-failed runner-pr runner-branch runner-head runner-ordinary runner-download-failed success dashboard-hash dashboard-missing codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target \
         cluster-default cluster-disabled cluster-no-file cluster-empty-file \
         builder-unconfigured builder-mismatch builder-override \
         external-with-peers external-explicit-cluster detached-root-mismatch detached-root-match detached-root-override \

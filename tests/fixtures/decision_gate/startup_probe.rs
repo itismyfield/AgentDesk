@@ -66,6 +66,12 @@ mod services {
         fn current_dir_fallback() -> PathBuf {
             PathBuf::from("/")
         }
+        #[cfg(target_os = "macos")]
+        mod which {
+            pub fn which(path: std::path::PathBuf) -> Result<std::path::PathBuf, ()> {
+                path.is_file().then_some(path).ok_or(())
+            }
+        }
         #[path = "__ROOT__/src/services/platform/binary_resolver/runtime_path.rs"]
         pub mod runtime_path;
     }
