@@ -727,6 +727,7 @@ fn mode_switch_after_retirement_pg() {
             "replay",
             "dispatch",
             "routine",
+            "disconnect-error",
         ] {
             let home = tempfile::tempdir().unwrap();
             let test = concat!(module_path!(), "::mode_switch_after_retirement_pg");
@@ -807,6 +808,17 @@ fn mode_switch_after_retirement_pg() {
             }
             "dispatch" => {}
             "routine" => waiting_routine(&node).await,
+            "disconnect-error" => {
+                sqlx::raw_sql(
+                    "CREATE FUNCTION refuse_disconnect() RETURNS trigger LANGUAGE plpgsql AS
+                        $$ BEGIN RAISE EXCEPTION 'forced disconnect error'; END $$;
+                     CREATE TRIGGER refuse_disconnect BEFORE UPDATE ON sessions FOR EACH ROW
+                        WHEN (NEW.status='disconnected') EXECUTE FUNCTION refuse_disconnect()",
+                )
+                .execute(pool)
+                .await
+                .unwrap();
+            }
             _ => {
                 sqlx::query(
                     "UPDATE sessions SET status='idle', active_children=$2 WHERE session_key=$1",
@@ -835,6 +847,18 @@ fn mode_switch_after_retirement_pg() {
         assert!(!core.world().sessions[0].live, "{told:?}");
         assert_eq!(raw(&node).await["state"], "retired");
         assert!(terminal_moves(pool).await.unwrap().is_empty());
+        if case == "disconnect-error" {
+            assert_eq!(mode(&provider, CHANNEL), Ok(Mode::Tui), "{told:?}");
+            let why = "모드를 바꾸지 않았어요. 세션 정리를 마치지 못했어요. 다음 글은 화면 모드에서 이어 가요.";
+            assert_eq!(
+                told.iter().filter(|line| *line == why).count(),
+                1,
+                "{told:?}"
+            );
+            assert_eq!(told.last().unwrap(), why);
+            node.finish().await;
+            return;
+        }
         let state: (String, i32, Option<String>, Option<i64>) = sqlx::query_as(
             "SELECT status, active_children, active_dispatch_id, current_replay_receipt_id
                  FROM sessions WHERE session_key=$1",
@@ -875,9 +899,13 @@ fn mode_switch_after_retirement_pg() {
         node.finish().await;
     };
     let logs = crate::logging::tests::capture_logs_with_default_filter(|| runtime.block_on(run));
+    let outcome = match case.as_str() {
+        "disconnect-error" => "mode_cleanup_failed_next_tui",
+        _ => "answered",
+    };
     assert!(
         logs.lines()
-            .any(|line| line.contains("discord_restart_triggered") && line.contains("answered")),
+            .any(|line| line.contains("discord_restart_triggered") && line.contains(outcome)),
         "{logs}"
     );
 }

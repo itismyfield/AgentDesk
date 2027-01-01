@@ -329,15 +329,22 @@ pub async fn apply_restart(
         None => Ok(()),
     };
     let disconnected = held.disconnect_session_keeping_provider(pool).await;
-    let disconnected = disconnected
-        .inspect_err(|error| tracing::warn!(%error, "restart disconnect failed"))
-        .is_ok_and(|written| written);
-    if !disconnected {
-        tracing::warn!(
-            channel_id = held.channel().get(),
-            "the ended session row still holds a child, dispatch or replay link"
-        );
-    }
+    let disconnected = match (disconnected, held.execution()) {
+        (Ok(false), Some(record)) => {
+            let retired = hosted_execution::HostedObservation::retired_pg(pool, id, record)
+                .await
+                .is_some();
+            tracing::warn!(
+                channel_id = held.channel().get(),
+                retired,
+                "the ended session row was not disconnected"
+            );
+            retired
+        }
+        (written, _) => written
+            .inspect_err(|error| tracing::warn!(%error, "restart disconnect failed"))
+            .is_ok_and(|written| written),
+    };
     if disconnected && !epoch.unchanged() {
         return clear_selector(held, pool, id).await;
     }

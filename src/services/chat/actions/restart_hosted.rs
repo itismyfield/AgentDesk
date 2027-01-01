@@ -297,10 +297,6 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             Applied::Cleared
         }
     });
-    let ended = match ended {
-        Ok(Applied::Failed) if mode_switch.is_some() && epoch.unchanged() => Ok(Applied::Ended),
-        ended => ended,
-    };
     if let Some(moving) = moving {
         let ended = matches!(
             &ended,
@@ -311,7 +307,12 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     match ended {
         Ok(Applied::Failed) => {
             if let Some(outcome) = mode_switch {
-                return (outcome.cleanup_failed(), None);
+                let why = if epoch.unchanged() {
+                    Applied::Failed.response()
+                } else {
+                    "세션 초기화와 겹쳐 정리를 마치지 못했어요."
+                };
+                return (outcome.cleanup_failed(why), None);
             }
             let response = format!(
                 "{}\n{} {NO_GREETING}",

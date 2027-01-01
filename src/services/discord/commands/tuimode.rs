@@ -69,6 +69,14 @@ use crate::domain::ids::UserId;
 use crate::services::chat::{mailbox_probe::channel_runs_turn, shared_state::TurnIo};
 
 #[cfg(unix)]
+fn wanted_mode(mode: TuiMode) -> native::Mode {
+    match mode {
+        TuiMode::On | TuiMode::OnNew => native::Mode::Tui,
+        TuiMode::Off => native::Mode::Stream,
+    }
+}
+
+#[cfg(unix)]
 pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
     data: &Data,
     (io, channel, user): (TurnIo, ChannelId, Option<UserId>),
@@ -80,7 +88,10 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
     use crate::services::session_host::surface_policy::{Relation, current_mode, relation};
     use native::{Mode, admit, refused};
     let shared = &data.shared;
-    let gate = mode.map(|_| shared.begin_mode_switch(channel, &id, user.is_some()));
+    let gate = mode.map(|mode| {
+        let next = user.map(|_| (wanted_mode(mode), matches!(mode, TuiMode::OnNew)));
+        shared.begin_mode_switch(channel, &id, next)
+    });
     defer.await?;
     let reject = async |why: String| {
         say(why).await?;
@@ -109,10 +120,7 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
     if let Err(why) = native::authorize(data, channel).await {
         return reject(refused(why)).await;
     }
-    let wanted = match mode {
-        TuiMode::On | TuiMode::OnNew => Mode::Tui,
-        TuiMode::Off => Mode::Stream,
-    };
+    let wanted = wanted_mode(mode);
     let (gate, operation) = match gate.await {
         Ok(admission) => admission,
         Err(response) => return reject(response).await,
@@ -158,7 +166,8 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
 
 #[cfg(unix)]
 pub(in crate::services::chat) async fn resume_interrupted(data: &Data) {
-    use crate::services::session_host::terminal_switch::{forget_interrupted, interrupted, tell};
+    use crate::services::runtime_store::channel_prefs::end_asked_move;
+    use crate::services::session_host::terminal_switch::{interrupted, tell};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (shared, token) = (&data.shared, &data.token);
     let (Some(pool), Some(io)) = (shared.pg_pool.clone(), shared.gateway_io()) else {
@@ -192,15 +201,17 @@ pub(in crate::services::chat) async fn resume_interrupted(data: &Data) {
                 Ok(())
             };
             let wanted = match mode {
+                native::Mode::Tui if asked.new => TuiMode::OnNew,
                 native::Mode::Tui => TuiMode::On,
                 native::Mode::Stream => TuiMode::Off,
             };
             let at = (io, ChannelId::new(channel), Some(UserId::new(1)));
             let by = (key.clone(), "/tuimode", "restart");
             if let Err(error) = apply(&data, at, by, Some(wanted), recovered, say).await {
-                tracing::warn!(channel, %error, "an interrupted mode switch did not go on");
+                tracing::warn!(channel, %error, "an interrupted mode switch is kept for the next start");
+                return;
             }
-            if let Err(error) = forget_interrupted(&pool, channel, &asked).await {
+            if let Err(error) = end_asked_move(&pool, channel, &asked).await {
                 tracing::warn!(channel, error, "an interrupted mode switch is kept");
             }
         });

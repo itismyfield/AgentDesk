@@ -87,16 +87,36 @@ async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn only_the_last_mode_press_goes_on_after_the_running_switch() {
+    use crate::services::session_host::terminal_choice::Mode;
+    const LATER: Option<&str> = Some("나중에 고른 모드로 바꿀게요.");
     let shared = crate::services::chat::make_shared_data_for_tests();
     let channel = ChannelId::new(8_128_333);
     support::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
     let _hook = WakeHook(channel);
-    let running = Gate::begin(&shared, channel, true).unwrap();
-    let earlier = tokio::spawn(shared.begin_mode_switch(channel, "13272002", true));
-    let last = tokio::spawn(shared.begin_mode_switch(channel, "13272003", true));
-    let refused = earlier.await.unwrap().err();
-    assert_eq!(refused.as_deref(), Some("나중에 고른 모드로 바꿀게요."));
+    let press = |id: &str| shared.begin_mode_switch(channel, id, Some((Mode::Stream, false)));
+    let waits = || held(&shared, channel).is_some_and(|(_, mode)| mode);
+
+    let (running, _) = press("13272001").await.unwrap();
+    let earlier = tokio::spawn(press("13272002"));
+    tokio::task::yield_now().await;
+    let last = tokio::spawn(press("13272003"));
+    assert_eq!(earlier.await.unwrap().err().as_deref(), LATER);
+    drop(press("13272004"));
     assert!(!last.is_finished());
     drop(running);
-    assert!(last.await.unwrap().is_ok());
+    assert!(waits(), "the accepted press holds the inputs at once");
+    let (running, _) = last.await.unwrap().unwrap();
+
+    let unread = press("13272005");
+    drop(running);
+    assert!(
+        waits(),
+        "a press still looking up its thread holds the inputs"
+    );
+    let (running, _) = unread.await.unwrap();
+
+    let late = press("13272002");
+    drop(running);
+    assert_eq!(late.await.err().as_deref(), LATER);
+    assert!(!waits(), "the last owner lets the inputs go");
 }

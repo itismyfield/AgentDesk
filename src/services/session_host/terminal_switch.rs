@@ -105,13 +105,6 @@ pub async fn interrupted(
         .collect())
 }
 
-pub async fn forget_interrupted(pool: &PgPool, channel: u64, asked: &Asked) -> Result<(), String> {
-    if asked_moves(pool).await?.get(&channel) == Some(asked) {
-        end_terminal_move(pool, channel, None).await?;
-    }
-    Ok(())
-}
-
 pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
     let withheld = choices().unread.is_some();
     match withheld {
@@ -239,6 +232,7 @@ pub struct Switch {
     pool: PgPool,
     told: Option<String>,
     was_screen: bool,
+    new: bool,
     _order: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -468,6 +462,7 @@ impl Switch {
             pool: pool.clone(),
             told: looked.await.map_err(|error| error.to_string())??,
             was_screen,
+            new: matches!(wanted, Some((Mode::Tui, true))),
             _order,
         })
     }
@@ -489,6 +484,7 @@ impl Switch {
             "node": local_node(),
             "provider": self.outcome.provider.as_str(),
             "at": Utc::now(),
+            "new": self.new,
         });
         begin_terminal_move(&self.pool, self.outcome.channel, &saved).await?;
         Ok(Moving(self, moved))
@@ -507,7 +503,7 @@ impl Outcome {
         self.reply.get().map_or("answered", |reply| reply.0)
     }
 
-    pub fn cleanup_failed(&self) -> String {
+    pub fn cleanup_failed(&self, why: &str) -> String {
         let response = self
             .reply
             .get_or_init(|| match mode(&self.provider, self.channel) {
@@ -517,18 +513,13 @@ impl Outcome {
                         Mode::Stream => "mode_cleanup_failed_next_stream",
                     },
                     format!(
-                        "{}기존 세션은 끝났고 다음 글은 {}에서 이어 가요.",
-                        if self.mode == Some(next) {
-                            ""
-                        } else {
-                            "모드를 바꾸지 않았어요. "
-                        },
+                        "모드를 바꾸지 않았어요. {why} 다음 글은 {}에서 이어 가요.",
                         next.label()
                     ),
                 ),
                 Err(_) => (
                     "mode_cleanup_failed_unreadable",
-                    "기존 세션은 끝났지만 다음 글이 어느 방식으로 열릴지 확인하지 못했어요.".into(),
+                    format!("모드를 바꾸지 않았어요. {why} 다음 글이 어느 방식으로 열릴지 확인하지 못했어요."),
                 ),
             });
         response.1.clone()
