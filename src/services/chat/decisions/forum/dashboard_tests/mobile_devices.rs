@@ -284,8 +284,17 @@ async fn device_pairing_dm_follows_the_decision_dm_bot_and_loses_its_buttons_on_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn device_pairing_dm_comes_from_the_bot_now_bound_to_the_decision_channel_pg() {
+async fn device_pairing_dm_comes_from_the_bot_of_the_ops_alert_decision_agent_pg() {
     let rig = Rig::new().await;
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let mut config = crate::config::Config::default();
+    let workspace = crate::config::WorkspaceConfig {
+        decision_agent: "asker".into(),
+        ops_alerts: true,
+        ..Default::default()
+    };
+    config.workspaces.insert("lab".into(), workspace);
+    crate::config_live_reload::install(config);
     let (app, server) = rig.servers(false);
     let other = rig.bot(discord_mock::BOT_ID + 1).await;
     rig.registry.register("codex".into(), other.clone()).await;
@@ -310,6 +319,23 @@ async fn device_pairing_dm_comes_from_the_bot_now_bound_to_the_decision_channel_
     assert_eq!(rig.mock.lock().unwrap().dms.len(), 1);
     rig.pairing_turn(&rig.registry, &other).await;
     assert_eq!(rig.mock.lock().unwrap().dms.len(), 2);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_pairing_dm_comes_from_the_default_ai_bot_without_an_ops_alert_workspace_pg() {
+    let rig = Rig::new().await;
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    crate::config_live_reload::install(crate::config::Config::default());
+    let (_, server) = rig.servers(false);
+    let other = rig.bot(discord_mock::BOT_ID + 1).await;
+    rig.registry.register("codex".into(), other.clone()).await;
+
+    rig.open(&server).await;
+    rig.pairing_turn(&rig.registry, &other).await;
+    assert_eq!(rig.mock.lock().unwrap().dms, Vec::<Value>::new());
+    rig.pairing_turn(&rig.registry, &rig.shared).await;
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 1);
     rig.close().await;
 }
 

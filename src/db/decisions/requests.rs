@@ -547,29 +547,6 @@ pub async fn of_dm(
     }
 }
 
-pub async fn dm_channels(
-    pool: &PgPool,
-    recipient: &str,
-) -> Result<Vec<(String, String)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT agent_id, channel_id FROM (
-             SELECT r.requester_agent_id AS agent_id, r.logical_channel_id AS channel_id,
-                    MAX(p.started_at) AS asked_at, NULL::TIMESTAMPTZ AS created_at
-             FROM decision_publications p JOIN decision_requests r USING (request_id)
-             WHERE p.place = 'dm' AND p.dm_message_id IS NOT NULL AND r.recipient_user_id = $1
-             GROUP BY 1, 2
-             UNION ALL
-             SELECT id, channel_id, NULL, created_at FROM agents
-             CROSS JOIN LATERAL (VALUES (COALESCE(discord_channel_id, discord_channel_cc,
-                 discord_channel_cdx, discord_channel_alt))) home(channel_id)
-             WHERE channel_id IS NOT NULL
-         ) channels ORDER BY asked_at DESC NULLS LAST, created_at, agent_id, channel_id",
-    )
-    .bind(recipient)
-    .fetch_all(pool)
-    .await
-}
-
 macro_rules! lifecycle {
     () => {
         "CASE WHEN r.closed_at IS NOT NULL
