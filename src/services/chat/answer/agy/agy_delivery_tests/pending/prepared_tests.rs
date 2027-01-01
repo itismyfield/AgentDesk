@@ -135,8 +135,8 @@ def send(**frame):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **frame}) + "\n")
     sys.stdout.flush()
 
-def update(kind, /, **fields):
-    change = {"sessionUpdate": kind, **fields}
+def update(sessionUpdate, **fields):
+    change = {"sessionUpdate": sessionUpdate, **fields}
     send(method="session/update", params={"sessionId": session, "update": change})
 
 def say(text, kind="agent_message_chunk"):
@@ -174,6 +174,9 @@ def answer(text):
             send(method="quota/status_update", params={"pools": [{"poolId": "plan", "meters": [
                 {"meterId": "seven_day", "usedPercent": 37, "resetsAt": reset}]}]})
         say("asked for")
+    elif text.startswith("{"):
+        update(**json.loads(text))
+        say("noted")
     elif text.startswith("indents"):
         say("pondering", "agent_thought_chunk")
         say("x" * 1900 + "\n    " + "y" * 300)
@@ -1710,6 +1713,83 @@ fn prepare_recorded_still_refuses_an_open_foreground_journal_pg() {
             if reason == "agy recorded execution is still unsettled"));
         assert_eq!(log.sent(), (0, 1));
     });
+}
+
+#[test]
+fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg() {
+    use crate::services::agy_acp::dialect::FORMER_PROMISE;
+    use crate::services::chat::previous_provider_session::IdleScan;
+    use serde_json::json;
+    let tool = |id: &str, name: &str, meta: serde_json::Value, input: serde_json::Value| {
+        let mut meta = meta;
+        meta["toolName"] = name.into();
+        json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": name, "kind": "other",
+            "status": "completed", "rawInput": input, "_meta": {"claudeCode": meta}})
+    };
+    let shell = |kind: &str, state: &str| json!({"sessionUpdate": kind, "asyncTaskId": "shell", "state": state});
+    let launched = json!({"toolResponse": {"status": "async_launched", "isAsync": true}});
+    let working = [
+        shell("async_task_spawned", "running"),
+        shell("async_task_state_update", "completed"),
+        tool("worker", "Agent", launched, json!({})),
+        tool(
+            "report",
+            "SubagentHandback",
+            json!({"parentToolUseId": "worker"}),
+            json!({}),
+        ),
+    ];
+    let wake = [tool(
+        "wake",
+        "ScheduleWakeup",
+        json!({}),
+        json!({"delaySeconds": 3000}),
+    )];
+    for (former, updates, closes) in [
+        (true, &working[..], true),
+        (true, &wake[..], false),
+        (false, &[][..], false),
+    ] {
+        FORMER_PROMISE.set(former);
+        let check = async |rig: &mut Rig, log: Log| {
+            FORMER_PROMISE.set(false);
+            let shared = rig.shared();
+            let reconciled = &shared.restart.reconcile_done;
+            reconciled.store(true, std::sync::atomic::Ordering::Release);
+            let scan = async || {
+                let boot = std::time::SystemTime::now();
+                IdleScan {
+                    shared: &shared,
+                    boot,
+                }
+                .run()
+                .await;
+                stored(&rig.pool, &rig.owner).await.state
+            };
+            let conversation = rig.selector().await;
+            for (at, update) in updates.iter().enumerate() {
+                let message = rig.channel + 11 + at as u64;
+                rig.send(&update.to_string(), message).await.1.unwrap();
+                if at % 2 == 0 {
+                    assert_eq!(scan().await, HostedState::Bound, "{update}");
+                }
+            }
+            let state = scan().await;
+            assert_eq!(state == HostedState::Retired, closes);
+            assert_eq!(log.sealed(), closes);
+            let (reopened, answer) = rig.send("recall", rig.channel + 20).await;
+            answer.unwrap();
+            assert_eq!(reopened.is_some(), closes);
+            assert_eq!(rig.selector().await, conversation);
+            let recalled = |post: &&String| post.starts_with("previous: ");
+            let texts = rig.texts();
+            let recalled: Vec<_> = texts.iter().filter(recalled).collect();
+            assert!(matches!(recalled[..], [post] if post != "previous: empty"));
+            let record = stored(&rig.pool, &rig.owner).await;
+            agy_acp::close_relay(&record).await.unwrap();
+        };
+        settled_on(Dialect::Claude, true, None, None, "one", check);
+    }
 }
 
 #[test]
