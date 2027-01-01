@@ -1099,6 +1099,7 @@ mod tests {
         assert_eq!(next.data.receipt.total, 2.0);
     }
 
+    #[cfg(unix)]
     async fn combined_with_peer(period: &'static str, age: chrono::Duration, fresh: bool) {
         use axum::{Json, Router, routing::get};
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -1175,11 +1176,13 @@ mod tests {
         db.drop().await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn combined_statistics_do_not_pin_an_old_scan_from_another_computer_pg() {
         combined_with_peer("stale-peer", chrono::Duration::hours(10), false).await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn refreshing_statistics_keeps_a_computer_that_is_slow_to_rescan_pg() {
         combined_with_peer("slow-peer", chrono::Duration::zero(), true).await;
