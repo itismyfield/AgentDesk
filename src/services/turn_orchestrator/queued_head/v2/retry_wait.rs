@@ -199,30 +199,120 @@ impl Owner {
             .owed_notice
             .as_deref()
             .filter(|_| wait.waiting(snapshot.admission_sequence))?;
+        if let Some((notice, input)) = snapshot
+            .setup_notices
+            .iter()
+            .filter(|n| !n.delivered)
+            .find_map(|n| {
+                snapshot
+                    .items
+                    .iter()
+                    .find(|i| i.message_id == n.watching)
+                    .map(|i| (n, i))
+            })
+        {
+            return (!notice.enqueued && notice.original == input.message_id)
+                .then_some((input, reason));
+        }
         let newest = (0..snapshot.items.len())
             .rev()
             .find(|index| self.person_at(*index) && real(snapshot.items[*index].message_id));
-        Some((&snapshot.items[newest.unwrap_or(0)], reason))
+        Some((snapshot.items.get(newest.unwrap_or(0))?, reason))
     }
 
-    pub fn owed_setup_notice(&self) -> Result<Option<serde_json::Value>, String> {
-        self.setup_notice_input()
-            .map(|(input, reason)| RetainedInput::unattempted(input, reason.into(), None, false))
-            .map(|entry| serde_json::to_value(entry).map_err(|error| error.to_string()))
-            .transpose()
+    pub fn owed_setup_notice(&mut self) -> Result<Option<serde_json::Value>, String> {
+        use super::super::v2_types::retry_wait::SetupNotice;
+        let Some((input, reason)) = self.setup_notice_input() else {
+            return Ok(None);
+        };
+        let id = input.message_id;
+        let entry = RetainedInput::unattempted(input, reason.into(), None, false);
+        let value = serde_json::to_value(entry).map_err(|error| error.to_string())?;
+        if !self.snapshot.setup_notices.iter().any(|n| n.original == id) {
+            let mut next = self.snapshot.clone();
+            next.setup_notices.push(SetupNotice {
+                original: id,
+                watching: id,
+                enqueued: false,
+                delivered: false,
+            });
+            self.commit(next)?;
+        }
+        Ok(Some(value))
     }
 
     pub fn setup_notice_sent(&mut self, message: u64) -> Result<(), String> {
-        if self
+        let clear_wait = self
             .setup_notice_input()
-            .is_none_or(|(input, _)| input.message_id != message)
+            .is_some_and(|(i, _)| i.message_id == message);
+        let mut next = self.snapshot.clone();
+        let Some(n) = next
+            .setup_notices
+            .iter_mut()
+            .find(|n| n.original == message && !n.enqueued)
+        else {
+            return Ok(());
+        };
+        n.enqueued = true;
+        if clear_wait && let Some(wait) = next.retry_wait_mut() {
+            wait.owed_notice = None;
+        }
+        self.commit(next)
+    }
+
+    pub fn watched_setup_inputs(&self) -> impl Iterator<Item = u64> + '_ {
+        self.snapshot
+            .setup_notices
+            .iter()
+            .filter(|n| !n.delivered)
+            .map(|n| n.watching)
+    }
+
+    pub fn setup_inputs_delivered(&mut self, messages: &[u64]) -> Result<bool, String> {
+        let mut notices = self
+            .snapshot
+            .setup_notices
+            .iter()
+            .filter(|n| messages.contains(&n.watching))
+            .peekable();
+        if notices.peek().is_none() {
+            return Ok(false);
+        }
+        if notices.any(|n| !n.delivered) {
+            let mut next = self.snapshot.clone();
+            for &message in messages {
+                next.deliver_setup_input(message);
+            }
+            self.commit(next)?;
+        }
+        Ok(true)
+    }
+
+    pub fn has_delivered_setup_notice(&self) -> bool {
+        self.snapshot.setup_notices.iter().any(|n| n.delivered)
+    }
+
+    pub fn delivered_setup_notices(&self) -> Vec<u64> {
+        self.snapshot
+            .setup_notices
+            .iter()
+            .filter(|n| n.delivered)
+            .map(|n| n.original)
+            .collect()
+    }
+
+    pub fn setup_notice_cleared(&mut self, original: u64) -> Result<(), String> {
+        if !self
+            .snapshot
+            .setup_notices
+            .iter()
+            .any(|n| n.delivered && n.original == original)
         {
             return Ok(());
         }
         let mut next = self.snapshot.clone();
-        next.retry_wait_mut()
-            .ok_or("missing setup wait")?
-            .owed_notice = None;
+        next.setup_notices
+            .retain(|n| !(n.delivered && n.original == original));
         self.commit(next)
     }
 
@@ -405,6 +495,24 @@ impl Owner {
 }
 
 impl SnapshotV2 {
+    pub(super) fn deliver_setup_input(&mut self, message: u64) {
+        for n in &mut self.setup_notices {
+            n.delivered |= n.watching == message;
+        }
+    }
+
+    pub(super) fn deliver_setup_members(&mut self, members: &[QueueIdentity]) {
+        if self.setup_notices.is_empty() {
+            return;
+        }
+        for id in members {
+            self.deliver_setup_input(id.primary);
+            for source in &id.sources {
+                self.deliver_setup_input(source.message_id);
+            }
+        }
+    }
+
     pub(super) fn front_ticket(&self) -> Option<String> {
         self.items
             .first()?

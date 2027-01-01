@@ -8,7 +8,7 @@ use poise::serenity_prelude::{
 
 use super::rest::build_serenity_http;
 use super::transport::{SerenityOutboundClient, channel_unavailable};
-use crate::domain::channel::{ChannelMessage, MarkedMessage};
+use crate::domain::channel::{ChannelMessage, MarkedMessage, NoticeMark};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
 use crate::services::chat::ids::{
@@ -111,26 +111,51 @@ async fn find_marked(
     wanted: &MarkedMessage,
 ) -> serenity::Result<Option<MessageId>> {
     let bot_id = admitted(http.get_current_user()).await?.id;
+    let matches = |m: &serenity::Message| {
+        if m.author.id != bot_id || channel_id(m.channel_id) != wanted.channel {
+            return false;
+        }
+        match &wanted.mark {
+            NoticeMark::Footer { texts, footer } => {
+                texts.contains(&crate::services::chat::http::message_text(m))
+                    && m.embeds
+                        .iter()
+                        .any(|e| e.footer.as_ref().is_some_and(|f| &f.text == footer))
+            }
+            NoticeMark::Setup { fragment, .. } => m.embeds.iter().any(|e| {
+                e.url.as_deref().is_some_and(|u| {
+                    u.starts_with("https://discord.com/channels/")
+                        && u.rsplit_once('#')
+                            .is_some_and(|(_, f)| f == fragment.as_str())
+                })
+            }),
+        }
+    };
+    if let NoticeMark::Setup { id: Some(id), .. } = &wanted.mark {
+        return match admitted(sdk_channel(wanted.channel).message(http, sdk_message(*id))).await {
+            Ok(m) if message_id(m.id) == *id && matches(&m) => Ok(Some(*id)),
+            Ok(_) => Err(serenity::Error::Other(
+                "stored held notice did not match its marker",
+            )),
+            Err(error) if crate::services::chat::http::is_unknown_message(&error) => Ok(None),
+            Err(error) => Err(error),
+        };
+    }
     let mut cursor = sdk_message(wanted.after);
+    let mut found = None;
     loop {
         let page = serenity::GetMessages::new().after(cursor).limit(100);
         let messages = admitted(sdk_channel(wanted.channel).messages(http, page)).await?;
-        if let Some(posted) = messages.iter().find(|message| {
-            message.author.id == bot_id
-                && wanted
-                    .texts
-                    .contains(&crate::services::chat::http::message_text(message))
-                && message.embeds.iter().any(|embed| {
-                    embed
-                        .footer
-                        .as_ref()
-                        .is_some_and(|footer| footer.text == wanted.footer)
-                })
-        }) {
-            return Ok(Some(message_id(posted.id)));
+        for m in messages.iter().filter(|m| matches(m)) {
+            if matches!(&wanted.mark, NoticeMark::Footer { .. }) {
+                return Ok(Some(message_id(m.id)));
+            }
+            if found.replace(message_id(m.id)).is_some() {
+                return Err(serenity::Error::Other("ambiguous setup notice identity"));
+            }
         }
         if messages.len() < 100 {
-            return Ok(None);
+            return Ok(found);
         }
         cursor = messages
             .iter()

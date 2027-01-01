@@ -20,6 +20,7 @@ macro_rules! leased_update {
 
 pub(crate) mod notice;
 pub mod routine_incident;
+pub mod setup_notice;
 
 pub(crate) struct NewRow<'a> {
     pub message: OutboxMessage<'a>,

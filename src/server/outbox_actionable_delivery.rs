@@ -6,6 +6,9 @@ use crate::services::chat::outbound::send_gate::ManualDeliveryAttempt;
 use crate::services::chat::status::HealthRegistry;
 use session_notice::deliver_with_bot;
 
+#[path = "outbox_actionable_delivery/setup_notice.rs"]
+mod setup_notice;
+
 #[path = "outbox_actionable_delivery/routine_incident.rs"]
 pub(super) mod routine_incident;
 #[cfg(test)]
@@ -71,6 +74,16 @@ pub(super) async fn deliver(
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
 ) -> DeliveryAttempt {
+    if crate::db::message_outbox::setup_notice::handles(&row.source, row.reason_code.as_deref()) {
+        return match setup_notice::transport(registry, row).await {
+            Ok(id) => (
+                "200 OK".to_owned(),
+                serde_json::json!({"message_id":id.map(|id|id.to_string())}).to_string(),
+            )
+                .into(),
+            Err(why) => ("503 Service Unavailable".to_owned(), why).into(),
+        };
+    }
     if retired(row) {
         return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());
     }
@@ -213,6 +226,87 @@ pub(super) fn failure_action(
     }
 }
 
+const TRANSPORT_TIMEOUT_SECS: u64 = 30;
+
+pub(super) async fn run_setup<F, Fut, A>(
+    pool: &sqlx::PgPool,
+    mut row: PendingMessageOutboxRow,
+    stale_secs: i64,
+    send: &mut F,
+) where
+    F: FnMut(PendingMessageOutboxRow) -> Fut,
+    Fut: std::future::Future<Output = A>,
+    A: Into<DeliveryAttempt>,
+{
+    use crate::db::message_outbox::setup_notice::{self as debt, CLEAR, POST};
+    use crate::domain::ids::MessageId;
+    let proof = match debt::begin(
+        pool,
+        row.lease(),
+        stale_secs + TRANSPORT_TIMEOUT_SECS as i64,
+    )
+    .await
+    {
+        Ok(Some(proof)) => proof,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(outbox_id=row.id,%error,"held notice claim unavailable");
+            return;
+        }
+    };
+    let clear = proof.reason_code == CLEAR;
+    row.reason_code = Some(proof.reason_code.clone());
+    row.claimed_at = proof.claimed_at;
+    row.setup_proof = Some(proof);
+    let attempt = tokio::time::timeout(
+        std::time::Duration::from_secs(TRANSPORT_TIMEOUT_SECS),
+        send(row.clone()),
+    )
+    .await;
+    let attempt: DeliveryAttempt = match attempt {
+        Ok(result) => result.into(),
+        Err(_) => (
+            "503 Service Unavailable".to_owned(),
+            "held notice transport timed out".into(),
+        )
+            .into(),
+    };
+    let (status, body) = attempt.response();
+    let id = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["message_id"].as_str()?.parse::<MessageId>().ok())
+        .map(|id| id.to_string());
+    let missing_receipt = status == "200 OK" && !clear && id.is_none();
+    let done = (status == "200 OK" && !missing_receipt)
+        || (clear && (status.starts_with("403 ") || status.starts_with("404 ")));
+    let failure = (!done).then(|| {
+        let status = if missing_receipt {
+            "503 missing held notice receipt"
+        } else {
+            status
+        };
+        use super::MessageOutboxFailureAction::{Fail, Retry};
+        match failure_action(&row, status) {
+            Retry {
+                retry_count,
+                backoff_secs,
+            } => (status, retry_count, Some(backoff_secs)),
+            Fail { retry_count } => (status, retry_count, clear.then_some(3600)),
+        }
+    });
+    if let Err(error) = debt::finish(
+        pool,
+        row.lease(),
+        if clear { CLEAR } else { POST },
+        id.as_deref(),
+        failure,
+    )
+    .await
+    {
+        tracing::warn!(outbox_id=row.id, %error, "held notice outcome not stored");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::session_notice::{delivery_content, delivery_options};
@@ -228,6 +322,7 @@ mod tests {
             source: "lifecycle_notifier".into(),
             reason_code: Some("lifecycle.background_task_complete".into()),
             session_key: Some("footer_background:ch:42:event".into()),
+            setup_proof: None,
             retry_count: 0,
             claim_owner: "fixture".into(),
             claimed_at: chrono::Utc::now(),
@@ -333,6 +428,7 @@ mod tests {
                 source: "routine-runtime".into(),
                 reason_code: Some(reason.into()),
                 session_key: None,
+                setup_proof: None,
                 retry_count: 0,
                 claim_owner: String::new(),
                 claimed_at: chrono::DateTime::from_timestamp(1700000000, 0).unwrap(),

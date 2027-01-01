@@ -655,6 +655,9 @@ pub(super) async fn post_embedded(
                     .iter()
                     .all(|err| err.path.split('.').next() == Some("embeds"))
                 && embed.get("footer").is_none()
+                && !embed["url"]
+                    .as_str()
+                    .is_some_and(|url| url.contains("#adk-held-"))
                 && payload["components"].as_array().is_none_or(Vec::is_empty)
                 && payload["embeds"][0]["description"]
                     .as_str()

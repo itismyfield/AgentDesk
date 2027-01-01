@@ -54,6 +54,120 @@ async fn posts(pool: &sqlx::PgPool) -> Vec<(String, String, String)> {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_setup_notice_is_removed_once_only_after_its_input_was_delivered_pg() {
+    use crate::db::message_outbox::{claim_pending, holds_lease, routine_incident::Lease, settle};
+    use sqlx::Row;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let file = crate::services::chat::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join("claude")
+        .join("setup")
+        .join(format!("{CHANNEL}.json"));
+    let registry = ChannelMailboxRegistry::default();
+    let handle = registry.handle(ChannelId::new(CHANNEL));
+    handle.v2_adopt(file.clone(), "setup".into()).await.unwrap();
+    admit(&handle, item(1, &[1], None), "held-first").await;
+    admit(&handle, item(2, &[2], None), "held-newest").await;
+    let fail = |handle: ChannelMailboxHandle| async move {
+        handle
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                for now in [0, 30_000, 90_000, 210_000] {
+                    owner.tick(now)?;
+                    let front = owner.front().ok_or("missing held input")?;
+                    if owner.grant_front(&front)? {
+                        owner
+                            .claim_turn(front.1.message_id, &front)
+                            .ok_or("not claimed")?;
+                        owner.retry_setup_claimed((&front, owner.claim_number()), now, None)?;
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+    };
+    fail(handle.clone()).await;
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
+    let claim = || claim_pending(&pool, "test-relay", 60, ("fixture", 60));
+    let rows = claim().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert!(
+        row.get::<String, _>("session_key")
+            .starts_with(&format!("retained.resend:{}:", BASE + 2))
+    );
+    let id = row.get("id");
+    let lease = |at| Lease {
+        id,
+        claim_owner: "test-relay",
+        claimed_at: at,
+    };
+    let posting = lease(row.get("claimed_at"));
+    assert!(holds_lease(&pool, posting).await.unwrap());
+    assert!(settle(&pool, posting, "sent", None, 0, None).await.unwrap());
+
+    drop((handle, registry));
+    let registry = ChannelMailboxRegistry::default();
+    let handle = registry.handle(ChannelId::new(CHANNEL));
+    handle.v2_adopt(file, "setup".into()).await.unwrap();
+    fail(handle.clone()).await;
+    drain(&pool, &handle, "claude", CHANNEL, None)
+        .await
+        .unwrap();
+    assert!(claim().await.unwrap().is_empty());
+    handle.v2_request(|slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        owner.resume_waiting()?;
+        let identity = serde_json::from_value(json!({"nonce":"older","provider":"claude",
+            "target":{"host":"tmux","owner":"notice-older","root":"/test","execution_nonce":"e"},
+            "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}))
+            .map_err(|e| e.to_string())?;
+        let key=owner.reserve_unit(identity,|i|(i.message_id==BASE+1).then(||(String::new(),i.text.clone())))?;
+        drop(owner.arm(&key,1)?);
+        owner.settle(&key,true,2)
+    }).await.unwrap();
+    drain(&pool, &handle, "claude", CHANNEL, None)
+        .await
+        .unwrap();
+    assert!(claim().await.unwrap().is_empty());
+    attempt(&handle, "newest", Some(true)).await;
+    for _ in 0..2 {
+        drain(&pool, &handle, "claude", CHANNEL, None)
+            .await
+            .unwrap();
+    }
+    let rows = claim().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<i64, _>("id"), id);
+    assert_eq!(
+        rows[0].get::<String, _>("reason_code"),
+        "retained.setup.clear"
+    );
+    assert!(
+        settle(
+            &pool,
+            lease(rows[0].get("claimed_at")),
+            "sent",
+            None,
+            0,
+            None
+        )
+        .await
+        .unwrap()
+    );
+    drain(&pool, &handle, "claude", CHANNEL, None)
+        .await
+        .unwrap();
+    assert!(claim().await.unwrap().is_empty());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;

@@ -42,7 +42,7 @@ impl SnapshotV2 {
     }
 
     pub(crate) fn v2_owes_delay_notice(&self) -> bool {
-        !self.hold_notices.is_empty()
+        !self.hold_notices.is_empty() || self.setup_notices.iter().any(|n| n.delivered)
     }
 }
 

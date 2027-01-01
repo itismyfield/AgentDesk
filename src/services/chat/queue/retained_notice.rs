@@ -13,8 +13,10 @@ pub(crate) const NO_AUTO_RESEND: &str =
     "이미 시작한 일이 두 번 실행될 수 있어 자동으로 다시 보내지 않아요.";
 pub const HOST_CHANGE: &str = "대화를 시작한 컴퓨터와 지금 설정이 달라요. 관리자에게 이전 컴퓨터에서 대화를 끝낸 뒤 설정을 확인하고 다시 시작해 달라고 알려 주세요. 종료가 확인될 때까지 연결을 유지해 주세요.";
 
-pub const SOURCE: &str = "retained_input_notice";
+pub use super::setup_notice::SOURCE;
+use super::setup_notice::setup_key;
 pub const RESEND: &str = "retained.resend";
+use crate::db::message_outbox::setup_notice::POST as SETUP;
 
 async fn enqueue_notice(
     pool: &sqlx::PgPool,
@@ -33,7 +35,11 @@ async fn enqueue_notice(
             content: &text,
             bot: provider,
             source: SOURCE,
-            reason_code: Some(resend.map_or(reason_code, |_| RESEND)),
+            reason_code: Some(if reason_code == SETUP {
+                SETUP
+            } else {
+                resend.map_or(reason_code, |_| RESEND)
+            }),
             session_key: Some(resend.unwrap_or(session_key)),
         },
         (Some(reason_code), Some(session_key)),
@@ -195,7 +201,13 @@ pub async fn enqueue(
     }
     .map_err(|error| error.to_string())?;
     let digest = Sha256::digest(bytes);
-    let key = format!("retained:{digest:x}");
+    let setup = (entry["waits_in_queue"] == true)
+        .then(|| input["identity"]["primary"].as_u64())
+        .flatten();
+    let key = setup.map_or_else(
+        || format!("retained:{digest:x}"),
+        |message| setup_key(namespace, message),
+    );
     let refused = kind == Some("readiness_unproven");
     let reason = &entry["reason"]["reason"];
     let mut body = match kind {
@@ -216,7 +228,9 @@ pub async fn enqueue(
         Some("retained_retry_required") => "글을 전달하지 못해 원문을 보관했어요. 필요하면 다시 보내 주세요.".into(),
         _ => format!("{UNCONFIRMED_NOTICE} 원문은 보관했어요. {NO_AUTO_RESEND} 결과를 먼저 확인해 주세요."),
     };
-    let reason_code = if refused {
+    let reason_code = if setup.is_some() {
+        SETUP
+    } else if refused {
         "refused.readiness_unproven"
     } else {
         "retained.unconfirmed"

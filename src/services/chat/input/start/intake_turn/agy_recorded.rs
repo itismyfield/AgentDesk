@@ -471,6 +471,7 @@ impl Candidate {
                 origin,
                 inputs: state.input_origin_ids.clone(),
                 transcript: TranscriptSource {
+                    queue_sources: Vec::new(),
                     resumed: Vec::new(),
                     typing_bot: (!state.silent_turn).then(|| shared.token_hash.clone()),
                     session_key: session.to_owned(),
@@ -594,6 +595,7 @@ impl<P: LatePort> Handoff<P> {
     ) -> StartResult {
         use HeadlessTurnStartError::Internal;
         if let Some(claim) = owner.as_ref().map(|owner| owner.claim()) {
+            self.transcript.queue_sources = claim.setup_sources().to_vec();
             for item in std::iter::once(&claim.front().1)
                 .chain(claim.followers())
                 .filter(|item| item.resumed_from.is_some())

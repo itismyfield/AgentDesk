@@ -178,6 +178,46 @@ async fn completed_turn(
 }
 
 impl Projection for AgyProjection {
+    fn input_written(
+        &self,
+        key: crate::services::tui_o::store::agy_delivery::TurnKey,
+        sources: &[u64],
+    ) -> Option<tokio::task::JoinHandle<bool>> {
+        if sources.is_empty() {
+            return None;
+        }
+        let shared = self.0.clone();
+        let sources = sources.to_vec();
+        Some(tokio::spawn(async move {
+            let channel = ChannelId::from(key.destination);
+            let mailbox = shared.mailbox(channel);
+            let persistence = shared.queue_persistence_context(&shared.provider);
+            let changed = mailbox
+                .v2_check_kept_file(&persistence, channel, move |owner| {
+                    owner.setup_inputs_delivered(&sources)
+                })
+                .await;
+            match changed {
+                Ok(true) => {
+                    if let Some(pool) = &shared.pg_pool {
+                        crate::services::chat::queue::setup_notice::clear_setup_later(
+                            pool,
+                            &mailbox,
+                            shared.provider.as_str(),
+                            channel.get(),
+                        );
+                    }
+                    true
+                }
+                Ok(false) => true,
+                Err(error) => {
+                    tracing::warn!(%channel, %error, "setup notice confirmation still owed");
+                    false
+                }
+            }
+        }))
+    }
+
     fn usage_pool(&self) -> Option<&sqlx::PgPool> {
         self.0.pg_pool.as_ref()
     }

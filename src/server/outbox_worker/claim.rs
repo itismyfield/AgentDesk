@@ -65,6 +65,7 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
                 source: row.try_get::<String, _>("source").ok()?,
                 reason_code: row.try_get::<Option<String>, _>("reason_code").ok()?,
                 session_key: row.try_get::<Option<String>, _>("session_key").ok()?,
+                setup_proof: None,
                 retry_count: row.try_get::<i64, _>("retry_count").unwrap_or(0),
                 claim_owner: row.try_get::<String, _>("claim_owner").ok()?,
                 claimed_at: row

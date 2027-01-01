@@ -257,6 +257,13 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                     continue;
                 }
                 _ = sweep.tick(), if switches.is_some() => {
+                    if let Some(pool) = &shared.pg_pool {
+                        for (id, state) in shared.mailboxes.snapshot_all().await {
+                            if state.owed_setup_cleanup && let Some(handle) = shared.mailbox_peek(id) {
+                                crate::services::chat::queue::setup_notice::clear_setup_later(pool, &handle, provider.as_str(), id.get());
+                            }
+                        }
+                    }
                     if matches!(gate(provider.as_str()).current(), GatewayOwnership::Owned { .. }) {
                         shared.resume_switches(None).await;
                     }

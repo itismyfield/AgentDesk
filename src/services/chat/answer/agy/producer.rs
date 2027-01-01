@@ -1444,6 +1444,8 @@ async fn launch_and_prompt(
         heartbeat_interval: turn.heartbeat_interval,
         root: turn.root,
         handoff: turn.handoff,
+        queue_sources: &turn.transcript.queue_sources,
+        confirmed_queue: false,
         live,
         port,
         delivery,
@@ -1565,6 +1567,8 @@ struct Writer<'a, 'b, P, L, J> {
     heartbeat_interval: std::time::Duration,
     root: &'a Path,
     handoff: Option<PromptHandedOff<'a>>,
+    queue_sources: &'a [u64],
+    confirmed_queue: bool,
     live: &'a mut LiveReplay<'b>,
     port: &'a P,
     delivery: &'a L,
@@ -1684,6 +1688,14 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
             .is_some()
     }
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+        if prompt.input_written && !self.confirmed_queue {
+            self.confirmed_queue = true;
+            drop(
+                self.selected
+                    .projection
+                    .input_written(prompt.ownership().0, self.queue_sources),
+            );
+        }
         super::live::delegation_progress(self.selected.pool, self.inputs, prompt).await;
         if self.plan.is_some() {
             return Ok(());

@@ -77,11 +77,7 @@ pub(super) async fn wait_for_turn(
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;
                 let claimed = (claim.front(), claim.number());
-                Ok(if is_discord_key(claimed.0.1.message_id) {
-                    owner.transfer_claimed(claimed)
-                } else {
-                    owner.hand_off_claimed(claimed, 0)
-                })
+                Ok(owner.joined_claimed(claimed, is_discord_key(claimed.0.1.message_id)))
             })
             .await??;
         Ok(())
