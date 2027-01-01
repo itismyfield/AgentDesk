@@ -1685,6 +1685,10 @@ fn restarted_turns(restart: Restart) {
             inner.set_token_hash_for_test(&owner.discord_token_hash);
             if stop.is_some() {
                 inner.owner_wake = |_, _| {};
+                inner
+                    .restart
+                    .reconcile_done
+                    .store(true, std::sync::atomic::Ordering::Release);
             }
             assert!(shared.restart.native_channel_owners.set(owners).is_ok());
             shared
@@ -1768,12 +1772,17 @@ fn restarted_turns(restart: Restart) {
             use crate::domain::ids::ChannelId;
             use crate::services::chat::{
                 agy_delivery::{projection::AgyProjection, recover_custody},
+                input::start::provider_dispatch::owner_input,
                 mailbox_ops::soft_input,
-                queue::input_owner::ingress::enqueue,
+                queue::{
+                    input_owner::{drive::grant_stalled_for_tests, ingress::enqueue},
+                    mailbox_cancel_queued_primary_message,
+                },
                 runtime_store::channel_prefs::{change_surface, restore_direct_mode},
                 state::test_rest,
             };
             use crate::services::session_host::thread_host::Mode;
+            use crate::services::turn_orchestrator::queued_head::v2::actor::v2_queue;
             use crate::services::turn_orchestrator::test_support::queue_item;
             use crate::services::turn_orchestrator::{
                 QueuePersistenceContext,
@@ -1798,10 +1807,6 @@ fn restarted_turns(restart: Restart) {
                 .await
                 .unwrap();
             restore_direct_mode(pool, channel).await.unwrap();
-            shared
-                .restart
-                .reconcile_done
-                .store(true, std::sync::atomic::Ordering::Release);
             hydrate(&shared.mailbox(target), persistence(), target).await;
             let routine = message + 1;
             shared
@@ -1824,6 +1829,17 @@ fn restarted_turns(restart: Restart) {
             );
             let queued = enqueue(&shared, &shared.provider, target, &person).await;
             assert!(queued.unwrap().enqueued);
+            let drop_routine = async |shared: &Arc<crate::services::chat::SharedData>| {
+                let cancelled = mailbox_cancel_queued_primary_message(
+                    shared,
+                    &shared.provider,
+                    target,
+                    routine.into(),
+                );
+                assert!(cancelled.await.removed.is_some());
+            };
+            let (queue_file, _) = v2_queue(&persistence(), target).unwrap();
+            let before_join = std::fs::read(&queue_file).unwrap();
             let token = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
             let request = stream.relay.request(Some(&token));
             let drive = prompt_recorded(
@@ -1854,13 +1870,7 @@ fn restarted_turns(restart: Restart) {
                     queue(&shared.mailbox(target)).await,
                     [(routine, "routine".to_owned())]
                 );
-                let cancelled = crate::services::chat::queue::mailbox_cancel_queued_primary_message(
-                    &shared,
-                    &shared.provider,
-                    target,
-                    routine.into(),
-                );
-                assert!(cancelled.await.removed.is_some());
+                drop_routine(&shared).await;
                 agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"})).await;
                 match generation {
                     Generation::Quiet => (),
@@ -1889,6 +1899,10 @@ fn restarted_turns(restart: Restart) {
                     shared = open();
                 }
                 let mailbox = shared.mailbox(target);
+                let crashed_before_removal = pass == 1 && !returned;
+                if crashed_before_removal {
+                    std::fs::write(&queue_file, &before_join).unwrap();
+                }
                 hydrate(&mailbox, persistence(), target).await;
                 let projection = AgyProjection(shared.clone());
                 let reconcile = async || {
@@ -1909,6 +1923,15 @@ fn restarted_turns(restart: Restart) {
                     assert!(unfinished(root, channel).unwrap().is_empty());
                 };
                 reconcile().await;
+                if crashed_before_removal {
+                    drop_routine(&shared).await;
+                    let front = grant_stalled_for_tests(mailbox.clone(), channel).await;
+                    let front = front.unwrap();
+                    assert_eq!(front.1.message_id, message);
+                    (owner_input::drive(&shared, target).handoff)(front)
+                        .await
+                        .unwrap();
+                }
                 if pass == 0 && returned {
                     assert_eq!(
                         queue(&mailbox).await,

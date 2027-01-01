@@ -64,12 +64,27 @@ pub(super) async fn wait_for_turn(
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
     use crate::services::chat::agy_delivery::projection::save_steering;
     use crate::services::chat::input::busy_send::acp_steer;
+    use crate::services::chat::runtime_store::dispatched;
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(false);
     };
     let item = &front.1;
     let id = ChannelId::new(channel);
+    let hand_off = async |claim: FrontClaim| -> Attempt {
+        mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                let claimed = (claim.front(), claim.number());
+                Ok(if is_discord_key(claimed.0.1.message_id) {
+                    owner.transfer_claimed(claimed)
+                } else {
+                    owner.hand_off_claimed(claimed, 0)
+                })
+            })
+            .await??;
+        Ok(())
+    };
     if let Some(seat) = active_for(channel, shared.provider.as_str())
         && !ingress::restart_held(shared, id)
         && crate::services::chat::queue::input_owner::origin::steerable(item)
@@ -89,17 +104,7 @@ pub(super) async fn wait_for_turn(
         let saved = save_steering(id, &input, &queued);
         let offer = acp_steer::submit(shared, target, pool, item.message_id, (input, saved)).await;
         if offer == SteeringOffer::Joined {
-            mailbox
-                .v2_request(move |slot| {
-                    let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    let claimed = (claim.front(), claim.number());
-                    Ok(if is_discord_key(claimed.0.1.message_id) {
-                        owner.transfer_claimed(claimed)
-                    } else {
-                        owner.hand_off_claimed(claimed, 0)
-                    })
-                })
-                .await??;
+            hand_off(claim).await?;
             if context.is_none() {
                 shared
                     .confirm_discord_injection(None, id, MessageId::new(item.message_id))
@@ -133,6 +138,13 @@ pub(super) async fn wait_for_turn(
         && active_for(channel, shared.provider.as_str()).is_none()
         && mailbox.has_active_turn().await == Ok(false)
     {
+        if dispatched::joined(&shared.provider, MessageId::new(item.message_id)) {
+            let claim = claim_turn(mailbox, item.message_id, front)
+                .await?
+                .ok_or("front changed")?;
+            hand_off(claim).await?;
+            return Ok(true);
+        }
         return Ok(false);
     }
     hold(mailbox, front.clone(), None, false)
