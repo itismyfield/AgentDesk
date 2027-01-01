@@ -741,6 +741,8 @@ fn cancel_queued_reads_and_cancels_on_the_owner_node_pg() {
         .execute(&pool)
         .await
         .unwrap();
+        rig.writes.lock().unwrap().clear();
+        rig.replies.lock().unwrap().clear();
         let choices = queued_choices(&rig, &data, "").await;
         let choice = &choices["choices"][0];
         assert_eq!(
