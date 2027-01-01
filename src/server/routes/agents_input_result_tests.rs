@@ -1981,10 +1981,9 @@ async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg(
     .execute(&pool)
     .await
     .unwrap();
-    let app = Router::new().nest(
-        "/api",
-        router_with(crate::config::Config::default(), Some(pool.clone())),
-    );
+    let mut config = crate::config::Config::default();
+    config.discord.guild_id = Some("7".into());
+    let app = Router::new().nest("/api", router_with(config, Some(pool.clone())));
     let uri = "/api/agents/searcher/transcripts";
     let cases: &[(&str, &[&str])] = &[
         ("q=%20eEdLe%25_%20", &["answer-hit", "user-hit"]),
@@ -2008,6 +2007,7 @@ async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg(
     sqlx::raw_sql(
         "UPDATE session_transcripts SET created_at = NOW() - (5 - id) * INTERVAL '2 days';
          UPDATE session_transcripts SET turn_id = 'discord:42:77' WHERE id = 3;
+         UPDATE session_transcripts SET turn_id = 'discord:42:16786725876090440485' WHERE id = 4;
          INSERT INTO session_transcripts (id, turn_id, agent_id, user_message, created_at)
          VALUES (6, 'expired', 'other', 'needle%_', NOW() - INTERVAL '91 days')",
     )
@@ -2075,7 +2075,15 @@ async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg(
     assert_eq!(turns(&last), ["midnight-1"]);
     let day = (chrono::Utc::now() - chrono::Duration::days(4)).date_naive();
     let (_, recent) = local_get(&app, &format!("{all}?q=n&from={day}&agent_id=searcher")).await;
-    assert_eq!(turns(&recent), ["percent", "discord:42:77"]);
+    assert_eq!(
+        turns(&recent),
+        ["discord:42:16786725876090440485", "discord:42:77"]
+    );
+    assert_eq!(recent["results"][0]["discord_url"], Value::Null);
+    assert_eq!(
+        recent["results"][1]["discord_url"],
+        "https://discord.com/channels/7/42/77"
+    );
     let opened = recent["results"][1]["open_before"].as_str().unwrap();
     let (_, page) = local_get(&app, &format!("{uri}?before={opened}&limit=1")).await;
     assert_eq!(page["transcripts"][0]["turn_id"], "discord:42:77");
