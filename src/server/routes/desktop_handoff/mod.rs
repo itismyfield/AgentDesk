@@ -690,8 +690,12 @@ async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
     let limit = asked + forwarding::SCREEN_OPEN_TIMEOUT - std::time::Duration::from_secs(3);
     let opening = async move {
         let waited = tokio::time::timeout_at(limit, sessions.desktop.cards.lock()).await;
-        let mut last = waited.map_err(|_| driver::still_preparing())?;
-        if let Some(same) = last.as_ref().filter(|o| o.hash == hash && o.at >= asked) {
+        let mut cards = waited.map_err(|_| driver::still_preparing())?;
+        if let Some(same) = cards
+            .last
+            .as_ref()
+            .filter(|o| o.hash == hash && o.at >= asked)
+        {
             return same.result.clone();
         }
         if asked.elapsed().as_secs() >= 10 {
@@ -705,12 +709,15 @@ async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
         if card.map_err(|_| Unavailable.reply())?.is_none() {
             return Err(Closed.reply());
         }
-        let connecting = last.as_ref().filter(|o| o.hash != hash && o.result.is_ok());
+        let connecting = cards
+            .last
+            .as_ref()
+            .filter(|o| o.hash != hash && o.result.is_ok());
         if let Some(at) = connecting.map(|o| o.at) {
             tokio::time::sleep_until(at + std::time::Duration::from_secs(5)).await;
         }
-        let result = sessions.desktop.open(&hash, limit).await;
-        *last = Some(driver::Opened {
+        let result = sessions.desktop.open(&hash, limit, &mut cards).await;
+        cards.last = Some(driver::Opened {
             hash,
             at: Instant::now(),
             result: result.clone(),

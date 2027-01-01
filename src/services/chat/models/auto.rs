@@ -449,7 +449,7 @@ async fn choose(
     let permitted = crate::domain::provider::provider_catalog()
         .iter()
         .filter_map(|entry| entry.kind())
-        .filter(|p| !(pick.fixed || input.same_provider_only) || p == &pick.provider);
+        .filter(|p| !(pick.fixed || input.same_provider_only) || p == &pick.current);
     let verified: Vec<_> = futures::future::join_all(permitted.map(|p| async move {
         let profile = timeout_at(probe, candidate_ready(registry, input, &p, danger))
             .await
@@ -582,7 +582,7 @@ pub(in crate::services::chat) async fn resolve_conversation(
             AutoPlan::Pick(pick) => pick,
         };
         let selected = select_or_usual(
-            usual_assignment(registry, &input, &pick.provider, choice),
+            usual_assignment(registry, &input, &pick.current, choice),
             choose(pool, registry, &input, &pick, choice),
             choice,
         )

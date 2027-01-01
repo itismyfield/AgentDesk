@@ -753,11 +753,13 @@ async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
     let Some(repo) = &open.item.repo else {
         return Ok(true);
     };
+    let Some(files) = items::target_files(&open.case.spec.input)? else {
+        return Ok(true);
+    };
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7438))")
         .bind(repo)
         .execute(&mut *conn)
         .await?;
-    let files = items::target_files(&open.case.spec.input)?;
     let occupied: Vec<Json<Value>> = sqlx::query_scalar(
         "SELECT COALESCE(i.pinned_spec->'input', i.input) FROM project_items i
          WHERE i.repo = $1 AND i.uid <> $2 AND EXISTS (
@@ -779,10 +781,9 @@ async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
     .fetch_all(conn)
     .await?;
     for Json(input) in occupied {
-        match (&files, items::target_files(&input)?) {
-            (None, None) => continue,
-            (Some(a), Some(b)) if a.iter().all(|file| !b.contains(file)) => continue,
-            _ => return Ok(false),
+        let taken = items::target_files(&input)?.unwrap_or_default();
+        if files.iter().any(|file| taken.contains(file)) {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -1322,10 +1323,12 @@ pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, place: InLine<'_>) -> 
                    ELSE evidence->>'waiting_resource' END = $1
                AND (evidence->>'waiting_until')::TIMESTAMPTZ > clock_timestamp()
                AND evidence->'cancel' IS DISTINCT FROM 'true'::JSONB
+               AND evidence->'node_strained' IS DISTINCT FROM 'true'::JSONB
              UNION ALL
              SELECT id::TEXT, (resource_seat->>'since')::TIMESTAMPTZ FROM sessions
              WHERE resource_seat->>'resource' = $1 AND resource_seat->'held' = 'false'
-               AND (resource_seat->>'until')::TIMESTAMPTZ > clock_timestamp())
+               AND (resource_seat->>'until')::TIMESTAMPTZ > clock_timestamp()
+               AND resource_seat->'node_strained' IS DISTINCT FROM 'true'::JSONB)
          SELECT (SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
                  WHERE resource = $1 AND resource_held)
               + (SELECT COUNT(*) FROM sessions WHERE resource_seat->>'resource' = $1
@@ -1663,7 +1666,7 @@ pub async fn begin_cloud(
     Ok(true)
 }
 
-async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {
+pub(super) async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {
     let run: Option<Json<Run>> = runs!("WHERE id = $1").bind(id).fetch_optional(conn).await?;
     run.map(|run| run.0).ok_or_else(|| missing("run", id))
 }

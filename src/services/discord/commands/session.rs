@@ -14,7 +14,8 @@ use super::super::{Error, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
 pub(super) use autocomplete::{PROVIDERS, selectable_providers};
 
-const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에서 이름·별칭을 확인하거나 일반 글로 세션을 연 뒤 다시 시도해 주세요.";
+const RESUME_SESSION_KEY_UNRESOLVED: &str =
+    "이 채널에서 이어 갈 대화를 찾지 못했어요. 채널에 글을 한 번 보낸 뒤 다시 시도해 주세요.";
 
 #[doc = "이 채널에서 이전 대화를 이어갑니다"]
 #[poise::command(slash_command, rename = "resume")]
@@ -73,7 +74,7 @@ pub(in crate::services::chat) async fn cmd_resume(
     };
 
     let Some(pool) = shared.pg_pool.as_ref() else {
-        let reason = "데이터베이스에 연결할 수 없어 이전 세션을 열지 못했어요.";
+        let reason = "데이터베이스에 연결할 수 없어 이전 대화를 열지 못했어요. 연결된 뒤 다시 시도해 주세요.";
         text_reply::say(ctx, reason).await?;
         return Ok(());
     };

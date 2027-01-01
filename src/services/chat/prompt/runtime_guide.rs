@@ -123,7 +123,16 @@ pub(super) fn render(
     let values = view_model
         .bindings()
         .clone()
-        .value("sendfile_key", sendfile_key);
+        .value("sendfile_key", sendfile_key)
+        .value(
+            "private_images",
+            Some(
+                std::path::absolute(crate::runtime_layout::private_images_dir(&root))
+                    .ok()?
+                    .display()
+                    .to_string(),
+            ),
+        );
     let mut guide = profile_template(&root, GUIDE_FILE, profile, &values)?;
     guide.text =
         PromptSection::RuntimeGuide.frame(&format!("{RUNTIME_GUIDE_HEADER}\n{}", guide.text));

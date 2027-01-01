@@ -358,6 +358,7 @@ impl Case {
         run.outcome = Some(outcome);
         run.settled_at = Some(self.now);
         run.resource_held = false;
+        run.leave_session_line();
         let id = run.id;
         let watches = |run: &Run| run.open() && run.target_run_id == Some(id);
         if let Some(watcher) = self.runs.iter().position(watches) {

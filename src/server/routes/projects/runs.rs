@@ -12,11 +12,11 @@ use crate::db::projects::evals::{self, EvalInput};
 use crate::db::projects::{conflict, runs, session_seat};
 use crate::db::session_agent_resolution::{SessionAgentEvidence, try_resolve_session_agent_pg};
 use crate::domain::ids::ChannelId;
-use crate::domain::pipeline::Run;
+use crate::domain::pipeline::{NODE_STRAINED, Run};
 use crate::error::{AppError, AppResult};
 use crate::services::chat::decisions::project;
 use crate::services::chat::session_runtime::known_thread_parent;
-use crate::services::project_engine::work::brief;
+use crate::services::project_engine::{agent::THREADS, tool::node_strained, work::brief};
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -134,6 +134,7 @@ pub struct ResourceInput {
 pub struct ProjectRunResourceResponse {
     resource: String,
     held: bool,
+    reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     holders: Option<String>,
@@ -143,6 +144,7 @@ async fn seat_answer(
     pool: &sqlx::PgPool,
     resource: String,
     held: bool,
+    waits: Option<&'static str>,
 ) -> AppResult<Json<ProjectRunResourceResponse>> {
     let holders = match held {
         true => None,
@@ -153,8 +155,27 @@ async fn seat_answer(
     Ok(Json(ProjectRunResourceResponse {
         resource,
         held,
+        reason: waits.filter(|_| !held),
         holders,
     }))
+}
+
+async fn strained(scope: &Scope, node: Option<&str>) -> AppResult<bool> {
+    let Some(node) = node else {
+        tracing::warn!("project resource computer not found");
+        return Ok(false);
+    };
+    node_strained(&scope.pool, &scope.config, node)
+        .await
+        .map_err(|failure| {
+            tracing::warn!(%failure, "project resource load unavailable");
+            AppError::database("project resource load unavailable")
+        })
+}
+
+fn wait_reason(action: session_seat::SeatAction, strained: bool) -> Option<&'static str> {
+    let reason = if strained { NODE_STRAINED } else { "resource" };
+    (action == session_seat::SeatAction::Acquire).then_some(reason)
 }
 
 #[derive(Deserialize)]
@@ -189,18 +210,22 @@ pub async fn session_resource(
         let rule = "이 세션을 맡은 에이전트가 아닙니다.";
         return Err(error(conflict("session_mismatch", rule)));
     }
+    let node_strained = body.action == session_seat::SeatAction::Acquire
+        && strained(&scope, session.node.as_deref()).await?;
     let request = session_seat::AgentSeatRequest {
         session: &session,
         execution: &body.execution,
         agent: &actor,
         resource: &body.resource,
         action: body.action,
+        node_strained,
     };
     let seats = &scope.config.projects.resources;
     let held = session_seat::agent_seat(&scope.pool, seats, request)
         .await
         .map_err(error)?;
-    seat_answer(&scope.pool, body.resource, held).await
+    let waits = wait_reason(body.action, node_strained);
+    seat_answer(&scope.pool, body.resource, held, waits).await
 }
 
 pub async fn resource(
@@ -210,17 +235,28 @@ pub async fn resource(
     body: Body<ResourceInput>,
 ) -> AppResult<Json<ProjectRunResourceResponse>> {
     let body = strict_body(body)?;
+    let acquire = body.action == session_seat::SeatAction::Acquire;
+    let node_strained = acquire
+        && match session_seat::target(&scope.pool, run, &body.token, &body.resource, THREADS)
+            .await
+            .map_err(error)?
+        {
+            session_seat::SeatTarget::Held => false,
+            session_seat::SeatTarget::Node(node) => strained(&scope, node.as_deref()).await?,
+        };
+    let waits = wait_reason(body.action, node_strained);
     let request = session_seat::SeatRequest {
         run,
         token: &body.token,
         resource: &body.resource,
         action: body.action,
+        node_strained,
     };
     let (workspaces, seats) = (&scope.config.workspaces, &scope.config.projects.resources);
     let held = session_seat::session_seat(&scope.pool, workspaces, seats, request, &actor)
         .await
         .map_err(error)?;
-    seat_answer(&scope.pool, body.resource, held).await
+    seat_answer(&scope.pool, body.resource, held, waits).await
 }
 
 pub async fn evaluate(
