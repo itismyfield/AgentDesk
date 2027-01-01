@@ -415,6 +415,7 @@ impl Case {
                 Reserved | Consumed if repo_error => W::RepoUnmapped,
                 Reserved if run.waiting_resource().is_some() => W::Resource,
                 Reserved if evidence[NODE_STRAINED] == true => W::NodeStrained,
+                Consumed | Started if run.session_waits(self.now) => W::Resource,
                 Reserved if evidence["idle"] == true => W::NoNode,
                 Reserved | Consumed | Started | Settled => continue,
             };

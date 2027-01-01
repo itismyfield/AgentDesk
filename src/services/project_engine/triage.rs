@@ -39,7 +39,7 @@ impl Engine {
                 .unwrap_or(run.reserved_at);
             let waited = !was_resting && now > since + Duration::minutes(super::IDLE_MINUTES);
             let waiting = if run.resource_held
-                || runs::free(&self.pool, &config.projects.resources, run).await?
+                || runs::free(&self.pool, &config.projects.resources, run, 0).await?
             {
                 None
             } else {

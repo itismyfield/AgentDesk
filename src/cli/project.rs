@@ -1,16 +1,20 @@
 use std::fs::File;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::client::transport::{
-    LOCAL_POST_READ, Sent, get_local_with, local_request, post_local_with,
+    LOCAL_POST_READ, LocalPostError, Sent, get_local_with, local_request, post_local_with,
 };
 use super::utils::{encode_url_component, read_json, reply_error};
 
 const AGENT: &str = "x-agent-id";
+const SEAT_POLL: Duration = Duration::from_secs(3);
+const SEAT_READ: Duration = Duration::from_secs(20);
+const SERVER_RETURN: Duration = Duration::from_secs(300);
 
 #[derive(Args)]
 #[command(about = "Do the work a project stage assigned")]
@@ -62,6 +66,55 @@ enum RunCommand {
         #[arg(help = "Report JSON path or - for stdin")]
         file: String,
     },
+    #[command(about = "Take a registered resource for this session, waiting until it is free")]
+    Acquire(Seat),
+    #[command(about = "Give back a resource this session took")]
+    Release(Seat),
+}
+
+#[derive(Args)]
+struct Seat {
+    id: Uuid,
+    #[arg(help = "Name registered under projects.resources")]
+    resource: String,
+    #[arg(long, help = "Your agent ID")]
+    agent: String,
+    #[arg(long, help = "Token the assignment gave")]
+    token: String,
+}
+
+impl Seat {
+    fn send(
+        &self,
+        base: &str,
+        action: &str,
+        read: Duration,
+    ) -> Result<(u16, Value), LocalPostError> {
+        let path = format!("/api/project-runs/{}/resource", self.id);
+        let body = json!({"token": self.token, "resource": self.resource, "action": action});
+        post_local_with(base, &path, &body, read, Some((AGENT, &self.agent)))
+    }
+
+    fn acquire(&self, base: &str) -> Result<(u16, Value), LocalPostError> {
+        let mut heard = None;
+        loop {
+            let answer = self.send(base, "acquire", SEAT_READ);
+            let down = !matches!(answer, Ok((0..500, _)));
+            if down {
+                if heard.is_none_or(|at: Instant| at.elapsed() >= SERVER_RETURN) {
+                    return answer;
+                }
+            } else if !matches!(&answer, Ok((200, reply)) if reply["held"] == false) {
+                return answer;
+            } else {
+                if heard.is_none() {
+                    eprintln!("{} 자원이 비기를 기다립니다.", self.resource);
+                }
+                heard = Some(Instant::now());
+            }
+            std::thread::sleep(SEAT_POLL);
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -225,6 +278,8 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
                 post(&body)
             }
         }
+        ProjectCommand::Run(RunCommand::Acquire(seat)) => seat.acquire(base),
+        ProjectCommand::Run(RunCommand::Release(seat)) => seat.send(base, "release", read),
         ProjectCommand::Artifact(ArtifactCommand::Put { agent, media, file }) => {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
             let path = format!(

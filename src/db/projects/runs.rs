@@ -589,11 +589,11 @@ async fn store(conn: &mut PgConnection, old: &[&Run], new: &[&Run]) -> Result<()
     if !old.is_empty() {
         sqlx::query(
             "UPDATE stage_runs r
-             SET (input, executor, control_epoch, state, node_id, evidence, handle, resource_held,
-                  batch_id, cost_usd, outcome, outputs, picked, accepted_by, revoked_at, verdict,
+             SET (input, executor, control_epoch, state, node_id, evidence, handle, resource,
+                  resource_held, batch_id, cost_usd, outcome, outputs, picked, accepted_by, revoked_at, verdict,
                   failures, check_after, deadline_at, started_at, settled_at) =
                  (n.input, n.executor, n.control_epoch, n.state, n.node_id, n.evidence, n.handle,
-                  n.resource_held, n.batch_id, n.cost_usd, n.outcome, n.outputs, n.picked,
+                  n.resource, n.resource_held, n.batch_id, n.cost_usd, n.outcome, n.outputs, n.picked,
                   n.accepted_by, n.revoked_at, n.verdict, n.failures, n.check_after, n.deadline_at,
                   n.started_at, n.settled_at)
              FROM jsonb_populate_recordset(NULL::stage_runs, $1) n WHERE r.id = n.id",
@@ -992,10 +992,18 @@ pub async fn close_down(pool: &PgPool, id: &str) -> Result<()> {
     Ok(())
 }
 
-async fn item_of(pool: &PgPool, run: Uuid) -> Result<Uuid> {
+pub(super) async fn item_of(pool: &PgPool, run: Uuid) -> Result<Uuid> {
     let uid = sqlx::query_scalar("SELECT item_uid FROM stage_runs WHERE id = $1");
     let uid = uid.bind(run).fetch_optional(pool).await?;
     uid.ok_or_else(|| missing("run", run))
+}
+
+pub(super) fn holds_token(run: &Run, token: Option<&str>) -> Result<()> {
+    if token.is_none() || run.evidence[TOKEN].as_str() != token {
+        let rule = "이 실행을 맡은 쪽만 결과를 내거나 자원을 다룰 수 있습니다.";
+        return Err(conflict("token_mismatch", rule));
+    }
+    Ok(())
 }
 
 pub enum Submission<'a> {
@@ -1025,10 +1033,7 @@ pub async fn submit(
         Submission::Token(token) if !lane => token,
         _ => return Err(conflict("lane_turn", "레인은 해당 턴이 끝나야 종결합니다.")),
     };
-    if token.is_none() || run.evidence[TOKEN].as_str() != token {
-        let rule = "이 실행을 맡은 쪽만 결과를 낼 수 있습니다.";
-        return Err(conflict("token_mismatch", rule));
-    }
+    holds_token(run, token)?;
     if run.open()
         && report["status"] == "pending"
         && (report["question"]
@@ -1182,7 +1187,15 @@ async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mat
     Ok(mates.fetch_all(conn).await?)
 }
 
-pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run) -> Result<bool> {
+pub(super) async fn hold_resource_line(conn: &mut PgConnection, resource: &str) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('project_resource:' || $1))")
+        .bind(resource)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run, ahead: i64) -> Result<bool> {
     let Some(resource) = &run.resource else {
         return Ok(true);
     };
@@ -1194,7 +1207,7 @@ pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run) -> Result<b
     .fetch_one(by)
     .await?;
     let limit = seats.get(resource);
-    Ok(limit.is_none_or(|limit| held < i64::from(*limit)))
+    Ok(limit.is_none_or(|limit| held + ahead < i64::from(*limit)))
 }
 
 pub async fn consume(
@@ -1256,10 +1269,7 @@ pub async fn consume_expected(
         return Err(conflict("run_moved", "일감의 소속이 바뀌었습니다."));
     }
     if let Some(resource) = &lead.resource {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('project_resource:' || $1))")
-            .bind(resource)
-            .execute(&mut *tx)
-            .await?;
+        hold_resource_line(&mut tx, resource).await?;
     }
     let ids: Vec<_> = mates.iter().map(|mate| mate.id).collect();
     let due: Vec<Json<Run>> = runs!(concat!(
@@ -1296,7 +1306,7 @@ pub async fn consume_expected(
             return Ok(Vec::new());
         }
         let limited = lead.resource.iter().all(|name| seats.contains_key(name));
-        if !limited || !free(&mut *tx, seats, &lead).await? {
+        if !limited || !free(&mut *tx, seats, &lead, 0).await? {
             return Ok(Vec::new());
         }
         let batch = (most > 1).then(Uuid::new_v4);
