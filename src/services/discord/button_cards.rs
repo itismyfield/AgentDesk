@@ -593,7 +593,7 @@ fn late(asked_at: DateTime<Utc>, question: Option<&str>) -> Option<String> {
         let at = asked_at
             .with_timezone(&chrono::Local)
             .format("%-m월 %-d일 %H:%M");
-        match question.and_then(auto::question) {
+        match question {
             Some(question) => format!("{at}에 올린 질문에 대한 답이에요.\n> {question}"),
             None => format!("{at}에 올린 카드에 대한 답이에요."),
         }
@@ -643,14 +643,16 @@ async fn load<'a>(
     else {
         return Ok(None);
     };
+    let surface = Surface::publication(&snapshot)?;
+    let question = auto::quoted(token, &surface, question.as_deref());
     Ok(Some(Active {
         token,
         revision,
         index,
         parent: parent as u64,
-        surface: Surface::publication(&snapshot)?,
+        late: late(asked_at, question),
+        surface,
         request: None,
-        late: late(asked_at, question.as_deref()),
     }))
 }
 
