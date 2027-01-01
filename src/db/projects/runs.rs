@@ -12,6 +12,7 @@ use super::events::{Place, record};
 use super::items::{self, Item};
 use super::phases::PhaseClock;
 use super::repeats;
+use super::split::{self, Child};
 use super::waiting;
 use super::{
     Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
@@ -21,7 +22,7 @@ use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::WorkspaceConfig;
 use crate::domain::pipeline::{
     Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, Kind, NODE_STRAINED, Outcome,
-    Plan, Run, Stage, StageView, State, Tool, WaitReason as W,
+    Plan, Run, SPLIT, Stage, StageView, State, Tool, WaitReason as W,
 };
 use crate::utils::github_links::pull_request;
 
@@ -61,6 +62,7 @@ pub struct Open {
     pub notes: Vec<(&'static str, Value)>,
     workspace: Option<WorkspaceConfig>,
     pub(super) blocked: bool,
+    pub(super) children: Vec<Child>,
     before: Item,
     stored: Vec<Run>,
 }
@@ -72,6 +74,7 @@ pub struct ItemView {
     #[serde(flatten)]
     pub item: Item,
     pub depends_on: Vec<String>,
+    pub children: Vec<Child>,
     pub stages: Vec<StageView>,
     pub spent_usd: f64,
     pub paid_cap_usd: Option<f64>,
@@ -144,6 +147,10 @@ pub(super) async fn load(
     for Json(run) in runs {
         runs_of.entry(run.item_uid).or_default().push(run);
     }
+    let listed = runs_of.values().flatten().map(|run| &run.evidence[SPLIT]);
+    let listed = listed.filter_map(Value::as_array).flatten();
+    let listed = listed.filter_map(Value::as_str).collect();
+    let children = split::children(conn, &project.id, &listed).await?;
     let now = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(conn)
         .await?;
@@ -162,14 +169,15 @@ pub(super) async fn load(
         {
             text.clone_into(brief);
         }
-        let mine = needs.iter().filter(|(uid, ..)| *uid == item.uid);
+        let owner = item.uid;
+        let mine = needs.iter().filter(move |(uid, ..)| *uid == owner);
         let merged = item.pr_from_stage && item.pr_state.as_deref() == Some("merged");
         let merged = runs.iter().filter(|run| {
             let made = landed(run, item.repo.as_deref()).map(|(url, _)| url);
             merged && made.is_some() && made == item.pr_url
         });
         let merged = merged.map(|run| run.id).collect();
-        Ok(Open {
+        let mut open = Open {
             case: Case {
                 definition,
                 tools: workspace
@@ -193,11 +201,22 @@ pub(super) async fn load(
             needs: mine.clone().map(|(_, id, _)| id.clone()).collect(),
             notes: Vec::new(),
             workspace: workspace.cloned(),
-            blocked: mine.into_iter().any(|(_, _, unmet)| *unmet),
+            blocked: false,
+            children: Vec::new(),
             before: item.clone(),
             item,
             stored: runs,
-        })
+        };
+        let split = open.case.split().is_some();
+        let own = open.case.children();
+        let own = children.iter().filter(|child| own.contains(&*child.id));
+        open.children = own.cloned().collect();
+        let waits = |(_, id, unreleased): &(Uuid, String, bool)| match open.child(id) {
+            Some(child) => split && child.status != ItemStatus::Done,
+            None => *unreleased,
+        };
+        open.blocked = mine.into_iter().any(waits);
+        Ok(open)
     });
     opened.collect()
 }
@@ -237,14 +256,33 @@ impl Open {
             spent_usd: self.case.spent_usd(),
             paid_cap_usd: self.project.paid_cap_usd,
             depends_on: self.needs,
+            children: self.children,
             item: self.item,
         }
+    }
+
+    pub(super) fn linked(&self) -> impl Iterator<Item = &Child> {
+        let linked = |child: &&Child| self.needs.contains(&child.id);
+        self.children.iter().filter(linked)
+    }
+
+    pub(super) fn child(&self, id: &str) -> Option<&Child> {
+        self.children.iter().find(|child| child.id == id)
     }
 
     pub fn admits(&self, run: &Run) -> bool {
         self.project.control == Control::Running
             && self.project.control_epoch == run.control_epoch
             && !self.item.over()
+    }
+
+    pub(super) fn redo(&mut self, stage: &str, key: &str, reason: &str) -> Result<()> {
+        let split = self.case.split().is_some_and(|run| run.stage_id == stage);
+        self.case.redo(stage, key, reason)?;
+        if split {
+            self.item.released_at = None;
+        }
+        Ok(())
     }
 
     pub(super) fn startable(&self) -> bool {
@@ -275,6 +313,7 @@ impl Open {
             .remove(0);
         fresh.before.clone_from(&self.item);
         fresh.pin();
+        fresh.case.resplit();
         let mut pinned = json!({"revision": self.project.pipeline_revision, "reason": reason});
         let old = self.item.pinned_spec.as_ref().map(|spec| &spec.acceptance);
         if let Some(old) = old.filter(|old| **old != fresh.case.spec.acceptance) {
@@ -290,7 +329,8 @@ impl Open {
         workspaces: &Workspaces,
         seat: Seat<'_>,
     ) -> Result<Plan> {
-        let startable = self.startable() && !self.blocked;
+        let split = self.case.split().is_some();
+        let startable = self.startable() && !self.blocked && !split;
         let refresh = startable
             && self.item.eval.is_none()
             && self.item.status == ItemStatus::Running
@@ -355,7 +395,7 @@ impl Open {
         if let Some(W::RepeatReason) = repeat {
             return self.wait_on_item(W::RepeatReason, None, partial);
         }
-        let plan = self.case.plan(&Desk {
+        let mut plan = self.case.plan(&Desk {
             only: seat.only,
             seat: seat.seat && !self.blocked,
             tools_allowed: !partial && !self.blocked,
@@ -365,6 +405,9 @@ impl Open {
             load: seat.load,
             pick: seat.pick,
         });
+        if let Some(stage) = self.case.split().map(|run| run.stage_id.clone()) {
+            self.hold_for_children(&stage, &mut plan);
+        }
         let stages = &self.case.definition.stages;
         let empty = plan.status == ItemStatus::Done && stages.iter().any(|s| s.level.is_some());
         if self.item.pipeline_revision_id.is_none() && (empty || !self.case.runs.is_empty()) {
@@ -378,6 +421,19 @@ impl Open {
         }
         self.remember(&plan, partial);
         plan
+    }
+
+    fn hold_for_children(&self, stage: &str, plan: &mut Plan) {
+        if self.blocked {
+            for wait in plan.waiting.iter_mut().filter(|by| by.reason == W::Seat) {
+                wait.reason = W::Needs;
+            }
+            if plan.status == ItemStatus::Done {
+                plan.status = ItemStatus::Running;
+                plan.wait((stage, ""), W::Needs, None);
+            }
+        }
+        plan.released = plan.status == ItemStatus::Done;
     }
 
     fn wait_on_item(&mut self, reason: W, until: Option<DateTime<Utc>>, partial: bool) -> Plan {
@@ -758,6 +814,7 @@ pub async fn plan(
         .hold_condition
         .clone_from(&open.item.hold_condition);
     open.before.revision = open.item.revision;
+    split::make(&mut tx, workspaces, &mut open, actor).await?;
     if seat.only.is_none() && open.project.live() && open.item.eval.is_none() {
         waiting::reconsider(&mut tx, &open.item, &mut open.case, open.blocked).await?;
     }
@@ -809,9 +866,13 @@ pub async fn change_open<T>(
         if run.ended(Outcome::Stopped) {
             open.item.status = ItemStatus::Failed;
         } else if run.ended(Outcome::Granted) {
-            let edges = (&mut open.needs, &mut open.blocked);
             open.project.editable()?;
-            waiting::apply(conn, &mut open.item, edges, run, actor).await?;
+            if run.evidence["hold_review"]["split"].is_string() {
+                split::again(conn, open, &run, actor).await?;
+            } else {
+                let edges = (&mut open.needs, &mut open.blocked);
+                waiting::apply(conn, &mut open.item, edges, run, actor).await?;
+            }
         }
     }
     if stopping || open.item.over() {
@@ -1018,21 +1079,28 @@ pub enum Submission<'a> {
     Engine(&'a Run),
 }
 
-pub async fn submit(
+pub async fn submit<Missing>(
     pool: &PgPool,
     workspaces: &Workspaces,
     id: Uuid,
     source: Submission<'_>,
     report: &Value,
     actor: &str,
-    clean_review: fn(&str, &str) -> bool,
-) -> Result<(bool, Plan)> {
+    (clean_review, missing_files): (
+        impl FnOnce(&str, &str) -> bool + Send + 'static,
+        impl FnOnce(String, Vec<String>) -> Missing,
+    ),
+) -> Result<(bool, Plan)>
+where
+    Missing: Future<Output = Option<Vec<String>>>,
+{
     let uid = item_of(pool, id).await?;
     let mut tx = pool.begin().await?;
     let final_cloud = report["status"] != "pending"
         && matches!(&source, Submission::Engine(run) if run.cloud().is_some());
     let stopped = final_cloud && cloud_stopped(&mut tx).await?;
-    let mut open = open(&mut tx, uid, false, workspaces).await?;
+    let whole = split::lists(report);
+    let mut open = open(&mut tx, uid, whole, workspaces).await?;
     let run = open.case.runs.iter().find(|run| run.id == id);
     let run = run.ok_or_else(|| missing("run", id))?;
     let lane = open.case.spec.input.get("lane").is_some();
@@ -1089,6 +1157,15 @@ pub async fn submit(
             return Err(conflict("target_changed", "리뷰 대상이 바뀌었습니다."));
         }
     }
+    split::check(
+        &mut tx,
+        workspaces,
+        &open,
+        (run, report),
+        actor,
+        missing_files,
+    )
+    .await?;
     let checked = ci_evidence(&mut tx, &open, run, report).await?;
     let report = open.item.goal_report(checked.as_ref().unwrap_or(report))?;
     let settle = |open: &mut Open| Ok(open.case.settle(id, report)?);
