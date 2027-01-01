@@ -16,7 +16,6 @@ use super::{
 
 const WEB_LIMIT_MIB: usize = 2;
 pub(super) const WEB_PRIVATE: &str = "비공개 주소는 감시할 수 없어요.";
-pub(super) const WEB_HTTPS: &str = "사용자 이름과 비밀번호가 없는 HTTPS 주소를 입력해 주세요.";
 pub(super) const WEB_OPEN_ERROR: &str = "웹 페이지를 열 수 없어요.";
 pub(super) use super::trigger::CHECK_TIMEOUT_MESSAGE as WEB_TIMEOUT;
 pub const WEB_UNREACHABLE: &str = "지금은 접속되지 않아요.";
@@ -186,7 +185,7 @@ fn parse_url(raw: &str) -> Result<Url> {
     let host = url.host_str().ok_or_else(|| anyhow!(WEB_OPEN_ERROR))?;
     ensure!(
         url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
-        WEB_HTTPS
+        "사용자 이름과 비밀번호가 없는 HTTPS 주소를 입력해 주세요."
     );
     if let Ok(ip) = host.trim_matches(['[', ']']).parse() {
         ensure!(public(ip), WEB_PRIVATE);
@@ -217,20 +216,11 @@ fn unresponsive(reason: &str) -> WakeFailure {
     WakeFailure(reason.into(), true)
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct PageRefused(String);
-
-fn unreadable(detail: &str) -> String {
-    format!("{WEB_OPEN_ERROR} ({detail})")
-}
-
 fn web_error(error: reqwest::Error) -> anyhow::Error {
     match error {
-        e if e.is_builder() => anyhow!(WEB_OPEN_ERROR),
         e if e.is_timeout() => unresponsive(WEB_TIMEOUT).into(),
-        e if e.is_connect() => unresponsive(&unreadable("연결하지 못함")).into(),
-        _ => PageRefused(unreadable("응답을 읽지 못함")).into(),
+        e if e.is_connect() => unresponsive(WEB_OPEN_ERROR).into(),
+        _ => anyhow!(WEB_OPEN_ERROR),
     }
 }
 
@@ -249,23 +239,18 @@ async fn fetch_web(mut url: Url) -> Result<Response> {
         }
         return Ok(page.into());
     }
-    let moved = || PageRefused(unreadable("옮겨 간 주소를 열지 못함"));
     for _ in 0..=5 {
         let host = url.host_str().ok_or_else(|| anyhow!(WEB_OPEN_ERROR))?;
-        let unnamed = || unresponsive(&unreadable("주소 이름을 찾지 못함"));
         let target = (host.trim_matches(['[', ']']), url.port().unwrap_or(443));
         let addresses: Vec<_> = tokio::net::lookup_host(target)
             .await
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::TimedOut => unresponsive(WEB_TIMEOUT),
-                _ => unnamed(),
+                _ => unresponsive(WEB_OPEN_ERROR),
             })?
             .collect();
-        ensure!(!addresses.is_empty(), unnamed());
-        ensure!(
-            addresses.iter().all(|a| public(a.ip())),
-            PageRefused(WEB_PRIVATE.into())
-        );
+        ensure!(!addresses.is_empty(), unresponsive(WEB_OPEN_ERROR));
+        ensure!(addresses.iter().all(|a| public(a.ip())), WEB_PRIVATE);
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
@@ -277,13 +262,12 @@ async fn fetch_web(mut url: Url) -> Result<Response> {
             && let Some(location) = response.headers().get("location")
         {
             let target = location.to_str().ok().and_then(|s| url.join(s).ok());
-            url = parse_url(target.ok_or_else(moved)?.as_str())
-                .map_err(|error| PageRefused(error.to_string()))?;
+            url = parse_url(target.ok_or_else(|| anyhow!(WEB_OPEN_ERROR))?.as_str())?;
             continue;
         }
         return Ok(response);
     }
-    Err(moved().into())
+    bail!(WEB_OPEN_ERROR)
 }
 
 async fn read_web(
@@ -306,17 +290,14 @@ async fn read_web(
         if matches!(expect, Expect::Status(_)) {
             return Ok(Some((status.as_u16(), String::new())));
         }
-        ensure!(
-            status.is_success(),
-            PageRefused(unreadable(&format!("HTTP {}", status.as_u16())))
-        );
+        ensure!(status.is_success(), "{WEB_OPEN_ERROR} (HTTP {status})");
         let mut remaining = WEB_LIMIT_MIB * 1024 * 1024;
         let mut digest = Sha256::new();
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(web_error)? {
-            remaining = remaining.checked_sub(chunk.len()).ok_or_else(|| {
-                PageRefused(unreadable(&format!("본문이 {WEB_LIMIT_MIB} MiB를 넘음")))
-            })?;
+            remaining = remaining
+                .checked_sub(chunk.len())
+                .ok_or_else(|| anyhow!("페이지 본문이 {WEB_LIMIT_MIB} MiB를 넘어요."))?;
             if matches!(expect, Expect::Changed(_)) {
                 digest.update(chunk);
             } else {
@@ -402,12 +383,7 @@ async fn web_result(
     let web: Web = serde_json::from_value(input.clone())?;
     let url = parse_url(&web.url)?;
     let origin = url.origin().ascii_serialization();
-    let page = read_web(fetch(url), &web.expect, repeating)
-        .await
-        .map_err(|error| match error.downcast::<PageRefused>() {
-            Ok(PageRefused(reason)) => unresponsive(&reason).into(),
-            Err(error) => error,
-        })?;
+    let page = read_web(fetch(url), &web.expect, repeating).await?;
     let edge = |now: bool, label| match previous.get("matched").and_then(Value::as_bool) {
         Some(before) => (
             (!before && now).then_some(label),
@@ -671,7 +647,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn unreadable_web_watch_is_an_expected_failure() {
+    async fn stalled_web_watch_is_an_expected_failure() {
         async fn watch(
             url: &str,
             fetch: impl AsyncFnOnce(Url) -> Result<Response>,
