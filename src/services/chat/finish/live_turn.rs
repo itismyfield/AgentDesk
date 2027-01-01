@@ -71,11 +71,18 @@ struct Slot {
     marks: Vec<(u64, usize)>,
 }
 
-struct RunningTurn {
+pub struct RunningTurn {
     turn: ExecutionContext,
     turn_id: String,
     agent_id: Option<String>,
     live: Option<Live>,
+}
+
+impl RunningTurn {
+    pub fn message(&self) -> Option<crate::domain::ids::MessageId> {
+        let id = self.turn.user_msg_id;
+        (id != 0).then(|| crate::domain::ids::MessageId::new(id))
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -158,7 +165,7 @@ async fn agent(shared: &SharedData, turn: &ExecutionContext) -> Option<String> {
         .await
 }
 
-async fn running(shared: &Arc<SharedData>, channel: u64) -> Vec<RunningTurn> {
+pub async fn running(shared: &Arc<SharedData>, channel: u64) -> Vec<RunningTurn> {
     let owners = shared.restart.native_channel_owners.get();
     let Some(owner) = owners.and_then(|owners| owners.opened(channel)) else {
         return Vec::new();
