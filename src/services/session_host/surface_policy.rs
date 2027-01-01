@@ -164,11 +164,7 @@ pub fn relayed(channel: u64) -> bool {
     let agy = AGY.get().is_some_and(|registered| registered(channel));
     agy || resolve_mode(
         channel,
-        match writer_kind(channel) {
-            Some(RuntimeHandoffKind::CodexTui) => Some(&ProviderKind::Codex),
-            Some(RuntimeHandoffKind::ClaudeTui) => Some(&ProviderKind::Claude),
-            _ => None,
-        },
+        writer_kind(channel).and_then(RuntimeHandoffKind::provider),
     ) == Ok(Mode::Stream)
 }
 

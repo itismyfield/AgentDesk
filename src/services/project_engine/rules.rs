@@ -27,10 +27,10 @@ pub async fn check(
             threads.insert((who.clone(), provider.clone()));
         }
     }
-    let (tools, threads) = (&ws.tools, &threads);
+    let tools = ws.regular_tools();
     let issues = def.check(&Catalog {
-        tools,
-        threads,
+        tools: &tools,
+        threads: &threads,
         resources,
     });
     let ok = issues.is_empty().then_some(());
