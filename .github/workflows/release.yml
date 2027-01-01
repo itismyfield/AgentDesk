@@ -243,7 +243,7 @@ jobs:
           profile: release
           version: ${{ needs.native.outputs.version }}
           ci_run: ${{ needs.native.outputs.ci_run }}
-      - name: Stage the binary and its verified build records
+      - name: Stage the binary, debug symbols and verified build records
         shell: bash
         run: |
           dest="$RUNNER_TEMP/deploy-macos"
@@ -253,6 +253,7 @@ jobs:
             "$name/agentdesk" "$name/agentdesk.source.json" "$name/runtime/release-source.json"
           mv "$dest/runtime/release-source.json" "$dest/"
           rmdir "$dest/runtime"
+          cp -RL target/aarch64-apple-darwin/release/agentdesk.dSYM "$dest/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: deploy-aarch64-apple-darwin

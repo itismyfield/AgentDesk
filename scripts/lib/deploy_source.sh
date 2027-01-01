@@ -423,8 +423,10 @@ try:
     phase = "artifact verification"
     image = directory / "agentdesk"
     manifest = directory / "release-source.json"
-    if set(directory.iterdir()) != {image, sidecar(image), manifest} or any(
-            not stat.S_ISREG(p.lstat().st_mode) or p.lstat().st_nlink != 1 for p in directory.iterdir()):
+    symbols = directory / "agentdesk.dSYM"
+    if set(directory.iterdir()) != {image, sidecar(image), manifest, symbols} or not symbols.is_dir() or any(
+            not stat.S_ISDIR(p.lstat().st_mode) and (not stat.S_ISREG(p.lstat().st_mode) or p.lstat().st_nlink != 1)
+            for p in directory.rglob("*")):
         raise ValueError("unexpected or linked artifact files")
     if manifest.stat().st_size > 8192:
         raise ValueError("invalid build manifest")
