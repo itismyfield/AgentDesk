@@ -502,7 +502,9 @@ async fn idle_targets(
         let mut nodes = Vec::new();
         if channel != channels[0] && follows_parent {
             nodes = sqlx::query_as::<_, (bool, Option<String>)>(
-                "SELECT DISTINCT COALESCE(NULLIF(BTRIM(instance_id),'') <> $3, $4 AND status='idle', FALSE)
+                "SELECT DISTINCT COALESCE(NULLIF(BTRIM(instance_id),'') <> $3,
+                   CASE WHEN hosted_execution->>'state'='bound' THEN hosted_execution->'owner'->>'owner_node' <> $3 END,
+                   $4 AND status='idle', FALSE)
                    OR COALESCE(hosted_execution->'owner'->>'owner_node' <> $3, FALSE),
                    CASE WHEN status='idle' AND hosted_execution->>'state' IS DISTINCT FROM 'retired'
                      AND COALESCE(hosted_execution->'owner'->>'owner_node', BTRIM(instance_id))=BTRIM(instance_id)
