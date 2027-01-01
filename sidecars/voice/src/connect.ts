@@ -110,7 +110,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (saved && valid()) play(saved)
     play.close()
   }
-  async function say(text: string, kind: Speech = 'notice', play = player.stream(generation, ownerId, { kind })) {
+  async function say(text: string, kind: Speech = 'notice', play = player.stream(generation, ownerId, { kind }), postOnFailure = true) {
     if (!valid()) return
     play.texted()
     const saved = kind !== 'result' && savedClip(text)
@@ -125,7 +125,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         if ('error' in result && valid() && !play.signal.aborted) {
           if (play.purpose === 'answer') log.missed(play.refs, result.error)
           play.close()
-          await (kind === 'progress' ? failed() : unheard(text, kind === 'result'))
+          await (kind === 'progress' ? failed() : unheard(postOnFailure ? text : '', kind === 'result'))
         }
       } finally { if (valid()) play.close() }
     }).catch(failed)
@@ -231,6 +231,21 @@ export function connectVoice(input: Binding, ports: Ports) {
     const context: Context = { conversation: conversation(log.read()), tasks, tasks_unconfirmed: !read || undefined }
     draft = draftAnswer(scope, turn, config, io, context)
   }
+  async function recall(u: Turn, signal: AbortSignal) {
+    const unavailable = '지금은 기억을 확인할 수 없어.'
+    const remaining = Math.min(3200, u.endMs + 4000 - Date.now())
+    if (remaining <= 0) return unavailable
+    try {
+      const response = await request('/api/memory/recall', { agent_id: agentId, text: u.text, limit: 1 },
+        AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(remaining))]))
+      if (!response.ok) return unavailable
+      const { source, fragments } = await response.json() as { source?: unknown; fragments?: unknown }
+      if (source !== 'memento' || !Array.isArray(fragments)) return unavailable
+      if (!fragments.length) return '기억에서 찾지 못했어.'
+      const text = fragments[0]?.content
+      return typeof text === 'string' && text.trim() ? text.trim() : unavailable
+    } catch { return unavailable }
+  }
   async function converse(u: Turn, instruction: Instruction, open?: Answering, fill?: FillerGroup, asked = [...open?.asked ?? [], reference(u)]) {
     const uncertain = actions.find(x => x === instruction.uncertain) ?? open?.uncertain
     const play = player.stream(generation, ownerId, { kind: 'reply', refs: asked }, fill && { group: fill, endMs: u.endMs })
@@ -240,6 +255,12 @@ export function connectVoice(input: Binding, ports: Ports) {
     let queued = false
     const speak = (clip: SpokenClip) => { if (valid()) { queued = true; play(clip) } }
     try {
+      if (instruction.intent === 'recall') {
+        if (!scope.accepts(u)) return
+        const reply = await recall(u, play.signal)
+        if (scope.accepts(u) && !play.signal.aborted) await say(reply, 'reply', play, false)
+        return
+      }
       const active = await instruction.foreground
       if (!valid() || play.signal.aborted) return
       const lines = log.read()
@@ -387,6 +408,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     const asking = work.find('asking')
     if (asking) refuse(asking, '앞 요청은 담당을 정하지 못해서 보내지 않았어.')
     if (intent === 'stop') return finish(work.cancel(result.foreground, reference(u)))
+    if (intent === 'recall') return converse(u, result, open)
     if (intent === 'status') return converse(u, result, open, 'check')
     if (intent === 'think') return converse(u, result, open, 'think')
     if (result.route === 'conversation') return converse(u, result, open, uncertain && (halted || uncertain === 'stop' || uncertain === 'stop_speaking') ? undefined : 'neutral')

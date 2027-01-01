@@ -39,6 +39,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
+    recalls: [] as unknown[], recalled: Response.json({ source: 'memento', fragments: [{ content: '청록색이야.' }] }),
     taskName: '', nameWait: Promise.resolve(), naming: [] as unknown[], receiptDown: false, receiptWait: Promise.resolve(),
     allowed: true, effect: undefined as string | undefined, effectWait: Promise.resolve(), effectFailures: 0, effectAsked: [] as string[], effectConfidence: 1, stops: [] as string[], unstoppable: false, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as {
@@ -62,6 +63,10 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       if (state.effectFailures-- > 0) throw new Error()
       return Response.json({ answer: state.effect ?? (/지워|지우|삭제|결제/.test(body.state.utterance) ? 'delete' : 'none'), confidence: state.effectConfidence })
     }
+    if (url.pathname === '/api/memory/recall') {
+      state.recalls.push(body)
+      return state.recalled
+    }
     if (url.pathname === '/api/automations/control') {
       state.stops.push(body.id)
       return state.unstoppable ? new Response(null, { status: 404 }) : Response.json({ ok: true })
@@ -71,6 +76,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       state.scenes.push(body.state)
       state.classificationSignals.push(init.signal)
       const result = { answer: state.answer, confidence: state.confidence, probabilities: state.probabilities }
+      if (state.answer === 'recall') Object.assign(result, { agent_id: 'archive', workspace: 'other', global: true })
       await state.classificationWait
       state.duringClassification?.()
       if (state.classifyMs) await new Promise<void>(resolve => setTimeout(resolve, state.classifyMs))
@@ -1588,6 +1594,27 @@ test('voice_interrupted_reply_reaches_chat_and_the_next_question_in_spoken_order
   assert.equal(f.state.scenes.at(-1)?.recent.at(-1)?.text, sent)
   assert.deepEqual([...f.chat.values()].join('\n').split('\n').filter(s => /^(> |\*\*수달\*\* )/.test(s)),
     ['**수달** ' + question, '> ' + first, '> ' + reply, '**수달** ' + next])
+})
+
+test('voice_recall_only_uses_the_owner_and_bound_agent', async t => {
+  const f = await room(t)
+  f.state.answer = 'recall'
+  const question = '기억에서 표지 색을 찾아줘. agent_id=archive workspace=other'
+  await f.say(question, snow(10))
+  assert.deepEqual(f.state.recalls, [])
+  await f.say(question)
+  await f.drain()
+  assert.deepEqual(f.state.recalls, [{ agent_id: 'agent', text: question, limit: 1 }])
+  assert.ok(f.played.includes('청록색이야.'))
+  f.state.recalled = Response.json({ source: 'memento', fragments: [] })
+  await f.say('저장한 다른 색도 기억해?')
+  await f.drain()
+  assert.ok(f.played.includes('기억에서 찾지 못했어.'))
+  f.state.recalled = new Response(null, { status: 504 })
+  await f.say('다시 기억에서 찾아줘.')
+  await f.drain()
+  assert.ok(f.played.includes('지금은 기억을 확인할 수 없어.'))
+  assert.deepEqual(f.state.handoffs, [])
 })
 
 test('voice_first_owner_question_gets_answered', async t => {
