@@ -11,7 +11,7 @@ use crate::services::agy_acp::relay::{
         recorded_fixture::{Seen, TestRelay},
         recorded_state, serve,
     },
-    output::{RecordedPrompt, RecordedTerminal, StopReason},
+    output::{RecordedPrompt, RecordedTerminal, StopReason, recorded_prompt},
     retire_quiet, steering_tests,
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
@@ -1605,6 +1605,43 @@ fn asked_recovered_and_spontaneous_answers_end_with_the_same_footer_pg() {
             let recovered = recover(&transcript).await;
             let summary = |state: &State| footer(state).lines().next().unwrap().to_owned();
             assert_eq!(summary(&asked), summary(&recovered), "{dialect:?}");
+
+            const TABLE: &str = "\n\n| 항목 | 값 |\n|---|---|\n| 가 | 1 |";
+            let reseal = async |backwards: bool, own: Option<&TranscriptSource>| {
+                let other = tempfile::tempdir().unwrap();
+                let root = other.path();
+                let source = (live.execution_nonce, &[][..], own);
+                let (gate, lease) = (&rig.gate, asked.lease());
+                let mut replay =
+                    LiveReplay::reserve_recorded(root, gate, rig.epoch, lease, source, None)
+                        .unwrap();
+                let mut prompt = recorded_prompt(&log.0, &log.1, lease.key).unwrap().unwrap();
+                prompt.output.body.push_str(TABLE);
+                if backwards {
+                    prompt.terminal_at = Some(chrono::DateTime::UNIX_EPOCH);
+                }
+                replay
+                    .capture(root, &prompt.output, prompt.terminal.as_ref())
+                    .unwrap();
+                let wire = Wire {
+                    carded: Some(TABLE),
+                    ..Wire::default()
+                };
+                let plan = replay.seal_answer(root, &prompt, &collected, &wire).await;
+                let plan = plan.unwrap();
+                let body: String = plan.body.iter().map(|piece| &*piece.payload).collect();
+                (body, plan.footer.payload)
+            };
+            let (body, footer_line) = reseal(false, None).await;
+            assert!(
+                body.contains("asked for") && !body.contains("항목"),
+                "{body}"
+            );
+            assert!(footer_line.starts_with("-# ✅ · "), "{footer_line}");
+            assert!(!footer_line.contains("7d 37%"), "{footer_line}");
+            let (_, footer_line) = reseal(true, Some(&transcript)).await;
+            assert!(footer_line.starts_with("-# ✅ · "), "{footer_line}");
+            assert!(footer_line.contains("\n-# 7d 37% ("), "{footer_line}");
 
             if dialect.streams() {
                 use crate::services::chat::runtime_store::usage_footer;

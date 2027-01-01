@@ -133,6 +133,7 @@ impl Fixture {
 pub(crate) struct Wire {
     store: Option<(sqlx::PgPool, &'static str)>,
     answers: Mutex<Vec<(i64, Option<i64>, Option<String>)>>,
+    carded: Option<&'static str>,
     titles: Arc<Mutex<Vec<Option<&'static str>>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Arc<Mutex<Vec<(String, u64)>>>,
@@ -204,6 +205,11 @@ pub(crate) fn contents(wire: &Wire) -> Vec<String> {
 }
 
 impl Transport for Wire {
+    async fn answer_display(&self, _: u64, turn: Option<(i64, i64)>, text: &str) -> Option<String> {
+        turn.zip(self.carded)
+            .map(|(_, card)| text.replace(card, ""))
+    }
+
     fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
         self.store
             .as_ref()
