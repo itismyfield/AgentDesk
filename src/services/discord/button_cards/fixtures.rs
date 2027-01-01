@@ -186,7 +186,7 @@ pub async fn choose(
     let (pool, access) = (shared.pg_pool.as_ref().unwrap(), shared.choice_access());
     let taken =
         crate::services::chat::session_choice::click(pool, access, &press, &shared.provider);
-    taken.await.unwrap()
+    taken.await.unwrap().is_some()
 }
 
 pub fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
