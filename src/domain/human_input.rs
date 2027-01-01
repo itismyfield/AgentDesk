@@ -82,6 +82,32 @@ pub fn is_discord_key(key: u64) -> bool {
     key != 0 && key < SYNTHETIC_KEY_BASE
 }
 
+const RESEND: u64 = 1;
+
+pub fn resend_token(message: u64) -> String {
+    uuid::Uuid::from_u64_pair(RESEND, message)
+        .simple()
+        .to_string()
+}
+
+pub fn resend_message(token: &str) -> Option<u64> {
+    let (kind, message) = uuid::Uuid::parse_str(token).ok()?.as_u64_pair();
+    (kind == RESEND).then_some(message)
+}
+
+pub const CARD_ORIGIN: &str = "a2ui";
+pub const RETAINED_RESEND_ORIGIN: &str = "a2ui-retained";
+
+pub fn resent_original(origin_id: &str) -> Option<(u64, bool)> {
+    let mut parts = origin_id.split(':');
+    let retained = match parts.next()? {
+        CARD_ORIGIN => false,
+        RETAINED_RESEND_ORIGIN => true,
+        _ => return None,
+    };
+    Some((resend_message(parts.next()?)?, retained))
+}
+
 pub fn is_real_discord_message_id_value(id: u64) -> bool {
     id >= 100_000_000_000_000 && is_discord_key(id)
 }

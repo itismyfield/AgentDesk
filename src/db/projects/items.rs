@@ -386,7 +386,7 @@ pub(super) async fn followers(conn: &mut PgConnection, uid: Uuid) -> Result<Vec<
     Ok(rows.bind(uid).fetch_all(conn).await?)
 }
 
-pub(super) fn target_files(input: &Value) -> Result<Option<Vec<String>>> {
+pub fn target_files(input: &Value) -> Result<Option<Vec<String>>> {
     let Some(value) = input.get("target_files") else {
         return Ok(None);
     };

@@ -266,6 +266,52 @@ mod onboarding_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn onboarding_channel_check_uses_the_configured_discord_address() {
+        use axum::{Json, Router, http::Uri};
+        use serde_json::json;
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let _discord = root.set_value("AGENTDESK_DISCORD_API_BASE_URL", &base);
+        let _outside = root.set_value("HTTPS_PROXY", "http://127.0.0.1:0");
+        let app = Router::new().fallback(|uri: Uri| async move {
+            let bot = json!({"id":"300", "username":"helper", "bot":true});
+            Json(match uri.path() {
+                "/api/v10/guilds/100" => json!({
+                    "id":"100", "name":"home", "owner_id":"300", "verification_level":0,
+                    "default_message_notifications":0, "explicit_content_filter":0,
+                    "roles":[], "emojis":[], "features":[], "mfa_level":0,
+                    "system_channel_flags":0, "premium_tier":0, "preferred_locale":"ko",
+                    "nsfw_level":0, "stickers":[], "premium_progress_bar_enabled":false
+                }),
+                "/api/v10/guilds/100/channels" => json!([{
+                    "id":"101", "type":0, "guild_id":"100", "name":"help",
+                    "position":0, "permission_overwrites":[]
+                }]),
+                "/api/v10/users/@me" => bot,
+                "/api/v10/guilds/100/members/300" => json!({
+                    "user":bot, "roles":[], "deaf":false, "mute":false, "flags":0
+                }),
+                _ => json!(null),
+            })
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        super::chat::outbound::install_engine_ports();
+        let (channels, _) = adk_runtime::services::discord_http::guild_channel_access(
+            100,
+            "command",
+            &[Some("command")],
+            None,
+            "denied",
+        )
+        .await
+        .unwrap();
+        assert_eq!(channels[0].id, 101);
+        assert!(channels[0].use_allowed);
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn web_onboarding_keeps_new_agent_channels_authorized_pg() {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
