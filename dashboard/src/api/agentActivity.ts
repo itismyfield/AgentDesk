@@ -107,6 +107,8 @@ const transcriptSchema = z.object({
   cost_usd: z.number().nonnegative().nullish(),
   parent_turn_id: z.string().nullish(),
   child_turn_ids: z.array(z.string()).nullish(),
+  origin: z.enum(["human", "routine", "agent", "decision"]).nullish().catch(undefined),
+  routine_name: z.string().nullish(),
   input_tokens: measurement,
   output_tokens: measurement,
   cache_create_tokens: measurement,

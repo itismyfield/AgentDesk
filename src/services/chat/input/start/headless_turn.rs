@@ -3,6 +3,7 @@ use super::intake_turn::replay_start::{OwnedEnd, SetupError};
 use super::*;
 use crate::services::chat::adk_session::build_namespaced_session_key;
 use crate::services::chat::decision_drain;
+use crate::services::chat::queue::input_owner::origin::InputOrigin;
 use crate::services::turn_host::ExecutionMode;
 use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind;
 
@@ -512,6 +513,11 @@ pub async fn start_reserved_headless_turn_admitted(
     turn.input_origin_ids =
         crate::services::agents::input_result::metadata_receipt_origins(metadata.as_ref())
             .collect();
+    if InputOrigin::person_wrote(source, metadata.as_ref(), request_owner.get()) {
+        turn.input_origin_ids.push(crate::db::turns::human_origin(
+            &crate::db::turns::discord_turn_id(channel_id.get(), user_msg_id.get()),
+        ));
+    }
     let context = PromptContext {
         trigger: build_headless_trigger_context(source, metadata.as_ref()),
         reply: None,

@@ -57,6 +57,45 @@ function RequestBubble({ text, at, isKo, tr }: { text: string; at: number; isKo:
   );
 }
 
+function startedBy(turn: DisplayTurn, tr: Tr): string | null {
+  switch (turn.origin) {
+    case "routine":
+      return [tr("예약", "Scheduled"), turn.routine_name].filter(Boolean).join(" · ");
+    case "agent":
+      return tr("다른 에이전트", "Another agent");
+    case "decision":
+      return tr("결정 답", "Decision answer");
+    default:
+      return null;
+  }
+}
+
+function FoldedRequest({ label, text, at, isKo }: { label: string; text: string; at: number; isKo: boolean }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="min-w-0">
+      <div className="flex min-w-0 items-center gap-2">
+        <RowButton
+          aria-expanded={open}
+          aria-controls={open ? id : undefined}
+          onClick={() => setOpen(!open)}
+          className="-ml-2 w-fit max-w-full gap-1.5 rounded-(--r-sm) px-2 py-0 text-[13px] text-(--fg-dim) sm:min-h-7 sm:px-2"
+        >
+          <span className="min-w-0 truncate">{label}</span>
+          <ChevronRight size={13} aria-hidden className={cn("shrink-0 text-(--fg-muted) transition-transform motion-reduce:transition-none", open && "rotate-90")} />
+        </RowButton>
+        <Cap className="shrink-0 tabular-nums">{timeText(at, isKo)}</Cap>
+      </div>
+      {open ? (
+        <div id={id} className="mt-1 min-w-0 border-l border-(--line-soft) pl-3 text-[13.5px] leading-[1.6] text-(--fg-dim)">
+          <DiscordText>{text}</DiscordText>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function ToolGroup({ agentId, turn, isKo, tr }: { agentId: string; turn: DisplayTurn; isKo: boolean; tr: Tr }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -100,9 +139,12 @@ const Turn = memo(function Turn({ agent, name, turn, place, isKo, tr }: {
 }) {
   const request = turn.user_message.trim();
   const answer = turn.assistant_message.trim();
+  const starter = startedBy(turn, tr);
   return (
     <article data-turn={turn.turn_id} aria-label={tr(`${timeText(startedAt(turn), isKo)} 대화`, `Conversation at ${timeText(startedAt(turn), isKo)}`)} className="flex min-w-0 flex-col gap-5">
-      {request ? <RequestBubble text={request} at={startedAt(turn)} isKo={isKo} tr={tr} /> : null}
+      {!request ? null : starter
+        ? <FoldedRequest label={starter} text={request} at={startedAt(turn)} isKo={isKo} />
+        : <RequestBubble text={request} at={startedAt(turn)} isKo={isKo} tr={tr} />}
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="flex min-w-0 items-center gap-2 text-[13px] leading-5">
           <span aria-hidden className="flex shrink-0"><AgentPersona agent={agent} size={20} state={running(turn) ? "working" : undefined} animated={running(turn)} /></span>
