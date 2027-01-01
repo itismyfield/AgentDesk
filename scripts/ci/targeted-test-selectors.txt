@@ -36,7 +36,7 @@ services::chat::terminal::local_model_queue_wake_e2e
 
 [High-risk recovery: Input observer attachment regressions]
 services::chat::input::start::provider_dispatch::owner_input::tests::idle::
-services::chat::connect::shared_data::tests::
+services::chat::recovery::boot::shared_data::tests::
 
 [High-risk recovery: Transition-busy requeue spin regressions]
 services::chat::input::start::intake_turn::race_loss::

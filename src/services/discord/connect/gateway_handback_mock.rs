@@ -25,8 +25,9 @@ async fn advance_clock(by: Duration) {
 }
 
 pub(super) async fn backup_after_handback_grace(fixture: &Fixture) -> Running {
-    let shared =
-        super::super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let shared = super::super::super::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(fixture.pool.clone()),
+    );
     let diagnostics = &shared.restart.gateway_lease_diagnostics;
     let mut breaker = fixture.breaker();
     let grace = Duration::from_secs(fixture.config.cluster.gateway_yield_grace_secs);
@@ -282,8 +283,9 @@ pub(super) async fn wait_for_handback_health(
 
 impl Fixture {
     pub(super) async fn backup_with_breaker(&self, mut breaker: GatewayHandbackBreaker) -> Running {
-        let shared =
-            super::super::super::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
+        let shared = super::super::super::discord_fixture::make_shared_data_for_tests_with_storage(
+            Some(self.pool.clone()),
+        );
         let GatewayLeaseOutcome::Proceed(Some(acquired)) =
             self.acquire(&shared, &mut breaker).await
         else {

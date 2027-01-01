@@ -96,6 +96,7 @@ type HandoffPort = for<'a> fn(
 
 pub struct RegistryPorts {
     pub clients: Box<dyn std::any::Any + Send + Sync>,
+    pub api_timestamps: Arc<dashmap::DashMap<ChannelId, tokio::time::Instant>>,
     pub runtime: RuntimePorts,
     pub init: fn(&HealthRegistry),
     pub reply: fn(&HealthRegistry, &crate::config::Config),
@@ -538,7 +539,7 @@ pub(in crate::services::chat) mod restart_lifecycle_tests {
 
     #[tokio::test]
     async fn shutdown_reader_observes_live_writer_and_clone() {
-        let shared = super::super::make_shared_data_for_tests();
+        let shared = super::super::discord_fixture::make_shared_data_for_tests();
         let reader = shared.restart.shutdown_reader();
         let handles = [reader.clone(), reader, shared.restart.shutdown_reader()];
         let flag = &shared.restart.shutting_down;
@@ -569,7 +570,7 @@ pub(in crate::services::chat) mod restart_lifecycle_tests {
             _ => seed,
         };
 
-        let shared = super::super::make_shared_data_for_tests();
+        let shared = super::super::discord_fixture::make_shared_data_for_tests();
         for (name, apply, stores) in rows {
             for seed in [false, true] {
                 shared.restart.shutting_down.store(seed, Ordering::SeqCst);

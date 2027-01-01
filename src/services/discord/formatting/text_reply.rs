@@ -6,7 +6,7 @@ use super::Context;
 use crate::services::chat::http::dispatch_channel_message;
 use crate::services::chat::ids::channel_id;
 
-pub(in crate::services::chat) use super::tool_markdown::command_reason;
+pub(in crate::services::chat) use crate::services::chat::prompt::text_trim::command_reason;
 
 pub fn response() -> discord::CreateInteractionResponseMessage {
     discord::CreateInteractionResponseMessage::new()

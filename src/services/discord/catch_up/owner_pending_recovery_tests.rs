@@ -148,7 +148,8 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
         "settled_at_ms":chrono::Utc::now().timestamp_millis() as u64}]);
     std::fs::write(&path, seed.to_string()).unwrap();
     let seeded = std::fs::read(&path).unwrap();
-    crate::services::chat::connect::restore_queued_work(&fx.shared, &fx.provider).await;
+    crate::services::chat::recovery::boot::queued::restore_queued_work(&fx.shared, &fx.provider)
+        .await;
     assert!(!adopted(&fx, channel).await, "boot adopted settled history");
     assert_eq!(std::fs::read(&path).unwrap(), seeded);
     let namespace = format!("claude/{}", fx.shared.token_hash);
@@ -486,7 +487,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             "terminal fixture expired: {age} ms old at boot {boot}, past the 24 h retention"
         );
         runtime.block_on(async {
-        crate::services::chat::connect::restore_queued_work( &fx.shared, &fx.provider,
+        crate::services::chat::recovery::boot::queued::restore_queued_work( &fx.shared, &fx.provider,
         ).await;
         for (index, case) in cases.iter().enumerate() {
             let channel = ChannelId::new(7_676_510 + index as u64);
@@ -542,7 +543,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
                 let seeded = seeded[index].as_ref();
                 assert_eq!(Some(&expected), seeded, "the first recovery rewrote the {case} file");
             }
-            crate::services::chat::connect::restore_queued_work( &fx.shared, &fx.provider,
+            crate::services::chat::recovery::boot::queued::restore_queued_work( &fx.shared, &fx.provider,
             ).await;
             assert_eq!(adopted(&fx, channel).await, !unowned, "repeat adopted {case}");
             if !unowned {

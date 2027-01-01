@@ -28,7 +28,9 @@ async fn check_shared_delivery_frontier(preselected: bool) {
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
-    fx.shared = chat::make_shared_data_for_tests_with_storage(Some(connection_pool.clone()));
+    fx.shared = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+        connection_pool.clone(),
+    ));
     {
         let mut settings = fx.shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -131,7 +133,8 @@ async fn receipt_outage_preserves_retirement_and_recovers_both_unread_inputs_pg(
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
-    fx.shared = chat::make_shared_data_for_tests_with_storage(Some(scan_pool.clone()));
+    fx.shared =
+        chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(scan_pool.clone()));
     {
         let mut settings = fx.shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -184,7 +187,7 @@ async fn receipt_outage_preserves_retirement_and_recovers_both_unread_inputs_pg(
 }
 
 async fn set_receipt_scan_pool(fx: &mut Fixture, pool: &sqlx::PgPool) {
-    fx.shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    fx.shared = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let mut settings = fx.shared.settings.write().await;
     settings.owner_user_id = Some(OWNER_ID);
     settings.allow_all_users = true;
@@ -280,7 +283,7 @@ async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
         crate::db::dispatch_test_db::DispatchPostgresTestDb::create("dispatch_retirement", case)
             .await;
     let pool = db.connect_and_migrate().await;
-    fx.shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    fx.shared = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     {
         let mut settings = fx.shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -324,7 +327,7 @@ async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
             "case={case} first_boot={first_boot} age={age}"
         );
         assert!(
-            completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel.get()).is_empty(),
+            done_ledger::settled_user_msg_ids(&fx.provider, channel.get()).is_empty(),
             "dispatch cannot prove a delivered body"
         );
         assert!(progress::read(channel).is_some_and(|after| after >= message.get()));
@@ -371,9 +374,7 @@ async fn i7441a2_failed_or_corrupt_dispatch_proof_rescans() {
         let api = StrictApi::new(&fx.shared).with_history(channel, vec![human(channel, message)]);
         fx.sweep(&api).await;
         assert_eq!(accepted(&api), vec![message.get()]);
-        assert!(
-            completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel.get()).is_empty()
-        );
+        assert!(done_ledger::settled_user_msg_ids(&fx.provider, channel.get()).is_empty());
     }
 }
 

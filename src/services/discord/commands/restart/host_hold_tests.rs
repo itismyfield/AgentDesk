@@ -11,7 +11,7 @@ async fn an_undecided_threads_restart_is_refused_and_runs_no_host() {
     let _child = force_relation_for_test(child, Relation::Child { parent });
     let _held = force_relation_for_test(unresolved, Relation::Unresolved);
     let data = Data {
-        shared: crate::services::chat::make_shared_data_for_tests(),
+        shared: crate::services::chat::discord_fixture::make_shared_data_for_tests(),
         token: "restart-hold".into(),
         provider: ProviderKind::Claude,
     };

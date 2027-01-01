@@ -2,7 +2,7 @@ use super::*;
 use crate::db::postgres::shared_config::Setting;
 use crate::services::agy_acp::relay::launch::Screen;
 use crate::services::channel_roles;
-use crate::services::chat::actions::node::choice::{computer_name, registry_nodes};
+use crate::services::chat::actions::node_choice::{computer_name, registry_nodes};
 use crate::services::chat::agy_delivery::{Plan, autonomous};
 use crate::services::chat::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
 use crate::services::chat::shared_state::ChannelOwners;

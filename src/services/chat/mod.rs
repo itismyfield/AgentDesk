@@ -87,11 +87,12 @@ pub(crate) mod actions {
     pub(crate) use adk_chat::services::chat::actions::*;
     #[path = "../../discord/commands/node"]
     pub(crate) mod node {
+        use super::move_node;
+        use super::node_choice::*;
         use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
         use crate::domain::provider::ProviderKind;
         use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
         pub(crate) use adk_chat::services::chat::actions::node::*;
-        use choice::*;
         use poise::serenity_prelude as serenity;
         use std::time::{Duration, Instant};
         use uuid::Uuid;
@@ -144,7 +145,7 @@ pub(crate) mod input {
     #[path = "../../discord/receive"]
     mod receive {
         use crate::services::chat::session_runtime;
-        pub(super) use adk_chat::services::chat::input::receive::{busy_inject, remote_agent};
+        pub(super) use adk_chat::services::chat::input::receive::remote_agent;
         mod decision_guard_tests;
     }
     pub(in crate::services::chat) mod start {
@@ -246,9 +247,9 @@ pub(crate) mod connect {
     pub(crate) use adk_chat::services::chat::connect::*;
     #[path = "."]
     mod spawns {
-        use super::commit_latch::{committed_nonce, latch_commit};
-        use super::deferred_restart::*;
         use super::*;
+        use crate::services::chat::recovery::boot::commit_latch::{committed_nonce, latch_commit};
+        use crate::services::chat::recovery::boot::deferred_restart::*;
         use adk_chat::services::chat::connect::spawns::*;
         #[path = "spawns_tests.rs"]
         mod tests;
@@ -328,7 +329,7 @@ mod dl_turn_bridge_unix_test_host {
         #[test]
         fn stop_empty_and_unreachable_mailboxes_never_borrow_named_authority() {
             run(async {
-                let shared = crate::services::chat::make_shared_data_for_tests();
+                let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
                 let channel = ChannelId::new(6_325_443);
                 let provider = ProviderKind::Claude;
                 let _confirmed =

@@ -1,7 +1,7 @@
 use super::super::a2ui::command::reply;
 use super::super::{Error, formatting::Context};
 use crate::receipt;
-use crate::services::chat::formatting::tool_markdown::command_reason;
+use crate::services::chat::prompt::text_trim::command_reason;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, poise::ChoiceParameter)]
 enum UsagePeriod {
@@ -161,7 +161,10 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
+            let shared =
+                crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                    None,
+                );
             shared.settings.write().await.owner_user_id = Some(42);
             let data = crate::services::chat::Data {
                 shared,

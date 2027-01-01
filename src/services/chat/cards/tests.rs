@@ -1082,9 +1082,8 @@ async fn old_card_post_boundary_without_history_fails_closed_without_repost_pg()
 
 #[tokio::test]
 async fn task_inline_and_completion_payloads_reach_discord_in_their_own_format() {
-    use crate::services::chat::{
-        make_shared_data_for_tests, test_fixtures::discord_http::MockDiscord,
-    };
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let mock = MockDiscord::start().await;
     let bot = CardBot::new("notify");
     let (_, transport) = super::gateway::DiscordTaskCardTransport::new(

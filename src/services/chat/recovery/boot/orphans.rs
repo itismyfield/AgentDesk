@@ -1,4 +1,4 @@
-use super::super::*;
+use crate::services::chat::*;
 
 pub fn purge_legacy_durable_handoffs() {
     let Some(root) = crate::services::chat::runtime_store::legacy_discord_handoff_root() else {

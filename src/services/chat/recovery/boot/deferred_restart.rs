@@ -1,5 +1,5 @@
-use super::super::*;
 use super::commit_latch::{committed_nonce, latch_commit};
+use crate::services::chat::*;
 
 pub fn restart_file_nonce(root: &std::path::Path, name: &str) -> Option<String> {
     file_nonce(&root.join(name))
@@ -149,7 +149,7 @@ pub fn commit_deferred_restart_sentinel(
     if identity.try_exists()? {
         return Ok(persisted_proof(root, nonce) == TerminalProof::Proven);
     }
-    let handoff = super::super::restart_report::prepare_handoff(&request, nonce)
+    let handoff = crate::services::chat::restart_report::prepare_handoff(&request, nonce)
         .map_err(std::io::Error::other)?;
     let body = format!(
         "nonce={nonce}\nprovider={}\ncommitted_at={}\n{handoff}",

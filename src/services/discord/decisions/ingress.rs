@@ -109,5 +109,5 @@ pub async fn consumes(
 }
 
 #[cfg(test)]
-#[path = "../../chat/decisions/ingress_tests.rs"]
+#[path = "ingress_tests.rs"]
 mod tests;

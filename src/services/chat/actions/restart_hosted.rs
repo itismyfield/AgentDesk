@@ -6,7 +6,6 @@ use futures::FutureExt;
 #[cfg(any(test, feature = "test-support"))]
 use futures::future::BoxFuture;
 
-use super::super::super::{Error, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
@@ -27,6 +26,7 @@ use crate::services::chat::session_termination::restart_recovery::{
 };
 pub use crate::services::chat::session_termination::restart_recovery::{Selected, Target, select};
 use crate::services::chat::session_termination::{self, OperatorTerminate, TerminationResult};
+use crate::services::chat::{Error, SharedData};
 use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::hosted_launch::clear_epoch::{self, Epoch};
 use crate::services::runtime_ports::{HostedResumeError, HostedResumeRequest, HostedResumeResult};
@@ -153,7 +153,7 @@ where
 }
 
 fn busy(held: Option<(std::time::Duration, bool)>) -> String {
-    use super::super::channel_settings::notices::RESTART_BUSY;
+    use super::channel_settings::notices::RESTART_BUSY;
     match held {
         Some((held, _)) => format!("{RESTART_BUSY} ({}초 경과)", held.as_secs()),
         None => RESTART_BUSY.into(),
@@ -727,7 +727,7 @@ async fn prepare_resume_target(
     request: &HostedResumeRequest,
     idle: Option<&PreviousProviderSession>,
 ) -> Result<(OperatorTarget, bool), HostedResumeError> {
-    use super::super::config::provider_settings::{inherited_launch_role, resume_channel_labels};
+    use super::provider_settings::{inherited_launch_role, resume_channel_labels};
     let owned = current.record.owner.clone();
     let (clear_generation, clear_token) =
         resume_plan::operator_clear_pg(&current.pool, &owned, request.row_id)
@@ -1156,7 +1156,7 @@ fn refused(switching: Option<&str>, response: String) -> String {
     if !said.starts_with(Applied::Ended.response()) {
         said.insert_str(
             0,
-            &format!("{}\n", super::super::channel_settings::notices::KEEP_CHAT),
+            &format!("{}\n", super::channel_settings::notices::KEEP_CHAT),
         );
     }
     format!("{subject} 바꾸지 않았어요.\n{said}")

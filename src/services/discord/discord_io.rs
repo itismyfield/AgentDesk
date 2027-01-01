@@ -253,7 +253,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn live_and_catch_up_authorization_match_expected_policy_matrix() {
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let mut mismatches = Vec::new();
         for case in &POLICY_MATRIX {
             {

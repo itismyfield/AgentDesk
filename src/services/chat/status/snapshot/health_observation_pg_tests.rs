@@ -100,7 +100,7 @@ pub(in crate::services::chat::status) use crate::services::chat::status::test_su
 pub(in crate::services::chat::status) async fn gateway(
     registry: &HealthRegistry,
 ) -> Arc<crate::services::chat::SharedData> {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     shared
         .bot_connected
         .store(true, std::sync::atomic::Ordering::Relaxed);

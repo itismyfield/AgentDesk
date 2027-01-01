@@ -1,25 +1,15 @@
-use super::super::session_runtime::resolve_queued_channel_binding_status;
-use super::super::*;
+use crate::services::chat::session_runtime::resolve_queued_channel_binding_status;
+use crate::services::chat::*;
 
-#[cfg(any(test, feature = "test-support"))]
-use super::*;
 use crate::services::chat::shared_state::RestartWork;
 use std::collections::HashSet;
-#[cfg(all(test, unix))]
-#[path = "."]
-mod native_input {
-    pub(in crate::services::chat) use super::super::native_input::*;
-    #[path = "../../input/boot_native_tests.rs"]
-    mod tests;
-}
-
 #[cfg(test)]
 #[path = "queued_s2a_tests.rs"]
 mod s2a_tests;
 
 #[path = "."]
 mod held {
-    pub(super) use super::super::queued_recovery_held::standby_channel_owned;
+    pub(super) use super::super::queued_held::standby_channel_owned;
     #[cfg(test)]
     #[path = "queued_held_tests.rs"]
     mod tests;
@@ -121,12 +111,14 @@ pub async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &Provide
         if !matches!(
             resolve_queued_channel_binding_status(&http, provider, channel).await,
             RuntimeChannelBindingStatus::Owned
-        ) || !held::standby_channel_owned(shared, provider, channel, &local, sources).await
+        ) || !self::held::standby_channel_owned(shared, provider, channel, &local, sources).await
         {
             tracing::warn!(%channel, "standby queue recovery kept unproven execution held");
             continue;
         }
-        if super::super::input::start::provider_dispatch::owner_recover(shared, channel).await {
+        if crate::services::chat::input::start::provider_dispatch::owner_recover(shared, channel)
+            .await
+        {
             shared.finish_restart_work(channel, RestartWork::Owner);
             shared.finish_restart_work(channel, RestartWork::History);
         }
@@ -154,7 +146,8 @@ pub async fn restore_queued_work(shared: &Arc<SharedData>, provider: &ProviderKi
                     || owners.is_some_and(|owners| owners.knows(channel.get())))
         });
         let recover = |channel| async move {
-            super::super::input::start::provider_dispatch::owner_recover(shared, channel).await;
+            crate::services::chat::input::start::provider_dispatch::owner_recover(shared, channel)
+                .await;
             shared.finish_restart_work(channel, RestartWork::Owner);
         };
         futures::future::join(
@@ -170,7 +163,7 @@ pub async fn restore_queued_work(shared: &Arc<SharedData>, provider: &ProviderKi
             shared.finish_restart_work(channel, RestartWork::Owner);
         }
         #[cfg(unix)]
-        super::super::queue::input_owner::early_pending::sweep_boot_outside_recovery(
+        crate::services::chat::queue::input_owner::early_pending::sweep_boot_outside_recovery(
             shared, &channels,
         )
         .await;
@@ -183,6 +176,6 @@ pub async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     for channel in
         crate::services::turn_orchestrator::v2_channels(&shared.provider, &shared.token_hash)
     {
-        super::super::input::wake_installed_owner(shared, channel).await;
+        crate::services::chat::input::wake_installed_owner(shared, channel).await;
     }
 }

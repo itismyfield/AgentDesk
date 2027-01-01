@@ -1435,7 +1435,11 @@ async fn stop_during_an_autonomous_turn_ends_the_execution_and_resumes() {
         until(|| stream.sealed().is_some()).await;
         let (body, footer, _) = stream.sealed().unwrap();
         assert_eq!(body, "partial answer");
-        assert_eq!(footer, format!("{STOPPED}\n-# 백그라운드 작업도 끝났어요."));
+        assert!(
+            footer.starts_with(&format!("{STOPPED}\n-# 작업 정보 · ")),
+            "{footer}"
+        );
+        assert!(footer.ends_with("\n-# 백그라운드 작업도 끝났어요."));
         assert_eq!(contents(&wire), [body, footer]);
         until(|| !autonomous::watched(CHANNEL, stream.execution())).await;
 
@@ -1532,10 +1536,10 @@ fn restarted_turns(restart: Restart) {
         ExpectedExecution, HostedState, ProcessStamp, test_support,
     };
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     use crate::services::chat::{
         agy_delivery::{LiveReplay, TranscriptSource, record_custody_scan, unfinished},
         connect::spawns::periodic_recovery_pass,
-        make_shared_data_for_tests_with_storage,
         outbound::answer_port::agy::recovery::{adopt_restarted_turns, recover_pending},
         shared_state::ChannelOwners,
         task_supervisor::spawn_observed,
@@ -1663,8 +1667,8 @@ fn restarted_turns(restart: Restart) {
             use crate::domain::ids::ChannelId;
             use crate::services::chat::{
                 agy_delivery::{projection::AgyProjection, recover_custody},
-                outbound::test_rest,
                 runtime_store::dispatched,
+                state::test_rest,
             };
             use crate::services::tui_input::human_frame;
             use crate::services::turn_orchestrator::{
@@ -2090,7 +2094,6 @@ fn restarted_turns(restart: Restart) {
 #[tokio::test]
 async fn consecutive_autonomous_turns_are_each_published_once_pg() {
     use crate::domain::provider::ProviderKind;
-    use crate::services::chat;
     use crate::services::chat::agy_delivery::projection::AgyProjection;
     use crate::services::chat::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
@@ -2105,17 +2108,42 @@ async fn consecutive_autonomous_turns_are_each_published_once_pg() {
         (Dialect::Claude, ProviderKind::Claude),
         (Dialect::Codex, ProviderKind::Codex),
     ] {
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         Arc::get_mut(&mut shared).unwrap().provider = provider;
         let namespace = format!("{}/{}", dialect.id(), shared.token_hash);
         let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
         let owners = ChannelOwners::new(active).unwrap();
         assert!(shared.restart.native_channel_owners.set(owners).is_ok());
         let mut stream = Stream::settled(dialect).await;
+        let model = if dialect == Dialect::Claude {
+            let reset = (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+            stream
+                .agent
+                .peer
+                .send(json!({"jsonrpc":"2.0","method":"quota/status_update",
+                "params":{"pools":[{"poolId":"plan","meters":[{"meterId":"seven_day",
+                "usedPercent":37,"resetsAt":reset}]}]}}))
+                .await;
+            json!({"value":"default","name":"Default (recommended)","description":"Opus 5.6"})
+        } else {
+            json!({"value":"gpt-5","name":"GPT-5"})
+        };
+        stream
+            .agent
+            .update(
+                json!({"sessionUpdate":"config_option_update","configOptions":[
+                    {"id":"model","type":"select","currentValue":model["value"],"options":[model]}
+                ]}),
+            )
+            .await;
         for text in ["late one", "late two"] {
             stream.agent.say(text).await;
             stream.agent.over().await;
         }
+        stream.agent.over().await;
         let wire = Wire::default();
         autonomous::watch(
             stream.root.path().to_owned(),
@@ -2141,6 +2169,26 @@ async fn consecutive_autonomous_turns_are_each_published_once_pg() {
         for text in ["late one", "late two"] {
             let times = posted.iter().filter(|content| *content == text).count();
             assert_eq!(times, 1, "{dialect:?} {text}: {posted:?}");
+        }
+        let footers: Vec<_> = posted
+            .iter()
+            .filter(|line| line.starts_with("-# ⏱️"))
+            .collect();
+        assert_eq!(footers.len(), 2, "{posted:?}");
+        for footer in footers {
+            let line = footer.lines().next().unwrap();
+            assert!(
+                line.contains("초 (") && line.contains(':') && line.contains(") · "),
+                "{footer}"
+            );
+            if dialect == Dialect::Claude {
+                assert!(
+                    line.contains("Opus 5.6") && footer.contains("7d 37%"),
+                    "{footer}"
+                );
+            } else {
+                assert!(line.contains("gpt-5"), "{footer}");
+            }
         }
         let received: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM turns WHERE provider=$1 AND terminal_outcome='completed'",

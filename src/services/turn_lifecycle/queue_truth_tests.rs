@@ -7,7 +7,7 @@ async fn queue_truth_lost_actor_is_not_a_measured_empty_queue() {
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
     let temp = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let registry = crate::services::chat::outbound::registry::new_registry();
     registry.register("claude".into(), shared.clone()).await;
     let (mailboxes, token) = shared.queue_fixture_parts();
@@ -176,7 +176,7 @@ pub(crate) mod policy_observability {
     async fn queue_truth_disk_stat_error_is_unmeasured() {
         let temp = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-        let mut shared = crate::services::chat::make_shared_data_for_tests();
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut shared)
             .unwrap()
             .set_token_hash_for_test("invalid\0path");

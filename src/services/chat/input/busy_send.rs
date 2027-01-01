@@ -12,7 +12,7 @@ const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 pub(in crate::services::chat::input) const UNCONFIRMED_NOTICE: &str =
     "❓ 보낸 글이 전달됐는지 확인하지 못했어요. 중복이면 무시하세요.";
 
-pub use live::{BusyOffer, LiveText};
+pub use self::live::{BusyOffer, LiveText};
 #[derive(Debug, PartialEq, Eq)]
 enum Gate {
     Off,
@@ -56,7 +56,7 @@ fn listed(channel: u64, platform_has_flock: bool) -> bool {
         PROCESS.get_or_init(|| parse(std::env::var(DISCORD_INJECT_ENV).ok().as_deref()))
     };
     #[cfg(any(test, feature = "test-support"))]
-    let source = test_support::gate_source(source);
+    let source = self::test_support::gate_source(source);
     allows(channel, platform_has_flock, source)
 }
 
@@ -160,12 +160,12 @@ mod live {
     }
 
     pub(super) fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
-        let body = super::super::super::start::render_input_chunks(
+        let body = super::super::start::render_input_chunks(
             uploads,
             live.reply_context.map(str::to_string),
             live.text.to_string(),
         );
-        super::super::super::input_payload::steering_frame(
+        super::super::input_payload::steering_frame(
             "discord",
             live.author_id.get(),
             live.author_name,
@@ -180,7 +180,7 @@ pub async fn offered((receiver, data): (&Data, &Data), live: &LiveText<'_>) -> b
     {
         return false;
     }
-    if let Some(offer) = acp_steer::offer(data, live).await {
+    if let Some(offer) = self::acp_steer::offer(data, live).await {
         settle((receiver, data), live, offer).await;
         return true;
     }
@@ -265,9 +265,9 @@ mod tests {
         assert!(!allows(7, true, || &parsed[4]));
 
         let (a, b) = (9_106_018_201, 9_106_018_202);
-        let outer = test_support::open_gate(a);
-        let other = test_support::open_gate(b);
-        let inner = test_support::open_gate(a);
+        let outer = super::test_support::open_gate(a);
+        let other = super::test_support::open_gate(b);
+        let inner = super::test_support::open_gate(a);
         assert!(listed(a, true));
         assert!(!listed(a, false));
         drop(inner);

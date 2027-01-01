@@ -7,20 +7,8 @@ pub mod text_reply;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Context<'a> = poise::Context<'a, super::Data, Error>;
 
-#[path = "../chat/prompt/text_trim.rs"]
-pub(in crate::services::chat) mod tool_markdown;
-
-pub(crate) use crate::domain::tool_text::{
-    normalize_allowed_tools, redact_sensitive_for_placeholder,
-};
 #[allow(unused_imports)]
-pub use {
-    self::tool_markdown::{
-        BUILTIN_SKILLS, extract_skill_description, format_tool_input, is_command_tool_name,
-        shorten_path, skill_description, truncate_chars, truncate_str,
-    },
-    crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name},
-};
+pub use crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name};
 
 #[path = "formatting/streaming_status.rs"]
 mod streaming_status;

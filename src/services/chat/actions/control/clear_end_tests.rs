@@ -11,9 +11,10 @@ use super::super::SESSION_CLEARED_RESPONSE;
 use super::clear_channel_session_state;
 use super::clear_persist_failure_tests::{boundary_rows, queue_len, seed_backlog, session_state};
 use crate::domain::provider::ProviderKind;
+use crate::services::chat::SharedData;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
 use crate::services::chat::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::chat::terminal::relay_e2e::discord_mock;
-use crate::services::chat::{SharedData, make_shared_data_for_tests_with_storage};
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::executor::{
     TmuxCleanupIntent, take_requested_intents_for_test,
@@ -176,7 +177,7 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
     sqlx::query("ALTER TABLE sessions ADD CONSTRAINT fixture_no_reset CHECK (claude_session_id IS NOT NULL) NOT VALID").execute(&pool).await.unwrap();
     let token = "test-token";
     shared.http.cached_bot_token.set(token.into()).unwrap();
-    super::super::config::update_channel_fast_mode(
+    super::super::provider_settings::update_channel_fast_mode(
         &shared, token, channel, &provider, true, channel,
     )
     .await

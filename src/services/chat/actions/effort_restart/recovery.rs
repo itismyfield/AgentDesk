@@ -203,7 +203,7 @@ async fn ended(
     channel: ChannelId,
     nonce: &str,
 ) -> Option<bool> {
-    use super::super::restart::hosted::{Selected, select};
+    use super::super::restart_hosted::{Selected, select};
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     match select(shared, provider, channel).await {
         Selected::Target(target) => Some(

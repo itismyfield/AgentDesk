@@ -32,7 +32,7 @@ pub(super) async fn settle(
         ingress::handoff_held(shared, provider, id, original, hold).await;
     }
     if error.proof().no_key() {
-        let handback = super::super::super::super::receive::busy_inject::handback_originals;
+        let handback = super::super::super::super::busy_send::handback_originals;
         let originals = handback(shared, id, original).await;
         #[cfg(any(test, feature = "test-support"))]
         spy::note(channel, 1);

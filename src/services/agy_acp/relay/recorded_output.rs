@@ -164,6 +164,7 @@ pub struct RecordedPrompt {
     pub unproven: BTreeMap<u64, String>,
     pub declined: BTreeMap<u64, String>,
     pub accepted_ms: Option<i64>,
+    pub parent_action: Option<String>,
     pub unconfirmed: bool,
     explicit_stop: Option<bool>,
     permission_denied: bool,
@@ -238,6 +239,7 @@ impl RecordedPrompt {
             unproven: BTreeMap::new(),
             declined: BTreeMap::new(),
             accepted_ms: None,
+            parent_action: None,
             unconfirmed: false,
             explicit_stop: None,
             permission_denied: false,
@@ -1097,7 +1099,7 @@ impl Segments {
             self.fold(&entry)?;
         }
         if relay_gone && !self.ended {
-            self.finish(end);
+            self.finish(end, None);
         }
         self.swap_output();
         Ok(())
@@ -1109,22 +1111,24 @@ impl Segments {
         }
     }
 
-    fn close(&mut self, end: u64, terminal: RecordedTerminal) {
+    fn close(&mut self, end: u64, terminal: RecordedTerminal, observed_ms: Option<i64>) {
         self.swap_output();
         if let Some(mut segment) = self.current.take() {
             segment.terminal = Some((end, terminal));
+            segment.terminal_at = observed_ms.and_then(chrono::DateTime::from_timestamp_millis);
+            self.session.turn.claude_quota = segment.output.claude_quota;
             self.session.autonomous = false;
             self.closed.push_back(segment);
         }
     }
 
-    fn finish(&mut self, end: u64) {
+    fn finish(&mut self, end: u64, observed_ms: Option<i64>) {
         let terminal = if self.stopping {
             RecordedTerminal::Stop(StopReason::Cancelled)
         } else {
             RecordedTerminal::Exited
         };
-        self.close(end, terminal);
+        self.close(end, terminal, observed_ms);
         self.ended = true;
     }
 
@@ -1139,6 +1143,7 @@ impl Segments {
             (at, 0),
         );
         segment.accepted_ms = entry.observed_ms;
+        segment.parent_action = self.foreground.as_ref().map(|(action, _)| action.clone());
         segment.output.dialect = self.session.turn.dialect;
         self.current = Some(segment);
     }
@@ -1213,7 +1218,7 @@ impl Segments {
                 self.requests.insert(request);
                 self.last_input = entry.span.start;
                 if action.key.starts_with("foreground-prompt:") {
-                    self.close(entry.span.start, OVER);
+                    self.close(entry.span.start, OVER, entry.observed_ms);
                     self.stopping = false;
                     self.foreground = Some((action.key.clone(), request));
                     self.adopt(&action.raw, entry.span.start)?;
@@ -1254,7 +1259,7 @@ impl Segments {
                 }
                 _ => {}
             },
-            Record::Seal => self.finish(entry.span.end),
+            Record::Seal => self.finish(entry.span.end, entry.observed_ms),
             _ => {}
         }
         let phase = if self.current.is_none() {
@@ -1264,7 +1269,7 @@ impl Segments {
         };
         self.session.observe_entry(entry, phase);
         if over {
-            self.close(entry.span.end, OVER);
+            self.close(entry.span.end, OVER, entry.observed_ms);
         }
         Ok(())
     }

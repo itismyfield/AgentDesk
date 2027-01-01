@@ -289,7 +289,7 @@ async fn restarted_unresolved_clear(
     }
     let recover_previous = async || {
         let discord = chat::test_fixtures::discord_http::MockDiscord::channel(channel).await;
-        let _rest = chat::outbound::test_rest::install(discord.http.clone());
+        let _rest = chat::state::test_rest::install(discord.http.clone());
         retry(&shared).await;
         let sent = discord.successful_requests_for(channel);
         let notices: Vec<_> = sent
@@ -501,7 +501,7 @@ async fn restarted_unresolved_clear(
                         hosted::NODE,
                     );
                     let (_, _rest) =
-                        crate::services::chat::outbound::test_rest::recording_mock(7000, channel)
+                        crate::services::chat::state::test_rest::recording_mock(7000, channel)
                             .await;
                     let (uri, payload) = if variant == 15 {
                         (

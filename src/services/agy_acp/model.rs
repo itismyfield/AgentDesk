@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 const MODEL_CONFIG: &str = "model";
 const DEFAULT_MODEL: &str = "antigravity-default";
+pub(super) const CLAUDE_EFFORT_CONFIG: &str = "effort";
 pub(super) const EFFORT_CONFIG: &str = "thought_level";
 
 pub type Settings = (Option<String>, Option<String>);
@@ -110,7 +111,16 @@ impl ModelOptions {
         let name = self
             .resolve(id)
             .and_then(|listed| self.choices(MODEL_CONFIG).find(|o| o["value"] == listed))
-            .and_then(|o| o["name"].as_str());
+            .and_then(|o| {
+                if config == CLAUDE_EFFORT_CONFIG && id == "default" {
+                    o["description"]
+                        .as_str()
+                        .and_then(crate::services::turn_summary_line::model_name)
+                        .or_else(|| o["name"].as_str())
+                } else {
+                    o["name"].as_str()
+                }
+            });
         let reported = current(&self.advertised, config);
         let effort = if config == EFFORT_CONFIG {
             reported

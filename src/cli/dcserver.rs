@@ -1,4 +1,5 @@
-use crate::services::chat::connect::{ReconcileBarrier, RunBotContext, run_bot};
+use crate::services::chat::connect::{RunBotContext, run_bot};
+use crate::services::chat::recovery::boot::startup_doctor::ReconcileBarrier;
 use crate::services::session_host::ensure_sessions_dir_on_startup;
 use std::env;
 use std::fs;

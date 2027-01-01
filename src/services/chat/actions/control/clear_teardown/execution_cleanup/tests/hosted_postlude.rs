@@ -53,7 +53,8 @@ pub(crate) async fn bound(
         _ => {}
     }
     let fx = Fixture::on_executor(channel, name, Some(binding), hosted::NODE).await;
-    let mut shared = chat::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+    let mut shared =
+        chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.token_hash = hash.into();
     data.provider = provider.clone();

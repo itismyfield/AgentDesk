@@ -304,7 +304,7 @@ impl CommandBot {
                 Err(()) => Err("execution_lookup"),
             };
         }
-        let nodes = crate::services::chat::actions::node::choice::registry_nodes(
+        let nodes = crate::services::chat::actions::node_choice::registry_nodes(
             data.shared.pg_pool.as_ref(),
         )
         .await
@@ -364,7 +364,9 @@ impl CommandBot {
         let home = cutover::with_boot_channels(|boot| {
             Some(boot?.home_for(policy.get(), provider.as_str())?.1)
         });
-        let chosen = actions::node::channel_node_override(pool, provider, channel);
+        let chosen = crate::services::chat::actions::node_choice::channel_node_override(
+            pool, provider, channel,
+        );
         let host = host_defer_gate::host_decision_of(shared, provider, channel.get());
         let nodes = async {
             Ok(match host.await {

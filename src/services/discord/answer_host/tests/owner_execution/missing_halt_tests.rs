@@ -403,7 +403,7 @@ async fn scenario(wake: Wake) {
     .await;
     let discord = Discord::new().await;
     let server = gateway_context(&shared, channel).await;
-    let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+    let _rest = crate::services::chat::state::test_rest::install(discord.http.clone());
     let owner = HostedOwner {
         provider: "claude".into(),
         discord_token_hash: shared.token_hash.clone(),
@@ -1073,7 +1073,7 @@ async fn scenario(wake: Wake) {
     }
     let tui_o = TuiOConfig::default();
     for _ in 0..if wake == Wake::EarlySource { 0 } else { 4 } {
-        super::super::super::super::super::owner_cleanup::refresh_writers(
+        crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
             &shared,
             &ProviderKind::Claude,
             Some(&tui_o),

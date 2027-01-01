@@ -63,7 +63,7 @@ fn hostname(name: Option<&str>, nodes: &[serde_json::Value]) -> String {
 }
 
 pub fn computer_name(id: &str, nodes: Option<&[serde_json::Value]>) -> String {
-    use super::super::channel_settings::notices::NO_SESSION;
+    use super::channel_settings::notices::NO_SESSION;
     use crate::services::cluster::node_registry::resolve_self_instance_id_without_config as local;
     let nodes = match (id, nodes) {
         ("실행 중인 세션 없음" | NO_SESSION, _) => return "없음".into(),

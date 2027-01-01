@@ -66,14 +66,6 @@ impl Audience {
     }
 }
 
-pub async fn resolve_recipient(
-    shared: &SharedData,
-    recipient: &super::Recipient,
-) -> Result<super::Recipient, &'static str> {
-    let settings = shared.settings.read().await;
-    recipient.resolve(settings.owner_user_id, &settings.allowed_user_ids)
-}
-
 async fn target(http: &Http, request: &RequestRow) -> Result<(GuildId, ChannelId), Error> {
     let logical: ChannelId = request.logical_channel_id.parse()?;
     let unavailable = "decision target category unavailable";
