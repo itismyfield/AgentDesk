@@ -1993,7 +1993,41 @@ EOF
   return 1
 }
 
+_preflight_wait_for_resources() {
+  local serialization="$1" timeout="${ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS:-$2}"
+  local deadline output rc pause waiting=0
+  deadline="$(python3 -B -c 'import sys, time
+sys.path.insert(0, sys.argv[1])
+from build_token import WAIT_TIMEOUT_ENV, wait_timeout_secs
+print(time.monotonic() + wait_timeout_secs({WAIT_TIMEOUT_ENV: sys.argv[2]}))' "$(dirname "${BASH_SOURCE[0]}")" "$timeout")" || return 1
+  while :; do
+    if [ "$waiting" = 1 ] && ! python3 -c 'import sys, time; sys.exit(time.monotonic() >= float(sys.argv[1]))' "$deadline"; then
+      break
+    fi
+    rc=0
+    output="$(_preflight_resource_contention "$serialization" waitable 2>&1)" || rc=$?
+    if [ "$rc" != 2 ]; then
+      printf '%s\n' "$output" >&2
+      return "$rc"
+    fi
+    pause="$(python3 -c 'import sys, time; left = float(sys.argv[1]) - time.monotonic(); print(f"{min(left, 5):.6f}") if left > 0 else sys.exit(1)' "$deadline")" || break
+    if [ "$waiting" = 0 ]; then
+      echo "▸ [gate] Waiting for host resource contention to clear:" >&2
+      printf '%s\n' "$output" >&2
+      waiting=1
+    fi
+    sleep "$pause" || return 1
+  done
+  echo "🛑 [gate] Refusing release build — host resource contention wait timed out:" >&2
+  printf '%s\n' "$output" >&2
+  return 1
+}
+
 _preflight_resource_contention() {
+  if [ "${2:-}" = wait ]; then
+    _preflight_wait_for_resources "$1" "$3"
+    return
+  fi
   # #4255: refuse an expensive release build when the machine is already under
   # resource contention that has twice killed a mid-flight deploy. Prints every
   # detected cause with its pid / metric-vs-threshold and returns 1 (refuse)
@@ -2008,6 +2042,7 @@ _preflight_resource_contention() {
   local max_pressure="${AGENTDESK_DEPLOY_MAX_MEM_PRESSURE_LEVEL:-4}"
   local high_cpu_pct="${AGENTDESK_DEPLOY_HIGH_CPU_PCT:-90}"
   local system_pressured=0
+  local hard_refusal=0
   local -a findings=()
   local -a advisory_hot=()
   local name pids pressure metric value detail cpu_idle=n/a mem_free=n/a
@@ -2026,6 +2061,7 @@ _preflight_resource_contention() {
     pids="$(_preflight_builder_pids "$name" || true)"
     if [ -n "$pids" ]; then
       findings+=("concurrent build tool '${name}' running (pid ${pids}) — would oversubscribe CPU/RAM against the release build")
+      hard_refusal=1
     fi
   done
 
@@ -2041,7 +2077,7 @@ _preflight_resource_contention() {
       system_pressured=1
     fi
   done <<EOF
-$(LANE_HEADROOM_SWAP_SAMPLE_SECONDS=0 bash "$(dirname "${BASH_SOURCE[0]}")/lane_headroom.sh" 2>/dev/null || true)
+$(LANE_HEADROOM_MIN_CPU_IDLE_PCT=10 LANE_HEADROOM_MIN_MEM_FREE_PCT=15 LANE_HEADROOM_SWAP_SAMPLE_SECONDS=0 bash "$(dirname "${BASH_SOURCE[0]}")/lane_headroom.sh" 2>/dev/null || true)
 EOF
 
   # (3) Memory pressure vs ceiling (macOS kern.memorystatus_vm_pressure_level).
@@ -2049,6 +2085,7 @@ EOF
   if [ -n "$pressure" ] && [ "$pressure" -ge "$max_pressure" ] 2>/dev/null; then
     findings+=("memory pressure level ${pressure} >= ceiling ${max_pressure} (1=normal 2=warn 4=critical; AGENTDESK_DEPLOY_MAX_MEM_PRESSURE_LEVEL)")
     system_pressured=1
+    hard_refusal=1
   fi
 
   rel_binary="$(_preflight_release_binary)"
@@ -2084,6 +2121,13 @@ EOF
       echo "    - $f" >&2
     done
     return 0
+  fi
+
+  if [ "${2:-}" = waitable ] && [ "$hard_refusal" = 0 ]; then
+    for f in "${findings[@]}"; do
+      echo "    - $f" >&2
+    done
+    return 2
   fi
 
   echo "🛑 [gate] Refusing release build — host resource contention detected (#4255):" >&2

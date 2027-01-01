@@ -10,10 +10,10 @@ use uuid::Uuid;
 use super::{Author, Body, Scope, error, json_result, strict_body};
 use crate::db::projects::evals::{self, EvalInput};
 use crate::db::projects::{runs, session_seat};
-use crate::domain::pipeline::Run;
-use crate::error::AppResult;
+use crate::domain::pipeline::{NODE_STRAINED, Run};
+use crate::error::{AppError, AppResult};
 use crate::services::chat::decisions::project;
-use crate::services::project_engine::work::brief;
+use crate::services::project_engine::{agent::THREADS, tool::node_strained, work::brief};
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -129,6 +129,7 @@ pub struct ResourceInput {
 pub struct ProjectRunResourceResponse {
     resource: String,
     held: bool,
+    reason: Option<String>,
 }
 
 pub async fn resource(
@@ -138,19 +139,51 @@ pub async fn resource(
     body: Body<ResourceInput>,
 ) -> AppResult<Json<ProjectRunResourceResponse>> {
     let body = strict_body(body)?;
+    let acquire = body.action == session_seat::SeatAction::Acquire;
+    let strained = if acquire {
+        match session_seat::target(&scope.pool, run, &body.token, &body.resource, THREADS)
+            .await
+            .map_err(error)?
+        {
+            session_seat::SeatTarget::Held => {
+                return Ok(Json(ProjectRunResourceResponse {
+                    resource: body.resource,
+                    held: true,
+                    reason: None,
+                }));
+            }
+            session_seat::SeatTarget::Node(Some(node)) => {
+                node_strained(&scope.pool, &scope.config, &node)
+                    .await
+                    .map_err(|failure| {
+                        tracing::warn!(%failure, "project resource load unavailable");
+                        AppError::database("project resource load unavailable")
+                    })?
+            }
+            session_seat::SeatTarget::Node(None) => {
+                tracing::warn!(%run, "project resource computer not found");
+                false
+            }
+        }
+    } else {
+        false
+    };
     let request = session_seat::SeatRequest {
         run,
         token: &body.token,
         resource: &body.resource,
         action: body.action,
+        node_strained: strained,
     };
     let (workspaces, seats) = (&scope.config.workspaces, &scope.config.projects.resources);
     let held = session_seat::session_seat(&scope.pool, workspaces, seats, request, &actor)
         .await
         .map_err(error)?;
+    let reason = if strained { NODE_STRAINED } else { "resource" };
     Ok(Json(ProjectRunResourceResponse {
         resource: body.resource,
         held,
+        reason: (acquire && !held).then(|| reason.to_owned()),
     }))
 }
 

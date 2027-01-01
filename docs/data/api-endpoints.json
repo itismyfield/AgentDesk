@@ -8898,7 +8898,7 @@
   },
   {
     "category": "queue",
-    "description": "Take or give back a resource registered under projects.resources for the session working on this run. Seats taken by stages and by sessions count together against the registered limit. `acquire` answers `held: true` once taken; `held: false` keeps the session in line for 30 seconds, so repeat it until taken (`agentdesk project run acquire` does). A run holds one resource at a time (409 `resource_occupied`). `release` frees only what this session took and may be repeated. The seat is also freed when the run ends. 409 `token_mismatch` for anyone but the holder; 422 `resource_unknown` for an unregistered name.",
+    "description": "Take or give back a resource registered under projects.resources for the session working on this run. Seats taken by stages and by sessions count together against the registered limit. `acquire` answers `held: true` once taken; `held: false` keeps the session in line for 30 seconds, so repeat it until taken (`agentdesk project run acquire` does). Until taken, `reason` is `resource` if the resource is occupied or its turn has not arrived, and `node_strained` if the assigned computer has insufficient headroom. An already-held resource stays held even when headroom falls. The reason is null on acquisition or release. A run holds one resource at a time (409 `resource_occupied`). `release` frees only what this session took and may be repeated. The seat is also freed when the run ends. 409 `token_mismatch` for anyone but the holder; 422 `resource_unknown` for an unregistered name.",
     "method": "POST",
     "params": {
       "action": {

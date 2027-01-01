@@ -129,7 +129,7 @@ PGREP_MATCH="cargo rustc"
 assert_rc "canonical source build defers Cargo to token" 0 _preflight_resource_contention canonical-build-token
 assert_rc "non-token caller still refuses Cargo" 1 _preflight_resource_contention
 assert_rc "unknown serialization does not bypass guard" 1 _preflight_resource_contention unknown
-export STUB_IDLE=29
+export STUB_IDLE=9
 assert_rc "canonical source build still refuses low CPU idle" 1 _preflight_resource_contention canonical-build-token
 assert_out_contains "host refusal is distinct from token wait" "host resource contention" _preflight_resource_contention canonical-build-token
 unset STUB_IDLE
@@ -213,10 +213,69 @@ reset_clean_stubs
 
 echo "== Deploy CPU and memory headroom =="
 STUB_LOAD=399 assert_rc "load 399 with 45% idle and 46% memory free → pass" 0 _preflight_resource_contention
-STUB_IDLE=30 STUB_FREE=25 assert_rc "both floors met despite unavailable disk and swap → pass" 0 _preflight_resource_contention
+resource_source="$REPO_ROOT/src/services/cluster/machine_resources.rs"
+cpu_floor="$(sed -n 's/^const MIN_IDLE_CPU_PERCENT: f64 = \([0-9.]*\);$/\1/p' "$resource_source")"
+mem_floor="$(sed -n 's/^const MIN_AVAILABLE_MEMORY_PERCENT: f64 = \([0-9.]*\);$/\1/p' "$resource_source")"
+[ -n "$cpu_floor" ] && [ -n "$mem_floor" ]
+STUB_IDLE="$cpu_floor" STUB_FREE="$mem_floor" assert_rc "both Rust floors met despite unavailable disk and swap → pass" 0 _preflight_resource_contention
+STUB_IDLE="$(awk -v n="$cpu_floor" 'BEGIN { print n - 0.1 }')" STUB_FREE="$mem_floor" assert_rc "just below Rust CPU floor → refuse" 1 _preflight_resource_contention
+STUB_IDLE="$cpu_floor" STUB_FREE="$(awk -v n="$mem_floor" 'BEGIN { print n - 0.1 }')" assert_rc "just below Rust memory floor → refuse" 1 _preflight_resource_contention
+STUB_IDLE=29 STUB_FREE=24 assert_rc "old floors no longer block release → pass" 0 _preflight_resource_contention
 STUB_IDLE=unknown STUB_FREE=unknown assert_rc "unreadable probes → proceed" 0 _preflight_resource_contention
-STUB_IDLE=unknown STUB_FREE=24 assert_rc "low free memory still refuses with unreadable CPU" 1 _preflight_resource_contention
-STUB_IDLE=29 STUB_FREE=unknown assert_rc "low CPU idle still refuses with unreadable memory" 1 _preflight_resource_contention
+STUB_IDLE=unknown STUB_FREE=14 assert_rc "low free memory still refuses with unreadable CPU" 1 _preflight_resource_contention
+STUB_IDLE=9 STUB_FREE=unknown assert_rc "low CPU idle still refuses with unreadable memory" 1 _preflight_resource_contention
+
+echo "== Wait for CPU/memory only before acquiring the build token =="
+reset_clean_stubs
+wait_log="$PROBE_BIN/wait-log"
+sleep() {
+  printf '%s\n' "$1" >>"$wait_log"
+  if [ "$(awk 'END {print NR}' "$wait_log")" -ge 2 ]; then
+    export STUB_IDLE=10 STUB_FREE=15
+  fi
+}
+export STUB_IDLE=9 STUB_FREE=14
+wait_rc=0
+: >"$wait_log"
+wait_out="$(_preflight_resource_contention canonical-build-token wait 5 2>&1)" || wait_rc=$?
+assert_eq "recovering both metrics allows initial preflight" 0 "$wait_rc"
+assert_eq "two waits while constrained" 2 "$(awk 'END {print NR}' "$wait_log")"
+assert_eq "wait notice printed once" 1 "$(grep -cF 'Waiting for host resource contention' <<<"$wait_out")"
+if [[ "$wait_out" == *"cpu-idle 9%"* && "$wait_out" == *"mem-free 14%"* && "$wait_out" == *"Resource pre-flight clear"* ]]; then
+  pass "wait reports the metrics and then recovery"
+else
+  fail "wait did not report metrics and recovery"
+fi
+: >"$wait_log"
+PGREP_MATCH=UnrealBuildTool
+assert_rc "mixed builder and headroom deficiency hard-refuses" 1 _preflight_resource_contention canonical-build-token wait 5
+assert_eq "mixed builder failure does not wait" 0 "$(awk 'END {print NR}' "$wait_log")"
+PGREP_MATCH=""
+STUB_PRESSURE=4
+assert_rc "mixed pressure-level and headroom deficiency hard-refuses" 1 _preflight_resource_contention canonical-build-token wait 5
+assert_eq "pressure-level failure does not wait" 0 "$(awk 'END {print NR}' "$wait_log")"
+unset STUB_PRESSURE
+STUB_HIGHCPU="$(printf '99999\t95.0\t04:00:00\t03:59:00\tfseventsd')"
+assert_rc "hot process contending with headroom deficiency waits for recovery" 0 _preflight_resource_contention canonical-build-token wait 5
+assert_eq "hot process contention waits" 2 "$(awk 'END {print NR}' "$wait_log")"
+unset STUB_HIGHCPU
+: >"$wait_log"
+export STUB_IDLE=9 STUB_FREE=14
+assert_rc "in-token preflight refuses immediately" 1 _preflight_resource_contention
+assert_eq "in-token recheck does not wait" 0 "$(awk 'END {print NR}' "$wait_log")"
+AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT=1 assert_rc "force preflight proceeds without waiting" 0 _preflight_resource_contention canonical-build-token wait 5
+assert_eq "force path does not wait" 0 "$(awk 'END {print NR}' "$wait_log")"
+wait_rc=0
+wait_out="$(ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS=0.001 _preflight_resource_contention canonical-build-token wait 60 2>&1)" || wait_rc=$?
+assert_eq "build token wait override bounds initial preflight" 1 "$wait_rc"
+if [[ "$wait_out" == *"timed out"* && "$wait_out" == *"cpu-idle 9%"* ]]; then
+  pass "timeout reports the constraining metric"
+else
+  fail "timeout omitted its reason"
+fi
+assert_eq "expired deadline does not sleep" 0 "$(awk 'END {print NR}' "$wait_log")"
+unset -f sleep
+reset_clean_stubs
 
 echo "== Memory-pressure gate + env-var threshold override =="
 reset_clean_stubs
@@ -242,8 +301,8 @@ while read -r STUB_IDLE STUB_FREE STUB_PRESSURE reason; do
   assert_out_contains "refusal cites $reason" "$reason" _preflight_resource_contention
   assert_out_contains "$reason refusal names the process" "fseventsd" _preflight_resource_contention
 done <<EOF
-29 46 1 cpu-idle 29%
-45 24 1 mem-free 24%
+9 46 1 cpu-idle 9%
+45 14 1 mem-free 14%
 45 46 4 memory pressure level 4
 EOF
 reset_clean_stubs
@@ -299,7 +358,7 @@ STUB_HIGHCPU="$(printf '77777\t99.0\t12:00\t11:50\t%s' "$TARGET_BIN")"
 assert_rc "deploy target matched by exact path + dcserver argv → proceed" 0 _preflight_resource_contention
 assert_out_contains "dcserver without launchd is identified as the target" "DEPLOY TARGET" _preflight_resource_contention
 
-export STUB_IDLE=29
+export STUB_IDLE=9
 assert_rc "deploy target hot + low CPU idle → still refuse" 1 _preflight_resource_contention
 assert_out_contains "machine-wide refusal cites CPU idle" "cpu-idle" _preflight_resource_contention
 STUB_HIGHCPU+="$(printf '\n66666\t99.0\t12:00\t11:50\t%s' "$TARGET_BIN")"
