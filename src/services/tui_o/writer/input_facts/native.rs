@@ -357,7 +357,7 @@ mod projection {
     mod fold;
     mod membership;
     use super::*;
-    use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
+    use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord, OpenPrompts};
     use crate::services::tui_o::shadow::capture::{
         MAX_CAPTURED_ROW_BYTES, PrefixConsumer, SourceCapture,
     };
@@ -419,6 +419,7 @@ mod projection {
         receipt: Option<Box<receipt::Fact>>,
         absorbed_hashes: Option<Hashes>,
         interrupt: Option<Hashes>,
+        interrupted_tool: Option<(u64, u64)>,
     }
     impl Fact {
         fn closing(range: (u64, u64), disposition: Disposition) -> Self {
@@ -437,6 +438,7 @@ mod projection {
                 receipt: None,
                 absorbed_hashes: None,
                 interrupt: None,
+                interrupted_tool: None,
             }
         }
     }
@@ -448,6 +450,7 @@ mod projection {
         tracker: TurnTracker,
         prompts: OpenPrompts,
         awaiting_first_reply: Option<usize>,
+        last_tool: Option<(u64, u64)>,
         state: super::super::TurnState,
         through: u64,
         closed_through: u64,
@@ -498,6 +501,7 @@ mod projection {
                     tracker: TurnTracker::starting_at(0),
                     prompts: OpenPrompts::default(),
                     awaiting_first_reply: None,
+                    last_tool: None,
                     state: super::super::TurnState::Unknown,
                     through: 0,
                     closed_through: 0,
@@ -767,6 +771,7 @@ mod projection {
             self.tracker = TurnTracker::starting_at(0);
             self.prompts = OpenPrompts::default();
             self.awaiting_first_reply = None;
+            self.last_tool = None;
             self.closed_through = range.1;
             true
         }
@@ -932,6 +937,33 @@ mod projection {
                     }
                 }
             }
+            let mut interrupted_tool = None;
+            if !boundaries.is_empty() {
+                let tool = self.last_tool.take();
+                if claude.kind == ClaudeKind::User && closed_as == Disposition::Cancelled {
+                    interrupted_tool = tool;
+                }
+            }
+            match claude.kind {
+                ClaudeKind::Assistant => {
+                    self.last_tool = (claude.assistant_reply()
+                        && claude
+                            .blocks_of("tool_use")
+                            .any(|b| b["id"].as_str().is_some_and(|id| !id.is_empty())))
+                    .then_some((range.1, u64::MAX));
+                }
+                ClaudeKind::User if claude.blocks_of("tool_result").next().is_some() => {
+                    if let Some((_, end)) = &mut self.last_tool {
+                        *end = (*end).min(range.0);
+                    }
+                }
+                ClaudeKind::Missing
+                | ClaudeKind::Other
+                | ClaudeKind::CompactBoundary
+                | ClaudeKind::Refusal
+                | ClaudeKind::Result => self.last_tool = None,
+                _ => {}
+            }
             if !boundaries.is_empty()
                 || value["type"] == "Stop"
                 || value["data"]["hookEvent"] == "Stop"
@@ -953,6 +985,7 @@ mod projection {
                         .flatten()
                         .map(Box::new),
                     absorbed_hashes: window::absorbed_hashes(value),
+                    interrupted_tool,
                     interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
                     boundaries: boundaries.into_boxed_slice(),

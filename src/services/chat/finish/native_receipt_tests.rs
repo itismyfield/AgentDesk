@@ -2635,14 +2635,16 @@ fn stopped_turn_returns_only_unread_joined_posts_in_order_pg() {
             .unwrap()
             .block_on(async {
                 for restart in [false, true] {
-                    for (provider, unknown) in [
-                        (ProviderKind::Claude, false),
-                        (ProviderKind::Claude, true),
-                        (ProviderKind::Codex, false),
+                    use JoinedGeneration::*;
+                    for (provider, generation) in [
+                        (ProviderKind::Claude, Generated),
+                        (ProviderKind::Claude, Unknown),
+                        (ProviderKind::Claude, DuringTool),
+                        (ProviderKind::Codex, Generated),
                     ] {
                         let db = TestPostgresDb::create().await;
                         let pool = db.connect_and_migrate().await;
-                        stopped_joined(&pool, &root, &rig, provider, restart, unknown).await;
+                        stopped_joined(&pool, &root, &rig, provider, restart, generation).await;
                         pool.close().await;
                         db.drop().await;
                     }
@@ -2661,13 +2663,19 @@ fn bind_channel(channel: u64, provider: &ProviderKind) {
     crate::config_live_reload::install(config);
 }
 
+enum JoinedGeneration {
+    Generated,
+    Unknown,
+    DuringTool,
+}
+
 async fn stopped_joined(
     pool: &sqlx::PgPool,
     root: &Path,
     rig: &SessionFixture,
     provider: ProviderKind,
     restart: bool,
-    generation_unknown: bool,
+    generation: JoinedGeneration,
 ) {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     use crate::services::turn_orchestrator::{
@@ -2706,11 +2714,19 @@ async fn stopped_joined(
     } else {
         primary_rows(&f, false)
     };
+    use JoinedGeneration::*;
+    if !codex && !matches!(generation, Unknown) {
+        let mut call = answer("call", "");
+        call["message"]["stop_reason"] = json!("tool_use");
+        call["message"]["content"] = json!([{"type":"tool_use","id":"work","name":"Bash","input":{"command":"python3 work.py"}}]);
+        writeln!(file, "{call}").unwrap();
+    }
     source.offset = file.metadata().unwrap().len();
-    let first = if generation_unknown {
-        "generation unknown"
-    } else {
-        "already read"
+    let quiet = matches!(generation, DuringTool);
+    let first = match generation {
+        Unknown => "generation unknown",
+        Generated => "already read",
+        DuringTool => "unread during tool",
     };
     for (n, body) in [(2, first), (3, "first unread"), (4, "last unread")] {
         if !codex && n > 2 {
@@ -2727,7 +2743,7 @@ async fn stopped_joined(
                 let row = json!({"type":"response_item","payload":{"type":"function_call","call_id":"old","name":"exec_command"}});
                 writeln!(file, "{row}").unwrap();
             }
-        } else if generation_unknown {
+        } else if !matches!(generation, Generated) {
             absorbed_command(&mut file, body);
         } else {
             busy_rows(&mut file, false, n, body);
@@ -2773,6 +2789,8 @@ async fn stopped_joined(
             (channel + 3, "first unread".to_owned()),
             (channel + 4, "last unread".to_owned()),
         ]
+    } else if quiet {
+        vec![(channel + 2, first.to_owned())]
     } else {
         Vec::new()
     };
@@ -2782,7 +2800,7 @@ async fn stopped_joined(
             let waiting = queue(&mailbox).await;
             let sent = discord.successful_requests_for(channel);
             let notified = sent.iter().any(|r| r.contains(first) && r.contains("다시 보내기"));
-            (waiting == expected && notified).then_some(()).ok_or_else(|| {
+            (waiting == expected && notified != quiet).then_some(()).ok_or_else(|| {
                 format!("restart={restart}, input={first}, expected {expected:?}, waiting {waiting:?}, notices {sent:?}")
             })
         },
@@ -2802,7 +2820,7 @@ async fn stopped_joined(
                 && r.contains("a2c:")
                 && r.contains("다시 보내기"))
             .count(),
-        1,
+        usize::from(!quiet),
         "{notices:?}"
     );
     if codex {

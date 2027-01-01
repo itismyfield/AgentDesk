@@ -238,8 +238,20 @@ pub(super) fn reduce(
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
-                                results[i] =
-                                    Some(owned.close(registered[i], *range, disposition.clone()));
+                                let mut proof =
+                                    owned.close(registered[i], *range, disposition.clone());
+                                let offset = receipt::source_offset(registered[i]);
+                                proof.stopped_before_generation = *disposition
+                                    == Disposition::Cancelled
+                                    && partial_refusal.is_none()
+                                    && registered[i].ticket.owning_episode.is_none()
+                                    && record.interrupted_tool.is_some_and(|(start, end)| {
+                                        closing.start < start
+                                            && start <= offset
+                                            && offset <= end
+                                            && offset <= owned.range.0
+                                    });
+                                results[i] = Some(proof);
                             }
                         }
                     }
