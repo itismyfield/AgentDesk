@@ -709,7 +709,7 @@ fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
 
 #[test]
 fn mode_switch_after_retirement_pg() {
-    use crate::services::chat::runtime_store::channel_prefs::{change_surface, settle_move};
+    use crate::services::chat::runtime_store::channel_prefs::settle_move;
     use crate::services::session_host::{
         surface_policy::mode, terminal_choice::Mode, terminal_switch::restore_mode,
     };
@@ -726,6 +726,8 @@ fn mode_switch_after_retirement_pg() {
             "child",
             "replay",
             "dispatch",
+            "routine",
+            "disconnect-error",
         ] {
             let home = tempfile::tempdir().unwrap();
             let test = concat!(module_path!(), "::mode_switch_after_retirement_pg");
@@ -783,9 +785,6 @@ fn mode_switch_after_retirement_pg() {
                 sqlx::query("INSERT INTO sessions (session_key, provider, status, parent_session_id)
                         SELECT 'live-child', provider, 'turn_active', id FROM sessions WHERE session_key=$1")
                         .bind(&node.key).execute(pool).await.unwrap();
-                change_surface(pool, CHANNEL, |s| s.mode = Some(Mode::Stream))
-                    .await
-                    .unwrap();
             }
             "replay" => {
                 let held = crate::db::replay_disposition::tests::receipt_on(
@@ -808,6 +807,18 @@ fn mode_switch_after_retirement_pg() {
                 receipt = Some(held);
             }
             "dispatch" => {}
+            "routine" => waiting_routine(&node).await,
+            "disconnect-error" => {
+                sqlx::raw_sql(
+                    "CREATE FUNCTION refuse_disconnect() RETURNS trigger LANGUAGE plpgsql AS
+                        $$ BEGIN RAISE EXCEPTION 'forced disconnect error'; END $$;
+                     CREATE TRIGGER refuse_disconnect BEFORE UPDATE ON sessions FOR EACH ROW
+                        WHEN (NEW.status='disconnected') EXECUTE FUNCTION refuse_disconnect()",
+                )
+                .execute(pool)
+                .await
+                .unwrap();
+            }
             _ => {
                 sqlx::query(
                     "UPDATE sessions SET status='idle', active_children=$2 WHERE session_key=$1",
@@ -830,11 +841,24 @@ fn mode_switch_after_retirement_pg() {
             }) as _
         });
         let data = data(&node);
+        let waiting = (case == "routine").then(|| hand_waiting_inputs(&node, false));
         let switch = switch_mode_for_tests(&data, channel(), "900812853", open);
         let told = tokio::time::timeout(WAIT, switch).await.unwrap().unwrap();
         assert!(!core.world().sessions[0].live, "{told:?}");
         assert_eq!(raw(&node).await["state"], "retired");
         assert!(terminal_moves(pool).await.unwrap().is_empty());
+        if case == "disconnect-error" {
+            assert_eq!(mode(&provider, CHANNEL), Ok(Mode::Tui), "{told:?}");
+            let why = "모드를 바꾸지 않았어요. 세션 정리를 마치지 못했어요. 다음 글은 화면 모드에서 이어 가요.";
+            assert_eq!(
+                told.iter().filter(|line| *line == why).count(),
+                1,
+                "{told:?}"
+            );
+            assert_eq!(told.last().unwrap(), why);
+            node.finish().await;
+            return;
+        }
         let state: (String, i32, Option<String>, Option<i64>) = sqlx::query_as(
             "SELECT status, active_children, active_dispatch_id, current_replay_receipt_id
                  FROM sessions WHERE session_key=$1",
@@ -845,7 +869,17 @@ fn mode_switch_after_retirement_pg() {
         .unwrap();
         assert_eq!(state.2.as_deref(), dispatch);
         assert_eq!(state.3, receipt);
-        let next = mode(&provider, CHANNEL).unwrap();
+        assert_eq!(mode(&provider, CHANNEL), Ok(Mode::Stream), "{told:?}");
+        assert_eq!(told.last().unwrap(), "공식 통신 방식으로 바꿨어요.");
+        if let Some((handed, previous)) = waiting {
+            until("the waiting routine input goes on", async || {
+                !handed.lock().unwrap().is_empty()
+            })
+            .await;
+            assert_eq!(*handed.lock().unwrap(), [(WAITING.to_owned(), None)]);
+            assert_eq!(waiting_ids(&node).await, [CHANNEL + 70]);
+            wake_probe::set_owner_wake_for_tests(channel(), previous);
+        }
         if blocked {
             assert_ne!(state.0, "disconnected");
             if case == "child" {
@@ -857,27 +891,16 @@ fn mode_switch_after_retirement_pg() {
                 .await
                 .unwrap();
                 assert!(live);
-                assert_eq!(next, Mode::Stream);
             }
-            assert_eq!(
-                told,
-                [format!(
-                    "기존 세션은 끝났고 다음 글은 {}에서 이어 가요.",
-                    next.label()
-                )]
-            );
         } else {
             assert_eq!((state.0.as_str(), state.1), ("disconnected", 0), "{told:?}");
-            assert_eq!(next, Mode::Stream);
             assert_eq!(selectors(&node).await.1.as_deref(), Some(SELECTOR));
-            assert_eq!(told.last().unwrap(), "공식 통신 방식으로 바꿨어요.");
         }
         node.finish().await;
     };
     let logs = crate::logging::tests::capture_logs_with_default_filter(|| runtime.block_on(run));
     let outcome = match case.as_str() {
-        "child" => "mode_cleanup_failed_next_stream",
-        "dispatch" | "replay" => "mode_cleanup_failed_next_tui",
+        "disconnect-error" => "mode_cleanup_failed_next_tui",
         _ => "answered",
     };
     assert!(
@@ -1306,15 +1329,28 @@ async fn waiting(node: &Node) {
     waiting_id(node, CHANNEL + 71).await;
 }
 
+fn waiting_item(id: u64) -> crate::services::turn_orchestrator::PendingQueueItem {
+    let generation = runtime_store::process_generation();
+    serde_json::from_value(json!({"author_id":7,"message_id":id,
+        "channel_id":CHANNEL,"queued_generation":generation,
+        "source_message_ids":[id],"has_reply_boundary":true,
+        "merge_consecutive":false,"text":WAITING}))
+    .unwrap()
+}
+
+async fn waiting_routine(node: &Node) {
+    let context = json!({"origin":"headless",
+        "source":crate::domain::agent_handoff::ROUTINE_SOURCE,
+        "metadata":{"human_input":{"origin_id":"routine"}}});
+    let mailbox = node.shared.mailbox(channel());
+    let item = waiting_item(CHANNEL + 70);
+    let admitted = mailbox.v2_admit_ticket_with_context(item, "routine".into(), context);
+    admitted.await.unwrap();
+}
+
 async fn waiting_id(node: &Node, id: u64) {
     use crate::services::chat::queue::input_owner::admission::{Admission, AdmissionTicket, admit};
-    let generation = runtime_store::process_generation();
-    let original: crate::services::turn_orchestrator::PendingQueueItem =
-        serde_json::from_value(json!({"author_id":7,"message_id":id,
-            "channel_id":CHANNEL,"queued_generation":generation,
-            "source_message_ids":[id],"has_reply_boundary":true,
-            "merge_consecutive":false,"text":WAITING}))
-        .unwrap();
+    let original = waiting_item(id);
     let mailbox = node.shared.mailbox(channel());
     let admitted = admit(&mailbox, &original, AdmissionTicket::new());
     assert!(matches!(admitted.await, Admission::Accepted(_)));
