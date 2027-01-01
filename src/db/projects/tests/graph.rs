@@ -606,3 +606,65 @@ async fn a_second_split_can_turn_the_order_of_cancelled_items_around_pg() {
     assert_eq!(next.item.status, ItemStatus::Ready);
     lab.close().await;
 }
+
+#[tokio::test]
+async fn only_the_split_parent_decides_a_lost_predecessor_pg() {
+    let (lab, big) = Lab::splitting(2).await;
+    let parts = json!([part("a", &[1], &[]), part("b", &[2], &["a"])]);
+    lab.finish(big, "design", "", made(json!({"items": parts})))
+        .await;
+    lab.plan(big).await;
+    let b = lab.view("code", "big-b").await.item.uid;
+    let stop = Action::Cancel {
+        reason: "취소".to_owned(),
+    };
+    act(&lab.pool, &lab.workspaces, ("code", "big-a"), &stop, ME)
+        .await
+        .unwrap();
+    lab.plan(big).await;
+    lab.plan(b).await;
+    let asks = lab.runs(b).await;
+    let asking = |run: &&Run| run.open() && run.evidence["hold_review"].is_object();
+    let extra = asks.iter().find(asking);
+    if let Some(run) = extra {
+        choose(&lab.pool, &lab.workspaces, run.id, "go", None, ME)
+            .await
+            .unwrap();
+    }
+    assert_eq!(lab.view("code", "big-b").await.depends_on, ["big-a"]);
+    assert!(extra.is_none());
+    assert!(lab.plan(b).await.0.reserved.is_empty());
+    assert_eq!(lab.runs(big).await.iter().filter(asking).count(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_split_item_still_asks_about_a_lost_item_outside_the_split_pg() {
+    let (lab, big) = Lab::splitting(2).await;
+    let parts = json!([part("a", &[1], &[]), part("b", &[2], &["a"])]);
+    lab.finish(big, "design", "", made(json!({"items": parts})))
+        .await;
+    lab.plan(big).await;
+    lab.add("code", "other", &[]).await.unwrap();
+    let b = lab.view("code", "big-b").await.item;
+    let mut conn = lab.pool.acquire().await.unwrap();
+    let needs = ["big-a".to_owned(), "other".to_owned()];
+    items::depend(&mut conn, &b, true, &needs).await.unwrap();
+    drop(conn);
+    let stop = Action::Cancel {
+        reason: "취소".to_owned(),
+    };
+    for id in ["big-a", "other"] {
+        act(&lab.pool, &lab.workspaces, ("code", id), &stop, ME)
+            .await
+            .unwrap();
+    }
+    lab.plan(b.uid).await;
+    let asks = lab.runs(b.uid).await;
+    let asked = asks.iter().find(|run| run.open()).unwrap();
+    choose(&lab.pool, &lab.workspaces, asked.id, "go", None, ME)
+        .await
+        .unwrap();
+    assert_eq!(lab.view("code", "big-b").await.depends_on, ["big-a"]);
+    lab.close().await;
+}
