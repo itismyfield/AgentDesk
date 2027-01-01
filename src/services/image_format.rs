@@ -1,4 +1,58 @@
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+
+fn resolve_image_path(path: &Path) -> Option<PathBuf> {
+    let mut tail = Vec::new();
+    let mut prefix = path;
+    loop {
+        match prefix.canonicalize() {
+            Ok(mut resolved) => {
+                for part in tail.into_iter().rev() {
+                    match part {
+                        Component::ParentDir => {
+                            resolved.pop();
+                        }
+                        Component::Normal(name) => resolved.push(name),
+                        _ => {}
+                    }
+                }
+                return Some(resolved);
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && prefix
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                tail.push(prefix.components().next_back()?);
+                prefix = prefix.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+pub fn is_private_image(root: &Path, path: &Path) -> bool {
+    if !path.is_absolute() {
+        return true;
+    }
+    let (Some(private), Some(path)) = (
+        resolve_image_path(&crate::runtime_layout::private_images_dir(root)),
+        resolve_image_path(path),
+    ) else {
+        return true;
+    };
+    if path.starts_with(&private) {
+        return true;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if path
+        .ancestors()
+        .any(|part| same_file::is_same_file(part, &private).unwrap_or(false))
+    {
+        return true;
+    }
+    false
+}
 
 pub use crate::domain::outbound::outbox::MAX_IMAGE_BYTES;
 
