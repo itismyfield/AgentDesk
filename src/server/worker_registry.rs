@@ -70,7 +70,6 @@ pub(crate) fn project_agent_ports() -> crate::services::project_engine::AgentPor
     }
 }
 
-#[cfg(unix)]
 type TranscriptContext = fn() -> Option<(std::path::PathBuf, std::path::PathBuf, Option<String>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -363,7 +362,6 @@ pub(crate) struct SupervisedWorkerRegistry {
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<Arc<PgPool>>,
     cluster_runtime: ClusterRuntime,
-    #[cfg(unix)]
     pub(super) transcript_context: TranscriptContext,
     shutdown: Arc<AtomicBool>,
     running: Vec<RunningWorker>,

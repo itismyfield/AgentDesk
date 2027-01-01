@@ -131,3 +131,8 @@ pub(super) async fn seat_owner(conn: &mut PgConnection, discord_user_id: &str) -
         .await
         .map(drop)
 }
+
+pub async fn claim_start_card(pool: &PgPool, id: &str) -> Result<Option<i16>, sqlx::Error> {
+    sqlx::query_scalar("UPDATE dashboard_users SET home_start_views=home_start_views+1 WHERE id=$1 AND home_start_views < 2 RETURNING home_start_views")
+        .bind(id).fetch_optional(pool).await
+}

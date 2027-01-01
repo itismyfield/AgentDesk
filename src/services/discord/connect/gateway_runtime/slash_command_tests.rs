@@ -1681,6 +1681,233 @@ fn node_picker_returns_only_to_the_opener_after_gateway_handoff_pg() {
 }
 
 #[test]
+fn message_menus_register_once_and_only_an_allowed_press_is_accepted_once_pg() {
+    isolated(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        register_desks(&pool).await;
+        let data = command_data(pool.clone());
+        let lease = hold_message_gateway(&data, "desk-A").await;
+        let rig = command_rig("desk-A", false).await;
+        let bot = rig.ready(&data).await;
+        let labels = [
+            "할 일로 만들기",
+            "예약하기",
+            "다른 에이전트에게 보내기",
+            "다시 보내기",
+        ];
+        let registered = rig.messages.lock().unwrap().pop().unwrap_or_default();
+        let menus: Vec<_> = registered
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|command| command["type"] == 3)
+            .filter_map(|command| command["name"].as_str())
+            .collect();
+        assert_eq!(menus, labels);
+
+        let accepted = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let intake = accepted.clone();
+        let app = axum::Router::new().fallback(move |axum::Json(body): axum::Json<Value>| {
+            intake.lock().unwrap().push(body);
+            std::future::ready(axum::Json(json!({"ok": true})))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let event = |kind: u8, data: Value| {
+            let mut user = serenity::User::default();
+            user.id = serenity::UserId::new(42);
+            let mut channel = rig.payload.clone();
+            channel["id"] = json!(COMMAND_CHANNEL.to_string());
+            let id = (chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22;
+            serde_json::from_value::<Interaction>(json!({
+                "type": kind, "id": id.to_string(), "token": "fixture-token", "version": 1,
+                "application_id": discord_mock::BOT_ID.to_string(), "locale": "ko",
+                "guild_id": COMMAND_GUILD.to_string(), "channel_id": COMMAND_CHANNEL.to_string(),
+                "channel": channel, "entitlements": [],
+                "member": {"user": user, "roles": [], "deaf": false, "mute": false, "flags": 0,
+                           "permissions": "274877975552"},
+                "attachment_size_limit": 8388608, "data": data,
+                "message": discord_mock::history_message_json(7678003, "", true),
+            }))
+            .unwrap()
+        };
+        let press_on = |label: &str, text: &str, embeds: Value| {
+            let mut original = discord_mock::history_message_json(940487400000904, text, false);
+            original["author"]["id"] = json!("42");
+            original["embeds"] = embeds;
+            original["channel_id"] = json!(COMMAND_CHANNEL.to_string());
+            event(
+                2,
+                json!({
+                    "id": "7678002", "name": label, "type": 3, "target_id": "940487400000904",
+                    "resolved": {"messages": {"940487400000904": original}}
+                }),
+            )
+        };
+        let press = |label: &str| press_on(label, "빌드를 다시 봐 줘", json!([]));
+        let receive = async |event: Interaction| Box::pin(bot.receive(&rig.ctx, &event)).await;
+        let shown = || rig.messages.lock().unwrap().last().unwrap().to_string();
+        let pool_for_api = Some(pool.clone());
+        adk_engine::services::local_api::with_scoped_for_tests(port, pool_for_api, async {
+            data.shared.settings.write().await.owner_user_id = Some(99);
+            for label in labels {
+                receive(press(label)).await;
+                let reply = rig.replies.lock().unwrap().pop().unwrap();
+                assert_eq!(reply["type"], 4, "{label}: {reply}");
+                assert_eq!(reply["data"]["flags"].as_u64().unwrap_or_default() & 64, 64);
+                assert!(reply["data"]["content"].as_str().unwrap().contains("권한"));
+                assert!(rig.replies.lock().unwrap().is_empty(), "{label}");
+            }
+            assert!(accepted.lock().unwrap().is_empty());
+
+            data.shared.settings.write().await.owner_user_id = Some(42);
+            receive(press("예약하기")).await;
+            let opened = rig.replies.lock().unwrap().pop().unwrap();
+            let picker = &opened["data"]["components"][0]["components"][0]["custom_id"];
+            let chosen = json!({"custom_id": picker, "component_type": 3, "values": ["30m"]});
+            for _ in 0..2 {
+                receive(event(3, chosen.clone())).await;
+            }
+            let scheduled = std::mem::take(&mut *accepted.lock().unwrap());
+            assert_eq!(scheduled.len(), 1, "{scheduled:?}");
+            assert!(
+                scheduled[0]["prompt"]
+                    .as_str()
+                    .unwrap()
+                    .contains("빌드를 다시 봐 줘")
+            );
+            assert_eq!(
+                scheduled[0]["delivery_channel_id"],
+                COMMAND_CHANNEL.to_string()
+            );
+            assert_eq!(scheduled[0]["provider"], "claude");
+
+            let mut config = (*crate::config::snapshot().unwrap()).clone();
+            config.discord.owner_id = Some(42);
+            config.integrations.reminders = serde_json::from_value(json!({
+                "owner_id": "42", "worker_instance_id": "desk-A", "bridge_path": "/bridge"
+            }))
+            .unwrap();
+            crate::config_live_reload::install(config);
+            sqlx::query(
+                "INSERT INTO my_task_lists (owner_id, id, name) VALUES ('42', 'l', '할 일')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let long = "가".repeat(2000);
+            let embeds = json!([{"title": "", "description": "\n배포 확인\n둘째 줄"}]);
+            for (text, embeds, title, kept) in [
+                (long.as_str(), json!([]), &long[..4095], long.as_str()),
+                ("", embeds, "배포 확인", "둘째 줄"),
+            ] {
+                receive(press_on("할 일로 만들기", text, embeds)).await;
+                assert!(shown().contains("에 넣었어요"), "{}", shown());
+                let saved: Value = sqlx::query_scalar(
+                    "SELECT desired FROM my_task_commands WHERE desired->>'title' = $1",
+                )
+                .bind(title)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert!(saved["notes"].as_str().unwrap().contains(kept), "{saved}");
+            }
+
+            let steer = async |message: &str| {
+                sqlx::query(
+                    "INSERT INTO agy_acp_steering VALUES ($1, $2, 't', gen_random_uuid(),
+                     gen_random_uuid(), gen_random_uuid(), 'x')",
+                )
+                .bind(COMMAND_CHANNEL.to_string())
+                .bind(message)
+                .execute(&pool)
+                .await
+                .unwrap();
+            };
+            let resend = async || {
+                receive(press("다시 보내기")).await;
+                let cards: i64 = sqlx::query_scalar("SELECT count(*) FROM discord_chat_cards")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                (shown(), cards)
+            };
+            steer("940487400000904").await;
+            let (joined, cards) = resend().await;
+            assert!(
+                joined.contains("대기 중이거나 답하는 중") && cards == 0,
+                "{joined}"
+            );
+            sqlx::query("DELETE FROM agy_acp_steering")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let (kept, cards) = resend().await;
+            assert!(kept.contains("준비되는 대로 한 번") && cards == 1, "{kept}");
+            let (again, cards) = resend().await;
+            assert!(
+                again.contains("대기 중이거나 답하는 중") && cards == 1,
+                "{again}"
+            );
+            sqlx::query(
+                "WITH sent AS (UPDATE discord_chat_cards SET delivery_state = 'confirmed'
+                               RETURNING pending_origin)
+                 INSERT INTO imsg_reply_obligations
+                     (origin_id, agent_id, channel_id, person_id, request_hash, expires_at,
+                      admission, admission_kind, admitted_turn_id)
+                 SELECT pending_origin, 'commands', $1, 42, 'x', now() + interval '1 day',
+                        'admitted', 'queued', 'discord:' || $1 || ':555' FROM sent",
+            )
+            .bind(COMMAND_CHANNEL.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            steer("555").await;
+            let (answering, cards) = resend().await;
+            assert!(
+                answering.contains("대기 중이거나 답하는 중") && cards == 1,
+                "{answering}"
+            );
+            let clear = async |table: &'static str| {
+                let delete = sqlx::AssertSqlSafe(format!("DELETE FROM {table}"));
+                sqlx::query(delete).execute(&pool).await.unwrap();
+            };
+            clear("agy_acp_steering").await;
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            let (fresh, cards) = resend().await;
+            assert!(
+                fresh.contains("준비되는 대로 한 번") && cards == 2,
+                "{fresh}"
+            );
+            clear("discord_chat_cards").await;
+            sqlx::query(
+                "INSERT INTO intake_outbox (target_instance_id, forwarded_by_instance_id, channel_id,
+                     user_msg_id, request_owner_id, user_text, turn_kind, agent_id, provider, status,
+                     dispatched_at, replay_source_message_ids)
+                 VALUES ('desk-B', 'desk-A', $1, '1', '42', 'x', 'normal', 'commands', 'claude',
+                         'dispatched', now(), ARRAY['1', '940487400000904'])",
+            )
+            .bind(COMMAND_CHANNEL.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            let (moving, cards) = resend().await;
+            assert!(
+                moving.contains("대기 중이거나 답하는 중") && cards == 0,
+                "{moving}"
+            );
+        })
+        .await;
+        server.abort();
+        lease.unlock().await.unwrap();
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
 fn command_bot_answers_once_even_when_the_owner_cannot_receive_pg() {
     isolated(async {
         use crate::services::chat::{

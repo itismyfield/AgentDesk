@@ -229,12 +229,17 @@ mod tests {
             open_before: String::new(),
             discord_url: Some(format!("https://discord.com/channels/{post}/{post}/{post}")),
         };
-        let page = TranscriptSearchPage {
+        let mut page = TranscriptSearchPage {
             results: (0..SHOWN).map(|_| hit()).collect(),
             next_before: Some("more".into()),
             searched_to: "2027-01-01T00:00:00Z".into(),
         };
         let length = answer(&page).encode_utf16().count();
         assert!(length <= 2000, "{length}");
+        page.results.truncate(2);
+        page.results[0].discord_url = None;
+        let text = answer(&page);
+        assert_eq!(text.matches("\n> ").count(), 2, "{text}");
+        assert_eq!(text.matches("[원래 글]").count(), 1, "{text}");
     }
 }

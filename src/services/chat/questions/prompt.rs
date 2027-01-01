@@ -183,6 +183,7 @@ impl Prompt {
             .saturating_sub(discord_message_units(&refusal_line(9_999_999_999)));
         let display = if discord_message_units(&detail) > room {
             let preview = preview(&detail, room.saturating_sub(64).min(900));
+            self.whole = Some(format!("{intro}```\n{detail}\n```"));
             self.file = Some(detail);
             preview
         } else {

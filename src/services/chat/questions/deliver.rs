@@ -340,7 +340,7 @@ pub(crate) async fn deliver(
     let expired = row.card.hook().and_then(hook_server::permission_end) == Some("expired")
         && !matches!(sent, Sent::Confirmed(_));
     let ended = match &sent {
-        _ if expired => Ended::Withdrawn,
+        _ if expired => Ended::ByAi,
         Sent::Confirmed(_) | Sent::Delivered { released: true } => Ended::Answered,
         Sent::Changed | Sent::Elsewhere => Ended::Withdrawn,
         _ => Ended::Unknown,

@@ -397,8 +397,12 @@ def activate(directory, bundle, sha, digest, running, old_boot, prepared):
                 raise ValueError("incompatible target during restart")
             if (local.get("status") == "online" and build.get("source_sha") == sha
                     and build.get("target") == verify.LINUX and build.get("boot_id") and build["boot_id"] != old_boot):
-                health = api("health/detail", remote=False)
-                if health["boot_incarnation"] == build["boot_id"] and health["running_binary"]["binary_digest"] == digest:
+                try:
+                    health = api("health/detail", remote=False)
+                except subprocess.CalledProcessError:
+                    health = {}
+                if (health.get("boot_incarnation") == build["boot_id"]
+                        and health["running_binary"]["binary_digest"] == digest):
                     break
             time.sleep(2)
         else:
