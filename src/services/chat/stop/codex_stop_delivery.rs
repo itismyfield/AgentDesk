@@ -209,6 +209,17 @@ pub(super) async fn stop_restarted(
         None => (false, None),
     };
     let provider = provider.clone();
+    let unanswered = match (&claim, &receipt, hosted_run::of(&record)) {
+        (Some(claim), Some((_, receipt)), Some(target))
+            if matches!(identity, TurnIdentity::Claude(_)) =>
+        {
+            let ports = shared.native_effects();
+            let release = ports.release_unanswered(channel, claim.attempt().clone());
+            let path = source.path.to_string_lossy().into_owned();
+            Some((target, logical.clone(), path, receipt.row, release))
+        }
+        _ => None,
+    };
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
         let Some(path) = source.path.to_str() else {
             return Refused("path");
@@ -339,6 +350,18 @@ pub(super) async fn stop_restarted(
     {
         tracing::warn!(channel_id = id, %detail, "restarted stop confirmation held");
     }
+    if matches!(
+        sent,
+        Stop(HostedStop::Requested(
+            HostedDelivery::Sent | HostedDelivery::CommandsStopped(_)
+        ))
+    ) && let Some((target, logical, path, row, release)) = unanswered
+    {
+        use crate::services::claude::hosted_stop_restored::{spawn, stamped_at};
+        if let Some(submitted_at) = stamped_at(&path, row) {
+            spawn(target, logical, path, submitted_at, release);
+        }
+    }
     sent
 }
 
@@ -466,6 +489,11 @@ pub(super) async fn hosted_command_stop_on_row(
             return Some(HostedStop::Refused(detail.into()));
         }
     };
+    if let (Some(claim), Some(state)) = (&claim, token.hosted_interrupt_state()) {
+        let ports = shared.native_effects();
+        let release = ports.release_unanswered(channel, claim.attempt().clone());
+        let _ = state.release_unanswered.set(release);
+    }
     let mailbox = shared.mailbox(channel);
     let admitted = mailbox
         .admit_hosted_user_stop_if_current(token.clone(), reason.to_string())
@@ -761,7 +789,7 @@ async fn interrupt_hosted_on_row(
 }
 
 fn sent_to_claude(
-    state: &crate::services::provider::cancel_token_claude_interrupt::HostedInterruptState,
+    state: &Arc<crate::services::provider::cancel_token_claude_interrupt::HostedInterruptState>,
     target: Box<dyn HostedRun>,
     logical: &str,
     transcript: &str,
@@ -770,7 +798,12 @@ fn sent_to_claude(
     let _ = state.stop_sent.set(std::time::Instant::now());
     if let Some(submitted_at) = state.turn_start.get().and_then(|start| start.submitted_at) {
         let (logical, transcript) = (logical.to_owned(), transcript.to_owned());
-        spawn(target, logical, transcript, submitted_at);
+        let state = state.clone();
+        spawn(target, logical, transcript, submitted_at, move || {
+            if let Some(release) = state.release_unanswered.get() {
+                release();
+            }
+        });
     }
 }
 

@@ -14,13 +14,13 @@ use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
-use crate::db::dispatched_sessions::conversation_folder_pg;
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::HostedLocation;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg,
 };
+use crate::db::dispatched_sessions::{conversation_folder_pg, session_moved_pg};
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::ProviderTurnRequest;
@@ -1643,6 +1643,14 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
                 Ok(())
             }
             Ok(true) => Ok(()),
+        }
+    }
+
+    async fn moved(&mut self) {
+        let (pool, owner) = (self.selected.pool, &self.selected.record.owner);
+        let moved = session_moved_pg(pool, &owner.channel_id, chrono::Utc::now());
+        if let Err(error) = moved.await {
+            tracing::warn!(channel = self.channel, %error, "agy recorded progress unavailable");
         }
     }
 

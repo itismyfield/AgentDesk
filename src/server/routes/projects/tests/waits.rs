@@ -1494,16 +1494,25 @@ async fn a_stop_committed_before_tool_start_never_starts_the_claimed_command_pg(
 async fn a_tool_lost_in_a_restart_lets_the_project_stop_and_asks_before_it_runs_again_pg() {
     let world = World::open().await;
     let mut server = world.serve(SOON);
-    for mode in ["finish", "immediate"] {
-        let (path, land) = (format!("/projects/{mode}"), format!("land-{mode}"));
-        let hold = format!("{land}.hold");
+    for (mode, lost) in [
+        ("finish", true),
+        ("immediate", true),
+        ("finish", false),
+        ("immediate", false),
+    ] {
+        let id = &format!("{mode}-{lost}");
+        let (path, land) = (format!("/projects/{id}"), format!("land-{id}"));
+        let (hold, broken) = (format!("{land}.hold"), format!("{land}.broken"));
         world.flag(&hold);
-        world.project(mode, headless()).await;
-        world.add(mode, mode, "초안").await;
+        world.project(id, headless()).await;
+        world.add(id, id, "초안").await;
         world.called(&land, 1).await;
         drop(server);
         let stop = json!({"mode": mode, "reason": "점검"});
         world.site.done("POST", &format!("{path}/stop"), stop).await;
+        if lost {
+            world.flag(&broken);
+        }
         world.lift(&hold);
         server = world.serve(SOON);
         let stopped = |project: &Value| project["control"] == "stopped";
@@ -1515,11 +1524,23 @@ async fn a_tool_lost_in_a_restart_lets_the_project_stop_and_asks_before_it_runs_
             .site
             .done("POST", &format!("{path}/resume"), resume)
             .await;
-        let question = world.question(mode, mode).await;
-        world.called(&land, 1).await;
-        world.decide(&question, Some("retry")).await;
-        world.status(mode, mode, "done").await;
-        world.called(&land, 2).await;
+        if lost {
+            let question = world.question(id, id).await;
+            world.called(&land, 1).await;
+            let item = world.site.get(&format!("{path}/items/{id}")).await;
+            let mut runs = world.runs(&item["item"]).await;
+            runs.retain(|run| run["stage_id"] == "land");
+            let log = format!("{}.log", runs[0]["id"].as_str().unwrap());
+            let log = std::fs::read_to_string(world.runner().dir.join(log)).unwrap();
+            assert!(!log.contains("다시 부릅니다"), "{id}: {log}");
+            world.lift(&broken);
+            world.decide(&question, Some("retry")).await;
+            world.status(id, id, "done").await;
+            world.called(&land, 2).await;
+        } else {
+            assert_eq!(world.steps(id, id).await, PASSED);
+            world.called(&land, 1).await;
+        }
     }
     world.close(server).await;
 }
@@ -4223,5 +4244,194 @@ async fn idle_guard_unanswered_dependency_is_asked_again_after_resume_pg() {
     review_reply(&world, &again, "go").await;
     let item = world.site.get(&format!("{items}/make")).await;
     assert_eq!(item["item"]["depends_on"], json!([]));
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn a_silent_item_is_told_once_per_stall_and_wakes_only_an_owner_who_asked_pg() {
+    use crate::db::dispatched_sessions::session_moved_pg;
+    use crate::db::projects::notices;
+    const QUIET: &str = "UPDATE stage_runs SET started_at = started_at - INTERVAL '1 hour',
+        evidence = jsonb_set(evidence, '{called_at}', to_jsonb(NOW() - INTERVAL '11 minutes')) WHERE id = $1";
+    for wake in [false, true] {
+        let mut world = World::open().await;
+        let server = world.serve(SOON);
+        let asks = |body: &mut Value| body["project"]["wake_owner"] = json!(wake);
+        world.shaped("code", thread(), asks).await;
+        world.add("code", "old", "초안").await;
+        let first = world.turn().await;
+        let run = world
+            .until(&first.run(), "run", |r| r["state"] == "started")
+            .await;
+        drop(server);
+        assert!(item_lines(&world).await.is_empty() && world.quiet());
+
+        let report =
+            |reason: &str| json!({"status": "pending", "reason": reason, "check_after_s": 600});
+        world.report(&first, report("빌드 중")).await;
+        let item = world.site.get("/projects/code/items/old").await["item"].take();
+        let status = world.site.get("/projects/code/status").await;
+        let listed = &status["items"][0]["progress"];
+        assert_eq!(listed["reason"], item["progress"]["reason"]);
+        assert_eq!(item["progress"]["reason"], "빌드 중");
+        for field in ["started_at", "last_moved_at", "next_check_at"] {
+            assert_eq!(at(&listed[field]), at(&item["progress"][field]));
+        }
+        let shown = crate::cli::project::format_status(&status).unwrap();
+        assert!(shown.contains("진행 중 이유 빌드 중"), "{shown}");
+
+        world.sql(QUIET, &run).await;
+        let stalled = async || {
+            let mut conn = world.site.pool.acquire().await.unwrap();
+            let found = notices::pending(&mut conn, "code", 10).await.unwrap();
+            found.iter().any(|notice| notice.what == "stalled")
+        };
+        assert!(!stalled().await, "the next check is still ahead");
+        let asks_person = "UPDATE stage_runs SET check_after = NULL,
+            verdict = jsonb_set(verdict, '{report,reason}', '\"사용자 답변을 기다려요\"') WHERE id = $1";
+        world.sql(asks_person, &run).await;
+        assert!(!stalled().await, "a person has to answer");
+        world.report(&first, report("빌드 중")).await;
+        world
+            .sql(
+                "UPDATE stage_runs SET check_after = NULL, evidence = evidence || jsonb_build_object(
+                     'waiting_resource', 'write', 'waiting_until', NOW() + INTERVAL '1 minute') WHERE id = $1",
+                &run,
+            )
+            .await;
+        assert!(!stalled().await, "the resource is taken");
+        world
+            .sql(
+                "UPDATE stage_runs SET evidence = evidence - 'waiting_resource' - 'waiting_until' WHERE id = $1",
+                &run,
+            )
+            .await;
+
+        let channel = first.channel.to_string();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, agent_id, provider, status, channel_id, last_heartbeat)
+             VALUES ('lab:old', 'lab-agent', 'claude', 'turn_active', $1, NOW())",
+        )
+        .bind(&channel)
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+        let pool = world.site.pool.clone();
+        let moved = async |ago: i64| {
+            let at = Utc::now() - chrono::Duration::seconds(ago);
+            session_moved_pg(&pool, &channel, at).await.unwrap();
+        };
+        for round in 1..=2 {
+            let lines = item_lines(&world).await;
+            assert_eq!(lines.len(), round, "{lines:?}");
+            assert!(lines.iter().all(|line| line.contains("움직이지 않아요")));
+            if wake {
+                let turn = world.turn().await;
+                assert_eq!((turn.channel, turn.parent), (4242, 4242));
+                assert!(turn.origin.starts_with("project-wake:"));
+            }
+            assert_eq!(item_lines(&world).await, lines);
+            assert!(world.quiet());
+            moved(620).await;
+            assert_eq!(item_lines(&world).await, lines, "a late reading");
+            assert!(world.quiet());
+            moved(0).await;
+            assert_eq!(item_lines(&world).await, lines);
+            let called = "UPDATE stage_runs SET evidence = jsonb_set(evidence, '{called_at}',
+                to_jsonb((evidence->>'called_at')::timestamptz - INTERVAL '15 minutes')) WHERE id = $1";
+            world.sql(called, &run).await;
+            for aged in [
+                "UPDATE sessions SET last_progress_at = last_progress_at - INTERVAL '15 minutes'",
+                "UPDATE message_outbox SET created_at = created_at - INTERVAL '15 minutes'",
+                "UPDATE project_events SET created_at = created_at - INTERVAL '15 minutes'
+                 WHERE kind = 'owner_woken'",
+            ] {
+                sqlx::query(aged).execute(&world.site.pool).await.unwrap();
+            }
+        }
+        world.site.close().await;
+    }
+}
+
+#[tokio::test]
+async fn an_item_out_of_retries_is_told_once_and_wakes_only_an_owner_who_asked_pg() {
+    for wake in [false, true] {
+        let mut world = World::open().await;
+        let server = world.serve(FALLBACK);
+        world
+            .shaped("code", headless(), |body| {
+                strict(body);
+                body["pipeline"]["stages"][0]["limit"] = json!(2);
+                body["project"]["wake_owner"] = json!(wake);
+            })
+            .await;
+        world.add("code", "fine", "초안").await;
+        assert_eq!(world.steps("code", "fine").await, PASSED);
+        assert!(item_lines(&world).await.is_empty() && world.quiet());
+        let refused = json!({"status":"ok","measures":{"score":0},
+            "failures":[{"class":"default","reasons":["제목이 빠졌습니다"]}]});
+        world.answers("check-stuck", &refused);
+        world.add("code", "stuck", "제목").await;
+        let question = world.question("code", "stuck").await;
+        drop(server);
+        sqlx::query("UPDATE decision_requests SET created_at = created_at - INTERVAL '2 minutes'")
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        let lines = item_lines(&world).await;
+        let told = |words: &str| lines.iter().filter(|line| line.contains(words)).count();
+        let words = ["다시 하고 있어요", "실패해 멈췄어요", "사람의 답을"];
+        assert_eq!((lines.len(), words.map(told)), (3, [1, 1, 1]), "{lines:?}");
+        if wake {
+            let turn = world.turn().await;
+            assert_eq!((turn.channel, turn.parent), (4242, 4242));
+        }
+        world.decide(&question, Some("stop")).await;
+        assert_eq!(item_lines(&world).await, lines);
+        world.status("code", "stuck", "failed").await;
+        assert!(world.quiet());
+        world.site.close().await;
+    }
+}
+
+#[tokio::test]
+async fn an_owner_who_cannot_be_woken_hides_no_other_item_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(SOON);
+    let asks = |body: &mut Value| body["project"]["wake_owner"] = json!(true);
+    world.shaped("code", thread(), asks).await;
+    for id in ["one", "two"] {
+        world.add("code", id, "초안").await;
+        let turn = world.turn().await;
+        let started = |run: &Value| run["state"] == "started";
+        let run = world.until(&turn.run(), "run", started).await;
+        let quiet = "UPDATE stage_runs SET check_after = NULL, started_at = started_at - INTERVAL '1 hour',
+            evidence = jsonb_set(evidence, '{called_at}', to_jsonb(NOW() - INTERVAL '9 minutes')) WHERE id = $1";
+        world.sql(quiet, &run).await;
+    }
+    drop(server);
+    sqlx::query(
+        "UPDATE stage_runs SET evidence = jsonb_set(evidence, '{called_at}', to_jsonb(NOW() - INTERVAL '11 minutes'))",
+    )
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    world.threadless.store(true, Ordering::SeqCst);
+    *world.setup_failure.lock().unwrap() = Some("담당 봇 준비 중");
+    tick_engine(&world, Some(world.bots()))
+        .tick(&world.site.config)
+        .await
+        .unwrap();
+    let told: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_outbox WHERE reason_code = 'project_item'",
+    )
+    .fetch_one(&world.site.pool)
+    .await
+    .unwrap();
+    assert_eq!(told, 2);
+    assert_eq!(world.turn().await.channel, 4242);
+    assert_eq!(item_lines(&world).await.len(), 2);
+    assert_eq!(world.turn().await.channel, 4242);
+    assert!(world.quiet());
     world.site.close().await;
 }
