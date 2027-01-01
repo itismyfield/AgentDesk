@@ -1828,7 +1828,7 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
                 };
                 tokio::select! {
                     () = idle.repeat() => false,
-                    closed = tokio::time::timeout(Duration::from_secs(40), closed) => closed.is_ok(),
+                    closed = tokio::time::timeout(Duration::from_secs(20), closed) => closed.is_ok(),
                 }
             };
             let conversation = rig.selector().await;
