@@ -2193,7 +2193,8 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
     assert!(turn.origin.starts_with("project-draft:"));
     assert_eq!(turn.task()["goal"], goal["goal"]);
     assert!(turn.task()["definition"].is_null());
-    respond(&world, &turn, json!({"definition":definition})).await;
+    let echoed = json!({"definition":definition,"goal":goal["goal"]});
+    respond(&world, &turn, echoed).await;
     let first = await_within(running, WAIT_CAP).await.unwrap();
     assert_eq!(first.status, StatusCode::OK, "{}", first.json());
     let preview = first.json();

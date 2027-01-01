@@ -737,9 +737,9 @@ it("skips clock subscriptions for finished items and updates active elapsed minu
 
 it("keeps generated stage and role changes local until explicitly saved and refuses a stale revision", async () => {
   await openGraph();
-  const goal = container.querySelector<HTMLInputElement>('[name="pipeline_goal"]')!;
+  const goal = container.querySelector<HTMLTextAreaElement>('[name="pipeline_goal"]')!;
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(goal, "검토를 먼저 해 주세요");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(goal, "검토를 먼저 해 주세요");
     goal.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await click(button("초안 만들기"));
@@ -767,9 +767,9 @@ it("keeps generated stage and role changes local until explicitly saved and refu
 
 it("preserves goal on validation failure and saves a generated draft through a dry run on retry", async () => {
   await openGraph();
-  const goal = container.querySelector<HTMLInputElement>('[name="pipeline_goal"]')!;
+  const goal = container.querySelector<HTMLTextAreaElement>('[name="pipeline_goal"]')!;
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(goal, "검토");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(goal, "검토");
     goal.dispatchEvent(new Event("input", { bubbles: true }));
   });
   server.aiReply = [403, { error: "연결 필요", context: { reason: "user_session_required" } }];
@@ -794,9 +794,9 @@ it("preserves goal on validation failure and saves a generated draft through a d
 
 it("ignores an earlier response after explicit discard and a new request", async () => {
   await openGraph();
-  const goal = container.querySelector<HTMLInputElement>('[name="pipeline_goal"]')!;
+  const goal = container.querySelector<HTMLTextAreaElement>('[name="pipeline_goal"]')!;
   const enterGoal = (value: string) => act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(goal, value);
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(goal, value);
     goal.dispatchEvent(new Event("input", { bubbles: true }));
   });
   let release!: () => void;

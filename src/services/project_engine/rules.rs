@@ -29,28 +29,28 @@ pub async fn check(pool: &PgPool, ws: &WorkspaceConfig, src: &Value) -> Result<(
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum DraftReply {
-    Definition(Value),
-    Missing(Vec<String>),
+struct DraftReply {
+    definition: Option<Value>,
+    missing: Option<Vec<String>>,
 }
 
 fn draft_definition(text: &str) -> Result<Value, ProjectError> {
-    match serde_json::from_str(text) {
-        Ok(DraftReply::Definition(def)) if def.is_object() => Ok(def),
-        Ok(DraftReply::Missing(names))
-            if (1..=12).contains(&names.len())
-                && names
-                    .iter()
-                    .all(|n| !n.trim().is_empty() && n.chars().count() <= 100) =>
-        {
-            Err(invalid(
-                "draft_missing",
-                format!("등록이 필요해요: {}", names.join(", ")),
-            ))
-        }
-        _ => Err(invalid("draft_invalid", "단계 정의를 읽지 못했어요.")),
+    let unread = || invalid("draft_invalid", "단계 정의를 읽지 못했어요.");
+    let reply: DraftReply = serde_json::from_str(text).map_err(|_| unread())?;
+    if let Some(def) = reply.definition.filter(Value::is_object) {
+        return Ok(def);
     }
+    let named = |names: &Vec<String>| {
+        (1..=12).contains(&names.len())
+            && names
+                .iter()
+                .all(|n| !n.trim().is_empty() && n.chars().count() <= 100)
+    };
+    let names = reply.missing.filter(named).ok_or_else(unread)?;
+    Err(invalid(
+        "draft_missing",
+        format!("등록이 필요해요: {}", names.join(", ")),
+    ))
 }
 
 pub async fn draft(

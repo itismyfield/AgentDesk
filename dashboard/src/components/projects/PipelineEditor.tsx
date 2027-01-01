@@ -5,7 +5,7 @@ import { ApiRequestError, request } from "../../api/httpClient";
 import { savePipeline, type Project, type PipelineOptions } from "../../api/projects";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
-import { TextField } from "../../kit/free/text-field-clean";
+import { TextArea } from "../../kit/free/text-area-clean";
 import { WorkflowCanvas } from "../../kit/pro/workflow-canvas";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import { Cap, CardSkeleton, KitCard } from "../common/KitPrimitives";
@@ -184,8 +184,8 @@ export default function PipelineEditor({ project, locked, isKo, tr }: { project:
         </div>}
       </div>
       <div className="grid gap-2">
-        <TextField label={tr("원하는 파이프라인을 한 문장으로 설명해 주세요", "Describe the pipeline in one sentence")} name="pipeline_goal"
-          value={goal} disabled={!!draft || busy} onChange={e => setGoal(e.target.value)} />
+        <TextArea label={tr("원하는 파이프라인을 한 문장으로 설명해 주세요", "Describe the pipeline in one sentence")} name="pipeline_goal"
+          minRows={2} value={goal} disabled={!!draft || busy} onChange={e => setGoal(e.target.value)} />
         <Button disabled={blocked || !!draft || busy || !goal.trim()} onClick={() => {
           const base = query.data!;
           void ai.generate({ workspace_id: project.workspace_id, goal: goal.trim(), project_id: projectId, expected_revision: base.revision }, result => {
