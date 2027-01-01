@@ -1,15 +1,19 @@
 use super::fixtures::*;
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::DiscordBotSettings;
 use crate::services::chat::a2ui::OPENUI;
+use crate::services::chat::cards::receipt::{ResendAttachments, app, recover};
+#[cfg(unix)]
+use crate::services::chat::shared_state::ClaudeTurn;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 use axum::{
     Json,
     http::{Method, Uri},
 };
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::Ordering};
 use tokio::sync::Notify;
 
 #[derive(Default)]
@@ -110,6 +114,7 @@ async fn menu_roundtrip() {
         token: String::new(),
         provider: ProviderKind::Claude,
     };
+    let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
     super::super::local_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
         let mut other = click.clone();
         other.user.id = 10.into();
@@ -896,7 +901,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         .fetch_one(&f.pool)
         .await
         .unwrap();
-        let claimed = claim_pending(&f.pool, "", &body).await;
+        let claimed = cards::claim_pending(&f.pool, "", &body).await;
         let stopped = stop().await;
         release.notify_one();
         assert!(claimed);
@@ -1196,6 +1201,7 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
         token: String::new(),
         provider: ProviderKind::Claude,
     };
+    let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
     for (posted, sent, text) in notices {
         let mut click = f.click(0, 0);
         click.message.id = posted.into();
@@ -2287,6 +2293,8 @@ async fn modal_roundtrip(select: bool) {
     let event = FullEvent::InteractionCreate {
         interaction: Interaction::Component(button),
     };
+    let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
+    let edits_before = f.mock.lock().unwrap().edits.len();
     Box::pin(input::handle_event(&ctx, &event, &data))
         .await
         .unwrap();
@@ -2356,6 +2364,7 @@ async fn modal_roundtrip(select: bool) {
             expected["reason"] = json!("late");
         }
         assert_eq!(m.inputs[0]["text"], expected.to_string());
+        assert!(m.edits.len() > edits_before);
     }
     gateway.abort();
     drop(data);
@@ -6259,7 +6268,7 @@ async fn answer_buttons_60() {
             }
             Surface::publication(&snapshot)
                 .unwrap()
-                .card(&auto::token(8), 1, Phase::Live)
+                .card(&answer_token(8), 1, Phase::Live)
                 .unwrap();
             hits += 1;
         }
@@ -6907,7 +6916,7 @@ async fn answer_fixture() -> Fixture {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (http, port, server, mock) = mock_http().await;
-    let token = auto::token(8);
+    let token = answer_token(8);
     let card = auto::snapshot(
         &["네", "아니요"].map(|s| (s.to_owned(), s.to_owned())),
         chrono::Utc::now() - chrono::Duration::minutes(1),
@@ -7126,7 +7135,7 @@ fn answer_delivery_smoke() {
                     if index == 0 {
                         let mut pending=auto::snapshot(&[], start);
                         pending["createSurface"]["dataModel"]["observer"]=json!("prior-process");
-                        assert!(cards::publish(&f.pool,&auto::token(id),(42,Some(41),id),("relay",provider),pending).await.unwrap());
+                        assert!(cards::publish(&f.pool,&answer_token(id),(42,Some(41),id),("relay",provider),pending).await.unwrap());
                     }
                     let turn = (index == 0 || provider == "antigravity").then(|| crate::db::turns::discord_turn_id(42, 123+index));
                     let posted=Some(crate::services::tui_o::writer::PostedAnswer {id,text,through_ms:None,origin:None,after_turn_id:turn.clone()});
@@ -7135,7 +7144,7 @@ fn answer_delivery_smoke() {
                     } else {
                         port.answer_event(42,start.timestamp_millis(),posted);
                     }
-                    f.token=auto::token(id);
+                    f.token=answer_token(id);
                     await_within(async {
                         loop {
                             let ready:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision=1)")
