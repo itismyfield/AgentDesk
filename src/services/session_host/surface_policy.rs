@@ -38,7 +38,25 @@ pub(crate) fn project_status(channel: u64) -> Option<bool> {
     PROJECT.get().map_or(Some(false), |status| status(channel))
 }
 
+type Selection = Result<(Mode, &'static str), String>;
+
 fn resolve_mode(channel: u64, provider: Option<&ProviderKind>) -> Result<Mode, String> {
+    let [now] = resolve_modes(channel, provider, [true]);
+    now.map(|(mode, _)| mode)
+}
+
+pub fn mode_evidence(provider: &ProviderKind, channel: u64) -> [(Option<Mode>, &'static str); 2] {
+    resolve_modes(channel, Some(provider), [true, false]).map(|pick| match pick {
+        Ok((mode, reason)) => (Some(mode), reason),
+        Err(_) => (None, "unknown"),
+    })
+}
+
+fn resolve_modes<const N: usize>(
+    channel: u64,
+    provider: Option<&ProviderKind>,
+    include_activity: [bool; N],
+) -> [Selection; N] {
     let relation = relation(channel);
     let policy = match relation {
         Relation::Child { parent } if !has_core_assignment(channel, None) => parent,
@@ -59,45 +77,76 @@ fn resolve_mode(channel: u64, provider: Option<&ProviderKind>) -> Result<Mode, S
     let provider = provider.map_or("", ProviderKind::as_str);
     let project = project_execution(channel);
     let choices = choices();
-    if let Some(error) = &choices.unread {
-        return Err(error.clone());
-    }
     let saved = |id| choices.modes.get(&id).cloned().unwrap_or(Ok(None));
-    let moving = |id| choices.moving_for(id, provider)?.mode;
-    let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
-    let pending = choices.moving_for(channel, provider);
-    let original = pending
-        .and_then(|m| m.resume.as_ref())
-        .and_then(|r| r.original.as_ref());
-    let bound = provider != "antigravity" && original.is_some();
-    let live = choices
-        .live_for(channel, provider)
-        .or_else(|| choices.live.get(&(channel, String::new())))
-        .map(|(_, mode)| *mode)
-        .or(bound.then_some(Mode::Tui));
-    if let Some(mode) = moving(channel).or(live) {
-        return Ok(mode);
-    }
-    if project
-        || !provider.is_empty()
+    let default = Mode::running(automatic || !local);
+    let fallback = (
+        default,
+        if default == Mode::Tui {
+            "terminal_setting"
+        } else {
+            "default"
+        },
+    );
+    include_activity.map(|include| {
+        if let Some(error) = &choices.unread {
+            return Err(error.clone());
+        }
+        let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
+        let moving = |id| {
+            if include {
+                choices.moving_for(id, provider)
+            } else {
+                None
+            }
+        };
+        let pending = moving(channel);
+        if let Some(mode) = pending.and_then(|m| m.mode) {
+            return Ok((mode, "switching"));
+        }
+        if include
+            && let Some((_, mode)) = choices
+                .live_for(channel, provider)
+                .or_else(|| choices.live.get(&(channel, String::new())))
+        {
+            return Ok((*mode, "running"));
+        }
+        if provider != "antigravity"
+            && pending
+                .and_then(|m| m.resume.as_ref())
+                .is_some_and(|r| r.original.is_some())
+        {
+            return Ok((Mode::Tui, "kept_screen"));
+        }
+        if project {
+            return Ok((Mode::Stream, "project"));
+        }
+        if !provider.is_empty()
             && choices
                 .selected
                 .get(&channel)
                 .is_some_and(|p| p != provider)
-    {
-        return Ok(Mode::Stream);
-    }
-    let default = Mode::running(automatic || !local);
-    let kept = pending.filter(|m| m.was_screen).map(|_| Mode::Tui);
-    match (own.or(kept), relation) {
-        (Some(mode), _) => Ok(mode),
-        (_, Relation::Unresolved) => Err("스레드의 부모 채널을 확인하지 못했어요.".into()),
-        (_, Relation::Child { parent }) => {
-            let inherited = saved(parent)?.filter(|_| !automatic);
-            Ok(moving(parent).or(inherited).unwrap_or(default))
+        {
+            return Ok((Mode::Stream, "other_provider"));
         }
-        _ => Ok(default),
-    }
+        if let Some(mode) = own {
+            return Ok((mode, "channel_choice"));
+        }
+        if pending.is_some_and(|m| m.was_screen) {
+            return Ok((Mode::Tui, "kept_screen"));
+        }
+        match relation {
+            Relation::Unresolved => Err("스레드의 부모 채널을 확인하지 못했어요.".into()),
+            Relation::Child { parent } => {
+                let inherited = saved(parent)?.filter(|_| !automatic);
+                Ok(moving(parent)
+                    .and_then(|m| m.mode)
+                    .map(|m| (m, "parent_switching"))
+                    .or(inherited.map(|m| (m, "parent_choice")))
+                    .unwrap_or(fallback))
+            }
+            Relation::NotChild => Ok(fallback),
+        }
+    })
 }
 
 pub fn current_mode(
