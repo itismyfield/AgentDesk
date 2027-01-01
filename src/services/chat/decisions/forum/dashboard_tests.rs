@@ -112,13 +112,17 @@ impl Rig {
     }
 
     fn start_bot(&self) {
-        self.run_pairings(&self.shared);
+        self.run_pairings(&self.registry, &self.shared);
     }
 
     async fn bot(&self, id: u64) -> Arc<SharedData> {
         let shared =
             chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
-        shared.settings.write().await.owner_user_id = Some(OWNER);
+        {
+            let mut settings = shared.settings.write().await;
+            settings.owner_user_id = Some(OWNER);
+            settings.allowed_channel_ids = vec![CHANNEL];
+        }
         let mut ctx = bot_http::context(&self.shared.http).unwrap().clone();
         ctx.cache = Arc::new(serenity::cache::Cache::new());
         let mut ready: serenity::ReadyEvent = serde_json::from_value(json!({
@@ -136,13 +140,20 @@ impl Rig {
         shared
     }
 
-    async fn second_bot(&self) -> Arc<SharedData> {
+    async fn node(&self) -> (Arc<HealthRegistry>, Arc<SharedData>) {
         let shared = self.bot(discord_mock::BOT_ID).await;
-        self.run_pairings(&shared);
-        shared
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        registry.register("claude".into(), shared.clone()).await;
+        (registry, shared)
     }
 
-    fn run_pairings(&self, bot: &Arc<SharedData>) {
+    async fn second_bot(&self) -> (Arc<HealthRegistry>, Arc<SharedData>) {
+        let (registry, shared) = self.node().await;
+        self.run_pairings(&registry, &shared);
+        (registry, shared)
+    }
+
+    fn run_pairings(&self, _registry: &Arc<HealthRegistry>, bot: &Arc<SharedData>) {
         let (pool, bot) = (self.pool.clone(), Arc::downgrade(bot));
         tokio::spawn(async move {
             let mut wake = pg_wakeup::subscribe(&pool, pg_wakeup::Topic::UserPairing);
@@ -154,7 +165,7 @@ impl Rig {
         });
     }
 
-    async fn pairing_turn(&self, bot: &SharedData) {
+    async fn pairing_turn(&self, _registry: &HealthRegistry, bot: &SharedData) {
         let ctx = bot_http::context(&bot.http).unwrap();
         let id = ctx.cache.current_user().id.get();
         user_pairing::sweep(&self.pool, bot, id).await.unwrap();

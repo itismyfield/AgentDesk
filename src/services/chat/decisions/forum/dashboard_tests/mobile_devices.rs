@@ -246,11 +246,14 @@ async fn device_pairing_dm_follows_the_decision_dm_bot_and_loses_its_buttons_on_
     rig.open(&server).await;
     assert_eq!(Phone::new().open(&app).await.status, 201);
     for other in &others {
-        rig.pairing_turn(other).await;
+        rig.pairing_turn(&rig.registry, other).await;
     }
     assert_eq!(rig.mock.lock().unwrap().dms, Vec::<Value>::new());
-    let other_node = rig.bot(discord_mock::BOT_ID).await;
-    tokio::join!(rig.pairing_turn(&rig.shared), rig.pairing_turn(&other_node));
+    let (registry, node) = rig.node().await;
+    tokio::join!(
+        rig.pairing_turn(&rig.registry, &rig.shared),
+        rig.pairing_turn(&registry, &node)
+    );
     assert_eq!(rig.mock.lock().unwrap().dms.len(), 2);
 
     rig.mock.lock().unwrap().dm_edits.clear();
@@ -259,12 +262,14 @@ async fn device_pairing_dm_follows_the_decision_dm_bot_and_loses_its_buttons_on_
     rig.sql("UPDATE mobile_pairings SET expires_at = NOW()")
         .await;
     for other in &others {
-        rig.pairing_turn(other).await;
+        rig.pairing_turn(&rig.registry, other).await;
     }
     assert_eq!(rig.mock.lock().unwrap().dm_edits, Vec::<Value>::new());
-    let restarted = rig.bot(discord_mock::BOT_ID).await;
     for _ in 0..2 {
-        rig.pairing_turn(&restarted).await;
+        tokio::join!(
+            rig.pairing_turn(&rig.registry, &rig.shared),
+            rig.pairing_turn(&registry, &node)
+        );
     }
     {
         let forum = rig.mock.lock().unwrap();
@@ -275,6 +280,36 @@ async fn device_pairing_dm_follows_the_decision_dm_bot_and_loses_its_buttons_on_
             assert_eq!(edit["components"], json!([]));
         }
     }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_pairing_dm_comes_from_the_bot_now_bound_to_the_decision_channel_pg() {
+    let rig = Rig::new().await;
+    let (app, server) = rig.servers(false);
+    let other = rig.bot(discord_mock::BOT_ID + 1).await;
+    rig.registry.register("codex".into(), other.clone()).await;
+
+    rig.open(&server).await;
+    rig.pairing_turn(&rig.registry, &other).await;
+    assert_eq!(rig.mock.lock().unwrap().dms, Vec::<Value>::new());
+    rig.pairing_turn(&rig.registry, &rig.shared).await;
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 1);
+    rig.ask_with(json!({"recipient": {"dm_only": OWNER.to_string()}}))
+        .await;
+    rig.sweep().await;
+    assert_eq!(rig.mock.lock().unwrap().dm_cards.len(), 1);
+
+    rig.sql(
+        "UPDATE agents SET provider = 'codex', discord_channel_cdx = discord_channel_id,
+             discord_channel_cc = NULL",
+    )
+    .await;
+    assert_eq!(Phone::new().open(&app).await.status, 201);
+    rig.pairing_turn(&rig.registry, &rig.shared).await;
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 1);
+    rig.pairing_turn(&rig.registry, &other).await;
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 2);
     rig.close().await;
 }
 
