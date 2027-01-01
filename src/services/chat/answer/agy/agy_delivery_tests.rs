@@ -1143,6 +1143,8 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
         json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"다음 글"}});
     let updates = [tool("one", "git status"), speech, tool("two", "pwd")].map(|u| (u, None));
     for (case, status) in [
+        ("killed before edit", '✓'),
+        ("killed after edit", '✓'),
         ("interrupted", '✓'),
         ("refused", '?'),
         ("unreadable", '?'),
@@ -1167,7 +1169,7 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
             body_offset: 0,
             payload: "-# ▸ Bash  git status  ?".into(),
         };
-        live.queue(running, true, None).unwrap();
+        live.queue(running.clone(), true, None).unwrap();
         live.drain_all(&wire, &Delivery).await.unwrap();
         let original = wire.messages.lock().unwrap()[0].id;
         recorded_fixture_log(
@@ -1181,16 +1183,31 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
         let prompt = output::recorded_prompt(&dir, &header, f.key)
             .unwrap()
             .unwrap();
-        live.capture(root, &prompt.output, prompt.terminal.as_ref())
-            .unwrap();
-        if case == "interrupted" {
-            let (_send, block) = tokio::sync::oneshot::channel();
-            *wire.blocked.lock().unwrap() = Some(block);
-            assert!(futures::poll!(Box::pin(live.advance(0, &wire, &Delivery))).is_pending());
+        if case.starts_with("killed") {
+            let done = output::RenderedActivity {
+                payload: "-# ▸ Bash  git status  ✓".into(),
+                ..running
+            };
+            live.queue(done, true, None).unwrap();
+            if case == "killed after edit" {
+                live.drain_all(&wire, &Delivery).await.unwrap();
+            }
+            let path = f.recorded_dir().join("100.json");
+            let on_disk = std::fs::read(&path).unwrap();
+            drop(live);
+            std::fs::write(&path, on_disk).unwrap();
         } else {
-            live.seal(&prompt, None, Default::default(), None).unwrap();
+            live.capture(root, &prompt.output, prompt.terminal.as_ref())
+                .unwrap();
+            if case == "interrupted" {
+                let (_send, block) = tokio::sync::oneshot::channel();
+                *wire.blocked.lock().unwrap() = Some(block);
+                assert!(futures::poll!(Box::pin(live.advance(0, &wire, &Delivery))).is_pending());
+            } else {
+                live.seal(&prompt, None, Default::default(), None).unwrap();
+            }
+            drop(live);
         }
-        drop(live);
         let gate = OwnershipGate::default();
         gate.acquired();
         record_custody_scan(root, [7]);
@@ -1394,16 +1411,15 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
             live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
         }
     }
-    assert_eq!(saves.syncs().len(), 2 * 10);
+    assert_eq!(saves.syncs().len(), 2 * (10 + 1));
     drop(saves);
     assert_eq!(
         live.queue(revision("latest card"), true, None).unwrap(),
         Progress::More
     );
-    live.advance(0, &port, &Delivery).await.unwrap();
     drop(live);
     assert_eq!(port.calls.load(Ordering::Relaxed), 1);
-    assert_eq!(port.edits.load(Ordering::Relaxed), 12);
+    assert_eq!(port.edits.load(Ordering::Relaxed), 11);
     assert!(!idle_clear(root, 7, execution));
 
     let plan = Plan::record(
@@ -1549,6 +1565,51 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     assert!(saved.cards[0].pending.is_none() && saved.cards[0].desired.is_none());
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
     assert_eq!(wire.edits.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn acknowledged_edit_survives_reopen_read_failure_and_clear() {
+    use crate::services::agy_acp::relay::output::RenderedActivity;
+    use crate::services::tui_o::store::agy_delivery::survey;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let wire = Wire::default();
+    let lease = turn_lease(7, 101);
+    let execution = Uuid::new_v4();
+    let card = |ordinal, text: &str| RenderedActivity {
+        notice: false,
+        tool_end: None,
+        ordinal,
+        piece: 0,
+        body_offset: 0,
+        payload: text.into(),
+    };
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[], None), None)
+            .unwrap();
+    for text in ["A", "B"] {
+        live.queue(card(0, text), true, None).unwrap();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+    }
+    drop(live);
+    let id = wire.messages.lock().unwrap()[0].id;
+    let mut live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
+    *wire.unavailable.lock().unwrap() = Some((id, false));
+    live.queue(card(1, "other"), true, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    *wire.unavailable.lock().unwrap() = None;
+    live.queue(card(0, "C"), true, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    assert_eq!(contents(&wire), ["C", "other"]);
+    drop(live);
+    close_for_clear(root, &gate, epoch, 7, execution)
+        .await
+        .unwrap();
+    let state = survey(root, 7).unwrap().remove(0);
+    assert!(state.cleared());
+    assert_eq!(state.live.unwrap().cards[0].payload, "C");
 }
 
 #[tokio::test(start_paused = true)]
