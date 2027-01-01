@@ -147,6 +147,7 @@ function Results({ item, stage, tr }: Props) {
         : executor.type === "tool" ? tr("자동 도구", "Tool") : tr("사람", "Person"))}
       {row(tr("배정 이유", "Assignment reason"), publicText(evidence.assignment_reason))}
       {row(tr("고른 이유", "Pick reason"), publicText(evidence.pick_reason))}
+      {row(tr("다시 부른 이유", "Why it was called again"), publicText(evidence.recalled))}
       {cloud ? row(tr("실행 위치", "Location"), `${tr("클라우드", "Cloud")} · ${cloud}`) :
         row(tr("컴퓨터", "Computer"), Object.hasOwn(computers, computer) ? computers[computer] : computer, ran)}
       {link && row(tr("세션", "Session"), <a className="inline-flex min-w-0 items-center gap-1 text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-11" href={link} target="_blank" rel="noopener noreferrer">
