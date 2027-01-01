@@ -1704,10 +1704,10 @@ async fn send_stop(
     dir: &Path,
     control: &PromptControl,
     force: bool,
-    explicit: bool,
+    cause: (bool, bool),
     authority: Authority<'_>,
 ) -> Result<bool, String> {
-    let mut stop = std::pin::pin!(control.stop(dir, force, explicit));
+    let mut stop = std::pin::pin!(control.stop(dir, force, cause));
     admitting(authority, "cancellation", |cx| {
         stop.as_mut().poll(cx).map_err(error)
     })
@@ -2113,7 +2113,14 @@ async fn watch_cancel(
         poll.tick().await;
         if let Some(force) = cancel_kind(token)
             && sent < Some(force)
-            && send_stop(dir, control, force, explicit(), authority).await?
+            && send_stop(
+                dir,
+                control,
+                force,
+                (explicit(), token.stopped_by_clear()),
+                authority,
+            )
+            .await?
         {
             update_display((key, header.execution_nonce), authority.1, |turn| {
                 turn.take_question();
@@ -2146,7 +2153,7 @@ async fn drive_with_cancel<T>(
     if result.is_ok()
         && !forced
         && cancel.is_some_and(|token| cancel_kind(token) == Some(true))
-        && let Err(error) = send_stop(dir, control, true, false, authority).await
+        && let Err(error) = send_stop(dir, control, true, (false, false), authority).await
     {
         tracing::warn!(channel = key.destination.get(), %error, "agy recorded force stop held");
     }
@@ -2677,7 +2684,7 @@ impl Controller {
             .await
             .map_err(error)?;
         let control = self.prompt_control(header, id, key);
-        send_stop(dir, &control, true, false, authority).await
+        send_stop(dir, &control, true, (false, false), authority).await
     }
 }
 
@@ -2958,7 +2965,7 @@ impl Driver<'_> {
         {
             let action = output::prompt_action(relay.2);
             let control = (self.controller).prompt_control(relay.1, prompt.rpc_id, action);
-            send_stop(relay.0, &control, false, false, self.authority).await?;
+            send_stop(relay.0, &control, false, (false, false), self.authority).await?;
         }
         Ok(self.prompt())
     }

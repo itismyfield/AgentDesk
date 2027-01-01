@@ -2123,10 +2123,25 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
     restarted_turns(Restart::Sweep);
     for generation in [Generation::Quiet, Generation::Tool, Generation::Partial] {
         for replace in [true, false] {
-            restarted_turns(Restart::Stop(generation, replace, false));
+            restarted_turns(Restart::Stop(Dialect::Claude, generation, replace, false));
         }
     }
-    restarted_turns(Restart::Stop(Generation::Quiet, false, true));
+    restarted_turns(Restart::Stop(
+        Dialect::Claude,
+        Generation::Quiet,
+        false,
+        true,
+    ));
+    for dialect in [Dialect::Codex, Dialect::Agy] {
+        for generation in [Generation::Quiet, Generation::Partial] {
+            for replace in [true, false] {
+                restarted_turns(Restart::Stop(dialect, generation, replace, false));
+            }
+        }
+    }
+    for generation in [Generation::Quiet, Generation::Partial] {
+        restarted_turns(Restart::CancelledFirst(generation));
+    }
 }
 
 #[test]
@@ -2607,7 +2622,8 @@ enum Generation {
 
 #[derive(Clone, Copy)]
 enum Restart {
-    Stop(Generation, bool, bool),
+    Stop(Dialect, Generation, bool, bool),
+    CancelledFirst(Generation),
     Join(Dialect, Busy),
     Sweep,
     Adopt,
@@ -2639,6 +2655,31 @@ async fn admit_phone(
     let admitted = admit_with_context(&mailbox, &item, ticket, context).await;
     assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
     item.message_id
+}
+
+fn write_stopped_rollout(root: &Path, relay: &TestRelay, steer: &Value, generation: Generation) {
+    let opening = relay.params("session/prompt").remove(0);
+    let event = |payload: Value| json!({"type":"event_msg","timestamp":chrono::Utc::now().to_rfc3339(),"payload":payload});
+    let item =
+        |item: Value| event(json!({"type":"item_completed","turn_id":"stopped","item":item}));
+    let input = |params: &Value| item(json!({"type":"UserMessage","content":params["prompt"]}));
+    let mut rows = vec![
+        json!({"type":"session_meta","payload":{"id":THREAD,"cwd":"/tmp"}}),
+        event(json!({"type":"task_started","turn_id":"stopped","root_turn_id":"stopped"})),
+        input(&opening),
+        json!({"type":"response_item","payload":{"type":"function_call","call_id":"t"}}),
+        input(&steer["params"]),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"t"}}),
+    ];
+    if generation != Generation::Quiet {
+        rows.push(item(json!({"type":"AgentMessage"})));
+    }
+    rows.push(event(json!({"type":"turn_aborted","turn_id":"stopped"})));
+    let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    let folder = root.join("codex/sessions/2026/10/02");
+    std::fs::create_dir_all(&folder).unwrap();
+    let name = format!("rollout-2026-10-02T00-00-00-{THREAD}.jsonl");
+    std::fs::write(folder.join(name), rows).unwrap();
 }
 
 fn restarted_turns(restart: Restart) {
@@ -2679,9 +2720,11 @@ fn restarted_turns(restart: Restart) {
         );
         let woken = matches!(restart, Restart::Woken);
         let stop = match restart {
-            Restart::Stop(generation, replace, leaving) => Some((generation, replace, leaving)),
+            Restart::Stop(_, generation, replace, leaving) => Some((generation, replace, leaving)),
+            Restart::CancelledFirst(generation) => Some((generation, true, false)),
             _ => None,
         };
+        let cancelled_first = matches!(restart, Restart::CancelledFirst(_));
         let mut stream = Stream::start_on(dialect, channel, root).await;
         let join = match restart {
             Restart::Join(_, busy) => Some(busy),
@@ -2692,7 +2735,10 @@ fn restarted_turns(restart: Restart) {
         owner.runtime_root = root.display().to_string();
         owner.logical_key = format!("AgentDesk-{}-hosted", dialect.id());
         if let Some((generation, replace, leaving)) = stop {
-            let offset = 4 * generation as u64 + 2 * u64::from(replace) + 16 * u64::from(leaving);
+            let offset = 4 * generation as u64
+                + 2 * u64::from(replace)
+                + 16 * u64::from(leaving || cancelled_first)
+                + 32 * dialect as u64;
             stream.relay.key.id = NonZeroU64::new(940_000_008_834_000 + offset).unwrap();
         } else if join.is_some() {
             stream.relay.key.id = NonZeroU64::new(940_000_008_835_000).unwrap();
@@ -2985,9 +3031,11 @@ fn restarted_turns(restart: Restart) {
             let discord = MockDiscord::channel_with_first_post_error(channel, false).await;
             let _http = test_rest::install(discord.http.clone());
             let mut config = crate::config::Config::default();
-            config.agents = serde_yaml::from_str(
-                "[{id: relay, name: Relay, provider: claude, channels: {claude: '88341'}}]",
-            )
+            let ai = dialect.provider();
+            let ai = ai.as_str();
+            config.agents = serde_yaml::from_str(&format!(
+                "[{{id: relay, name: Relay, provider: {ai}, channels: {{{ai}: '{channel}'}}}}]"
+            ))
             .unwrap();
             crate::config_live_reload::install(config);
             let persistence = || {
@@ -3083,11 +3131,15 @@ fn restarted_turns(restart: Restart) {
                     (early, _) = &mut offer => panic!("a person behind a routine was not steered: {early}"),
                     frame = agent.frame() => frame,
                 };
-                assert_eq!(steer["method"], "_session/steering");
                 assert!(steer.to_string().contains(body), "{steer}");
-                agent
-                    .reply(steer["id"].clone(), json!({"outcome":"injected"}))
-                    .await;
+                if dialect == Dialect::Agy {
+                    assert_eq!(steer["method"], "session/prompt");
+                } else {
+                    assert_eq!(steer["method"], "_session/steering");
+                    agent
+                        .reply(steer["id"].clone(), json!({"outcome":"injected"}))
+                        .await;
+                }
                 let (joined, held) = offer.await;
                 assert!(joined);
                 let mut waiting = vec![(routine, "routine".to_owned())];
@@ -3105,14 +3157,36 @@ fn restarted_turns(restart: Restart) {
                     }
                     Generation::Partial => agent.say("partial answer").await,
                 }
+                let cancelled = json!({"stopReason":"cancelled"});
+                if cancelled_first {
+                    agent.reply(steer["id"].clone(), cancelled.clone()).await;
+                    let source = (stream.relay.launch.dir(), stream.relay.launch.header(), key);
+                    let recorded = steering_outcome(source, message, Duration::from_secs(10)).await;
+                    assert!(!matches!(
+                        recorded.unwrap(),
+                        Steered::Silent | Steered::Absent
+                    ));
+                }
                 token.publish_cancel("explicit_stop");
                 assert_eq!(agent.frame().await["method"], "session/cancel");
-                agent.reply(prompt, json!({"stopReason":"cancelled"})).await;
+                if dialect == Dialect::Codex {
+                    write_stopped_rollout(root, &stream.relay, &steer, generation);
+                }
+                if dialect != Dialect::Agy || cancelled_first {
+                    agent.reply(prompt, cancelled).await;
+                } else if replace {
+                    agent.reply(prompt, cancelled.clone()).await;
+                    agent.reply(steer["id"].clone(), cancelled).await;
+                } else {
+                    agent.reply(steer["id"].clone(), cancelled).await;
+                    agent.end(prompt).await;
+                }
                 held
             });
             done.unwrap();
             let recorded = snapshot(&stream.relay, key);
-            assert!(recorded.user_stopped() && recorded.steered.contains(&message));
+            assert!(recorded.user_stopped());
+            assert!(dialect != Dialect::Claude || recorded.steered.contains(&message));
             assert_eq!(
                 queue(&shared.mailbox(target)).await.len(),
                 usize::from(leaving)
@@ -3229,14 +3303,19 @@ fn restarted_turns(restart: Restart) {
                     "{generation:?} {replace} {pass}"
                 );
                 let prompts = stream.relay.params("session/prompt");
-                assert_eq!(prompts.len(), 1 + usize::from(returned), "{prompts:?}");
+                let steered = stream.relay.accepted("_session/steering");
+                assert_eq!(steered, usize::from(dialect != Dialect::Agy));
+                assert_eq!(
+                    prompts.len() + steered,
+                    2 + usize::from(returned),
+                    "{prompts:?}"
+                );
                 if returned {
                     assert!(
-                        prompts[1]["prompt"].to_string().contains(body),
+                        prompts.last().unwrap()["prompt"].to_string().contains(body),
                         "{prompts:?}"
                     );
                 }
-                assert_eq!(stream.relay.accepted("_session/steering"), 1);
                 let answers = contents(&wire);
                 for (text, expected) in [
                     ("followup answer", returned),
@@ -3451,12 +3530,13 @@ fn restarted_turns(restart: Restart) {
     let short = tempfile::tempdir_in("/tmp").unwrap();
     let base = short.path().canonicalize().unwrap();
     let _base = runtime.set_value("AGENTDESK_ROOT_DIR", base.to_str().unwrap());
+    let _codex = runtime.set_value("CODEX_HOME", base.join("codex").to_str().unwrap());
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let owners = |d: Dialect| {
         let ns = format!("{}/{}", d.id(), test_support::TOKEN);
         ActivationRoot::activate(&authority, &base, &ns).unwrap()
     };
-    let channels = if matches!(restart, Restart::Adopt) {
+    let channels = if matches!(restart, Restart::Adopt | Restart::Stop(Dialect::Codex, ..)) {
         [(88341, CodexTui), (88342, ClaudeTui)]
     } else {
         [(88341, ClaudeTui), (88342, CodexTui)]
@@ -3464,7 +3544,10 @@ fn restarted_turns(restart: Restart) {
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let agy = matches!(
         restart,
-        Restart::AgyQuestion | Restart::Join(Dialect::Agy, ..)
+        Restart::AgyQuestion
+            | Restart::CancelledFirst(_)
+            | Restart::Join(Dialect::Agy, ..)
+            | Restart::Stop(Dialect::Agy, ..)
     );
     let adopt = matches!(
         restart,
@@ -3508,9 +3591,9 @@ fn restarted_turns(restart: Restart) {
             let both = Barrier::new(if alone { 1 } else { 2 });
             let turn = |d, c| Box::pin(run(d, c, &both, &base, &pool, owners(d), restart));
             within(async {
-                if matches!(restart, Restart::Stop(..) | Restart::Woken) {
+                if matches!(restart, Restart::Woken) {
                     turn(Dialect::Claude, 88341).await;
-                } else if let Restart::Join(dialect, ..) = restart {
+                } else if let Restart::Join(dialect, ..) | Restart::Stop(dialect, ..) = restart {
                     turn(dialect, 88341).await;
                 } else if agy {
                     turn(Dialect::Agy, 88341).await;
