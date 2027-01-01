@@ -41,12 +41,12 @@ pub use read::{load_bot_settings, load_last_session_path_async};
 pub use read::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
-pub use validation::list_registered_channel_bindings;
 pub use validation::{
     BotChannelRoutingGuardFailure, bot_settings_allow_channel, channel_supports_provider,
     has_configured_channel_binding, receives, resolve_dispatch_profile, single_channel,
     validate_bot_channel_routing, validate_bot_channel_routing_with_provider_channel,
 };
+pub use validation::{channel_runtime_for_binding, list_registered_channel_bindings};
 pub use validation::{direct_role_binding, resolve_role_binding};
 pub use write::save_bot_settings;
 

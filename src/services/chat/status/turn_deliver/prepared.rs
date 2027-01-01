@@ -15,13 +15,16 @@ impl super::SharedData {
         if !self.live_input_ready(channel) {
             return Err("provider runtime is not ready");
         }
-        self.delivery_io()
+        self.delivery_io(channel)
     }
 
     pub(in crate::services::chat::status) fn delivery_io(
         &self,
+        channel: super::ChannelId,
     ) -> Result<(super::TurnIo, String), &'static str> {
-        let ctx = self.turn_io().ok_or("provider runtime is not ready")?;
+        let ctx = self
+            .turn_io(channel)
+            .ok_or("provider runtime is not ready")?;
         let token = self
             .http
             .cached_bot_token

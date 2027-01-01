@@ -34,7 +34,7 @@ macro_rules! log_info_event {
 }
 
 #[path = "../../discord/commands/autocomplete.rs"]
-pub(in crate::services::chat) mod autocomplete;
+pub mod autocomplete;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "../../discord/commands/cancel_backstop_tests.rs"]
 pub(super) mod cancel_backstop_tests;
@@ -70,7 +70,7 @@ pub mod provider_settings;
 #[path = "../../discord/commands/receipt.rs"]
 mod receipt;
 #[path = "../../discord/commands/registration.rs"]
-pub(super) mod registration;
+pub mod registration;
 pub mod reports;
 #[path = "../../discord/commands/restart.rs"]
 pub mod restart;
@@ -180,9 +180,8 @@ pub mod channel_settings {
         pub channel: crate::domain::ids::ChannelId,
     }
 
-    pub(in crate::services::chat) const NEXT: &str = "다음 글부터 적용돼요.";
-    pub(in crate::services::chat) const AFTER_REPLY: &str =
-        "지금 답이 끝난 뒤 보내는 글부터 적용돼요.";
+    pub const NEXT: &str = "다음 글부터 적용돼요.";
+    pub const AFTER_REPLY: &str = "지금 답이 끝난 뒤 보내는 글부터 적용돼요.";
     pub(in crate::services::chat) const RESET: &str =
         "다음 글을 처리하기 전에 세션을 초기화해요. 앞 대화 맥락은 사라지고 새 세션부터 적용돼요.";
     pub(super) const EFFORT_REFUSED: &str = "추론 강도를 바꾸지 않았어요.";

@@ -1,7 +1,9 @@
 use super::*;
 use crate::domain::ids::ChannelId;
 use crate::domain::ids::{MessageId, UserId};
-use crate::services::chat::{queue::input_owner, queue_persistence_context};
+use crate::services::chat::{
+    queue::input_owner, queue_dispatch::persistence_context as queue_persistence_context,
+};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, PendingQueueItem, pending_queue_item_to_intervention,
 };

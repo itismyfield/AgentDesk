@@ -39,6 +39,13 @@ pub struct SessionFeatures {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelTiers {
+    pub lowest: &'static [&'static str],
+    pub middle: &'static [&'static str],
+    pub highest: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderDescriptor {
     pub id: &'static str,
     pub aliases: &'static [&'static str],
@@ -55,6 +62,7 @@ pub struct ProviderDescriptor {
     pub supports_restricted_tool_policy: bool,
     pub supports_tui_hosting: bool,
     pub system_prompt_transport: &'static str,
+    pub model_tiers: ModelTiers,
 }
 
 pub const fn provider_catalog() -> &'static [ProviderDescriptor] {
@@ -170,6 +178,11 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: true,
         supports_tui_hosting: true,
         system_prompt_transport: "native",
+        model_tiers: ModelTiers {
+            lowest: &["haiku"],
+            middle: &["sonnet"],
+            highest: &["fable"],
+        },
     },
     ProviderDescriptor {
         id: "codex",
@@ -199,6 +212,11 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: true,
         supports_tui_hosting: true,
         system_prompt_transport: "native",
+        model_tiers: ModelTiers {
+            lowest: &["luna"],
+            middle: &["sol"],
+            highest: &["astra"],
+        },
     },
     ProviderDescriptor {
         id: "antigravity",
@@ -229,6 +247,11 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: false,
         supports_tui_hosting: false,
         system_prompt_transport: "envelope",
+        model_tiers: ModelTiers {
+            lowest: &["helium"],
+            middle: &["carbon", "flash"],
+            highest: &["neon", "pro"],
+        },
     },
 ];
 
