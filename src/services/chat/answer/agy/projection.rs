@@ -184,7 +184,7 @@ impl Projection for AgyProjection {
         entry: Entry,
     ) -> Result<(), String> {
         let provider = &self.0.provider;
-        if *provider == ProviderKind::Antigravity {
+        if !provider.supports_tui_hosting() {
             return Ok(());
         }
         let pool = self
@@ -205,7 +205,7 @@ impl Projection for AgyProjection {
         place: EntryPlace<'_>,
     ) -> Result<bool, String> {
         let provider = &self.0.provider;
-        if *provider == ProviderKind::Antigravity {
+        if !provider.supports_tui_hosting() {
             return Ok(true);
         }
         let channel = record.owner.channel_id.parse::<u64>();
@@ -218,7 +218,7 @@ impl Projection for AgyProjection {
         let channel = record.owner.channel_id.parse::<u64>();
         let channel = channel.map_err(|error| error.to_string())?;
         let here = record.location.as_ref().map(|at| at.host.as_str());
-        let recorded = self.0.provider != ProviderKind::Antigravity || record.is_recorded();
+        let recorded = self.0.provider.supports_tui_hosting() || record.is_recorded();
         if !recorded && let Some(io) = self.0.turn_io(ChannelId::new(channel)) {
             (io.replay.wake)(&self.0, channel);
         }
