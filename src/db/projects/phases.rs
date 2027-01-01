@@ -190,6 +190,8 @@ macro_rules! listed {
                          WHEN r.state IN ('reserved','consumed') AND r.executor->>'type' = 'agent'
                               AND r.evidence->>'error' IS NOT NULL AND r.evidence->>'error_at' IS NULL
                              THEN 'repo_unmapped'
+                         WHEN r.state IN ('reserved','consumed') AND r.evidence->>'worktree_dir_missing' IS NOT NULL
+                             THEN 'work_disk'
                          WHEN r.started_at IS NULL AND r.evidence->>'error_at' IS NOT NULL THEN 'retry_after'
                          WHEN r.state = 'reserved' AND r.evidence->>'waiting_resource' IS NOT NULL
                               OR r.state IN ('consumed','started')

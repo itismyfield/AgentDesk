@@ -227,7 +227,7 @@ fn job_table(
             "storage.worktree_orphan_sweep",
             HOUR,
             50,
-            LeaderOnly,
+            WorkerLocal,
             jobs::worktree_orphan_sweep::run,
         ),
         job(
@@ -791,6 +791,7 @@ mod registry_membership_tests {
                 .collect::<Vec<_>>(),
             [
                 "storage.target_sweep",
+                "storage.worktree_orphan_sweep",
                 "storage.tmp_pipeline_sweep",
                 "storage.hang_dump_cleanup",
                 "discord.audit_recovery",

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{FromRequestParts, Path, Query};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -36,8 +36,11 @@ use crate::db::projects::{
 use crate::domain::pipeline::{Command, ProjectInput, ProjectStatus, StopMode};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
+use crate::services::chat::agentdesk_config::save_worktree_dirs;
 use crate::services::git::project_repo;
-use crate::services::routines::discord_port::RoutineBotHttpPort;
+use crate::services::git::worktree_resolver::{mount_point, usable_place};
+use crate::services::platform::lasting_node_name;
+use crate::services::routines::discord_port::{RoutineBotHttpPort, forward_receipt};
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,
 };
@@ -260,6 +263,7 @@ struct ProjectWorkspace {
     project_count: i64,
     decision_agent: Option<String>,
     nodes: Vec<String>,
+    worktree_dirs: BTreeMap<String, String>,
     tools: Vec<String>,
 }
 
@@ -304,6 +308,7 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
             project_count: counts.remove(id).unwrap_or_default(),
             decision_agent: Some(by.decision_agent.clone()),
             nodes: by.nodes.clone(),
+            worktree_dirs: by.worktree_dirs.clone(),
             tools: by.tools.keys().cloned().collect(),
         });
     }
@@ -315,10 +320,94 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
             project_count,
             decision_agent: None,
             nodes: Vec::new(),
+            worktree_dirs: BTreeMap::new(),
             tools: Vec::new(),
         });
     }
     revalidated(&headers, ProjectWorkspacesResponse { workspaces: listed })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspacePatch {
+    worktree_dirs: BTreeMap<String, Option<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeDir {
+    path: String,
+}
+
+async fn worktree_dir_refusal(path: String) -> Option<String> {
+    let check = move || {
+        let place = std::path::Path::new(&path);
+        usable_place(place).err().or_else(|| {
+            mount_point(place).then_some("디스크 맨 위 대신 그 안에 만든 폴더를 적어 주세요")
+        })
+    };
+    match tokio::task::spawn_blocking(check).await {
+        Ok(refusal) => refusal.map(str::to_owned),
+        Err(_) => Some("폴더를 확인하지 못했어요".into()),
+    }
+}
+
+pub async fn worktree_dir(Query(asked): Query<WorktreeDir>) -> Json<Option<String>> {
+    Json(worktree_dir_refusal(asked.path).await)
+}
+
+pub async fn patch_workspace(
+    State(site): State<Site>,
+    scope: Scope,
+    _: Author,
+    Path(id): Path<String>,
+    body: Body<WorkspacePatch>,
+) -> AppResult<Json<Value>> {
+    let body = strict_body(body)?;
+    let cluster = &scope.config.cluster;
+    if cluster.enabled && cluster.role == crate::config::ClusterRole::Runner {
+        let why = "작업 공간 설정은 허브 컴퓨터에서 바꿔 주세요.";
+        return Err(error(conflict("workspace_on_hub", why)));
+    }
+    if !scope.config.workspaces.contains_key(&id) {
+        return Err(error(missing("workspace", &id)));
+    }
+    let local = lasting_node_name(&site.node);
+    let mut dirs = BTreeMap::new();
+    for (node, dir) in body.worktree_dirs {
+        let here = node == site.node || node == local;
+        if let Some(path) = &dir {
+            let refusal = if here {
+                worktree_dir_refusal(path.clone()).await
+            } else {
+                let asked = reqwest::Url::parse_with_params("http://node", [("path", path)])
+                    .map_err(|_| AppError::internal("worktree directory check"))?;
+                let query = asked.query().unwrap_or_default();
+                let asked = format!("/api/project-worktree-dir?{query}");
+                forward_receipt(&scope.pool, &node, &asked)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Some("컴퓨터에 물어보지 못했어요. 이름과 연결을 확인해 주세요".into())
+                    })
+            };
+            if let Some(why) = refusal {
+                let refused = invalid("worktree_dir_unusable", format!("{node}: {why}"));
+                return Err(error(refused.with_context("node", &node)));
+            }
+        }
+        dirs.insert(if here { local.clone() } else { node }, dir);
+    }
+    let workspace = id.clone();
+    let saved = tokio::task::spawn_blocking(move || save_worktree_dirs(&workspace, dirs))
+        .await
+        .map_err(|failed| AppError::internal(failed.to_string()))?
+        .map_err(AppError::internal)?;
+    if !saved {
+        return Err(error(missing("workspace", &id)));
+    }
+    let config = crate::config::snapshot().unwrap_or(scope.config);
+    let dirs = config.workspaces.get(&id).map(|by| &by.worktree_dirs);
+    Ok(Json(json!({"id": id, "worktree_dirs": dirs})))
 }
 
 #[derive(Deserialize)]
