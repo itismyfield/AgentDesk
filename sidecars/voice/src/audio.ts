@@ -1,6 +1,6 @@
 import type { AudioPacket, AudioReceiveStream, VoiceReceiver } from '@discordjs/voice'
 import { Decoder, Encoder } from '@evan/opus'
-import type { PlaybackEnd, VoiceEvent, VoiceFrame } from './events.ts'
+import type { DaveState, PlaybackEnd, VoiceEvent, VoiceFrame } from './events.ts'
 import { ttsSampleRate } from './model_config.ts'
 
 const silence = Buffer.from([0xf8, 0xff, 0xfe])
@@ -8,6 +8,7 @@ const silence = Buffer.from([0xf8, 0xff, 0xfe])
 export interface AudioLink {
   receiver: Pick<VoiceReceiver, 'speaking' | 'subscribe'>
   send(packet: Buffer): boolean
+  dave?(): DaveState | null
   stop(): void
   destroy(): void
 }
@@ -44,8 +45,16 @@ export function connectAudio(
   }>()
   let playback: { userId: string; timer: NodeJS.Timeout } | undefined
   let encoder: Encoder | undefined
+  let firstSentDave: DaveState | null | undefined
 
   const watch = () => setTimeout(stalled, 6000)
+
+  function daveAtFirstSend() {
+    if (firstSentDave === undefined) {
+      try { firstSentDave = link.dave?.() ?? null } catch { firstSentDave = null }
+    }
+    return firstSentDave
+  }
 
   function start(userId: string) {
     if ((owner && owner !== userId) || bots.has(userId) || inputs.has(userId)) return
@@ -115,7 +124,7 @@ export function connectAudio(
         return stop('failed')
       }
       if (packet.done) return stop('finished')
-      if (first) emit({ type: 'sent', generation, userId })
+      if (first) emit({ type: 'sent', generation, userId, dave: daveAtFirstSend() })
       first = false
       if (acceptedBytes < pcm16.length) {
         acceptedBytes = Math.min(pcm16.length, acceptedBytes + frameBytes)

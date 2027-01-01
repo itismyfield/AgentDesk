@@ -115,6 +115,57 @@ test('voice_call_report_lists_the_pause_of_an_interrupted_sentence', async t => 
     [{ stop_ms: 0, reason: 'speech', paused_ms: 200, resumed_ms: null }])
 })
 
+test('voice_call_report_lists_the_connection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim()
+  const dave = (protocolVersion: number) => ({ protocolVersion, encrypts: true })
+  const run = async (ms: number) => { for (let at = 0; at < ms; at += 20) { t.mock.timers.tick(20); await setImmediate() } }
+  for (const { states, steps, joins, reconnects, git = true } of [
+    { states: [null, dave(1)], steps: ['speak', 'speak'], joins: [null], reconnects: 0 },
+    { states: [dave(1), dave(2)], steps: ['speak', 'reconnect', 'speak'], joins: [dave(1), dave(2)], reconnects: 1 },
+    { states: [], steps: ['speak'], joins: [null], reconnects: 0 },
+    { states: [], steps: [], joins: [null], reconnects: 0, git: false },
+  ]) {
+    using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+    {
+      using db = openVoiceDb(dir.path)
+      for (const text of phraseList)
+        db.prepare('INSERT OR REPLACE INTO voice_clips(text,settings,pcm) VALUES(?,?,?)').run(text, clipSettings, Buffer.alloc(3 * ttsFrameBytes, 7))
+    }
+    const f = lab(dir.path), pending = [...states]
+    let sent = 0
+    const joinVoice = f.gateway.join
+    f.gateway.join = (...args) => ({
+      ...joinVoice(...args), send() { sent++; return true },
+      dave() {
+        if (!states.length) throw new Error('unreadable')
+        return pending.length > 1 ? pending.shift()! : pending[0]
+      },
+    })
+    const path = process.env.PATH
+    if (!git) process.env.PATH = dir.path
+    let voice: Awaited<ReturnType<typeof startAssistant>>
+    try { voice = await startAssistant(settings, f.gateway, f.http, f.models, f.speech) } finally { process.env.PATH = path }
+    await f.join()
+    await setImmediate()
+    for (const step of steps) {
+      if (step === 'reconnect') { f.reconnect(); continue }
+      const before = sent
+      f.speak()
+      await run(200)
+      f.endSpeech()
+      await run(12_000)
+      assert.ok(sent > before)
+    }
+    f.depart()
+    const { connection } = await voice!.finished
+    assert.equal(connection.revision, git ? head : null)
+    assert.equal(typeof connection.dirty, git ? 'boolean' : 'object')
+    assert.deepEqual(connection.joins, joins.map((dave, i) => ({ generation: i + 1, dave })))
+    assert.equal(connection.reconnects, reconnects)
+  }
+})
+
 test('voice_limits_end_the_call', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const start = Date.now()
