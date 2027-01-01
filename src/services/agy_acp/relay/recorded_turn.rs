@@ -283,6 +283,8 @@ pub struct TurnDisplay {
     gateway: watch::Receiver<GatewayObservation>,
     epoch: u64,
     log: std::path::PathBuf,
+    live_reader: Option<Arc<Mutex<TranscriptCursor>>>,
+    log_id: uuid::Uuid,
     pub terminal: Option<output::RecordedTerminal>,
     pub failed: bool,
     pub since: Option<chrono::DateTime<chrono::Utc>>,
@@ -300,6 +302,12 @@ pub struct TurnDisplay {
     background: Option<(u64, Instant)>,
     typing_bot: Option<String>,
     typing: crate::services::tui_o::turn_mode::TurnTyping,
+}
+
+#[derive(Default)]
+struct TranscriptCursor {
+    reader: Option<output::PromptReader>,
+    revision: u64,
 }
 
 type ChannelDisplays = BTreeMap<&'static str, TurnDisplay>;
@@ -341,6 +349,7 @@ impl Drop for TypingOwner {
         update_display(self.0, self.1, |shown| {
             if shown.controller == Some(self.2) {
                 shown.controller = None;
+                shown.live_reader = (!shown.log.as_os_str().is_empty()).then(Default::default);
                 shown.typing.close();
             }
         });
@@ -420,6 +429,8 @@ fn begin_display(
         execution: header.execution_nonce,
         gateway,
         epoch,
+        live_reader: (!dir.as_os_str().is_empty()).then(Default::default),
+        log_id: header.log_id,
         log: if dir.as_os_str().is_empty() {
             dir.into()
         } else {
@@ -468,6 +479,97 @@ impl TurnDisplay {
             && !crate::services::session_host::execution_closing(
                 &self.execution.simple().to_string(),
             )
+    }
+
+    pub fn read_transcript<T>(
+        &self,
+        root: &Path,
+        token_hash: &str,
+        gate: &OwnershipGate,
+        view: impl FnOnce(
+            crate::services::tui_o::store::agy_delivery::TranscriptSource,
+            &output::RecordedPrompt,
+            u64,
+        ) -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
+        use crate::domain::session_identity::SessionIdentity;
+        use crate::services::tui_o::store::agy_delivery::open_transcript;
+
+        let (Some(dir), Some(slot)) = (self.log.parent(), self.live_reader.as_ref()) else {
+            return Ok(None);
+        };
+        if !self.gateway.same_channel(&gate.subscribe())
+            || self.terminal.is_some()
+            || self.failed
+            || !self.valid()
+            || self.owner.as_ref().is_some_and(|owner| {
+                owner.discord_token_hash != token_hash || Path::new(&owner.runtime_root) != root
+            })
+        {
+            return Ok(None);
+        }
+        let provider = self.dialect.id();
+        let Some(source) = open_transcript(root, provider, self.key, self.execution)
+            .map_err(|e| format!("recorded turn source unreadable: {e:?}"))?
+        else {
+            return Ok(None);
+        };
+        let identity = SessionIdentity::parse(&source.session_key);
+        if !identity.is_some_and(|identity| {
+            if !identity.namespaced {
+                return self.owner.is_some();
+            }
+            identity.provider_from_key.as_deref() == Some(provider)
+                && identity.token_hash.as_deref() == Some(token_hash)
+        }) {
+            return Ok(None);
+        }
+        let header = Prefix::header(dir, self.log_id).map_err(error)?;
+        if (header.execution_nonce, header.destination)
+            != (self.execution, self.key.destination.get())
+        {
+            return Ok(None);
+        }
+        let mut cursor = slot.lock().unwrap_or_else(|err| err.into_inner());
+        if exited(dir).map_err(error)? {
+            *cursor = TranscriptCursor::default();
+            return Ok(None);
+        }
+        let unchanged = match cursor.reader.as_mut() {
+            Some(reader) => reader.caught_up(dir).map_err(error)?,
+            None => false,
+        };
+        if !unchanged {
+            let reader =
+                output::PromptReader::read(cursor.reader.take(), dir, &header, self.key, false)
+                    .map_err(error)?;
+            cursor.reader = Some(reader);
+            cursor.revision = crate::services::transcript_view::LiveTranscriptView::next_revision();
+        }
+        let Some(prompt) = cursor
+            .reader
+            .as_ref()
+            .and_then(output::PromptReader::prompt)
+            .filter(|p| {
+                p.ownership() == (self.key, self.execution)
+                    && p.terminal.is_none()
+                    && p.failure.is_none()
+            })
+        else {
+            return Ok(None);
+        };
+        let current = recorded_state_for(self.key.destination.get(), provider);
+        if !current.is_some_and(|t| {
+            t.execution == self.execution
+                && t.key == self.key
+                && t.epoch == self.epoch
+                && t.live_reader.as_ref().is_some_and(|r| Arc::ptr_eq(r, slot))
+                && !t.failed
+                && t.terminal.is_none()
+        }) {
+            return Ok(None);
+        }
+        view(source, prompt, cursor.revision)
     }
 
     pub fn progressing(&self) -> bool {
@@ -722,6 +824,7 @@ impl output::RecordedPrompt {
             }
             if let Some((_, end)) = &self.terminal {
                 current.typing.close();
+                current.live_reader = None;
                 (current.terminal, current.state_since) = (Some(end.clone()), self.terminal_at);
                 let keep = if current.card_deadline.is_some() {
                     self.output.dialect.streams()

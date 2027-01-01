@@ -45,6 +45,34 @@ pub async fn turn_role(
     TurnRole { binding, agent_id }
 }
 
+pub(in crate::services::chat) async fn live_agent(
+    pool: Option<&sqlx::PgPool>,
+    channel: u64,
+    name: Option<&str>,
+    session_key: Option<&str>,
+) -> Option<String> {
+    use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
+    use crate::logging::pg_census::path;
+    use tracing::Instrument;
+
+    let channel = ChannelId::new(channel);
+    let role = turn_role(pool, channel, name, session_key)
+        .instrument(path("live_turn.agent"))
+        .await
+        .agent_id;
+    let Some(pool) = pool else {
+        return role;
+    };
+    let evidence = SessionAgentEvidence {
+        explicit_agent_id: role.as_deref(),
+        session_key,
+        ..Default::default()
+    };
+    resolve_session_agent_pg(pool, evidence)
+        .instrument(path("live_turn.agent"))
+        .await
+}
+
 pub async fn post_terminal_idle(
     shared: &SharedData,
     turn: &ExecutionContext,
