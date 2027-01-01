@@ -321,13 +321,25 @@ async fn mobile_card_answer_is_taken_once_and_only_while_cards_are_open_pg() {
     assert_eq!(unchanged["cards"], json!([]));
     assert_eq!(ids(&unchanged).len(), 3);
 
-    for (server, card, expected) in [
-        (&closed, &large, (503, "cards_not_open")),
-        (&open, &hidden, (404, "card_not_found")),
+    let expires_at = async || {
+        let read = sqlx::query_scalar("SELECT expires_at FROM mobile_devices");
+        let expires_at: chrono::DateTime<chrono::Utc> = read.fetch_one(&rig.pool).await.unwrap();
+        expires_at
+    };
+    rig.sql(
+        "UPDATE mobile_devices SET renewed_at = NOW() - INTERVAL '25 hours',
+             expires_at = NOW() + INTERVAL '10 days'",
+    )
+    .await;
+    let due = expires_at().await;
+    for (server, card, expected, renews) in [
+        (&closed, &large, (503, "cards_not_open"), false),
+        (&open, &hidden, (404, "card_not_found"), true),
     ] {
         let reply = phone.press(server, card, (0, "yes")).await;
         assert_eq!(refused(&reply), expected);
         assert_eq!(rig.pending(card).await, (0, "idle".into(), Value::Null));
+        assert_eq!(expires_at().await > due, renews, "{expected:?}");
     }
 
     let choice = json!({"channel_id": "42", "revision": 0, "component_id": "pick", "kind": "choice", "values": ["v29"]});

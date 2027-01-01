@@ -98,28 +98,41 @@ async fn new_phone(mobile: &Mobile, request: Request) -> AppResult<NewPhone> {
     })
 }
 
-pub(super) struct Phone<const LIMIT: usize = BODY_LIMIT> {
+pub(super) struct Phone {
     pool: PgPool,
     owner: u64,
     device: MobileDevice,
     body: Bytes,
 }
 
-impl<const LIMIT: usize> FromRequest<Mobile> for Phone<LIMIT> {
-    type Rejection = Response;
-
-    async fn from_request(request: Request, mobile: &Mobile) -> Result<Self, Response> {
+impl Phone {
+    async fn admitted(mobile: &Mobile, request: Request, limit: usize) -> Result<Self, Response> {
         let (parts, body) = request.into_parts();
-        let signed = Signature::read(mobile.origin(), &parts, body, LIMIT).await;
+        let signed = Signature::read(mobile.origin(), &parts, body, limit).await;
         let signed = signed.map_err(IntoResponse::into_response)?;
         let (pool, owner) = mobile.owned().map_err(IntoResponse::into_response)?;
-        let device = signed.device(&pool, owner).await?;
+        let device = signed.admitted(&pool, owner).await?;
         Ok(Self {
             pool,
             owner,
             device,
             body: signed.body,
         })
+    }
+
+    async fn renewed(mut self) -> Result<Self, Response> {
+        let device = mobile_devices::renewed(&self.pool, self.device).await;
+        self.device = device.map_err(|error| database_unavailable(error).into_response())?;
+        Ok(self)
+    }
+}
+
+impl FromRequest<Mobile> for Phone {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, mobile: &Mobile) -> Result<Self, Response> {
+        let phone = Self::admitted(mobile, request, BODY_LIMIT).await?;
+        phone.renewed().await
     }
 }
 
