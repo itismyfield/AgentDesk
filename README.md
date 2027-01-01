@@ -48,6 +48,10 @@ Give a routine a schedule, an agent, and a script that supplies the request. At
 the set time the request goes to the agent’s channel, and the agent replies
 there.
 
+<img src="docs/assets/routine-narrow.gif" width="320" alt="A person creates a Water break routine for 6:17 AM on the Routines page. At 6:17 the agent’s conversation shows a folded Scheduled line, then the agent’s reply to take a break and drink a glass of water.">
+
+*The web dashboard, opened in a phone-width browser window. Waiting time is shortened.*
+
 ### Check what ran
 
 The dashboard keeps each routine’s run history: when it ran, whether it
