@@ -46,6 +46,7 @@ pub use validation::{
     BotChannelRoutingGuardFailure, bot_settings_allow_channel, channel_supports_provider,
     has_configured_channel_binding, receives, resolve_dispatch_profile, single_channel,
     validate_bot_channel_routing, validate_bot_channel_routing_with_provider_channel,
+    validate_shared_channel_routing,
 };
 pub use validation::{direct_role_binding, resolve_role_binding};
 pub use write::save_bot_settings;

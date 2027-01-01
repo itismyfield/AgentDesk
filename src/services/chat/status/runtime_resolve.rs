@@ -95,9 +95,6 @@ async fn find_direct_channel_shared(
 ) -> Result<Option<(Arc<SharedData>, bool)>, String> {
     use crate::services::chat::{provider_handles_channel, settings as routing};
     let provider_name = owner_provider.as_str();
-    let parent = ChannelId::new(crate::services::tui_o::cutover::writer_policy_channel(
-        channel_id.get(),
-    ));
     let mut matches = Vec::new();
     let mut probes = Vec::new();
     for shared in shared_candidates {
@@ -110,16 +107,29 @@ async fn find_direct_channel_shared(
     }
     let explicit = !matches.is_empty();
     if !explicit {
+        let known = crate::services::tui_o::cutover::writer_policy_channel(channel_id.get());
+        let pool = shared_candidates.iter().find_map(|s| s.pg_pool.as_ref());
+        let (parent, current) = match pool {
+            Some(pool) => {
+                crate::db::agents::shared_channel_providers(pool, channel_id.get(), known)
+                    .await
+                    .map_err(|error| {
+                        runtime_error(format!("read channel {channel_id} AI: {error}"))
+                    })?
+            }
+            None => (known, Vec::new()),
+        };
+        let parent = ChannelId::new(parent);
         let name = crate::services::channel_roles::config_projection::channel_name(parent.get());
         let bound = routing::direct_role_binding(parent, name.as_deref()).is_some();
         for (shared, s) in probes {
             let admitted = if bound || s.allowed_channel_ids.contains(&parent.get()) {
-                routing::validate_bot_channel_routing(
+                routing::validate_shared_channel_routing(
                     &s,
                     owner_provider,
                     parent,
                     name.as_deref(),
-                    false,
+                    &current,
                 )
                 .is_ok()
             } else if let Some(ctx) = shared.gateway_io() {
@@ -363,6 +373,64 @@ mod direct_channel_candidate_tests {
                     .is_err()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn worker_answers_with_the_shared_ai_when_its_own_config_lists_the_old_one_pg() {
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+        use std::sync::Arc;
+        const PARENT: u64 = 11_360_001;
+        const THREAD: u64 = 11_360_002;
+        let config = |provider: &str| -> crate::config::Config {
+            serde_yaml::from_str(&format!(
+                "agents:\n  - {{id: moved, name: Moved, provider: {provider}, channels: {{{provider}: {{id: '{PARENT}'}}}}}}\n"
+            ))
+            .unwrap()
+        };
+        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _live = crate::config_live_reload::test_live_guard(lock);
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root.path(),
+        );
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        crate::services::settings::startup::sync_agents_from_config_pg(
+            &pool,
+            &config("codex").agents,
+        )
+        .await
+        .unwrap();
+        crate::db::agents::resolve_channel_ai(&pool, THREAD, PARENT, &Codex, None, Some(7))
+            .await
+            .unwrap();
+        crate::config_live_reload::install(config("claude"));
+
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let mut resolved = Vec::new();
+        for provider in [Claude, Codex] {
+            let mut worker = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            let data = Arc::get_mut(&mut worker).unwrap();
+            data.provider = provider.clone();
+            data.health_registry = Arc::downgrade(&registry);
+            worker.settings.write().await.allowed_channel_ids = vec![PARENT];
+            worker
+                .http
+                .cached_bot_token
+                .set("worker-test-token".into())
+                .unwrap();
+            registry
+                .register(provider.as_str().into(), worker.clone())
+                .await;
+            let runtime =
+                super::resolve_intake_worker_runtime(&worker, ChannelId::new(THREAD)).await;
+            resolved.push(runtime.is_ok_and(|runtime| Arc::ptr_eq(&runtime.shared, &worker)));
+        }
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(resolved, [false, true], "claude refused, codex accepted");
     }
 
     #[tokio::test]
