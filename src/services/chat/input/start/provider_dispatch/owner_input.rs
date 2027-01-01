@@ -1158,7 +1158,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
             .await
             .map_err(|_| Failure::before_key("recorded settlement unavailable"))?;
     }
-    let input = match acp_input::imessage_claim(&shared, channel, &front.1).await {
+    let input = match acp_input::imessage_claim(&shared, channel, &front.1, kept.as_ref()).await {
         Ok(input) => input,
         Err(error) => return owner.reject_input(channel, error, answer).await,
     };
