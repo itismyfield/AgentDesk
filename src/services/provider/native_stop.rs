@@ -19,11 +19,6 @@ impl FirstKeyGate {
     pub fn arm(&self) {
         let _ = self.gate(UNGATED, NO_KEY_YET);
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn write_for_test(&self) -> bool {
-        self.write()
-    }
-
     pub(crate) fn write(&self) -> bool {
         self.gate(NO_KEY_YET, MAY_HAVE_WRITTEN)
             .is_none_or(|current| current != STOPPED_BEFORE_KEY)

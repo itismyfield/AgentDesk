@@ -12,7 +12,6 @@ pub enum Held {
     NoGateway,
     HomeUnknown,
     HomeConflict,
-    StorageUnknown,
     InvalidPair,
     AvailabilityUnknown,
     NeitherAvailable,

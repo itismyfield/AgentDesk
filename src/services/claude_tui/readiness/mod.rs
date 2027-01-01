@@ -935,8 +935,5 @@ pub fn note_hook(
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use source::CLEAR_AFTER_PUBLICATION;
-
 #[cfg(unix)]
 pub(crate) use source::clear_wakeable;
