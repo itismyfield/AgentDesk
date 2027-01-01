@@ -692,6 +692,14 @@ async fn codex_private_image_stays_off_the_channel_through_variables_and_waits()
     let (hidden, copy) = (private.join("shot.jpg"), public.join("shot.jpg"));
     std::fs::write(&hidden, b"\xff\xd8\xff").unwrap();
     std::fs::copy(&hidden, &copy).unwrap();
+    #[cfg(unix)]
+    let opened = {
+        let link = public.join("link.jpg");
+        std::os::unix::fs::symlink(&hidden, &link).unwrap();
+        link
+    };
+    #[cfg(not(unix))]
+    let opened = hidden.clone();
     let harness = Harness::new();
     harness.gate.acquired();
     let source = SourceId {
@@ -736,7 +744,7 @@ async fn codex_private_image_stays_off_the_channel_through_variables_and_waits()
     let mut offset = 0;
     let rows = [
         json!({"type":"turn_context","payload":{"cwd":public}}),
-        exec("variable", by_variable(&hidden)),
+        exec("variable", by_variable(&opened)),
         output(script_end, "variable", done, Some(JPEG)),
         exec("slow", literal(&hidden)),
         output(script_end, "slow", slow, None),
@@ -744,7 +752,7 @@ async fn codex_private_image_stays_off_the_channel_through_variables_and_waits()
         output(wait_end, "slow-first", slow, None),
         wait("slow-last", "7"),
         output(wait_end, "slow-last", done, Some(JPEG)),
-        exec("public", by_variable(&copy)),
+        exec("public", literal(&copy)),
         output(script_end, "public", done, Some(PNG)),
         exec("plain", literal(&copy)),
         output(script_end, "plain", plain, None),
