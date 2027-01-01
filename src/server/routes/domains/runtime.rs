@@ -245,6 +245,7 @@ pub(crate) fn project_runs(state: AppState) -> ApiRouter {
         .route("/project-runs", get(projects::runs::list))
         .route("/project-runs/{run}", get(projects::runs::get))
         .route("/project-runs/{run}/receipt", get(projects::runs::receipt))
+        .route("/project-worktree-dir", get(projects::worktree_dir))
         .route("/project-runs/{run}/result", post(projects::runs::submit))
         .route(
             "/project-runs/session/resource",
