@@ -510,9 +510,38 @@ impl TurnOutput {
         Cow::Owned(text)
     }
 
+    pub fn activity_text(&self, ordinal: usize, level: Level) -> Option<String> {
+        let (offset, item) = self.activity.get(ordinal)?;
+        match item {
+            Activity::Thought(text) => {
+                let mut block = text.clone();
+                for (next, (at, item)) in self.activity.iter().enumerate().skip(ordinal + 1) {
+                    let Activity::Thought(chunk) = item else {
+                        break;
+                    };
+                    if at != offset || self.thought_starts.contains(&next) {
+                        break;
+                    }
+                    block.push_str(chunk);
+                }
+                render_activity_thought(&block, self.dialect.streams())
+                    .into_iter()
+                    .next()
+            }
+            Activity::Message => None,
+            Activity::Plan => Some(self.plan.clone()),
+            Activity::Tool(id) => {
+                let tool = self.tools.get(id).filter(|tool| tool.visible())?;
+                let mut cards = ActivityTools::new(self.dialect == Dialect::Claude, level);
+                tool.card(&mut cards, self.dialect, id);
+                Some(cards.render(true))
+            }
+        }
+    }
+
     pub fn render_with_speech(
         &self,
-        finished: bool,
+        (finished, cut): (bool, usize),
         posted: &BTreeSet<usize>,
         display: impl Fn(usize) -> (Level, bool),
         join: impl Fn(usize, usize, bool) -> bool,
@@ -549,7 +578,10 @@ impl TurnOutput {
                     while let Some((next, (next_offset, Activity::Thought(chunk)))) =
                         activity.peek()
                     {
-                        if next_offset != body_offset || self.thought_starts.contains(next) {
+                        if next_offset != body_offset
+                            || *next == cut
+                            || self.thought_starts.contains(next)
+                        {
                             break;
                         }
                         block.push_str(chunk);
@@ -911,6 +943,8 @@ enum Phase {
     AfterStop,
 }
 
+pub const COMPLETION_ORDINAL: usize = 1 << 31;
+
 #[derive(Debug)]
 struct Completion {
     id: String,
@@ -922,7 +956,6 @@ struct Completion {
 impl TurnOutput {
     pub fn completion_cards(&self) -> impl DoubleEndedIterator<Item = (usize, RenderedActivity)> {
         use crate::services::tui_task_card as card;
-        const COMPLETION_ORDINAL: usize = 1 << 31;
 
         self.completions.iter().enumerate().map(|(index, done)| {
             let summary = format!(
