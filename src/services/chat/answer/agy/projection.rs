@@ -554,6 +554,16 @@ impl Projection for AgyProjection {
             }
         }
         tx.commit().await.map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        if events.is_none()
+            && let Some((ended, _)) = &completed
+        {
+            use crate::services::chat::finish::live_turn::notify;
+            use crate::services::chat::finish::terminal_handler::writer_completion::live_agent;
+            let (name, key) = (ended.channel_name.as_deref(), ended.session_key.as_deref());
+            let agent = live_agent(Some(pool), channel, name, key).await;
+            notify(pool, channel, ("deleted", &turn, agent.as_deref())).await;
+        }
         crate::db::agents::visible(
             pool,
             channel,
@@ -602,7 +612,6 @@ impl Projection for AgyProjection {
                 measure_completion(&self.0, &ended, tokens, measured);
             }
         }
-        self.progressed(channel);
         settled
     }
 

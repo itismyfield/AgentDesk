@@ -399,34 +399,17 @@ async fn announce(shared: &Arc<SharedData>, channel: u64) {
     let Ok(turns) = tokio::task::spawn_blocking(read).await else {
         return;
     };
-    let recorded = shared.recorded_live(channel, None).await.ok().flatten();
     let mut before = std::mem::take(&mut state(&mut lock(&LIVE), shared, channel).announced);
-    let mut notices = Vec::new();
+    let recorded = shared.recorded_live(channel, None).await.ok().flatten();
+    let mut notices: Vec<_> = (recorded.into_iter())
+        .map(|live| ("updated", live.turn.turn_id, live.turn.agent_id))
+        .collect();
     let mut announced = Vec::new();
-    let mut note = |revision: Option<u64>, turn_id: &str, agent_id: &Option<String>| {
-        let known = (before.iter().position(|b| b.turn_id == turn_id))
+    for (revision, turn, answer) in turns {
+        let known = (before.iter().position(|b| b.turn_id == turn.turn_id))
             .map(|index| before.swap_remove(index).revision);
         let revision = revision.or(known).unwrap_or(0);
-        let grew = known != Some(revision);
-        if grew {
-            let op = known.map_or("created", |_| "updated");
-            notices.push((op, turn_id.to_owned(), agent_id.clone()));
-        }
-        announced.push(Announced {
-            turn_id: turn_id.to_owned(),
-            agent_id: agent_id.clone(),
-            revision,
-        });
-        grew
-    };
-    if let Some(live) = &recorded {
-        note(Some(live.revision), &live.turn.turn_id, &live.turn.agent_id);
-    }
-    for (revision, turn, answer) in turns {
-        if (recorded.as_ref()).is_some_and(|live| live.turn.turn_id == turn.turn_id) {
-            continue;
-        }
-        if note(revision, &turn.turn_id, &turn.agent_id) {
+        if known != Some(revision) {
             if let (Some(pool), Some((answer, typed))) = (shared.pg_pool.as_ref(), answer) {
                 let ctx = &turn.turn;
                 crate::services::agents::delegation::observe_request_stage(
@@ -446,7 +429,14 @@ async fn announce(shared: &Arc<SharedData>, channel: u64) {
                 )
                 .await;
             }
+            let op = known.map_or("created", |_| "updated");
+            notices.push((op, turn.turn_id.clone(), turn.agent_id.clone()));
         }
+        announced.push(Announced {
+            turn_id: turn.turn_id,
+            agent_id: turn.agent_id,
+            revision,
+        });
     }
     notices.extend((before.into_iter()).map(|turn| ("deleted", turn.turn_id, turn.agent_id)));
     state(&mut lock(&LIVE), shared, channel).announced = announced;
@@ -454,18 +444,23 @@ async fn announce(shared: &Arc<SharedData>, channel: u64) {
         return;
     };
     for (op, turn_id, agent_id) in notices {
-        let sent = sqlx::query(NOTIFY)
-            .bind(turn_id)
-            .bind(op)
-            .bind(agent_id)
-            .bind(channel.to_string())
-            .bind(op != "deleted")
-            .execute(pool)
-            .instrument(path("live_turn.notice"))
-            .await;
-        if let Err(error) = sent {
-            tracing::warn!(channel_id = channel, %error, "running turn change not announced");
-        }
+        notify(pool, channel, (op, &turn_id, agent_id.as_deref())).await;
+    }
+}
+
+pub async fn notify(pool: &sqlx::PgPool, channel: u64, notice: (&str, &str, Option<&str>)) {
+    let (op, turn_id, agent_id) = notice;
+    let sent = sqlx::query(NOTIFY)
+        .bind(turn_id)
+        .bind(op)
+        .bind(agent_id)
+        .bind(channel.to_string())
+        .bind(op != "deleted")
+        .execute(pool)
+        .instrument(path("live_turn.notice"))
+        .await;
+    if let Err(error) = sent {
+        tracing::warn!(channel_id = channel, %error, "running turn change not announced");
     }
 }
 

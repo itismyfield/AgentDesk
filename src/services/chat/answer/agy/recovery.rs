@@ -671,10 +671,6 @@ async fn deliver_resumed(
     progressed: impl Fn(),
 ) -> Result<(), Error> {
     while let Some(first) = steps.recv().await {
-        if matches!(first, ResumedStep::Seen) {
-            progressed();
-            continue;
-        }
         let mut next = Some(first);
         while let Some(step) = next {
             match step {

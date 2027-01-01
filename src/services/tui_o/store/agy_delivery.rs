@@ -1090,12 +1090,14 @@ pub fn active(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
     }
     Ok(all)
 }
+pub type OpenTranscript = (TranscriptSource, Vec<String>);
+
 pub fn open_transcript(
     root: &Path,
     provider: &str,
     key: TurnKey,
     execution: Uuid,
-) -> Result<Option<(TranscriptSource, Vec<String>)>, StoreError> {
+) -> Result<Option<OpenTranscript>, StoreError> {
     let Some(dir) = scoped(root, key.destination.get(), provider, false)? else {
         return Ok(None);
     };

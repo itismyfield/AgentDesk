@@ -1055,8 +1055,10 @@ fn a_running_delegation_reads_as_started_before_its_turn_ends_pg() {
         std::fs::write(&hold, "silence").unwrap();
         let request = rig.request("runs-silently");
         let placement = rig.prepare(&request).await.unwrap();
+        let turn = crate::db::turns::discord_turn_id(rig.channel, rig.channel + 11);
         let mut shared = rig.shared();
         Arc::get_mut(&mut shared).unwrap().receiver_gate = rig.gate.clone();
+        crate::services::chat::finish::native_prepare::fixtures::activate(&shared, &rig.root);
         let projection = AgyProjection(shared);
         let mut notices = sqlx::postgres::PgListener::connect_with(&pool)
             .await
@@ -1066,15 +1068,71 @@ fn a_running_delegation_reads_as_started_before_its_turn_ends_pg() {
             while stage().await != "read" {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            let turn = crate::db::turns::discord_turn_id(rig.channel, rig.channel + 11);
             assert_eq!(running_notice(&mut notices).await, turn);
         };
+        let mut run =
+            Box::pin(rig.produce_with(&request, placement, rig.channel + 11, &projection));
         tokio::select! {
-            ended = rig.produce_with(&request, placement, rig.channel + 11, &projection) => panic!("{ended:?}"),
+            ended = &mut run => panic!("{ended:?}"),
             seen = tokio::time::timeout(Duration::from_secs(20), started) =>
                 seen.expect("the running delegation did not advance"),
         }
         std::fs::remove_file(hold).unwrap();
+        let plan = run.await.unwrap();
+        projection.progressed(rig.channel);
+        let early = tokio::time::timeout(Duration::from_millis(2500), ended_notice(&mut notices));
+        assert!(early.await.is_err(), "the turn ended before it was stored");
+        let (wire, root) = (&rig.wire, rig.root.as_path());
+        let finished = finish_recorded(
+            root,
+            &rig.gate,
+            rig.epoch,
+            &plan,
+            wire,
+            &Delivery,
+            &projection,
+        );
+        assert!(finished.await.unwrap());
+        assert_eq!(
+            await_within(ended_notice(&mut notices), WAIT_CAP).await,
+            turn
+        );
+        let stored: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM session_transcripts WHERE turn_id = $1")
+                .bind(&turn)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, 1);
+        let stopped = TranscriptSource {
+            person_wrote: true,
+            resumed: Vec::new(),
+            typing_bot: None,
+            session_key: rig.session_key(),
+            logical_channel: rig.channel,
+            channel_name: None,
+            dispatch_id: None,
+            user_text: "stopped before an answer".into(),
+            default_usage_profile: true,
+            usage_profile_id: None,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            channel_context: true,
+            prompt_context: None,
+        };
+        let confirmed = projection.confirm_delivery(
+            turn_lease(rig.channel, rig.channel + 12),
+            (Uuid::new_v4(), &[], Some(&stopped)),
+            crate::db::turns::TerminalOutcome::Cancelled,
+            None,
+            (&[], [1; 32]),
+            (None, Default::default()),
+        );
+        confirmed.await.unwrap();
+        let turn = crate::db::turns::discord_turn_id(rig.channel, rig.channel + 12);
+        assert_eq!(
+            await_within(ended_notice(&mut notices), WAIT_CAP).await,
+            turn
+        );
     });
 }
 
@@ -1151,14 +1209,23 @@ async fn kill_direct(record: &HostedExecution) {
     registry::wait_ended(record).await;
 }
 
-async fn running_notice(notices: &mut sqlx::postgres::PgListener) -> String {
+async fn turn_notice(notices: &mut sqlx::postgres::PgListener, running: bool) -> String {
     loop {
-        let notice = await_within(notices.recv(), WAIT_CAP).await.unwrap();
+        let notice = notices.recv().await.unwrap();
         let notice: serde_json::Value = serde_json::from_str(notice.payload()).unwrap();
-        if notice["topic"] == "turn" && notice["hint"]["running"] == true {
+        let hint = &notice["hint"];
+        if notice["topic"] == "turn" && hint["running"] == running && hint["tool"].is_null() {
             return notice["id"].as_str().unwrap().to_owned();
         }
     }
+}
+
+async fn running_notice(notices: &mut sqlx::postgres::PgListener) -> String {
+    await_within(turn_notice(notices, true), WAIT_CAP).await
+}
+
+async fn ended_notice(notices: &mut sqlx::postgres::PgListener) -> String {
+    turn_notice(notices, false).await
 }
 
 async fn restart_while_answering(rig: &mut Rig, hold: PathBuf) {
