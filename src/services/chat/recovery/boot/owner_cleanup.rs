@@ -3,6 +3,7 @@ use super::owner_execution::Settled;
 #[cfg(any(test, feature = "test-support"))]
 use super::*;
 use crate::logging::pg_census;
+use crate::services::chat::actions::control::InputReadiness;
 use crate::services::chat::pg_wakeup::{self, Topic};
 use crate::services::claude_tui::hook_relay::failure_sweep;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup;
@@ -11,7 +12,7 @@ use std::sync::Mutex;
 use tokio::time::{self, Instant};
 use tracing::Instrument as _;
 
-async fn idle_inputs(
+pub(super) async fn idle_inputs(
     registry: &status::HealthRegistry,
     channels: std::collections::BTreeSet<u64>,
 ) -> Option<Vec<tokio::sync::OwnedRwLockWriteGuard<()>>> {
@@ -24,12 +25,14 @@ async fn idle_inputs(
             if locked.insert(Arc::as_ptr(&gate) as usize) {
                 gates.push(gate.try_write_owned().ok()?);
             }
-            if entry
-                .shared
-                .observed_mailbox(ChannelId::new(id))
-                .await
-                .ok()?
-                .is_some_and(|mailbox| mailbox.cancel_token.is_some() || mailbox.holds_input())
+            let channel = ChannelId::new(id);
+            if let Some(mailbox) = entry.shared.observed_mailbox(channel).await.ok()?
+                && (mailbox.cancel_token.is_some()
+                    || mailbox.holds_input()
+                        && !matches!(
+                            entry.shared.input_readiness(channel, false).await,
+                            InputReadiness::Switching
+                        ))
             {
                 return None;
             }
