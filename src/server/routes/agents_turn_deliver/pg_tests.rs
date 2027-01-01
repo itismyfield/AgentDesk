@@ -658,6 +658,14 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     host.shared.settings.write().await.allowed_channel_ids = vec![other];
     let denied = post(&app, &uri, &request.to_string()).await;
     assert_eq!(denied.0, StatusCode::FORBIDDEN, "{}", denied.1);
+    crate::db::agents::channel_ai(&host.pool, thread.get(), parent.get(), &provider, None)
+        .await
+        .unwrap();
+    for listed in [other, thread.get()] {
+        host.shared.settings.write().await.allowed_channel_ids = vec![listed];
+        let saved = post(&app, &uri, &request.to_string()).await;
+        assert_eq!(saved.0, StatusCode::FORBIDDEN, "{listed}: {}", saved.1);
+    }
     host.shared.settings.write().await.allowed_channel_ids = vec![parent.get()];
     host.shared
         .restart
