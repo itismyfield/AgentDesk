@@ -138,16 +138,64 @@ pub struct Asked {
     pub node: String,
     pub provider: String,
     pub at: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    pub new: bool,
+    #[serde(default)]
+    pub order: u64,
+    #[serde(default)]
+    pub changed: bool,
+}
+
+fn read_asked(value: &str) -> Option<Asked> {
+    let mut value: serde_json::Value = serde_json::from_str(value).ok()?;
+    serde_json::from_value(value.get_mut("asked")?.take()).ok()
 }
 
 pub async fn asked_moves(pool: &PgPool) -> Result<HashMap<u64, Asked>, String> {
-    let read = |(channel, value): (u64, String)| {
-        let mut value: serde_json::Value = serde_json::from_str(&value).ok()?;
-        let asked = value.get_mut("asked")?.take();
-        Some((channel, serde_json::from_value(asked).ok()?))
-    };
+    let read = |(channel, value): (u64, String)| Some((channel, read_asked(&value)?));
     let saved = by_channel(pool, MOVE).await?.into_iter();
     Ok(saved.filter_map(read).collect())
+}
+
+pub async fn end_asked_move(pool: &PgPool, channel: u64, asked: &Asked) -> Result<(), String> {
+    let id = channel.to_string();
+    let setting = Setting(MOVE, &id);
+    match setting.read(pool).await.map_err(text)? {
+        Some(saved) if read_asked(&saved).as_ref() == Some(asked) => {
+            let ended = setting.delete_value(pool, &saved).await;
+            ended.map(drop).map_err(text)
+        }
+        _ => Ok(()),
+    }
+}
+
+pub async fn choose_next(
+    pool: &PgPool,
+    channel: u64,
+    order: u64,
+    (mode, new): (Mode, bool),
+) -> Result<(), String> {
+    let id = channel.to_string();
+    let setting = Setting(MOVE, &id);
+    let mut tx = pool.begin().await.map_err(text)?;
+    let Some(saved) = setting.lock_preference(&mut tx).await.map_err(text)? else {
+        return Ok(());
+    };
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&saved).map_err(|error| error.to_string())?;
+    if !saved["asked"].is_object()
+        || !saved["mode"].is_string()
+        || saved["asked"]["order"].as_u64() > Some(order)
+    {
+        return Ok(());
+    }
+    saved["mode"] = serde_json::json!(mode);
+    saved["asked"]["order"] = order.into();
+    saved["asked"]["changed"] = true.into();
+    saved["asked"]["new"] = new.into();
+    let value = saved.to_string();
+    setting.put(&mut *tx, &value, false).await.map_err(text)?;
+    tx.commit().await.map_err(text)
 }
 
 pub async fn clear_move_field(pool: &PgPool, channel: u64, field: &str) -> Result<(), String> {
