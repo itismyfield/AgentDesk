@@ -96,6 +96,10 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
                 "POST",
                 "/project-runs/00000000-0000-0000-0000-000000000000/result",
             ),
+            (
+                "POST",
+                "/project-runs/00000000-0000-0000-0000-000000000000/resource",
+            ),
             ("POST", "/projects/code/items/fix/ask"),
         ] {
             assert_eq!(
