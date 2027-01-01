@@ -556,6 +556,43 @@ fn a_model_that_handed_its_work_over_at_its_limit_never_reviews_the_result() {
 }
 
 #[test]
+fn only_returns_count_toward_the_third_implementation() {
+    let (_, workspace, text) = FLOWS[0];
+    let mut source = yaml(text);
+    let mut stages = source["stages"].as_array_mut().unwrap().iter_mut();
+    let review = stages.find(|stage| stage["id"] == "review").unwrap();
+    review["on_fail"] = json!({"default": "implement", "design": "design"});
+    let mut flow = Flow::of(source, workspace, 0);
+    flow.case.level = Some("high".into());
+    let mut flow = until(flow, "implement");
+    let returned = |flow: &Flow| flow.run(flow.only("implement")).evidence["returned"].clone();
+    let again = |flow: &mut Flow| {
+        withdraw(flow, "implement");
+        flow.case.now += Duration::minutes(10);
+        flow.plan();
+        returned(flow)
+    };
+    assert!(again(&mut flow).is_null());
+    flow.pass("implement");
+    flow.miss("precheck", "default", &[]);
+    assert!(returned(&flow).is_null() && again(&mut flow).is_null());
+    for place in ["implement", "precheck", "pre_devverify", "review"] {
+        flow.pass(place);
+    }
+    flow.miss("review", "design", &[]);
+    let mut flow = until(flow, "implement");
+    let third = returned(&flow);
+    assert_eq!(
+        (&third["round"], &third["reason"]),
+        (&json!(3), &json!("틀렸다"))
+    );
+    assert_eq!(again(&mut flow), third);
+    flow.pass("implement");
+    flow.miss("precheck", "default", &[]);
+    assert!(returned(&flow).is_null());
+}
+
+#[test]
 fn a_run_asked_to_stop_is_looked_at_again_within_a_minute() {
     let mut flow = until(Flow::new("code", 0), "deploy");
     let deploy = flow.only("deploy");

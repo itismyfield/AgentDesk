@@ -7,6 +7,7 @@ pub mod events;
 pub mod items;
 pub mod moving;
 pub mod notices;
+mod opened;
 pub(crate) mod phases;
 pub mod pipelines;
 mod repeats;
@@ -32,7 +33,6 @@ pub use error::{Cause, ProjectError, conflict, invalid, missing};
 use events::{Place, record};
 
 use crate::domain::pipeline::{ProjectInput, ProjectStatus, StopMode};
-use pipelines::Expanded;
 
 pub type Workspaces = BTreeMap<String, WorkspaceConfig>;
 
@@ -428,6 +428,52 @@ async fn write_transition(conn: &mut PgConnection, project: &Project) -> Result<
     write(conn, project).await?;
     clock.sync(conn).await?;
     Ok(())
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineShared"))]
+pub struct Shared {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    pub project: Option<String>,
+    pub revision: i64,
+    pub bind: BTreeMap<String, String>,
+    pub stages: Vec<SharedStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    pub newer: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineSharedStage"))]
+pub struct SharedStage {
+    pub source: String,
+    pub id: String,
+    pub source_digest: String,
+    pub digest: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Expanded {
+    pub definition: Value,
+    pub uses: Vec<Shared>,
+    asked: bool,
+}
+
+impl Expanded {
+    pub fn plain(definition: Value) -> Self {
+        Self {
+            definition,
+            ..Self::default()
+        }
+    }
+
+    fn stored(&self) -> Option<Json<&Vec<Shared>>> {
+        (!self.uses.is_empty()).then_some(Json(&self.uses))
+    }
 }
 
 async fn revise(

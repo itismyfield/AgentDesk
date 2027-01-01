@@ -1205,14 +1205,19 @@ esac
             );
             assert!(body.get("title").is_none());
         }
-        let close = "agentdesk screen-handoff --agent writer --close http://127.0.0.1/handoff/link";
-        assert_cli_success(invoke(&base, close));
-        let request = requests.try_recv().unwrap();
-        assert_eq!(request["path"], "/api/handoffs/close");
-        assert_eq!(
-            request["body"],
-            serde_json::json!({"agent_id":"writer","id":"link"})
-        );
+        for (close, id) in [
+            ("http://127.0.0.1/handoff/link", "link"),
+            ("-link", "-link"),
+        ] {
+            let close = format!("agentdesk screen-handoff --agent writer --close {close}");
+            assert_cli_success(invoke(&base, &close));
+            let request = requests.try_recv().unwrap();
+            assert_eq!(request["path"], "/api/handoffs/close");
+            assert_eq!(
+                request["body"],
+                serde_json::json!({"agent_id":"writer","id":id})
+            );
+        }
     }
 
     #[test]

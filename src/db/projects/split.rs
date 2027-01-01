@@ -1,15 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::types::Json;
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
 use super::error::{Cause, ProjectError, Result};
 use super::events::record;
-use super::items::Item;
-use super::runs::{NO_SEAT, Open, open};
+use super::items::{Child, Item, children};
+use super::opened::{NO_SEAT, Open, open};
 use super::{Workspaces, invalid, items, named};
 use crate::domain::pipeline::{
     Action, Criterion, ITEMS, ItemInput, ItemStatus, Kind, OutputKind, Run, Spec,
@@ -24,47 +22,6 @@ const SERVER_FILLS: [&str; 6] = [
     "skip",
     "roi",
 ];
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemChild"))]
-pub struct Child {
-    pub id: String,
-    pub title: String,
-    pub status: ItemStatus,
-    pub board_stage: String,
-    pub depends_on: Vec<String>,
-    #[serde(skip_serializing)]
-    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
-    pub(super) acceptance: Vec<Criterion>,
-    #[serde(skip_serializing)]
-    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
-    pub(super) released: bool,
-}
-
-pub(super) async fn children(
-    conn: &mut PgConnection,
-    project: &str,
-    ids: &BTreeSet<&str>,
-) -> Result<Vec<Child>> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows: Vec<Json<Child>> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id', c.id, 'title', c.title, 'status', c.status,
-             'board_stage', c.board_stage, 'released', c.released_at IS NOT NULL,
-             'acceptance', COALESCE(c.pinned_spec->'acceptance', c.acceptance),
-             'depends_on', COALESCE((SELECT jsonb_agg(d.id ORDER BY d.id)
-                 FROM project_item_deps e JOIN project_items d ON d.uid = e.depends_on_uid
-                 WHERE e.item_uid = c.uid), '[]'))
-         FROM project_items c WHERE c.project_id = $1 AND c.id = ANY($2) ORDER BY c.item_seq",
-    )
-    .bind(project)
-    .bind(Vec::from_iter(ids))
-    .fetch_all(conn)
-    .await?;
-    Ok(rows.into_iter().map(|row| row.0).collect())
-}
 
 pub(super) fn lists(report: &Value) -> bool {
     !report["outputs"][ITEMS].is_null()
@@ -87,7 +44,13 @@ where
         return Ok(());
     }
     let written = &report["outputs"][ITEMS];
-    let wanted = wanted_files(written);
+    let live = live(open).map(|child| {
+        let needs = child.depends_on.iter().map(|id| place(&open.item.id, id));
+        json!({"id": place(&open.item.id, &child.id), "depends_on": Vec::from_iter(needs),
+               "input": {"new_files": child.new_files}})
+    });
+    let live = Vec::from_iter(live);
+    let wanted = wanted_files(written, &live);
     let repo = open.item.repo.as_ref().or(open.project.repo.as_ref());
     let missing = match repo.filter(|_| !wanted.is_empty()) {
         Some(repo) => {
@@ -286,11 +249,15 @@ pub(super) async fn again(
         let gone = listed(&gone);
         reason.push(format!("취소한 일감(같은 id로 넣으면 다시 열림): {gone}"));
     }
-    open.case.redo(&stage, "", &reason.join("\n"))?;
-    Ok(())
+    open.redo(&stage, "", &reason.join("\n"))
 }
 
-fn wanted_files(written: &Value) -> Vec<(&str, &str)> {
+fn live(open: &Open) -> impl Iterator<Item = &Child> {
+    let live = |child: &&Child| child.status != ItemStatus::Cancelled;
+    open.linked().filter(live)
+}
+
+fn wanted_files<'a>(written: &'a Value, live: &'a [Value]) -> Vec<(&'a str, &'a str)> {
     fn texts(value: &Value) -> Vec<&str> {
         let listed = value.as_array().into_iter().flatten();
         listed.filter_map(Value::as_str).collect()
@@ -306,7 +273,7 @@ fn wanted_files(written: &Value) -> Vec<(&str, &str)> {
                 made.extend(texts(&by["input"]["new_files"]));
                 let needs = texts(&by["depends_on"]);
                 let ahead = |by: &&Value| by["id"].as_str().is_some_and(|id| needs.contains(&id));
-                left.extend(listed.iter().filter(ahead));
+                left.extend(listed.iter().chain(live).filter(ahead));
             }
         }
         let id = item["id"].as_str().unwrap_or_default();
@@ -398,11 +365,18 @@ fn taken(id: &str) -> String {
     format!("{id} 일감이 이미 있어요. 다른 id를 쓰세요.")
 }
 
-fn graph(inputs: &[ItemInput]) -> Result<()> {
-    let edges = inputs
+fn graph(parent: &str, inputs: &[ItemInput], live: &[&Child]) -> Result<()> {
+    let added = inputs.iter().map(|by| format!("{parent}-{}", by.id));
+    let known: BTreeSet<_> = live.iter().map(|by| by.id.clone()).chain(added).collect();
+    let kept = live.iter().map(|by| {
+        let needs = by.depends_on.iter().filter(|id| known.contains(*id));
+        let needs = needs.map(|id| place(parent, id).to_owned()).collect();
+        (place(parent, &by.id).to_owned(), needs)
+    });
+    let added = inputs
         .iter()
         .map(|by| (by.id.clone(), by.depends_on.clone()));
-    items::acyclic(&edges.collect())
+    items::acyclic(&kept.chain(added).collect())
 }
 
 fn covered(rules: &[Criterion], holders: &[(&str, &Criterion)], problems: &mut Vec<String>) {
@@ -470,8 +444,9 @@ async fn build(
             "일감은 2~10개로 나누세요. 나눌 필요가 없으면 []를 내세요. 지금은 {count}개예요."
         ));
     }
+    let live: Vec<_> = live(open).collect();
     if inputs.len() == count
-        && let Err(error) = graph(&inputs)
+        && let Err(error) = graph(parent, &inputs, &live)
     {
         problems.push(said(&error));
     }
@@ -489,10 +464,6 @@ async fn build(
             .await?;
     let known = stored.iter().filter(|id| !cancelled(id));
     problems.extend(known.map(|id| taken(place(parent, id))));
-    let live: Vec<&Child> = open
-        .linked()
-        .filter(|child| child.status != ItemStatus::Cancelled)
-        .collect();
     let held = live.iter().flat_map(|child| {
         let rules = child.acceptance.iter();
         let rules = rules.filter(|by| {
@@ -525,6 +496,14 @@ async fn build(
         problems.retain(|problem| seen.insert(problem.clone()));
         return Err(invalid("items_invalid", problems.join("\n")));
     }
+    sqlx::query(
+        "DELETE FROM project_item_deps e USING project_items c
+         WHERE c.project_id = $1 AND c.id = ANY($2) AND e.item_uid = c.uid",
+    )
+    .bind(&open.item.project_id)
+    .bind(&names)
+    .execute(&mut *conn)
+    .await?;
     let current = open.project.definition(conn).await?;
     let skip: Vec<_> = current
         .splitter()
@@ -534,7 +513,8 @@ async fn build(
     let mut left = inputs;
     let mut made = Vec::new();
     while !left.is_empty() {
-        let ready = |input: &ItemInput| input.depends_on.iter().all(|id| made.contains(&name(id)));
+        let here = |id: &String| made.contains(id) || live.iter().any(|by| by.id == *id);
+        let ready = |input: &ItemInput| input.depends_on.iter().all(|id| here(&name(id)));
         let (next, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(ready);
         if next.is_empty() {
             return Err(invalid("dependency_cycle", "앞선 일감이 서로를 기다려요."));

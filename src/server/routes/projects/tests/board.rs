@@ -2498,9 +2498,16 @@ async fn a_reopened_split_issue_is_designed_again_before_it_closes_pg() {
         "input": {"target_files": ["src/c.rs"], "repeat_reason": "첫 화면을 빠뜨렸다"}}]);
     site.split(fresh).await;
     assert_eq!(site.item("big").await["depends_on"], json!(["big-again"]));
+    let after = json!({"id": "after", "title": "재검증 다음 일", "priority": "1",
+        "depends_on": ["big"], "required_results": {"big": "다시 검증한 결과"},
+        "acceptance": [{"id": "done", "text": "확인한다"}]});
+    site.done("POST", "/projects/code/items", after).await;
+    assert_eq!(site.item("big").await["released_at"], Value::Null);
+    assert_eq!(site.item("after").await["status"], "waiting");
     assert_eq!(site.start("/projects/code/items/big", "close").await, None);
     site.build("big-again").await;
     site.finish("big", "close", ok(json!({"done": 2}))).await;
     assert_eq!(site.item("big").await["status"], "done");
+    assert_eq!(site.item("after").await["status"], "ready");
     site.close().await;
 }

@@ -71,6 +71,7 @@ pub(crate) struct Args {
     #[arg(
         long,
         value_name = "LINK_OR_CLOSE_ID",
+        allow_hyphen_values = true,
         help = "Close the handoff this agent opened when it is no longer needed. Does not resume the agent"
     )]
     close: Option<String>,

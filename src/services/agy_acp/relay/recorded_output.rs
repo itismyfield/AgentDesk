@@ -209,6 +209,7 @@ pub struct RecordedPrompt {
     pub parent_action: Option<String>,
     pub unconfirmed: bool,
     explicit_stop: Option<bool>,
+    cleared: bool,
     permission_denied: bool,
     pub(in crate::services::agy_acp::relay) permission_timeout: bool,
     pub context_lost: bool,
@@ -318,6 +319,7 @@ impl RecordedPrompt {
             parent_action: None,
             unconfirmed: false,
             explicit_stop: None,
+            cleared: false,
             permission_denied: false,
             permission_timeout: false,
             context_lost: false,
@@ -485,7 +487,7 @@ impl PromptReader {
                         && let Some((_, fold)) = &mut reader.active
                     {
                         fold.media = matches!(
-                            fold.foreground,
+                            fold.stopped(),
                             Some((_,RecordedTerminal::Stop(ref stop))) if stop.completed()
                         );
                     }
@@ -665,12 +667,20 @@ impl PromptReader {
             let ended = fold
                 .ended
                 .or((relay_ended && fold.listening()).then_some(end));
-            prompt.terminal = match (fold.foreground.clone(), ended) {
+            prompt.terminal = match (fold.stopped(), ended) {
                 (Some((seq, stop)), Some(ended)) => Some((seq.max(ended), stop)),
                 (terminal, None) if !fold.members.values().any(Steering::open) => terminal,
                 (None, Some(ended)) => Some((ended, RecordedTerminal::Exited)),
                 _ => None,
             };
+            if prompt.user_stopped() {
+                let early = !prompt.cleared;
+                let cancelled = |m: &&mut Steering| m.cancelled.is_some_and(|late| late || early);
+                for member in fold.members.values_mut().filter(cancelled) {
+                    member.result = Some(Steered::Joined);
+                    member.confirm(prompt, fold.session.turn.dialect);
+                }
+            }
             reader.ready = prompt.key == key
                 && match (&prompt.terminal, fold.written) {
                     _ if fold.unsent && !relay_ended => return Err(invalid(UNSENT)),
@@ -777,7 +787,7 @@ struct Fold {
     effects: bool,
     frozen: bool,
     cancelling: bool,
-    cancel: Option<(u64, u64, bool)>,
+    cancel: Option<(u64, u64, bool, bool)>,
     replies: Replies,
     pending: PermissionFrames,
 }
@@ -787,6 +797,19 @@ impl Fold {
         self.foreground = Some((end, RecordedTerminal::Stop(super::StopReason::EndTurn)));
         self.members.clear();
         self.frozen = true;
+    }
+
+    fn stopped(&self) -> Option<(u64, RecordedTerminal)> {
+        let (seq, stop) = self.foreground.clone()?;
+        let cancelled = matches!(stop, RecordedTerminal::Stop(_))
+            && self
+                .members
+                .values()
+                .any(|member| member.cancelled == Some(true));
+        Some(match cancelled {
+            true => (seq, RecordedTerminal::Stop(StopReason::Cancelled)),
+            false => (seq, stop),
+        })
     }
 
     fn listening(&self) -> bool {
@@ -818,11 +841,12 @@ impl Fold {
             self.effects = true;
             self.cancelling = true;
             if let Record::Accepted { epoch, action } = &entry.record
-                && let Some((at, owner, explicit)) = self.cancel.take()
+                && let Some((at, owner, explicit, clear)) = self.cancel.take()
                 && (*epoch, action.cause) == (owner, at)
                 && action.key == format!("cancel:{}", prompt_action(key))
             {
                 prompt.explicit_stop = Some(explicit);
+                prompt.cleared = clear;
             }
         }
         let open = self.written.is_none() || self.listening();
@@ -846,7 +870,7 @@ impl Fold {
                 self.cancel = body
                     .get("explicit")
                     .map_or(Some(true), Value::as_bool)
-                    .map(|v| (entry.span.start, *epoch, v));
+                    .map(|v| (entry.span.start, *epoch, v, body["clear"] == true));
             }
             Record::Intent { epoch, body } if body["kind"] == "steering_prompt" => {
                 if let Some(message) = body["message"].as_u64()
@@ -977,6 +1001,7 @@ impl Fold {
                                 start: entry.span.start,
                                 written: None,
                                 result: None,
+                                cancelled: None,
                                 text: prompt_text(&params),
                             },
                         );
@@ -1061,13 +1086,12 @@ impl Fold {
                             return Err(invalid("duplicate agy prompt response"));
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
-                        if !dialect.streams()
-                            && let Ok(reply) = &outcome
-                            && wire::parse_stop_reason(reply) == StopReason::Cancelled
-                            && let Some((_, RecordedTerminal::Stop(stop))) = &mut self.foreground
-                        {
-                            *stop = StopReason::Cancelled;
-                        }
+                        let cancelled = !dialect.streams()
+                            && outcome.as_ref().is_ok_and(|reply| {
+                                wire::parse_stop_reason(reply) == StopReason::Cancelled
+                            });
+                        member.cancelled =
+                            cancelled.then_some(self.cancelling || self.foreground.is_some());
                         let answer = match &outcome {
                             _ if dialect.streams() => steered(&outcome),
                             Ok(reply) if wire::parse_stop_reason(reply).completed() => {
@@ -1105,6 +1129,7 @@ struct Steering {
     start: u64,
     written: Option<bool>,
     result: Option<Steered>,
+    cancelled: Option<bool>,
     text: String,
 }
 

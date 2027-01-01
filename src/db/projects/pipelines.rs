@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,6 +7,7 @@ use uuid::Uuid;
 
 use super::error::Result;
 use super::events::{pending_rules, record};
+pub use super::{Expanded, Shared, SharedStage};
 use super::{Project, ProjectError, conflict, find, invalid, lock, missing, revise, write};
 use crate::domain::pipeline::{Problem, Use, content, expand as unfold};
 
@@ -30,51 +29,7 @@ pub struct Revision {
     pub uses: Option<Vec<Shared>>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineShared"))]
-pub struct Shared {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
-    pub project: Option<String>,
-    pub revision: i64,
-    pub bind: BTreeMap<String, String>,
-    pub stages: Vec<SharedStage>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
-    pub newer: Option<i64>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineSharedStage"))]
-pub struct SharedStage {
-    pub source: String,
-    pub id: String,
-    pub source_digest: String,
-    pub digest: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Expanded {
-    pub definition: Value,
-    pub uses: Vec<Shared>,
-    asked: bool,
-}
-
 impl Expanded {
-    pub fn plain(definition: Value) -> Self {
-        Self {
-            definition,
-            ..Self::default()
-        }
-    }
-
-    pub(super) fn stored(&self) -> Option<Json<&Vec<Shared>>> {
-        (!self.uses.is_empty()).then_some(Json(&self.uses))
-    }
-
     pub async fn answer(
         &self,
         conn: &mut PgConnection,
