@@ -11,11 +11,11 @@ use uuid::Uuid;
 #[cfg(unix)]
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::platform::private_file::create_private;
-pub(super) use crate::services::platform::private_file::open_private;
 #[cfg(unix)]
 use crate::services::platform::private_file::private;
 #[cfg(windows)]
 use crate::services::platform::private_file::windows as private_windows;
+pub(super) use crate::services::platform::private_file::{check_directory, open_private};
 use crate::services::tui_o::store::{append_file_synced, replace_private};
 
 pub const LOG: &str = "relay.log";
@@ -101,19 +101,6 @@ pub(super) fn create_directory(dir: &Path) -> io::Result<()> {
     #[cfg(windows)]
     private_windows::create_directory(dir)?;
     check_directory(dir)
-}
-
-pub(super) fn check_directory(dir: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    let meta = private_windows::open(dir)?.metadata()?;
-    #[cfg(unix)]
-    let meta = fs::symlink_metadata(dir)?;
-    #[cfg(unix)]
-    private(&meta, 0o700)?;
-    if !meta.is_dir() {
-        return Err(invalid("invalid relay directory"));
-    }
-    Ok(())
 }
 
 pub(super) fn socket_address(dir: &Path) -> io::Result<PathBuf> {

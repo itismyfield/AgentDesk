@@ -73,9 +73,21 @@ pub fn shared_agent_knowledge_path(root: &Path) -> PathBuf {
     resolve_memory_path(root, &load_memory_backend(root).file.sak_path)
 }
 
+pub fn private_images_dir(root: &Path) -> PathBuf {
+    root.join("runtime/private_images")
+}
+
+pub fn checked_private_images_dir(root: &Path) -> Option<PathBuf> {
+    let dir = private_images_dir(root);
+    crate::services::platform::private_file::check_directory(&dir).ok()?;
+    Some(dir)
+}
+
 pub fn ensure_runtime_layout(root: &Path) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|e| format!("Failed to create '{}': {e}", root.display()))?;
 
+    crate::services::platform::private_file::ensure_private_directory(&private_images_dir(root))
+        .map_err(|e| format!("Failed to prepare private images directory: {e}"))?;
     ensure_layout_dirs(root)?;
     ensure_credential_layout(root)?;
     ensure_managed_skills_manifest(root)?;
@@ -421,6 +433,27 @@ mod credential_layout_tests {
             &legacy_credential_dir(root),
             &credential_dir(root)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_images_rejects_a_redirect_and_an_open_directory() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let dir = private_images_dir(root.path());
+        crate::services::platform::private_file::ensure_private_directory(&dir).unwrap();
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(checked_private_images_dir(root.path()).is_none());
+        fs::remove_dir(&dir).unwrap();
+        let target = root.path().join("other");
+        fs::create_dir(&target).unwrap();
+        symlink(&target, &dir).unwrap();
+        assert!(crate::services::platform::private_file::ensure_private_directory(&dir).is_err());
+        assert!(checked_private_images_dir(root.path()).is_none());
     }
 
     #[cfg(unix)]

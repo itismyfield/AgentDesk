@@ -76,11 +76,15 @@ pub(crate) fn opened_uploads(
     provider: ShadowProvider,
     record: &Value,
     is_upload: impl Fn(&str) -> bool,
+    is_private: impl Fn(&str) -> bool,
 ) -> Vec<(&str, ShownUploads)> {
     let opened = |input: &Value, field| {
-        str_at(input, field)
-            .is_some_and(&is_upload)
-            .then_some(ShownUploads::All)
+        let path = str_at(input, field)?;
+        if is_private(path) {
+            Some(ShownUploads::Private)
+        } else {
+            is_upload(path).then_some(ShownUploads::All)
+        }
     };
     match provider {
         ShadowProvider::Claude => claude_parts(record, "tool_use")
@@ -97,9 +101,8 @@ pub(crate) fn opened_uploads(
             let uploads = match (str_at(call, "type"), str_at(call, "name")) {
                 (Some("function_call"), Some("view_image")) => str_at(call, "arguments")
                     .and_then(|input| opened(&serde_json::from_str(input).ok()?, "path")),
-                (Some("custom_tool_call"), Some("exec")) => {
-                    str_at(call, "input").and_then(|source| shown_uploads(source, &is_upload))
-                }
+                (Some("custom_tool_call"), Some("exec")) => str_at(call, "input")
+                    .and_then(|source| shown_uploads(source, &is_upload, &is_private)),
                 _ => None,
             };
             str_at(call, "call_id").zip(uploads).into_iter().collect()

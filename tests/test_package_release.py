@@ -1248,6 +1248,7 @@ class ReleasePackagingTests(unittest.TestCase):
             "{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}": "a" * 32,
             "{{channel_id}}": str(2**64 - 1),
             "{{sendfile_key}}": "discord_" + "x" * 16,
+            "{{private_images}}": "/Users/" + "a" * 40 + "/Library/Application Support/AgentDesk/runtime/private_images",
             "{{bot.name}}": "p" * 32,
             "{{bot.command}}": "command",
             "{{bot.notify}}": "notify",

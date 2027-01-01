@@ -72,6 +72,7 @@ fn is_member(tokens: &[Token], at: usize) -> bool {
 }
 
 pub(crate) enum ShownUploads {
+    Private,
     All,
     Each(Vec<bool>),
 }
@@ -79,13 +80,20 @@ pub(crate) enum ShownUploads {
 pub(crate) fn shown_uploads(
     source: &str,
     is_upload: impl Fn(&str) -> bool,
+    is_private: impl Fn(&str) -> bool,
 ) -> Option<ShownUploads> {
     let mut chars = source.chars().peekable();
     let tokens: Vec<_> = std::iter::from_fn(|| next_token(&mut chars)).collect();
     let fully_read = chars.peek().is_none();
-    let uploads = calls(&tokens)
-        .filter(|call| viewed_path(call).is_some_and(&is_upload))
-        .count();
+    let mut uploads = 0;
+    for call in calls(&tokens) {
+        if let Some(path) = viewed_path(&call) {
+            if is_private(path) {
+                return Some(ShownUploads::Private);
+            }
+            uploads += usize::from(is_upload(path));
+        }
+    }
     let image_sources = tokens
         .iter()
         .filter(|token| matches!(token, Token::Word(word) if word == "tools" || word == "load"))

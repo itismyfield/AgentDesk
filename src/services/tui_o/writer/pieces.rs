@@ -529,8 +529,21 @@ impl UnitDeriver {
                 }
             }
             let is_upload = |path: &str| is_channel_upload(self.channel, Path::new(path));
-            for (call, uploads) in tool_images::opened_uploads(self.provider, &value, is_upload) {
+            let is_private = |path: &str| {
+                crate::config::runtime_root().is_none_or(|root| {
+                    crate::services::image_format::is_private_image(&root, Path::new(path))
+                })
+            };
+            for (call, uploads) in
+                tool_images::opened_uploads(self.provider, &value, is_upload, is_private)
+            {
                 if !committed.contains(call) {
+                    if matches!(uploads, ShownUploads::Private) {
+                        out.push(Derived::Excluded {
+                            unit_key: self.unit_key(call.to_owned(), UnitKind::ToolResult),
+                            reason: TOOL_RESULT_INTERNAL.into(),
+                        });
+                    }
                     self.upload_reads
                         .insert(call.to_owned(), (self.source.clone(), uploads));
                 }
@@ -975,7 +988,7 @@ fn bind_replies(items: &mut [Derived], source: &SourceId, range: std::ops::Range
 
 fn without_uploads(bodies: Vec<ImageBody>, uploads: Option<ShownUploads>) -> Vec<ImageBody> {
     match uploads {
-        Some(ShownUploads::All) => Vec::new(),
+        Some(ShownUploads::Private | ShownUploads::All) => Vec::new(),
         Some(ShownUploads::Each(uploads)) if uploads.len() == bodies.len() => bodies
             .into_iter()
             .zip(uploads)

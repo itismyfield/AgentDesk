@@ -266,6 +266,46 @@ fn agy_reading_a_user_upload_keeps_no_image_to_repost() {
 }
 
 #[test]
+fn private_image_reads_do_not_reappear_after_reopening_the_journal() {
+    use crate::services::tui_o::writer::tool_images::recorded;
+
+    let mut log = Recording::new();
+    let private = crate::runtime_layout::private_images_dir(log._tmp.path());
+    let public = private.with_file_name("private_images2");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::create_dir_all(&public).unwrap();
+    let (hidden, shown) = (private.join("shot.png"), public.join("shot.png"));
+    let png = b"\x89PNG\r\n\x1a\nfixture";
+    std::fs::write(&hidden, png).unwrap();
+    std::fs::copy(&hidden, &shown).unwrap();
+    log.append(&[prompt(1)]);
+    let [start, finish] = inline_read("private", &hidden, png);
+    log.append(&[start]);
+    std::fs::remove_file(&hidden).unwrap();
+    log.append(&[finish]);
+    log.append(&read("private-file", &hidden));
+    let [mut mixed, mut mixed_end] = inline_read("mixed", &hidden, png);
+    mixed["params"]["update"]["locations"] = json!([{"path":&hidden},{"path":&shown}]);
+    mixed_end["params"]["update"]["locations"] = json!([{"path":&shown}]);
+    log.append(&[mixed, mixed_end]);
+    log.append(&inline_read("public", &shown, png));
+    log.append(&[done(1)]);
+    let mut journal = Prefix::open(&log.relay.dir, &log.relay.header).unwrap();
+    let end = journal.durable_end().unwrap();
+    let mut kept = Vec::new();
+    while let Some(entry) = journal.next_until(end).unwrap() {
+        if let Record::Inbound { tool_images, .. } = entry.record {
+            kept.extend(
+                recorded(&tool_images)
+                    .into_iter()
+                    .map(|image| image.call_id),
+            );
+        }
+    }
+    assert_eq!(kept, ["public"]);
+}
+
+#[test]
 fn recorded_stop_rejects_foreign_identity_and_never_retires_the_next_prompt() {
     use super::cancel::{PromptStop, PromptStopProgress};
 

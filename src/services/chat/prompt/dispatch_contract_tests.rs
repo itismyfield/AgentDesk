@@ -929,6 +929,13 @@ fn installed_runtime_guide_fits_after_binding() {
                     .replace("{{bot.notify}}", "notify")
                     .replace("{{channel_id}}", &id_text)
                     .replace("{{sendfile_key}}", &key)
+                    .replace(
+                        "{{private_images}}",
+                        &crate::runtime_layout::private_images_dir(
+                            &crate::config::runtime_root().unwrap()
+                        )
+                        .to_string_lossy()
+                    )
             );
             assert!(limited.chars().count() <= 2_000);
             let automation = limited

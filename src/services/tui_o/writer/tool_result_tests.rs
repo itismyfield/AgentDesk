@@ -604,6 +604,83 @@ async fn claude_read_of_a_resized_mid_turn_upload_is_not_reposted() {
 }
 
 #[tokio::test]
+async fn private_read_before_a_restart_never_posts_the_returned_image() {
+    use serde_json::json;
+
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let private = crate::runtime_layout::private_images_dir(root.path());
+    let public = private.with_file_name("private_images2");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::create_dir_all(&public).unwrap();
+    let (hidden, copy) = (private.join("shot.jpg"), public.join("shot.jpg"));
+    std::fs::write(&hidden, b"\xff\xd8\xff").unwrap();
+    std::fs::copy(&hidden, &copy).unwrap();
+    #[cfg(unix)]
+    let opened = {
+        let link = public.join("link.jpg");
+        std::os::unix::fs::symlink(&hidden, &link).unwrap();
+        link
+    };
+    #[cfg(not(unix))]
+    let opened = hidden.clone();
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let source = SourceId {
+        session_id: "session".into(),
+        path: "session.jsonl".into(),
+        dev: 1,
+        ino: 1,
+    };
+    let read = |id: &str, path: &std::path::Path| {
+        record(
+            json!({"type":"assistant","uuid":format!("row-{id}"),"apiBlockIndex":0,
+        "message":{"id":format!("msg-{id}"),"content":[{"type":"tool_use","id":id,
+        "name":"Read","input":{"file_path":path}}]}}),
+        )
+    };
+    let mut offset = 0;
+    let rows = [
+        read("private", &opened),
+        image_row("private", &[JPEG]),
+        read("public", &copy),
+        image_row("public", &[JPEG]),
+    ]
+    .map(|mut row| {
+        row.start += offset;
+        row.end += offset;
+        offset = row.end;
+        row
+    });
+    for (phase, span) in [
+        (0, &rows[..1]),
+        (1, &rows[1..2]),
+        (2, &rows[2..]),
+        (3, &rows[..]),
+    ] {
+        let mut writer = harness.writer();
+        let mut deriver = super::super::actor::fresh_resume::configured_deriver(
+            CHANNEL,
+            ShadowProvider::Claude,
+            writer.store().ledger(),
+        );
+        deriver.enter_source(&source);
+        for row in span {
+            for item in derive_scoped_output(&mut deriver, &source, row) {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
+            }
+        }
+        if phase == 0 {
+            std::fs::remove_file(&opened).unwrap();
+        }
+        let attachments = harness.port.attachments.lock().unwrap();
+        assert_eq!(attachments.len(), usize::from(phase >= 2));
+        if phase >= 2 {
+            assert_eq!(attachments[0].1.as_slice(), b"\xff\xd8\xff");
+        }
+    }
+}
+
+#[tokio::test]
 async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
     let harness = Harness::new();
     harness.gate.acquired();
