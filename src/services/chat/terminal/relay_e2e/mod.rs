@@ -157,15 +157,6 @@ pub mod mock_support {
                 .count()
         }
 
-        pub fn delivered_texts(&self) -> Vec<String> {
-            self.messages
-                .lock()
-                .expect("messages")
-                .values()
-                .map(|message| message.content.clone())
-                .collect()
-        }
-
         pub fn seed_message(&self, id: u64, content: &str) {
             let mut seeded = self.seeded.lock().expect("seeded");
             seeded.insert(id, content.to_string());
@@ -355,18 +346,6 @@ pub struct RelayE2eHarness {
 impl RelayE2eHarness {
     pub async fn start() -> Self {
         Self::start_inner(ProviderKind::Claude, false, std::future::ready(None), false).await
-    }
-
-    pub fn start_unbound_on(
-        storage: impl std::future::Future<Output = sqlx::PgPool>,
-    ) -> impl std::future::Future<Output = Self> {
-        let storage = Box::pin(async { Some(storage.await) });
-        Box::pin(Self::start_inner(
-            ProviderKind::Claude,
-            false,
-            storage,
-            false,
-        ))
     }
 
     pub fn start_bound_on(

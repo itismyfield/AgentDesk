@@ -139,7 +139,6 @@ mod live {
     pub(super) fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
         let restart = &shared.restart;
         (!live.text.trim().is_empty() || !live.uploads.is_empty())
-            && !crate::services::chat::actions::is_text_command(live.text)
             && !shared.channel_restart_recovery_pending(live.channel_id)
             && !restart.restart_pending.load(Relaxed)
             && !restart.shutting_down.load(Relaxed)

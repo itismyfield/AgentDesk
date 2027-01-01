@@ -1,8 +1,16 @@
+use crate::domain::message_split::discord_message_units;
+use crate::domain::tool_summary::CardText::Question as QuestionText;
+use crate::domain::tool_text::CardChanges;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::LazyLock;
 use tokio::sync::watch;
+
+pub const BUTTON_UNITS: usize = 80;
+pub const MENU_CHARS: usize = 45;
+pub const QUESTION_CHARS: usize = 900;
+pub const QUESTION_UNITS: usize = 2400;
 
 const UNKNOWN_ACTION: &str = "무엇을 하려는지 확인하지 못했어요.";
 
@@ -54,6 +62,18 @@ pub fn stop_pending(nonce: &str, at: DateTime<Utc>, agent: Option<&Value>) -> bo
     removed
 }
 
+pub fn stop_requests(ids: &[String], at: DateTime<Utc>) {
+    if ids.is_empty() {
+        return;
+    }
+    CHOICE_REQUESTS.send_modify(|requests| {
+        for id in ids {
+            requests.stopped.insert((id.clone(), None), at);
+        }
+        requests.live.retain(|_, p| !ids.contains(&p.id));
+    });
+}
+
 pub fn permission_stopped(id: &str) -> bool {
     let requests = CHOICE_REQUESTS.borrow();
     requests.stopped.contains_key(&(id.to_owned(), None))
@@ -90,6 +110,7 @@ pub enum ChoiceRequest {
         #[serde(default)]
         written: bool,
     },
+    Survey(Vec<ChoiceRequest>),
 }
 
 impl ChoiceRequest {
@@ -153,6 +174,56 @@ impl ChoiceRequest {
             allow: allow.filter(|_| !command || target.is_some_and(complete)),
             deny,
         }
+    }
+
+    pub fn option_line(number: usize, name: &str, detail: &str) -> String {
+        let dash = if detail.is_empty() { "" } else { " — " };
+        format!("\n{number}. {name}{dash}{detail}")
+    }
+
+    pub fn control_label(number: usize, name: &str) -> String {
+        format!("{number}. {}", QuestionText.short(name).0)
+    }
+
+    pub(crate) fn whole_on_card(&self) -> bool {
+        let Self::Question {
+            title,
+            options,
+            multiple,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let mut text = format!("{title}\n");
+        for (at, (label, about)) in options.iter().enumerate() {
+            text.push_str(&Self::option_line(at + 1, label, about));
+            let control = Self::control_label(at + 1, label);
+            let whole = if *multiple {
+                control.chars().count() <= MENU_CHARS
+            } else {
+                discord_message_units(&control) <= BUTTON_UNITS
+            };
+            if !whole {
+                return false;
+            }
+        }
+        let shown = QuestionText.render(&text, &mut CardChanges::default());
+        text.chars().count() <= QUESTION_CHARS && discord_message_units(&shown) <= QUESTION_UNITS
+    }
+
+    pub fn accepts(&self, picked: &[String]) -> bool {
+        let Self::Question {
+            options, multiple, ..
+        } = self
+        else {
+            return false;
+        };
+        !picked.is_empty()
+            && (*multiple || picked.len() == 1)
+            && picked.iter().enumerate().all(|(at, label)| {
+                !picked[..at].contains(label) && options.iter().any(|(known, _)| known == label)
+            })
     }
 
     pub(crate) fn single(input: &Value, field: &str) -> Option<Self> {

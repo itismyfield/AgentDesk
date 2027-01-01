@@ -1,5 +1,24 @@
 use super::*;
+#[cfg(unix)]
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::a2ui::OPENUI;
+
+pub(super) async fn resume(
+    pool: &PgPool,
+    http: Option<&Arc<Http>>,
+    token: &str,
+    cache: &RuntimeHttpCache,
+    ready: impl Fn(ChannelId) -> bool,
+) -> Result<bool, Error> {
+    use crate::services::chat::{messenger::DISCORD_MESSENGER, state::test_rest};
+    let delivery = receipt::deliver(pool, cache, |_| DISCORD_MESSENGER, token, ready);
+    let mut delivery = std::pin::pin!(delivery);
+    std::future::poll_fn(|cx| {
+        let _rest = http.map(|http| test_rest::install(http.clone()));
+        delivery.as_mut().poll(cx)
+    })
+    .await
+}
 
 pub(super) fn sample() -> Surface {
     Surface::publication(&json!({"version":"1.0","createSurface":{
@@ -42,16 +61,16 @@ pub async fn pending_continuation(pool: &PgPool, channel: u64, message: u64) -> 
 
     let token = continuation_token(message);
     let notice = render(Outcome::ModelUnavailable, Footer::default());
-    let trigger = Trigger {
-        id: "a2c:continue",
-        channel: ChannelId::new(channel),
-        message: message.into(),
+    let by = By::Auto {
         user: 200,
-        interaction: None,
-        automatic: Some((message - 1, token.clone(), notice.clone())),
+        input: message - 1,
+        session: token.clone(),
+        notice: notice.clone(),
     };
-    let accepted = accept(pool, trigger, "claude", None, bound).await.unwrap();
-    assert_eq!(accepted.as_deref(), Some(token.as_str()));
+    let accepted = receipt::accept_continuation(pool, channel.into(), message.into(), by)
+        .await
+        .unwrap();
+    assert!(matches!(accepted, Receipt::Recorded(own) if own == token));
     let card = pending_payload(pool, &token).await;
     assert_eq!(card["notice"], notice);
     assert_eq!(card["text"], "이어서 진행해 주세요.");
@@ -152,7 +171,7 @@ pub async fn press_button(http: &Arc<Http>, i: &ComponentInteraction, data: &Dat
 }
 
 pub fn answer_token(message: u64) -> String {
-    auto::token(message)
+    receipt::answer_token(message)
 }
 
 pub async fn discord_press(
@@ -189,7 +208,7 @@ pub async fn choose(
     );
     let taken =
         crate::services::chat::session_choice::click(pool, access, &press, &shared.provider);
-    taken.await.unwrap()
+    taken.await.unwrap().is_some()
 }
 
 pub fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
@@ -608,6 +627,17 @@ mod desk {
         }
     }
 
+    pub fn controls(card: &Value) -> Vec<(u64, String, bool)> {
+        match card {
+            Value::Array(items) => items.iter().flat_map(controls).collect(),
+            Value::Object(fields) => match (card["type"].as_u64(), card["custom_id"].as_str()) {
+                (Some(kind), Some(id)) => vec![(kind, id.into(), card["disabled"] == true)],
+                _ => fields.values().flat_map(controls).collect(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
     impl Desk<'_> {
         pub async fn hook(&self, kind: &str, tool: &str, id: Option<&str>, more: Value) {
             self.request("claude", kind, tool, id, more, false)
@@ -787,7 +817,7 @@ mod desk {
                 *how == Method::PATCH
                     && *at == id
                     && !body.to_string().contains("답을 전달하는 중이에요.")
-                    && buttons(body).iter().all(|button| button.2)
+                    && controls(body).iter().all(|control| control.2)
             };
             let log = seen.wait_for(|log| log.iter().any(|sent| closed(&sent)));
             let log = await_within(log, WAIT_CAP).await.unwrap();
@@ -805,12 +835,25 @@ mod desk {
 
         pub async fn press_as(
             &self,
-            (user, bot): (u64, bool),
+            who: (u64, bool),
             id: u64,
             card: &Value,
             index: usize,
         ) -> bool {
             assert!(!buttons(card)[index].2);
+            let data = json!({"custom_id":buttons(card)[index].1,"component_type":2});
+            self.interact(who, id, data).await
+        }
+
+        pub async fn choose(&self, id: u64, card: &Value, values: &[&str]) -> bool {
+            let menu = controls(card).into_iter().find(|control| control.0 == 3);
+            let (_, custom_id, disabled) = menu.unwrap();
+            assert!(!disabled);
+            let data = json!({"custom_id":custom_id,"component_type":3,"values":values});
+            self.interact((77, false), id, data).await
+        }
+
+        async fn interact(&self, (user, bot): (u64, bool), id: u64, data: Value) -> bool {
             let mut shown = message();
             shown["id"] = json!(id.to_string());
             let channel = self.rig.channel.to_string();
@@ -824,7 +867,7 @@ mod desk {
             }
             let click: ComponentInteraction = serde_json::from_value(json!({
                 "id":"9001","application_id":"99","type":3,"guild_id":"12",
-                "data":{"custom_id":buttons(card)[index].1,"component_type":2},
+                "data":data,
                 "channel_id":channel,"user":{"id":user.to_string(),"username":"anyone","discriminator":null,"bot":bot},
                 "token":"t","version":1,"locale":"ko","entitlements":[],
                 "authorizing_integration_owners":{},"attachment_size_limit":1,"message":shown
@@ -844,8 +887,9 @@ mod desk {
                     session_choice::receipt(Err(error)),
                     "이 봇을 사용할 권한이 없어요."
                 );
-                false
+                None
             })
+            .is_some()
         }
 
         pub fn keys(&self) -> Vec<String> {
@@ -870,7 +914,7 @@ mod desk {
 
         pub async fn renewed(&self, id: u64, old: &Value) -> Value {
             let edited = async {
-                while buttons(&self.shown(id).await) == buttons(old) {
+                while controls(&self.shown(id).await) == controls(old) {
                     tokio::task::yield_now().await;
                 }
             };

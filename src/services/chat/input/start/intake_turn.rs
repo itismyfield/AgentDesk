@@ -43,7 +43,6 @@ pub(super) async fn handle_text_message(
 ) -> Result<IntakeExecution, Error> {
     Box::pin(async move {
         let _queued_drain = queued_at.is_some();
-        let created_at = queued_at.unwrap_or_else(std::time::Instant::now);
         let restore_deadline = crate::utils::bridge_deadline::current();
         let (io, cache, shared, token) = (&deps.io, deps.cache.as_ref(), deps.shared, deps.token);
         let IntakeRequest {
@@ -387,7 +386,7 @@ pub(super) async fn handle_text_message(
             owner
         });
 
-        let cancel_token = Arc::new(CancelToken::for_input(created_at));
+        let cancel_token = Arc::new(CancelToken::new());
         cancel_token.native_stop.first_key().arm();
         let claim_stage = crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim");
         let started = intake_runtime_transition

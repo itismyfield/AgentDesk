@@ -160,13 +160,6 @@ impl FollowUp {
         Self::ClearChannel,
     ];
 
-    pub fn needs_live_turn(self) -> bool {
-        matches!(
-            self,
-            Self::FinishCancelled | Self::FinishIfMatches | Self::FinishEpisode
-        )
-    }
-
     pub fn run<'a>(
         self,
         shared: &'a SharedData,
@@ -260,34 +253,6 @@ impl Drop for HostingConfig {
         crate::services::provider_hosting::install_provider_hosting_config(
             &crate::config::Config::default(),
         );
-    }
-}
-
-pub struct TestOverrideGuard<T: Copy + 'static> {
-    cell: &'static std::sync::Mutex<Option<T>>,
-    previous: Option<T>,
-}
-
-impl<T: Copy + 'static> TestOverrideGuard<T> {
-    pub fn current(cell: &std::sync::Mutex<Option<T>>) -> Option<T> {
-        *cell.lock().unwrap_or_else(|poison| poison.into_inner())
-    }
-
-    pub fn replace(cell: &'static std::sync::Mutex<Option<T>>, value: T) -> Self {
-        let previous = cell
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .replace(value);
-        Self { cell, previous }
-    }
-}
-
-impl<T: Copy + 'static> Drop for TestOverrideGuard<T> {
-    fn drop(&mut self) {
-        *self
-            .cell
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = self.previous.take();
     }
 }
 

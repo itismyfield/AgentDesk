@@ -148,7 +148,7 @@ async fn continuation_before_two_waiting_users_even_when_held() {
             assert_eq!(front.1.message_id, id, "C precedes both waiting users");
             owner.grant_front(&front)?;
             owner.hold_front(&front)?;
-            assert!(!owner.prefer_person(&front)?);
+            assert!(!owner.prefer_person(&front, |_| true)?);
             assert_eq!(owner.front().unwrap().1.message_id, id);
             Ok(())
         })
