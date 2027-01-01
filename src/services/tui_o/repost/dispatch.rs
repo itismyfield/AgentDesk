@@ -44,13 +44,11 @@ pub enum GuardReason {
     Writer(String),
     LeaseBusy,
     NoGateway,
-    Approval(String),
 }
 
 #[derive(Debug)]
 pub enum Admission<L> {
     Granted { permit: DispatchPermit, lease: L },
-    LegacyOff,
     WaitForOpen,
     ObserveOnly,
     AlreadyResolved,

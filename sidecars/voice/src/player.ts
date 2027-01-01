@@ -8,7 +8,7 @@ const reasons = { continued: 'speech', stop: 'speech', aside: 'speech', backchan
 export type Pause = { startMs: number; stopMs: number; reason: typeof reasons[SpeechDecision] | null; pausedMs: number; resumedMs: number | null }
 export type Purpose = 'answer' | 'receipt' | 'notice' | 'failure'
 type Source = { kind?: string; refs?: string[]; title?: string; purpose?: Purpose; answerRefs?: string[] }
-type Heard = (text: string, kind: string, refs?: string[], title?: string) => void
+type Heard = (text: string, kind: string, refs?: string[], title?: string, unfinished?: string) => void
 const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' })
 type Batch = { bytes: number; complete: boolean }
 interface Clip extends SpokenClip, Source { userId: string; offset: number; start?: number; batch?: Batch; filler?: boolean; onFirstFrame?(): void; reply?: number; done?: boolean }
@@ -18,7 +18,7 @@ function spokenPrefix({ text, pcm16, offset, start = 0, batch }: Clip) {
   const bytes = batch?.bytes ?? pcm16.length
   const index = batch && !batch.complete ? 0 : Math.ceil((start + offset) * text.length / bytes) - 1
   const sentence = sentences.segment(text).containing(index)
-  return sentence && text.slice(0, sentence.index + sentence.segment.length).trimEnd()
+  return sentence && { text: text.slice(0, sentence.index + sentence.segment.length).trimEnd(), unfinished: text.slice(sentence.index) }
 }
 
 export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 4000, heard?: Heard,
@@ -57,13 +57,13 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     if (!partial) return
     const clip = partial
     const kind = clip.filler ? 'filler' : clip.kind ?? 'reply'
-    const text = state === 'finished' ? clip.text : spokenPrefix(clip)
+    const { text, unfinished } = state === 'finished' ? { text: clip.text } : spokenPrefix(clip) ?? {}
     if (state === 'paused') {
       if (text) events.paused?.(text, kind, clip.refs, clip.title)
       return
     }
     partial = undefined
-    if (text) heard?.(state === 'interrupted' ? text + cutMark : text, kind, clip.refs, clip.title)
+    if (text) heard?.(state === 'interrupted' ? text + cutMark : text, kind, clip.refs, clip.title, unfinished)
   }
 
   function silence() {

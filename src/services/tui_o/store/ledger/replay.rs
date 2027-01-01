@@ -262,8 +262,6 @@ pub(super) fn run(
                     #[cfg(any(test, feature = "test-support"))]
                     durable::fault::strike(path, durable::fault::Step::CutSync)?;
                     reader.get_ref().sync_all()?;
-                    #[cfg(any(test, feature = "test-support"))]
-                    durable::fault::note_withdrawn(path);
                     break true;
                 }
                 bodies.apply(&mut state, &mut reader, last, end)?;
