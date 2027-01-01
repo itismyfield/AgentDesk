@@ -130,7 +130,7 @@ pub async fn stop_unwatched(relay: &Relay, gate: &OwnershipGate) -> Result<Optio
         .current()
         .epoch()
         .ok_or("agy stop authority is missing")?;
-    let segments = read(open(relay).await?, false).await?;
+    let segments = read(open(relay).await?, false, None).await?;
     if segments.current.is_none() {
         return Ok(None);
     }

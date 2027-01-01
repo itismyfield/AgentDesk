@@ -1115,7 +1115,7 @@ impl Segments {
         self.advance_observed(relay_gone, None)
     }
 
-    pub(crate) fn advance_observed(
+    pub fn advance_observed(
         &mut self,
         relay_gone: bool,
         observed_ms: Option<i64>,
