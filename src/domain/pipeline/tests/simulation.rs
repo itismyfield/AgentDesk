@@ -156,6 +156,7 @@ fn pabcd_example_retries_implementation_and_requires_verification_evidence() {
     let problems = clean.case.definition.check(&Catalog {
         tools: &clean.case.tools,
         threads: &threads,
+        resources: &resources(),
     });
     assert!(problems.is_empty(), "{problems:?}");
     let status = clean.drive(|flow, id| {

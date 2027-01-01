@@ -57,6 +57,7 @@ pub struct Stage {
     #[serde(default, deserialize_with = "per_class")]
     pub limit: BTreeMap<String, usize>,
     pub timeout_min: Option<u32>,
+    pub resource: Option<String>,
     #[serde(flatten)]
     pub part: Part,
     #[serde(skip)]
@@ -259,6 +260,7 @@ pub struct Price {
 
 pub struct Catalog<'a> {
     pub tools: &'a BTreeMap<String, Tool>,
+    pub resources: &'a BTreeMap<String, u32>,
     pub threads: &'a BTreeSet<(String, String)>,
 }
 
@@ -428,6 +430,7 @@ impl Stage {
         let rules = [
             (named, "id takes 1 to 64 letters, digits, _ and -"),
             (limited, "limit takes 1 to 10"),
+            (agent || stage.resource.is_none(), "resource needs an agent"),
             (choices, "on_limit is best, or retry, stop and maybe accept"),
             (stage.needs.len() <= 10, "needs takes up to 10 stages"),
             ((1..=3).contains(&stage.drafts()), "candidates takes 1 to 3"),
@@ -804,6 +807,14 @@ impl Check<'_> {
             Work::Agent { agent, .. } => {
                 let empty = definition.roles.get(agent).is_none_or(Vec::is_empty);
                 self.flag(empty, ".run.agent", UNKNOWN, agent);
+                if let Some(name) = &stage.resource {
+                    self.flag(
+                        !self.catalog.resources.contains_key(name),
+                        ".resource",
+                        UNKNOWN,
+                        name,
+                    );
+                }
             }
             Work::Tool(call) => self.call(stage, call),
             Work::Decision { decision } => self.decision(stage, decision),

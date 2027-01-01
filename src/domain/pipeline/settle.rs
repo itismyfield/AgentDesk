@@ -131,6 +131,9 @@ impl Case {
             run.deadline_at = run.deadline_at.map(|at| at + more.max(Duration::zero()));
         }
         if report.started == Some(false) {
+            if run.agent().is_some() && run.resource_held {
+                return None;
+            }
             run.resource_held = false;
             run.batch_id = None;
             let idle = run.started_at.is_none() && run.evidence["released"] == true;
@@ -366,7 +369,11 @@ impl Case {
         for index in 0..self.runs.len() {
             let run = &mut self.runs[index];
             let waits = run.state == State::Consumed && run.check_after.is_some();
-            if !run.open() || run.executor == Executor::Decision || keep(run) {
+            if !run.open()
+                || run.executor == Executor::Decision
+                || keep(run)
+                || run.agent().is_some() && run.resource_held
+            {
                 continue;
             } else if run.state == State::Reserved || waits && run.started_at.is_none() {
                 self.close(index, Outcome::NotStarted);
