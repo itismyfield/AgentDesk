@@ -271,7 +271,7 @@ async fn agy_external_origin_delivers_and_restores_once_pg() {
             &row,
             &ProviderKind::Antigravity,
             (channel, message),
-            author,
+            (author, "imessage"),
             text,
         )
     };
@@ -412,7 +412,7 @@ async fn agy_card_origin_delivers_once_pg() {
                 &row,
                 &ProviderKind::Antigravity,
                 (channel, message),
-                200,
+                (200, "a2ui_card"),
                 text,
             )
         };
@@ -586,6 +586,7 @@ fn agy_human_input_after_turn_and_queued_handoff_pg() {
         (7_896_463, "handoff", false),
         (7_896_464, "a2ui_card", false),
         (7_896_465, "imessage", false),
+        (7_896_468, "phone", false),
     ] {
         let fixture = runtime.block_on(Fixture::new(id));
         let channel = crate::domain::ids::ChannelId::new(id);
@@ -600,7 +601,11 @@ fn agy_human_input_after_turn_and_queued_handoff_pg() {
             let input = match source {
                 "handoff" => handoff_input(id),
                 "a2ui_card" => pressed(&fixture.pool, "antigravity", id, id).await,
-                _ => assistant_input(id),
+                _ => {
+                    let mut input = assistant_input(id);
+                    input["source"] = json!(source);
+                    input
+                }
             };
             let (tx, rx) = tokio::sync::oneshot::channel();
             let _launch = (!busy).then(|| {
@@ -629,7 +634,16 @@ fn agy_human_input_after_turn_and_queued_handoff_pg() {
                     .await
                     .unwrap()
                     .unwrap();
-                assert_eq!(sent, (200, prompt.to_owned()));
+                assert_eq!(sent.1, prompt);
+                if source == "phone" {
+                    let mut denied = input.clone();
+                    denied["author_discord_user_id"] = json!("300");
+                    assert_eq!(fixture.request(denied).await.0, StatusCode::FORBIDDEN);
+                    assert_eq!(fixture.request(input.clone()).await, (status, reply));
+                    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 1);
+                } else {
+                    assert_eq!(sent.0, 200);
+                }
                 assert!(queue_texts(&fixture.shared, id).await.is_empty());
             }
             fixture.finish().await;
