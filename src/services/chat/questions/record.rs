@@ -98,8 +98,6 @@ pub(crate) struct Card {
     pub(crate) notified: Option<u64>,
     #[serde(default)]
     pub(crate) deadline: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub(crate) ends_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -300,15 +298,6 @@ impl Card {
         let mut body = whole.unwrap_or(&self.prompt.text).clone();
         if self.prompt.file.is_some() {
             body.push_str("\n명령 앞부분만 보여요. 전체 명령은 첨부 파일에서 확인해 주세요.");
-        }
-        if let Some(end) = self.ends_at.filter(|_| !app && self.state == State::Open) {
-            let end = end.timestamp().to_string();
-            let line = [
-                "\n<t:",
-                &end,
-                ":T>까지 누르지 않으면 Claude가 실행하지 않고 넘어가요.",
-            ];
-            body.extend(line);
         }
         let mut nodes = vec![text("text", &body)];
         let line = if app {

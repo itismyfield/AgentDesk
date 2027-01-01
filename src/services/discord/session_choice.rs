@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::domain::ids::{ChannelId, MessageId};
@@ -10,12 +10,11 @@ use crate::services::chat::watch::activity::choice_window::{
     WindowQuestion, admitted_execution, channel_execution, is_trust_window_text, trust_window_text,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state_for};
-use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
+use chrono::{SubsecRound, Utc};
 use poise::serenity_prelude::{
     self as serenity_prelude, ActionRowComponent, ApplicationId, ComponentInteraction,
     ComponentInteractionDataKind as Kind, Context, GuildId, Http, Message, ModalInteraction, User,
 };
-use regex::Regex;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::task::JoinSet;
@@ -30,7 +29,7 @@ use super::questions::Refused;
 use super::questions::accept::{
     Access, Ask, ClosedThread, NotAllowed, Place, Reply, WRITTEN_UNITS, place,
 };
-use super::questions::deliver::{Delivery, MOVED, RETRY, deliver};
+use super::questions::deliver::{Delivery, EXPIRED, MOVED, RETRY, deliver};
 use super::questions::prompt::{
     ATTACHMENT_FAILED, Answer, INCOMPLETE, Prompt, describe, permission_prompt, permission_window,
     tool_permission, tool_question,
@@ -61,22 +60,7 @@ const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
 const DISCONNECTED: &str = "카드 대기가 끝났어요. 창이 남아 있으면 터미널에서 답해 주세요.";
 const CODEX_UNANSWERED: &str =
     "Codex가 답을 받지 못하고 끝나 실행하지 않았어요. 필요하면 다시 요청해 주세요.";
-const EXPIRED: &str =
-    "Claude가 기다리는 시간이 지나 실행하지 않았어요. 필요하면 다시 요청해 주세요.";
 const RESTARTED: &str = "서버가 다시 시작돼 닫았어요. 창이 남아 있으면 새 카드를 올려요.";
-
-const CLAUDE_ASKS: &str = "Do you want to proceed?";
-
-fn automatic_end(screen: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    static LEFT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"automatically\s+block\s+this\s+request\s+in\s+([0-9]+):([0-5][0-9])\b")
-            .unwrap()
-    });
-    let left = LEFT.captures(screen)?;
-    let minutes = left[1].parse::<i64>().ok()?;
-    let seconds = left[2].parse::<i64>().ok()?;
-    now.checked_add_signed(TimeDelta::try_seconds(minutes.checked_mul(60)? + seconds)?)
-}
 
 impl SharedData {
     pub(super) async fn permission_hook_end(
@@ -551,18 +535,6 @@ impl Worker {
                 .contains(&self.channel)
                 .then_some(RETRY));
         };
-        if let Some(w) = &window
-            && self.posting.as_ref().is_some_and(|c| c.hook().is_some())
-            && hook_server::permission_channels(self.provider.as_str())
-                .iter()
-                .filter(|channel| **channel == self.channel)
-                .count()
-                == 1
-            && let Some(screen) = self.terminal_screen(w).await
-            && let Some(card) = &mut self.posting
-        {
-            card.ends_at = automatic_end(&screen, Utc::now());
-        }
         if let Some(card) = &self.posting {
             if card.recorded() {
                 let question = serde_json::to_string(&(nonce, &card.prompt.request))?;
@@ -789,19 +761,6 @@ impl Worker {
         Ok(prompt)
     }
 
-    async fn terminal_screen(&self, window: &ChoiceWindow) -> Option<String> {
-        let channel = self.channel.into();
-        let run = admitted_execution(&self.shared, &self.provider, channel, Some(window)).await?;
-        if run.execution_nonce != window.nonce {
-            return None;
-        }
-        let read = move || {
-            let core = CoreExecution::of(&run)?;
-            core.host().visible_screen(core.session()).ok()?
-        };
-        tokio::task::spawn_blocking(read).await.ok()?
-    }
-
     async fn resume(&self, row: &mut Row, window: &ChoiceWindow) -> Result<(), Error> {
         let card = &row.card;
         if card.channel != self.channel {
@@ -882,7 +841,6 @@ impl Worker {
         let mut card = Card {
             notified: owner.filter(|_| tool_permission(&window)),
             deadline: None,
-            ends_at: None,
             tool_question: tool_question(&window, &prompt),
             home: Some(Home {
                 parent: server.parent,
@@ -1036,17 +994,6 @@ impl Worker {
             }
             State::Clicked if self.archived => Ok(pg_wakeup::FALLBACK),
             State::Clicked if row.card.shown < row.card.revision => Ok(Duration::ZERO),
-            State::Clicked
-                if row.card.ends_at.is_some_and(|end| Utc::now() >= end)
-                    && self
-                        .terminal_screen(window)
-                        .await
-                        .is_some_and(|screen| !screen.contains(CLAUDE_ASKS)) =>
-            {
-                self.finish(row, (EXPIRED.into(), Ended::Withdrawn), true, false)
-                    .await?;
-                Ok(RETRY)
-            }
             State::Clicked => self.answer(row, window).await,
             State::Sending => {
                 let result = (DELIVERY_UNKNOWN.into(), Ended::Unknown);
@@ -1346,7 +1293,6 @@ pub(super) mod tests {
             ended: None,
             notified: None,
             deadline: None,
-            ends_at: None,
         };
         let rendered = card.body().unwrap().to_string();
         assert!(rendered.contains(r#""label":"2. Blue""#), "{rendered}");

@@ -3104,9 +3104,6 @@ fn a_permission_claude_ended_closes_its_card_and_shows_the_next_one_pg() {
         (HostKind::Rex, 86_032_523, None, true),
     ] {
         on_desk(kind, (id, parent), async |desk| {
-            if kind == HostKind::HerdrCore {
-                desk.core.world().sessions[0].screen = CLAUDE_COUNTDOWN.into();
-            }
             let (down, lost) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
             let gateway = (down.clone(), lost.clone());
             let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
@@ -3131,10 +3128,6 @@ fn a_permission_claude_ended_closes_its_card_and_shows_the_next_one_pg() {
                 "tool_input":{"command":"mkdir third"}});
             let hook = permission_hook(desk, endpoint, &request, None).await;
             let card = desk.shown(1).await;
-            assert_eq!(
-                card.to_string().contains(":T>까지 누르지 않으면"),
-                kind == HostKind::HerdrCore
-            );
             if ended_while_down {
                 desk.stop().await;
                 down.store(true, Ordering::SeqCst);
@@ -3178,15 +3171,6 @@ fn a_permission_claude_ended_closes_its_card_and_shows_the_next_one_pg() {
         });
     }
 }
-
-#[cfg(unix)]
-const CLAUDE_COUNTDOWN: &str = " Bash command
-   mkdir third
- \u{26a0} Claude Code will automatically block this request in 1:59, to avoid holding up an unattended session
- Do you want to proceed?
- \u{276f} 1. Yes
-   2. No
-";
 
 #[cfg(unix)]
 fn permission_reconnect(forged: bool) {

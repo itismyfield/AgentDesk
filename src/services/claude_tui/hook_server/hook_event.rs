@@ -606,22 +606,18 @@ pub(super) async fn ask(
     };
     let (sender, mut rx) = tokio::sync::oneshot::channel();
     let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
-    let mut stopped = false;
+    let (mut stopped, mut opened) = (false, false);
     let call = permission_call(nonce, &p);
-    if !CHOICE_REQUESTS.send_if_modified(|requests| {
+    CHOICE_REQUESTS.send_if_modified(|requests| {
         stopped = requests
             .stopped
             .get(&(nonce.to_owned(), agent.map(str::to_owned)))
             .is_some_and(|at| *at >= live.started)
             || requests.stopped.contains_key(&(live.id.clone(), None));
-        if let Some(at) = requests.expired.get(&call).copied()
-            && at >= live.started
-        {
-            requests.expired.insert(live.id.clone(), at);
-            stopped = true;
-        }
+        let ended = requests.end_call(&live.id, &call, live.started);
+        stopped |= ended;
         if stopped || requests.live.values().any(|p| p.id == live.id) {
-            return false;
+            return ended;
         }
         requests.live.insert(
             open.0,
@@ -629,7 +625,7 @@ pub(super) async fn ask(
                 provider: ctx.provider.clone(),
                 channel,
                 id: live.id.clone(),
-                call,
+                call: call.clone(),
                 started: live.started,
                 nonce: nonce.to_owned(),
                 agent: p["agent_id"].clone(),
@@ -637,13 +633,16 @@ pub(super) async fn ask(
                 sender,
             },
         );
+        opened = true;
         true
-    }) {
+    });
+    if !opened {
         return if stopped { unanswered() } else { None };
     }
     loop {
         tokio::select! {
             answer = &mut rx => {
+                CHOICE_REQUESTS.send_if_modified(|r| r.end_call(&live.id, &call, live.started));
                 if let Ok((answer, receipt)) = answer && current() && permission_end(&live.id).is_none() {
                     let reply = if asks {
                         live.answers(input, answer)

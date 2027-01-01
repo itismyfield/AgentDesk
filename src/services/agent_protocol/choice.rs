@@ -23,6 +23,16 @@ pub struct Requests {
     pub(crate) live: std::collections::BTreeMap<u64, Pending>,
 }
 
+impl Requests {
+    pub(crate) fn end_call(&mut self, id: &str, call: &str, started: DateTime<Utc>) -> bool {
+        let Some(at) = self.expired.get(call).copied().filter(|at| *at >= started) else {
+            return false;
+        };
+        self.expired.insert(id.to_owned(), at);
+        true
+    }
+}
+
 pub(crate) struct Pending {
     pub(crate) provider: String,
     pub(crate) channel: u64,
@@ -84,7 +94,8 @@ pub(crate) fn expire_pending(nonce: &str, payload: &Value, at: DateTime<Utc>) {
             }
             !ended
         });
-        expired.insert(call, at);
+        let end = expired.entry(call).or_insert(at);
+        *end = (*end).max(at);
     });
 }
 
