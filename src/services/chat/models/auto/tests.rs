@@ -425,6 +425,108 @@ fn auto_picks_company_by_weekly_lead_and_model_by_difficulty() {
 }
 
 #[tokio::test]
+async fn similar_usage_picks_the_configured_ai_instead_of_the_last_answer_pg() -> anyhow::Result<()>
+{
+    use crate::db::session_transcripts::{
+        RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
+    };
+    use ProviderKind::{Antigravity, Claude, Codex};
+
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    agents::insert_agent_channels_for_tests(&pool, "auto-solo", None, Some("103")).await;
+    let pick = async |id, initial: &ProviderKind| -> anyhow::Result<agents::AutoPick> {
+        let AutoPlan::Pick(pick) =
+            agents::prepare_auto_channel(&pool, id, 103, initial, None).await?
+        else {
+            panic!("expected a new conversation in {id}")
+        };
+        Ok(pick)
+    };
+    let choice = |provider| ChannelAssignment {
+        provider,
+        model: "selected".into(),
+        effort: "medium".into(),
+        reason: "selected:중:usual".into(),
+    };
+    let similar = [
+        (Claude, Some(12.0)),
+        (Codex, Some(10.0)),
+        (Antigravity, Some(11.0)),
+    ];
+    let chosen = |leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind| {
+        let (at, basis) = company(leads, usual, "중");
+        (leads[at].0.clone(), basis)
+    };
+
+    agents::set_auto_channel_mode(&pool, 103, 103, true).await?;
+    pick(103, &Codex)
+        .await?
+        .finish(&pool, choice(Claude))
+        .await?;
+    agents::finish_switch(&pool, 103, &Codex, &Claude).await?;
+    let cleared = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session: None,
+    };
+    record_recent_context_boundary(Some(&pool), "103", &cleared).await?;
+    assert_eq!(
+        agents::channel_ai(&pool, 103, 103, &Codex, None).await?,
+        Claude
+    );
+    let next = pick(103, &Claude).await?;
+    assert_eq!(chosen(&similar, &next.provider), (Codex, "usual"));
+    assert_eq!(next.current, Claude);
+
+    assert_eq!(
+        agents::channel_ai(&pool, 203, 103, &Codex, None).await?,
+        Claude
+    );
+    let thread = pick(203, &Claude).await?;
+    assert_eq!(chosen(&similar, &thread.provider), (Codex, "usual"));
+
+    next.finish(&pool, choice(Codex)).await?;
+    assert_eq!(
+        agents::channel_selection(&pool, 103).await?,
+        Some((Codex, Some(Claude)))
+    );
+    agents::finish_switch(&pool, 103, &Claude, &Codex).await?;
+    record_recent_context_boundary(Some(&pool), "103", &cleared).await?;
+
+    for id in [204, 103] {
+        agents::channel_ai(&pool, id, 103, &Codex, None).await?;
+        agents::channel_ai(&pool, id, 103, &Codex, Some(&Claude)).await?;
+        agents::finish_switch(&pool, id, &Codex, &Claude).await?;
+        assert!(matches!(
+            agents::prepare_auto_channel(&pool, id, 103, &Claude, None).await?,
+            AutoPlan::Ready(ConversationRoute::Current)
+        ));
+        assert_eq!(
+            agents::channel_ai(&pool, id, 103, &Codex, None).await?,
+            Claude
+        );
+    }
+    agents::set_auto_channel_mode(&pool, 205, 103, true).await?;
+    assert_eq!(pick(205, &Claude).await?.provider, Claude);
+
+    sqlx::query(
+        "UPDATE agents SET provider='antigravity', discord_channel_cdx=NULL,
+            provider_channels='{\"antigravity\":\"103\"}' WHERE id='auto-solo'",
+    )
+    .execute(&pool)
+    .await?;
+    agents::set_auto_channel_mode(&pool, 103, 103, true).await?;
+    let agy = pick(103, &Claude).await?;
+    assert_eq!(chosen(&similar, &agy.provider), (Antigravity, "usual"));
+    assert_eq!(chosen(&similar[..2], &agy.provider), (Claude, "most"));
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn http_uses_normal_defaults_without_changing_the_discord_choice() -> anyhow::Result<()> {
     use crate::services::chat::models::launch::auto_assignment_defaults;
     use ProviderKind::{Claude, Codex};
