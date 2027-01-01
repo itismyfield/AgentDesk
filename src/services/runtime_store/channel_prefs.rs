@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::db::postgres::shared_config::{self, Setting};
+use crate::db::postgres::shared_config::{self, Setting, TERMINAL_MOVE as MOVE};
 use crate::services::session_host::terminal_choice::{
     Mode, Range, Restored, changes, end_switch, install_ranges, restored, switch_mode,
 };
@@ -14,7 +14,6 @@ fn text(error: sqlx::Error) -> String {
 
 const TERMINAL: &str = "channel_pref:terminal";
 const SURFACE: &str = "channel_pref:tuimode";
-const MOVE: &str = "channel_pref:terminal_move";
 
 async fn by_channel(pool: &PgPool, name: &str) -> Result<HashMap<u64, String>, String> {
     let rows = shared_config::named_values(pool, name)
