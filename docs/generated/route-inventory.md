@@ -30,9 +30,9 @@
 | `GET` | `/api/agents/{id}/time-split` | `telemetry_latency::time_split` | `src/server/routes/telemetry_latency.rs:187` | `src/server/routes/domains/analytics.rs:31` |
 | `GET` | `/api/agents/{id}/timeline` | `agents::agent_timeline` | `src/server/routes/agents.rs:414` | `src/server/routes/domains/runtime.rs:154` |
 | `GET` | `/api/agents/{id}/tool-activity` | `telemetry_latency::tool_activity` | `src/server/routes/telemetry_latency.rs:213` | `src/server/routes/domains/analytics.rs:35` |
-| `GET` | `/api/agents/{id}/transcripts` | `agents::agent_transcripts` | `src/server/routes/agents/transcripts.rs:97` | `src/server/routes/domains/runtime.rs:137` |
-| `GET` | `/api/agents/{id}/transcripts/live` | `agents::agent_live_transcripts` | `src/server/routes/agents/transcripts.rs:284` | `src/server/routes/domains/runtime.rs:138` |
-| `GET` | `/api/agents/{id}/transcripts/{turn_id}` | `agents::agent_transcript_detail` | `src/server/routes/agents/transcripts.rs:205` | `src/server/routes/domains/runtime.rs:142` |
+| `GET` | `/api/agents/{id}/transcripts` | `agents::agent_transcripts` | `src/server/routes/agents/transcripts.rs:98` | `src/server/routes/domains/runtime.rs:137` |
+| `GET` | `/api/agents/{id}/transcripts/live` | `agents::agent_live_transcripts` | `src/server/routes/agents/transcripts.rs:285` | `src/server/routes/domains/runtime.rs:138` |
+| `GET` | `/api/agents/{id}/transcripts/{turn_id}` | `agents::agent_transcript_detail` | `src/server/routes/agents/transcripts.rs:206` | `src/server/routes/domains/runtime.rs:142` |
 | `GET` | `/api/agents/{id}/turn` | `agents::agent_turn` | `src/server/routes/agents.rs:179` | `src/server/routes/domains/runtime.rs:129` |
 | `POST` | `/api/agents/{id}/turn/deliver` | `agents_turn_deliver::deliver_turn_input` | `src/server/routes/agents_turn_deliver.rs:106` | `src/server/routes/domains/runtime.rs:131` |
 | `POST` | `/api/agents/{id}/turn/start` | `agents::start_agent_turn` | `src/server/routes/agents.rs:200` | `src/server/routes/domains/runtime.rs:130` |
@@ -228,7 +228,7 @@
 | `GET` | `/api/stats` | `stats::get_stats` | `src/server/routes/stats.rs:130` | `src/server/routes/domains/admin.rs:145` |
 | `GET` | `/api/telemetry/latency-range` | `telemetry_latency::latency_range` | `src/server/routes/telemetry_latency.rs:139` | `src/server/routes/domains/analytics.rs:27` |
 | `GET` | `/api/token-analytics` | `receipt::get_token_analytics` | `src/server/routes/receipt.rs:465` | `src/server/routes/domains/analytics.rs:18` |
-| `GET` | `/api/transcripts` | `agents::search_transcripts` | `src/server/routes/agents/transcripts.rs:164` | `src/server/routes/domains/runtime.rs:136` |
+| `GET` | `/api/transcripts` | `agents::search_transcripts` | `src/server/routes/agents/transcripts.rs:165` | `src/server/routes/domains/runtime.rs:136` |
 | `POST` | `/api/turns/{channel_id}/cancel` | `queue_api::cancel_turn` | `src/server/routes/queue_api.rs:50` | `src/server/routes/domains/runtime.rs:120` |
 | `DELETE` | `/api/user-session` | `user_session::revoke` | `src/server/routes/user_session.rs:314` | `src/server/routes/domains/runtime.rs:301` |
 | `GET` | `/api/user-session` | `user_session::show` | `src/server/routes/user_session.rs:136` | `src/server/routes/domains/runtime.rs:301` |
