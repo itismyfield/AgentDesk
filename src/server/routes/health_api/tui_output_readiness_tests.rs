@@ -15,7 +15,7 @@ const CHANNELS: &[(u64, RuntimeHandoffKind)] = &[(WRITER_CHANNEL, RuntimeHandoff
 
 async fn public_body(standby: bool, channels: Option<&[(u64, RuntimeHandoffKind)]>) -> Value {
     let registry = crate::services::chat::outbound::registry::new_registry();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     if standby {
         registry.register_standby("claude".into(), shared).await;
     } else {

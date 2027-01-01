@@ -2,9 +2,9 @@ use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::chat::outbound::test_rest;
 use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
 use crate::services::chat::queue::input_owner::ingress;
+use crate::services::chat::state::test_rest;
 use crate::services::chat::{Intervention, SharedData};
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
@@ -101,7 +101,9 @@ fn queue_notices(posts: &Posts) -> usize {
 }
 
 async fn node(pool: &sqlx::PgPool) -> Arc<SharedData> {
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     shared
         .http
         .cached_bot_token
@@ -671,7 +673,8 @@ async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
+    let shared =
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(None);
     let mailbox = shared.mailbox(ChannelId::new(CHANNEL));
     let path = crate::services::chat::input_queue_path_for_test(&shared, CHANNEL);
     mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
@@ -766,7 +769,7 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
                 (ProviderKind::Claude, true),
             ] {
                 let runtime = || {
-                    let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(
+                    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
                         Some(pool.clone()),
                     );
                     let data = Arc::get_mut(&mut shared).unwrap();
@@ -886,7 +889,9 @@ async fn acp_owner(message: u64) -> AcpOwner {
     let pool = db.connect_and_migrate().await;
     let (_, _rest) = rest().await;
     let mut shared =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            pool.clone(),
+        ));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.provider = ProviderKind::Antigravity;
     data.http.cached_bot_token.set("acp-owner".into()).unwrap();

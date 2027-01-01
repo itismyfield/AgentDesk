@@ -8,7 +8,9 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
     use poise::serenity_prelude::HttpBuilder;
     use std::sync::atomic::{AtomicBool, Ordering};
     let (_db, pool) = crate::services::chat::host_defer_gate::tests::postgres().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let channel = ChannelId::new(8212202);
     let mailbox = shared.mailbox(channel);
     mailbox
@@ -67,7 +69,7 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
             .build(),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _http = crate::services::chat::outbound::test_rest::install(http);
+    let _http = crate::services::chat::state::test_rest::install(http);
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("claude".into(), shared.clone()).await;
@@ -187,7 +189,9 @@ async fn agy_missing_endpoint_keeps_the_original_and_queues_one_notice_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let (_db, pool) = crate::services::chat::host_defer_gate::tests::postgres().await;
     let mut shared =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            pool.clone(),
+        ));
     let provider = ProviderKind::Antigravity;
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     let channel = ChannelId::new(8212203);
@@ -290,7 +294,9 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
         (8212213, ProviderKind::Claude, true),
     ] {
         let mut shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let channel = ChannelId::new(id);
         let parent = if thread { id + 1 } else { id };

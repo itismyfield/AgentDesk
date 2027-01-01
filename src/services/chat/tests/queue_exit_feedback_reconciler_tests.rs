@@ -14,7 +14,7 @@ fn queue_exit_intervention(message_id: MessageId) -> Intervention {
 #[tokio::test]
 async fn apply_queue_exit_feedback_adds_feedback_reaction_through_reconciler() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let _ = shared
         .http
         .cached_bot_token

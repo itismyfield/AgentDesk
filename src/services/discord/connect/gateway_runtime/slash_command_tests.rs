@@ -456,7 +456,7 @@ fn isolated(work: impl std::future::Future<Output = ()>) {
 }
 
 fn data(provider: ProviderKind) -> Data {
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     Data {
         shared,
@@ -1118,9 +1118,9 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
         let pool = database.connect_and_migrate().await;
         let rig = Rig::new_for_channel("example-cdx").await;
         let data = Data {
-            shared: crate::services::chat::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            )),
+            shared: crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                Some(pool.clone()),
+            ),
             ..data(ProviderKind::Codex)
         };
         data.shared.settings.write().await.owner_user_id = Some(42);
@@ -1555,7 +1555,9 @@ fn bind_command_channel(channel: Value) {
 fn command_data(pool: sqlx::PgPool) -> Data {
     bind_command_channel(json!({"id": COMMAND_CHANNEL.to_string()}));
     Data {
-        shared: crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool)),
+        shared: crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+            Some(pool),
+        ),
         ..data(ProviderKind::Claude)
     }
 }
@@ -2233,7 +2235,8 @@ fn command_runtime_with_registry(
     registry: &Arc<status::HealthRegistry>,
     provider: ProviderKind,
 ) -> Arc<SharedData> {
-    let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool));
+    let mut shared =
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.provider = provider.clone();
     data.settings.get_mut().provider = provider;
@@ -2357,11 +2360,11 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
         use crate::config_live_reload::{self as live, ReloadOutcome};
         use crate::db::agents::{channel_ai, channel_selection};
         use crate::domain::provider::ProviderKind::{Claude, Codex};
-        use crate::services::chat::connect::owner_cleanup::idle_inputs;
         use crate::services::chat::queue::{
             cancel_backstop_test_support::set_owner_wake_for_tests, input_owner::ingress,
             waiting_inputs::list_waiting_inputs,
         };
+        use crate::services::chat::recovery::boot::owner_cleanup::idle_inputs;
         use crate::services::tui_o::channel_policy as policy;
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;

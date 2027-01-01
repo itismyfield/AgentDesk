@@ -116,7 +116,7 @@ mod tests {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let deps = IntakeDeps {
             io: crate::services::chat::outbound::channel::turn_io(&http),
             cache: None,

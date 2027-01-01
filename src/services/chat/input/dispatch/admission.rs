@@ -263,7 +263,7 @@ pub(super) async fn admit_after_remote_check(
             Err(reason) => return dependency_refusal(reason),
         };
     let request_owner_id = request.request_owner.get().to_string();
-    let node_override = match super::super::super::actions::node::choice::channel_node_override(
+    let node_override = match super::super::super::actions::node_choice::channel_node_override(
         pool,
         &deps.shared.provider,
         request.channel_id,

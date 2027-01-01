@@ -22,7 +22,7 @@ pub mod boot_probe;
 pub mod custody_notice_delay;
 #[cfg(any(test, feature = "test-support"))]
 pub use boot_custody::abort_transient_watch_for_test;
-mod local_turn;
+pub(in crate::services::chat) mod local_turn;
 mod notice;
 pub mod policy_channel;
 pub(super) mod queued;

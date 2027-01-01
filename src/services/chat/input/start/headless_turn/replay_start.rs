@@ -52,7 +52,7 @@ pub(in crate::services::chat::input::start) fn queued_steering(
 
 impl Request<'_> {
     pub(super) async fn steer(&self) -> Option<SteeringOffer> {
-        use crate::services::chat::input::receive::busy_inject::acp_steer;
+        use crate::services::chat::input::busy_send::acp_steer;
         if !acp_steer::steerable(&self.shared.provider, self.channel.get()) {
             return None;
         }

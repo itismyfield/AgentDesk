@@ -55,7 +55,7 @@ fn stopping_a_root_permission_never_claims_an_unsent_interrupt_pg() {
 }
 
 async fn runtime() -> (Arc<SharedData>, Arc<HealthRegistry>) {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     registry
         .register("claude".to_string(), shared.clone())
@@ -79,7 +79,7 @@ async fn mailbox_holds(shared: &SharedData, channel: ChannelId, token: &Arc<Canc
 #[tokio::test]
 async fn stop_acknowledges_withdrawal_before_clearing_the_queue_marker() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let _ = shared
         .http
         .cached_bot_token
@@ -224,7 +224,7 @@ fn a_finished_turn_on_another_host_has_no_active_turn_to_stop() {
 fn a_judged_cancel_leaves_a_turn_that_replaced_the_judged_one() {
     let _fx = Fixture::new();
     run(async {
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let channel = ChannelId::new(5_340_640_000);
         let name = "AgentDesk-claude-p6asb-cas";
         mark(name, Mark::Absent);
@@ -279,11 +279,11 @@ async fn waiting(mailbox: &ChannelMailboxHandle) -> Vec<u64> {
 
 #[tokio::test]
 async fn stop_after_admission_survives_restart_and_keeps_later_inputs() {
-    use crate::services::chat::outbound::completed_turn_ledger::settled_user_msg_ids;
+    use crate::services::chat::finish::done_ledger::settled_user_msg_ids;
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let provider = ProviderKind::Antigravity;
     let runtime = || {
-        let mut shared = crate::services::chat::make_shared_data_for_tests();
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         shared
     };
@@ -328,7 +328,7 @@ async fn stop_after_admission_survives_restart_and_keeps_later_inputs() {
 #[tokio::test]
 async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     #[derive(Clone, Copy)]
     enum Order {
         Stopped,
@@ -436,7 +436,7 @@ async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
 #[tokio::test]
 async fn overlapping_stops_cannot_withdraw_the_next_input() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(13_023_280);
     let mailbox = queued_pair(&shared, channel).await;
     let stop = |reason| begin_user_stop(&shared, &shared.provider, channel, reason, 7);

@@ -34,7 +34,7 @@ async fn stale_thread_row(pool: &sqlx::PgPool, key: &str, child: u64) {
 }
 
 async fn refresh(shared: &Arc<SharedData>) {
-    super::super::super::super::owner_cleanup::refresh_writers(
+    crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
         shared,
         &shared.provider,
         Some(&TuiOConfig::default()),
@@ -84,7 +84,11 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
             .is_ok()
     );
     crate::services::tui_o::ownership::gate("claude").acquired();
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::prepare(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
     assert!(hosted(&shared, child).await);
     let ready = host::process_readiness();
     let mut first = ready.hosted_by(child).unwrap();
@@ -239,7 +243,7 @@ async fn dormant_thread_rejoins_turn_presence_on_first_input_after_restart_pg() 
     let (_registry, shared) = runtime(&pool, provider.clone(), parent, "gateway").await;
     let _server = gateway_context(&shared, parent).await;
     crate::services::tui_o::ownership::gate("claude").acquired();
-    super::super::super::super::owner_execution::prepare(&provider, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::prepare(&provider, Some(&pool)).await;
     supervisor::register(
         &provider,
         &confirm_at_boot(&provider, config.tui_o.as_ref()),
@@ -287,7 +291,11 @@ async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_an
             .is_ok()
     );
     crate::services::tui_o::ownership::gate("claude").acquired();
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::prepare(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
     assert!(hosted(&shared, child).await);
     let ready = host::process_readiness();
     let writer = ready.hosted_by(child).unwrap();
@@ -362,7 +370,11 @@ async fn thread_without_a_session_row_is_not_rewatched_until_its_first_input_pg(
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
     crate::services::tui_o::ownership::gate("claude").acquired();
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::prepare(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
     assert!(hosted(&shared, child).await);
     let ready = host::process_readiness();
     let collect = || gc_stale_thread_sessions_pg(&pool, &host::ChildStores);
@@ -391,7 +403,11 @@ async fn thread_without_a_session_row_is_not_rewatched_until_its_first_input_pg(
     assert!(!ready.is_hosted(child));
 
     for_input_placement("claude", child).await;
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::prepare(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
     assert!(hosted(&shared, child).await);
     collect().await;
     assert!(host::channel_accepts(child));
@@ -487,8 +503,12 @@ async fn rowless_thread_start(retired: bool) {
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
     crate::services::tui_o::ownership::gate("claude").acquired();
-    let prepare =
-        || super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool));
+    let prepare = || {
+        crate::services::chat::recovery::boot::owner_execution::prepare(
+            &ProviderKind::Claude,
+            Some(&pool),
+        )
+    };
     prepare().await;
     assert!(hosted(&shared, child).await);
     let collect = || gc_stale_thread_sessions_pg(&pool, &host::ChildStores);
@@ -579,7 +599,11 @@ async fn routine_gc_reply(thread_suffix: bool, moved: bool) {
     let port = GatewayPort::new(ctx.http.clone(), discord_mock::BOT_ID);
     assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
     crate::services::tui_o::ownership::gate("claude").acquired();
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::prepare(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
     assert!(hosted(&shared, child).await);
     let provider = &shared.provider;
     let config = super::thread_child_tests::config(parent);
@@ -722,7 +746,11 @@ async fn routine_gc_reply(thread_suffix: bool, moved: bool) {
         for_input_placement("claude", child).await,
         IntakeRoute::Hold(_)
     ));
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::prepare(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
     assert!(hosted(&shared, child).await);
     assert!(supervisor::observes(provider, child));
     assert_eq!(
@@ -789,8 +817,11 @@ async fn serve_bound_child(
 
 async fn start_child_writer(shared: &Arc<SharedData>, child: u64) {
     crate::services::tui_o::ownership::gate(shared.provider.as_str()).acquired();
-    super::super::super::super::owner_execution::prepare(&shared.provider, shared.pg_pool.as_ref())
-        .await;
+    crate::services::chat::recovery::boot::owner_execution::prepare(
+        &shared.provider,
+        shared.pg_pool.as_ref(),
+    )
+    .await;
     assert!(hosted(shared, child).await);
 }
 

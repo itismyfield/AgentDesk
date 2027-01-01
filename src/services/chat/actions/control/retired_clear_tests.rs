@@ -16,7 +16,7 @@ async fn early_hourglass_retired_clear_discard_removes_hourglass() {
     let _generation = allocate_and_publish_process_generation_for_tests(true);
     await_within(
         async {
-            let shared = crate::services::chat::make_shared_data_for_tests();
+            let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
             shared
                 .restart
                 .reconcile_done
@@ -104,7 +104,9 @@ async fn early_hourglass_retired_clear_discard_removes_hourglass() {
 async fn the_recovery_discard_settles_each_removed_origin_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_340_503));
     let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
     let (path, namespace) = v2_queue(&persistence, channel).unwrap();
@@ -180,7 +182,9 @@ mod retired_selector {
     ) -> Seeded {
         let (db, pool) = gate::postgres().await;
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         let channel = ChannelId::new(channel);
         gate::map_channel(&shared, channel, "p11-clear").await;
         let key = crate::services::chat::adk_session::build_adk_session_key;

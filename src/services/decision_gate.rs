@@ -277,6 +277,37 @@ mod runtime {
         true
     }
 
+    #[cfg(all(feature = "fake-e2e", debug_assertions, target_os = "linux"))]
+    pub fn install_fake_discord_gate(enabled: bool) -> Result<(), &'static str> {
+        let origin = adk_runtime::services::discord_http::discord_proxy_origin()?
+            .ok_or("fake decision requires Discord loopback")?;
+        let source =
+            Arc::new(|| crate::config::snapshot().map(|config| config.decision_gate.clone()));
+        let key = enabled
+            .then(|| SecretString::new("fake-decision-fixture".into()))
+            .flatten();
+        let mut gate = DecisionGate::new(source, [key, None]);
+        gate.endpoint = format!("{origin}/api/v10/decision-fixture");
+        gate.client = Some(
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(Duration::from_secs(1))
+                .build()
+                .map_err(|_| "fake decision client unavailable")?,
+        );
+        let outcome = if enabled {
+            KeyLookupOutcome::On
+        } else {
+            KeyLookupOutcome::NoKey
+        };
+        if !install(Arc::new(gate), outcome) {
+            return Err("fake decision already installed");
+        }
+        Ok(())
+    }
+
     pub fn installed() -> Option<&'static Arc<DecisionGate>> {
         INSTALLED.get()
     }
@@ -296,6 +327,8 @@ mod runtime {
 }
 mod types;
 
+#[cfg(all(feature = "fake-e2e", debug_assertions, target_os = "linux"))]
+pub use runtime::install_fake_discord_gate;
 pub use runtime::key::capture_initial_keys;
 pub use runtime::{DecisionGate, KeyLookupOutcome, SecretString, installed, usage};
 pub use types::{

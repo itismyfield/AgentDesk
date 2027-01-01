@@ -12,7 +12,7 @@ async fn codex_model_reset_resumes_rejected_message_without_new_input() {
 
 async fn rejected_inputs(cases: &[(u64, i32)], reset: bool) {
     use crate::domain::ids::ChannelId;
-    use crate::services::chat::actions::config::update_channel_model_override;
+    use crate::services::chat::actions::provider_settings::update_channel_model_override;
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     use crate::services::chat::{
         agy_delivery::{

@@ -72,7 +72,7 @@ async fn note_busy_result_routed(
         let parent = match (result, parent, shared.gateway_io()) {
             (Err(_), None, Some(ctx))
                 if resolve_missing_parent
-                    && !super::super::receive::busy_inject::queued_head_covers(channel, None) =>
+                    && !super::super::busy_send::queued_head_covers(channel, None) =>
             {
                 resolve(&ctx, channel).await.map(|(id, _)| id)
             }
@@ -86,8 +86,8 @@ async fn note_busy_result_routed(
                 .await;
             continue;
         };
-        let routed = !resolve_missing_parent
-            || super::super::receive::busy_inject::queued_head_covers(channel, parent);
+        let routed =
+            !resolve_missing_parent || super::super::busy_send::queued_head_covers(channel, parent);
         let warn_unrouted = || {
             tracing::warn!(
                 reason = "busy_inject_result_not_routed",

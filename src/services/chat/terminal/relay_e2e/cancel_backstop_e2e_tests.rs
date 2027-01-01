@@ -80,7 +80,10 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
         let persisted = h.durable_queue();
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].message_id.get(), queued);
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
         {
@@ -95,7 +98,7 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
             .register("claude".to_string(), shared.clone())
             .await;
         h.health_registry = Some(registry);
-        chat::connect::restore_queued_work(&shared, &CLAUDE).await;
+        crate::services::chat::recovery::boot::queued::restore_queued_work(&shared, &CLAUDE).await;
         let mut config = (*crate::config_live_reload::current().unwrap()).clone();
         config
             .providers
@@ -104,7 +107,7 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
             .tui_hosting = Some(false);
         crate::config_live_reload::install(config);
         let (kicked, resume) = install_owner_race_pause(h.channel_id, "owner_wake_before_dispatch");
-        chat::connect::complete_active_reconcile(&shared).await;
+        crate::services::chat::recovery::boot::queued::complete_active_reconcile(&shared).await;
         chat::spawn_turn_completion_idle_queue_listener(shared.clone(), CLAUDE);
         tokio::time::timeout(WAIT, kicked.notified())
             .await

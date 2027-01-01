@@ -25,7 +25,8 @@ pub async fn register_inject_runtime_for_provider(
     pool: Option<sqlx::PgPool>,
     provider: ProviderKind,
 ) -> Arc<SharedData> {
-    let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(pool);
+    let mut shared =
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(pool);
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     {
         let mut settings = shared.settings.write().await;

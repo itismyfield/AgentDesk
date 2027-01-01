@@ -102,7 +102,8 @@ async fn slow_discord() -> (Arc<serenity::Http>, Arc<std::sync::Mutex<RestLoad>>
 
 #[tokio::test]
 async fn i10742_many_thread_boot_stays_under_one_discord_request_cap() {
-    use crate::services::chat::{http::channel_message_value, outbound::test_rest};
+    use crate::services::chat::http::channel_message_value;
+    use crate::services::chat::state::test_rest;
     use crate::services::tui_o::writer::DiscordPort;
 
     const THREADS: u64 = 60;

@@ -1296,10 +1296,10 @@ esac
 
     #[tokio::test(flavor = "current_thread")]
     async fn tailremote_card_and_completion_once_across_restart_pg() {
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests;
         use crate::services::chat::{
             Data,
             button_cards::fixtures::{click, press_button},
-            make_shared_data_for_tests,
             outbound::registry::new_registry,
             pg_wakeup::listening_for_tests,
             status::{hold_busy_channel, queue_texts},

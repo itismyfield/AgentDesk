@@ -17,6 +17,8 @@ from . import structure_public, structure_ratchet
 
 SCHEMA_VERSION = 1
 ITEMS = {"fn", "struct", "enum", "union", "trait", "type", "const", "static"}
+SDK_PACKAGES = {"serenity", "poise"}
+SDK_MANIFESTS = {"Cargo.toml", "crates/adk-chat/Cargo.toml"}
 EXTERNAL_ROOTS = {"std", "core", "alloc", "Self", "Vec", "String", "Box", "Option", "Result"}
 
 
@@ -610,10 +612,31 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
     return graph
 
 
+def sdk_declarations(repo):
+    """Yield Discord SDK dependencies declared outside the allowed manifests."""
+    manifest = repo / "Cargo.toml"
+    root = tomllib.loads(manifest.read_text("utf-8")) if manifest.is_file() else {}
+    shared = root.get("workspace", {}).get("dependencies", {})
+    for path, cargo in workspace_packages(repo, root):
+        relative = path.resolve().relative_to(repo.resolve()).as_posix()
+        if relative in SDK_MANIFESTS:
+            continue
+        for table in (cargo, *cargo.get("target", {}).values()):
+            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                for name, spec in table.get(section, {}).items():
+                    if isinstance(spec, dict) and spec.get("workspace") is True:
+                        spec = shared.get(name)
+                    package = spec.get("package", name) if isinstance(spec, dict) else name
+                    if package in SDK_PACKAGES:
+                        yield relative, f"Discord SDK `{package}` declared in {section} as `{name}`"
+
+
 def _run(allowlist):
     """Compare main (the base) with the candidate; both are measured here."""
     import os
     from .module_layer_gate import evaluate
+    for manifest, message in sdk_declarations(common.REPO_ROOT):
+        yield Finding("module_layers", "error", manifest, None, message)
     result = evaluate(common.REPO_ROOT, os.environ)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         try:

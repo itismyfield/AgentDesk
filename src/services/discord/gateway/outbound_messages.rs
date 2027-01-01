@@ -42,7 +42,7 @@ mod placeholder_tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let patch = edit_outbound_message_classified(
             http,
             shared,

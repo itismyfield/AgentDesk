@@ -940,6 +940,18 @@ async fn record_thread_host(conn: &mut PgConnection, run: &mut Run) -> Result<()
     Ok(())
 }
 
+pub async fn active_project_thread(pool: &PgPool, channel: u64) -> sqlx::Result<bool> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+             WHERE r.state <> 'settled' AND r.revoked_at IS NULL AND r.evidence->>'thread_id' = $1
+               AND i.status NOT IN ('cancelled', 'done', 'failed')
+               AND r.evidence->>'cancel' IS DISTINCT FROM 'true')",
+    )
+    .bind(channel.to_string())
+    .fetch_one(pool)
+    .await
+}
+
 pub async fn name_models(pool: &PgPool) -> Result<()> {
     sqlx::query(
         "UPDATE stage_runs r SET evidence = jsonb_set(r.evidence, '{model}', said.model)

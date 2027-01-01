@@ -31,6 +31,7 @@ use super::{Data, Error, SharedData, formatting::text_reply, pg_wakeup};
 use crate::config::session_hosts::local_node;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
+use crate::db::projects::runs::active_project_thread;
 use crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units};
 use crate::domain::provider::ProviderKind;
 use crate::domain::tool_summary::CardText::{
@@ -327,21 +328,6 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
     prompt.down = claude;
     prompt.choices = vec![Answer::Trust, Answer::Deny];
     Some(prompt)
-}
-
-pub(super) async fn active_project_thread(
-    pool: &PgPool,
-    channel: u64,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
-             WHERE r.state <> 'settled' AND r.revoked_at IS NULL AND r.evidence->>'thread_id' = $1
-               AND i.status NOT IN ('cancelled', 'done', 'failed')
-               AND r.evidence->>'cancel' IS DISTINCT FROM 'true')",
-    )
-    .bind(channel.to_string())
-    .fetch_one(pool)
-    .await
 }
 
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {

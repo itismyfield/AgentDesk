@@ -8,7 +8,7 @@ use crate::services::chat::terminal::relay_e2e::discord_mock;
 
 #[tokio::test]
 async fn stop_alias_matches_the_stop_owner_failure_reply() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     shared.settings.write().await.owner_user_id = Some(1);
     let data = Data {
         shared,
@@ -58,7 +58,7 @@ async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() 
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
     let previous = set_owner_wake_for_tests(channel, Some(std::sync::Arc::new(|| {})));
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        let mut shared = crate::services::chat::make_shared_data_for_tests();
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         std::sync::Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         shared.settings.write().await.owner_user_id = Some(1);
         shared.core.lock().await.sessions.insert(

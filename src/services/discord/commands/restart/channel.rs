@@ -2,10 +2,10 @@
 use std::sync::Arc;
 
 use super::super::super::{Data, Error, SharedData};
-#[cfg(unix)]
-use super::hosted;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::chat::actions::restart_hosted;
 #[cfg(unix)]
 use crate::services::chat::queue::input_owner::restart_gate::Gate;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
@@ -59,7 +59,7 @@ where
         }
         #[cfg(unix)]
         HostDecision::Hosted { .. } => {
-            return hosted::run(
+            return restart_hosted::run(
                 shared.clone(),
                 provider.clone(),
                 channel_id,
@@ -96,7 +96,7 @@ pub(in crate::services::chat::actions) async fn known_conversation(
 #[cfg(unix)]
 pub(in crate::services::chat::actions) async fn keeps_old(data: &Data, channel: ChannelId) -> bool {
     use crate::services::chat::{agy_delivery::keeps_own_conversation, official_range};
-    let known = hosted::select(&data.shared, &data.provider, channel).await;
+    let known = restart_hosted::select(&data.shared, &data.provider, channel).await;
     let known = official_range::conversation(known, channel.get()).await;
     match (known, data.shared.pg_pool.as_ref()) {
         (Some(id), Some(pool)) => keeps_own_conversation(pool, &id).await,
@@ -137,7 +137,7 @@ where
         Ok(switch) => switch,
         Err(why) => {
             drop(waiting);
-            let why = crate::services::chat::formatting::tool_markdown::command_reason(why);
+            let why = crate::services::chat::prompt::text_trim::command_reason(why);
             return say(format!("{TERMINAL_SWITCH_REFUSED} {why}")).await;
         }
     };
@@ -155,7 +155,7 @@ where
 pub(in crate::services::chat::actions) async fn run_switch<Say, SayFut>(
     data: &Data,
     channel_id: ChannelId,
-    switch: hosted::GuardedSwitch,
+    switch: restart_hosted::GuardedSwitch,
     by: (&str, &'static str, &str),
     say: Say,
 ) -> Result<(), Error>
@@ -164,7 +164,7 @@ where
     SayFut: std::future::Future<Output = Result<(), Error>>,
 {
     let outcome = switch.0.outcome.clone();
-    hosted::run(
+    restart_hosted::run(
         Arc::clone(&data.shared),
         data.provider.clone(),
         channel_id,

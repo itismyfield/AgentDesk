@@ -267,7 +267,8 @@ mod direct_channel_candidate_tests {
     #[tokio::test]
     async fn delegation_parent_requires_one_active_bound_turn() {
         use crate::domain::ids::{MessageId, UserId};
-        use crate::services::chat::{mailbox_try_start_turn, make_shared_data_for_tests};
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests;
+        use crate::services::chat::mailbox_try_start_turn;
         use crate::services::provider::CancelToken;
         use std::sync::Arc;
         let registry = crate::services::chat::outbound::registry::new_registry();
@@ -321,7 +322,7 @@ mod direct_channel_candidate_tests {
 
     #[tokio::test]
     async fn worker_claimant_uses_channel_owner_credentials_without_gateway() {
-        use crate::services::chat::make_shared_data_for_tests;
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests;
         use std::sync::Arc;
         for owner_has_credentials in [true, false] {
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -366,7 +367,7 @@ mod direct_channel_candidate_tests {
 
     #[tokio::test]
     async fn restricted_worker_cannot_take_an_unbound_channel_during_startup() {
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         assert!(super::unbound_single_runtime_allowed(&shared).await);
         shared.settings.write().await.allowed_channel_ids = vec![41];
         assert!(!super::unbound_single_runtime_allowed(&shared).await);
@@ -377,7 +378,8 @@ mod direct_channel_candidate_tests {
 pub mod owner_runtime_for_tests {
     use super::super::HealthRegistry;
     use crate::domain::provider::ProviderKind;
-    use crate::services::chat::{SharedData, make_shared_data_for_tests};
+    use crate::services::chat::SharedData;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
     use std::sync::Arc;
 
     pub async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {

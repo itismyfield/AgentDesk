@@ -16,7 +16,7 @@ fn item(id: u64, channel: u64) -> PendingQueueItem {
 }
 
 async fn runtime(registry: &HealthRegistry, channel: ChannelId, token: &str) {
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().token_hash = token.into();
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("claude".into(), shared).await;

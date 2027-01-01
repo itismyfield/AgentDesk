@@ -9,7 +9,7 @@ use crate::domain::outbound::intent::direct_intent;
 use crate::domain::outbound::result::{DeliveryResult, delivery_message_id};
 use crate::domain::provider::{ProviderInput, ProviderKind};
 use crate::services::chat::SharedData;
-use crate::services::chat::outbound::completed_turn_ledger::{read_ledger, settle_without_turn};
+use crate::services::chat::finish::done_ledger::{read_ledger, settle_without_turn};
 use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
 
 pub(super) const UNBOUND: (&str, &str) = (
@@ -80,10 +80,10 @@ pub(super) async fn notify_blocked_intake(
             "원본 파일을 새 글에 다시 첨부해 주세요. 다른 컴퓨터로 보낼 수 없어요.".into()
         }
         IntakeBlockedReason::StreamRequired => {
-            crate::services::chat::actions::node::choice::STREAM_REQUIRED.to_owned()
+            crate::services::chat::actions::node_choice::STREAM_REQUIRED.to_owned()
         }
         IntakeBlockedReason::ChannelUnknown { target_instance_id } => {
-            use crate::services::chat::actions::node::choice::{computer_name, registry_nodes};
+            use crate::services::chat::actions::node_choice::{computer_name, registry_nodes};
             let nodes = registry_nodes(deps.shared.pg_pool.as_ref()).await.ok();
             let computer = computer_name(target_instance_id, nodes.as_deref());
             format!(

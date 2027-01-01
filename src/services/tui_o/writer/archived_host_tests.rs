@@ -107,7 +107,7 @@ async fn a_restarted_writer_posts_only_the_selected_ai_after_a_screen_switch() {
 #[tokio::test(start_paused = true)]
 async fn an_unconfirmed_tool_post_does_not_pin_a_drained_writer_after_switch() {
     use crate::domain::provider::ProviderKind;
-    use crate::services::chat::connect::owner_execution;
+    use crate::services::chat::recovery::boot::owner_execution;
     use crate::services::tui_o::{shadow::UnitKind, writer::host};
 
     for (channel, reboot) in [(12_551_701, false), (12_551_702, true)] {
