@@ -389,6 +389,37 @@ async fn screen_input_requires_the_target_host_before_custody_pg() {
 }
 
 #[tokio::test]
+async fn inputs_right_after_an_ai_switch_reach_a_screen_host_listing_the_old_ai_pg() {
+    const TARGET: &str = "mac-b";
+    let _config = install(|_| {});
+    let f = Fixture::new("8486037").await;
+    let _boot = home_boot(&f.channel, Some(TARGET));
+    let _core = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(8486037, TARGET)]);
+    let _mode = ParentMode::set(8486037, Mode::Tui);
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{intake_worker,screen_channels}','{\"8486037\":[\"claude\"]}') WHERE instance_id=$1")
+        .bind(TARGET).execute(&f.pool).await.unwrap();
+    let mut ctx = home_input(&f.channel);
+    ctx.provider = "codex";
+    let first = forwarded(&f, &ctx).await;
+    ctx.user_msg_id = "10001";
+    let second = forwarded(&f, &ctx).await;
+    for expected in [Some(first), Some(second), None] {
+        let claimed =
+            crate::db::intake_outbox::claim_pending_for_target(&f.pool, TARGET, "codex", "worker")
+                .await
+                .unwrap()
+                .map(|input| input.id);
+        assert_eq!(claimed, expected);
+        if let Some(id) = claimed {
+            accept_input(&f, id).await;
+            cleanup::advance_pending(&f.pool, "codex").await.unwrap();
+        }
+    }
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn switched_ai_input_reaches_a_computer_that_knows_the_channel_pg() {
     const TARGET: &str = "mac-b";
     let _config = install(|_| {});
