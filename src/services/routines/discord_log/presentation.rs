@@ -1,4 +1,4 @@
-use super::super::store::{PAUSE_REASON_DECISION, PAUSE_REASON_FAILURE, ROUTINE_HISTORY_GUIDANCE};
+use super::super::store::{PAUSE_REASON_FAILURE, PAUSE_REASON_MANUAL, ROUTINE_HISTORY_GUIDANCE};
 use super::failure_alert::*;
 use super::*;
 
@@ -9,8 +9,8 @@ pub(super) fn public_name(routine: &RoutineRecord) -> &str {
     shown_name(&routine.name, script, routine.post_prompt)
 }
 
-pub fn resume_guidance(scheduled: bool) -> &'static str {
-    if scheduled {
+pub fn resume_guidance(has_next_run: bool) -> &'static str {
+    if has_next_run {
         "이 채널에 다시 켜 달라고 쓰면 돼요."
     } else {
         "이 채널에 다시 켜 달라고 쓰면 돼요. 언제 다시 할지 시각과 함께 써 주세요."
@@ -19,15 +19,22 @@ pub fn resume_guidance(scheduled: bool) -> &'static str {
 
 pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> String {
     let name = compact(public_name(routine), 80);
-    let resume = resume_hint(routine);
-    format!("‘{name}’ {summary}{resume}\n{ROUTINE_HISTORY_GUIDANCE}")
+    format!("‘{name}’ {summary}\n{ROUTINE_HISTORY_GUIDANCE}")
 }
 
-fn resume_hint(routine: &RoutineRecord) -> String {
+pub(super) fn resume_hint(routine: &RoutineRecord, target: &str) -> String {
+    let has_next_run = routine.schedule.is_some() || routine.next_due_at.is_some();
     let resumable = routine.status == "paused"
-        && routine.pause_reason.as_deref() != Some(PAUSE_REASON_DECISION);
+        && matches!(
+            routine.pause_reason.as_deref(),
+            Some(PAUSE_REASON_FAILURE | PAUSE_REASON_MANUAL) | None
+        )
+        && routine.expires_at.is_none_or(|at| at > chrono::Utc::now())
+        && target
+            .strip_prefix("channel:")
+            .is_some_and(|id| routine.resume_channel_id.as_deref() == Some(id));
     resumable
-        .then(|| format!("\n{}", resume_guidance(routine.schedule.is_some())))
+        .then(|| format!("\n{}", resume_guidance(has_next_run)))
         .unwrap_or_default()
 }
 
@@ -117,8 +124,7 @@ impl RoutineDiscordLogger {
                 let error = error.as_deref().or(outcome.error.as_deref());
                 let reason = failure_reason(error, "알 수 없어요.");
                 let name = super::super::text::compact_multiline(public_name(routine), 80);
-                let resume = resume_hint(routine);
-                format!("### {name}\n{summary}{reason}{next}{resume}")
+                format!("### {name}\n{summary}{reason}{next}")
             }
             "paused" if !has_card => attention_message(routine, "예약 작업이 멈췄어요."),
             _ => return Ok(false),

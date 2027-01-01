@@ -2050,7 +2050,12 @@ esac
         );
         let stranger = send(&fx.app, "POST", &done, OTHER_DEVICE, &[], json!({})).await;
         assert_eq!(stranger.status(), StatusCode::GONE);
-        assert!(!fx.store.resume_routine(&fx.id, None).await.unwrap());
+        assert!(
+            !fx.store
+                .resume_routine(&fx.id, None, Default::default())
+                .await
+                .unwrap()
+        );
         assert!(
             !fx.store
                 .pause_routine(&fx.id, Default::default())
