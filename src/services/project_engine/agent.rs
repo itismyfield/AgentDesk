@@ -651,7 +651,7 @@ impl Engine {
         open: &Open,
         run: &Run,
         by: &Candidate,
-        (slots, danger): (&mut usize, Option<u64>),
+        (slots, danger, strained): (&mut usize, Option<u64>, bool),
     ) -> Result<()> {
         let evidence = &run.evidence;
         if evidence["cancel"] == true {
@@ -757,6 +757,9 @@ impl Engine {
         let fresh = !run.occupies_item_seat();
         if fresh && *slots == 0 {
             return Ok(());
+        }
+        if fresh && strained {
+            return self.stalled(config, run, W::NodeStrained.label()).await;
         }
         *slots -= usize::from(fresh);
         mark(&self.pool, config, run, |next, _| {

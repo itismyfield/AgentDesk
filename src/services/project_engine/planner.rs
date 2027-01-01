@@ -573,7 +573,8 @@ impl Engine {
                     return Ok(());
                 }
                 if let Some(by) = run.agent() {
-                    Box::pin(self.tend_thread(config, &open, run, by, (&mut 1, danger))).await?;
+                    Box::pin(self.tend_thread(config, &open, run, by, (&mut 1, danger, false)))
+                        .await?;
                 }
                 Ok::<_, Error>(())
             };
@@ -1093,8 +1094,10 @@ impl Engine {
             }
         }
         let danger = room.danger;
-        let slots = room.slots.on(worker.unwrap_or(&room.leader));
-        self.tend_thread(config, open, run, by, (slots, danger))
+        let node = worker.unwrap_or(&room.leader);
+        let strained = room.strained.contains(node);
+        let slots = room.slots.on(node);
+        self.tend_thread(config, open, run, by, (slots, danger, strained))
             .await
     }
 

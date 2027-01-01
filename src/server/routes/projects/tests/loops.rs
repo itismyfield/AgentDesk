@@ -3542,7 +3542,7 @@ async fn computers(nodes: &[&str]) -> (World, Config) {
     let mut config = (*world.site.config).clone();
     config.cluster.enabled = true;
     install(config.clone());
-    for node in ["mac", "wsl"] {
+    for node in ["left", "right"] {
         ready_input_worker(&world.site.pool, node, "claude").await;
     }
     world
@@ -3594,18 +3594,18 @@ fn at(node: &str) -> Option<String> {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn agent_runs_spread_over_the_listed_computers_within_their_seats_pg() {
-    let both = ["mac", "wsl"];
+    let both = ["left", "right"];
     let (mut world, config) = computers(&both).await;
     let ids = ["one", "two", "three"];
     for id in ids {
         world.add("code", id, "초안").await;
     }
     plan_with(&world, &config, &both).await;
-    assert_eq!(placed(&world, &ids).await, [at("mac"), None, at("wsl")]);
+    assert_eq!(placed(&world, &ids).await, [at("left"), None, at("right")]);
     let waiting = world.waits("code", "two", "agent_runs_full").await;
     assert_eq!(waiting["pending"]["text"], "시작할 자리가 나기를 기다려요");
-    let first = wake_at(&mut world, "mac").await.unwrap();
-    let second = wake_at(&mut world, "wsl").await.unwrap();
+    let first = wake_at(&mut world, "left").await.unwrap();
+    let second = wake_at(&mut world, "right").await.unwrap();
     assert!(first.prompt.contains("one") && second.prompt.contains("three"));
     plan_with(&world, &config, &both).await;
     for node in both {
@@ -3613,9 +3613,9 @@ async fn agent_runs_spread_over_the_listed_computers_within_their_seats_pg() {
     }
     world.write(&second).await;
     plan_with(&world, &config, &both).await;
-    assert_eq!(placed(&world, &["two"]).await, [at("wsl")]);
-    assert!(wake_at(&mut world, "mac").await.is_none());
-    let third = wake_at(&mut world, "wsl").await.unwrap();
+    assert_eq!(placed(&world, &["two"]).await, [at("right")]);
+    assert!(wake_at(&mut world, "left").await.is_none());
+    let third = wake_at(&mut world, "right").await.unwrap();
     assert!(third.prompt.contains("two"));
     world.site.close().await;
 }
@@ -3623,7 +3623,7 @@ async fn agent_runs_spread_over_the_listed_computers_within_their_seats_pg() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_agent_run_goes_to_the_computer_with_the_most_free_seats_pg() {
-    let both = ["mac", "wsl"];
+    let both = ["left", "right"];
     let (mut world, mut config) = computers(&both).await;
     config.projects.max_agent_runs = 2;
     install(config.clone());
@@ -3634,10 +3634,10 @@ async fn an_agent_run_goes_to_the_computer_with_the_most_free_seats_pg() {
     plan_with(&world, &config, &both).await;
     let nodes = placed(&world, &ids).await;
     let on = |node: &str| nodes.iter().filter(|by| **by == at(node)).count();
-    assert_eq!((on("mac"), on("wsl")), (2, 1), "{nodes:?}");
+    assert_eq!((on("left"), on("right")), (2, 1), "{nodes:?}");
     world.add("code", "four", "초안").await;
     plan_with(&world, &config, &both).await;
-    assert_eq!(placed(&world, &["four"]).await, [at("wsl")]);
+    assert_eq!(placed(&world, &["four"]).await, [at("right")]);
     assert!(world.quiet());
     world.site.close().await;
 }
@@ -3646,11 +3646,11 @@ async fn an_agent_run_goes_to_the_computer_with_the_most_free_seats_pg() {
 #[tokio::test]
 async fn an_assigned_run_moves_once_when_its_computer_is_lost_before_the_start_pg() {
     use crate::db::projects::runs::consume_expected;
-    let both = ["mac", "wsl"];
+    let both = ["left", "right"];
     let (mut world, config) = computers(&both).await;
     world.add("code", "one", "초안").await;
     plan_with(&world, &config, &both).await;
-    assert_eq!(placed(&world, &["one"]).await, [at("mac")]);
+    assert_eq!(placed(&world, &["one"]).await, [at("left")]);
     let before = item_runs(&world, "code", "one").await;
     world
         .sql(
@@ -3658,22 +3658,22 @@ async fn an_assigned_run_moves_once_when_its_computer_is_lost_before_the_start_p
             &before[0],
         )
         .await;
-    plan_with(&world, &config, &["wsl"]).await;
-    assert_eq!(placed(&world, &["one"]).await, [at("wsl")]);
+    plan_with(&world, &config, &["right"]).await;
+    assert_eq!(placed(&world, &["one"]).await, [at("right")]);
     let id = before[0]["id"].as_str().unwrap().parse().unwrap();
     let late = consume_expected(
         &world.site.pool,
         &config.workspaces,
         &config.projects.resources,
         id,
-        "mac",
-        Some(&at("mac")),
+        "left",
+        Some(&at("left")),
     )
     .await;
     assert!(late.is_err());
     plan_with(&world, &config, &both).await;
-    assert!(wake_at(&mut world, "mac").await.is_none());
-    let turn = wake_at(&mut world, "wsl").await.unwrap();
+    assert!(wake_at(&mut world, "left").await.is_none());
+    let turn = wake_at(&mut world, "right").await.unwrap();
     assert!(turn.prompt.contains("one"));
     for node in both {
         assert!(wake_at(&mut world, node).await.is_none());
@@ -3681,14 +3681,14 @@ async fn an_assigned_run_moves_once_when_its_computer_is_lost_before_the_start_p
     let after = item_runs(&world, "code", "one").await;
     assert_eq!(after.len(), 1);
     assert_eq!(after[0]["id"], before[0]["id"]);
-    assert_eq!(after[0]["node_id"], "wsl");
+    assert_eq!(after[0]["node_id"], "right");
     assert_eq!(after[0]["state"], "started");
     assert!(after[0]["evidence"]["error"].is_null());
 
     world.add("code", "two", "초안").await;
     plan_with(&world, &config, &both).await;
-    assert_eq!(placed(&world, &["two"]).await, [at("mac")]);
-    plan_with(&world, &config, &["wsl"]).await;
+    assert_eq!(placed(&world, &["two"]).await, [at("left")]);
+    plan_with(&world, &config, &["right"]).await;
     assert_eq!(placed(&world, &["two"]).await, [None]);
     let item = world.site.get("/projects/code/items/two").await["item"].take();
     assert_eq!(item["pending"]["reason"], "seat", "{item}");
@@ -3696,7 +3696,7 @@ async fn an_assigned_run_moves_once_when_its_computer_is_lost_before_the_start_p
     let item = world.site.get("/projects/code/items/two").await["item"].take();
     assert_eq!(item["pending"]["reason"], "no_node", "{item}");
     plan_with(&world, &config, &both).await;
-    assert_eq!(placed(&world, &["two"]).await, [at("mac")]);
+    assert_eq!(placed(&world, &["two"]).await, [at("left")]);
     world.site.close().await;
 }
 
@@ -3704,16 +3704,16 @@ async fn an_assigned_run_moves_once_when_its_computer_is_lost_before_the_start_p
 #[tokio::test]
 async fn a_started_run_stays_on_its_lost_computer_and_a_later_attempt_may_move_pg() {
     use crate::domain::pipeline::Outcome;
-    let both = ["mac", "wsl"];
+    let both = ["left", "right"];
     let (mut world, config) = computers(&both).await;
     world.add("code", "one", "초안").await;
     plan_with(&world, &config, &both).await;
-    let first = wake_at(&mut world, "mac").await.unwrap();
-    plan_with(&world, &config, &["wsl"]).await;
-    assert!(wake_at(&mut world, "wsl").await.is_none());
+    let first = wake_at(&mut world, "left").await.unwrap();
+    plan_with(&world, &config, &["right"]).await;
+    assert!(wake_at(&mut world, "right").await.is_none());
     let runs = item_runs(&world, "code", "one").await;
     assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0]["node_id"], "mac");
+    assert_eq!(runs[0]["node_id"], "left");
     let item = world.site.get("/projects/code/items/one").await["item"].take();
     assert_eq!(item["pending"]["reason"], "no_node", "{item}");
     let uid = item["uid"].as_str().unwrap().parse().unwrap();
@@ -3732,36 +3732,36 @@ async fn a_started_run_stays_on_its_lost_computer_and_a_later_attempt_may_move_p
     )
     .await
     .unwrap();
-    plan_with(&world, &config, &["wsl"]).await;
-    let next = wake_at(&mut world, "wsl").await.unwrap();
+    plan_with(&world, &config, &["right"]).await;
+    let next = wake_at(&mut world, "right").await.unwrap();
     assert_ne!(next.channel, first.channel);
     let runs = item_runs(&world, "code", "one").await;
     assert_eq!(runs.len(), 2);
-    assert_eq!(runs[1]["node_id"], "wsl");
+    assert_eq!(runs[1]["node_id"], "right");
     plan_with(&world, &config, &both).await;
-    assert!(wake_at(&mut world, "mac").await.is_none());
+    assert!(wake_at(&mut world, "left").await.is_none());
     world.site.close().await;
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_computer_without_the_login_is_never_chosen_pg() {
-    let both = ["mac", "wsl"];
+    let both = ["left", "right"];
     let (mut world, config) = computers(&both).await;
     let login = async |world: &World, node: &str, found: bool| {
         sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{execution_readiness,providers,claude,credential_profiles,default}',to_jsonb($2)) WHERE instance_id=$1")
             .bind(node).bind(found).execute(&world.site.pool).await.unwrap();
     };
-    login(&world, "mac", false).await;
+    login(&world, "left", false).await;
     world.add("code", "one", "초안").await;
     world.add("code", "two", "초안").await;
     plan_with(&world, &config, &both).await;
     let nodes = placed(&world, &["one", "two"]).await;
-    assert_eq!(nodes, [at("wsl"), None]);
+    assert_eq!(nodes, [at("right"), None]);
     world.waits("code", "two", "agent_runs_full").await;
-    assert!(wake_at(&mut world, "mac").await.is_none());
-    assert!(wake_at(&mut world, "wsl").await.is_some());
-    login(&world, "mac", true).await;
+    assert!(wake_at(&mut world, "left").await.is_none());
+    assert!(wake_at(&mut world, "right").await.is_some());
+    login(&world, "left", true).await;
     let leader = tick_engine(&world, Some(world.bots()));
     leader.tick(&config).await.unwrap();
     assert_eq!(placed(&world, &["two"]).await, [None]);
@@ -3771,30 +3771,30 @@ async fn a_computer_without_the_login_is_never_chosen_pg() {
     }
     plan_with(&world, &config, &both).await;
     world.waits("code", "two", "provider_login").await;
-    login(&world, "mac", true).await;
+    login(&world, "left", true).await;
     plan_with(&world, &config, &both).await;
-    assert_eq!(placed(&world, &["two"]).await, [at("mac")]);
+    assert_eq!(placed(&world, &["two"]).await, [at("left")]);
     world.site.close().await;
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_workspace_with_one_computer_never_uses_another_pg() {
-    let both = ["mac", "wsl"];
-    let (mut world, config) = computers(&["mac"]).await;
+    let both = ["left", "right"];
+    let (mut world, config) = computers(&["left"]).await;
     world.add("code", "one", "초안").await;
     world.add("code", "two", "초안").await;
     plan_with(&world, &config, &both).await;
     let ids = ["one", "two"];
-    assert_eq!(placed(&world, &ids).await, [at("mac"), None]);
+    assert_eq!(placed(&world, &ids).await, [at("left"), None]);
     world.waits("code", "two", "agent_runs_full").await;
-    plan_with(&world, &config, &["wsl"]).await;
-    assert_eq!(placed(&world, &ids).await, [at("mac"), None]);
+    plan_with(&world, &config, &["right"]).await;
+    assert_eq!(placed(&world, &ids).await, [at("left"), None]);
     let item = world.site.get("/projects/code/items/one").await["item"].take();
-    assert_eq!(item["pending"]["text"], "mac 꺼져 있음 · 구현 단계");
-    assert!(wake_at(&mut world, "wsl").await.is_none());
+    assert_eq!(item["pending"]["text"], "left 꺼져 있음 · 구현 단계");
+    assert!(wake_at(&mut world, "right").await.is_none());
     plan_with(&world, &config, &both).await;
-    assert!(wake_at(&mut world, "mac").await.is_some());
+    assert!(wake_at(&mut world, "left").await.is_some());
     world.site.close().await;
 }
 
@@ -3802,7 +3802,7 @@ async fn a_workspace_with_one_computer_never_uses_another_pg() {
 #[tokio::test]
 async fn a_review_on_another_computer_receives_the_pushed_commit_pg() {
     use world::git;
-    let both = ["mac", "wsl"];
+    let both = ["left", "right"];
     let (mut world, mut config) = computers(&both).await;
     let _repo = world.repository();
     let base = world.tools.path().canonicalize().unwrap();
@@ -3833,8 +3833,8 @@ async fn a_review_on_another_computer_receives_the_pushed_commit_pg() {
         })
         .await;
     world.add("tree", "fix", "초안").await;
-    plan_with(&world, &config, &["mac"]).await;
-    let turn = wake_at(&mut world, "mac").await.unwrap();
+    plan_with(&world, &config, &["left"]).await;
+    let turn = wake_at(&mut world, "left").await.unwrap();
     let tree = turn.session.as_ref().unwrap().cwd.clone().unwrap();
     git(&tree, "commit --allow-empty -m work");
     let head = git(&tree, "rev-parse HEAD");
@@ -3848,10 +3848,10 @@ async fn a_review_on_another_computer_receives_the_pushed_commit_pg() {
     let mut report = world::built();
     report["outputs"]["commit"] = json!(head);
     world.report(&turn, report).await;
-    plan_with(&world, &config, &["wsl"]).await;
+    plan_with(&world, &config, &["right"]).await;
     config.github = serde_json::from_value(json!({"repo_dirs": {"Owner/Repo": other}})).unwrap();
     install(config);
-    let review = wake_at(&mut world, "wsl").await.unwrap();
+    let review = wake_at(&mut world, "right").await.unwrap();
     assert_eq!(review.provider, "codex");
     let reviewed = review.session.as_ref().unwrap().cwd.clone().unwrap();
     assert_eq!(git(&reviewed, "rev-parse HEAD"), head);
@@ -3877,32 +3877,37 @@ async fn load_is(world: &World, node: &str, free_memory: u64, used_cpu: f64, ttl
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_computer_without_headroom_gets_no_new_run_until_it_recovers_pg() {
-    let both = ["mac", "wsl"];
+    let both = ["left", "right"];
     let (mut world, mut config) = computers(&both).await;
     config.projects.max_agent_runs = 8;
     install(config.clone());
     let fresh = 600_000;
-    for (id, mac, wsl, expected) in [
-        ("memory", Some((5, 20.0, fresh)), (60, 20.0, fresh), "wsl"),
-        ("cpu", Some((60, 97.0, fresh)), (60, 20.0, fresh), "wsl"),
-        ("stale", Some((5, 97.0, -1)), (60, 20.0, fresh), "mac"),
-        ("unknown", None, (60, 20.0, fresh), "mac"),
+    for (id, left, right, expected) in [
+        ("memory", Some((5, 20.0, fresh)), (60, 20.0, fresh), "right"),
+        (
+            "review-build",
+            Some((60, 100.0, fresh)),
+            (60, 20.0, fresh),
+            "right",
+        ),
+        ("stale", Some((5, 97.0, -1)), (60, 20.0, fresh), "left"),
+        ("unknown", None, (60, 20.0, fresh), "left"),
     ] {
         sqlx::query("UPDATE worker_nodes SET capabilities = capabilities - 'machine_resources'")
             .execute(&world.site.pool)
             .await
             .unwrap();
-        if let Some((free, used, ttl)) = mac {
-            load_is(&world, "mac", free, used, ttl).await;
+        if let Some((free, used, ttl)) = left {
+            load_is(&world, "left", free, used, ttl).await;
         }
-        load_is(&world, "wsl", wsl.0, wsl.1, wsl.2).await;
+        load_is(&world, "right", right.0, right.1, right.2).await;
         world.add("code", id, "초안").await;
         plan_with(&world, &config, &both).await;
         assert_eq!(placed(&world, &[id]).await, [at(expected)], "{id}");
     }
 
-    load_is(&world, "mac", 5, 20.0, fresh).await;
-    load_is(&world, "wsl", 60, 97.0, fresh).await;
+    load_is(&world, "left", 5, 20.0, fresh).await;
+    load_is(&world, "right", 60, 97.0, fresh).await;
     world.project("tools", headless()).await;
     world.answers("write-build", &world::built());
     world.add("code", "last", "초안").await;
@@ -3918,11 +3923,11 @@ async fn a_computer_without_headroom_gets_no_new_run_until_it_recovers_pg() {
         );
     }
     let config = std::sync::Arc::new(config);
-    world.node = "mac";
+    world.node = "left";
     let (_, calls) = world.runner().round(&config).await.unwrap();
     assert!(calls.is_empty());
 
-    load_is(&world, "mac", 60, 20.0, fresh).await;
+    load_is(&world, "left", 60, 20.0, fresh).await;
     let (_, calls) = world.runner().round(&config).await.unwrap();
     assert_eq!(calls.len(), 1);
     for call in calls {
@@ -3930,9 +3935,45 @@ async fn a_computer_without_headroom_gets_no_new_run_until_it_recovers_pg() {
     }
     world.node = "here";
     plan_with(&world, &config, &both).await;
-    assert_eq!(placed(&world, &["last"]).await, [at("mac")]);
+    assert_eq!(placed(&world, &["last"]).await, [at("left")]);
     let build = item_runs(&world, "tools", "build").await;
-    assert_eq!(build[0]["node_id"], "mac");
+    assert_eq!(build[0]["node_id"], "left");
     assert!(build[0]["evidence"]["node_strained"].is_null());
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_resting_session_resumes_only_when_its_computer_has_headroom_pg() {
+    let both = ["left", "right"];
+    let (mut world, config) = computers(&both).await;
+    world.add("code", "one", "초안").await;
+    plan_with(&world, &config, &both).await;
+    let first = wake_at(&mut world, "left").await.unwrap();
+    let report = json!({"status": "pending", "reason": "검토 중", "check_after_s": 1});
+    world.report(&first, report).await;
+    world.leave(&first).await;
+    let run = item_runs(&world, "code", "one").await.remove(0);
+    world
+        .sql(
+            "UPDATE stage_runs SET check_after = NOW() - INTERVAL '1 second' WHERE id = $1",
+            &run,
+        )
+        .await;
+    load_is(&world, "left", 60, 100.0, 600_000).await;
+    plan_with(&world, &config, &both).await;
+    assert!(wake_at(&mut world, "left").await.is_none());
+    let item = world.site.get("/projects/code/items/one").await["item"].take();
+    let text = item["pending"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요"),
+        "{item}"
+    );
+
+    load_is(&world, "left", 60, 20.0, 600_000).await;
+    plan_with(&world, &config, &both).await;
+    let resumed = wake_at(&mut world, "left").await.unwrap();
+    assert_eq!(resumed.channel, first.channel);
+    assert_eq!(item_runs(&world, "code", "one").await.len(), 1);
     world.site.close().await;
 }
