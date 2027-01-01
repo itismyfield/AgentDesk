@@ -186,6 +186,8 @@ pub struct TranscriptSource {
     pub default_usage_profile: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_wrote: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

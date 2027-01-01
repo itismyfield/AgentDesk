@@ -2709,6 +2709,7 @@ fn restarted_turns(restart: Restart) {
             quota::publish("codex", &profile, &data.to_string(), now);
         }
         let source = TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key,
@@ -4457,6 +4458,7 @@ async fn provider_refusal_notices_and_posted_turn_effects_survive_recovery() {
             let (dir, header) = stream.source();
             let root = stream.root.path();
             let transcript = TranscriptSource {
+                person_wrote: false,
                 resumed: Vec::new(),
                 typing_bot: None,
                 session_key: format!("{}/fixture", dialect.id()),
