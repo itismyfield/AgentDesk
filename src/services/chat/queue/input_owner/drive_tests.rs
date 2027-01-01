@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::native_owners::ChannelOwner;
 use crate::services::chat::queue::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::chat::queue::input_owner::effect::{Completion, Leaf, MODAL, PreparedPayload};

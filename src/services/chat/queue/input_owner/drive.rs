@@ -10,7 +10,6 @@ use tokio::time::{Instant, sleep_until};
 use super::hold_once;
 use super::origin::steerable;
 use super::refusal::{Attempt, Cause, Refusal};
-use crate::domain::provider::ProviderKind;
 use crate::logging::observation::{Change, Observations};
 use crate::services::chat::grant_fence::GrantFence;
 use crate::services::chat::pg_wakeup;
