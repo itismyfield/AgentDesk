@@ -678,11 +678,12 @@ pub mod delivery_fixture {
         }
     }
 
+    type WireAnswer = (i64, Option<i64>, Option<String>);
+
     #[derive(Default)]
     pub(crate) struct Wire {
         pub(in crate::services::chat::agy_delivery) store: Option<(sqlx::PgPool, &'static str)>,
-        pub(in crate::services::chat::agy_delivery) answers:
-            Mutex<Vec<(i64, Option<i64>, Option<String>)>>,
+        pub(in crate::services::chat::agy_delivery) answers: Mutex<Vec<WireAnswer>>,
         pub(in crate::services::chat::agy_delivery) carded: Option<&'static str>,
         pub(in crate::services::chat::agy_delivery) titles: Arc<Mutex<Vec<Option<&'static str>>>>,
         pub(in crate::services::chat::agy_delivery) attachments: Mutex<Vec<Vec<u8>>>,

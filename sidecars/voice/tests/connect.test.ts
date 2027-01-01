@@ -40,6 +40,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
     recalls: [] as unknown[], anchors: undefined as object[] | undefined, recalled: Response.json({ source: 'memento', fragments: [] }),
+    recallWait: Promise.resolve(), recallSignals: [] as (AbortSignal | null | undefined)[], replySignals: [] as AbortSignal[],
     taskName: '', nameWait: Promise.resolve(), naming: [] as unknown[], receiptDown: false, receiptWait: Promise.resolve(),
     allowed: true, effect: undefined as string | undefined, effectWait: Promise.resolve(), effectFailures: 0, effectAsked: [] as string[], effectConfidence: 1, stops: [] as string[], unstoppable: false, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as {
@@ -65,7 +66,11 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     }
     if (url.pathname === '/api/memory/recall') {
       state.recalls.push(body)
-      return state.recalled
+      state.recallSignals.push(init.signal)
+      const result = state.recalled
+      await state.recallWait
+      init.signal?.throwIfAborted()
+      return result
     }
     if (url.pathname === '/api/automations/control') {
       state.stops.push(body.id)
@@ -186,6 +191,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
         }
         state.contexts.push(context)
         state.instructions.push(body.system_instruction)
+        state.replySignals.push(signal)
         state.asked.push(context.request)
         const reply = state.compose?.(context.tasks)
         await state.replyWait
@@ -1598,6 +1604,79 @@ test('voice_interrupted_reply_reaches_chat_and_the_next_question_in_spoken_order
   assert.equal(f.state.scenes.at(-1)?.recent.at(-1)?.text, sent)
   assert.deepEqual([...f.chat.values()].join('\n').split('\n').filter(s => /^(> |\*\*수달\*\* )/.test(s)),
     ['**수달** ' + question, '> ' + first, '> ' + reply, '**수달** ' + next])
+})
+
+test('voice_recall_prepares_during_the_pause_and_discards_continued_speech', async t => {
+  const f = await room(t)
+  await f.drain()
+  const step = async (ms: number) => { t.mock.timers.tick(ms); await setImmediate() }
+  const found = (content: string) => Response.json({ source: 'memento', fragments: [{ content }] })
+  const heard = () => [...f.chat.values()].join('\n')
+  const records = () => f.db.prepare('SELECT transcript FROM voice_log ORDER BY rowid').all().map(row => row.transcript)
+  const before = [f.played.length, f.spoken.length, heard(), records()]
+  const query = '표지 색 기억해?', answer = '청록색이야.', ready = Promise.withResolvers<void>()
+  Object.assign(f.state, { answer: 'recall', ended: false, recalled: found(answer), reply: answer, replyWait: ready.promise })
+  await f.begin(query)
+  await step(300); await step(700)
+  assert.deepEqual(f.state.recalls, [{ agent_id: 'agent', text: query, limit: 50 }])
+  assert.deepEqual(f.state.asked, [query])
+  assert.match(f.state.instructions[0], /기억에서 찾지 못했어/)
+  assert.deepEqual([f.played.length, f.spoken.length, heard(), records()], before)
+  await step(1000)
+  assert.equal(f.state.replySignals[0].aborted, false)
+  ready.resolve()
+  await setImmediate()
+  await f.drain()
+  assert.deepEqual([f.played, f.state.asked, f.state.recalls.length], [[answer], [query], 1])
+  assert.equal(records().filter(text => text === answer).length, 1)
+
+  const pending = Promise.withResolvers<void>(), obsolete = Promise.withResolvers<void>()
+  const first = '노트북은', second = '노트북 색은', last = '아니, 노트북 무게 기억해?', final = '두 킬로야.'
+  Object.assign(f.state, { recallWait: pending.promise, recalled: found('꺼낼 필요 없는 기억') })
+  await f.begin(first)
+  await step(300)
+  const searching = f.state.recallSignals.at(-1)!
+  Object.assign(f.state, { recallWait: Promise.resolve(), recalled: found('빨간색이야.'), replyWait: obsolete.promise, compose: () => '빨간색이야.' })
+  await f.begin(second)
+  assert.equal(searching.aborted, true)
+  pending.resolve()
+  await step(300)
+  assert.deepEqual(f.state.asked, [query, second])
+  const composing = f.state.replySignals.at(-1)!
+  Object.assign(f.state, { recalled: found(final), replyWait: Promise.resolve(), compose: () => final })
+  await f.begin(last)
+  assert.equal(composing.aborted, true)
+  obsolete.resolve()
+  await step(300); await step(700); await step(1000)
+  await f.drain()
+  assert.deepEqual(f.state.recalls, [query, first, second, last].map(text => ({ agent_id: 'agent', text, limit: 50 })))
+  assert.deepEqual([f.state.asked, f.spoken, f.played], [[query, second, last], [answer, final], [answer, final]])
+  assert.deepEqual(records(), [query, answer, last, final])
+  assert.ok(!heard().includes('빨간색') && !heard().includes(first) && !heard().includes(second))
+  const update = '새 결과가 도착했어.', changed = '그 결과의 장소 기억해?'
+  Object.assign(f.state, { recalled: found('정문이야.'), compose: () => '이전 답.' })
+  await f.begin(changed)
+  await step(300)
+  assert.equal(f.state.asked.at(-1), changed)
+  f.heard(update, 'result')
+  f.state.compose = () => '정문이야.'
+  await step(700); await step(1000)
+  await f.drain()
+  assert.deepEqual(f.state.asked.slice(-2), [changed, changed])
+  assert.deepEqual(f.state.contexts.slice(-2).map(c => c.conversation.some(line => line.text === update)), [false, true])
+  assert.deepEqual(f.played, [answer, final, '정문이야.'])
+  assert.equal(f.state.recalls.length, 5)
+
+  const searchingAtConfirmation = Promise.withResolvers<void>()
+  Object.assign(f.state, { recalled: found('금요일이야.'), recallWait: searchingAtConfirmation.promise, compose: () => '금요일이야.' })
+  await f.begin('약속한 요일 기억해?')
+  await step(300); await step(700); await step(1000)
+  assert.equal(f.state.recallSignals.at(-1)?.aborted, false)
+  searchingAtConfirmation.resolve()
+  await setImmediate()
+  await f.drain()
+  assert.deepEqual(f.played, [answer, final, '정문이야.', '금요일이야.'])
+  assert.equal(f.state.recalls.length, 6)
 })
 
 test('voice_recall_only_uses_the_owner_and_bound_agent', async t => {

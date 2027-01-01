@@ -105,7 +105,7 @@ mod tests {
             );
         }
         assert_eq!(
-            config.effective_default_provider(),
+            config.effective_default_provider(Default::default()),
             Some(ProviderKind::Claude)
         );
         assert!(config.rule_warnings().is_empty());
@@ -134,7 +134,7 @@ mod tests {
             Some("opencode".into())
         );
         assert_eq!(
-            config.effective_default_provider(),
+            config.effective_default_provider(Default::default()),
             Some(ProviderKind::Antigravity)
         );
         let roundtrip: OnboardingConfig =
