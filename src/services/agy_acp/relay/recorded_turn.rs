@@ -4185,7 +4185,11 @@ for line in sys.stdin:
         println!("forced={forced} seconds={seconds:.2} shown={}", shown.len());
         assert!(seconds > 9.0);
         assert_eq!(shown[shown.len() - 1].1, pieces(200));
-        assert!(shown.len() > 150, "only {} updates shown", shown.len());
+        assert!(
+            forced * 2 < shown.len(),
+            "{forced} saves for {} updates",
+            shown.len()
+        );
         assert!((forced as f64) < 10.0 * seconds, "{forced} in {seconds}s");
     }
 
