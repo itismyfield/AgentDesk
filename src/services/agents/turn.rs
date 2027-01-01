@@ -260,6 +260,9 @@ pub async fn load_agent_turn_status_pg(
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct AgentTurnStatus {
+    #[serde(skip)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    channel: Option<String>,
     agent_id: String,
     status: &'static str,
     started_at: Option<String>,
@@ -308,6 +311,7 @@ fn build_agent_turn_status(
         (status, session)
     };
     let mut payload = AgentTurnStatus {
+        channel: None,
         agent_id: agent_id.to_string(),
         status,
         started_at: None,
@@ -339,6 +343,9 @@ fn build_agent_turn_status(
     let Some(session) = session else {
         return payload;
     };
+    if session.is_working && status == TURN_ACTIVE {
+        payload.channel = session.runtime_channel_id;
+    }
     payload.tmux_session = extract_tmux_name(&session.session_key);
     payload.session_key = Some(session.session_key);
     payload.provider = session.provider;
@@ -346,6 +353,116 @@ fn build_agent_turn_status(
     payload.last_heartbeat = session.last_heartbeat;
     payload.host_unsupported = session.host_unsupported;
     payload
+}
+
+impl AgentTurnStatus {
+    pub fn live_channel(&self) -> Option<&str> {
+        self.channel.as_deref()
+    }
+
+    pub fn show_live_tools(&mut self, turns: &[Value]) {
+        let Some(channel) = self.live_channel() else {
+            return;
+        };
+        let eligible = |turn: &&Value| {
+            turn["status"] == "running"
+                && turn["agent_id"].as_str() == Some(self.agent_id.as_str())
+                && turn["channel_id"].as_str() == Some(channel)
+                && turn["provider"].as_str() == self.provider.as_deref()
+        };
+        let mut possible = turns.iter().filter(eligible);
+        let mut exact = possible.clone().filter(|turn| {
+            self.session_key.is_some()
+                && turn["session_key"].as_str() == self.session_key.as_deref()
+        });
+        let chosen = match exact.next() {
+            Some(turn) if exact.next().is_none() => turn,
+            None => match possible.next() {
+                Some(turn) if turn["session_key"].is_null() && possible.next().is_none() => turn,
+                _ => return,
+            },
+            _ => return,
+        };
+        let Some(stamp) = chosen["created_at"].as_str() else {
+            return;
+        };
+        let start = chrono::DateTime::parse_from_rfc3339(stamp)
+            .map(|t| t.to_utc())
+            .or_else(|_| {
+                chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S")
+                    .map(|t| t.and_utc())
+            });
+        let Ok(start) = start else {
+            return;
+        };
+        let mut tools: Vec<(Option<&str>, Option<i64>, TurnToolEvent)> = Vec::new();
+        for event in chosen["events"].as_array().into_iter().flatten() {
+            let span = event["span_id"]
+                .as_str()
+                .or_else(|| event["execution_id"].as_str());
+            let name = event["tool_name"].as_str();
+            match event["kind"].as_str() {
+                Some("tool_use") => {
+                    let summary = event["summary"]
+                        .as_str()
+                        .filter(|v| !v.is_empty())
+                        .or(name)
+                        .unwrap_or("")
+                        .to_owned();
+                    tools.push((
+                        span,
+                        event["offset_ms"].as_i64(),
+                        TurnToolEvent {
+                            kind: "tool",
+                            status: match event["status"].as_str() {
+                                Some("success" | "completed") => "success",
+                                Some("error" | "failed") => "error",
+                                Some("stopped" | "cancelled") => "cancelled",
+                                _ => "running",
+                            },
+                            tool_name: name.map(str::to_owned),
+                            line: summary.clone(),
+                            summary,
+                        },
+                    ));
+                }
+                Some("tool_result") => {
+                    let mut matches = tools.iter_mut().filter(|(key, _, e)| {
+                        e.status == "running"
+                            && if span.is_some() {
+                                *key == span
+                            } else {
+                                name.is_none() || e.tool_name.as_deref() == name
+                            }
+                    });
+                    if let Some((_, _, e)) = matches.next()
+                        && matches.next().is_none()
+                    {
+                        e.status = if event["is_error"] == true || event["status"] == "error" {
+                            "error"
+                        } else {
+                            "success"
+                        };
+                    }
+                }
+                Some("result" | "error") if event["parent_span_id"].is_null() => return,
+                _ => {}
+            }
+        }
+        self.started_at = Some(start.to_rfc3339());
+        if let Some((_, offset, e)) = tools.iter().rev().find(|(_, _, e)| e.status == "running") {
+            self.current_tool_line = e.tool_name.clone().or_else(|| Some(e.line.clone()));
+            self.updated_at = offset
+                .and_then(|ms| u64::try_from(ms).ok())
+                .and_then(|ms| {
+                    chrono::TimeDelta::from_std(std::time::Duration::from_millis(ms)).ok()
+                })
+                .and_then(|d| start.checked_add_signed(d))
+                .map(|d| d.to_rfc3339());
+        }
+        self.tool_count = Some(tools.len());
+        self.tool_events = tools.into_iter().map(|(_, _, event)| event).collect();
+    }
 }
 
 pub fn extract_tmux_name(session_key: &str) -> Option<String> {

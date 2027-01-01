@@ -12,7 +12,7 @@ use std::time::SystemTime;
 use std::{cmp, fs};
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ReceiptData {
     pub period_label: String,
     pub period_start: String,
@@ -28,7 +28,7 @@ pub struct ReceiptData {
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ModelLineItem {
     pub model: String,
     pub display_name: String,
@@ -43,14 +43,14 @@ pub struct ModelLineItem {
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ReceiptStats {
     pub total_messages: u64,
     pub total_sessions: u64,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ProviderShare {
     pub provider: String,
     pub tokens: u64,
@@ -58,7 +58,7 @@ pub struct ProviderShare {
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AgentShare {
     pub agent: String,
     pub tokens: u64,
@@ -71,7 +71,7 @@ pub struct AgentShare {
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TokenAnalyticsData {
     pub period: String,
     pub period_label: String,
@@ -81,10 +81,22 @@ pub struct TokenAnalyticsData {
     pub receipt: ReceiptData,
     pub daily: Vec<DailyTokenUsage>,
     pub heatmap: Vec<TokenHeatmapCell>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    pub computers: Option<AnalyticsComputers>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct AnalyticsComputers {
+    pub included: usize,
+    pub total: usize,
+    pub missing: Vec<String>,
+    pub timezones: Vec<String>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TokenAnalyticsSummary {
     pub total_tokens: u64,
     pub total_cost: f64,
@@ -97,7 +109,7 @@ pub struct TokenAnalyticsSummary {
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TokenPeakDay {
     pub date: String,
     pub total_tokens: u64,
@@ -105,7 +117,7 @@ pub struct TokenPeakDay {
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DailyTokenUsage {
     pub date: String,
     pub input_tokens: u64,
@@ -117,7 +129,7 @@ pub struct DailyTokenUsage {
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TokenHeatmapCell {
     pub date: String,
     pub week_index: usize,
@@ -1420,6 +1432,21 @@ fn heatmap_start(end: NaiveDate) -> NaiveDate {
     monday - Duration::weeks(HEATMAP_WEEKS - 1)
 }
 
+fn heatmap_quantiles(values: impl Iterator<Item = u64>) -> [u64; 3] {
+    let mut positive: Vec<_> = values.filter(|v| *v > 0).collect();
+    positive.sort_unstable();
+    if positive.is_empty() {
+        [0, 0, 0]
+    } else {
+        let last = positive.len() - 1;
+        [
+            positive[last / 4],
+            positive[(last * 2) / 4],
+            positive[(last * 3) / 4],
+        ]
+    }
+}
+
 fn build_heatmap(records: &[UsageRecord], end: DateTime<Utc>) -> Vec<TokenHeatmapCell> {
     let end = end.with_timezone(&Local).date_naive();
     let start = heatmap_start(end);
@@ -1429,22 +1456,7 @@ fn build_heatmap(records: &[UsageRecord], end: DateTime<Utc>) -> Vec<TokenHeatma
         start,
         start + Duration::days(HEATMAP_WEEKS * 7 - 1),
     );
-    let mut positive: Vec<_> = daily[..=today]
-        .iter()
-        .map(|day| day.total_tokens)
-        .filter(|tokens| *tokens > 0)
-        .collect();
-    positive.sort_unstable();
-    let quantiles = if positive.is_empty() {
-        [0, 0, 0]
-    } else {
-        let last = positive.len() - 1;
-        [
-            positive[last / 4],
-            positive[(last * 2) / 4],
-            positive[(last * 3) / 4],
-        ]
-    };
+    let quantiles = heatmap_quantiles(daily[..=today].iter().map(|day| day.total_tokens));
 
     daily
         .into_iter()
@@ -1550,6 +1562,21 @@ fn build_period(
         start.with_timezone(&Local).date_naive(),
         end.with_timezone(&Local).date_naive(),
     );
+    let summary = analytics_summary(&receipt, &daily);
+    TokenAnalyticsData {
+        period: period.to_string(),
+        period_label: period_label.to_string(),
+        days: daily.len() as u32,
+        generated_at: end.with_timezone(&Local).to_rfc3339(),
+        summary,
+        receipt,
+        daily,
+        heatmap,
+        computers: None,
+    }
+}
+
+fn analytics_summary(receipt: &ReceiptData, daily: &[DailyTokenUsage]) -> TokenAnalyticsSummary {
     let active_days = daily.iter().filter(|day| day.total_tokens > 0).count() as u32;
     let total_tokens: u64 = receipt.models.iter().map(|model| model.total_tokens).sum();
     let average_daily_tokens = if daily.is_empty() {
@@ -1563,29 +1590,164 @@ fn build_period(
             .then_with(|| left.date.cmp(&right.date))
     });
 
-    TokenAnalyticsData {
-        period: period.to_string(),
-        period_label: period_label.to_string(),
-        days: daily.len() as u32,
-        generated_at: end.with_timezone(&Local).to_rfc3339(),
-        summary: TokenAnalyticsSummary {
-            total_tokens,
-            total_cost: receipt.total,
-            cache_discount: receipt.cache_discount,
-            total_messages: receipt.stats.total_messages,
-            total_sessions: receipt.stats.total_sessions,
-            active_days,
-            average_daily_tokens,
-            peak_day: peak_day.map(|day| TokenPeakDay {
-                date: day.date.clone(),
-                total_tokens: day.total_tokens,
-                cost: day.cost,
-            }),
-        },
-        receipt,
-        daily,
-        heatmap,
+    TokenAnalyticsSummary {
+        total_tokens,
+        total_cost: receipt.total,
+        cache_discount: receipt.cache_discount,
+        total_messages: receipt.stats.total_messages,
+        total_sessions: receipt.stats.total_sessions,
+        active_days,
+        average_daily_tokens,
+        peak_day: peak_day.map(|day| TokenPeakDay {
+            date: day.date.clone(),
+            total_tokens: day.total_tokens,
+            cost: day.cost,
+        }),
     }
+}
+
+pub fn merge_token_analytics(
+    mut local: TokenAnalyticsData,
+    others: Vec<TokenAnalyticsData>,
+) -> TokenAnalyticsData {
+    if others.is_empty() {
+        return local;
+    }
+    let mut calendar = std::collections::BTreeMap::new();
+    for cell in local.heatmap.drain(..) {
+        calendar.insert(cell.date.clone(), cell);
+    }
+    for node in others {
+        for item in node.receipt.models {
+            if let Some(m) = local
+                .receipt
+                .models
+                .iter_mut()
+                .find(|m| m.model == item.model && m.provider == item.provider)
+            {
+                m.input_tokens += item.input_tokens;
+                m.output_tokens += item.output_tokens;
+                m.cache_read_tokens += item.cache_read_tokens;
+                m.cache_creation_tokens += item.cache_creation_tokens;
+                m.total_tokens += item.total_tokens;
+                if let Some(v) = item.cost {
+                    *m.cost.get_or_insert(0.0) += v;
+                }
+                if let Some(v) = item.cost_without_cache {
+                    *m.cost_without_cache.get_or_insert(0.0) += v;
+                }
+            } else {
+                local.receipt.models.push(item);
+            }
+        }
+        for item in node.receipt.agents {
+            if let Some(a) = local
+                .receipt
+                .agents
+                .iter_mut()
+                .find(|a| a.agent == item.agent)
+            {
+                a.tokens += item.tokens;
+                a.input_tokens += item.input_tokens;
+                a.cache_read_tokens += item.cache_read_tokens;
+                a.cache_creation_tokens += item.cache_creation_tokens;
+                if let Some(v) = item.cost {
+                    *a.cost.get_or_insert(0.0) += v;
+                }
+                if let Some(v) = item.cost_without_cache {
+                    *a.cost_without_cache.get_or_insert(0.0) += v;
+                }
+            } else {
+                local.receipt.agents.push(item);
+            }
+        }
+        for item in node.receipt.providers {
+            if let Some(p) = local
+                .receipt
+                .providers
+                .iter_mut()
+                .find(|p| p.provider == item.provider)
+            {
+                p.tokens += item.tokens;
+            } else {
+                local.receipt.providers.push(item);
+            }
+        }
+        local.receipt.total += node.receipt.total;
+        local.receipt.subtotal += node.receipt.subtotal;
+        local.receipt.stats.total_sessions += node.receipt.stats.total_sessions;
+        local.receipt.stats.total_messages += node.receipt.stats.total_messages;
+        for item in node.daily {
+            if let Some(d) = local.daily.iter_mut().find(|d| d.date == item.date) {
+                d.input_tokens += item.input_tokens;
+                d.output_tokens += item.output_tokens;
+                d.cache_read_tokens += item.cache_read_tokens;
+                d.cache_creation_tokens += item.cache_creation_tokens;
+                d.total_tokens += item.total_tokens;
+                d.cost += item.cost;
+            } else {
+                local.daily.push(item);
+            }
+        }
+        for item in node.heatmap {
+            calendar
+                .entry(item.date.clone())
+                .and_modify(|c| {
+                    c.total_tokens += item.total_tokens;
+                    c.cost += item.cost;
+                    c.future &= item.future;
+                })
+                .or_insert(item);
+        }
+        if node.receipt.period_start < local.receipt.period_start {
+            local.receipt.period_start = node.receipt.period_start;
+        }
+        if node.receipt.period_end > local.receipt.period_end {
+            local.receipt.period_end = node.receipt.period_end;
+        }
+    }
+    local.receipt.models.sort_by(|a, b| {
+        b.cost
+            .partial_cmp(&a.cost)
+            .unwrap_or(cmp::Ordering::Equal)
+            .then_with(|| (&a.provider, &a.model).cmp(&(&b.provider, &b.model)))
+    });
+    local.receipt.cache_discount = (local.receipt.subtotal - local.receipt.total).max(0.0);
+    local.daily.sort_by(|a, b| a.date.cmp(&b.date));
+    local.days = local.daily.len() as u32;
+    local.summary = analytics_summary(&local.receipt, &local.daily);
+    let pct = |tokens: u64| {
+        if local.summary.total_tokens == 0 {
+            0.0
+        } else {
+            tokens as f64 / local.summary.total_tokens as f64 * 100.0
+        }
+    };
+    for a in &mut local.receipt.agents {
+        a.percentage = pct(a.tokens);
+    }
+    for p in &mut local.receipt.providers {
+        p.percentage = pct(p.tokens);
+    }
+    local
+        .receipt
+        .agents
+        .sort_by(|a, b| b.tokens.cmp(&a.tokens).then(a.agent.cmp(&b.agent)));
+    local
+        .receipt
+        .providers
+        .sort_by(|a, b| b.tokens.cmp(&a.tokens).then(a.provider.cmp(&b.provider)));
+    let q = heatmap_quantiles(calendar.values().map(|v| v.total_tokens));
+    local.heatmap = calendar
+        .into_values()
+        .enumerate()
+        .map(|(i, mut c)| {
+            c.level = heatmap_level(c.total_tokens, &q);
+            c.week_index = i / 7;
+            c
+        })
+        .collect();
+    local
 }
 
 pub fn collect_token_analytics_batch_from_home(
@@ -2130,6 +2292,61 @@ mod tests {
             ]
         );
         assert!((receipt.total - 128.41).abs() < 1e-9, "{}", receipt.total);
+    }
+
+    #[test]
+    fn statistics_from_two_computers_match_one_combined_home() {
+        let (left, right, both) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        for (home, day, file, model) in [
+            (&left, "10", "a", "claude-sonnet-4-5"),
+            (&right, "11", "b", "claude-opus-4-5"),
+        ] {
+            let mut event: Value =
+                serde_json::from_str(&usage_line(&format!("2026-10-{day}T12:00:00Z"))).unwrap();
+            event["sessionId"] = file.into();
+            event["message"]["model"] = model.into();
+            for dest in [home, &both] {
+                let dir = dest.path().join(".claude/projects/-tmp-workspaces-example");
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join(format!("{file}.jsonl")), format!("{event}\n")).unwrap();
+            }
+        }
+        let read = |home: &Path| {
+            collect_token_analytics_from_home(
+                home,
+                "2026-10-09T00:00:00Z".parse().unwrap(),
+                "2026-10-13T00:00:00Z".parse().unwrap(),
+                "days",
+                "days",
+            )
+        };
+        let merged = merge_token_analytics(read(left.path()), vec![read(right.path())]);
+        let expected = read(both.path());
+        assert_eq!(expected.summary.total_messages, 2);
+        for (actual, expected) in [
+            (
+                serde_json::json!(merged.summary),
+                serde_json::json!(expected.summary),
+            ),
+            (
+                serde_json::json!(merged.daily),
+                serde_json::json!(expected.daily),
+            ),
+            (
+                serde_json::json!(merged.receipt.models),
+                serde_json::json!(expected.receipt.models),
+            ),
+            (
+                serde_json::json!(merged.heatmap),
+                serde_json::json!(expected.heatmap),
+            ),
+        ] {
+            assert_eq!(actual, expected);
+        }
     }
 
     fn usage_line(timestamp: &str) -> String {
