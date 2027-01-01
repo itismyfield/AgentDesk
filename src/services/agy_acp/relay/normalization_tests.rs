@@ -1818,7 +1818,7 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
     assert!(
         first
             .prompt_control(&header, 1, key.into())
-            .stop(&dir, false, false)
+            .stop(&dir, false, (false, false))
             .await
             .unwrap()
     );
@@ -1827,7 +1827,7 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
     assert!(
         second
             .prompt_control(&header, 1, key.into())
-            .stop(&dir, false, false)
+            .stop(&dir, false, (false, false))
             .await
             .unwrap()
     );
