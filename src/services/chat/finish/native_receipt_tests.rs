@@ -2727,7 +2727,7 @@ async fn stopped_joined(
         primary_rows(&f, false)
     };
     use JoinedGeneration::*;
-    let before_call = file.metadata().unwrap().len();
+    let mut deferred_call = None;
     let result = |id: &str| {
         json!({"type":"user","sessionId":"native","uuid":format!("result-{id}"),
         "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"ok"}]}})
@@ -2741,7 +2741,11 @@ async fn stopped_joined(
         } else {
             json!([tool("work")])
         };
-        writeln!(file, "{call}").unwrap();
+        if matches!(generation, BeforeCall) {
+            deferred_call = Some(call);
+        } else {
+            writeln!(file, "{call}").unwrap();
+        }
         if matches!(generation, DuringTool) {
             for kind in ["ai-title", "atis-latch", "data-flow-records"] {
                 writeln!(file, "{}", json!({"type":kind,"sessionId":"native"})).unwrap();
@@ -2751,11 +2755,6 @@ async fn stopped_joined(
             writeln!(file, "{}", result("quick")).unwrap();
         }
     }
-    source.offset = if matches!(generation, BeforeCall) {
-        before_call
-    } else {
-        file.metadata().unwrap().len()
-    };
     let quiet = !matches!(generation, Generated | NewCall | Unknown);
     let first = match generation {
         Unknown => "generation unknown",
@@ -2769,8 +2768,11 @@ async fn stopped_joined(
         Background => "work running in background",
     };
     for (n, body) in [(2, first), (3, "first unread"), (4, "last unread")] {
-        if !codex && n > 2 {
+        if !codex && (n > 3 || (n == 3 && !matches!(generation, NewCall))) {
             break;
+        }
+        if n == 2 || !codex {
+            source.offset = file.metadata().unwrap().len();
         }
         let (attempt, key) =
             reserve_receipt(&shared, channel, channel + n, &source, body, false).await;
@@ -2791,11 +2793,23 @@ async fn stopped_joined(
                 }
                 writeln!(file, "{row}").unwrap();
             }
-            absorbed_command(&mut file, body);
+            if deferred_call.is_some() || n == 3 {
+                let enqueue = json!({"type":"queue-operation","operation":"enqueue","sessionId":"native","content":body});
+                writeln!(file, "{enqueue}").unwrap();
+                if let Some(call) = deferred_call.take() {
+                    writeln!(file, "{call}").unwrap();
+                }
+                let remove = json!({"type":"queue-operation","operation":"remove","sessionId":"native","content":body,"reason":"absorbed_mid_turn"});
+                let mut cmd = command(body);
+                cmd["uuid"] = json!(format!("joined-{n}"));
+                writeln!(file, "{remove}\n{cmd}").unwrap();
+            } else {
+                absorbed_command(&mut file, body);
+            }
             match generation {
                 DuringTool | Parallel => writeln!(file, "{}", result("work")).unwrap(),
                 Unknown => writeln!(file, "{}", result("unmatched")).unwrap(),
-                NewCall => {
+                NewCall if n == 2 => {
                     let mut next = answer("next", "");
                     next["message"]["stop_reason"] = json!("tool_use");
                     next["message"]["content"] =
@@ -2848,6 +2862,8 @@ async fn stopped_joined(
             (channel + 3, "first unread".to_owned()),
             (channel + 4, "last unread".to_owned()),
         ]
+    } else if matches!(generation, NewCall) {
+        vec![(channel + 3, "first unread".to_owned())]
     } else if quiet {
         vec![(channel + 2, first.to_owned())]
     } else {
