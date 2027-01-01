@@ -67,7 +67,12 @@ pub(super) fn excluded(text: &str) -> Option<Decision> {
         return Some(("rule_skip", "not_candidate", None));
     }
     let plain = MARKUP.replace_all(text, "");
-    (!asks(&plain)).then_some(("not_question", "no_question", None))
+    (!asks(&plain) && !offers(&plain)).then_some(("not_question", "no_question", None))
+}
+
+fn offers(plain: &str) -> bool {
+    let listed = |s: &&str| ITEM.is_match(s.trim()) || BULLET.is_match(s);
+    plain.lines().filter(listed).count() > 1 || AMONG.is_match(plain)
 }
 
 pub(super) fn question(plain: &str) -> Option<&str> {
@@ -194,22 +199,16 @@ fn inline(sentence: &str) -> Option<Vec<Choice>> {
         let whole = quoted[1..].iter().all(|(before, _)| before.is_empty());
         whole.then(|| quoted.iter().map(|(_, s)| s.trim().to_owned()).collect())?
     } else {
-        let words: Vec<Vec<&str>> = parts
-            .iter()
-            .map(|s| s.split_whitespace().collect())
-            .collect();
-        let size = words.last()?.len();
-        let (lead, first) = words[0].split_at(words[0].len().checked_sub(size)?);
-        let bounded = lead.last().is_none_or(|s| {
-            s.ends_with([
-                '은', '는', '이', '가', '을', '를', '에', '로', '의', '서', '도', '면',
-            ])
+        let first: Vec<&str> = parts[0].split_whitespace().collect();
+        let start = first.iter().rposition(|s| s.ends_with('를'));
+        let first = &first[start.map_or(0, |at| at + 1)..];
+        let same = parts[1..].iter().all(|s| {
+            let other: Vec<_> = s.split_whitespace().collect();
+            other.len() == first.len() && other.last() == first.last()
         });
-        let same = words.iter().all(|s| size == 1 || s.last() == first.last());
-        let even = words[1..].iter().all(|s| s.len() == size);
         let marked = head.contains(['\'', '"', '‘', '“', '「', '*', '(', ')']);
-        (bounded && same && even && !marked).then(|| {
-            let rest = words[1..].iter().map(|s| s.join(" "));
+        ((first.len() == 1 || same) && !marked).then(|| {
+            let rest = parts[1..].iter().map(|s| (*s).to_owned());
             std::iter::once(first.join(" ")).chain(rest).collect()
         })?
     };
@@ -232,7 +231,8 @@ fn numbers(text: &str) -> BTreeSet<&str> {
 
 fn stated(line: &str) -> Option<Vec<Choice>> {
     let sentences = line.split_inclusive(['.', '?', '!', '？']).rev();
-    let asking = sentences.filter(|s| asks(s) && !EXCEPT.is_match(s) && !NUMBER.is_match(s));
+    let asking = sentences.filter(|s| asks(s) || !asks(line));
+    let asking = asking.filter(|s| !EXCEPT.is_match(s) && !NUMBER.is_match(s));
     asking.filter_map(inline).next()
 }
 
@@ -352,7 +352,21 @@ pub(super) async fn classify(
         attach("yes_no", items.into(), asked.first().copied())
     };
     let list = || {
-        let listed = asked.iter().find_map(|&at| Some((linked(&lines, at)?, at)));
+        let shown = |s: &str| s.contains(|c: char| c != '\0' && !c.is_whitespace());
+        let prose = |s: &str| shown(s) && !ITEM.is_match(s) && !BULLET.is_match(s);
+        let every = (0..lines.len()).rev().filter(|&at| prose(lines[at]));
+        let silent = judged(agent) && asked.is_empty();
+        let places = if silent {
+            every.collect()
+        } else {
+            asked.clone()
+        };
+        let pick = |read: &dyn Fn(usize) -> Option<Vec<Choice>>| {
+            let mut found = places.iter().filter_map(|&at| Some((read(at)?, at)));
+            let first = found.next()?;
+            (!silent || found.all(|(items, _)| items == first.0)).then_some(first)
+        };
+        let listed = pick(&|at| linked(&lines, at));
         let found = if !judged(agent) {
             listed
         } else if let Some((items, at)) = listed {
@@ -364,8 +378,7 @@ pub(super) async fn classify(
         } else {
             let plain = numbered(&lines).is_empty();
             let bullets = plain.then(|| bullets(&masked)).unwrap_or_default();
-            let mut asked = asked.iter();
-            asked.find_map(|&at| Some((unnumbered(&lines, at, &bullets)?, at)))
+            pick(&|at| unnumbered(&lines, at, &bullets))
         };
         let found = found.filter(|(items, _)| (2..=5).contains(&items.len()));
         match found {
@@ -585,6 +598,10 @@ pub(in crate::services::chat) async fn attach(
         };
         let (name, provider) = binding(parent).ok_or("unbound answer")?;
         let agent = agent.insert(name);
+        if !judged(agent) && !asks(&MARKUP.replace_all(&post.text, "")) {
+            decision = ("not_question", "no_question", None);
+            return Ok(());
+        }
         let available = || free(&scope, channel, parent.get(), agent, start, through);
         let token = token(message);
         static OBSERVER: LazyLock<uuid::Uuid> = LazyLock::new(uuid::Uuid::new_v4);
