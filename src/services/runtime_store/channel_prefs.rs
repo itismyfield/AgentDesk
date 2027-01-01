@@ -140,6 +140,10 @@ pub struct Asked {
     pub at: chrono::DateTime<chrono::Utc>,
     #[serde(default)]
     pub new: bool,
+    #[serde(default)]
+    pub order: u64,
+    #[serde(default)]
+    pub changed: bool,
 }
 
 fn read_asked(value: &str) -> Option<Asked> {
@@ -179,11 +183,15 @@ pub async fn choose_next(
     };
     let mut saved: serde_json::Value =
         serde_json::from_str(&saved).map_err(|error| error.to_string())?;
-    if !saved["asked"].is_object() || saved["order"].as_u64() > Some(order) {
+    if !saved["asked"].is_object()
+        || !saved["mode"].is_string()
+        || saved["asked"]["order"].as_u64() > Some(order)
+    {
         return Ok(());
     }
     saved["mode"] = serde_json::json!(mode);
-    saved["order"] = order.into();
+    saved["asked"]["order"] = order.into();
+    saved["asked"]["changed"] = true.into();
     saved["asked"]["new"] = new.into();
     let value = saved.to_string();
     setting.put(&mut *tx, &value, false).await.map_err(text)?;

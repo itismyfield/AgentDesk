@@ -16,6 +16,7 @@ use super::replay::{
     self, Error, Evidence, Post, Progress, Projection, Replay, SteeredInputs, Transport,
     abandon_image, guarded, post_recorded,
 };
+use super::saved_cards::Shift;
 use super::translate::{ThoughtPiece, Translations};
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::dialect::Dialect;
@@ -368,6 +369,7 @@ pub struct LiveReplay<'a> {
     execution: Uuid,
     origin: Option<&'a Origin>,
     journal: Journal<'a>,
+    saved: Vec<Card>,
 }
 
 impl<'a> LiveReplay<'a> {
@@ -416,6 +418,10 @@ impl<'a> LiveReplay<'a> {
         Self::start((gate, epoch), (lease, execution), (origin, None), || {
             Journal::live_for(root, lease, (execution, &[], None), origin, None)
         })
+        .map(|live| Self {
+            saved: live.cards().to_vec(),
+            ..live
+        })
     }
 
     pub(super) fn start(
@@ -441,6 +447,7 @@ impl<'a> LiveReplay<'a> {
             execution,
             origin,
             journal,
+            saved: Vec::new(),
         })
     }
 
@@ -478,6 +485,8 @@ impl<'a> LiveReplay<'a> {
             .as_ref()
             .expect("open live journal");
         CardChanges {
+            saved: self.saved.clone(),
+            shift: None,
             tool_ends: live
                 .cards
                 .iter()
@@ -1107,6 +1116,7 @@ impl<'a> LiveReplay<'a> {
             execution,
             origin: replay.plan.stamp().recorded.output_origin.as_ref(),
             journal: replay.journal,
+            saved: Vec::new(),
         })
     }
 
@@ -1388,6 +1398,8 @@ fn publication(pinned: bool, hidden: Option<usize>, ordinal: usize, show: bool) 
 }
 
 pub(super) struct CardChanges {
+    saved: Vec<Card>,
+    shift: Option<Shift>,
     tool_ends: HashMap<usize, usize>,
     hidden_through: Option<usize>,
     posted: BTreeSet<usize>,
@@ -1406,6 +1418,7 @@ impl CardChanges {
         if saved.is_empty() {
             return Ok(());
         }
+        let held = std::mem::take(&mut self.saved);
         let cards = visible_cards(
             root,
             channel,
@@ -1413,6 +1426,7 @@ impl CardChanges {
             prompt.terminal.as_ref(),
             self,
         );
+        self.saved = held;
         for old in saved {
             let payload = old
                 .pending
@@ -1494,7 +1508,17 @@ pub(super) fn visible_cards(
     let tool_level = level(Display::Tool);
     let tools = tool_level != Level::Off;
     let thoughts = level(Display::Thinking) != Level::Off;
+    let saved = std::mem::take(&mut known.saved);
+    if !saved.is_empty() {
+        known.shift = Shift::find(&saved, output, tool_level);
+    }
+    let shift = known.shift;
+    let slot = |ordinal| shift.map_or(ordinal, |shift| shift.slot(ordinal));
     let join = |first, next, fits| {
+        if shift.is_some_and(|shift| shift.crossed(first, next)) {
+            return false;
+        }
+        let (first, next) = (slot(first), slot(next));
         known.tool_ends.get(&first).is_some_and(|end| next <= *end)
             || (fits
                 && tools
@@ -1502,9 +1526,9 @@ pub(super) fn visible_cards(
                 && known.seen.get(&(first, 0)) != Some(&None)
                 && !known.seen.contains_key(&(next, 0)))
     };
-    let display = |ordinal| (tool_level, known.seen.contains_key(&(ordinal, 0)));
+    let display = |ordinal| (tool_level, known.seen.contains_key(&(slot(ordinal), 0)));
     let cards = output.render_with_speech(
-        finished,
+        (finished, shift.map_or(0, |shift| shift.from)),
         &known.posted,
         display,
         join,
@@ -1528,12 +1552,25 @@ pub(super) fn visible_cards(
         } = activity;
         let speech = piece >= SPEECH_PIECE;
         let thought = !speech && matches!(&output.activity[ordinal].1, Activity::Thought(_));
-        visible.push(VisibleCard {
-            image: None,
-            show: speech || if thought { thoughts } else { tools },
-            thought,
-            activity,
+        let sent = shift.is_some_and(|shift| {
+            if speech {
+                body_offset <= shift.through
+            } else {
+                ordinal < shift.from
+            }
         });
+        if !sent {
+            visible.push(VisibleCard {
+                image: None,
+                show: speech || if thought { thoughts } else { tools },
+                thought,
+                activity: RenderedActivity {
+                    ordinal: slot(ordinal),
+                    tool_end: tool_end.map(slot),
+                    ..activity
+                },
+            });
+        }
         if piece != 0 {
             continue;
         }
@@ -1561,13 +1598,18 @@ pub(super) fn visible_cards(
                 if !known.images.insert(sha256.clone()) {
                     continue;
                 }
+                let ordinal = slot(ordinal);
+                let mut piece = index + 1;
+                while shift.is_some() && known.seen.contains_key(&(ordinal, piece)) {
+                    piece += 1;
+                }
                 visible.push(VisibleCard {
                     show: true,
                     thought: false,
                     activity: RenderedActivity {
                         ordinal,
                         tool_end: None,
-                        piece: index + 1,
+                        piece,
                         notice: false,
                         body_offset,
                         payload,
@@ -1581,8 +1623,12 @@ pub(super) fn visible_cards(
             }
         }
     }
-    for (at, activity) in output.completion_cards().rev() {
-        let index = visible.partition_point(|card| card.activity.ordinal < at);
+    let mut lines: Vec<_> = output.completion_cards().collect();
+    if let Some(mut shift) = shift {
+        lines.retain(|(at, _)| !shift.line_sent(*at));
+    }
+    for (at, activity) in lines.into_iter().rev() {
+        let index = visible.partition_point(|card| card.activity.ordinal < slot(at));
         visible.insert(
             index,
             VisibleCard {

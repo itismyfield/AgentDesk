@@ -42,7 +42,7 @@ const options = () => ({
   stages: server.stages.map(s => choice(String(s.id), String(s.name))),
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
-const server = { stop: null as Project["control"] | null, stopReason: undefined as string | undefined, graphDenied: null as string | null, timeline: null as object[] | null, items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
+const server = { stop: null as Project["control"] | null, stopReason: undefined as string | undefined, graphDenied: null as string | null, editDenied: null as string | null, timeline: null as object[] | null, items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
 let calls: Call[] = [];
 let root: Root;
 let container: HTMLDivElement;
@@ -52,7 +52,7 @@ function project(): Project {
   const board = [{ id: "$todo", name: "시작 전", kind: "todo" }, ...server.stages.map(({ id, name }) => ({ id: String(id), name: String(name), kind: "active" })), { id: "$done", name: "끝남", kind: "done" }];
   return projectFixture({
     board, ...(server.stop && {control: server.stop}), pipeline_revision: server.revision, stage_counts: board.map(({ id }) => ({ board_stage: id, count: count(id) })),
-    controls: { event_seq: 1, sessions: 0, unknown: 0, external: 0, unsettled: 0, edit_denied: null, graph_denied: server.graphDenied, waiting_reason: server.stopReason,
+    controls: { event_seq: 1, sessions: 0, unknown: 0, external: 0, unsettled: 0, edit_denied: server.editDenied, graph_denied: server.graphDenied, waiting_reason: server.stopReason,
       can_resume: false, can_start: false, stop_modes: [], tasks: [] },
   });
 }
@@ -130,7 +130,7 @@ const show = (connected = true, entry = "/projects?id=p1") => act(async () => ro
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
-  Object.assign(server, { stop: null, stopReason: undefined, graphDenied: null, timeline: null, items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
+  Object.assign(server, { stop: null, stopReason: undefined, graphDenied: null, editDenied: null, timeline: null, items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
@@ -388,6 +388,7 @@ it("keeps the draft next to the new definition when someone else saved first", a
 });
 
 it("keeps the pipeline draft locked across disconnect and a failed refresh until a fresh read", async () => {
+  server.graphDenied = "project_session_live";
   await openGraph();
   await click(card("implement"));
   await fill("표시 이름", "내 단계");
@@ -395,7 +396,7 @@ it("keeps the pipeline draft locked across disconnect and a failed refresh until
   await show(false);
   expect(button("저장").disabled).toBe(true);
   await click(button("저장"));
-  server.graphDenied = "project_session_live";
+  server.editDenied = "project_stopping";
   server.fails = "/pipeline";
   await act(async () => { window.dispatchEvent(new Event("pcd-ws-reconnected")); });
   await show();
@@ -406,7 +407,7 @@ it("keeps the pipeline draft locked across disconnect and a failed refresh until
   server.fails = "";
   await click(button("다시 시도"));
   expect(button("저장").disabled).toBe(true);
-  server.graphDenied = null;
+  server.editDenied = null;
   await act(async () => client.invalidateQueries({ queryKey: projectKey("p1") }));
   await settle();
   expect(field("표시 이름").value).toBe("내 단계");
