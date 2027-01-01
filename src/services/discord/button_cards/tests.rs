@@ -5977,6 +5977,79 @@ async fn a_self_answer_does_not_hide_the_pending_choice() {
     );
 }
 
+#[tokio::test]
+async fn report_marks_are_not_times() {
+    let report =
+        "① 빌드, ② 시험, ③ 검증을 완료했습니다. 배포 시간을 골라 주세요.\n\n1. 오전\n2. 오후";
+    let times = "점검 결과\n1. 빌드 성공\n2. 시험 통과\n시작 시각은 ① 오전, ② 오후입니다. 번호를 골라 주세요.";
+    for (text, expected) in [(report, ["오전", "오후"]), (times, ["①", "②"])] {
+        let got = classify_answer(
+            "family-trip",
+            &ProviderKind::Claude,
+            text,
+            async |_| unreachable!(),
+        )
+        .await;
+        assert_eq!(got.unwrap_or_default(), expected, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn exclusions_bound_the_offered_set() {
+    let marked = "① 조사\n② 문서 정리\n③ 시험 추가\n① 제외하고 ②와 ③ 중에서 하나를 골라 주세요.";
+    let done = "1. 조사 완료\n2. 문서 정리\n3. 시험 추가\n완료한 항목은 빼고 골라 주세요.";
+    for (text, expected) in [(marked, ["②", "③"]), (done, ["문서 정리", "시험 추가"])] {
+        let got = classify_answer(
+            "family-trip",
+            &ProviderKind::Claude,
+            text,
+            async |_| unreachable!(),
+        )
+        .await;
+        assert_eq!(got.unwrap_or_default(), expected, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_recommendation_does_not_cancel_the_options() {
+    for end in [
+        "추천은 2번인데 2번과 3번 중에서 골라 주세요.",
+        "이번엔 2번 또는 3번으로 골라 주세요.",
+    ] {
+        let text = format!("1. 보류\n2. 목요일\n3. 금요일\n{end}");
+        let got = classify_answer(
+            "family-trip",
+            &ProviderKind::Claude,
+            &text,
+            async |_| unreachable!(),
+        )
+        .await;
+        assert_eq!(got.unwrap_or_default(), ["목요일", "금요일"], "{end}");
+    }
+}
+
+#[tokio::test]
+async fn instructions_after_a_question_are_not_the_request() {
+    for note in [
+        "참고로 1번 탭을 여시면 변경 이력을 볼 수 있습니다.",
+        "다른 의견 있으시면 말씀해 주세요.",
+    ] {
+        let text = format!("배포 시각은 어느 쪽이 좋을까요?\n1. 오전\n2. 오후\n{note}");
+        let list = classify_answer("ch-pd", &ProviderKind::Claude, &text, async |_| {
+            Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+        })
+        .await;
+        assert_eq!(list.unwrap_or_default(), ["오전", "오후"], "{note}");
+        let text = format!("지금 배포할까요?\n{note}");
+        let got = attached_answer("ch-pd", &ProviderKind::Claude, &text, async |_| {
+            Ok(json!({"answer":"예아니오","probabilities":{"예아니오":0.9}}))
+        })
+        .await;
+        let (_, question) = got.unwrap();
+        assert_eq!(question.as_deref(), Some("지금 배포할까요?"), "{note}");
+    }
+}
+
 fn answer_scope(
     pool: &PgPool,
     provider: &str,
@@ -6334,7 +6407,7 @@ fn answer_delivery_smoke() {
                     original["id"]=json!(id.to_string());
                     original["content"]=json!("이 순서가 맞나요?");
                     f.mock.lock().unwrap().originals.push(original);
-                    let text=format!("{}\n이 순서가 맞나요?\n> 지난 문의는 해결됐나요", "가".repeat(2100));
+                    let text=format!("{}\n이 순서가 맞나요?\n> 지난 문의는 해결됐나요?", "가".repeat(2100));
                     let port=GatewayPort::new(f.http.clone(),99).with_owner_scope(answer_scope(&f.pool,provider));
                     if index == 0 {
                         let mut pending=auto::snapshot(&[], start);
