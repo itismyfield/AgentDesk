@@ -167,6 +167,7 @@ pub struct RoutineCardNotice {
     pub description: Option<String>,
     pub detection: Option<String>,
     pub started: i64,
+    pub scheduled_for: Option<i64>,
 }
 
 pub enum RoutineNotice {

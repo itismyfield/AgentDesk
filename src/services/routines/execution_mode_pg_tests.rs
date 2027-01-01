@@ -1038,6 +1038,72 @@ async fn assert_success_post(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn scheduled_card_and_input_show_the_original_time_only_after_ten_minutes_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let prompt = "예정된 일을 시작해 줘.";
+    let (loader, script) = input_script(temp.path(), prompt);
+    for (minutes, manual) in [(0, false), (10, false), (11, false), (11, true)] {
+        let id = attach_input(&store, &script, Some(RoutineExecutionMode::Channel), None).await;
+        let due: chrono::DateTime<Utc> = sqlx::query_scalar("UPDATE routines SET next_due_at=date_trunc('second', NOW()) - $2 * interval '1 minute' WHERE id=$1 RETURNING next_due_at")
+            .bind(&id).bind(minutes as f64).fetch_one(&pool).await.unwrap();
+        let run = if manual {
+            store.claim_run_now(&id).await.unwrap().unwrap()
+        } else {
+            store.claim_due_runs(1).await.unwrap().pop().unwrap()
+        };
+        let run_id = run.run_id.clone();
+        let started: chrono::DateTime<Utc> = sqlx::query_scalar("UPDATE routine_runs SET started_at=$2::timestamptz + $3 * interval '1 minute' WHERE id=$1 RETURNING started_at")
+            .bind(&run_id).bind(due).bind(minutes as f64).fetch_one(&pool).await.unwrap();
+        let mock = input_discord(None).await;
+        let bot = InputBotHttp::new(mock.http.clone());
+        let output = crate::services::routines::execute_claimed_script_run(
+            &store,
+            &loader,
+            Some(&bot),
+            run,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(output.status, "succeeded");
+        let late = minutes > 10 && !manual;
+        let expected = if late {
+            format!(
+                "원래 예약 시각은 {}였어요. 늦게 시작했어요.\n{prompt}",
+                due.to_rfc3339()
+            )
+        } else {
+            prompt.into()
+        };
+        bot.assert_start(PARENT, &expected, &id, &run_id);
+        let payload = posted_messages(&mock, PARENT);
+        assert_eq!(payload.len(), 1);
+        let due_line = if late {
+            format!("\n원래 예약 시각: <t:{}:f>", due.timestamp())
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "### input\n**실행 중** · <t:{}:t>{due_line}\nStored routine description / second line",
+            started.timestamp()
+        );
+        let expected = crate::domain::outbound::alert_origin::mailbox_content(
+            &text,
+            payload[0]["nonce"].as_str().unwrap(),
+        );
+        assert_eq!(posted_bodies(&mock, PARENT), [expected]);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
     use crate::domain::outbound::alert_origin::encode_origin_marker;
     use crate::services::chat::delegation_card::post_routine_card;
@@ -1058,6 +1124,7 @@ async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
             description: None,
             detection: None,
             started,
+            scheduled_for: None,
         };
         let lost = input_discord(Some((1, 200))).await;
         assert!(
