@@ -280,6 +280,29 @@ fn claude_login_contract_and_operating_golden() {
             .unwrap();
             assert_eq!(overlay.home, Some(claude_profile(&home, 3)));
             assert_eq!(overlay.env["HOME"], home.to_string_lossy());
+            let profile = claude_profile(&home, 3);
+            let admit = |path: &Path| {
+                crate::services::provider_auth_profile::validate_managed_profile_home(
+                    &ProviderKind::Claude,
+                    "test-claude",
+                    path,
+                    crate::services::provider_auth_profile::ManagedHomeValidationMode::Existing,
+                )
+            };
+            assert_eq!(admit(&profile).unwrap(), profile);
+            for other in [
+                home.join(".claude"),
+                claude_profile(&home, 2),
+                root.join("home/.adk/profiles/claude/test-claude"),
+            ] {
+                assert!(admit(&other).is_err(), "{other:?}");
+            }
+            let moved = profile.with_extension("moved");
+            std::fs::rename(&profile, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &profile).unwrap();
+            assert!(admit(&profile).is_err());
+            std::fs::remove_file(&profile).unwrap();
+            std::fs::rename(&moved, &profile).unwrap();
             let shell =
                 crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay).unwrap();
             let out = Command::new("sh")
