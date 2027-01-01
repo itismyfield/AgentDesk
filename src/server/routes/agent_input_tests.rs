@@ -1673,6 +1673,89 @@ esac
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn a_resized_virtual_display_refills_only_the_open_window_until_close_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (app, pool, db, fake, (_runtime, bot)) = pg_app(dir, Fake::mac(dir)).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        remote_tool(dir);
+        let card = json_body(create_link(&app).await).await;
+        let id = card["close_id"].as_str().unwrap();
+        let frame = |x, y, width, height| json!({"pid":41,"window_id":93,"x":x,"y":y,"width":width,"height":height});
+        let actual = || {
+            std::fs::read(dir.join("frame"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        };
+        let check = async |ready: &dyn Fn() -> bool, what: &str| {
+            crate::test_support::wait::poll_within(
+                async || ready().then_some(()).ok_or_else(|| "pending".into()),
+                WAIT_CAP,
+                what,
+            )
+            .await
+            .unwrap();
+        };
+        let fits = || {
+            std::fs::read_to_string(dir.join("driver.log"))
+                .unwrap()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|call| call[0] == "set_window_frame" && call[1]["window_id"] == 93)
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..2 {
+            let (status, opened) = open_card(&app, id).await;
+            assert_eq!(status, StatusCode::OK, "{opened}");
+            assert_eq!(opened["shared"], false);
+        }
+        assert_eq!(actual(), Some(frame(1200, 0, 720, 960)));
+        let initial = fits().len();
+        for (n, (width, height)) in [(1920, 1080), (1600, 900)].into_iter().enumerate() {
+            std::fs::write(
+                dir.join("next-resolution"),
+                json!([width, height]).to_string(),
+            )
+            .unwrap();
+            std::fs::rename(dir.join("next-resolution"), dir.join("resolution")).unwrap();
+            check(
+                &|| actual() == Some(frame(1200, 0, width, height)),
+                "fill the resized display",
+            )
+            .await;
+            let manual = frame(1200, 0, 900, 700);
+            std::fs::write(dir.join("frame"), manual.to_string()).unwrap();
+            let reads = || {
+                fake.display_reads
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            };
+            let next = reads() + 2;
+            check(&|| reads() >= next, "observe the unchanged display twice").await;
+            assert_eq!(actual(), Some(manual));
+            assert_eq!(fits().len(), initial + n + 1);
+        }
+        let watcher = fits().last().unwrap()[1]["session"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let body = json!({"agent_id":"handoff-agent","id":id});
+        let auth = [("authorization", BEARER)];
+        let closed = send(&app, "POST", "/api/handoffs/close", LOCAL, &auth, body).await;
+        assert_eq!(closed.status(), StatusCode::OK);
+        wait_for_closed_card(&bot, "끝났").await;
+        check(
+            &|| dir.join(&watcher).with_extension("ended").exists(),
+            "close the resize session",
+        )
+        .await;
+        assert_eq!(actual(), Some(frame(4, 8, 500, 300)));
+        assert_eq!(fits().len(), initial + 3);
+        drop(app);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn second_card_takes_over_the_display_and_failure_keeps_the_card_pg() {
         use crate::services::chat::status::queue_texts;
         let root = tempfile::tempdir().unwrap();
