@@ -149,12 +149,6 @@ fn build_codex_model_catalog_from_cache(raw: &str) -> Option<Vec<ModelCatalogEnt
     Some(entries)
 }
 
-const CODEX_MODEL_ALIASES: &[(&str, &str)] = &[
-    ("gpt-5-codex", "gpt-5-codex"),
-    ("o3", "o3"),
-    ("o4-mini", "o4-mini"),
-];
-
 fn model_catalog_home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
@@ -164,14 +158,10 @@ pub fn provider_supports_model_override(provider: &ProviderKind) -> bool {
 }
 
 pub fn model_hint(provider: &ProviderKind) -> String {
-    match provider {
-        ProviderKind::Claude => "기본값, 추천 Claude 모델, 직접 입력한 모델 이름".to_string(),
-        ProviderKind::Codex => "기본값, 이 컴퓨터의 Codex 목록, 직접 입력한 모델 이름".to_string(),
-        ProviderKind::Antigravity => {
-            "기본값, 최근 agy 모델 목록, 직접 입력한 모델 이름".to_string()
-        }
-        ProviderKind::Unsupported(_) => "모델 이름 또는 default".to_string(),
-    }
+    provider
+        .descriptor()
+        .map_or("모델 이름 또는 default", |entry| entry.model_hint)
+        .into()
 }
 
 pub fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
@@ -274,14 +264,6 @@ pub fn record_current_claude_model_answer(
 #[cfg(any(test, feature = "test-support"))]
 pub use claude::with_test_claude_catalog_sources;
 
-fn model_aliases(provider: &ProviderKind) -> &'static [(&'static str, &'static str)] {
-    match provider {
-        ProviderKind::Codex => CODEX_MODEL_ALIASES,
-        ProviderKind::Claude | ProviderKind::Antigravity => &[],
-        ProviderKind::Unsupported(_) => &[],
-    }
-}
-
 pub(super) fn canonical_known_model(provider: &ProviderKind, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     for entry in known_models(provider) {
@@ -290,7 +272,10 @@ pub(super) fn canonical_known_model(provider: &ProviderKind, raw: &str) -> Optio
         }
     }
 
-    model_aliases(provider)
+    provider
+        .descriptor()
+        .ok()?
+        .model_aliases
         .iter()
         .find(|(alias, _)| alias.eq_ignore_ascii_case(trimmed))
         .map(|(_, canonical)| (*canonical).to_string())

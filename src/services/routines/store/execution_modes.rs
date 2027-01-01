@@ -71,17 +71,6 @@ impl RoutineStore {
         Ok(rows.into_iter().map(|row| (row.id.clone(), row)).collect())
     }
 
-    pub async fn run_execution_mode(&self, run_id: &str) -> Result<Option<String>> {
-        let mode: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT run_spec ->> 'execution_mode' FROM routine_runs WHERE id = $1",
-        )
-        .bind(run_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("read routine run {run_id} execution mode: {e}"))?;
-        mode.ok_or_else(|| anyhow!("routine run {run_id} not found while reading its mode"))
-    }
-
     pub(in crate::services::routines) async fn run_spec(&self, run_id: &str) -> Result<Value> {
         let spec: Option<Value> =
             sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")

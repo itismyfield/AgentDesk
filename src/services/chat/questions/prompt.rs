@@ -6,6 +6,7 @@ use crate::domain::tool_summary::CardText::{
     Permission as PermissionText, Question as QuestionText,
 };
 use crate::domain::tool_text::CardChanges;
+use crate::services::agent_protocol::choice::{QUESTION_CHARS, QUESTION_UNITS};
 use crate::services::chat::a2ui::TEXT_LIMIT;
 use crate::services::chat::models::bounded_cache_file::read_regular_file_bounded;
 use crate::services::chat::watch::activity::choice_window::{
@@ -69,11 +70,88 @@ pub(crate) struct Prompt {
     pub(crate) names: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) down: bool,
+    #[serde(default)]
+    pub(crate) next: Option<Box<Prompt>>,
 }
 
 impl Prompt {
     pub(crate) fn name<'a>(&'a self, value: &'a str) -> &'a str {
         self.names.get(value).map_or(value, String::as_str)
+    }
+
+    pub(crate) fn ask_question(
+        &mut self,
+        window: &ChoiceWindow,
+        (title, options, multiple, written): (String, Vec<(String, String)>, bool, bool),
+    ) -> bool {
+        let mut labels = Vec::new();
+        let mut terminal_only = false;
+        let mut text = format!("{title}\n");
+        for (at, (label, about)) in options.into_iter().enumerate() {
+            let (name, detail) = if window.owner.provider == ProviderKind::Antigravity.as_str()
+                && !about.trim().is_empty()
+            {
+                self.names
+                    .insert(label.clone(), QuestionText.short(&about).0);
+                (about.as_str(), "")
+            } else {
+                (label.as_str(), about.as_str())
+            };
+            let number = at + 1;
+            text.push_str(&ChoiceRequest::option_line(number, name, detail));
+            if multiple {
+                labels.push(label);
+            } else if !window.takes_button(&label, &about) {
+                terminal_only = true;
+            } else {
+                self.choices.push(Answer::Option(number, label));
+            }
+        }
+        if multiple {
+            self.choices.push(Answer::Select(labels));
+        }
+        let write_only = written && self.choices.is_empty();
+        if written {
+            self.choices.push(Answer::Write);
+        }
+        let mut changes = CardChanges::default();
+        let shown = QuestionText.render(&text, &mut changes);
+        let record = window.record.as_ref();
+        let terminal = record.is_some() || window.location.is_some();
+        let incomplete = terminal && text.chars().count() > QUESTION_CHARS
+            || discord_message_units(&shown) > QUESTION_UNITS;
+        let instruction = if multiple && record.is_some() {
+            "여기선 여러 선택지를 보낼 수 없어요. 터미널에서 답해 주세요."
+        } else if incomplete {
+            "질문을 그대로 표시할 수 없어요. 터미널에서만 답해 주세요."
+        } else {
+            if write_only {
+                "계속하려면 버튼을 눌러 답을 적어 주세요."
+            } else if multiple {
+                "계속하려면 메뉴에서 해당하는 항목을 모두 골라 주세요."
+            } else if self.choices.is_empty() {
+                "터미널에서 직접 골라 주세요."
+            } else if terminal_only {
+                "계속하려면 아래 버튼에서 하나를 골라 주세요. 버튼이 없는 항목은 결제나 계정 확인이 필요할 수 있어 터미널에서만 골라 주세요."
+            } else {
+                "계속하려면 아래 버튼에서 하나를 골라 주세요."
+            }
+        };
+        let complete = !(multiple && record.is_some() || incomplete);
+        if !complete {
+            self.choices.clear();
+        }
+        let end = format!("\n{}{instruction}", changes.summary());
+        let cut = preview(&shown, QUESTION_UNITS);
+        self.whole = (cut != shown).then(|| format!("{shown}{end}"));
+        self.text = format!("{cut}{end}");
+        complete
+    }
+
+    pub(crate) fn following(&self) -> Option<Self> {
+        let mut next = *self.next.clone()?;
+        (next.request, next.kept) = (self.request.clone(), self.kept.clone());
+        Some(next)
     }
 
     pub(crate) fn delivery_failed(&mut self, message: &str) {
@@ -155,29 +233,31 @@ pub(crate) fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
 
 pub(crate) fn permission_window(channel: u64, live: &ChoiceWindow) -> Option<(Uuid, i64)> {
     let (_, id, request) = &live.question.as_ref()?.request;
-    let ChoiceRequest::Approval {
-        detail, private, ..
-    } = request
-    else {
-        return None;
-    };
     let windows = CHOICE_WINDOWS.borrow();
     let window = windows.active.get(&channel)?.as_ref()?;
     let record = window.record.as_ref()?;
-    let same = if let Some(source) = &record.status_id {
-        source == id
-    } else {
-        let (tool, command) = detail.split_once('\n')?;
-        !private && record.says(&format!("approve {tool}: {command}"))
+    let same = match request {
+        ChoiceRequest::Survey(questions) => questions.iter().any(|q| asked_in(window, q)),
+        ChoiceRequest::Approval { .. } if record.kind != Some(BlockedKind::Permission) => false,
+        ChoiceRequest::Approval {
+            detail, private, ..
+        } => {
+            if let Some(source) = &record.status_id {
+                source == id
+            } else {
+                let (tool, command) = detail.split_once('\n')?;
+                !private && record.says(&format!("approve {tool}: {command}"))
+            }
+        }
+        _ => false,
     };
     (same
         && live.location.is_some()
         && window.nonce == live.nonce
         && window.owner == live.owner
         && window.location == live.location
-        && !window.first_screen
-        && record.kind == Some(BlockedKind::Permission))
-    .then_some((window.opened, record.window_stamp()?))
+        && !window.first_screen)
+        .then_some((window.opened, record.window_stamp()?))
 }
 
 pub(crate) fn repository_scope(dir: &Path) -> Option<String> {
@@ -323,11 +403,7 @@ pub(crate) fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             "안내를 확인해 주세요.",
         ),
     };
-    let provider = match window.owner.provider.as_str() {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        _ => "agy",
-    };
+    let provider = ProviderKind::canonical_short_name(&window.owner.provider).unwrap_or("agy");
     let mut prompt = Prompt {
         first_screen: window.first_screen,
         nonblocking: window.reads_screen()
@@ -429,68 +505,40 @@ pub(crate) fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             multiple,
             written,
         } => {
-            let mut labels = Vec::new();
-            let mut terminal_only = false;
-            let mut text = format!("{title}\n");
-            for (at, (label, about)) in options.into_iter().enumerate() {
-                let (name, detail) = if window.owner.provider == ProviderKind::Antigravity.as_str()
-                    && !about.trim().is_empty()
-                {
-                    prompt
-                        .names
-                        .insert(label.clone(), QuestionText.short(&about).0);
-                    (about.as_str(), "")
-                } else {
-                    (label.as_str(), about.as_str())
-                };
-                let dash = if detail.is_empty() { "" } else { " — " };
-                let number = at + 1;
-                text.push_str(&format!("\n{number}. {name}{dash}{detail}"));
-                if multiple {
-                    labels.push(label);
-                } else if !window.takes_button(&label, &about) {
-                    terminal_only = true;
-                } else {
-                    prompt.choices.push(Answer::Option(number, label));
-                }
-            }
-            if multiple {
-                prompt.choices.push(Answer::Select(labels));
-            }
-            let write_only = written && prompt.choices.is_empty();
-            if written {
-                prompt.choices.push(Answer::Write);
-            }
-            let mut changes = CardChanges::default();
-            let shown = QuestionText.render(&text, &mut changes);
-            let terminal = record.is_some() || window.location.is_some();
-            let incomplete =
-                terminal && text.chars().count() > 900 || discord_message_units(&shown) > 2400;
-            let instruction = if multiple && record.is_some() {
-                "여기선 여러 선택지를 보낼 수 없어요. 터미널에서 답해 주세요."
-            } else if incomplete {
-                "질문을 그대로 표시할 수 없어요. 터미널에서만 답해 주세요."
-            } else {
+            let question = (title, options, multiple, written);
+            if prompt.ask_question(window, question) {
                 prompt.kept = keep_choice_request(&window.nonce, &id);
-                if write_only {
-                    "계속하려면 버튼을 눌러 답을 적어 주세요."
-                } else if multiple {
-                    "계속하려면 메뉴에서 해당하는 항목을 모두 골라 주세요."
-                } else if prompt.choices.is_empty() {
-                    "터미널에서 직접 골라 주세요."
-                } else if terminal_only {
-                    "계속하려면 아래 버튼에서 하나를 골라 주세요. 버튼이 없는 항목은 결제나 계정 확인이 필요할 수 있어 터미널에서만 골라 주세요."
-                } else {
-                    "계속하려면 아래 버튼에서 하나를 골라 주세요."
-                }
-            };
-            if multiple && record.is_some() || incomplete {
-                prompt.choices.clear();
             }
-            let end = format!("\n{}{instruction}", changes.summary());
-            let cut = preview(&shown, 2400);
-            prompt.whole = (cut != shown).then(|| format!("{shown}{end}"));
-            prompt.text = format!("{cut}{end}");
+        }
+        ChoiceRequest::Survey(questions) => {
+            let total = questions.len();
+            let mut next = None;
+            for (at, question) in questions.into_iter().enumerate().rev() {
+                let ChoiceRequest::Question {
+                    title,
+                    options,
+                    multiple,
+                    written,
+                } = question
+                else {
+                    return None;
+                };
+                let mut asked = Prompt {
+                    request: None,
+                    next,
+                    ..prompt.clone()
+                };
+                if total > 1 {
+                    asked.title = format!("{} · {}/{total}", prompt.title, at + 1);
+                }
+                if !asked.ask_question(window, (title, options, multiple, written)) {
+                    return None;
+                }
+                next = Some(Box::new(asked));
+            }
+            prompt.next = next;
+            prompt.kept = keep_choice_request(&window.nonce, &id);
+            prompt = prompt.following()?;
         }
     }
     Some(prompt)
@@ -514,7 +562,10 @@ pub(crate) fn tool_permission(window: &ChoiceWindow) -> bool {
 pub(crate) fn tool_question(window: &ChoiceWindow, prompt: &Prompt) -> bool {
     let question = match &window.question {
         Some(asked) => {
-            matches!(asked.request.2, ChoiceRequest::Question { .. }) && !window.reads_screen()
+            matches!(
+                asked.request.2,
+                ChoiceRequest::Question { .. } | ChoiceRequest::Survey(_)
+            ) && !window.reads_screen()
         }
         None => prompt.request.is_some(),
     };
