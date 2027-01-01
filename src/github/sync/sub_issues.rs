@@ -484,10 +484,13 @@ async fn follow(
             issue_number: Some(child.number),
             closes_issue: true,
             priority: child.priority(),
-            input: child
-                .landing_metrics()
-                .map(|metrics| Map::from_iter([("landing_metrics".to_owned(), metrics)]))
-                .unwrap_or_default(),
+            input: [
+                ("landing_metrics", child.landing_metrics()),
+                ("target_files", issue_format::target_files(&child.body)),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+            .collect(),
             ..ItemInput::default()
         };
         return match items::add(conn, project, input, ACTOR, true).await {
@@ -562,11 +565,23 @@ async fn follow(
 
 fn changes(item: &Item, child: &Child) -> Map<String, Value> {
     let mut changes = Map::new();
-    if item.spec.input["landing_metrics"].is_null()
+    let mut input = item.spec.input.clone();
+    if input["landing_metrics"].is_null()
         && let Some(metrics) = child.landing_metrics()
     {
-        let mut input = item.spec.input.clone();
         input["landing_metrics"] = metrics;
+    }
+    let files = input.get("target_files");
+    if item.pipeline_revision_id.is_none()
+        && (files.is_none() || files == issue_format::target_files(&item.spec.body).as_ref())
+        && let Some(fields) = input.as_object_mut()
+    {
+        match issue_format::target_files(&child.body) {
+            Some(files) => fields.insert("target_files".to_owned(), files),
+            None => fields.remove("target_files"),
+        };
+    }
+    if input != item.spec.input {
         changes.insert("input".to_owned(), input);
     }
     if item.title != child.title {

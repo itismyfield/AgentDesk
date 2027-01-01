@@ -3,12 +3,15 @@ use std::sync::LazyLock;
 
 use anyhow::{Result, bail, ensure};
 use regex::Regex;
+use serde_json::{Value, json};
 
+use crate::db::projects::items;
 use crate::domain::pipeline::Criterion;
 
 const WHY: &str = "## 왜 하나요";
 const WHAT: &str = "## 무엇이 달라지나요";
 const DONE: &str = "## 완료 기준";
+const FILES: &str = "## 대상 파일";
 const SUMMARY: &str = "<summary>자세한 내용</summary>";
 pub(crate) const PROGRESS: &str = "adk-progress:";
 
@@ -403,6 +406,36 @@ pub(super) fn acceptance(body: &str) -> Result<Option<Vec<Criterion>>> {
     read_criteria(body, ReadMode::Sync)
 }
 
+pub(super) fn target_files(body: &str) -> Option<Value> {
+    let doc = scan(body, ReadMode::Sync);
+    let lines = doc.visible.iter().map(|(_, line)| line.trim());
+    let paths: Vec<_> = lines
+        .skip_while(|line| *line != FILES)
+        .skip(1)
+        .take_while(|line| !line.starts_with("## ") && !line.starts_with("# "))
+        .filter_map(listed_path)
+        .filter(|path| items::target_files(&json!({"target_files": [path]})).is_ok())
+        .collect();
+    (!paths.is_empty()).then(|| json!(paths))
+}
+
+fn listed_path(line: &str) -> Option<&str> {
+    let text = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|mark| line.strip_prefix(mark))?
+        .trim();
+    let (path, named) = match text.strip_prefix('`') {
+        Some(quoted) => {
+            let (path, rest) = quoted.split_once('`')?;
+            (path, rest.is_empty())
+        }
+        None => (text, false),
+    };
+    let shaped = named || path.contains('/') || path.contains('.');
+    let odd = path.contains(char::is_whitespace) || path.starts_with('~') || path.ends_with('.');
+    (shaped && !odd).then_some(path)
+}
+
 fn read_criteria(body: &str, mode: ReadMode) -> Result<Option<Vec<Criterion>>> {
     let publishing = mode != ReadMode::Sync;
     let doc = scan(body, mode);
@@ -599,6 +632,36 @@ mod tests {
             let mut issue = draft("화면이 열린다");
             issue.title = value.into();
             assert!(issue.prepare().unwrap_err()[0].contains("labels"));
+        }
+    }
+
+    #[test]
+    fn only_listed_repository_paths_become_target_files() {
+        for (body, expected) in [
+            (
+                "## 대상 파일\n- src/a.rs\n* `src/b.rs` 시험\n\n+ `Makefile`\n## 기타\n- src/c.rs",
+                json!(["src/a.rs", "src/b.rs", "Makefile"]),
+            ),
+            (
+                "## 대상 파일\r\n- src/a.rs\r\n- .github/x.yml\r\n",
+                json!(["src/a.rs", ".github/x.yml"]),
+            ),
+            (
+                "## 대상 파일\n- ../a.rs\n- /etc/hosts\n- ~/a.rs\n- src/*.rs\n- C:\\a.rs\n- https://a.b/c",
+                Value::Null,
+            ),
+            (
+                "## 대상 파일\n- 없음\n- 없음.\n- src/a.rs를 고친다 모두\n- `cargo test src/a.rs`\nsrc/b.rs",
+                Value::Null,
+            ),
+            ("## 대상 파일\n\n## DoD\n- [ ] src/a.rs", Value::Null),
+            (
+                "```\n## 대상 파일\n- src/a.rs\n```\n> ## 대상 파일\n- src/a.rs",
+                Value::Null,
+            ),
+            ("src/a.rs를 고친다\n- src/b.rs", Value::Null),
+        ] {
+            assert_eq!(json!(target_files(body)), expected, "{body}");
         }
     }
 
