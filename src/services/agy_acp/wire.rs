@@ -275,6 +275,12 @@ pub(super) fn starts_compaction(update: &Value) -> bool {
         || update["kind"] == "think" && update["title"] == "Compact conversation"
 }
 
+pub(super) fn outlives_turn(initialize: &Value) -> bool {
+    initialize["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"]
+        .as_array()
+        .is_some_and(|known| known.iter().any(|name| name == "backgroundSubagents"))
+}
+
 pub(super) fn launches_subagent(update: &Value) -> bool {
     update["_meta"]["claudeCode"]["toolResponse"]["status"] == "async_launched"
 }

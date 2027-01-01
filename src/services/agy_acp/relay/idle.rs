@@ -57,6 +57,7 @@ pub(super) struct Activity {
     tasks: HashSet<String>,
     subagents: HashMap<String, Instant>,
     reporting: bool,
+    holds_turn: bool,
     dialect: Dialect,
     repeating: bool,
     wakes_at: Option<Instant>,
@@ -77,6 +78,7 @@ impl Activity {
             tasks: HashSet::new(),
             subagents: HashMap::new(),
             reporting: false,
+            holds_turn: false,
             dialect: Dialect::default(),
             repeating: false,
             wakes_at: None,
@@ -194,6 +196,9 @@ impl Activity {
             }
             match (outgoing, request) {
                 (true, true) => {
+                    if setup && frame["method"] == "initialize" {
+                        self.holds_turn = !wire::outlives_turn(&frame["params"]);
+                    }
                     let kind = if setup {
                         Outgoing::Setup
                     } else if frame["method"] == "session/prompt"
@@ -225,6 +230,9 @@ impl Activity {
                             && !(self.dialect.streams() && reason.completed())
                         {
                             self.tools.retain(|(owner, _)| owner != &session);
+                        }
+                        if self.holds_turn && reason.completed() {
+                            self.subagents.clear();
                         }
                         if crate::services::agy_acp::rpc::exact_prompt_terminal(&frame)
                             && reason == wire::StopReason::Cancelled
