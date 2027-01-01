@@ -545,7 +545,11 @@ impl Worker {
         };
         if let Some(w) = &window
             && self.posting.as_ref().is_some_and(|c| c.hook().is_some())
-            && hook_server::only_permission(&w.nonce)
+            && hook_server::permission_channels(self.provider.as_str())
+                .iter()
+                .filter(|channel| **channel == self.channel)
+                .count()
+                == 1
             && let Some(screen) = self.claude_screen(w).await
             && let Some(card) = &mut self.posting
         {
@@ -589,7 +593,7 @@ impl Worker {
                 }
             };
             if missing
-                && !card.hook().is_some_and(hook_server::permission_expired)
+                && card.hook().and_then(hook_server::permission_end) != Some("expired")
                 && let Some(left) = SEEN_AGAIN_WITHIN
                     .checked_sub(self.lost.get_or_insert_with(Instant::now).elapsed())
             {
@@ -940,11 +944,16 @@ impl Worker {
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
                     (.., State::Sending) => DELIVERY_UNKNOWN,
                     _ if self.provider == ProviderKind::Codex
-                        && row.card.hook().is_some_and(hook_server::permission_stopped) =>
+                        && row.card.hook().and_then(hook_server::permission_end)
+                            == Some("stopped") =>
                     {
                         CODEX_UNANSWERED
                     }
-                    _ if row.card.hook().is_some_and(hook_server::permission_expired) => EXPIRED,
+                    _ if row.card.hook().and_then(hook_server::permission_end)
+                        == Some("expired") =>
+                    {
+                        EXPIRED
+                    }
                     _ if row.card.hook().is_some() => {
                         self.shared
                             .permission_hook_end(self.channel.into(), &row.card.nonce)

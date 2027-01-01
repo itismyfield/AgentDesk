@@ -3,8 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 pub use crate::services::agent_protocol::choice::{
-    CHOICE_REQUESTS, ChoiceRequest, only_permission, permission_expired, permission_open,
-    permission_stopped,
+    CHOICE_REQUESTS, ChoiceRequest, permission_end, permission_open,
 };
 use crate::services::agent_protocol::choice::{
     Pending, expire_pending, permission_call, stop_pending,

@@ -83,18 +83,13 @@ pub(crate) fn expire_pending(nonce: &str, payload: &Value, at: DateTime<Utc>) {
     });
 }
 
-pub fn permission_expired(id: &str) -> bool {
-    CHOICE_REQUESTS.borrow().expired.contains_key(id)
-}
-
-pub fn only_permission(nonce: &str) -> bool {
+pub fn permission_end(id: &str) -> Option<&'static str> {
     let requests = CHOICE_REQUESTS.borrow();
-    requests.live.values().filter(|p| p.nonce == nonce).count() == 1
-}
-
-pub fn permission_stopped(id: &str) -> bool {
-    let requests = CHOICE_REQUESTS.borrow();
-    requests.stopped.contains_key(&(id.to_owned(), None))
+    if requests.expired.contains_key(id) {
+        return Some("expired");
+    }
+    let stopped = requests.stopped.contains_key(&(id.to_owned(), None));
+    stopped.then_some("stopped")
 }
 
 pub fn permission_open(nonce: &str) -> bool {
