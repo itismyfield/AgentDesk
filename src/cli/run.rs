@@ -162,8 +162,19 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::dcserver_pg_bootstrap::check_schema(),
         )),
         boot @ (Commands::Dcserver(_) | Commands::Cluster { .. }) => {
-            // SAFETY: Initial CLI dispatch precedes runtime threads, census and child creation.
-            let decision_keys = unsafe { crate::services::decision_gate::capture_initial_keys() };
+            let fake_fixture = super::dcserver::decision_boot::prepare_fake_fixture()
+                .map_err(anyhow::Error::msg)?;
+            if fake_fixture
+                && !matches!(&boot, Commands::Dcserver(DcserverArgs { token: None, .. }))
+            {
+                anyhow::bail!("fake decision fixture isolation rejected");
+            }
+            let decision_keys = if fake_fixture {
+                [None, None]
+            } else {
+                // SAFETY: Initial CLI dispatch precedes runtime threads, census and child creation.
+                unsafe { crate::services::decision_gate::capture_initial_keys() }
+            };
             super::dcserver::decision_boot::stage(decision_keys);
             let local_token = || std::env::var("AGENTDESK_TOKEN").ok();
             let (token, fresh) = match boot {

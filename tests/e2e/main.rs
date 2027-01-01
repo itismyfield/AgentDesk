@@ -90,6 +90,7 @@ mod scenario {
         origin: String,
         health_url: String,
         attachment_proxy: Option<(Process, String, String)>,
+        decision_fixture: Option<bool>,
         server: Option<Process>,
         hc: Option<Child>,
         transport: tokio::task::JoinHandle<()>,
@@ -401,6 +402,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 origin,
                 health_url: format!("http://127.0.0.1:{port}/api/health"),
                 attachment_proxy: None,
+                decision_fixture: None,
                 server: None,
                 hc: None,
                 transport,
@@ -453,11 +455,17 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             cmd
         }
 
-        fn spawn_server(&self, binary: PathBuf) -> Process {
+        fn server_command(&self, binary: PathBuf) -> Command {
             let r = self.root.path();
             let mut cmd = self.command(binary, "dcserver");
             if self.provider == "antigravity" {
                 cmd.env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
+            }
+            if let Some(enabled) = self.decision_fixture {
+                cmd.env(
+                    "AGENTDESK_FAKE_E2E_DECISION_GATE",
+                    if enabled { "on" } else { "off" },
+                );
             }
             if let Some((_, proxy, cert)) = &self.attachment_proxy {
                 cmd.env("HTTPS_PROXY", proxy)
@@ -477,7 +485,11 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     "AGENTDESK_DISCORD_API_BASE_URL",
                     format!("{}/api/v10", self.origin),
                 );
-            Process(cmd.spawn().unwrap())
+            cmd
+        }
+
+        fn spawn_server(&self, binary: PathBuf) -> Process {
+            Process(self.server_command(binary).spawn().unwrap())
         }
 
         pub(crate) async fn restart(&mut self) {
@@ -1889,6 +1901,83 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let reply = || self.mock.slash.lock().unwrap()[token].reply.clone();
             self.until("slash reply", || reply().is_some()).await;
             reply().unwrap()
+        }
+
+        pub(crate) async fn auto_gate_fixture(name: &str, enabled: bool, script: Value) -> Self {
+            let mut test = Self::configured(name, "codex", None, |_| {}).await;
+            let r = test.root.path();
+            fs::set_permissions(r, fs::Permissions::from_mode(0o700)).unwrap();
+            let path = r.join("agentdesk.yaml");
+            let mut config: Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let pick = r.join("bin/chat-pick");
+            fs::write(&pick, include_bytes!("../fixtures/fake_e2e_chat_pick.py")).unwrap();
+            fs::set_permissions(&pick, fs::Permissions::from_mode(0o700)).unwrap();
+            config["projects"]["pick_order_command"] = json!([pick]);
+            config["config_hot_reload"] = json!(false);
+            config["agents"][0]["channels"]["codex"]["model"] = json!("gpt-5-codex");
+            config["agents"][0]["channels"]["codex"]["reasoning_effort"] = json!("medium");
+            fs::write(path, serde_yaml::to_string(&config).unwrap()).unwrap();
+
+            let catalog = json!({"models":[
+                {"slug":"gpt-5-codex","display_name":"Fixture usual","visibility":"list",
+                    "supported_reasoning_levels":[{"effort":"medium"}]},
+                {"slug":"gpt-5.1-codex","display_name":"Fixture picked","visibility":"list",
+                    "supported_reasoning_levels":[{"effort":"high"}]}
+            ]});
+            for home in [r.join("home/.codex"), r.join("codex-home")] {
+                fs::create_dir_all(&home).unwrap();
+                fs::write(home.join("models_cache.json"), catalog.to_string()).unwrap();
+                let auth = home.join("auth.json");
+                fs::write(
+                    &auth,
+                    json!({"tokens":{"access_token":"fake-codex-login"}}).to_string(),
+                )
+                .unwrap();
+                fs::set_permissions(&auth, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let control = json!({"steps":script, "endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
+                "agentdesk":executable().canonicalize().unwrap()});
+            fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
+            test.decision_fixture = Some(enabled);
+            *test.mock.decision_fixture.lock().unwrap() =
+                Some(discord_mock::DecisionFixture::Answer);
+            test
+        }
+
+        pub(crate) async fn auto_gate_capacity(&self) {
+            let origin = self.health_url.strip_suffix("/api/health").unwrap();
+            let now = chrono::Utc::now().timestamp_millis();
+            let reply = reqwest::Client::builder().no_proxy().build().unwrap()
+                .post(format!("{origin}/api/rate-limits/ingest"))
+                .header(reqwest::header::ORIGIN, origin)
+                .json(&json!({"provider":"codex","profile_id":"default",
+                    "available":true, "observed_at_millis":now,"captured_at_millis":now,
+                    "windows":[{"key":"session","remaining_pct":90.0,"resets_at_millis":now+3600000},
+                               {"key":"weekly","remaining_pct":90.0,"resets_at_millis":now+3600000}]}))
+                .send().await.unwrap();
+            assert_eq!(reply.status(), reqwest::StatusCode::NO_CONTENT);
+        }
+
+        pub(crate) async fn rejected_auto_gate(
+            &self,
+            alter: impl FnOnce(&mut Command),
+            reason: &str,
+        ) {
+            let mut cmd = self.server_command(executable());
+            alter(&mut cmd);
+            let log_path = self.evidence.join("dcserver.stderr.log");
+            let previous = fs::metadata(&log_path).map_or(0, |meta| meta.len()) as usize;
+            let mut process = Process(cmd.spawn().unwrap());
+            self.until("fake decision startup rejection", || {
+                process.0.try_wait().unwrap().is_some_and(|status| {
+                    assert!(!status.success());
+                    true
+                })
+            })
+            .await;
+            let log = fs::read(log_path).unwrap();
+            let current = String::from_utf8_lossy(&log[previous..]);
+            assert!(current.contains(reason), "{current}");
         }
 
         pub(crate) async fn start(name: &str, script: Value) -> Self {
