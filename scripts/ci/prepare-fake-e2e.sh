@@ -20,7 +20,7 @@ if [[ ${RUSTC_WRAPPER:-} == sccache ]] && ! sccache --start-server; then
 fi
 CARGO_TARGET_DIR="$target" cargo test -p agentdesk --test e2e --no-run &
 test_pid=$!
-CARGO_TARGET_DIR="$bin_target" cargo build -p agentdesk --bin agentdesk &
+CARGO_TARGET_DIR="$bin_target" cargo build -p agentdesk --bin agentdesk --features fake-e2e &
 bin_pid=$!
 test_rc=0 bin_rc=0
 wait "$test_pid" || test_rc=$?

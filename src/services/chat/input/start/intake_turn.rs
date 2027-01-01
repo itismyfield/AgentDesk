@@ -81,7 +81,6 @@ pub(super) async fn handle_text_message(
         if let Some(channel) = channel_lookup.as_ref() {
             let _ = crate::services::tui_o::cutover::record_discord_channel_read(channel_id.get(), channel.clone());
         }
-        shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);
         let (settings_provider, allowed_tools) = {
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
@@ -1215,7 +1214,7 @@ impl TurnStart<'_> {
             let sak = injection.sak_for_system_prompt();
             let system = build_system_prompt_with_manifest(
                 discord_context,
-                &shared.channel_roster(channel, self.author.0, self.author.1),
+                None,
                 &session.path,
                 channel,
                 self.memory_scope,
