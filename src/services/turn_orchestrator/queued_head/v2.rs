@@ -244,12 +244,13 @@ impl Owner {
             })
     }
 
+    pub fn provider(&self) -> Option<ProviderKind> {
+        let (name, _) = self.snapshot.namespace.as_deref()?.split_once('/')?;
+        Some(ProviderKind::from_str_or_unsupported(name))
+    }
+
     pub fn is_for(&self, provider: &ProviderKind) -> bool {
-        self.snapshot
-            .namespace
-            .as_deref()
-            .and_then(|namespace| namespace.split_once('/'))
-            .is_some_and(|(name, _)| name == provider.as_str())
+        self.provider().as_ref() == Some(provider)
     }
 
     pub fn prefer_person(&mut self, held: &Front) -> Result<bool, String> {

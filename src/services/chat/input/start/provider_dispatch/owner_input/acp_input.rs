@@ -37,12 +37,17 @@ pub(in crate::services::chat) async fn hold(
     claim: Option<u64>,
     prefer_person: bool,
 ) -> Attempt {
+    use crate::services::chat::queue::input_owner::origin::{joins_text, steerable};
     let held = mailbox.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("V2 not adopted")?;
         if claim.is_none_or(|number| owner.owns_claim(&front, number)) {
             owner.end_episode_for_turn(&front)?;
             owner.hold_front(&front)?;
-            if prefer_person && owner.waits_for_turn(0) {
+            if prefer_person && !joins_text(&front.1.text) {
+                if let Some(next) = owner.snapshot.items.iter().position(steerable) {
+                    owner.promote(next)?;
+                }
+            } else if prefer_person && owner.waits_for_turn(0) {
                 owner.prefer_person(&front)?;
             }
         }

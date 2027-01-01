@@ -237,6 +237,7 @@ impl HealthRegistry {
         use crate::services::session_host::surface_policy::uses_relay;
 
         if !uses_relay(&request.provider, request.channel_id.get())
+            || request.text.trim().is_empty()
             || !joins_text(&request.text)
             || !shared.live_input_ready(request.channel_id)
         {

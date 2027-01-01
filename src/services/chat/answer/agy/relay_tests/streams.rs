@@ -9,6 +9,9 @@ use crate::services::chat::agy_delivery::autonomous;
 use crate::services::chat::agy_delivery::recovery_tests::{
     Delivery, Settled, Wire, contents, seal, share,
 };
+use crate::services::chat::dl_turn_finalizer_unix_test_host::native_root_tests::joined_turn_tests::{
+    Busy, screen_turn_takes_people, switch_ai, wait_behind,
+};
 use crate::services::tui_o::ownership;
 use crate::services::tui_o::store::agy_delivery::{TurnLease, survey};
 
@@ -1984,31 +1987,31 @@ fn agy_answer_after_restart_reaches_discord_once_pg() {
     restarted_turns(Restart::AgyQuestion);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Busy {
-    RoutineFirst,
-    Subagents,
-    Restarted,
-    Switched,
-}
-
 #[test]
 fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
     let mut waited = Vec::new();
-    for (dialect, screen) in [
-        (Dialect::Claude, false),
-        (Dialect::Codex, false),
-        (Dialect::Agy, false),
-        (Dialect::Claude, true),
-        (Dialect::Codex, true),
-    ] {
+    for (dialect, screen) in Dialect::ALL
+        .into_iter()
+        .flat_map(|dialect| [(dialect, false), (dialect, true)])
+    {
+        if dialect == Dialect::Agy && screen {
+            use crate::services::session_host::surface_policy::uses_relay;
+            assert!(
+                uses_relay(&dialect.provider(), CHANNEL),
+                "Antigravity has no screen mode in a channel"
+            );
+            continue;
+        }
         for busy in [
             Busy::RoutineFirst,
             Busy::Subagents,
             Busy::Restarted,
             Busy::Switched,
         ] {
-            let row = || restarted_turns(Restart::Join(dialect, screen, busy));
+            let row = || match screen {
+                true => screen_turn_takes_people(dialect.provider(), busy),
+                false => restarted_turns(Restart::Join(dialect, busy)),
+            };
             if std::panic::catch_unwind(row).is_err() {
                 waited.push((dialect, screen, busy));
             }
@@ -2027,7 +2030,7 @@ enum Generation {
 #[derive(Clone, Copy)]
 enum Restart {
     Stop(Generation, bool, bool),
-    Join(Dialect, bool, Busy),
+    Join(Dialect, Busy),
     Sweep,
     Adopt,
     AgyQuestion,
@@ -2071,7 +2074,7 @@ fn restarted_turns(restart: Restart) {
         };
         let mut stream = Stream::start_on(dialect, channel, root).await;
         let join = match restart {
-            Restart::Join(_, screen, busy) => Some((screen, busy)),
+            Restart::Join(_, busy) => Some(busy),
             _ => None,
         };
         let (dir, header) = stream.source();
@@ -2175,25 +2178,16 @@ fn restarted_turns(restart: Restart) {
                 running.notify_one();
             }
         });
-        if let Some((screen, busy)) = join {
-            use crate::db::agents::{can_join_turn, channel_ai, channel_snapshot};
-            use crate::db::agents::{finish_switch, visible};
-            use crate::domain::ids::{ChannelId, MessageId, UserId};
-            use crate::services::chat::actions::text_command_match::is_text_command;
+        if let Some(busy) = join {
+            use crate::db::agents::can_join_turn;
+            use crate::domain::ids::ChannelId;
             use crate::services::chat::agy_delivery::{projection::AgyProjection, recover_custody};
-            use crate::services::chat::mailbox_ops::soft_input;
-            use crate::services::chat::prompt::ChannelRecentContextManifestInput as Context;
-            use crate::services::chat::queue::input_owner::{
-                delay_notice::DelayNotice,
-                drive::{Drive, Handoff, claim_turn, wake},
-                ingress::enqueue,
-            };
             use crate::services::chat::runtime_store::channel_prefs::{
                 change_surface, restore_direct_mode,
             };
             use crate::services::chat::state::test_rest;
             use crate::services::session_host::{
-                HostKind, HostRecovery,
+                HostRecovery,
                 surface_policy::mode,
                 thread_host::{Mode, note_live},
             };
@@ -2201,7 +2195,6 @@ fn restarted_turns(restart: Restart) {
             use crate::services::turn_orchestrator::queued_head::root_test_support::{
                 hydrate, queue,
             };
-            use crate::services::turn_orchestrator::test_support::queue_item;
 
             let target = ChannelId::new(channel);
             let provider = dialect.provider();
@@ -2214,116 +2207,20 @@ fn restarted_turns(restart: Restart) {
             crate::config_live_reload::install(crate::config::Config::default());
             let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
             if busy == Busy::Switched {
-                let other = if dialect == Dialect::Claude {
-                    Dialect::Codex.provider()
-                } else {
-                    Dialect::Claude.provider()
-                };
-                let (old, new) = (other.as_str(), provider.as_str());
-                let choose = |change| channel_ai(pool, channel, channel, &other, change);
-                choose(None).await.unwrap();
-                visible(pool, channel, new, &[first - 3], None)
-                    .await
-                    .unwrap();
-                visible(pool, channel, old, &[first - 2], None)
-                    .await
-                    .unwrap();
-                choose(Some(&provider)).await.unwrap();
-                finish_switch(pool, channel, &other, &provider)
-                    .await
-                    .unwrap();
-                Context::unread(
-                    Some(pool),
-                    new,
-                    Some(&*discord.http),
-                    target,
-                    Some(stream.agent.session()),
-                    (first, &[]),
-                    is_text_command,
-                )
-                .await
-                .unwrap();
-                let state = channel_snapshot(pool, channel).await.unwrap();
-                assert!(!state["read"][new]["from"].is_null(), "{state}");
+                let http = (&*discord.http, stream.agent.session());
+                switch_ai(pool, channel, &provider, first, http).await;
             }
-            let wanted = if screen { Mode::Tui } else { Mode::Stream };
+            let wanted = Mode::Stream;
             change_surface(pool, channel, |saved| saved.mode = Some(wanted))
                 .await
                 .unwrap();
             restore_direct_mode(pool, channel).await.unwrap();
-            note_live(channel, screen.then_some((HostKind::HerdrCore, wanted)));
+            note_live(channel, None);
             assert!(dialect == Dialect::Agy || mode(&provider, channel) == Ok(wanted));
             let persistence =
                 || QueuePersistenceContext::new(&provider, &owner.discord_token_hash, None);
-            hydrate(&shared.mailbox(target), persistence(), target).await;
-            let mut routines = Vec::new();
-            if matches!(busy, Busy::RoutineFirst | Busy::Restarted) {
-                routines = vec![
-                    (first + 1, "routine 1".to_owned()),
-                    (first + 2, "routine 2".to_owned()),
-                ];
-            }
-            for (id, text) in &routines {
-                shared
-                    .mailbox(target)
-                    .v2_admit_ticket_with_context(
-                        queue_item(channel, *id, 1, 5, text.clone()),
-                        format!("routine-{id}"),
-                        json!({"origin":"headless","source":"wake-watch",
-                            "metadata":{"routine_id":"fixture"}}),
-                    )
-                    .await
-                    .unwrap();
-            }
-            let people: Vec<u64> = (first + 3..first + 10).collect();
-            for &id in &people {
-                let text = format!("person {id}");
-                let input = soft_input(id.into(), 7.into(), text, None, Some("discord"), None);
-                let queued = enqueue(&shared, &provider, target, &input).await;
-                assert!(queued.unwrap().enqueued);
-            }
+            let (waits, people) = wait_behind(&shared, channel, first, busy).await;
             assert!(can_join_turn(pool, channel, provider.as_str()).await);
-            if screen {
-                let mailbox = shared.mailbox(target);
-                if busy != Busy::Restarted {
-                    let token = Arc::new(CancelToken::new());
-                    let started =
-                        mailbox.try_start_turn(token, UserId::new(7), MessageId::new(first));
-                    assert!(started.await);
-                }
-                let (handed, mut order) = tokio::sync::mpsc::unbounded_channel();
-                let taken = mailbox.clone();
-                let handoff: Handoff = Arc::new(move |front| {
-                    let (mailbox, handed) = (taken.clone(), handed.clone());
-                    Box::pin(async move {
-                        let id = front.1.message_id;
-                        let claim = claim_turn(&mailbox, id, &front)
-                            .await?
-                            .ok_or("front changed")?;
-                        mailbox
-                            .v2_request(move |slot| {
-                                let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                                Ok(owner.transfer_claimed((claim.front(), claim.number())))
-                            })
-                            .await??;
-                        handed.send(id).unwrap();
-                        Ok(())
-                    })
-                });
-                wake(Arc::new(Drive {
-                    shutdown: None,
-                    mailbox,
-                    channel,
-                    handoff,
-                    settled: None,
-                    notice: Some(DelayNotice::Discord(shared.clone())),
-                }));
-                for expected in people.iter().chain(routines.iter().map(|(id, _)| id)) {
-                    assert_eq!(order.recv().await, Some(*expected), "{busy:?}");
-                }
-                gate.lost();
-                return;
-            }
             let steering = if dialect == Dialect::Agy {
                 "session/prompt"
             } else {
@@ -2354,7 +2251,7 @@ fn restarted_turns(restart: Restart) {
                     }
                 }
                 assert!(offer.await);
-                assert_eq!(queue(&shared.mailbox(target)).await, routines);
+                assert_eq!(queue(&shared.mailbox(target)).await, waits);
                 agent
                     .update(json!({"sessionUpdate":"tool_call_update","toolCallId":"t",
                         "status":"completed"}))

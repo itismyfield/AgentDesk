@@ -870,7 +870,6 @@ async fn next_grant<'a>(
 ) -> Option<(Front, bool, Option<tokio::sync::MutexGuard<'a, ()>>)> {
     use crate::services::agy_acp::recorded_steering::active_for;
     use crate::services::session_host::surface_policy::uses_relay;
-    use ProviderKind::{Antigravity, Claude, Codex};
 
     if shutting_down(drive.shutdown.as_ref()) {
         return None;
@@ -923,9 +922,9 @@ async fn next_grant<'a>(
                 return Ok(Err(None));
             }
             let mut front = owner.front();
-            let acp = [Antigravity, Claude, Codex]
-                .iter()
-                .any(|provider| owner.is_for(provider) && uses_relay(provider, channel));
+            let acp = owner
+                .provider()
+                .is_some_and(|provider| uses_relay(&provider, channel));
             if eligible.is_none()
                 && let Some(waiting) = front.as_ref()
                 && (running || routine(&waiting.1))
