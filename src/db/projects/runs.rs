@@ -20,8 +20,8 @@ use super::{
 use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::WorkspaceConfig;
 use crate::domain::pipeline::{
-    Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, NODE_STRAINED, Outcome, Plan,
-    Run, Stage, StageView, State, Tool, WaitReason as W,
+    Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, Kind, NODE_STRAINED, Outcome,
+    Plan, Run, Stage, StageView, State, Tool, WaitReason as W,
 };
 use crate::utils::github_links::pull_request;
 
@@ -89,10 +89,12 @@ macro_rules! runs {
 
 macro_rules! due {
     () => {
-        "(r.state = 'reserved' OR r.state <> 'settled' AND r.check_after <= clock_timestamp())
+        "(r.state = 'reserved' OR r.state <> 'settled' AND (r.check_after <= clock_timestamp()
+             OR r.node_id LIKE 'cloud:%' AND r.executor->>'type' = 'agent' AND r.check_after IS NULL))
          AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch
               OR p.control = 'stopping' AND r.node_id IS NOT NULL AND r.state <> 'reserved'
-                 AND r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL AND r.handle IS NOT NULL)"
+                 AND r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL AND r.handle IS NOT NULL
+              OR r.state <> 'reserved' AND r.node_id LIKE 'cloud:%' AND r.executor->>'type' = 'agent')"
     };
 }
 
@@ -170,7 +172,9 @@ pub(super) async fn load(
         Ok(Open {
             case: Case {
                 definition,
-                tools: workspace.map(|by| by.tools.clone()).unwrap_or_default(),
+                tools: workspace
+                    .map(WorkspaceConfig::regular_tools)
+                    .unwrap_or_default(),
                 item_uid: item.uid,
                 revision_id,
                 control_epoch: project.control_epoch,
@@ -686,9 +690,9 @@ pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
          JOIN projects p ON p.id = i.project_id
          JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
          JOIN projects w ON w.id = v.project_id
-         WHERE (r.node_id IS NULL OR r.node_id = $1)
-           AND r.executor->>'type' = 'tool'
-           AND (r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
+         WHERE ((r.node_id IS NULL OR r.node_id = $1) AND r.executor->>'type' = 'tool'
+                OR r.node_id LIKE 'cloud:%' AND r.executor->>'type' = 'agent')
+           AND (r.executor->>'type' = 'tool' AND r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
         due!(),
         ") ORDER BY i.priority NULLS LAST, r.reserved_at"
     ))
@@ -755,7 +759,7 @@ pub async fn plan(
         .clone_from(&open.item.hold_condition);
     open.before.revision = open.item.revision;
     if seat.only.is_none() && open.project.live() && open.item.eval.is_none() {
-        waiting::reconsider(&mut tx, &open.item, &mut open.case, open.blocked, seat.seat).await?;
+        waiting::reconsider(&mut tx, &open.item, &mut open.case, open.blocked).await?;
     }
     let plan = if impossible {
         open.wait_on_item(W::HoldImpossible, None, false)
@@ -795,6 +799,7 @@ pub async fn change_open<T>(
     actor: &str,
     act: impl FnOnce(&mut Open) -> Result<T>,
 ) -> Result<(T, Plan)> {
+    waiting::current_review(conn, &open.item, &mut open.case, open.blocked).await?;
     let done = act(open)?;
     let stopping = open.project.control == Control::Stopping;
     let reviewing = |r: &&Run| r.open() && r.evidence["hold_review"].is_object();
@@ -1024,15 +1029,30 @@ pub async fn submit(
 ) -> Result<(bool, Plan)> {
     let uid = item_of(pool, id).await?;
     let mut tx = pool.begin().await?;
+    let final_cloud = report["status"] != "pending"
+        && matches!(&source, Submission::Engine(run) if run.cloud().is_some());
+    let stopped = final_cloud && cloud_stopped(&mut tx).await?;
     let mut open = open(&mut tx, uid, false, workspaces).await?;
     let run = open.case.runs.iter().find(|run| run.id == id);
     let run = run.ok_or_else(|| missing("run", id))?;
     let lane = open.case.spec.input.get("lane").is_some();
     let token = match source {
+        Submission::Engine(previous) if run.cloud().is_some() => {
+            if !run.holds_cloud_lease(previous, open.case.now)
+                || report["status"] != "pending"
+                    && (stopped || !cloud_result_allowed(&open, workspaces, run))
+            {
+                return Err(conflict(
+                    "cloud_lease_lost",
+                    "클라우드 실행의 임대가 끝났거나 취소되었습니다.",
+                ));
+            }
+            previous.evidence[TOKEN].as_str()
+        }
         Submission::Engine(previous) if !lane || previous == run => {
             previous.evidence[TOKEN].as_str()
         }
-        Submission::Token(token) if !lane => token,
+        Submission::Token(token) if !lane && run.cloud().is_none() => token,
         _ => return Err(conflict("lane_turn", "레인은 해당 턴이 끝나야 종결합니다.")),
     };
     holds_token(run, token)?;
@@ -1273,8 +1293,34 @@ pub async fn consume_expected(
     node: &str,
     expected: Option<&Option<String>>,
 ) -> Result<Vec<Run>> {
+    consume_for(pool, workspaces, seats, id, node, expected, false).await
+}
+
+pub async fn consume_cloud(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    seats: &Seats,
+    id: Uuid,
+    node: &str,
+) -> Result<Vec<Run>> {
+    let assigned = Some(node.to_owned());
+    consume_for(pool, workspaces, seats, id, node, Some(&assigned), true).await
+}
+
+async fn consume_for(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    seats: &Seats,
+    id: Uuid,
+    node: &str,
+    expected: Option<&Option<String>>,
+    cloud: bool,
+) -> Result<Vec<Run>> {
     let mut tx = pool.begin().await?;
     let lead = one(&mut tx, id).await?;
+    if cloud != node.starts_with("cloud:") || cloud != lead.cloud().is_some() {
+        return Ok(Vec::new());
+    }
     if lead.executor == Executor::Decision {
         return Err(invalid("decision_needs_choice", lead.stage_id));
     }
@@ -1331,9 +1377,37 @@ pub async fn consume_expected(
         return Err(conflict("run_not_ready", "이미 맡았거나 멈춘 실행입니다."));
     };
     if expected.is_some_and(|node| *node != lead.node_id)
+        || cloud != lead.cloud().is_some()
         || lead.agent().is_some() && lead.waiting_resource().is_some()
     {
         return Ok(Vec::new());
+    }
+    if cloud && lead.state == State::Reserved {
+        if !definition
+            .stage(&lead.stage_id)
+            .and_then(|stage| stage.timeout_min)
+            .is_some_and(|minutes| minutes > 0)
+        {
+            return Ok(Vec::new());
+        }
+        let capacity = lead
+            .cloud()
+            .and_then(|name| by?.clouds.get(name))
+            .map(|cloud| cloud.seats);
+        let Some(capacity) = capacity else {
+            return Ok(Vec::new());
+        };
+        let occupied: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FILTER (WHERE state <> 'reserved') FROM
+               (SELECT state FROM stage_runs WHERE node_id = $1 AND state <> 'settled'
+                ORDER BY id FOR UPDATE) AS cloud_seats",
+        )
+        .bind(node)
+        .fetch_one(&mut *tx)
+        .await?;
+        if occupied >= i64::from(capacity) {
+            return Ok(Vec::new());
+        }
     }
     limit_new_items(&mut tx, &caps, &mates, &mut runs).await?;
     if !runs.iter().any(|run| run.id == id) {
@@ -1370,19 +1444,156 @@ pub async fn consume_expected(
                 fields.remove("waiting_until");
                 fields.remove(NODE_STRAINED);
             }
-            run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
-            if run.node_id.is_none() || run.agent().is_none() {
+            if !cloud {
+                run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
+            }
+            if cloud || run.node_id.is_none() || run.agent().is_none() {
                 run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
             }
         }
         run.node_id = Some(node.to_owned());
-        run.check_after = None;
+        if cloud {
+            run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
+            run.evidence["cloud_lease"] = json!(true);
+            run.check_after = Some(now + Duration::minutes(15));
+        } else {
+            run.check_after = None;
+        }
     }
     let clock = PhaseClock::read(&mut tx, runs.iter().map(|run| run.item_uid).collect()).await?;
     store(&mut tx, &runs.iter().collect::<Vec<_>>(), &[]).await?;
     clock.sync(&mut tx).await?;
     tx.commit().await?;
     Ok(runs)
+}
+
+async fn cloud_stopped(conn: &mut PgConnection) -> Result<bool> {
+    sqlx::query("LOCK TABLE global_stop IN SHARE MODE")
+        .execute(&mut *conn)
+        .await?;
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM global_stop)")
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+pub fn cloud_allowed(open: &Open, workspaces: &Workspaces, run: &Run) -> bool {
+    let Some(name) = run.cloud() else {
+        return false;
+    };
+    let Some(workspace) = open.workspace() else {
+        return false;
+    };
+    let Some(cloud) = workspace.clouds.get(name) else {
+        return false;
+    };
+    let Some(driver) = workspace.cloud_tool_hash(name) else {
+        return false;
+    };
+    let current = workspaces
+        .get(&open.project.workspace_id)
+        .and_then(|by| by.cloud_tool_hash(name));
+    if current.as_deref() != Some(driver.as_str()) {
+        return false;
+    }
+    let stage = open.case.definition.stage(&run.stage_id);
+    !open.project.private
+        && !open.item.over()
+        && open.item.eval.is_none()
+        && open.item.issue_number.is_some_and(|issue| issue > 0)
+        && open
+            .item
+            .repo
+            .as_ref()
+            .is_some_and(|repo| cloud.allows_repo(repo))
+        && cloud.stages.contains(&run.stage_id)
+        && run.agent().is_some_and(|by| by.provider == cloud.provider)
+        && run.kind == Kind::Work
+        && stage.is_some_and(|stage| stage.implements() && stage.timeout_min.is_some_and(|n| n > 0))
+        && (run.evidence[crate::domain::pipeline::TOOL_INTENT] != true
+            || run.evidence["cloud_driver"].as_str() == Some(driver.as_str())
+                && run.evidence["cloud_repo"] == json!(open.item.repo)
+                && run.evidence["cloud_issue"] == json!(open.item.issue_number)
+                && run.evidence["cloud_item_id"] == json!(open.item.id)
+                && run.evidence["cloud_project"] == json!(open.project.id))
+}
+
+fn cloud_result_allowed(open: &Open, workspaces: &Workspaces, run: &Run) -> bool {
+    let finishing = open.project.control == Control::Stopping
+        && open.project.stop_mode == Some(crate::domain::pipeline::StopMode::Finish)
+        && run.evidence[crate::domain::pipeline::TOOL_INTENT] == true;
+    cloud_allowed(open, workspaces, run)
+        && (open.admits(run) || finishing)
+        && run.evidence["cancel"] != true
+}
+
+pub async fn cloud_writable(pool: &PgPool, workspaces: &Workspaces, claim: &Run) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    if cloud_stopped(&mut tx).await? {
+        return Ok(false);
+    }
+    let open = open(&mut tx, claim.item_uid, false, workspaces).await?;
+    let Some(run) = open.case.runs.iter().find(|run| run.id == claim.id) else {
+        return Ok(false);
+    };
+    Ok(run.holds_cloud_lease(claim, open.case.now) && cloud_result_allowed(&open, workspaces, run))
+}
+
+pub async fn begin_cloud(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    claim: &Run,
+    base: &str,
+    driver: &str,
+    allowed: impl FnOnce(&Open, &Run) -> bool,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    if cloud_stopped(&mut tx).await? {
+        return Ok(false);
+    }
+    let mut open = open(&mut tx, claim.item_uid, false, workspaces).await?;
+    let Some(run) = open.case.runs.iter().find(|run| run.id == claim.id) else {
+        return Ok(false);
+    };
+    let now = open.case.now;
+    let current_driver = run
+        .cloud()
+        .and_then(|name| open.workspace()?.cloud_tool_hash(name));
+    if !run.holds_cloud_lease(claim, now)
+        || !open.admits(run)
+        || !cloud_allowed(&open, workspaces, run)
+        || run.evidence["cancel"] == true
+        || run.evidence[crate::domain::pipeline::TOOL_INTENT] == true
+        || run.handle.is_some()
+        || run.started_at.is_some()
+        || run.deadline_at.is_none_or(|at| at <= now)
+        || run.evidence["cloud_base"].as_str() != Some(base)
+        || run.evidence["cloud_repo"] != json!(open.item.repo)
+        || current_driver.as_deref() != Some(driver)
+        || !allowed(&open, run)
+    {
+        return Ok(false);
+    }
+    let start = |open: &mut Open| {
+        let run = open
+            .case
+            .runs
+            .iter_mut()
+            .find(|run| run.id == claim.id)
+            .ok_or_else(|| missing("run", claim.id))?;
+        run.evidence["cloud_issue"] = json!(open.item.issue_number);
+        run.evidence["cloud_item_id"] = json!(open.item.id);
+        run.evidence["cloud_project"] = json!(open.project.id);
+        run.evidence["cloud_base"] = json!(base);
+        run.evidence["cloud_driver"] = json!(driver);
+        run.evidence["cloud_sent_at"] = json!(now);
+        run.evidence[crate::domain::pipeline::TOOL_INTENT] = json!(true);
+        Ok(())
+    };
+    change_open(&mut tx, &mut open, "server", start).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {

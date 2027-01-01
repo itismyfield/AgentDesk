@@ -1094,7 +1094,7 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
                 .unwrap();
             assert!(started.is_empty());
             let shown = site.item(id).await;
-            assert!(shown["waiting"].is_null());
+            assert_eq!(shown["waiting"].is_null(), id == "second");
             let listed = site.get("/project-runs").await;
             let ours: Vec<_> = listed["runs"]
                 .as_array()
@@ -1156,8 +1156,11 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
         .is_empty()
     );
     let delayed = site.item("delayed").await;
-    assert!(delayed["waiting"].is_null());
-    assert_eq!(delayed["status"], "needs_decision");
+    assert_eq!(delayed["waiting"]["condition"]["kind"], "item_released");
+    let listed = site.get("/project-runs").await["runs"].take();
+    let asks = listed.as_array().unwrap().iter();
+    let asks = asks.filter(|run| run["item_uid"] == delayed["uid"] && run["kind"] == "ask");
+    assert_eq!(asks.count(), 1);
     site.close().await;
 }
 

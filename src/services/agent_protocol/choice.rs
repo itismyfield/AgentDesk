@@ -19,7 +19,26 @@ pub(crate) const CLAUDE_RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOU
 #[derive(Default)]
 pub struct Requests {
     pub(crate) stopped: std::collections::HashMap<(String, Option<String>), DateTime<Utc>>,
+    pub(crate) expired: std::collections::HashMap<String, DateTime<Utc>>,
     pub(crate) live: std::collections::BTreeMap<u64, Pending>,
+}
+
+impl Requests {
+    pub(crate) fn end_call(&mut self, id: &str, call: &str, started: DateTime<Utc>) -> bool {
+        let Some(at) = self.expired.get(call).copied().filter(|at| *at >= started) else {
+            return false;
+        };
+        self.expired.insert(id.to_owned(), at);
+        true
+    }
+
+    pub(crate) fn end(&self, id: &str) -> Option<&'static str> {
+        if self.expired.contains_key(id) {
+            return Some("expired");
+        }
+        let stopped = self.stopped.contains_key(&(id.to_owned(), None));
+        stopped.then_some("stopped")
+    }
 }
 
 pub(crate) struct Pending {
@@ -27,6 +46,7 @@ pub(crate) struct Pending {
     pub(crate) channel: u64,
     pub(crate) nonce: String,
     pub(crate) id: String,
+    pub(crate) call: String,
     pub(crate) started: DateTime<Utc>,
     pub(crate) agent: Value,
     pub(crate) question: ChoiceRequest,
@@ -62,6 +82,30 @@ pub fn stop_pending(nonce: &str, at: DateTime<Utc>, agent: Option<&Value>) -> bo
     removed
 }
 
+pub(crate) fn permission_call(nonce: &str, payload: &Value) -> String {
+    let nonce = Value::from(nonce);
+    let parts = ["agent_id", "tool_name", "tool_input"].map(|key| &payload[key]);
+    let call: Value = std::iter::once(&nonce).chain(parts).cloned().collect();
+    blake3::hash(call.to_string().as_bytes()).to_string()
+}
+
+pub(crate) fn expire_pending(nonce: &str, payload: &Value, at: DateTime<Utc>) {
+    let call = permission_call(nonce, payload);
+    CHOICE_REQUESTS.send_modify(|requests| {
+        let before = Utc::now() - chrono::Duration::days(1);
+        let Requests { expired, live, .. } = requests;
+        expired.retain(|_, end| *end > before);
+        live.retain(|_, p| {
+            let ended = p.call == call && p.started <= at;
+            if ended {
+                expired.insert(p.id.clone(), at);
+            }
+            !ended
+        });
+        expired.insert(call, at);
+    });
+}
+
 pub fn stop_requests(ids: &[String], at: DateTime<Utc>) {
     if ids.is_empty() {
         return;
@@ -74,9 +118,8 @@ pub fn stop_requests(ids: &[String], at: DateTime<Utc>) {
     });
 }
 
-pub fn permission_stopped(id: &str) -> bool {
-    let requests = CHOICE_REQUESTS.borrow();
-    requests.stopped.contains_key(&(id.to_owned(), None))
+pub fn permission_end(id: &str) -> Option<&'static str> {
+    CHOICE_REQUESTS.borrow().end(id)
 }
 
 pub fn permission_open(nonce: &str) -> bool {

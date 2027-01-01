@@ -981,7 +981,7 @@ mod run_diagnostics_tests;
 
 #[tokio::test]
 async fn builtin_watch_registration_accepts_check_input() {
-    use crate::services::routines::builtin_check::prepare;
+    use crate::services::routines::builtin_check::{WATCH_PAGE_FOR_TEST, prepare};
     for (script, input) in [
         (
             "builtin/watch-web",
@@ -1002,11 +1002,28 @@ async fn builtin_watch_registration_accepts_check_input() {
         }))
         .unwrap();
         assert_eq!(body.check_input.as_ref(), Some(&input));
-        assert!(
-            prepare(script, body.check_input, true, false)
-                .await
-                .is_err()
-        );
+        if script == "builtin/watch-web" {
+            assert!(
+                WATCH_PAGE_FOR_TEST
+                    .scope("initial", prepare(script, body.check_input, true, false))
+                    .await
+                    .unwrap()
+                    .unwrap()["initial_progress"]["baseline"]
+                    .is_string()
+            );
+        } else if script == "builtin/watch-build" {
+            assert!(
+                prepare(script, body.check_input, true, false)
+                    .await
+                    .is_err()
+            );
+        } else {
+            assert!(
+                prepare(script, body.check_input, false, false)
+                    .await
+                    .is_err()
+            );
+        }
     }
     let web = |url: &str| json!({"url":url, "expect":{"status":200}});
     for url in [
@@ -1025,14 +1042,20 @@ async fn builtin_watch_registration_accepts_check_input() {
         );
     }
     assert!(
-        prepare(
-            "builtin/watch-web",
-            Some(web("https://example.com")),
-            true,
-            false
-        )
-        .await
-        .is_ok()
+        WATCH_PAGE_FOR_TEST
+            .scope(
+                "",
+                prepare(
+                    "builtin/watch-web",
+                    Some(web("https://example.com")),
+                    true,
+                    false
+                )
+            )
+            .await
+            .unwrap()
+            .unwrap()["initial_progress"]["matched"]
+            == true
     );
     assert!(
         prepare(
