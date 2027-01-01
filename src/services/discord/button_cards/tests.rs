@@ -6224,7 +6224,7 @@ fn answer_delivery_smoke() {
                     original["id"]=json!(id.to_string());
                     original["content"]=json!("이 순서가 맞나요?");
                     f.mock.lock().unwrap().originals.push(original);
-                    let text=format!("{}\n이 순서가 맞나요?\n> 지난 문의는 해결됐나요?", "가".repeat(2100));
+                    let text=format!("{}\n이 순서가 맞나요?\n> 지난 문의는 해결됐나요", "가".repeat(2100));
                     let port=GatewayPort::new(f.http.clone(),99).with_owner_scope(answer_scope(&f.pool,provider));
                     if index == 0 {
                         let mut pending=auto::snapshot(&[], start);
