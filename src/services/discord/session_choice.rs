@@ -338,7 +338,14 @@ pub(super) async fn component(
     i.defer_ephemeral(ctx).await?;
     let taken = match &data.shared.pg_pool {
         Some(pool) if ctx.http.application_id() == Some(i.application_id) => {
-            click(pool, data.shared.choice_access(), i, &data.provider).await
+            click(
+                pool,
+                data.shared
+                    .choice_access(crate::services::chat::ids::channel_id(i.channel_id)),
+                i,
+                &data.provider,
+            )
+            .await
         }
         Some(_) => Ok(false),
         None => Err("postgres unavailable".into()),
@@ -361,7 +368,11 @@ pub(super) fn receipt(taken: Result<bool, Error>) -> &'static str {
 }
 
 async fn write_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value>, Error> {
-    let (Some(pool), Some(access)) = (&data.shared.pg_pool, data.shared.choice_access()) else {
+    let (Some(pool), Some(access)) = (
+        &data.shared.pg_pool,
+        data.shared
+            .choice_access(crate::services::chat::ids::channel_id(i.channel_id)),
+    ) else {
         return Ok(None);
     };
     let found = pressed(pool, &access, i.into(), &data.provider).await?;
@@ -382,7 +393,16 @@ pub(super) async fn modal_submit(
     }
     m.defer_ephemeral(ctx).await?;
     let taken = match &data.shared.pg_pool {
-        Some(pool) => write(pool, data.shared.choice_access(), m, &data.provider).await,
+        Some(pool) => {
+            write(
+                pool,
+                data.shared
+                    .choice_access(crate::services::chat::ids::channel_id(m.channel_id)),
+                m,
+                &data.provider,
+            )
+            .await
+        }
         None => Err("postgres unavailable".into()),
     };
     m.edit_response(ctx, text_reply::edit().content(receipt(taken)))
@@ -585,7 +605,7 @@ impl Worker {
                     && let Some(turn) = recorded_state_for(self.channel, self.provider.as_str())
                     && turn.execution == w.opened
                     && turn.question.as_ref() == Some(&q.request)
-                    && let Some(access) = self.shared.choice_access()
+                    && let Some(access) = self.shared.choice_access(ChannelId::new(self.channel))
                     && place(&access, self.channel.into(), self.provider.as_str(), None)
                         .await?
                         .map(|place| place.guild)
@@ -618,7 +638,7 @@ impl Worker {
         if !self.archived
             && !answered
             && !covered
-            && let Some(access) = self.shared.choice_access()
+            && let Some(access) = self.shared.choice_access(ChannelId::new(self.channel))
             && let Some(server) =
                 place(&access, self.channel.into(), self.provider.as_str(), None).await?
         {
@@ -958,7 +978,7 @@ impl Worker {
     }
 
     async fn answer(&mut self, row: &mut Row, window: &ChoiceWindow) -> Result<Duration, Error> {
-        let Some(access) = self.shared.choice_access() else {
+        let Some(access) = self.shared.choice_access(ChannelId::new(self.channel)) else {
             return Ok(RETRY);
         };
         let seat = (access, self.channel.into());
@@ -1128,7 +1148,7 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
     }
 }
 
-pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
+pub fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
     if matches!(
         provider,
         ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity

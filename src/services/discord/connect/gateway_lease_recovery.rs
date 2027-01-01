@@ -29,9 +29,7 @@ pub(super) use application::gateway_lease_application_name;
 mod application {
     use crate::domain::provider::ProviderKind;
     use crate::services::chat::gateway_holder::gateway_lease_application_name_for;
-    pub(in crate::services::chat::connect) fn gateway_lease_application_name(
-        provider: &ProviderKind,
-    ) -> String {
+    pub(in crate::connect) fn gateway_lease_application_name(provider: &ProviderKind) -> String {
         let config = crate::config::snapshot().unwrap_or_default();
         let instance_id = config.cluster.node_name().unwrap_or_else(
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config,
@@ -226,18 +224,15 @@ pub(super) fn recover_cancelled_promotion(runtimes: &[Arc<SharedData>]) {
 }
 
 async fn release_observed_lease(
-    shared: &SharedData,
+    diagnostics: &Diagnostics,
     lease: crate::db::postgres::AdvisoryLockLease,
 ) -> bool {
     let released = lease.unlock().await.is_ok();
-    shared
-        .restart
-        .gateway_lease_diagnostics
-        .record(if released {
-            LeaseResult::AcquiredThenReleased
-        } else {
-            LeaseResult::Err
-        });
+    diagnostics.record(if released {
+        LeaseResult::AcquiredThenReleased
+    } else {
+        LeaseResult::Err
+    });
     released
 }
 
@@ -260,7 +255,7 @@ pub(super) async fn attempt_clean_standby_promotion(
         *state = StandbyPromotionState::InProgress;
         true
     }) {
-        release_observed_lease(shared, lease).await;
+        release_observed_lease(&shared.restart.gateway_lease_diagnostics, lease).await;
         return if *STANDBY_PROMOTION.borrow() == StandbyPromotionState::FencedUnproved {
             StandbyPromotionAttempt::FencedUnproved
         } else {
@@ -286,7 +281,7 @@ pub(super) async fn attempt_clean_standby_promotion(
     }
 
     if !runtime_is_idle(shared) {
-        release_observed_lease(shared, lease).await;
+        release_observed_lease(&shared.restart.gateway_lease_diagnostics, lease).await;
         recover_cancelled_promotion(&runtimes);
         return StandbyPromotionAttempt::Retry;
     }
@@ -294,13 +289,13 @@ pub(super) async fn attempt_clean_standby_promotion(
     for runtime in &runtimes {
         let drain = mailbox_restart_drain_all(runtime, &runtime.provider).await;
         if drain.queued_count > 0 || !drain.persistence_errors.is_empty() {
-            release_observed_lease(shared, lease).await;
+            release_observed_lease(&shared.restart.gateway_lease_diagnostics, lease).await;
             recover_cancelled_promotion(&runtimes);
             return StandbyPromotionAttempt::Retry;
         }
     }
 
-    if !release_observed_lease(shared, lease).await {
+    if !release_observed_lease(&shared.restart.gateway_lease_diagnostics, lease).await {
         recover_cancelled_promotion(&runtimes);
         return StandbyPromotionAttempt::Retry;
     }

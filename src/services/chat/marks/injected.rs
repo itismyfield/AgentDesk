@@ -219,14 +219,13 @@ impl TurnViewReconciler {
             {
                 return TurnViewDelivery::Delivered;
             }
-            let delivery =
-                match self.resolve_identity(shared, target.kind, identity.clone(), SOURCE) {
-                    Some(resolved) => {
-                        self.apply_reaction(shared, target, '➕', true, &resolved, SOURCE)
-                            .await
-                    }
-                    None => TurnViewDelivery::Failed,
-                };
+            let delivery = match self.resolve_identity(shared, target, identity.clone(), SOURCE) {
+                Some(resolved) => {
+                    self.apply_reaction(shared, target, '➕', true, &resolved, SOURCE)
+                        .await
+                }
+                None => TurnViewDelivery::Failed,
+            };
             if observed {
                 self.injected
                     .channels

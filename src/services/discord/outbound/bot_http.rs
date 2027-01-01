@@ -22,6 +22,12 @@ pub struct BotHandles {
     pub reply_bots: OnceLock<BTreeMap<String, Arc<UtilityBotClient>>>,
 }
 
+impl BotHandles {
+    pub fn api_slots(&self) -> Arc<ApiSlots> {
+        self.api_timestamps.clone()
+    }
+}
+
 impl Default for BotHandles {
     fn default() -> Self {
         Self {

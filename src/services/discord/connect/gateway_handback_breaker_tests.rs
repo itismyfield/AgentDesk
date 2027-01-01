@@ -193,8 +193,8 @@ fn pending_create_and_rename_failures_refuse_yield_and_settlement_retries_origin
 use super::super::gateway_lease::{SelfFenceReason, self_fence_gateway};
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
-use crate::services::chat::catch_up::classification_order_tests::injected_catch_up_tests as sweep;
-use crate::services::chat::catch_up::tenure_gate::{self, system_sample};
+use crate::services::chat::gateway_tenure::{self as tenure_gate, system_sample};
+use crate::services::chat::{history_sweep_for_tests, live_intervention_for_tests};
 use crate::services::tui_o::ownership::release_gateway;
 use poise::serenity_prelude as serenity;
 use serde_json::json;
@@ -259,14 +259,12 @@ async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg(
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
-        Some(pool.clone()),
-    );
+    let shared =
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let (provider, channel) = (ProviderKind::Antigravity, ChannelId::new(8_518_101));
     set_preferred(&pool, "offline", 45, &[]).await;
     armed_tenure(&shared, &provider);
-    let (message, queued) =
-        sweep::history_sweep_for_tests(root.path(), &shared, &provider, channel).await;
+    let (message, queued) = history_sweep_for_tests(root.path(), &shared, &provider, channel).await;
     set_preferred(&pool, "online", 0, &["antigravity"]).await;
     let asked_back = !tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await;
     let persisted = hand_back(&shared, &provider, channel.get()).await;
@@ -291,16 +289,14 @@ async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
-        Some(pool.clone()),
-    );
+    let shared =
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let (provider, channel) = (ProviderKind::Codex, ChannelId::new(8_518_111));
     set_preferred(&pool, "online", 5, &[]).await;
     armed_tenure(&shared, &provider);
-    let (message, _) =
-        sweep::history_sweep_for_tests(root.path(), &shared, &provider, channel).await;
+    let (message, _) = history_sweep_for_tests(root.path(), &shared, &provider, channel).await;
     let live = MessageId::new(message.get() + 7);
-    let intervention = sweep::live_intervention_for_tests(live);
+    let intervention = live_intervention_for_tests(live);
     crate::services::chat::mailbox_enqueue_intervention(&shared, &provider, channel, intervention)
         .await;
     let persisted = hand_back(&shared, &provider, channel.get()).await;
@@ -318,9 +314,8 @@ async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
 async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
-        Some(pool.clone()),
-    );
+    let shared =
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Unsupported("tenure-stale".into());
     set_preferred(&pool, "online", 200, &[]).await;
     let mut observed = Vec::new();

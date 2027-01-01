@@ -61,7 +61,7 @@ pub async fn receive(
         let mut checked = Ok(());
         for worker in registry.all_shared_for_provider(&kind).await {
             if bot.is_none_or(|token| token == worker.token_hash)
-                && let Some(io) = worker.turn_io()
+                && let Some(io) = worker.turn_io(channel)
             {
                 checked = ingress::command_thread(&io, channel).await;
                 if checked.is_ok() {

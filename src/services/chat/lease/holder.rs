@@ -1,7 +1,7 @@
 const DISCORD_GATEWAY_LOCK_PREFIX: u64 = 0x0443_0000_0000_0000;
 const GATEWAY_LEASE_APPLICATION_PREFIX: &str = "agentdesk:gateway:";
 
-pub(super) fn gateway_instance_tag(instance_id: &str) -> String {
+pub fn gateway_instance_tag(instance_id: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(instance_id.as_bytes());
     hex::encode(&digest[..8])

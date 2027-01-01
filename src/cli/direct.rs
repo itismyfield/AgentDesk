@@ -339,7 +339,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
 
     let health_registry = if with_health_registry {
-        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let registry = Arc::new(adk_discord::new_registry());
         registry.init_bot_tokens().await;
         Some(registry)
     } else {
