@@ -28,7 +28,7 @@ stateDiagram-v2
         Draining --> Draining: 이전 AI의 로그인 대기와 미전송 재시작 요청을 정리하고 대기 글을 순서대로 이관
         Draining --> Draining: 기본 AI를 되돌리면 중간 AI 대기열에서 원래 AI로 이관한 뒤 새 입력 허용
         %% src/services/chat/queue/input_owner/ingress.rs:892, src/services/chat/queue/input_owner/ingress.rs:993, src/db/agents.rs:965
-        Draining --> Idle: 이전 답이 끝났거나 이전 봇을 설정에서 뺐으면 수신 노드가 이관을 마치고 새 AI 대기열 깨우기
+        Draining --> Idle: 이전 답이 끝났거나 답은 끝나고 백그라운드 작업만 남았거나 이전 봇을 설정에서 뺐으면 수신 노드가 이관을 마치고 새 AI 대기열 깨우기
         %% src/db/agents.rs:1053, src/services/chat/input/start/intake_turn.rs:596
         Idle --> ThreadFolder: 담당이 바뀐 일반 스레드의 첫 입력 또는 재시작
         %% src/services/chat/input/start/intake_turn.rs:640, src/services/maintenance/jobs/worktree_orphan_sweep.rs:234

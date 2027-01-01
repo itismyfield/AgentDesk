@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::tool_summary::{mask_prose, safe_section, safe_tool_summary};
+use crate::domain::tool_summary::{mask_prose, output_tail, safe_tool_summary};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::chat::subagent_events::read_complete_lines;
 use crate::services::provider_stream::codex_error_result;
@@ -10,7 +10,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const MAX_ITEM_SPANS: usize = 512;
-const OUTPUT_TAIL_LINES: usize = 8;
 
 pub enum BackgroundCompletion {
     Command { id: String, notice: String },
@@ -226,13 +225,8 @@ fn background_completion(
         Some(code) => ("failed", format!("failed with exit code {code}")),
         None => ("failed", "failed".to_owned()),
     };
-    let output = safe_section(item["aggregated_output"].as_str().unwrap_or_default());
-    let output = output.unwrap_or_default();
-    let lines: Vec<&str> = output
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let tail = lines[lines.len().saturating_sub(OUTPUT_TAIL_LINES)..].join("\n");
+    let output = item["aggregated_output"].as_str().unwrap_or_default();
+    let tail = output_tail(output).unwrap_or_default();
     let detail = match exit {
         Some(0) => "종료 코드 0",
         None => "종료 코드 없음",

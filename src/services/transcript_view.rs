@@ -134,6 +134,16 @@ pub struct LiveTranscriptView {
 }
 
 impl LiveTranscriptView {
+    pub fn next_revision() -> u64 {
+        use std::sync::{
+            LazyLock,
+            atomic::{AtomicU64, Ordering},
+        };
+        static NEXT: LazyLock<AtomicU64> =
+            LazyLock::new(|| AtomicU64::new(Utc::now().timestamp_micros().unsigned_abs()));
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     pub fn new(mut turn: TranscriptView, revision: u64, known_events: Option<usize>) -> Self {
         turn.project_events();
         if let (Some(known), Some(events)) = (known_events, turn.events.as_array_mut()) {

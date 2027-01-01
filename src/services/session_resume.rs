@@ -348,13 +348,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
                     endpoint_key,
                     execution_node,
                 } => Some((endpoint_key, execution_node)),
-                HostDecision::Unconfigured
-                    if opts.session_id.is_none()
-                        && opts.cwd.is_none()
-                        && direct_relay(channel, &provider) =>
-                {
-                    None
-                }
+                HostDecision::Unconfigured if direct_relay(channel, &provider) => None,
                 _ => return Err(refusal()),
             };
             let transition = _transition_guard.ok_or_else(refusal)?;
