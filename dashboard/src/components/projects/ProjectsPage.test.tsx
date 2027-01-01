@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Project, ProjectItem } from "../../api/projects";
+import type { Project, ProjectItem, TaskState } from "../../api/projects";
 import { useOfflineRecheck } from "../../lib/liveChanges";
 import { ItemProgress } from "./ProjectBoard";
 import ProjectsPage from "./ProjectsPage";
@@ -42,7 +42,7 @@ const options = () => ({
   stages: server.stages.map(s => choice(String(s.id), String(s.name))),
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
-const server = { stop: null as Project["control"] | null, stopReason: undefined as string | undefined, graphDenied: null as string | null, editDenied: null as string | null, timeline: null as object[] | null, items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
+const server = { stop: null as Project["control"] | null, stopReason: undefined as string | undefined, graphDenied: null as string | null, editDenied: null as string | null, timeline: null as object[] | null, tasks: [] as TaskState[], items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
 let calls: Call[] = [];
 let root: Root;
 let container: HTMLDivElement;
@@ -53,7 +53,7 @@ function project(): Project {
   return projectFixture({
     board, ...(server.stop && {control: server.stop}), pipeline_revision: server.revision, stage_counts: board.map(({ id }) => ({ board_stage: id, count: count(id) })),
     controls: { event_seq: 1, sessions: 0, unknown: 0, external: 0, unsettled: 0, edit_denied: server.editDenied, graph_denied: server.graphDenied, waiting_reason: server.stopReason,
-      can_resume: false, can_start: false, stop_modes: [], tasks: [] },
+      can_resume: false, can_start: false, stop_modes: [], tasks: server.tasks },
   });
 }
 
@@ -130,7 +130,7 @@ const show = (connected = true, entry = "/projects?id=p1", language: "ko" | "en"
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
-  Object.assign(server, { stop: null, stopReason: undefined, graphDenied: null, editDenied: null, timeline: null, items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
+  Object.assign(server, { stop: null, stopReason: undefined, graphDenied: null, editDenied: null, timeline: null, tasks: [], items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
@@ -264,6 +264,9 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   await openGraph();
   expect(card("implement").textContent).toContain("일감 2개");
   expect(card("implement").textContent).toContain("Claude · Codex · agy");
+  expect(card("implement").textContent).toContain("build");
+  expect(card("implement").textContent).not.toContain("spare");
+  expect(card("review").textContent).toContain("서버가 자동으로 해요");
   expect(container.querySelectorAll("[data-return]")).toHaveLength(0);
   await click(card("implement"));
   expect(container.querySelectorAll("[data-return]")).toHaveLength(1);
@@ -280,6 +283,7 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
     .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b"], ["모델 · small", "agy · c"]]);
   expect(await pick("모델 · 기본", "Codex · d")).toEqual(models.map(({ label, description }) => label + description));
   expect(combo("모델 · 기본").textContent).toBe("Codex · d");
+  expect(card("implement").textContent).toContain("buildspare");
   await fill("표시 이름", "만들기");
   await fill("지시문", "바꾸고 확인해요");
   await click(card("review"));
@@ -616,6 +620,7 @@ const mountTimeline = async (search: string) => {
   await settle();
 };
 const timelineSearch = () => container.querySelector("output")!.textContent!;
+const row = (name: string) => [...container.querySelectorAll<HTMLElement>("[data-row-id]")].filter((item) => item.textContent!.includes(name)).at(-1)!;
 const click = async (el: HTMLElement) => {
   await act(async () => el.click());
   await settle();
@@ -657,6 +662,28 @@ it("separates a user's stop from an expired decision in the timeline", async () 
   expect(button("만료").textContent).toContain("실패");
 });
 
+it("says why an item waits now and which stage runs far past its usual time", async () => {
+  const now = Date.parse("2026-12-25T18:00:00Z");
+  vi.setSystemTime(now);
+  const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+  const item = (id: string, start: number, stop: number | null) => ({
+    project_id: "p1", id, title: id, status: stop === null ? "running" : "done", first_at: at(start), last_at: stop === null ? null : at(stop),
+    runs: [{ id, stage_id: "implement", name: "구현", start: at(start), end: stop === null ? null : at(stop), outcome: stop === null ? null : "passed" }],
+  });
+  server.timeline = [item("끝1", 300, 290), item("끝2", 280, 270), item("끝3", 260, 250), item("결과", 120, null), item("작업", 30, null), item("새 일", 0.5, null)];
+  server.tasks = [{ ...projectItemFixture({ id: "결과", pending: { reason: "result", stage: "implement", text: "구현 결과를 기다려요" } }),
+    number: null, depends_on: [], run_state: null, retryable: false, ready_after: null }];
+  client.clear();
+  await mountTimeline("?view=timeline&id=p1&range=6h");
+  const chart = container.querySelector('section[aria-label="일감"]')!;
+  expect(row("결과").textContent).toContain("구현 결과를 기다려요 · 2시간 · 보통 10분");
+  expect(row("작업").textContent).toContain("구현 30분째");
+  expect(row("작업").textContent).not.toContain("보통");
+  expect(row("새 일").textContent).toContain("구현 방금 시작");
+  expect(chart.querySelector("header")!.textContent).toContain("진행 중 2 · 대기 1 · 끝남 3보통보다 오래 걸리는 단계 1개");
+  expect(chart.querySelector("header")!.textContent).toContain("12/25");
+});
+
 it("combines overlapping runs under the current stage name in the period summary (#7438)", async () => {
   const end = "2026-12-25T18:00:00Z";
   vi.setSystemTime(new Date("2026-12-26T05:00:00Z"));
@@ -678,17 +705,16 @@ it("opens the same period from workspace to retry and back, including a copied i
   expect(button("새 대시보드").textContent).toContain("움직인 시간 1시간");
   expect(container.querySelector('ul[aria-label="범례"]')?.textContent).toContain("2개");
   await click(button("새 대시보드"));
-  await click(button("프로젝트 열기"));
   expect(container.textContent).toContain("이 기간에 안 움직인 일감 1개");
   expect(container.textContent).not.toContain("시작 전 일감");
   expect(container.querySelector("details li")?.textContent).toBe("구현60분");
   await click(button("이름 고치기"));
-  expect(button("이름 고치기").closest("li")?.textContent).toContain("구현 기다림");
+  expect(row("구현 2번째").textContent).toContain("앞서 대기 2시간");
   await click(button("일감 열기"));
   const copied = timelineSearch();
   expect(new URLSearchParams(copied).get("focus")).toBe("fix");
   await mountTimeline(copied);
-  expect(button("구현 2번째").textContent).toContain("앞서 대기 2시간");
+  expect(row("구현 2번째").textContent).toContain("앞서 대기 2시간");
   expect(container.querySelector("dl")?.textContent).toContain("작업40분");
   await up();
   expect(button("이름 고치기")).toBeTruthy();
@@ -726,12 +752,11 @@ it("shows work at the window end across all levels without counting later time",
   await mountTimeline("?view=timeline&ws=agentdesk&range=6h&end=2026-12-25T17:40:00Z");
   expect.soft(button("새 대시보드").textContent).toContain("1개 작업 중");
   await click(button("새 대시보드"));
-  await click(button("프로젝트 열기"));
   expect.soft(button("이름 고치기").textContent).toContain("끝남");
-  expect.soft(button("동시 작업").textContent).toMatch(/30분째.*진행 중/);
+  expect.soft(button("동시 작업").textContent).toContain("구현 1번째 30분째");
   await click(button("동시 작업"));
   await click(button("일감 열기"));
-  expect.soft(button("구현 1번째").textContent).toMatch(/30분.*진행 중/);
+  expect.soft(row("구현 1번째").textContent).toMatch(/30분.*진행 중/);
   expect.soft(container.querySelector("dl")?.textContent).toContain("대기0분");
 });
 

@@ -4,6 +4,8 @@ import { refusalReason } from "../../api/decisions";
 import { ApiRequestError, request } from "../../api/httpClient";
 import { savePipeline, type Project, type PipelineOptions } from "../../api/projects";
 import { formatRelativeTime } from "../../app/shellFormatting";
+import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
+import { useI18n } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
 import { WorkflowCanvas } from "../../kit/pro/workflow-canvas";
@@ -219,6 +221,8 @@ export function PipelineDraftCanvas({ def, options, counts = [], errors = new Ma
   selected?: string; select: (id?: string) => void; focusStage: (id: string) => void;
   edit: (definition: Definition) => void; busy: boolean; creating?: boolean;
 }) {
+  const roster = useWorkspaceAgents();
+  const { language } = useI18n();
   const replace = (next: Stage) => edit({ ...def, stages: def.stages.map(s => s.id === next.id ? next : s) });
   const connect = (from: string, to: string) => {
     const stage = def.stages.find(s => s.id === to);
@@ -239,7 +243,7 @@ export function PipelineDraftCanvas({ def, options, counts = [], errors = new Ma
     edit({ ...def, stages: [...def.stages, next] });
     focusStage(next.id);
   };
-  const { rows, before, palette } = graph(def, options, counts, errors);
+  const { rows, before, palette } = graph(def, options, counts, errors, roster ?? [], language);
   const agent = creating && options.roles.length && findChoice(options.actions, "");
   const choices = agent ? [{ id: "", name: agent.label, description: agent.description, icon: <Bot /> }, ...palette] : palette;
   const stage = def.stages.find(s => s.id === selected);

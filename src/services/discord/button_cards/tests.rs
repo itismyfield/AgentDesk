@@ -3514,8 +3514,222 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
 }
 
 #[cfg(unix)]
+fn survey_answers_once_in_one_card() {
+    use crate::services::claude_tui::hook_server;
+    use crate::services::session_host::HostKind;
+    use axum::response::IntoResponse;
+    use tower::ServiceExt;
+    let tool = "AskUserQuestion";
+    let answered = |out: &std::process::Output| {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let found = text.lines().filter_map(|line| {
+            let reply: Value = serde_json::from_str(&line[line.find('{')?..]).ok()?;
+            let decision = &reply["hookSpecificOutput"]["decision"];
+            let input = decision["updatedInput"].clone();
+            (decision["behavior"] == "allow").then_some(input)
+        });
+        found.collect::<Vec<_>>()
+    };
+    for (kind, id, parent) in [
+        (HostKind::Rex, 86_030_004, None),
+        (HostKind::HerdrCore, 86_030_005, Some(86_030_006)),
+    ] {
+        on_desk(kind, (id, parent), async |desk| {
+            let (cut, gone, back) = (
+                Arc::new(Notify::new()),
+                Arc::new(Notify::new()),
+                Arc::new(Notify::new()),
+            );
+            let gates = (cut.clone(), gone.clone(), back.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+                let (cut, gone, back) = gates.clone();
+                async move {
+                    let state = hook_server::HookServerState::new();
+                    let router = hook_server::hook_receiver_router_with_state(state);
+                    tokio::select! {
+                        _ = cut.notified() => {
+                            gone.notify_one();
+                            back.notified().await;
+                            Code::SERVICE_UNAVAILABLE.into_response()
+                        },
+                        response = router.oneshot(req) => response.unwrap(),
+                    }
+                }
+            });
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let mut asked = json!({"prompt_id":"turn","tool_name":tool,"tool_input":{"questions":[
+                {"question":"Ship it?","header":"Ship","multiSelect":false,
+                    "options":[{"label":"allow"},{"label":"deny"}]},
+                {"question":"Which parts?","header":"Parts","multiSelect":true,
+                    "options":[{"label":"Server"},{"label":"Docs"},{"label":"Tests"}]}]}});
+            if parent.is_some() {
+                asked["tool_use_id"] = json!("q1");
+            }
+            desk.hook("PreToolUse", tool, Some("q1"), asked.clone())
+                .await;
+            let mut hook = permission_hook(desk, endpoint.clone(), &asked, None).await;
+            let first = tokio::select! {
+                card = desk.shown(1) => card,
+                _ = hook.wait() => panic!("the question left without waiting for its card"),
+            };
+            let labels: Vec<_> = buttons(&first).into_iter().map(|b| b.0).collect();
+            assert_eq!(labels, ["1. allow", "2. deny"]);
+            assert!(!desk.press_as((78, false), 1, &first, 1).await);
+            if parent.is_some() {
+                use crate::services::chat::questions::{Input, Press, accept::app_answer};
+                let token = format!("{}-1", desk.nonce);
+                let revision = buttons(&first)[1].1.split(':').nth(3).unwrap().parse();
+                let revision = revision.unwrap();
+                let press = |request| Press {
+                    card: &token,
+                    request,
+                    channel: id,
+                    revision,
+                    component: "1",
+                    input: Input::Button,
+                };
+                let access = || {
+                    let at = crate::domain::ids::ChannelId::new(id);
+                    desk.rig.shared.choice_access(at).unwrap()
+                };
+                let taken = app_answer(desk.rig.pool(), access(), 77, press("app-1")).await;
+                assert!(matches!(taken, Ok(true)));
+                let again = app_answer(desk.rig.pool(), access(), 77, press("app-2")).await;
+                assert!(again.is_err());
+            } else {
+                let (a, b) = tokio::join!(desk.press(1, &first, 1), desk.press(1, &first, 1));
+                assert_ne!(a, b);
+            }
+            let second = desk.renewed(1, &first).await;
+            assert!(second.to_string().contains("Which parts?"), "{second}");
+            assert!(!desk.press(1, &first, 0).await);
+            assert!(hook.try_wait().unwrap().is_none());
+
+            if parent.is_some() {
+                desk.stop().await;
+            }
+            cut.notify_one();
+            await_within(gone.notified(), WAIT_CAP).await;
+            if parent.is_some() {
+                use crate::services::chat::questions::record::Row;
+                let pool = desk.rig.pool();
+                let mut row = Row::load(pool, &desk.nonce).await.unwrap().unwrap();
+                let rehashed = |kept: &mut Option<_>| {
+                    let mut old = serde_json::to_value(kept.as_ref().unwrap()).unwrap();
+                    old[2]["input"] = json!(old[2]["input"].as_u64().unwrap() ^ 1);
+                    *kept = Some(serde_json::from_value(old).unwrap());
+                };
+                let saved = row.change(pool, |card| rehashed(&mut card.prompt.kept));
+                assert!(saved.await.unwrap());
+                desk.serving = tokio::spawn(super::super::session_choice::follow(
+                    Arc::downgrade(&desk.rig.shared),
+                    ProviderKind::Claude,
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            back.notify_one();
+            let again = desk.renewed(1, &second).await;
+            assert!(again.to_string().contains("Which parts?"), "{again}");
+            assert!(!desk.choose(1, &second, &["0"]).await);
+
+            let left = match parent {
+                Some(_) => "answer: Which parts? (Server · Docs · Tests)",
+                None => "answer: Ship it? (allow · deny)",
+            };
+            desk.ask("question", left).await;
+            let rival = permission_hook(desk, endpoint.clone(), &asked, None).await;
+            assert!(!desk.choose(1, &again, &["0", "0"]).await);
+            assert!(!desk.choose(1, &again, &["3"]).await);
+            assert!(desk.choose(1, &again, &["0", "2"]).await);
+            assert!(!desk.choose(1, &again, &["1"]).await);
+            let sent = await_within(hook.wait_with_output(), WAIT_CAP).await;
+            let mut expected = asked["tool_input"].clone();
+            expected["answers"] = json!({"Ship it?":"deny","Which parts?":"Server, Tests"});
+            assert_eq!(answered(&sent.unwrap()), [expected]);
+            let rival = await_within(rival.wait_with_output(), WAIT_CAP).await;
+            assert_eq!(answered(&rival.unwrap()), [Value::Null; 0]);
+            desk.closed_with(1, "접수").await;
+            desk.hook("PostToolUse", tool, Some("q1"), asked).await;
+            let second = std::time::Duration::from_secs(1);
+            let extra = tokio::time::timeout(second, desk.card(Method::POST, 2, ""));
+            let _ = await_within(extra, WAIT_CAP).await;
+            assert_eq!(desk.posts(), 1);
+            desk.core.world().sessions[0].report("working");
+            desk.tick().await;
+
+            let mut clash = json!({"prompt_id":"turn","tool_name":tool,"tool_input":{"questions":[
+                {"question":"Which set?","multiSelect":true,
+                    "options":[{"label":"A"},{"label":"B"},{"label":"A, B"}]}]}});
+            desk.hook("PreToolUse", tool, Some("q0"), clash.clone())
+                .await;
+            let refused = permission_hook(desk, endpoint.clone(), &clash, None).await;
+            let refused = await_within(refused.wait_with_output(), WAIT_CAP).await;
+            assert_eq!(answered(&refused.unwrap()), [Value::Null; 0]);
+            desk.hook("PostToolUse", tool, Some("q0"), clash.take())
+                .await;
+
+            let mut child = json!({"agent_id":"child","agent_type":"Review","prompt_id":"turn",
+                "tool_name":tool,"tool_input":{"questions":[
+                    {"question":"Which color?","multiSelect":true,
+                        "options":[{"label":"A"},{"label":"B"},{"label":"A, A, B"}]}]}});
+            desk.hook("PreToolUse", tool, Some("q2"), child.clone())
+                .await;
+            let root = {
+                let mut root = child.clone();
+                root.as_object_mut().unwrap().remove("agent_id");
+                root["tool_input"]["questions"][0] = json!({"question":"Which size?",
+                    "options":[{"label":"Red"},{"label":"Blue"}]});
+                root
+            };
+            desk.hook("PreToolUse", tool, Some("q3"), root.clone())
+                .await;
+            let mut asks = root.clone();
+            if parent.is_none() {
+                asks.as_object_mut().unwrap().remove("prompt_id");
+            }
+            let early = permission_hook(desk, endpoint.clone(), &asks, None).await;
+            let card = desk.shown(2).await;
+            assert!(card.to_string().contains("Which size?"), "{card}");
+            let other = permission_hook(desk, endpoint.clone(), &child, None).await;
+            if parent.is_none() {
+                let mut next = root.clone();
+                next["prompt_id"] = json!("next");
+                next["tool_input"]["questions"][0]["question"] = json!("Next size?");
+                desk.hook("PreToolUse", tool, Some("q4"), next).await;
+            } else {
+                desk.hook("PostToolUse", tool, Some("q3"), root.clone())
+                    .await;
+            }
+            let early = await_within(early.wait_with_output(), WAIT_CAP).await;
+            assert_eq!(answered(&early.unwrap()), [Value::Null; 0]);
+            assert!(!desk.press(2, &card, 0).await);
+            if parent.is_some() {
+                asks["tool_use_id"] = json!("q3");
+                let late = permission_hook(desk, endpoint, &asks, None).await;
+                let late = await_within(late.wait_with_output(), WAIT_CAP).await;
+                assert_eq!(answered(&late.unwrap()), [Value::Null; 0]);
+            }
+            let card = desk.shown(3).await;
+            assert!(card.to_string().contains("Which color?"), "{card}");
+            assert!(desk.choose(3, &card, &["2"]).await);
+            let other = await_within(other.wait_with_output(), WAIT_CAP).await;
+            child["tool_input"]["answers"] = json!({"Which color?":"A, A, B"});
+            assert_eq!(answered(&other.unwrap()), [child["tool_input"].take()]);
+            assert!(desk.keys().is_empty());
+            server.abort();
+        });
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
+    if relayed_permission() {
+        return;
+    }
+    survey_answers_once_in_one_card();
     let kind = crate::services::session_host::HostKind::Rex;
     on_desk(kind, (86_030_003, None), async |desk| {
         let tool = "AskUserQuestion";

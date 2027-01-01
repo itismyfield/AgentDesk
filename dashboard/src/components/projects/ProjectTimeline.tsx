@@ -2,15 +2,15 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
 import { projectTimeline, type Project } from "../../api/projects";
+import { IconButton } from "../../kit/free/icon-button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
-import { WorkflowRunTimeline, type RunState } from "../../kit/pro/workflow-run-timeline";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
-import { Cap, StatusDot } from "../common/KitPrimitives";
+import { Cap, CardSkeleton, KitCard, StatusDot } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { timelineKey } from "./projectQueries";
-import { PROJECTS_PATH, projectPath, timelineSearch, type Tr } from "./projectView";
-import { duration, itemTimeline, periods, projectRows, projectSummary, stageMinutes, workspaceRows, type Period } from "./timeline";
-import "./timeline.css";
+import { PROJECTS_PATH, pendingText, projectPath, timelineSearch, type Tr } from "./projectView";
+import { ROW_TONE, TimelineChart } from "./TimelineChart";
+import { duration, itemTimeline, periods, projectRows, projectSummary, stageMinutes, stateText, usualTimes, workspaceRows, type Period, type RunState } from "./timeline";
 
 export function TimelinePath({ project, tr }: { project: Project; tr: Tr }) {
   const [params] = useSearchParams();
@@ -33,6 +33,12 @@ export function TimelinePath({ project, tr }: { project: Project; tr: Tr }) {
     </nav>
   );
 }
+
+const STATES: RunState[] = ["needs-you", "failed", "running", "scheduled", "stopped", "done"];
+const stamp = (time: number) => {
+  const at = new Date(time);
+  return `${at.getMonth() + 1}/${at.getDate()} ${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
+};
 
 type Props = { tr: Tr } & ({ project: Project } | { ws: string; projects: Project[] });
 
@@ -62,12 +68,20 @@ export function ProjectTimeline(props: Props) {
   const window = { from: to - span, to };
   const items = query.data?.items ?? [];
   const item = focus ? items.find((it) => it.id === focus) : undefined;
-  const detail = item && itemTimeline(item, window, tr);
-  const rows = workspace ? workspaceRows(props.projects, items, window, tr) : focus ? detail?.stages ?? []
-    : projectRows(items.flatMap((it) => itemTimeline(it, window, tr) ?? []));
+  const usual = usualTimes(items);
+  const reasons = new Map(workspace || past ? [] : props.project.controls?.tasks.map(({ id, pending }) => [id, pending ? pendingText(pending, tr) : undefined]));
+  const read = (it: (typeof items)[number]) => itemTimeline(it, window, tr, usual, reasons.get(it.id));
+  const detail = item && read(item);
+  const rows = workspace ? workspaceRows(props.projects, items, window, tr, !past) : focus ? detail?.stages ?? []
+    : projectRows(items.flatMap((it) => read(it) ?? []));
   const summary = !workspace && !focus && query.data ? projectSummary(items, window, props.project.board) : null;
   const inactive = (workspace ? props.projects.length : items.length) - rows.length;
-  const padding = detail ? Math.max(60_000, detail.summary[0] * 0.02) : 0;
+  const first = Math.min(...rows.map(({ start }) => start));
+  const margin = Math.max(60_000, (to - first) * 0.02);
+  const shown = rows.length ? { from: Math.max(window.from, first - margin), to: detail ? Math.min(to, detail.row.end + margin) : to } : window;
+  const counts = new Map<RunState, number>();
+  for (const { state } of rows) counts.set(state, (counts.get(state) ?? 0) + 1);
+  const slow = rows.filter((row) => row.usual).length;
   const change = (key: string, value: string | null) => {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value);
@@ -80,10 +94,6 @@ export function ProjectTimeline(props: Props) {
   };
   const open = (id: string) => setParams(timelineSearch(params, workspace ? { id } : { id: props.project.id, focus: id }));
   const retry = () => void query.refetch();
-  const states: Record<RunState, string> = {
-    done: tr("끝남", "Done"), scheduled: tr("대기", "Waiting"), running: tr("진행 중", "Running"),
-    stopped: tr("사용자가 멈춤", "Stopped by user"), failed: tr("실패", "Failed"), "needs-you": tr("결정 대기", "Decision needed"),
-  };
   const totals = [tr("걸린 시간", "Elapsed"), tr("작업", "Work"), tr("검사·배포", "Checks & deploy"), tr("대기", "Waiting")];
   const empty = workspace ? tr("이 기간에 움직인 프로젝트가 없어요", "No active projects in this period")
     : !focus ? tr("이 기간에 움직인 일감이 없어요", "No active items in this period")
@@ -97,7 +107,7 @@ export function ProjectTimeline(props: Props) {
         <h1 className="m-0 text-[19px] leading-7 font-semibold">{detail?.row.label ?? item.title}</h1>
         <div className="flex flex-wrap items-center gap-2 text-[13px]">
           <Cap>{item.issue_number ? `#${item.issue_number}` : item.id}</Cap>
-          {state && <><StatusDot tone={state === "done" ? "ok" : state === "failed" ? "err" : state === "needs-you" ? "warn" : state === "running" ? "info" : "neutral"} />{states[state]}</>}
+          {state && <><StatusDot tone={ROW_TONE[state]} />{stateText(state, tr)}</>}
           <Link className="text-[var(--accent-fg)]" to={projectPath(item.project_id, item.id)}>{tr("일감 내용 보기", "View item")}</Link>
         </div>
         {detail && <dl className="m-0 grid max-w-[640px] grid-cols-4 divide-x divide-[var(--line-soft)] rounded-[var(--r-lg)] border border-[var(--line-soft)]">
@@ -135,24 +145,25 @@ export function ProjectTimeline(props: Props) {
           </ol>
         </div>
       </details>}
-      <WorkflowRunTimeline
-        key={focus || (workspace ? props.ws : props.project.id)}
-        className={`project-time ${workspace ? "workspace-time" : focus ? "stage-time" : "item-time"}`}
-        runs={rows} maxHeight="none" now={0}
-        from={detail ? Math.max(window.from, detail.row.start - padding) : window.from}
-        to={detail ? Math.min(to, detail.row.end + padding) : to}
-        title={workspace ? tr("지금 움직임", "Activity") : focus ? tr("단계", "Stages") : tr("일감", "Items")}
-        loading={query.isPending} error={query.isError && !query.data ? tr("실행 기록을 읽지 못했어요.", "Could not load run history.") : undefined}
-        onRetry={retry} onShift={shift} onOpen={focus ? undefined : open}
-        labels={{
-          states, summary: () => "", empty, duration: (ms) => duration(ms, tr),
-          open: workspace ? tr("프로젝트 열기", "Open project") : tr("일감 열기", "Open item"),
-          earlier: tr("이전 기간", "Earlier"), later: tr("다음 기간", "Later"), retry: tr("다시 시도", "Retry"),
-          loading: tr("실행 기록을 불러오는 중", "Loading run history"), runs: tr("실행 목록", "Runs"), phases: tr("범례", "Legend"),
-          kinds: workspace ? { agent: tr("동시에 1개", "1 item"), lookup: tr("2개", "2 items"), record: tr("3개 이상", "3+ items"), wait: tr("도는 일감 없음", "No items running") }
-            : { agent: totals[1], lookup: tr("다시 함", "Retry"), action: totals[2], wait: totals[3], approval: states["needs-you"] },
-        }}
-      />
+      {query.isPending ? <KitCard><CardSkeleton label={tr("실행 기록을 불러오는 중", "Loading run history")} /></KitCard>
+        : !query.data ? <KitCard pad="md"><SectionErrorRetry message={tr("실행 기록을 읽지 못했어요.", "Could not load run history.")} retryLabel={tr("다시 시도", "Retry")} onRetry={retry} /></KitCard>
+        : <TimelineChart
+          key={focus || (workspace ? props.ws : props.project.id)}
+          rows={rows} window={shown} load={workspace} tr={tr}
+          title={workspace ? tr("지금 움직임", "Activity") : focus ? tr("단계", "Stages") : tr("일감", "Items")}
+          openLabel={tr("일감 열기", "Open item")} onOpen={focus ? undefined : open}
+          legend={workspace ? { agent: tr("동시에 1개", "1 item"), two: tr("2개", "2 items"), many: tr("3개 이상", "3+ items"), wait: tr("도는 일감 없음", "No items running") }
+            : { agent: totals[1], retry: tr("다시 함", "Retry"), check: totals[2], approval: stateText("needs-you", tr), wait: totals[3] }}
+          head={<>
+            {rows.length ? <span>{STATES.flatMap((name) => counts.get(name) ? `${stateText(name, tr)} ${counts.get(name)}` : []).join(" · ")}</span> : <span className="text-[var(--fg-muted)]">{empty}</span>}
+            {slow > 0 && <span className="text-[var(--warn)]">{tr(`보통보다 오래 걸리는 단계 ${slow}개`, `${slow} stages running long`)}</span>}
+            <span className="ml-auto flex items-center gap-1 text-xs text-[var(--fg-muted)] tabular-nums">
+              <IconButton size="sm" icon={<ChevronLeft size={15} />} label={tr("이전 기간", "Earlier")} onClick={() => shift(-1)} />
+              {stamp(shown.from)} – {stamp(shown.to)}
+              <IconButton size="sm" icon={<ChevronRight size={15} />} label={tr("다음 기간", "Later")} onClick={() => shift(1)} />
+            </span>
+          </>}
+        />}
       {!focus && query.data && inactive > 0 && <Cap>{workspace ? tr(`이 기간에 안 움직인 프로젝트 ${inactive}개`, `${inactive} inactive projects`)
         : tr(`이 기간에 안 움직인 일감 ${inactive}개`, `${inactive} inactive items`)}</Cap>}
     </div>
