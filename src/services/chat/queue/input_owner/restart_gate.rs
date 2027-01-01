@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::time::Instant;
 
@@ -11,42 +12,12 @@ struct Held {
     mode: bool,
     choice: Option<u64>,
     operation: Option<Operation>,
+    next: Option<Arc<AtomicBool>>,
 }
 static ACTIVE: LazyLock<Mutex<HashMap<Key, Held>>> = LazyLock::new(Default::default);
 use super::drive::WARN_AFTER as SLOW;
 static COMPLETED: LazyLock<Mutex<HashMap<Operation, String>>> = LazyLock::new(Default::default);
 static CHANGED: LazyLock<tokio::sync::Notify> = LazyLock::new(Default::default);
-#[cfg(unix)]
-static PRESSED: LazyLock<Mutex<HashMap<Key, Arc<()>>>> = LazyLock::new(Default::default);
-
-#[cfg(unix)]
-pub struct Press {
-    key: Key,
-    turn: Arc<()>,
-}
-
-#[cfg(unix)]
-impl Press {
-    fn latest(&self) -> bool {
-        let pressed = PRESSED.lock().unwrap_or_else(|e| e.into_inner());
-        pressed
-            .get(&self.key)
-            .is_some_and(|turn| Arc::ptr_eq(turn, &self.turn))
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Press {
-    fn drop(&mut self) {
-        let mut pressed = PRESSED.lock().unwrap_or_else(|e| e.into_inner());
-        if pressed
-            .get(&self.key)
-            .is_some_and(|turn| Arc::ptr_eq(turn, &self.turn))
-        {
-            pressed.remove(&self.key);
-        }
-    }
-}
 
 pub fn completed(operation: &Operation) -> Option<String> {
     COMPLETED
@@ -147,19 +118,39 @@ impl SharedData {
         self: &Arc<Self>,
         channel: ChannelId,
         id: &str,
+        queued: bool,
     ) -> impl Future<Output = Result<(Gate, Operation), String>> + use<> {
         use crate::services::session_host::terminal_choice::SwitchInProgress;
         let operation = Operation::new(self.provider.as_str(), &self.token_hash, channel.get(), id);
         let gate = self.acquire_restart_gate(channel, true, None, operation.as_ref().ok().cloned());
-        let idle = SwitchInProgress::check(channel.get());
+        let turn = (queued && gate.is_err())
+            .then(|| self.queue_mode_press(channel, operation.as_ref().ok()))
+            .flatten();
+        let idle = match turn {
+            Some(_) => Ok(()),
+            None => SwitchInProgress::check(channel.get()),
+        };
+        let shared = Arc::clone(self);
         async move {
             let operation = operation.map_err(|_| "전환 요청을 확인하지 못했어요.")?;
             if let Some(response) = completed(&operation) {
                 return Err(response);
             }
-            let Ok(gate) = gate else {
-                let previous = wait_for(&operation, true).await;
-                return Err(previous.unwrap_or_else(|| SwitchInProgress.to_string()));
+            let gate = match gate {
+                Ok(gate) => gate,
+                Err(_) => {
+                    let busy = || SwitchInProgress.to_string();
+                    if let Some(previous) = wait_for(&operation, true).await {
+                        return Err(previous);
+                    }
+                    let turn = turn.ok_or_else(busy)?;
+                    if !shared.wait_mode_turn(channel, &turn).await {
+                        return Err("나중에 고른 모드로 바꿀게요.".into());
+                    }
+                    shared
+                        .acquire_restart_gate(channel, true, None, Some(operation.clone()))
+                        .map_err(|_| busy())?
+                }
             };
             idle.and_then(|_| SwitchInProgress::check(channel.get()))
                 .map_err(|e| e.to_string())?;
@@ -168,31 +159,41 @@ impl SharedData {
     }
 
     #[cfg(unix)]
-    pub(in crate::services::chat) fn press_mode(&self, channel: ChannelId) -> Press {
-        let (key, turn) = (self.restart_key(channel), Arc::new(()));
-        let mut pressed = PRESSED.lock().unwrap_or_else(|e| e.into_inner());
-        pressed.insert(key.clone(), turn.clone());
-        drop(pressed);
+    fn queue_mode_press(
+        &self,
+        channel: ChannelId,
+        pressed: Option<&Operation>,
+    ) -> Option<Arc<AtomicBool>> {
+        let turn = Arc::new(AtomicBool::default());
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let held = active
+            .get_mut(&self.restart_key(channel))
+            .filter(|held| held.operation.as_ref() != pressed)?;
+        if let Some(earlier) = held.next.replace(turn.clone()) {
+            earlier.store(true, Ordering::Release);
+        }
+        drop(active);
         CHANGED.notify_waiters();
-        Press { key, turn }
+        Some(turn)
     }
 
     #[cfg(unix)]
-    pub(in crate::services::chat) async fn latest_mode_switch(
-        self: &Arc<Self>,
-        channel: ChannelId,
-        id: &str,
-        press: &Press,
-    ) -> Result<(Gate, Operation), String> {
+    async fn wait_mode_turn(&self, channel: ChannelId, turn: &Arc<AtomicBool>) -> bool {
+        let key = self.restart_key(channel);
         loop {
             let notified = CHANGED.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if !press.latest() {
-                return Err("나중에 고른 모드로 바꿀게요.".into());
+            if turn.load(Ordering::Acquire) {
+                return false;
             }
-            if !inflight(self.provider.as_str(), &self.token_hash, channel.get()) {
-                return self.begin_mode_switch(channel, id).await;
+            let waiting = {
+                let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+                let next = active.get(&key).and_then(|held| held.next.as_ref());
+                next.is_some_and(|next| Arc::ptr_eq(next, turn))
+            };
+            if !waiting {
+                return true;
             }
             notified.await;
         }
@@ -228,6 +229,7 @@ impl SharedData {
                 mode,
                 choice,
                 operation,
+                next: None,
             },
         );
         Ok(Gate {

@@ -79,8 +79,8 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
 ) -> Result<Option<native::Mode>, Error> {
     use crate::services::session_host::surface_policy::{Relation, current_mode, relation};
     use native::{Mode, admit, refused};
-    let press = (mode.is_some() && user.is_some()).then(|| data.shared.press_mode(channel));
-    let gate = mode.map(|_| data.shared.begin_mode_switch(channel, &id));
+    let shared = &data.shared;
+    let gate = mode.map(|_| shared.begin_mode_switch(channel, &id, user.is_some()));
     defer.await?;
     let reject = async |why: String| {
         say(why).await?;
@@ -113,14 +113,7 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
         TuiMode::On | TuiMode::OnNew => Mode::Tui,
         TuiMode::Off => Mode::Stream,
     };
-    let busy = crate::services::session_host::terminal_choice::SwitchInProgress.to_string();
-    let admission = match (gate.await, &press) {
-        (Err(response), Some(press)) if response == busy => {
-            data.shared.latest_mode_switch(channel, &id, press).await
-        }
-        (admission, _) => admission,
-    };
-    let (gate, operation) = match admission {
+    let (gate, operation) = match gate.await {
         Ok(admission) => admission,
         Err(response) => return reject(response).await,
     };

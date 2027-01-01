@@ -92,21 +92,8 @@ async fn only_the_last_mode_press_goes_on_after_the_running_switch() {
     support::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
     let _hook = WakeHook(channel);
     let running = Gate::begin(&shared, channel, true).unwrap();
-    let second = shared.press_mode(channel);
-    let earlier = tokio::spawn({
-        let shared = shared.clone();
-        async move {
-            shared
-                .latest_mode_switch(channel, "13272002", &second)
-                .await
-        }
-    });
-    tokio::task::yield_now().await;
-    let third = shared.press_mode(channel);
-    let last = tokio::spawn({
-        let shared = shared.clone();
-        async move { shared.latest_mode_switch(channel, "13272003", &third).await }
-    });
+    let earlier = tokio::spawn(shared.begin_mode_switch(channel, "13272002", true));
+    let last = tokio::spawn(shared.begin_mode_switch(channel, "13272003", true));
     let refused = earlier.await.unwrap().err();
     assert_eq!(refused.as_deref(), Some("나중에 고른 모드로 바꿀게요."));
     assert!(!last.is_finished());
