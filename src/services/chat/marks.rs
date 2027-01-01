@@ -519,7 +519,7 @@ impl TurnViewReconciler {
                 )
                 .await;
                 let resolved_identity =
-                    match self.resolve_identity(shared, target.kind, identity, source) {
+                    match self.resolve_identity(shared, target, identity, source) {
                         Some(identity) => identity,
                         None => return TurnViewDelivery::Failed,
                     };
@@ -657,7 +657,7 @@ impl TurnViewReconciler {
             let resolved_identity = current
                 .as_ref()
                 .map(|entry| entry.identity.clone())
-                .or_else(|| self.resolve_identity(shared, target.kind, identity, source));
+                .or_else(|| self.resolve_identity(shared, target, identity, source));
             let Some(resolved_identity) = resolved_identity else {
                 return TurnViewDelivery::Failed;
             };
@@ -680,8 +680,7 @@ impl TurnViewReconciler {
                 source,
                 "turn view queued reaction clear applying untracked fallback without queued state"
             );
-            let Some(resolved_identity) =
-                self.resolve_identity(shared, target.kind, identity, source)
+            let Some(resolved_identity) = self.resolve_identity(shared, target, identity, source)
             else {
                 return TurnViewDelivery::Failed;
             };

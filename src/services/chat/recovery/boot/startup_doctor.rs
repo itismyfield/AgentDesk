@@ -29,7 +29,7 @@ pub(super) fn startup_doctor_barrier_arrive(
 
 impl ReconcileBarrier {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn inactive(registry: Arc<status::HealthRegistry>) -> Arc<Self> {
+    pub fn inactive(api_port: u16, registry: Arc<status::HealthRegistry>) -> Arc<Self> {
         struct UnexpectedDoctor;
 
         #[async_trait::async_trait]
@@ -45,7 +45,7 @@ impl ReconcileBarrier {
             }
         }
 
-        Self::new(0, registry, 0, Arc::new(UnexpectedDoctor))
+        Self::new(0, registry, api_port, Arc::new(UnexpectedDoctor))
     }
 
     pub fn new(

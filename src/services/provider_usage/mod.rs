@@ -5,7 +5,12 @@ pub mod snapshots;
 
 #[cfg(test)]
 mod tests {
-    use super::{auth_profiles::profile_deferred, policy::*, pressure::*, snapshots::*};
+    use super::{
+        auth_profiles::{profile_deferred, profile_reset},
+        policy::*,
+        pressure::*,
+        snapshots::*,
+    };
     use crate::config::test_env_lock::acquire_shared_test_env_lock;
     use crate::config_live_reload::{TestLiveGuard, test_live_guard};
     use crate::domain::provider::ProviderKind;
@@ -194,11 +199,6 @@ mod tests {
         {
             let _gate = live_gate(true, Some(90), 60);
             assert_eq!(select(9_203_101, [100, 95, 10], now), "c");
-            assert!(profile_has_capacity("codex", "c", 90, now));
-            assert!(!profile_has_capacity("codex", "a", 90, now));
-            assert!(!profile_has_capacity("codex", "b", 90, now));
-            assert!(!profile_has_capacity("codex", "default", 90, now));
-            assert!(!profile_has_capacity("codex", "c", 90, now + 61));
             assert_eq!(select(9_203_102, [100, 20, 10], now), "b");
             assert_eq!(select(9_203_102, [20, 95, 10], now), "a");
             assert_eq!(select(9_203_103, [95, 94, 10], now - 300), "a");
@@ -206,6 +206,27 @@ mod tests {
         }
         let _gate = live_gate(false, Some(90), 600);
         assert_eq!(select(9_203_105, [95, 94, 10], now), "a");
+    }
+
+    #[test]
+    fn unread_usage_has_no_lead_and_does_not_block_an_account() {
+        use super::snapshots::profile_weekly_lead;
+        let _gate = live_gate(true, Some(90), 60);
+        let now = chrono::Utc::now().timestamp();
+        let week = |used: u64, left: i64| {
+            json!({"provider": "codex", "fetched_at": now,
+                "buckets": [{"name": "7d", "limit": 100, "used": used, "reset": now + left}]})
+        };
+        let publish = |payload| {
+            set_provider_pressure_snapshot(pressure_snapshot_from_payloads(&[payload]));
+        };
+        publish(week(20, 302_400));
+        assert_eq!(profile_weekly_lead("codex", "default", now), Some(30.0));
+        assert_eq!(profile_weekly_lead("codex", "other", now), None);
+        assert_eq!(profile_weekly_lead("codex", "default", now + 61), None);
+        assert_eq!(profile_reset("codex", "other", 90, now), None);
+        publish(week(95, 302_400));
+        assert!(profile_reset("codex", "default", 90, now).is_some());
     }
 
     #[test]

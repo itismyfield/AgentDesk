@@ -6,7 +6,7 @@ description = "AI agent orchestration platform"
 license = "MIT"
 
 [workspace]
-members = ["crates/adk-base", "crates/adk-chat", "crates/adk-engine", "crates/adk-failure-policy", "crates/adk-mobile", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support", "crates/adk-upper-relay"]
+members = ["crates/adk-base", "crates/adk-chat", "crates/adk-discord", "crates/adk-engine", "crates/adk-failure-policy", "crates/adk-mobile", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support", "crates/adk-upper-relay"]
 resolver = "3"
 
 [lib]
@@ -43,11 +43,12 @@ type_complexity = "deny"
 fake-e2e = ["adk-engine/fake-e2e"]
 # Test-only items KE·DL·ROOT tests reach once KRX is its own crate (#7353 KRX-TS). Off by default; the
 # upper packages enable it as a dev-dependency only, so release builds never see it.
-test-support = ["adk-chat/test-support", "adk-engine/test-support", "adk-runtime/test-support", "dep:adk-test-support", "dep:filetime", "dep:tower", "tokio/test-util"]
+test-support = ["adk-chat/test-support", "adk-discord/test-support", "adk-engine/test-support", "adk-runtime/test-support", "dep:adk-test-support", "dep:filetime", "dep:tower", "tokio/test-util"]
 
 [dependencies]
 adk-base = { path = "crates/adk-base" }
 adk-chat = { path = "crates/adk-chat" }
+adk-discord = { path = "crates/adk-discord" }
 adk-engine = { path = "crates/adk-engine" }
 adk-failure-policy = { path = "crates/adk-failure-policy" }
 adk-mobile = { path = "crates/adk-mobile" }
@@ -144,6 +145,7 @@ tokio-tungstenite = "0.29"
 ts-rs = { version = "=12.0.1", features = ["chrono-impl", "serde-json-impl", "uuid-impl"] }
 adk-base = { path = "crates/adk-base", features = ["test-support"] }
 adk-chat = { path = "crates/adk-chat", features = ["test-support", "dashboard-ts"] }
+adk-discord = { path = "crates/adk-discord", features = ["test-support"] }
 adk-engine = { path = "crates/adk-engine", features = ["test-support", "dashboard-ts"] }
 adk-runtime = { path = "crates/adk-runtime", features = ["test-support", "dashboard-ts"] }
 adk-test-support = { path = "crates/adk-test-support" }

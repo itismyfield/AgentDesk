@@ -281,7 +281,7 @@ impl DiscordMockState {
             exchange.deferred = true;
             return StatusCode::NO_CONTENT.into_response();
         }
-        if endpoint == SlashEndpoint::Followup
+        if (endpoint == SlashEndpoint::Followup || edited)
             && exchange.deferred
             && exchange.reply.is_none()
             && let Some(content) = payload.as_ref().and_then(|value| value["content"].as_str())

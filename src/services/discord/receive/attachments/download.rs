@@ -83,7 +83,7 @@ pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-pub(in crate::services::chat) async fn prepare_portable_attachments(
+pub async fn prepare_portable_attachments(
     pool: Option<&sqlx::PgPool>,
     identity: attachment_transfer::AttachmentMessageIdentity,
     attachments: &[AttachmentDescriptor],

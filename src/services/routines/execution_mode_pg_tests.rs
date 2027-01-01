@@ -723,7 +723,7 @@ impl RoutineBotHttpPort for InputBotHttp {
         })
     }
 
-    fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
+    fn resolve<'a>(&'a self, _: &'a str, _: u64) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(async {
             Ok(crate::services::chat::routine_delivery::routine_http_target(self.http.clone()))
         })

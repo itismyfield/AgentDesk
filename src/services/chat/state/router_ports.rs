@@ -86,15 +86,15 @@ impl TurnIo {
 }
 
 impl SharedData {
-    pub fn turn_io(&self) -> Option<TurnIo> {
-        (self.runtime_ports.channel)(&self.http, false)
+    pub fn turn_io(&self, channel: ChannelId) -> Option<TurnIo> {
+        (self.messenger(channel).channel)(&self.http, false)
     }
 
-    pub fn gateway_io(&self) -> Option<TurnIo> {
-        (self.runtime_ports.channel)(&self.http, true)
+    pub fn gateway_io(&self, channel: ChannelId) -> Option<TurnIo> {
+        (self.messenger(channel).channel)(&self.http, true)
     }
 
     pub async fn channel(&self, id: ChannelId) -> Result<Option<ChannelInfo>, String> {
-        self.turn_io().ok_or("no http")?.channel(id).await
+        self.turn_io(id).ok_or("no http")?.channel(id).await
     }
 }
