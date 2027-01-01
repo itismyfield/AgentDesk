@@ -670,7 +670,22 @@ impl NativeEffectPorts<'_> {
         self.settle_current(channel, token, Run::Stop).await
     }
 
-    pub async fn settle_unanswered_stop(&self, channel: ChannelId, id: &AttemptId) {
+    pub fn release_unanswered(
+        &self,
+        channel: ChannelId,
+        id: AttemptId,
+    ) -> crate::services::provider::cancel_token_claude_interrupt::ReleaseUnanswered {
+        let shared = Arc::downgrade(self.shared);
+        let handle = tokio::runtime::Handle::current();
+        Box::new(move || {
+            if let Some(shared) = shared.upgrade() {
+                let ports = shared.native_effects();
+                handle.block_on(ports.settle_unanswered_stop(channel, &id));
+            }
+        })
+    }
+
+    async fn settle_unanswered_stop(&self, channel: ChannelId, id: &AttemptId) {
         let settled = async {
             let owners = self.shared.restart.native_channel_owners.get();
             let owners = owners.ok_or("native channel owner not active")?;

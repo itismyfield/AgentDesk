@@ -90,15 +90,17 @@ impl RunningTurn {
     }
 }
 
-pub async fn restarted(
-    shared: &Arc<SharedData>,
-    channel: u64,
-    mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
-) -> Option<RunningTurn> {
-    if mailbox.cancel_token.is_some() || mailbox.active_user_message_id.is_some() {
-        return None;
+impl SharedData {
+    pub async fn restarted_turn(
+        self: &Arc<Self>,
+        channel: u64,
+        mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
+    ) -> Option<RunningTurn> {
+        if mailbox.cancel_token.is_some() || mailbox.active_user_message_id.is_some() {
+            return None;
+        }
+        running(self, channel).await.pop()
     }
-    running(shared, channel).await.pop()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

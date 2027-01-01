@@ -267,8 +267,8 @@ async fn watcher_state_snapshot_for_shared(
     let mailbox_active_user_msg_id = mailbox_snapshot.active_user_message_id;
     #[cfg(unix)]
     let restarted = {
-        use crate::services::chat::finish::live_turn::restarted;
-        let turn = restarted(&shared, channel.get(), &mailbox_snapshot).await;
+        let turn = shared.restarted_turn(channel.get(), &mailbox_snapshot);
+        let turn = turn.await;
         turn.and_then(|turn| turn.message())
     };
     #[cfg(not(unix))]

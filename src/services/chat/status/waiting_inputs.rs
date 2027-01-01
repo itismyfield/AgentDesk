@@ -158,8 +158,7 @@ impl LiveInputs for HealthRegistry {
                 let mut turn = active.map(|message| (message, snapshot.active_request_owner));
                 #[cfg(unix)]
                 if turn.is_none() {
-                    use crate::services::chat::finish::live_turn::restarted;
-                    let restarted = restarted(&shared, channel.get(), &snapshot);
+                    let restarted = shared.restarted_turn(channel.get(), &snapshot);
                     let restarted = tokio::time::timeout_at(deadline, restarted).await;
                     turn = (restarted.map_err(|_| unreachable())?)
                         .and_then(|turn| Some((turn.message()?, turn.requester())));

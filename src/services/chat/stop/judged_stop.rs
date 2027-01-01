@@ -312,10 +312,7 @@ async fn command_target(
             None => Some(Default::default()),
         };
         let turn = match &view {
-            Some(view) => {
-                crate::services::chat::finish::live_turn::restarted(shared, channel.get(), view)
-                    .await
-            }
+            Some(view) => shared.restarted_turn(channel.get(), view).await,
             None => None,
         };
         turn.and_then(|turn| turn.message()) == Some(fenced)

@@ -21,14 +21,14 @@ use crate::services::chat::native_owners::control::{self, Authority, ControlTurn
 use crate::services::codex_tui::input::wait_with_composer_mutation_lock;
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_claude_interrupt::{
-    ClaudeInterruptDeliveryGuard, HostedSubmission, LateStop, ReleaseUnanswered,
-    hosted_stop_settlement_available, session_cancel_enabled,
+    ClaudeInterruptDeliveryGuard, HostedSubmission, LateStop, hosted_stop_settlement_available,
+    session_cancel_enabled,
 };
 use crate::services::session_host::hosted_run::{self, HostedRun};
 use crate::services::session_host::{self, HostMutation, Osc7501State};
 use crate::services::tui_o::writer::progress;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, NativeControlKind, NativeControlResult,
+    NativeControlKind, NativeControlResult,
 };
 
 enum TurnIdentity {
@@ -92,20 +92,6 @@ fn interrupt(
         Ok(HostMutation::Indeterminate(_)) => HostedDelivery::Indeterminate,
         _ => HostedDelivery::NotSent(HostedNotSent::Gate),
     }
-}
-
-fn release_unanswered(
-    shared: &Arc<crate::services::chat::SharedData>,
-    channel: crate::domain::ids::ChannelId,
-    id: AttemptId,
-) -> ReleaseUnanswered {
-    let (shared, handle) = (Arc::downgrade(shared), tokio::runtime::Handle::current());
-    Box::new(move || {
-        if let Some(shared) = shared.upgrade() {
-            let ports = shared.native_effects();
-            handle.block_on(ports.settle_unanswered_stop(channel, &id));
-        }
-    })
 }
 
 pub(super) enum RestartedStop {
@@ -224,8 +210,11 @@ pub(super) async fn stop_restarted(
     };
     let provider = provider.clone();
     let unanswered = match (&claim, &receipt, hosted_run::of(&record)) {
-        (Some(claim), Some((_, receipt)), Some(target)) if provider == ProviderKind::Claude => {
-            let release = release_unanswered(shared, channel, claim.attempt().clone());
+        (Some(claim), Some((_, receipt)), Some(target))
+            if matches!(identity, TurnIdentity::Claude(_)) =>
+        {
+            let ports = shared.native_effects();
+            let release = ports.release_unanswered(channel, claim.attempt().clone());
             let path = source.path.to_string_lossy().into_owned();
             Some((target, logical.clone(), path, receipt.row, release))
         }
@@ -501,7 +490,8 @@ pub(super) async fn hosted_command_stop_on_row(
         }
     };
     if let (Some(claim), Some(state)) = (&claim, token.hosted_interrupt_state()) {
-        let release = release_unanswered(shared, channel, claim.attempt().clone());
+        let ports = shared.native_effects();
+        let release = ports.release_unanswered(channel, claim.attempt().clone());
         let _ = state.release_unanswered.set(release);
     }
     let mailbox = shared.mailbox(channel);
