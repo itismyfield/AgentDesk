@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
-use super::origin::{InputOrigin, steerable};
+use super::origin::{joins_turn, steerable};
 use super::refusal::{Attempt, Cause, Refusal};
 use crate::domain::provider::ProviderKind;
 use crate::logging::observation::{Change, Observations};
@@ -856,6 +856,12 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
         .map(|(front, timed, _)| (front, timed))
 }
 
+fn routine(item: &PendingQueueItem) -> bool {
+    item.queued_execution().is_some_and(|ctx| {
+        crate::domain::agent_handoff::is_routine_input(ctx["source"].as_str(), ctx.get("metadata"))
+    })
+}
+
 async fn next_grant<'a>(
     lane: &'a Lane,
     drive: &Drive,
@@ -876,11 +882,11 @@ async fn next_grant<'a>(
     let mut order = None;
     let steering = if let Some(super::delay_notice::DelayNotice::Discord(shared)) = &drive.notice
         && uses_relay(&shared.provider, channel)
-        && let Some(pool) = &shared.pg_pool
+        && shared.pg_pool.is_some()
         && let Some(seat) = active_for(channel, shared.provider.as_str())
     {
         order = Some(lane.steering.lock().await);
-        crate::db::agents::can_join_turn(pool, channel, shared.provider.as_str())
+        joins_turn(shared, channel)
             .await
             .then(|| (shared.provider.clone(), seat))
     } else {
@@ -903,14 +909,7 @@ async fn next_grant<'a>(
                 return Ok(Err(owner.front_state()));
             }
             let eligible = if steering {
-                let items = &owner.snapshot.items;
-                let person = |item: &PendingQueueItem| {
-                    InputOrigin::from_context(item.queued_execution()).is_person()
-                };
-                items
-                    .iter()
-                    .position(|item| steerable(item) && person(item))
-                    .or_else(|| items.iter().position(steerable))
+                owner.snapshot.items.iter().position(steerable)
             } else {
                 None
             };
@@ -926,13 +925,15 @@ async fn next_grant<'a>(
             let acp = [Antigravity, Claude, Codex]
                 .iter()
                 .any(|provider| owner.is_for(provider) && uses_relay(provider, channel));
-            if running
-                && eligible.is_none()
-                && let Some(waiting) = (front.as_ref()).filter(|_| acp || owner.waits_for_turn(0))
+            if eligible.is_none()
+                && let Some(waiting) = front.as_ref()
+                && (running || routine(&waiting.1))
             {
                 let source = (waiting.1.message_id, waiting.1.queued_generation);
-                let starting = acp && owner.front_outstanding();
-                if starting || !owner.prefer_person(waiting)? || acp {
+                let waits = running && (acp || owner.waits_for_turn(0));
+                let starting = (acp || !waits) && owner.front_outstanding();
+                let moved = !starting && owner.prefer_person(waiting)?;
+                if waits && (acp || !moved) {
                     return Ok(Err(Some(FrontState {
                         source,
                         blocked: Some(DriveBlock::TurnRunning),

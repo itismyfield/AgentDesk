@@ -49,10 +49,11 @@ pub async fn offer_seat(
     input: (String, Option<String>),
 ) -> recorded_steering::SteeringOffer {
     use crate::domain::ids::ChannelId;
-    use crate::services::chat::queue::input_owner::ingress;
+    use crate::services::chat::queue::input_owner::{ingress, origin::joins_turn};
     let id = ChannelId::new(channel);
     if message != seat.primary_message()
-        && (ingress::adopt(shared, &shared.provider, id).await != Ok(true)
+        && (!joins_turn(shared, channel).await
+            || ingress::adopt(shared, &shared.provider, id).await != Ok(true)
             || !(shared.runtime_ports.steer_waiting)(shared, id).await)
     {
         return recorded_steering::prior_offer(

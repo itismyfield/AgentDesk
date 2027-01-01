@@ -228,16 +228,13 @@ impl HealthRegistry {
         shared: &std::sync::Arc<super::SharedData>,
         request: &HumanInputRequest,
     ) -> Option<HumanInputDelivery> {
-        use crate::services::agy_acp::plan::independent_task;
         use crate::services::agy_acp::recorded_steering::{SteeringOffer, active_for};
         use crate::services::chat::input::{input_payload::steering_frame, offer_seat};
-        use crate::services::chat::queue::input_owner::origin::InputOrigin;
+        use crate::services::chat::queue::input_owner::origin::{InputOrigin, joins_text};
         use crate::services::session_host::surface_policy::uses_relay;
 
         if !uses_relay(&request.provider, request.channel_id.get())
-            || independent_task(&request.text)
-            || request.text.trim().is_empty()
-            || crate::services::chat::actions::is_text_command(&request.text)
+            || !joins_text(&request.text)
             || !shared.live_input_ready(request.channel_id)
         {
             return None;

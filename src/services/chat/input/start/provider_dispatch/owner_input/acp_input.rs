@@ -86,10 +86,9 @@ pub(super) async fn wait_for_turn(
         Ok(())
     };
     if let Some(seat) = active_for(channel, shared.provider.as_str())
-        && !ingress::restart_held(shared, id)
         && crate::services::chat::queue::input_owner::origin::steerable(item)
         && acp_steer::steerable(&shared.provider, channel)
-        && crate::db::agents::can_join_turn(pool, channel, shared.provider.as_str()).await
+        && crate::services::chat::queue::input_owner::origin::joins_turn(shared, channel).await
         && let Some(input) = queued_input(shared, id, item, context).await?
     {
         let claim = claim_turn(mailbox, item.message_id, front)
@@ -182,9 +181,6 @@ async fn queued_input(
                 &body,
             )))
         }
-        (InputOrigin::HttpStart, Some(ctx)) => Ok(
-            super::super::super::headless_turn::queued_steering(&item.text, ctx),
-        ),
         _ => Ok(None),
     }
 }

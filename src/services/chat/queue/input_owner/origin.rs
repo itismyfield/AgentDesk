@@ -22,21 +22,28 @@ pub enum Execution {
     NonTuiProvider,
 }
 
-pub(in crate::services::chat) fn steerable(item: &PendingQueueItem) -> bool {
-    use crate::services::chat::input::start::provider_isolation::can_steer;
-    let context = item.queued_execution();
-    let eligible = match (InputOrigin::from_context(context), context) {
-        (InputOrigin::Discord, None) => true,
-        (InputOrigin::HttpStart, Some(ctx)) => {
-            can_steer(ctx["source"].as_str(), ctx.get("metadata"))
-        }
-        _ => false,
+pub(in crate::services::chat) async fn joins_turn(
+    shared: &crate::services::chat::SharedData,
+    channel: u64,
+) -> bool {
+    let Some(pool) = &shared.pg_pool else {
+        return !shared.restart_held(channel.into());
     };
-    eligible
+    !shared.restart_held(channel.into())
+        && crate::db::agents::can_join_turn(pool, channel, shared.provider.as_str()).await
+}
+
+pub(in crate::services::chat) fn joins_text(text: &str) -> bool {
+    !text.trim().is_empty()
+        && !crate::services::chat::actions::is_text_command(text)
+        && !crate::services::agy_acp::plan::independent_task(text)
+}
+
+pub(in crate::services::chat) fn steerable(item: &PendingQueueItem) -> bool {
+    item.queued_execution().is_none()
+        && !item.author_is_bot
         && item.pending_uploads.is_empty()
-        && !item.text.trim().is_empty()
-        && !crate::services::chat::actions::is_text_command(&item.text)
-        && !crate::services::agy_acp::plan::independent_task(&item.text)
+        && joins_text(&item.text)
 }
 
 impl InputOrigin {

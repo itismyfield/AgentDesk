@@ -66,8 +66,8 @@ pub async fn handoff(
                 .map_err(|_| veto(Cause::SessionSwitch, "session_transition_busy"))?;
             if origin == InputOrigin::Discord
                 && let Some(shared) = runtime
-                && let Some(pool) = &shared.pg_pool
-                && !crate::db::agents::can_join_turn(pool, channel, provider.as_str()).await
+                && !crate::services::chat::queue::input_owner::origin::joins_turn(shared, channel)
+                    .await
             {
                 let held = acp_input::hold(mailbox, front.clone(), None, false).await;
                 drop(guard);
