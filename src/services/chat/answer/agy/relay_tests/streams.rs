@@ -1597,6 +1597,144 @@ async fn command_finished_mid_sentence_preserves_the_answer_and_uses_the_bash_de
     .await;
 }
 
+#[tokio::test]
+async fn cards_saved_with_other_ordinals_stay_put_while_the_answer_continues() {
+    use crate::services::chat::agy_delivery::{
+        LiveReplay, live::visible_cards, record_custody_scan, recover_custody,
+    };
+
+    let call = |id: &str, name: &str| {
+        json!({"sessionUpdate":"tool_call","toolCallId":id, "kind":"execute","status":"completed",
+            "_meta":{"claudeCode":{"toolName":"Bash"}},
+            "rawInput":{"command":"ls","description":name}})
+    };
+    let thought = |text: &str| {
+        json!({"sessionUpdate":"agent_thought_chunk","messageId":"m0",
+            "content":{"type":"text","text":text}})
+    };
+    for stopped_at_line in [false, true] {
+        within(async {
+            let mut stream = Stream::start(Dialect::Claude).await;
+            let (dir, header) = stream.source();
+            let (root, gate) = (stream.root.path(), stream.gate.as_ref());
+            let execution = header.execution_nonce;
+            let (relay, agent) = (&stream.relay, &mut stream.agent);
+            let key = relay.key;
+            let lease = TurnLease {
+                key,
+                revision: NonZeroU64::MIN,
+            };
+            let source = (execution, &[][..], None);
+            let mut old =
+                LiveReplay::reserve_recorded(root, gate, stream.epoch, lease, source, None)
+                    .unwrap();
+            let wire = Wire::default();
+            let request = relay.request(None);
+            let mut seen = Observation::default();
+            let run = prompt_recorded(&relay.launch, request, (gate, stream.epoch), &mut seen);
+            let mut expected = vec!["생각 하나", "도구 하나", "완료", "완료"];
+            let (done, ()) = tokio::join!(run, async {
+                let id = agent.open().await;
+                agent.update(thought("생각 하나")).await;
+                agent.update(call("a", "도구 하나")).await;
+                for job in ["job-1", "job-2"] {
+                    agent
+                        .update(
+                            json!({"sessionUpdate":"async_task_spawned","toolCallId":"a",
+                            "asyncTaskId":job,"taskType":"shell","name":"ls"}),
+                        )
+                        .await;
+                    agent
+                        .update(json!({"sessionUpdate":"async_task_state_update",
+                            "asyncTaskId":job,"state":"completed"}))
+                        .await;
+                }
+                if !stopped_at_line {
+                    agent.update(thought("생각 둘")).await;
+                    agent.update(call("b", "도구 둘")).await;
+                    agent.say("첫 글.").await;
+                    agent.update(call("c", "도구 셋")).await;
+                    expected.extend(["생각 둘", "도구 둘", "첫 글.", "도구 셋"]);
+                }
+                let last = if stopped_at_line {
+                    "job-2"
+                } else {
+                    "도구 셋"
+                };
+                Stream::wait_for_record(relay, last).await;
+                until(|| snapshot(relay, key).output.completion_cards().count() == 2).await;
+                let output = snapshot(relay, key).output;
+                let lines: Vec<_> = output.completion_cards().map(|(_, line)| line).collect();
+                let (before, after): (Vec<_>, Vec<_>) =
+                    visible_cards(root, CHANNEL, &output, None, &mut old.changes())
+                        .into_iter()
+                        .map(|card| card.activity)
+                        .filter(|card| card.ordinal < lines[0].ordinal)
+                        .partition(|card| card.ordinal < 2);
+                let counted = lines.iter().cloned().zip(2..).map(|(mut line, ordinal)| {
+                    line.ordinal = ordinal;
+                    line
+                });
+                let moved = after.into_iter().map(|mut card| {
+                    card.ordinal += 2;
+                    card.tool_end = card.tool_end.map(|end| end + 2);
+                    card
+                });
+                for card in before.into_iter().chain(counted).chain(moved) {
+                    old.queue(card, true, None).unwrap();
+                }
+                old.drain_all(&wire, &Delivery).await.unwrap();
+                let sent = contents(&wire);
+                drop(old);
+                gate.lost();
+                let epoch = gate.acquired();
+                let reopen =
+                    || LiveReplay::open_recorded(root, gate, epoch, lease, execution, None);
+
+                agent.update(call("d", "도구 넷")).await;
+                agent.update(thought("생각 셋")).await;
+                agent.say("둘째 글.").await;
+                agent.update(call("e", "도구 다섯")).await;
+                Stream::wait_for_record(relay, "도구 다섯").await;
+                for _ in 0..2 {
+                    let mut live = reopen().unwrap();
+                    live.capture(root, &snapshot(relay, key).output, None)
+                        .unwrap();
+                    live.drain_all(&wire, &Delivery).await.unwrap();
+                }
+                assert_eq!(contents(&wire)[..sent.len()], sent);
+                agent.say("마지막 답.").await;
+                agent.end(id).await;
+            });
+            drop(done);
+            until(|| snapshot(relay, key).terminal.is_some()).await;
+            record_custody_scan(root, [CHANNEL]);
+            for _ in 0..2 {
+                let relay = (dir.as_path(), &header, None, None);
+                let wire = share(&wire);
+                let recovered =
+                    recover_custody(root, CHANNEL, relay, gate, &wire, &Delivery, &Settled);
+                assert!(recovered.await.unwrap());
+            }
+            expected.extend([
+                "도구 넷",
+                "생각 셋",
+                "둘째 글.",
+                "도구 다섯",
+                "마지막 답.",
+                "-#",
+            ]);
+            let posted = contents(&wire);
+            assert_eq!(posted.len(), expected.len(), "{posted:?}");
+            for (post, text) in posted.iter().zip(expected) {
+                assert!(post.contains(text), "{text}: {posted:?}");
+            }
+            assert_eq!(wire.posts(), posted.len());
+        })
+        .await;
+    }
+}
+
 #[test]
 fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
     restarted_turns(Restart::Sweep);
