@@ -411,7 +411,9 @@ pub async fn handle_event(
             if let Some(reason) = turn_message_rejection(
                 new_message,
                 Some(current_bot_id.get()),
-                data.shared.known_slash_commands.get(),
+                data.shared.known_slash_commands.get().filter(|_| {
+                    !super::super::actions::is_text_command(&new_message.content)
+                }),
                 bot_ids,
             ) {
                 policy.finish("rejected");
