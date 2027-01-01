@@ -5649,6 +5649,23 @@ async fn classify_answer(
     decision.2
 }
 
+async fn answer_labels(
+    agent: &str,
+    text: &str,
+    decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
+) -> Vec<String> {
+    let answers = classify_answer(agent, &ProviderKind::Claude, text, decide)
+        .await
+        .unwrap_or_else(|| panic!("{text}"));
+    let shown = auto::snapshot(&answers, chrono::Utc::now());
+    shown["createSurface"]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
 #[tokio::test]
 async fn answer_buttons_60() {
     let rules = async |text: &str| {
@@ -5845,18 +5862,10 @@ async fn answer_buttons_60() {
             vec!["①", "②"],
         ),
     ] {
-        let answers = classify_answer(agent, &ProviderKind::Claude, prompt, async |_| {
+        let labels = answer_labels(agent, prompt, async |_| {
             Ok(json!({"answer":label,"probabilities":{(label):0.9}}))
         })
-        .await
-        .unwrap_or_else(|| panic!("{prompt}"));
-        let shown = auto::snapshot(&answers, chrono::Utc::now());
-        let labels: Vec<_> = shown["createSurface"]["components"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|node| node["text"].as_str())
-            .collect();
+        .await;
         assert_eq!(labels, expected, "{prompt}");
     }
 }
@@ -5883,6 +5892,67 @@ async fn choose_a_time_instead_of_a_check_result() {
     })
     .await;
     assert_eq!(items.unwrap(), ["①", "②"]);
+}
+
+#[tokio::test]
+async fn marks_belong_to_the_offered_list() {
+    for (text, expected) in [
+        (
+            "③ 빌드와 ④ 검증은 마쳤습니다. 배포 시간을 골라 주세요.\n1. 오전\n2. 오후",
+            ["오전", "오후"],
+        ),
+        ("① 오전\n② 오후\n번호를 골라 주세요.", ["①", "②"]),
+        (
+            "① 조사\n② 문서 정리\n③ 시험 추가\n① 대신 ②와 ③ 중에서 하나를 골라 주세요.",
+            ["②", "③"],
+        ),
+        (
+            "1. 오전\n2. 오후\n1, 2번 중에서 골라 주세요.",
+            ["오전", "오후"],
+        ),
+        (
+            "1. 소리\n2. 진동\n완료 알림 방식을 골라 주세요.",
+            ["소리", "진동"],
+        ),
+    ] {
+        let got = classify_answer(
+            "family-trip",
+            &ProviderKind::Claude,
+            text,
+            async |_| unreachable!(),
+        )
+        .await;
+        assert_eq!(got.unwrap_or_default(), expected, "{text}");
+    }
+    let excluded = "1. 조사\n2. 정리\n3. 시험\n1번과 2번은 제외하고 골라 주세요.";
+    let got = classify_answer(
+        "family-trip",
+        &ProviderKind::Claude,
+        excluded,
+        async |_| unreachable!(),
+    )
+    .await;
+    assert_eq!(got, None);
+}
+
+#[tokio::test]
+async fn long_subset_keeps_original_numbers() {
+    let detail = "사전 점검과 담당자 확인을 거쳐 진행합니다. ".repeat(5);
+    let text =
+        format!("1. 보류\n2. 목요일 {detail}\n3. 금요일 {detail}\n2번과 3번 중에서 골라 주세요.");
+    let labels = answer_labels("family-trip", &text, async |_| unreachable!()).await;
+    assert_eq!(labels, ["2", "3"]);
+}
+
+#[tokio::test]
+async fn a_self_answer_does_not_hide_the_pending_choice() {
+    let text =
+        "시험은 통과했나요?\n네, 전부 통과했습니다.\n배포 시각을 골라 주세요.\n1. 오전\n2. 오후";
+    let got = classify_answer("ch-pd", &ProviderKind::Claude, text, async |_| {
+        Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+    })
+    .await;
+    assert_eq!(got.unwrap_or_default(), ["오전", "오후"]);
 }
 
 fn answer_scope(
