@@ -209,6 +209,75 @@ async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn switching_ai_places_and_starts_input_on_the_node_picked_for_the_channel_pg() {
+    use crate::config::session_hosts::force_for_test;
+    use crate::services::channel_roles::config_projection::remember_thread_parent;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
+    use crate::services::tui_o::ownership::execution::read_observation;
+
+    let _runtime = RuntimeRoot::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (parent, thread) = (
+        ChannelId::new(1_489_000_000_012_551_010),
+        ChannelId::new(1_489_000_000_012_551_011),
+    );
+    let linux_channel = parent.get() + 9;
+    let _hosts = force_for_test(
+        Some("mac"),
+        &[(parent.get(), "mac"), (linux_channel, "linux")],
+    );
+    remember_thread_parent(thread, parent);
+    let _child = force_relation_for_test(
+        thread.get(),
+        Relation::Child {
+            parent: parent.get(),
+        },
+    );
+    for (picked_with, node) in [("claude", "linux"), ("codex", "mac")] {
+        let id = OwnerIdentity::new(picked_with, &parent.to_string());
+        let revision = homes::read(&pool, &id)
+            .await
+            .unwrap()
+            .map_or(0, |home| home.revision);
+        homes::write(&pool, &id, revision, Uuid::new_v4(), Some(node))
+            .await
+            .unwrap();
+        let observed = read_observation(&pool, picked_with, parent.get(), "mac").await;
+        assert!(observed.is_ok());
+        for provider in [
+            ProviderKind::Codex,
+            ProviderKind::Claude,
+            ProviderKind::Antigravity,
+        ] {
+            for channel in [parent, thread] {
+                let placed = channel_node_override(&pool, &provider, channel)
+                    .await
+                    .unwrap()
+                    .unwrap_or_else(|| "mac".into());
+                let PolicyHost::Hosted { endpoint, .. } =
+                    parent_policy_for(channel.get(), provider.as_str())
+                else {
+                    panic!("{provider:?} has no start node")
+                };
+                assert_eq!(
+                    (placed.as_str(), endpoint.execution_node.as_str()),
+                    (node, node),
+                    "{provider:?} {channel}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        homes::merged_choices(&pool).await.unwrap(),
+        (1, format!("{parent}=mac (claude=linux, codex=mac)"))
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 #[path = "home_pg_tests/movement_tests"]
 mod movement_tests {
