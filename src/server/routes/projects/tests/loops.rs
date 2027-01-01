@@ -4100,6 +4100,8 @@ async fn an_assigned_run_waits_when_load_rises_before_its_start_pg() {
 #[tokio::test]
 async fn cloud_result_and_deadline_survive_runner_restart_pg() {
     for (provider, branch_result, scenario) in [
+        ("claude", true, "widened"),
+        ("codex", false, "revoked"),
         ("claude", true, "ok"),
         ("codex", false, "ok"),
         ("claude", true, "lost_start"),
@@ -4355,14 +4357,26 @@ json.dump({"results":results}, sys.stdout)
             sqlx::query("UPDATE stage_runs SET evidence=jsonb_set(evidence,'{cloud_result}',$2) WHERE id=$1 AND state='started'")
                 .bind(id.parse::<uuid::Uuid>().unwrap()).bind(receipt).execute(&world.site.pool).await.unwrap();
         }
+        if ["widened", "revoked"].contains(&scenario) {
+            let mut changed = (*config).clone();
+            let space = changed.workspaces.get_mut("lab").unwrap();
+            let cloud = space.clouds.get_mut("sim").unwrap();
+            cloud.seats = 2;
+            cloud.repos.insert("Owner/Second".into());
+            if scenario == "revoked" {
+                cloud.repos.remove("Owner/Repo");
+                world.answers(&stop, &json!({"stopped":true}));
+            }
+            install(changed);
+        }
         world.sql(due, &run).await;
         let restarted = world.serve_node(SOON, false);
         let done = world.until(&path, "run", |r| r["state"] == "settled").await;
         drop(restarted);
-        if !["ok", "published", "lost_start"].contains(&scenario) {
+        if !["ok", "published", "lost_start", "widened"].contains(&scenario) {
             assert_eq!(
                 done["outcome"],
-                if scenario == "cancel" {
+                if ["cancel", "revoked"].contains(&scenario) {
                     "cancelled"
                 } else {
                     "errored"
@@ -4372,7 +4386,7 @@ json.dump({"results":results}, sys.stdout)
             assert!(done["evidence"]["error"].is_string(), "{done}");
             assert_eq!(
                 world.calls(&stop).len(),
-                if ["timeout", "cancel"].contains(&scenario) {
+                if ["timeout", "cancel", "revoked"].contains(&scenario) {
                     1
                 } else {
                     0
@@ -4380,7 +4394,11 @@ json.dump({"results":results}, sys.stdout)
             );
             assert_eq!(
                 world.calls(&check).len(),
-                if scenario == "cancel" { 1 } else { 2 }
+                if ["cancel", "revoked"].contains(&scenario) {
+                    1
+                } else {
+                    2
+                }
             );
             assert!(world::git(&remote, "for-each-ref refs/heads/project/").is_empty());
             assert_eq!(world.calls(&start).len(), 1);
