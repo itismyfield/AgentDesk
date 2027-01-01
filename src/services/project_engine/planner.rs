@@ -147,16 +147,22 @@ impl Slots {
         self.left.get(node).copied().unwrap_or(self.each)
     }
 
+    fn startable(&self, node: &str) -> usize {
+        if self.strained.contains(node) {
+            0
+        } else {
+            self.free(node)
+        }
+    }
+
     fn take(&mut self, node: &str) {
         let left = self.on(node);
         *left = left.saturating_sub(1);
     }
 
     fn roomiest<'a>(&self, nodes: &'a [String]) -> Option<&'a String> {
-        let free = nodes
-            .iter()
-            .filter(|node| self.free(node) > 0 && !self.strained.contains(*node));
-        free.min_by_key(|node| std::cmp::Reverse(self.free(node)))
+        let free = nodes.iter().filter(|node| self.startable(node) > 0);
+        free.min_by_key(|node| std::cmp::Reverse(self.startable(node)))
     }
 }
 
@@ -375,7 +381,7 @@ impl Room {
     }
 
     fn admit_review(&mut self, name: &str, needed: usize) -> bool {
-        if self.slots.free(&self.leader) < needed || self.provider(name, None).is_err() {
+        if self.slots.startable(&self.leader) < needed || self.provider(name, None).is_err() {
             return false;
         }
         *self.slots.on(&self.leader) -= needed;
@@ -552,12 +558,15 @@ impl Engine {
         .bind(&self.node)
         .fetch_all(&self.pool)
         .await?;
-        if ids.is_empty()
-            || crate::db::global_stop::current(&self.pool).await?.is_some()
-            || !self.nodes(config).await?.1.contains(&self.node)
-        {
+        if ids.is_empty() || crate::db::global_stop::current(&self.pool).await?.is_some() {
             return Ok(());
         }
+        let (_, online, nodes) = self.nodes(config).await?;
+        if !online.contains(&self.node) {
+            return Ok(());
+        }
+        let mine = nodes.iter().find(|node| node["instance_id"] == self.node);
+        let strained = mine.is_some_and(strained);
         refresh_provider_pressure_from_db(&self.pool).await;
         let danger = policy::effective_danger_pct_pg(&self.pool).await;
         for id in ids {
@@ -573,8 +582,8 @@ impl Engine {
                     return Ok(());
                 }
                 if let Some(by) = run.agent() {
-                    Box::pin(self.tend_thread(config, &open, run, by, (&mut 1, danger, false)))
-                        .await?;
+                    let room = (&mut 1, danger, strained);
+                    Box::pin(self.tend_thread(config, &open, run, by, room)).await?;
                 }
                 Ok::<_, Error>(())
             };
@@ -981,7 +990,7 @@ impl Engine {
         let ready = |nodes: &[String]| nodes.iter().any(|node| room.online.contains(node));
         if run.state == State::Reserved
             && let Some(node) = worker
-            && !room.online.contains(node)
+            && (!room.online.contains(node) || !cancelling && room.strained.contains(node))
             && let Ok(homes) = homes.as_deref()
             && ready(homes)
         {
@@ -1218,8 +1227,7 @@ impl Engine {
         let requests = Mutex::new(BTreeSet::new());
         let spare = room.spare(config, true);
         let hosts = room.hosts(open);
-        let open_hosts = hosts.iter().filter(|node| !room.strained.contains(*node));
-        let remaining = open_hosts.map(|node| spare.free(node)).sum();
+        let remaining = hosts.iter().map(|node| spare.startable(node)).sum();
         let pick = |request| {
             let mut asks = requests.lock().map_err(|_| W::Seat)?;
             if asks.len() < remaining {

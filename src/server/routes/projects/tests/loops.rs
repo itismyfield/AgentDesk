@@ -14,7 +14,7 @@ use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_d
 #[cfg(target_os = "linux")]
 mod runner_thread;
 
-async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
+pub(super) async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
     use crate::services::cluster::node_registry::force_kill::Authority;
 
     let now = Utc::now().timestamp_millis();
@@ -3858,7 +3858,13 @@ async fn a_review_on_another_computer_receives_the_pushed_commit_pg() {
     world.site.close().await;
 }
 
-async fn load_is(world: &World, node: &str, free_memory: u64, used_cpu: f64, ttl_ms: i64) {
+pub(super) async fn load_is(
+    world: &World,
+    node: &str,
+    free_memory: u64,
+    used_cpu: f64,
+    ttl_ms: i64,
+) {
     let now = Utc::now().timestamp_millis();
     let sample = json!({"schema": 1, "observed_at_ms": now, "expires_at_ms": now + ttl_ms,
         "cpu": {"usage_percent": used_cpu},
@@ -3974,6 +3980,30 @@ async fn a_resting_session_resumes_only_when_its_computer_has_headroom_pg() {
     plan_with(&world, &config, &both).await;
     let resumed = wake_at(&mut world, "left").await.unwrap();
     assert_eq!(resumed.channel, first.channel);
+    assert_eq!(item_runs(&world, "code", "one").await.len(), 1);
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_assigned_run_waits_when_load_rises_before_its_start_pg() {
+    let both = ["left", "right"];
+    let (mut world, config) = computers(&both).await;
+    world.add("code", "one", "초안").await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["one"]).await, [at("left")]);
+    for node in both {
+        load_is(&world, node, 5, 20.0, 600_000).await;
+    }
+    assert!(wake_at(&mut world, "left").await.is_none());
+    plan_with(&world, &config, &both).await;
+    assert!(wake_at(&mut world, "left").await.is_none());
+    world.waits("code", "one", "node_strained").await;
+    load_is(&world, "right", 60, 20.0, 600_000).await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["one"]).await, [at("right")]);
+    assert!(wake_at(&mut world, "left").await.is_none());
+    assert!(wake_at(&mut world, "right").await.is_some());
     assert_eq!(item_runs(&world, "code", "one").await.len(), 1);
     world.site.close().await;
 }

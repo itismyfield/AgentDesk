@@ -665,7 +665,7 @@ impl Engine {
         }
         if run.excused()
             || run.waiting_resource().is_some()
-            || (run.state == State::Reserved && *slots == 0)
+            || (run.state == State::Reserved && (*slots == 0 || strained))
         {
             return Ok(());
         }
