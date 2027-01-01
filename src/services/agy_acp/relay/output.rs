@@ -510,16 +510,26 @@ impl TurnOutput {
         Cow::Owned(text)
     }
 
+    pub fn continues_thought(&self, ordinal: usize) -> bool {
+        let Some([(before, Activity::Thought(_)), (at, Activity::Thought(_))]) = ordinal
+            .checked_sub(1)
+            .and_then(|previous| self.activity.get(previous..=ordinal))
+        else {
+            return false;
+        };
+        before == at && !self.thought_starts.contains(&ordinal)
+    }
+
     pub fn activity_text(&self, ordinal: usize, level: Level) -> Option<String> {
-        let (offset, item) = self.activity.get(ordinal)?;
+        let (_, item) = self.activity.get(ordinal)?;
         match item {
             Activity::Thought(text) => {
                 let mut block = text.clone();
-                for (next, (at, item)) in self.activity.iter().enumerate().skip(ordinal + 1) {
+                for (next, (_, item)) in self.activity.iter().enumerate().skip(ordinal + 1) {
                     let Activity::Thought(chunk) = item else {
                         break;
                     };
-                    if at != offset || self.thought_starts.contains(&next) {
+                    if !self.continues_thought(next) {
                         break;
                     }
                     block.push_str(chunk);

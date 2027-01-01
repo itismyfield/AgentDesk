@@ -1,4 +1,4 @@
-use crate::services::agy_acp::relay::output::{Activity, COMPLETION_ORDINAL, TurnOutput};
+use crate::services::agy_acp::relay::output::{COMPLETION_ORDINAL, TurnOutput};
 use crate::services::tui_o::store::agy_delivery::Card;
 use crate::services::tui_o::store::tool_card_switch::Level;
 
@@ -43,9 +43,11 @@ impl Shift {
             let end = output.activity.partition_point(|(at, _)| *at <= offset);
             shift.through = shift.through.max(offset);
             if card.speech() {
+                if shift.from != start {
+                    shift.lines = 0;
+                }
                 shift.from = start;
                 covered = start;
-                shift.lines = 0;
                 moved |= shift.slot(start) != card.ordinal;
                 shift.by = distance(start, card.ordinal);
                 continue;
@@ -69,7 +71,7 @@ impl Shift {
                 Some(expected)
             } else {
                 (start..end)
-                    .filter(|at| !continues_thought(output, *at))
+                    .filter(|at| !output.continues_thought(*at))
                     .filter(|at| shown(*at).is_some_and(|new| exact(text, &new)))
                     .min_by_key(|at| at.abs_diff(expected))
             };
@@ -95,10 +97,10 @@ impl Shift {
             };
             moved |= shift.slot(at) != card.ordinal;
             shift.by = distance(at, card.ordinal);
-            shift.from = at + span + 1;
+            shift.from = (at + span + 1).min(end);
             covered = (shift.from..end)
-                .find(|next| !continues_thought(output, *next))
-                .unwrap_or(end.max(shift.from));
+                .find(|next| !output.continues_thought(*next))
+                .unwrap_or(end);
             shift.lines = 0;
         }
         shift.from = covered;
@@ -108,14 +110,6 @@ impl Shift {
 
 fn distance(from: usize, to: usize) -> isize {
     to as isize - from as isize
-}
-
-fn continues_thought(output: &TurnOutput, ordinal: usize) -> bool {
-    let thought = |at: usize| matches!(output.activity[at].1, Activity::Thought(_));
-    ordinal > 0
-        && thought(ordinal)
-        && thought(ordinal - 1)
-        && output.activity[ordinal].0 == output.activity[ordinal - 1].0
 }
 
 fn icon(text: &str) -> Option<&str> {
