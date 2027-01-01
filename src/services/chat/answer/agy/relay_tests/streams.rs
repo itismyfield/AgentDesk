@@ -2468,7 +2468,10 @@ async fn codex_card_across_restart(reused: bool, observed: bool) {
             json!({"state":"requires_action"}),
             json!({"state":"running"}),
             json!({"state":"idle","stopReason":"end_turn"}),
-        ] {
+        ]
+        .into_iter()
+        .skip(if observed { 0 } else { 2 })
+        {
             stream.agent.update(child_state(&child, state)).await;
         }
         stream.logged("end_turn\"}}").await;
