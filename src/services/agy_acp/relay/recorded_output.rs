@@ -672,7 +672,7 @@ impl PromptReader {
                 _ => None,
             };
             if prompt.user_stopped() {
-                for member in fold.members.values_mut().filter(|m| m.cancelled) {
+                for member in fold.members.values_mut().filter(|m| m.cancelled.is_some()) {
                     member.result = Some(Steered::Joined);
                     member.confirm(prompt, fold.session.turn.dialect);
                 }
@@ -798,7 +798,10 @@ impl Fold {
     fn stopped(&self) -> Option<(u64, RecordedTerminal)> {
         let (seq, stop) = self.foreground.clone()?;
         let cancelled = matches!(stop, RecordedTerminal::Stop(_))
-            && self.members.values().any(|member| member.cancelled);
+            && self
+                .members
+                .values()
+                .any(|member| member.cancelled == Some(true));
         Some(match cancelled {
             true => (seq, RecordedTerminal::Stop(StopReason::Cancelled)),
             false => (seq, stop),
@@ -993,7 +996,7 @@ impl Fold {
                                 start: entry.span.start,
                                 written: None,
                                 result: None,
-                                cancelled: false,
+                                cancelled: None,
                                 text: prompt_text(&params),
                             },
                         );
@@ -1078,11 +1081,12 @@ impl Fold {
                             return Err(invalid("duplicate agy prompt response"));
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
-                        member.cancelled = !dialect.streams()
-                            && (self.cancelling || self.foreground.is_some())
+                        let cancelled = !dialect.streams()
                             && outcome.as_ref().is_ok_and(|reply| {
                                 wire::parse_stop_reason(reply) == StopReason::Cancelled
                             });
+                        member.cancelled =
+                            cancelled.then_some(self.cancelling || self.foreground.is_some());
                         let answer = match &outcome {
                             _ if dialect.streams() => steered(&outcome),
                             Ok(reply) if wire::parse_stop_reason(reply).completed() => {
@@ -1120,7 +1124,7 @@ struct Steering {
     start: u64,
     written: Option<bool>,
     result: Option<Steered>,
-    cancelled: bool,
+    cancelled: Option<bool>,
     text: String,
 }
 

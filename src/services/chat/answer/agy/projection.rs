@@ -257,6 +257,16 @@ impl Projection for AgyProjection {
             .into_iter()
             .collect();
         let stopped = prompt.user_stopped();
+        #[cfg(not(unix))]
+        let clearing = false;
+        #[cfg(unix)]
+        let clearing = self.0.provider == ProviderKind::Antigravity
+            && !crate::services::hosted_launch::clear_epoch::snapshot(
+                self.0.provider.as_str(),
+                &self.0.token_hash,
+                key.destination.get(),
+            )
+            .unchanged();
         let candidates = if (completed || stopped) && !prompt.unproven.is_empty() {
             self.returnable_inputs(prompt, &prompt.unproven).await
         } else {
@@ -271,7 +281,7 @@ impl Projection for AgyProjection {
                 || candidates
                     .as_ref()
                     .is_some_and(|ids| ids.contains(&message));
-            let resume = stopped && prompt.stopped_inputs.contains(&message);
+            let resume = stopped && !clearing && prompt.stopped_inputs.contains(&message);
             let missing = completed && codex && eligible;
             let returned = prompt.declined.contains_key(&message)
                 || message != key.id.get() && eligible && (missing || resume);
