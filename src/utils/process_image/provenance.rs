@@ -126,25 +126,11 @@ fn bsd_info(pid: u32) -> Result<libc::proc_bsdinfo, RestoreUnverified> {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
 pub fn process_start(pid: u32) -> Result<ProcessStart, RestoreUnverified> {
-    let unreadable = RestoreUnverified::ProcessUnreadable;
-    let info = sysctl_bytes(&mut [
-        libc::CTL_KERN,
-        libc::KERN_PROC,
-        libc::KERN_PROC_PID,
-        pid as libc::c_int,
-    ])?;
-    if info.len() < std::mem::size_of::<libc::timeval>() {
-        return Err(unreadable);
-    }
-    // SAFETY: `info` holds at least one timeval. It is a kinfo_proc, whose first member is the
-    // extern_proc of the SDK's sys/proc.h, and that begins with the union holding p_starttime.
-    let started = unsafe { info.as_ptr().cast::<libc::timeval>().read_unaligned() };
-    let seconds = u64::try_from(started.tv_sec).map_err(|_| unreadable)?;
-    let micros = u64::try_from(started.tv_usec).map_err(|_| unreadable)?;
+    let info = bsd_info(pid)?;
+    let (seconds, micros) = (info.pbi_start_tvsec, info.pbi_start_tvusec);
     if seconds == 0 {
-        return Err(unreadable);
+        return Err(RestoreUnverified::ProcessUnreadable);
     }
     Ok(ProcessStart {
         identity: StartIdentity::Darwin { seconds, micros },
@@ -269,14 +255,15 @@ pub(crate) fn process_parent(_pid: u32) -> Result<u32, RestoreUnverified> {
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
-fn sysctl_bytes(mib: &mut [libc::c_int]) -> Result<Vec<u8>, RestoreUnverified> {
+fn procargs2(pid: u32) -> Result<Vec<u8>, RestoreUnverified> {
     let unreadable = RestoreUnverified::ProcessUnreadable;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
     let mut size: libc::size_t = 0;
     // SAFETY: a size query; a null buffer asks the kernel only for the length.
     let probed = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
-            mib.len() as libc::c_uint,
+            3,
             std::ptr::null_mut(),
             &mut size,
             std::ptr::null_mut(),
@@ -291,7 +278,7 @@ fn sysctl_bytes(mib: &mut [libc::c_int]) -> Result<Vec<u8>, RestoreUnverified> {
     let read = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
-            mib.len() as libc::c_uint,
+            3,
             buffer.as_mut_ptr().cast(),
             &mut size,
             std::ptr::null_mut(),
@@ -303,11 +290,6 @@ fn sysctl_bytes(mib: &mut [libc::c_int]) -> Result<Vec<u8>, RestoreUnverified> {
     }
     buffer.truncate(size);
     Ok(buffer)
-}
-
-#[cfg(target_os = "macos")]
-fn procargs2(pid: u32) -> Result<Vec<u8>, RestoreUnverified> {
-    sysctl_bytes(&mut [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int])
 }
 
 #[cfg(target_os = "macos")]
