@@ -229,13 +229,8 @@ mod fake_fixture {
 
     pub(super) async fn initialize() -> Option<Result<(), &'static str>> {
         let enabled = *MODE.get()?;
-        Some(
-            async move {
-                discord_http::verify_proxy_gateway(REJECTED).await?;
-                super::decision_gate::install_fake_discord_gate(enabled)
-            }
-            .await,
-        )
+        let gateway = discord_http::verify_proxy_gateway(REJECTED).await;
+        Some(gateway.and_then(|()| super::decision_gate::install_fake_discord_gate(enabled)))
     }
 }
 

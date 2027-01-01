@@ -129,7 +129,7 @@ impl Setting<'_> {
         merge.execute(db).await.map(drop)
     }
 
-    pub async fn merge(self, pool: &PgPool, fields: Value) -> sqlx::Result<bool> {
+    pub async fn merge(self, pool: impl PgExecutor<'_>, fields: Value) -> sqlx::Result<bool> {
         let query = sqlx::query(
             "UPDATE kv_meta SET value=(value::jsonb || $3::jsonb)::text WHERE setting_name=$1 AND scope_key=$2",
         );
@@ -144,6 +144,7 @@ impl Setting<'_> {
 }
 
 pub const CHANNEL_CONTROL: &str = "channel_control_v1";
+pub const TERMINAL_MOVE: &str = "channel_pref:terminal_move";
 
 pub async fn post_control(pool: &PgPool, key: &str, body: &str) -> sqlx::Result<bool> {
     sqlx::query("DELETE FROM kv_meta WHERE setting_name=$1 AND expires_at <= now()")
