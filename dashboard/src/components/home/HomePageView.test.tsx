@@ -13,6 +13,8 @@ import { SettingsProvider } from "../../contexts/SettingsContext";
 import { ToastProvider } from "../common/overlay/ToastProvider";
 import * as wizardActions from "../onboarding/OnboardingWizardActions";
 import { clearOnboardingDraft, onboardingDismissed } from "../onboardingDraft";
+import { HomeVisitBoundary } from "../../contexts/HomeVisit";
+import { SESSION_KEY, useDeviceSession } from "../common/personalData";
 import HomePageView from "./HomePageView";
 import type { HomeHealth } from "./homeModel";
 import { loadHomeHealth, loadHomeRoutines, loadHomeUsage, stopAgentTurn } from "./useHomeData";
@@ -524,6 +526,79 @@ describe("HomePageView", () => {
       expect(container.querySelector('[data-testid="home-routines"]')).not.toBeNull();
     } finally {
       errorSpy.mockRestore();
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("keeps keyboard focus on a routine through a reread and recovers a broken card when good data arrives", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const routine = { id: "brief", name: "brief", status: "enabled", in_flight_run_id: "run" };
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const read = (data: unknown, at: number) => act(async () => {
+      useLiveReadMock.mockImplementation((load) => ({ data: load === loadHomeRoutines ? data : null, failed: false, at }));
+      root.render(<MemoryRouter><HomePageView isKo agents={[]} onOpenAgent={vi.fn()} /></MemoryRouter>);
+    });
+    const link = () => container.querySelector<HTMLAnchorElement>('[data-testid="home-routine-brief:run"]');
+    const broken = () => container.querySelector('[data-testid="card-boundary"]');
+    try {
+      await read([routine], 1);
+      const focused = link()!;
+      focused.focus();
+      expect(document.activeElement).toBe(focused);
+      await read([routine], 2);
+      expect(document.activeElement).toBe(focused);
+      await read({ unexpected: true }, 3);
+      expect(broken()).not.toBeNull();
+      await act(async () => broken()!.querySelector("button")!.click());
+      expect(broken()).not.toBeNull();
+      await read([routine], 4);
+      expect(broken()).toBeNull();
+      expect(link()).not.toBeNull();
+    } finally {
+      errorSpy.mockRestore();
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("shows the start card until a device is connected, then for two visits", async () => {
+    let connected = false;
+    let views = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const session = { authenticated: connected, user: connected ? { id: "ada", home_start_views: views } : null, expires_at: null };
+      if (!String(url).endsWith("/home-start") || !connected) return Response.json(session);
+      const show_start = views < 2;
+      if (show_start) views += 1;
+      return Response.json({ ...session, show_start });
+    });
+    const client = new QueryClient();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    function Card() {
+      const { data, showStart } = useDeviceSession();
+      return <p>{data ? (showStart ? "shown" : "hidden") : "reading"}</p>;
+    }
+    const visit = async (key: string, expected: string) => {
+      await act(async () => root.render(
+        <QueryClientProvider client={client}><MemoryRouter key={key} initialEntries={["/home"]}><HomeVisitBoundary><Card /></HomeVisitBoundary></MemoryRouter></QueryClientProvider>,
+      ));
+      await act(() => vi.waitFor(() => expect(container.textContent).toBe(expected)));
+    };
+    try {
+      for (const key of ["new-1", "new-2", "new-3"]) await visit(key, "shown");
+      expect(views).toBe(0);
+      connected = true;
+      await act(() => client.invalidateQueries({ queryKey: SESSION_KEY }));
+      await visit("new-3", "shown");
+      expect(views).toBe(1);
+      await act(() => client.invalidateQueries({ queryKey: SESSION_KEY }));
+      await visit("new-3", "shown");
+      expect(views).toBe(1);
+      await visit("connected-2", "shown");
+      expect(views).toBe(2);
+      await visit("connected-3", "hidden");
+    } finally {
+      fetchSpy.mockRestore();
       await act(async () => root.unmount());
     }
   });

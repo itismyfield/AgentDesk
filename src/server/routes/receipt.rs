@@ -1053,4 +1053,132 @@ mod tests {
         assert_eq!(refreshed.period_label, "fresh");
         assert_eq!(collect_count.load(Ordering::SeqCst), 1);
     }
+
+    fn combined_state(
+        mut config: crate::config::Config,
+        pool: Option<sqlx::PgPool>,
+        peer: &str,
+    ) -> AppState {
+        config.cluster.enabled = true;
+        config.cluster.nodes.entry(peer.into()).or_default();
+        AppState {
+            config: Arc::new(config),
+            pg_pool: pool,
+            broadcast_tx: crate::eventbus::new_broadcast(),
+            batch_buffer: Default::default(),
+            health_registry: None,
+            cluster_instance_id: Some("here".into()),
+        }
+    }
+
+    fn scanned(period: &str, total: f64, cache_state: CacheState) -> TokenAnalyticsCacheResult {
+        let mut data = empty_token_analytics_data(period);
+        data.receipt.total = total;
+        TokenAnalyticsCacheResult {
+            data: Arc::new(data),
+            cache_state,
+        }
+    }
+
+    #[tokio::test]
+    async fn combined_statistics_do_not_pin_a_stale_local_scan() {
+        let period = "stale-combined";
+        let state = combined_state(Default::default(), None, "other");
+        let headers = axum::http::HeaderMap::new();
+        let stale = scanned(period, 1.0, CacheState::Stale);
+        let first = statistics(&state, &headers, period, stale, false).await;
+        assert_eq!(
+            (first.data.receipt.total, first.cache_state),
+            (1.0, CacheState::Stale)
+        );
+        let refreshed = scanned(period, 2.0, CacheState::Hit);
+        let next = statistics(&state, &headers, period, refreshed, false).await;
+        assert_eq!(next.data.receipt.total, 2.0);
+    }
+
+    async fn combined_with_peer(period: &'static str, age: chrono::Duration, fresh: bool) {
+        use axum::{Json, Router, routing::get};
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _loopback =
+            crate::services::session_forwarding::loopback_seam::allow_loopback_for_test(address);
+        let origin = format!("http://{address}");
+        sqlx::query(
+            "INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at)
+             VALUES ('peer', 'online', $1, NOW())",
+        )
+        .bind(json!({"session_forwarding": true,
+            "agentdesk_api": {"base_url": origin, "session_forwarding": true}}))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut config = crate::config::Config::default();
+        config.cluster.nodes.insert(
+            "peer".into(),
+            crate::config::ClusterNodeConfig {
+                trusted_forward_origin: Some(origin),
+                allow_private_forwarding: true,
+                allow_insecure_http_forwarding: true,
+            },
+        );
+        let state = combined_state(config, Some(pool.clone()), "peer");
+        let peer_answer = |total: f64, age: chrono::Duration| {
+            let mut data = empty_token_analytics_data(period);
+            data.receipt.total = total;
+            data.generated_at = (chrono::Utc::now() - age).to_rfc3339();
+            data.computers = Some(crate::receipt::AnalyticsComputers {
+                included: 1,
+                total: 1,
+                missing: vec![],
+                timezones: vec!["+09:00".into()],
+            });
+            json!(data)
+        };
+        let answer = Arc::new(Mutex::new(peer_answer(10.0, age)));
+        let served = Arc::clone(&answer);
+        let peer = Router::new().route(
+            "/api/token-analytics",
+            get(move |uri: axum::http::Uri| async move {
+                if uri.query().unwrap_or_default().contains("fresh=1") {
+                    std::future::pending::<()>().await;
+                }
+                let body = served.lock().unwrap().clone();
+                Json(body)
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+        let headers = axum::http::HeaderMap::new();
+        let local = scanned(period, 1.0, CacheState::Hit);
+        let first = statistics(&state, &headers, period, local, fresh).await;
+        let computers = first.data.computers.as_ref().unwrap();
+        assert_eq!((computers.included, computers.total), (2, 2));
+        assert_eq!(
+            (first.data.receipt.total, first.cache_state),
+            (11.0, CacheState::Stale)
+        );
+        *answer.lock().unwrap() = peer_answer(20.0, chrono::Duration::zero());
+        for expected in [CacheState::Miss, CacheState::Hit] {
+            let local = scanned(period, 1.0, CacheState::Hit);
+            let next = statistics(&state, &headers, period, local, false).await;
+            assert_eq!(
+                (next.data.receipt.total, next.cache_state),
+                (21.0, expected)
+            );
+        }
+        server.abort();
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn combined_statistics_do_not_pin_an_old_scan_from_another_computer_pg() {
+        combined_with_peer("stale-peer", chrono::Duration::hours(10), false).await;
+    }
+
+    #[tokio::test]
+    async fn refreshing_statistics_keeps_a_computer_that_is_slow_to_rescan_pg() {
+        combined_with_peer("slow-peer", chrono::Duration::zero(), true).await;
+    }
 }
