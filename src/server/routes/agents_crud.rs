@@ -346,7 +346,19 @@ pub(super) async fn create_agent(
         body.discord_channel_cc.as_deref(),
         body.discord_channel_cdx.as_deref(),
     ];
-    edit.rebind(body.provider.as_deref(), channels)
+    let names_ai = channels[1..]
+        .iter()
+        .flatten()
+        .any(|channel| !channel.trim().is_empty());
+    let unnamed = body.provider.is_none() && !names_ai;
+    let fallback = unnamed
+        .then(crate::config_live_reload::default_channel_provider)
+        .flatten();
+    let provider = body
+        .provider
+        .as_deref()
+        .or(fallback.as_ref().map(|provider| provider.as_str()));
+    edit.rebind(provider, channels)
         .map_err(AppError::bad_request)?;
     let agent = edit.agent();
     if body.provider.is_none() {
@@ -493,7 +505,11 @@ pub(super) async fn duplicate_agent(
             .and_then(|bindings| bindings.sole_mapped_provider_kind())
             .map(|provider| provider.as_str().to_owned())
             .or(source.item.provider)
-            .unwrap_or_else(|| "claude".to_string()),
+            .or_else(|| {
+                crate::config_live_reload::default_channel_provider()
+                    .map(|provider| provider.as_str().to_owned())
+            })
+            .ok_or_else(|| config_error("default AI unavailable"))?,
     };
     let prompt_template_path = source
         .fields
