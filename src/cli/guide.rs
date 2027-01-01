@@ -68,12 +68,13 @@ fn operation(topic: &str) -> Option<String> {
 - 지금 실행은 `agentdesk api --agent ID POST '/api/routines/{id}/run-now?agent_id=ID&caller_channel_id=123'`을 쓴다. 사용자가 멈춘 뒤 새로 쓴 글로 시작한 턴에서는 쉬는 중에도 다시 시작할 수 있다.
 - 멈춤·일시중지는 `agentdesk api POST '/api/routines/{id}/pause?agent_id=ID&caller_channel_id=123'`로 다음 시각을 남긴다.
 - 다시 켜기는 `agentdesk api POST '/api/routines/{id}/resume?agent_id=ID&caller_channel_id=123' '{}'`를 쓴다. 반복 일정과 다음 시각이 모두 없으면 사용자에게 시각을 확인하고 본문을 `'{"next_due_at":"2027-01-15T09:00:00+09:00"}'`처럼 보낸다.
+- 답할 AI는 등록 본문이나 `agentdesk api PATCH /api/routines/{id}` 본문으로 정한다. `"provider":"auto"`는 실행할 때마다 고른다. `"provider":"codex"`처럼 고정하면 `"model"`도 정할 수 있다. `"provider":null`은 채널 설정을 따른다.
 거절되면 범위를 빼거나 다른 동작으로 대신하지 말고 실패를 알린다.
 
 내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. "바뀔 때마다"는 `one_shot`을 생략하고 "바뀌면 한 번"은 true로 둔다. 종료 시각은 `expires_at`, "그만 알려 줘"는 해당 채널의 예약 목록에서 찾아 detach한다.
 - 웹 페이지가 바뀌면 알리기 (본문 최대 2 MiB). 방문자 수나 시각만 매번 달라져도 알림이 온다. `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","name":"페이지가 바뀌면 알려 줘","script_ref":"builtin/watch-web","execution_mode":"channel","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"https://example.org","expect":{"changed":true}}}'`
 - 페이지가 열릴 때만 알리려면 `expect`를 `{"status":200}`으로 바꾼다. 꺼진 페이지도 반복 감시로 만들 수 있다. 등록 응답의 `last_result`가 "지금은 접속되지 않아요."이면 그대로 알리고 주소가 맞는지 확인한다.
-- 빌드는 `builtin/watch-build`에 `{"repo":"owner/repo","workflow":"ci.yml"}`로 끝날 때마다 알린다. 한 실행만 보려면 `one_shot:true`와 `{"repo":"owner/repo","run_id":123}`을 쓴다. 인증된 gh가 필요하다.
+- 빌드는 `builtin/watch-build`에 `{"repo":"owner/repo","workflow":"ci.yml"}`로 끝날 때마다 알린다. 한 가지만 보려면 `"branch":"main"`을, 실패(failure, timed_out, startup_failure)만 알리려면 `"failures_only":true`를 더한다. 취소와 건너뜀은 실패로 보지 않는다. 한 실행만 보려면 `one_shot:true`와 `{"repo":"owner/repo","run_id":123}`을 쓴다. 인증된 gh가 필요하다.
 - 메일 도착은 `script_ref`에 `builtin/watch-mail`, `check_input`에 `{"from_contains":"example.org","subject_contains":"결과"}`를 넣는다. 메일 검사기가 연결돼 있어야 한다.
 
 파일이 생길 때까지 기다렸다가 작업을 이어가는 예다. 실행 노드와 대체 노드의 루틴 디렉터리에 두 파일을 준비한다. 아래 경로와 작업 내용을 실제 요청에 맞춘다.

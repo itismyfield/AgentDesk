@@ -558,6 +558,25 @@ mod tests {
         .execute(&pool)
         .await?;
         assert_eq!(pick.finish(&pool, assignment(Claude)).await?, Current);
+        sqlx::raw_sql(
+            "INSERT INTO routines(id,script_ref,name) VALUES ('r','r.js','r');
+             INSERT INTO routine_runs(id,routine_id,status,turn_id)
+             VALUES ('run','r','succeeded','discord:203:1');
+             INSERT INTO turns(turn_id,channel_id,started_at,finished_at)
+             VALUES ('discord:203:1','203',NOW(),NOW())",
+        )
+        .execute(&pool)
+        .await?;
+        assert!(matches!(
+            prepare_auto_channel(&pool, 203, 103, &Codex, None).await?,
+            Pick(_)
+        ));
+        sqlx::query(
+            "INSERT INTO turns(turn_id,channel_id,started_at,finished_at)
+             VALUES ('discord:203:2','203',NOW(),NOW())",
+        )
+        .execute(&pool)
+        .await?;
         assert!(matches!(
             prepare_auto_channel(&pool, 203, 103, &Codex, None).await?,
             Ready(Current)

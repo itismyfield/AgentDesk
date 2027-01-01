@@ -3692,7 +3692,7 @@
         "type": "string"
       },
       "check_input": {
-        "description": "Check condition, at most 2 KiB. watch-web takes {url, expect: {contains: text} | {status: code} | {changed: true}}; watch-build takes {repo, run_id}; watch-mail takes {from_contains, subject_contains}. changed, watch-build and watch-mail require one_shot. For watch-web, contains and changed accept bodies up to 2 MiB. A changing visitor count or timestamp alone can trigger a change alert.",
+        "description": "Check condition, at most 2 KiB. watch-web takes {url, expect: {contains: text} | {status: code} | {changed: true}}; watch-build takes {repo, run_id} with one_shot, or {repo, workflow, branch?, failures_only?} to repeat; branch limits it to one head branch and failures_only: true reports only failure, timed_out and startup_failure, not cancelled or skipped runs; watch-mail takes {from_contains, subject_contains}. changed and watch-mail require one_shot. For watch-web, contains and changed accept bodies up to 2 MiB. A changing visitor count or timestamp alone can trigger a change alert.",
         "location": "body",
         "required": false,
         "type": "object"
@@ -3769,8 +3769,14 @@
         "required": false,
         "type": "string"
       },
+      "model": {
+        "description": "Known model of the fixed provider. Unknown models return 422. Omit it to use the channel setting",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "provider": {
-        "description": "Set provider with agent_id to select the agent’s registered channel for just this routine, for example {\"agent_id\":\"reviewer\",\"provider\":\"codex\",\"prompt\":\"Review changes\",\"schedule\":\"0 9 * * *\"}. Omit provider for the primary channel. A missing requested channel returns 422.",
+        "description": "Set provider with agent_id to select the agent’s registered channel for just this routine, for example {\"agent_id\":\"reviewer\",\"provider\":\"codex\",\"prompt\":\"Review changes\",\"schedule\":\"0 9 * * *\"}. Omit provider for the primary channel. A missing requested channel returns 422. Use auto to choose the AI and model at each run. Omit it to follow the channel setting, including auto.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3810,7 +3816,7 @@
   },
   {
     "category": "routines",
-    "description": "Patch routine metadata, schedule, checkpoint, execution definition, or attached agent. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec. To switch provider, detach the old routine when idle and POST /api/routines with agent_id and provider. PATCH has no provider field.",
+    "description": "Patch routine metadata, schedule, checkpoint, execution definition, or attached agent. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec. Patch `provider` and `model` to change the AI from the next run.",
     "example": {
       "request": {
         "body": {
@@ -3895,6 +3901,18 @@
         "location": "body",
         "required": false,
         "type": "boolean"
+      },
+      "provider": {
+        "description": "claude, codex or antigravity to fix the AI, auto to choose at each run, or null to follow the channel setting. Sending it without `model` clears the stored model, even for the same AI. Omit both to keep them",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
+      },
+      "model": {
+        "description": "Known model of the fixed provider, or null for the channel setting",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "runner": {
         "description": "QuickJS runner matching script_ref; null and command runners return 422",
