@@ -122,6 +122,8 @@ async fn node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_l
 }
 
 struct RuntimeRoot {
+    #[cfg(unix)]
+    _providers: [crate::config::TestEnvVarGuard; 3],
     _live: crate::config_live_reload::TestLiveGuard,
     root: tempfile::TempDir,
     previous: Option<std::ffi::OsString>,
@@ -139,7 +141,16 @@ impl RuntimeRoot {
         let mut config = crate::config::Config::default();
         config.data.dir = root.path().join("data");
         crate::config_live_reload::install(config);
+        #[cfg(unix)]
+        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
         Self {
+            #[cfg(unix)]
+            _providers: [
+                "AGENTDESK_CLAUDE_PATH",
+                "AGENTDESK_CODEX_PATH",
+                "AGENTDESK_AGY_PATH",
+            ]
+            .map(|key| set(key, "/bin/true".as_ref())),
             _live: live,
             root,
             previous,
@@ -615,11 +626,23 @@ mod movement_tests {
         agy_family(Handback::Forwarded).await;
     }
 
+    #[tokio::test]
+    async fn logged_out_destination_keeps_the_original_agy_family_pg() {
+        agy_family(Handback::LoggedOut).await;
+    }
+
+    #[tokio::test]
+    async fn slow_login_check_leaves_time_for_the_move_pg() {
+        agy_family(Handback::SlowLogin).await;
+    }
+
     enum Handback {
         Local,
         Retired,
         Interrupted,
         Forwarded,
+        LoggedOut,
+        SlowLogin,
     }
 
     async fn agy_family(mode: Handback) {
@@ -960,6 +983,51 @@ mod movement_tests {
                 let report = report.await.unwrap();
                 assert!(report.confirmed(), "{report:?}");
                 drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
+            }
+            if matches!(mode, Handback::LoggedOut | Handback::SlowLogin) {
+                use crate::services::session_forwarding::loopback_seam;
+                use axum::{Json, Router};
+                let idle = IdleClear(&turn_io(&http), &shared);
+                let mut cleared = false;
+                let slow = matches!(mode, Handback::SlowLogin);
+                let attempt = async |reply: serde_json::Value, cleared: &mut bool| {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let address = listener.local_addr().unwrap();
+                    let _allow = loopback_seam::allow_loopback_for_test(address);
+                    let mut sender = config.clone();
+                    peer(&mut sender, &pool, B, &format!("http://{address}")).await;
+                    crate::config_live_reload::install(sender);
+                    let respond = async move |Json(request): Json<serde_json::Value>| {
+                        assert_eq!(request["provider"], "antigravity");
+                        assert_eq!(request["idle_family"], json!([]));
+                        if slow {
+                            tokio::time::pause();
+                            tokio::time::advance(Duration::from_secs(8)).await;
+                            tokio::time::resume();
+                        }
+                        Json(reply)
+                    };
+                    let app = Router::new().fallback(respond);
+                    tokio::select! {
+                        done = move_node::apply(idle, &pick, next, false, cleared) => done,
+                        error = axum::serve(listener, app) => panic!("{error:?}"),
+                    }
+                };
+                let result = attempt(json!({"logged_in":false}), &mut cleared).await;
+                if slow {
+                    assert!(matches!(result, Ok(WriteOutcome::Applied(_))), "{result:?}");
+                } else {
+                    let at = result.unwrap_err().downcast::<IdleBlock>().unwrap();
+                    assert_eq!(at.reason, "login_required");
+                    assert!(!cleared && core.world().sessions.iter().any(|s| s.live));
+                    let home = channel_node_override(&pool, &provider, child.into()).await;
+                    assert!(home.unwrap().is_none());
+                    let legacy = attempt(json!({}), &mut cleared).await;
+                    assert!(matches!(legacy, Ok(WriteOutcome::Applied(_))), "{legacy:?}");
+                }
+                pool.close().await;
+                db.drop().await;
+                return;
             }
             let result = move_node::apply(
                 IdleClear(&turn_io(&http), &shared),
@@ -1698,6 +1766,7 @@ mod movement_tests {
             move_node::message(&blocked.reason)
         };
         let registered = refused().await;
+        assert!(registered.contains("agentdesk unbind"));
         settle_move(&pool, child, Some(HerdrCore.as_str()))
             .await
             .unwrap();
@@ -1781,6 +1850,8 @@ mod movement_tests {
         assert_eq!(spawn(pool, "mac-b", "claude").await.id, delivery);
 
         let mut config = boot_config(("mac-a", &parent.to_string(), &Claude), HerdrCore, &[]);
+        config.cluster.enabled = true;
+        config.cluster.gateway_preferred_instance_id = config.cluster.instance_id.clone();
         config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
         let _hosts = force_config_for_test(&config);
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
@@ -1812,10 +1883,74 @@ mod movement_tests {
             assert_eq!(blocked.reason, "unresolved");
             assert!(!cleared);
         }
+        use crate::services::cluster::intake_router_hook::{
+            IntakeRouterDecision::Forwarded, IntakeRoutingMode, o_input, pg_tests::ctx_for_channel,
+        };
+        let [foreign, ended, stale, ambiguous] = [30, 31, 32, 33].map(|n| parent + n);
+        let key = format!("claude/{TOKEN}/{NODE}:foreign");
+        test_support::seed_session_row_keyed(pool, &key, foreign, None).await;
+        let blocked = async |channel| {
+            let check = move_node::verify_family(runtime, &[channel], "mac-a").await;
+            check.err().unwrap().downcast::<IdleBlock>().unwrap()
+        };
+        assert_eq!(blocked(foreign).await.reason, "busy");
+        let owner = test_support::owner(&ended.to_string());
+        let retired = test_support::record(&owner, "ended", HostedState::Retired);
+        test_support::insert_session(pool, &retired).await;
+        for thread in [foreign, ended, stale, ambiguous] {
+            register_thread(parent, thread);
+        }
+        let sql = "INSERT INTO sessions(session_key,provider,channel_id,instance_id,status) VALUES
+            ('stale','claude',$1,'other','disconnected'),
+            ('first','claude',$2,'one','idle'), ('second','claude',$2,'two','idle')";
+        let [stale_id, ambiguous_id] = [stale, ambiguous].map(|id| id.to_string());
+        let seed = sqlx::query(sql).bind(stale_id).bind(ambiguous_id);
+        seed.execute(pool).await.unwrap();
+        let unowned = detached_rows(pool, [ambiguous, ended]).await;
+        let before = detached_rows(pool, [foreign, ended]).await;
+        assert_eq!(before.len(), 2);
+        let worker = "INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities)
+             SELECT $1,status,now(),capabilities FROM worker_nodes WHERE instance_id='mac-b'";
+        let register = sqlx::query(worker).bind(NODE);
+        register.execute(pool).await.unwrap();
+        let mailbox = shared.mailbox(foreign.into());
+        let cancel = Arc::new(chat::CancelToken::new());
+        assert!(mailbox.try_start_turn(cancel, pick.owner, 89.into()).await);
+        let at = blocked(parent).await;
+        assert_eq!((at.channel, at.reason.as_str()), (foreign, "answering"));
+        let persistence = shared.queue_persistence_context(&Claude);
+        mailbox.finish_turn(persistence).await;
+        let update = "UPDATE sessions SET status=$1 WHERE session_key=$2";
+        let status = |value: &'static str| sqlx::query(update).bind(value).bind(&key).execute(pool);
+        status("turn_active").await.unwrap();
+        let active = move_node::apply(runtime, &pick, Some("mac-b"), false, &mut cleared).await;
+        let at = active.unwrap_err().downcast::<IdleBlock>().unwrap();
+        assert_eq!((at.channel, at.reason.as_str()), (foreign, "answering"));
+        assert!(!cleared);
+        status("idle").await.unwrap();
+        assert_eq!(detached_rows(pool, [foreign, ended]).await, before);
         let result = move_node::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
             .await
             .unwrap();
         assert!(matches!(result, WriteOutcome::Applied(_)));
+        assert_eq!(detached_rows(pool, [ambiguous, ended]).await, unowned);
+        let raw = foreign.to_string();
+        let mut after = detached_rows(pool, [foreign, ended]).await;
+        assert_eq!(after.len(), before.len() + 1);
+        after.retain(|r| r["raw_channel_id"] != raw || r["owner_instance_id"] != NODE);
+        assert_eq!(after, before);
+        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &raw);
+        ctx.leader_instance_id = "mac-a";
+        ctx.policy_channel_id = &fixture.channel;
+        let routed = o_input::route(pool, &ctx).await;
+        let Forwarded { outbox_id, .. } = routed else {
+            panic!("{routed:?}")
+        };
+        assert_eq!(spawn(pool, NODE, "claude").await.id, outbox_id);
+        assert!(outbox::mark_done(pool, outbox_id, "worker").await.unwrap());
+        let extra = outbox::claim_pending_for_target(pool, NODE, "claude", "duplicate").await;
+        assert!(extra.unwrap().is_none());
+        placement(pool, &pick, stale, "mac-b").await;
         placement(pool, &pick, parent, "mac-b").await;
         placement(pool, &pick, child, "mac-b").await;
         placement(pool, &pick, empty, "mac-b").await;
@@ -2106,6 +2241,58 @@ mod movement_tests {
         ready(NODE, boot_id()).await;
         ready(B, boot_id()).await;
         let _listener = pg_wakeup::listening_for_tests(&pool).await;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cli = _root.root.path().join("claude");
+            let script = |op: &str| {
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.6.4 && exit 0\n[ \"$*\" = 'auth status' ] || exit 2\n[ \"$CLAUDE_CONFIG_DIR\" {op} \"$HOME/.adk/profiles/claude/acct-b\" ]\n"
+                )
+            };
+            std::fs::write(&cli, script("=")).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let _cli =
+                TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &cli);
+            assert_eq!(rejection(move_back().await.unwrap_err()), "login_required");
+            let home = _root.root.path().canonicalize().unwrap();
+            let _home = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
+            let profile = home.join(".adk/profiles/claude/acct-b");
+            std::fs::create_dir_all(&profile).unwrap();
+            let org = chat::runtime_store::org_schema_path_for_root(
+                &crate::config::runtime_root().unwrap(),
+            );
+            std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+            let catalog = json!({
+                "version":1, "agents":{"coder":{"display_name":"Coder","provider":"claude"}},
+                "channels":{"by_id":{parent.to_string():{"agent":"coder","auth_profile":"acct-b"}}},
+                "provider_auth_profiles":{"acct-b":{"provider":"claude","home":profile}}
+            });
+            std::fs::write(org, catalog.to_string()).unwrap();
+            let mut stale = pick.clone();
+            stale.revision = 0;
+            let result = move_node::apply(idle, &stale, None, false, &mut false)
+                .await
+                .unwrap();
+            assert!(matches!(result, WriteOutcome::Conflict(_)));
+            std::fs::write(&cli, script("!=")).unwrap();
+            let destination = "desk-c";
+            ready(destination, boot_id()).await;
+            let receive = async {
+                let mut wake = pg_wakeup::subscribe(&pool, Topic::ChannelControl);
+                tokio::time::timeout(Duration::from_secs(5), wake.changed())
+                    .await
+                    .unwrap();
+                consume(&pool, &registry, destination, TOKEN, "claude")
+                    .await
+                    .unwrap();
+            };
+            let mut cleared = false;
+            let select = move_node::apply(idle, &pick, Some(destination), true, &mut cleared);
+            let ((), result) = tokio::join!(biased; receive, select);
+            assert_eq!(rejection(result.unwrap_err()), "login_required");
+            assert!(!cleared);
+            placement(&pool, &pick, parent, B).await;
+        }
         let serve = async |restart: Option<&str>| {
             let mut wake = pg_wakeup::subscribe(&pool, Topic::ChannelControl);
             tokio::time::timeout(Duration::from_secs(5), wake.changed())

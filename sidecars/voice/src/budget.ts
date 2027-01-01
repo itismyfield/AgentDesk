@@ -84,6 +84,8 @@ export function openVoiceDb(dir: string, exclusive = false) {
         ) WHERE state IN ('accepted','held','judging') AND created>voice_now()-86400;
         COMMIT`)
     }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('voice_requests') WHERE name='server_card'").get())
+      db.exec('ALTER TABLE voice_requests ADD COLUMN server_card INTEGER NOT NULL DEFAULT 0')
     prune(db)
     return db
   } catch (error) { db.close(); throw error }

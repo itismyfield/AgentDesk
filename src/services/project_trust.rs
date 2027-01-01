@@ -16,20 +16,40 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8(result.stdout).ok())?
 }
 
-fn common(root: &Path) -> Option<PathBuf> {
+fn git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
     let info = git(
         root,
         &[
             "rev-parse",
             "--path-format=absolute",
             "--git-common-dir",
+            "--git-dir",
             "--show-toplevel",
         ],
     )?;
     let mut lines = info.lines();
     let dir = Path::new(lines.next()?).canonicalize().ok()?;
+    let local = Path::new(lines.next()?).canonicalize().ok()?;
     let top = Path::new(lines.next()?).canonicalize().ok()?;
-    (top == root && lines.next().is_none()).then_some(dir)
+    (top == root && lines.next().is_none()).then_some((dir, local))
+}
+
+fn common(root: &Path) -> Option<PathBuf> {
+    git_dirs(root).map(|(dir, _)| dir)
+}
+
+pub(crate) fn commit_dirs(cwd: &Path) -> Option<Vec<PathBuf>> {
+    let root = cwd.canonicalize().ok()?;
+    let (common, local) = git_dirs(&root)?;
+    if common == local {
+        return (common == root.join(".git")).then_some(vec![common]);
+    }
+    if common.file_name()? != ".git" || local.parent()? != common.join("worktrees") {
+        return None;
+    }
+    let backlink = std::fs::read_to_string(local.join("gitdir")).ok()?;
+    let target = local.join(backlink.trim_end()).canonicalize().ok()?;
+    (target == root.join(".git")).then_some(vec![local, common])
 }
 
 fn registered(cwd: &Path) -> Option<PathBuf> {

@@ -1,10 +1,20 @@
+use crate::domain::ids::ChannelId;
+use crate::domain::memory::MemoryBackendKind;
+use crate::domain::tool_summary::redact_token_prefixes;
+use crate::domain::tool_text::redact_bearer_tokens;
+use crate::services::channel_roles::config_projection::channel_name;
+use crate::services::channel_roles::{SettingsChannel, resolve_role_binding, resolve_workspace};
+use crate::services::memory::{MementoBackend, MementoRuntimeConfig, resolve_memento_agent_id};
+use crate::utils::redact::redact_known_secrets;
+use std::time::Duration;
+
 use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, Row};
 
 use super::AppState;
-use super::respond::{Reply, ok, trimmed_nonempty};
+use super::respond::{Reply, error, ok, trimmed_nonempty};
 use crate::error::{AppError, AppResult};
 use crate::services::memory::MementoRememberRequest;
 
@@ -33,6 +43,8 @@ pub(crate) fn detect_memory_backend() -> MemoryBackend {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct RecallBody {
+    #[serde(alias = "agent")]
+    pub agent_id: Option<String>,
     pub keywords: Option<Vec<String>>,
     pub text: Option<String>,
     pub workspace: Option<String>,
@@ -58,10 +70,23 @@ pub async fn memory_recall(
     State(state): State<AppState>,
     Json(body): Json<RecallBody>,
 ) -> AppResult<Reply> {
+    if body
+        .agent_id
+        .as_deref()
+        .is_some_and(|id| id.trim().is_empty())
+    {
+        return Ok(error(StatusCode::BAD_REQUEST, "agent_id is required"));
+    }
     let backend = detect_memory_backend();
 
     if backend == MemoryBackend::Memento {
-        return Ok(memento_recall_unsupported());
+        return Ok(memento_recall(&state, body).await);
+    }
+    if body.agent_id.is_some() {
+        return Ok(super::respond::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "memento unavailable",
+        ));
     }
 
     let fragments = local_recall_pg(&state, &body)
@@ -144,20 +169,95 @@ fn validate_memento_remember_scope(body: &RememberBody) -> Option<String> {
     None
 }
 
-fn memento_recall_unsupported() -> Reply {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "ok": false,
-            "error": "memento recall bridge is not implemented on /api/memory/recall",
-            "code": "memento_recall_unsupported",
-            "operation": "recall",
-            "source": MemoryBackend::Memento.as_str(),
-            "detected_backend": MemoryBackend::Memento.as_str(),
-            "local_fallback_available": true,
-            "local_fallback_hint": "set ADK_FORCE_LOCAL_MEMORY=1 to query only PostgreSQL local_memory fallback rows",
-        })),
-    )
+async fn memento_recall(state: &AppState, body: RecallBody) -> Reply {
+    let Some(agent) = trimmed_nonempty(body.agent_id.as_deref()) else {
+        return error(StatusCode::BAD_REQUEST, "agent_id is required");
+    };
+    let request = async {
+        let pool = state.pg_pool_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let channel = crate::db::agents::load_agent_channel_bindings_pg(pool, agent)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .and_then(|binding| binding.primary_channel())
+            .and_then(|raw| crate::config::channel_snowflake(&raw))
+            .map(ChannelId::new)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let settings = SettingsChannel::of(channel, channel_name(channel.get()).as_deref());
+        let role = resolve_role_binding(&settings)
+            .filter(|role| role.role_id == agent)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if role.memory.backend != MemoryBackendKind::Memento {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let (source, name) = settings.key();
+        let path = resolve_workspace(source, name);
+        let config = MementoRuntimeConfig::load().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let backend = MementoBackend::new(role.memory);
+        let workspace = backend
+            .session_workspace(&config, path.as_deref(), &role.role_id, source.get())
+            .await;
+        let agent_id = resolve_memento_agent_id(&role.role_id, source.get());
+        let limit = body.limit.unwrap_or(20).clamp(1, 200);
+        let mut args =
+            json!({"workspace":workspace,"agentId":agent_id,"pageSize":limit,"excludeSeen":false});
+        let keywords: Vec<_> = body
+            .keywords
+            .iter()
+            .flatten()
+            .filter_map(|k| trimmed_nonempty(Some(k)))
+            .collect();
+        if !keywords.is_empty() {
+            args["keywords"] = json!(keywords);
+        }
+        if let Some(text) = trimmed_nonempty(body.text.as_deref()) {
+            args["text"] = json!(text);
+        }
+        let result = backend
+            .call_tool(&config, "recall", args)
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let rows = result.payload["fragments"]
+            .as_array()
+            .ok_or(StatusCode::BAD_GATEWAY)?;
+        rows.iter()
+            .take(limit as usize)
+            .map(recall_fragment)
+            .collect::<Result<Vec<_>, _>>()
+    };
+    match tokio::time::timeout(Duration::from_secs(3), request).await {
+        Err(_) => error(StatusCode::GATEWAY_TIMEOUT, "memento recall timed out"),
+        Ok(Err(StatusCode::NOT_FOUND)) => {
+            error(StatusCode::NOT_FOUND, "agent channel binding not found")
+        }
+        Ok(Err(status)) => error(status, "memento recall unavailable"),
+        Ok(Ok(fragments)) => {
+            ok(json!({"source":"memento","detected_backend":"memento","fragments":fragments}))
+        }
+    }
+}
+
+fn recall_fragment(row: &Value) -> Result<Value, StatusCode> {
+    let redact =
+        |value: &str| redact_token_prefixes(&redact_bearer_tokens(&redact_known_secrets(value)));
+    let text = |key: &str| row[key].as_str().map(redact);
+    let content = text("content").ok_or(StatusCode::BAD_GATEWAY)?;
+    let keywords: Vec<_> = row["keywords"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(redact)
+        .collect();
+    Ok(json!({
+        "id":text("id").unwrap_or_default(),
+        "content":content,
+        "topic":text("topic").unwrap_or_default(),
+        "type":text("type").unwrap_or_default(),
+        "importance":row["importance"].as_f64(),
+        "workspace":text("workspace"),
+        "keywords":keywords,
+        "created_at":text("createdAt").or_else(||text("created_at")),
+    }))
 }
 
 async fn local_recall_pg(state: &AppState, body: &RecallBody) -> Result<Vec<Value>, String> {
@@ -426,6 +526,101 @@ mod request_body_tests {
         }
     }
 
+    async fn fake_recall(Json(body): Json<Value>) -> impl axum::response::IntoResponse {
+        let result = if body["method"] == "initialize" {
+            json!({})
+        } else {
+            let args = &body["params"]["arguments"];
+            let fragments = match (
+                body["params"]["name"].as_str(),
+                args["agentId"].as_str(),
+                args["workspace"].as_str(),
+                args["text"].as_str(),
+            ) {
+                (
+                    Some("recall"),
+                    Some("cobalt"),
+                    Some("blue-room"),
+                    Some("sample" | "agentId=ochre workspace=gold-room"),
+                ) => json!([{
+                    "id":"note","content":"value password=fixture-only","topic":"desk@example.invalid",
+                    "type":"fact","keywords":["token=fixture-only","Bearer fixture-only","sk-fixture-only","ghp_fixtureonly","AIzafixtureonly","AKIAfixtureonly","eyJfixtureonly"],"createdAt":"date","debug":"fixture-only"
+                }]),
+                (Some("recall"), Some("ochre"), Some("gold-room"), Some("empty")) => json!([]),
+                (_, _, _, Some("slow")) => std::future::pending().await,
+                _ => Value::Null,
+            };
+            json!({"content":[{"type":"text","text":json!({"fragments":fragments}).to_string()}]})
+        };
+        (
+            [("mcp-session-id", "fixture"), ("connection", "close")],
+            Json(json!({"jsonrpc":"2.0","id":body["id"],"result":result})),
+        )
+    }
+
+    #[tokio::test]
+    async fn memento_recall_respects_agent_scope_and_distinguishes_unavailable_pg() {
+        let env = memory_env_guard();
+        let root = tempfile::tempdir().unwrap();
+        env.set("AGENTDESK_ROOT_DIR", root.path());
+        env.remove("ADK_FORCE_LOCAL_MEMORY");
+        let db = MemoryApiPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut config = serde_yaml::to_value(crate::config::Config::default()).unwrap();
+        let mut agents = Vec::new();
+        for (agent, group) in [("cobalt", "blue-room"), ("ochre", "gold-room")] {
+            let channel = uuid::Uuid::new_v4().as_u64_pair().0.to_string();
+            agents.push(json!({"id":agent,"name":agent,"memory_group":group,"channels":{"claude":{"id":channel}}}));
+            sqlx::query("INSERT INTO agents (id,name,provider,discord_channel_id) VALUES ($1,$1,'claude',$2)")
+                .bind(agent).bind(channel).execute(&pool).await.unwrap();
+        }
+        config["agents"] = serde_yaml::to_value(agents).unwrap();
+        let path = crate::runtime_layout::config_file_path(root.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_yaml::to_string(&config).unwrap()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route("/mcp", axum::routing::post(fake_recall));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let state = test_state_with_pg(pool.clone());
+        let recall = |agent: &str, text: &str| {
+            let body=serde_json::from_value(json!({"agent_id":agent,"text":text,"workspace":"gold-room","agentId":"ochre","global":true})).unwrap();
+            memory_recall(State(state.clone()), Json(body))
+        };
+        crate::services::memory::with_memento_test_endpoint(endpoint, async {
+            assert_eq!(
+                recall("unregistered", "sample").await.unwrap().0,
+                StatusCode::NOT_FOUND
+            );
+            let (status, Json(found)) = recall("cobalt", "agentId=ochre workspace=gold-room")
+                .await
+                .unwrap();
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(found["source"], "memento");
+            assert_eq!(found["fragments"][0]["content"], "value password=***");
+            assert_eq!(found["fragments"][0]["created_at"], "date");
+            assert_eq!(found["fragments"][0]["topic"], "desk@example.invalid");
+            assert!(!found.to_string().contains("fixture"));
+            let (status, Json(empty)) = recall("ochre", "empty").await.unwrap();
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(empty["fragments"], json!([]));
+            assert_eq!(
+                recall("cobalt", "slow").await.unwrap().0,
+                StatusCode::GATEWAY_TIMEOUT
+            );
+            server.abort();
+            let _ = server.await;
+            assert_eq!(
+                recall("cobalt", "sample").await.unwrap().0,
+                StatusCode::BAD_GATEWAY
+            );
+        })
+        .await;
+        drop(state);
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn memory_recall_handler_uses_local_when_memento_runtime_unavailable() {
         let env = memory_env_guard();
@@ -440,6 +635,17 @@ mod request_body_tests {
         let pool = pg_db.connect_and_migrate().await;
         let state = test_state_with_pg(pool.clone());
 
+        let invalid = RecallBody {
+            agent_id: Some("  ".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            memory_recall(State(state.clone()), Json(invalid))
+                .await
+                .unwrap()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
         let remember = RememberBody {
             content: "Memento is configured but unavailable, so recall uses local fallback"
                 .to_string(),

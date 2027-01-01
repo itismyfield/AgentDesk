@@ -114,8 +114,8 @@
 | `POST` | `/api/internal/approved-input` | `agents_turn_deliver::card::receive` | `src/server/routes/agents_turn_deliver/card.rs:117` | `src/server/routes/domains/runtime.rs:34` |
 | `GET` | `/api/internal/node-probe` | `cluster::node_probe` | `src/server/routes/cluster.rs:134` | `src/server/routes/domains/runtime.rs:158` |
 | `POST` | `/api/internal/node-probe/readiness` | `cluster::probe_local_readiness` | `src/server/routes/cluster.rs:250` | `src/server/routes/domains/runtime.rs:159` |
-| `POST` | `/api/memory/recall` | `memory_api::memory_recall` | `src/server/routes/memory_api.rs:56` | `src/server/routes/domains/agents.rs:38` |
-| `POST` | `/api/memory/remember` | `memory_api::memory_remember` | `src/server/routes/memory_api.rs:77` | `src/server/routes/domains/agents.rs:39` |
+| `POST` | `/api/memory/recall` | `memory_api::memory_recall` | `src/server/routes/memory_api.rs:68` | `src/server/routes/domains/agents.rs:38` |
+| `POST` | `/api/memory/remember` | `memory_api::memory_remember` | `src/server/routes/memory_api.rs:102` | `src/server/routes/domains/agents.rs:39` |
 | `GET` | `/api/mobile/v2/bridge/keys/{key_thumbprint}` | `mobile::relay_key` | `src/server/routes/mobile.rs:364` | `src/server/routes/domains/runtime.rs:323` |
 | `POST` | `/api/mobile/v2/bridge/keys/{key_thumbprint}/revoke` | `mobile::relay_revoke` | `src/server/routes/mobile.rs:401` | `src/server/routes/domains/runtime.rs:327` |
 | `GET` | `/api/mobile/v2/bridge/revocations` | `mobile::relay_revocations` | `src/server/routes/mobile.rs:382` | `src/server/routes/domains/runtime.rs:331` |

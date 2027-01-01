@@ -230,6 +230,13 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
         Err(error) => {
             tracing::warn!(channel_id = %pending.target_channel_id, %error, "node selection refused");
             let at = error.downcast_ref::<IdleBlock>();
+            if at.is_some_and(|at| at.reason == "login_required") {
+                let name = data.provider.display_name();
+                let text = format!(
+                    "선택한 컴퓨터에서 {name}에 로그인하지 않았어요. 로그인한 뒤 다시 골라 주세요."
+                );
+                return finish(ctx, component, &text).await;
+            }
             let message = at.map_or(UNCLEAR, |at| move_node::message(&at.reason));
             let notice = "일부 대화가 종료됐을 수 있어요. ";
             let prefix = if cleared { notice } else { "" };

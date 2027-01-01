@@ -275,6 +275,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn channel_switch_scope_follows_live_agent_list_pg() -> Result<()> {
+        use ProviderKind::{Claude, Codex};
+        let _guard = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        insert_agent_channels_for_tests(&pool, "test-left", Some("111"), None).await;
+        insert_agent_channels_for_tests(&pool, "test-right", Some("112"), None).await;
+        let publish = |name: &str| {
+            let mut config = crate::config::Config::default();
+            config.discord.channel_ai_switch =
+                serde_json::from_value(serde_json::json!([name])).unwrap();
+            crate::config_live_reload::install(config);
+        };
+        publish("test-left");
+        channel_ai(&pool, 111, 111, &Claude, Some(&Codex)).await?;
+        finish_switch(&pool, 111, &Claude, &Codex).await?;
+        assert_eq!(channel_ai(&pool, 111, 111, &Claude, None).await?, Codex);
+        assert_eq!(channel_ai(&pool, 211, 111, &Claude, None).await?, Codex);
+        assert!(
+            channel_ai(&pool, 112, 112, &Claude, Some(&Codex))
+                .await
+                .is_err()
+        );
+        assert_eq!(channel_ai(&pool, 112, 112, &Codex, None).await?, Claude);
+        publish("test-unknown");
+        for channel in [111, 211] {
+            assert_eq!(channel_ai(&pool, channel, 111, &Codex, None).await?, Claude);
+        }
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn only_one_bound_channel_can_switch_and_retain_an_ai_pg() -> Result<()> {
         use ProviderKind::{Claude, Codex};
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -773,10 +809,7 @@ pub async fn resolve_channel_ai(
     }
     let mut reset = false;
     if let Some(provider) = fixed {
-        anyhow::ensure!(
-            change.is_none(),
-            "여러 채널을 쓰는 에이전트는 AI를 바꿀 수 없어요."
-        );
+        anyhow::ensure!(change.is_none(), "이 채널에서는 담당 AI를 바꿀 수 없어요.");
         reset = state["provider"] != provider.as_str() || !state["previous"].is_null();
         state["provider"] = provider.as_str().into();
         state["previous"] = Value::Null;

@@ -142,6 +142,33 @@ mod onboarding_tests {
         single.provider_token_2 = None;
         single.provider_provider_3 = None;
         single.provider_token_3 = None;
+        let (mut existing, path, _) = load_agent_setup_config(root.path()).unwrap();
+        existing
+            .discord
+            .bots
+            .entry("provider".into())
+            .or_default()
+            .provider = single.provider.clone();
+        crate::runtime_layout::ensure_credential_layout(root.path()).unwrap();
+        let file = crate::runtime_layout::credential_token_path(root.path(), "provider");
+        std::fs::write(&file, &single.token).unwrap();
+        crate::config::save_to_path(&path, &existing).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut replacement = single.clone();
+        replacement.token = "replacement".into();
+        let plan = plan_completion(&load(), &replacement)
+            .unwrap_or_else(|_| panic!("invalid replacement"));
+        let Err((status, reply)) = save_existing_for_test(&pool, plan).await else {
+            panic!("unexpected bot replacement");
+        };
+        assert_eq!(status.as_u16(), 409);
+        assert!(
+            serde_json::json!(reply)["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("Confirm replacement"))
+        );
+        assert!(std::fs::read(path).unwrap() == before);
+        assert!(std::fs::read_to_string(file).unwrap() == single.token);
         let initial = plan_completion(&load(), &single).unwrap_or_else(|_| panic!("invalid setup"));
         save_existing_for_test(&pool, initial)
             .await
@@ -166,11 +193,11 @@ mod onboarding_tests {
             .unwrap_or_else(|_| panic!("save failed"));
         assert_eq!(serde_json::json!(added)["channels_created"], 0);
         let mut config = load();
-        assert!(!config.discord.channel_ai_switch);
+        assert!(config.discord.channel_ai_switch.is_empty());
         let default_launch = super::chat::load_discord_bot_launch_configs(&config);
         assert_eq!(default_launch.len(), 1);
         assert_eq!(default_launch[0].provider.as_str(), "codex");
-        config.discord.channel_ai_switch = true;
+        config.discord.channel_ai_switch.push("assistant".into());
         let [agent] = config.agents.as_slice() else {
             panic!("expected one agent");
         };
@@ -226,7 +253,7 @@ mod onboarding_tests {
             .await
             .unwrap_or_else(|_| panic!("rerun failed"));
         let mut updated = load();
-        updated.discord.channel_ai_switch = true;
+        updated.discord.channel_ai_switch.push("assistant".into());
         let remaining = super::chat::load_discord_bot_launch_configs(&updated);
         assert_eq!(remaining.len(), 2);
         assert!(
