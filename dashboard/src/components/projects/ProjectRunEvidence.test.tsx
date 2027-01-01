@@ -124,6 +124,19 @@ it("shows the saved assignment reason only for the selected run", async () => {
   expect(container.textContent).not.toContain(why);
 });
 
+it("shows why a tool was called again only for the run that lost its answer", async () => {
+  const why = "도구의 답을 못 읽음: EOF while parsing";
+  respond = (id) => ({ ...run(id), executor: { type: "tool", tool: "land" },
+    evidence: id === "make" ? { recalled: `${why} Bearer private-credential` } : {} });
+  await show("make");
+  await expand();
+  expect(container.textContent).toContain(`다시 부른 이유${why} Bearer [REDACTED]`);
+  await show("verify");
+  await expand();
+  expect(container.textContent).toContain("자동 도구");
+  expect(container.textContent).not.toContain("다시 부른 이유");
+});
+
 it("keeps the retry verdict, observed model and log when an earlier verifier replies late", async () => {
   let release!: () => void;
   const hold = new Promise<void>((resolve) => { release = resolve; });

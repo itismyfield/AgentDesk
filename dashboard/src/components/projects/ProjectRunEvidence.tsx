@@ -136,6 +136,7 @@ function Results({ item, stage, tr }: Props) {
         : executor.type === "tool" ? tr("자동 도구", "Tool") : tr("사람", "Person"))}
       {row(tr("배정 이유", "Assignment reason"), publicText(evidence.assignment_reason))}
       {row(tr("고른 이유", "Pick reason"), publicText(evidence.pick_reason))}
+      {row(tr("다시 부른 이유", "Why it was called again"), publicText(evidence.recalled))}
       {row(tr("컴퓨터", "Computer"), Object.hasOwn(computers, computer) ? computers[computer] : computer, ran)}
       {row(tr("쓴 모델", "Model used"), publicText(evidence.model), ran)}
       {stage.attempt > 1 && row(tr("회차 / 시도", "Round / attempt"), `${stage.attempt} / ${run.attempt}`)}
