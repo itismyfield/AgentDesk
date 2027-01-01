@@ -521,15 +521,13 @@ fn configured_plan(
     (endpoint, execution): (ChannelEndpoint, bool),
     observed: RowRead,
 ) -> Result<HostedTurnPlan, HostedRefusal> {
-    let kind = match provider {
-        ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
-        ProviderKind::Codex if !execution || registry::takes_turns(endpoint.host, provider) => {
-            RuntimeHandoffKind::CodexTui
-        }
-        _ => {
-            let provider = provider.as_str().to_owned();
-            return Err(HostedRefusal::ProviderUnsupported { provider });
-        }
+    let Some(kind) = provider.terminal_kind().filter(|kind| {
+        *kind != RuntimeHandoffKind::CodexTui
+            || !execution
+            || registry::takes_turns(endpoint.host, provider)
+    }) else {
+        let provider = provider.as_str().to_owned();
+        return Err(HostedRefusal::ProviderUnsupported { provider });
     };
     if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
         let node = endpoint.execution_node;
