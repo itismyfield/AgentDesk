@@ -11,12 +11,16 @@ pub fn is_routine_input(source: Option<&str>, metadata: Option<&serde_json::Valu
 }
 
 pub fn is_person_input(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
-    source.is_some()
-        && !is_routine_input(source, metadata)
-        && metadata
-            .and_then(|fields| fields.pointer("/human_input/source"))
-            .and_then(serde_json::Value::as_str)
-            == source
+    let human = |key: &str| metadata?.get("human_input")?.get(key)?.as_str();
+    let named = human("source") == source;
+    let numbered = human("origin_id").is_some_and(|id| !id.trim().is_empty());
+    !is_routine_input(source, metadata)
+        && match source {
+            None => false,
+            Some("imessage") => true,
+            Some("a2ui_card" | "handoff") => named,
+            Some(_) => named && numbered,
+        }
 }
 
 pub fn is_ops_origin(id: &str) -> bool {
