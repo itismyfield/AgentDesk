@@ -130,7 +130,7 @@ pub async fn stop_unwatched(relay: &Relay, gate: &OwnershipGate) -> Result<Optio
         .current()
         .epoch()
         .ok_or("agy stop authority is missing")?;
-    let segments = read(open(relay).await?, false).await?;
+    let segments = read(open(relay).await?, false, None).await?;
     if segments.current.is_none() {
         return Ok(None);
     }
@@ -266,12 +266,13 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             .map(|state| state.lease().key)
             .collect();
         let mut segments = open(&relay).await?;
+        let mut observed_ms = None;
         let (mut held, mut shown, mut started, mut gone) = (None, None, None, false);
         loop {
             if owner.borrow_and_update().epoch() != Some(self.epoch) {
                 return Ok(());
             }
-            segments = read(segments, gone).await?;
+            segments = read(segments, gone, observed_ms.take()).await?;
             if !segments.unanswered.is_empty()
                 && let Some(controller) = held.take()
             {
@@ -345,7 +346,9 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
                 () = tokio::time::sleep(REPOST), if !posted => held = None,
                 () = tokio::time::sleep(POLL), if held.is_some() && !segments.unanswered.is_empty() => {}
                 grown = growth(&mut held, segments.position()), if segments.unanswered.is_empty() || held.is_none() => {
-                    if !grown {
+                    if grown {
+                        observed_ms = Some(chrono::Utc::now().timestamp_millis());
+                    } else {
                         held = None;
                     }
                 }
@@ -450,7 +453,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             .and_then(chrono::DateTime::from_timestamp_millis)
             .zip(segment.terminal_at)
             .filter(|(start, end)| start <= end);
-        let quota = if times.is_some() && !live.sealed() {
+        let quota = if !live.sealed() {
             use crate::services::agy_acp::relay::output::prompt_action;
             let source = survey(&self.root, self.seat.channel)?
                 .into_iter()
@@ -482,11 +485,19 @@ async fn open((dir, header): &Relay) -> Result<Segments, String> {
         .map_err(|error| error.to_string())
 }
 
-async fn read(mut segments: Segments, gone: bool) -> Result<Segments, String> {
-    tokio::task::spawn_blocking(move || segments.advance(gone).map(|()| segments))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+async fn read(
+    mut segments: Segments,
+    gone: bool,
+    observed_ms: Option<i64>,
+) -> Result<Segments, String> {
+    tokio::task::spawn_blocking(move || {
+        segments
+            .advance_observed(gone, observed_ms)
+            .map(|()| segments)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
 }
 
 async fn growth(held: &mut Option<Controller>, position: u64) -> bool {
