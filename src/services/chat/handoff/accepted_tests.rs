@@ -470,7 +470,13 @@ async fn check_self_dispatch(task: &str) {
     let first_line = format!("환불 {secret} 내역 {}", "가".repeat(60));
     let prompt = format!("{first_line}\n시험 표식");
     let key = std::sync::Mutex::new(None::<&str>);
+    let menu = std::sync::atomic::AtomicBool::new(false);
     let delegate = async |to: &str, origin: &str, channel: Option<u64>, check: Option<bool>| {
+        let mut headers = axum::http::HeaderMap::new();
+        if menu.load(Ordering::SeqCst) {
+            let (name, secret) = crate::services::chat::local_api::human_press();
+            headers.insert(name, secret.parse().unwrap());
+        }
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: Some(host.pool.clone()),
@@ -492,7 +498,7 @@ async fn check_self_dispatch(task: &str) {
         let handoff = Box::pin(agent_handoff(
             State(state),
             Path(to.into()),
-            Default::default(),
+            headers,
             Json(body),
         ));
         let (status, Json(value)) = handoff.await;
@@ -572,12 +578,27 @@ async fn check_self_dispatch(task: &str) {
     record_target(&host.pool, metadata, 7_336_004, &terms, None)
         .await
         .unwrap();
-    for (origin, presented, channel, allowed) in [
-        ("K-1", "known", parent, true),
-        ("K-2", "forged", parent, false),
-        ("K-3", "known", thread, false),
+    sqlx::query(
+        "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
+         VALUES ('delegation_target', 'M-3', 'fixture', 'fixture',
+                 jsonb_build_object('user_stopped_at', now(), 'phase', 'stopped'))",
+    )
+    .execute(&host.pool)
+    .await
+    .unwrap();
+    *key.lock().unwrap() = Some("known");
+    let stopped = delegate("expert", "M-3", Some(parent.get()), None).await;
+    assert_eq!(stopped.0, 409, "{stopped:?}");
+    for (origin, presented, channel, by_menu, allowed) in [
+        ("K-1", "known", parent, false, true),
+        ("K-2", "forged", parent, false, false),
+        ("K-3", "known", thread, false, false),
+        ("M-1", "forged", thread, true, true),
+        ("M-2", "forged", parent, true, true),
+        ("M-3", "forged", parent, true, true),
     ] {
         *key.lock().unwrap() = Some(presented);
+        menu.store(by_menu, Ordering::SeqCst);
         let answer = delegate("expert", origin, Some(channel.get()), None).await;
         if allowed {
             assert_eq!(answer, without_worker, "{origin}");
@@ -585,6 +606,7 @@ async fn check_self_dispatch(task: &str) {
             assert_eq!(answer, (403, refused.clone()), "{origin}");
         }
     }
+    menu.store(false, Ordering::SeqCst);
     let state = input_mailbox_for_test(&host.shared, thread.get())
         .v2_request(|owner| owner.as_ref().unwrap().json())
         .await

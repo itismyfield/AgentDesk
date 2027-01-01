@@ -1468,6 +1468,57 @@ async fn remote_delegation(stop: bool) {
         }
         control.abort();
     }
+    if !stop {
+        use crate::services::cluster::attachment_transfer as files;
+        let identity = files::AttachmentMessageIdentity {
+            provider: "codex".into(),
+            channel_id: "7340822".into(),
+            user_msg_id: "90777".into(),
+        };
+        let entry = files::AttachmentEntryV1 {
+            filename: "note.txt".into(),
+            bytes: b"remote note".to_vec(),
+            sha256: files::attachment_sha256_hex(b"remote note"),
+        };
+        let bundle = files::AttachmentBundleV1 {
+            version: files::ATTACHMENT_BUNDLE_V1,
+            identity: identity.clone(),
+            source_attachment_count: 1,
+            entries: vec![entry],
+        };
+        let bundle = files::validate_attachment_bundle_v1(bundle, &identity).unwrap();
+        let reference = files::store::put_checked(&pool, &bundle).await.unwrap();
+        let (name, secret) = crate::services::chat::local_api::human_press();
+        for pressed in [false, true] {
+            let mut headers = axum::http::HeaderMap::new();
+            if pressed {
+                headers.insert(name, secret.parse().unwrap());
+            }
+            let body = json!({
+                "from_agent_id":"work", "requester_channel_id":"7340822", "delegation":true,
+                "origin_id":"menu-90777",
+                "resend":{"uploads":[reference.clone()],"prompt":"attached request"}
+            });
+            let (status, axum::Json(answer)) = Box::pin(super::super::agents::agent_handoff(
+                axum::extract::State(gateway.clone()),
+                axum::extract::Path("ask".into()),
+                headers,
+                axum::Json(serde_json::from_value(body).unwrap()),
+            ))
+            .await;
+            let expected = if pressed { 200 } else { 400 };
+            assert_eq!(status.as_u16(), expected, "{answer}");
+        }
+        let queued = queue_texts(&shared, channel).await;
+        let attached: Vec<_> = queued
+            .iter()
+            .filter(|line| line.contains("attached request"))
+            .collect();
+        assert_eq!(attached.len(), 1, "{queued:?}");
+        let (_, path) = attached[0].split_once(" → /").unwrap();
+        let (path, _) = path.split_once(" (11 bytes)").unwrap();
+        assert_eq!(std::fs::read(format!("/{path}")).unwrap(), b"remote note");
+    }
     server.abort();
     mock.abort();
     let card = &response["accept_card"]["message_id"];
@@ -1930,10 +1981,9 @@ async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg(
     .execute(&pool)
     .await
     .unwrap();
-    let app = Router::new().nest(
-        "/api",
-        router_with(crate::config::Config::default(), Some(pool.clone())),
-    );
+    let mut config = crate::config::Config::default();
+    config.discord.guild_id = Some("7".into());
+    let app = Router::new().nest("/api", router_with(config, Some(pool.clone())));
     let uri = "/api/agents/searcher/transcripts";
     let cases: &[(&str, &[&str])] = &[
         ("q=%20eEdLe%25_%20", &["answer-hit", "user-hit"]),
@@ -1957,6 +2007,7 @@ async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg(
     sqlx::raw_sql(
         "UPDATE session_transcripts SET created_at = NOW() - (5 - id) * INTERVAL '2 days';
          UPDATE session_transcripts SET turn_id = 'discord:42:77' WHERE id = 3;
+         UPDATE session_transcripts SET turn_id = 'discord:42:16786725876090440485' WHERE id = 4;
          INSERT INTO session_transcripts (id, turn_id, agent_id, user_message, created_at)
          VALUES (6, 'expired', 'other', 'needle%_', NOW() - INTERVAL '91 days')",
     )
@@ -2024,7 +2075,15 @@ async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg(
     assert_eq!(turns(&last), ["midnight-1"]);
     let day = (chrono::Utc::now() - chrono::Duration::days(4)).date_naive();
     let (_, recent) = local_get(&app, &format!("{all}?q=n&from={day}&agent_id=searcher")).await;
-    assert_eq!(turns(&recent), ["percent", "discord:42:77"]);
+    assert_eq!(
+        turns(&recent),
+        ["discord:42:16786725876090440485", "discord:42:77"]
+    );
+    assert_eq!(recent["results"][0]["discord_url"], Value::Null);
+    assert_eq!(
+        recent["results"][1]["discord_url"],
+        "https://discord.com/channels/7/42/77"
+    );
     let opened = recent["results"][1]["open_before"].as_str().unwrap();
     let (_, page) = local_get(&app, &format!("{uri}?before={opened}&limit=1")).await;
     assert_eq!(page["transcripts"][0]["turn_id"], "discord:42:77");

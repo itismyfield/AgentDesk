@@ -306,6 +306,11 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
       }
     >
       <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
+        {analytics?.computers && analytics.computers.total > 1 && <p role="status" className="text-sm text-[var(--fg-dim)]">
+          {t(msg(`컴퓨터 ${analytics.computers.total}대 중 ${analytics.computers.included}대를 더했어요.`, `Included ${analytics.computers.included} of ${analytics.computers.total} computers.`))}
+          {analytics.computers.missing.length > 0 && " " + t(msg(`빠진 컴퓨터: ${analytics.computers.missing.join(", ")}`, `Not included: ${analytics.computers.missing.join(", ")}`))}
+          {analytics.computers.timezones.length > 1 && " " + t(msg(`날짜는 컴퓨터마다 현지 시간으로 나눴어요: ${analytics.computers.timezones.join(", ")}`, `Dates use each computer’s local time: ${analytics.computers.timezones.join(", ")}`))}
+        </p>}
         {analyticsError ? (
           <div
             role="alert"

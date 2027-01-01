@@ -245,9 +245,10 @@ async fn turn_status(channel: u64, seed: &[(&str, &str, Option<&str>, i64)]) -> 
         seed_session(&pool, key, status, *thread, *age).await;
     }
     let state = pg_route_state(pool.clone(), None);
-    let (status, Json(body)) = super::agent_turn(State(state), Path("turn-agent".into()))
-        .await
-        .unwrap();
+    let (status, Json(body)) =
+        super::agent_turn(State(state), Path("turn-agent".into()), Default::default())
+            .await
+            .unwrap();
     pool.close().await;
     pg_db.drop().await;
     assert_eq!(status, StatusCode::OK);
@@ -356,7 +357,7 @@ async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
     let state = pg_route_state(pool.clone(), None);
     let read = || {
         await_within(
-            super::agent_turn(State(state.clone()), Path(agent.into())),
+            super::agent_turn(State(state.clone()), Path(agent.into()), Default::default()),
             WAIT_CAP,
         )
     };
