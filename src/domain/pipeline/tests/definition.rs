@@ -231,3 +231,74 @@ fn a_stage_takes_its_own_candidates_over_the_role() {
         }
     }
 }
+
+#[test]
+fn a_splitting_definition_lets_the_split_item_pass_over_every_later_stage() {
+    let found = |change: &dyn Fn(&mut Value)| {
+        let mut source = yaml(FLOWS[0].2);
+        change(&mut source);
+        let found = refusals(&source, "agentdesk").into_iter();
+        found.map(|by| (by.at, by.detail)).collect::<Vec<_>>()
+    };
+    assert_eq!(found(&|_| ()), []);
+    let once =
+        "items는 일감을 나누는 단계 하나에서만 데이터로 내고, 그 단계에 optional을 켜 주세요.";
+    let design = || ("stages.design.outputs".to_owned(), once.to_owned());
+    let required = |by: &mut Value| {
+        for stage in &mut by["stages"].as_array_mut().unwrap()[..2] {
+            stage.as_object_mut().unwrap().remove("level");
+        }
+        by["stages"][0]["optional"] = json!(false);
+    };
+    assert_eq!(found(&required), [design()]);
+    let as_file = |by: &mut Value| by["stages"][0]["outputs"]["items"] = json!("file");
+    assert_eq!(found(&as_file), [design()]);
+    let twice = |by: &mut Value| by["stages"][2]["outputs"]["items"] = json!("data");
+    assert_eq!(found(&twice).len(), 2);
+    for (index, id, name) in [
+        (2, "implement", "구현·수리"),
+        (6, "land", "착지 PR"),
+        (9, "merge", "머지"),
+        (10, "deploy", "배포"),
+    ] {
+        let required = |by: &mut Value| {
+            assert_eq!(by["stages"][index]["id"], id);
+            by["stages"][index]["optional"] = json!(false);
+        };
+        let rule = format!("나눈 일감은 {name} 단계를 건너뛰어야 하니 optional을 켜 주세요.");
+        assert_eq!(found(&required), [(format!("stages.{id}.optional"), rule)]);
+    }
+}
+
+#[test]
+fn a_definition_without_items_runs_exactly_as_before() {
+    let plain = |by: &mut Value| {
+        let stages = by["stages"].as_array_mut().unwrap();
+        stages[0]["outputs"]
+            .as_object_mut()
+            .unwrap()
+            .remove("items");
+        for stage in &mut stages[1..] {
+            stage.as_object_mut().unwrap().remove("optional");
+        }
+    };
+    let mut source = yaml(FLOWS[0].2);
+    plain(&mut source);
+    assert_eq!(problems(&source, "agentdesk"), []);
+    let definition = Definition::parse(&source).unwrap();
+    assert!(definition.splitter().is_none() && definition.before_split.is_empty());
+    let mut flow = Flow::new("code", 0);
+    flow.case.definition = definition;
+    let split = json!({"split": ["child"]});
+    flow.case.runs.push(Run {
+        stage_id: "design".into(),
+        outcome: Some(Outcome::Passed),
+        state: State::Settled,
+        evidence: split,
+        ..Run::default()
+    });
+    assert!(flow.case.split().is_none() && flow.case.to_split().is_none());
+    let stages = flow.case.definition.stages.iter();
+    let skipped = stages.filter(|stage| flow.case.skipped(stage));
+    assert!(skipped.map(|stage| &*stage.id).eq([""; 0]));
+}
