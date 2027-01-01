@@ -22,6 +22,7 @@ use crate::domain::pipeline::{
     Executor, Kind, Outcome, Run, Stage, State, TOOL_CALLED_AT, TOOL_INTENT,
 };
 use crate::runtime_layout::remove_file_if_present;
+use crate::services::cluster::{machine_resources::strained, node_registry::list_worker_nodes};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
 use crate::utils::format::safe_suffix;
 
@@ -117,6 +118,14 @@ fn left_answer(path: &Path, run: &Run) -> Option<Result<Answer, String>> {
 pub(super) fn pause_restricted(run: &Run, workspace: Option<&WorkspaceConfig>) -> bool {
     let safe = |tool: &str| workspace.is_some_and(|by| by.pause_safe_tools.contains(tool));
     run.executor.tool().is_some_and(|tool| !safe(tool))
+}
+
+pub async fn node_strained(pool: &PgPool, config: &Config, node: &str) -> Result<bool> {
+    let nodes = list_worker_nodes(pool, config.cluster.lease_ttl_secs)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let matching = |worker: &&Value| worker["instance_id"] == node && worker["status"] == "online";
+    Ok(nodes.iter().find(matching).is_some_and(strained))
 }
 
 impl Runner {

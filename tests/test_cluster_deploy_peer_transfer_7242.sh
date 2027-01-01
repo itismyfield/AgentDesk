@@ -669,7 +669,7 @@ PY
 )
 
 run_entry_case() (
-    local scenario=$1 rc=0 expected_rc=1 reason='cpu-idle' expected_builds=0
+    local scenario=$1 rc=0 expected_rc=1 reason='mem-free' expected_builds=0
     local release="$WORK/leader" repo="$WORK/repo" entry=scripts/entry.sh
     local stdout="$WORK/$scenario.log" helper
     local -a args=()
@@ -762,7 +762,7 @@ run_entry_case() (
             reason='Building release binary'
             ;;
         low-headroom-install|low-headroom-dashboard|low-headroom-fallback)
-            export FAKE_FREE=24
+            export FAKE_FREE=14 ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS=1
             reason='mem-free'
             printf 'fixture-builder\n' >"$builder_file"
             export AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_TARGET_SHA="$EXPECTED_SHA"
@@ -778,14 +778,14 @@ run_entry_case() (
             expected_rc=0
             reason='verified; using signed release binary'
             if [ "$scenario" = low-headroom-dashboard ]; then
-                export FAKE_IDLE=29
+                export FAKE_IDLE=9
                 rm -f "$release/dashboard/dist/.build-commit"
             elif [ "$scenario" = low-headroom-fallback ]; then
                 expected_rc=1
                 reason='mem-free'
             fi
             ;;
-        low-headroom-source) export FAKE_IDLE=29 ;;
+        low-headroom-source) export FAKE_FREE=14 ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS=1 ;;
         peer-leg-no-artifact)
             export AGENTDESK_DEPLOY_PEER_INVOCATION=1
             reason='DEPLOY_FAILED_PEER: no signed binary received'
