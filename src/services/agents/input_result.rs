@@ -126,7 +126,7 @@ pub(super) fn observed_request_stage(
     use super::delegation::RequestStage;
     match result {
         Some(InputResult::Accepted { .. } | InputResult::Running { .. }) => {
-            Some(RequestStage::Queued)
+            Some(RequestStage::Posted)
         }
         Some(InputResult::Terminal(receipt))
             if receipt.terminal_outcome == TerminalOutcome::Completed.as_str() =>

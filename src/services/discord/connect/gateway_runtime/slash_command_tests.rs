@@ -2872,3 +2872,131 @@ fn split_gateway_receiver_completes_remote_provider_switch_pg() {
         assert_eq!(selected, Some((Claude, None)));
     });
 }
+
+#[test]
+fn auto_cross_provider_first_input_leaves_screen_pg() {
+    use crate::config::session_hosts::screen_test_support::Screen;
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::chat::queue::waiting_inputs::list_waiting_inputs;
+    use crate::services::chat::runtime_store::channel_prefs::{
+        change_surface, restore_direct_mode,
+    };
+    use crate::services::session_host::surface_policy::mode;
+    use crate::services::session_host::terminal_choice::Mode;
+    use crate::services::tui_o::cutover::{intake_route, test_override, with_boot_channels};
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    use ProviderKind::{Antigravity, Claude, Codex};
+
+    use crate::db::agents::{self, AutoPlan, ChannelAssignment, ConversationRoute};
+    use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+
+    for target in [Codex, Antigravity] {
+        isolated(async {
+            let id = COMMAND_CHANNEL;
+            let channel = ChannelId::new(id);
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let (data, registry) = receiver_with_codex(&pool).await;
+            let _ = data.shared.http.cached_bot_token.set(data.token.clone());
+            registry
+                .register("claude".into(), data.shared.clone())
+                .await;
+            let receiver = crate::services::tui_o::ownership::gate("claude");
+            receiver.acquired();
+            let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+            let _boot = test_override::force_channels(&[(id, ClaudeTui)]);
+            let _screen = Screen::both(id);
+            agents::set_auto_channel_mode(&pool, id, id, true)
+                .await
+                .unwrap();
+            change_surface(&pool, id, |saved| saved.mode = Some(Mode::Tui))
+                .await
+                .unwrap();
+            restore_direct_mode(&pool, id).await.unwrap();
+            assert_eq!(mode(&Claude, id), Ok(Mode::Tui));
+            let AutoPlan::Pick(pick) =
+                agents::prepare_auto_channel(&pool, id, id, &Claude, Some(1))
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected a new conversation")
+            };
+            let choice = ChannelAssignment {
+                provider: target.clone(),
+                model: "gpt-5".into(),
+                effort: "medium".into(),
+                reason: "selected:중".into(),
+            };
+            assert_eq!(
+                pick.finish(&pool, choice.clone()).await.unwrap(),
+                ConversationRoute::Assigned(choice)
+            );
+            let name = target.as_str();
+            let gate =
+                with_boot_channels(|boot| intake_route::relay_gate(boot?, name, id)).unwrap();
+            gate.acquired();
+            if target == Antigravity {
+                assert!(data.complete_channel_switch(channel).await.is_err());
+                for message in [id + 1, id + 2] {
+                    let selected = data
+                        .selected(channel, channel, false, Some(message))
+                        .await
+                        .unwrap();
+                    let source = selected.as_ref().unwrap_or(&data);
+                    assert_eq!(source.provider, Claude);
+                    assert!(!source.shared.ready_for_input(channel, false).await);
+                    let input =
+                        crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+                            queue_item(id, message, 7, 1, "waiting"),
+                            std::time::SystemTime::now(),
+                            std::time::Instant::now(),
+                        );
+                    let saved = crate::services::chat::mailbox_enqueue_intervention(
+                        &source.shared,
+                        &source.provider,
+                        channel,
+                        input,
+                    )
+                    .await;
+                    assert!(saved.enqueued && saved.persistence_error.is_none());
+                }
+                let runtime =
+                    command_runtime_with_registry(pool.clone(), &registry, target.clone());
+                runtime.settings.write().await.owner_user_id = Some(7);
+                registry.register_standby(name.into(), runtime).await;
+            }
+            assert!(data.complete_channel_switch(channel).await.unwrap());
+            let first = intake_route::route(name, id);
+            if target == Antigravity {
+                let next = data
+                    .selected(channel, channel, false, Some(id + 3))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(next.provider, target);
+                let moved = list_waiting_inputs(&next.shared.mailbox(channel))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    moved.iter().rev().map(|m| m.message_id).collect::<Vec<_>>(),
+                    [id + 1, id + 2]
+                );
+                assert!(
+                    list_waiting_inputs(&data.shared.mailbox(channel))
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+            restore_direct_mode(&pool, id).await.unwrap();
+            let route = intake_route::route(name, id);
+            gate.close();
+            receiver.close();
+            set_owner_wake_for_tests(channel, previous);
+            pool.close().await;
+            db.drop().await;
+            assert_eq!(first, intake_route::IntakeRoute::Gateway);
+            assert_eq!(route, intake_route::IntakeRoute::Gateway);
+        });
+    }
+}

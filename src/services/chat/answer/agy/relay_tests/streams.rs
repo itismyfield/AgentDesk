@@ -3124,3 +3124,5 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
 }
 
 mod refusal_tests;
+
+mod auto_tests;

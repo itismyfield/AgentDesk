@@ -310,6 +310,7 @@ mod command {
                         provider: Some(provider.as_str().into()),
                         reason: command.into(),
                         discord_actor: Some(actor.to_string().parse()?),
+                        cancel: None,
                         idle_family: None,
                     };
                     let refused = |reason: &str| {

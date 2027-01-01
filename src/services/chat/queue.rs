@@ -167,6 +167,7 @@ pub async fn cancel_queued_with_audit(
             None => None,
         };
         let selected = match target {
+            QueuedCancelTarget::Unchanged(..) => None,
             QueuedCancelTarget::FirstMatch(id) | QueuedCancelTarget::SingleSelection(id) => {
                 Some(id.get())
             }

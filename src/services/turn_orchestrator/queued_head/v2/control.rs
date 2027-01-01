@@ -21,7 +21,14 @@ pub(in crate::services::turn_orchestrator) fn route(
     };
     match msg {
         M::CancelQueuedPrimaryMessage { target, reply, .. } => {
-            let _ = reply.send(cancel(owner, target));
+            let result = if matches!(target, QueuedCancelTarget::Unchanged(..))
+                && state.cancel_token.is_some()
+            {
+                CancelQueuedMessageResult::default()
+            } else {
+                cancel(owner, target)
+            };
+            let _ = reply.send(result);
         }
         M::RestartDrain { reply, .. } => {
             let _ = reply.send(RestartDrainResult {
@@ -88,6 +95,14 @@ pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQue
     let (message_id, reject_ambiguous) = match target {
         QueuedCancelTarget::FirstMatch(id) => (id, false),
         QueuedCancelTarget::SingleSelection(id) => (id, true),
+        QueuedCancelTarget::Unchanged(id, expected) => {
+            if !owner.routed_items().is_ok_and(|(snapshot, _)| {
+                blake3::hash(snapshot.as_bytes()).as_bytes() == &expected
+            }) {
+                return CancelQueuedMessageResult::default();
+            }
+            (id, true)
+        }
         QueuedCancelTarget::Origin(origin) => match owner.message_of(&origin, attempted(owner)) {
             Some(id) => (MessageId::new(id), true),
             None => return CancelQueuedMessageResult::default(),
