@@ -550,7 +550,7 @@ impl Worker {
                 .filter(|channel| **channel == self.channel)
                 .count()
                 == 1
-            && let Some(screen) = self.claude_screen(w).await
+            && let Some(screen) = self.terminal_screen(w).await
             && let Some(card) = &mut self.posting
         {
             card.ends_at = automatic_end(&screen, Utc::now());
@@ -747,10 +747,7 @@ impl Worker {
         Ok(prompt)
     }
 
-    async fn claude_screen(&self, window: &ChoiceWindow) -> Option<String> {
-        if self.provider != ProviderKind::Claude || window.location.is_none() {
-            return None;
-        }
+    async fn terminal_screen(&self, window: &ChoiceWindow) -> Option<String> {
         let channel = self.channel.into();
         let run = admitted_execution(&self.shared, &self.provider, channel, Some(window)).await?;
         if run.execution_nonce != window.nonce {
@@ -999,7 +996,7 @@ impl Worker {
             State::Clicked
                 if row.card.ends_at.is_some_and(|end| Utc::now() >= end)
                     && self
-                        .claude_screen(window)
+                        .terminal_screen(window)
                         .await
                         .is_some_and(|screen| !screen.contains(CLAUDE_ASKS)) =>
             {
