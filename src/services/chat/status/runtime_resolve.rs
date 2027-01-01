@@ -458,23 +458,30 @@ mod direct_channel_candidate_tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn worker_outside_its_own_list_answers_only_the_shared_ai_pg() {
+    async fn every_receiving_side_gives_one_answer_for_a_parent_and_ai_pg() {
         use crate::db::agents::{channel_ai, finish_switch};
         use crate::domain::provider::ProviderKind::{self, Antigravity, Claude, Codex};
         use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
         use crate::services::chat::outbound::{bot_http, registry::new_registry};
+        use crate::services::chat::session_runtime::remember_thread_parent_for_tests;
+        use crate::services::chat::settings::channel_runtime_for_binding;
         use crate::services::chat::terminal::relay_e2e::discord_mock;
         use crate::services::chat::test_fixtures::serenity_context;
         use std::sync::Arc;
-        const PARENT: u64 = 11_360_101;
-        const UNRECORDED: u64 = 11_360_109;
+        const ON_CLAUDE: u64 = 11_360_100;
+        const ON_CODEX: u64 = 11_360_200;
+        const ON_AGY: u64 = 11_360_300;
+        const LEAVING_CLAUDE: u64 = 11_360_400;
+        const NEVER_CHOSEN: u64 = 11_360_500;
         const ELSEWHERE: u64 = 11_360_900;
         let mut config = crate::config::Config::default();
-        config.agents = serde_yaml::from_str(&format!(
-            "- {{id: moved, name: Moved, provider: claude, channels: {{claude: {{id: '{PARENT}'}}}}}}"
-        ))
-        .unwrap();
-        config.discord.channel_ai_switch = vec!["moved".into()];
+        for parent in [ON_CLAUDE, ON_CODEX, ON_AGY, LEAVING_CLAUDE, NEVER_CHOSEN] {
+            let agent = format!(
+                "{{id: a{parent}, name: Moved, provider: claude, channels: {{claude: {{id: '{parent}'}}}}}}"
+            );
+            config.agents.push(serde_yaml::from_str(&agent).unwrap());
+            config.discord.channel_ai_switch.push(format!("a{parent}"));
+        }
         let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let _live = crate::config_live_reload::test_live_guard(lock);
         let root = tempfile::tempdir().unwrap();
@@ -490,26 +497,41 @@ mod direct_channel_candidate_tests {
             .unwrap();
         let (proxy, gateway, server) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
-        let threads = [
-            (Claude, PARENT + 1),
-            (Codex, PARENT + 2),
-            (Antigravity, PARENT + 3),
-        ];
-        let mut before = Claude;
-        for (ai, thread) in &threads {
-            if *ai != before {
-                channel_ai(&pool, PARENT, PARENT, &before, Some(ai))
-                    .await
-                    .unwrap();
-                finish_switch(&pool, PARENT, &before, ai).await.unwrap();
+        let select = async |channel: u64, from: &ProviderKind, to: &ProviderKind| {
+            channel_ai(&pool, channel, channel, from, Some(to))
+                .await
+                .unwrap();
+        };
+        for (parent, steps) in [
+            (ON_CLAUDE, &[][..]),
+            (ON_CODEX, &[Codex][..]),
+            (ON_AGY, &[Codex, Antigravity][..]),
+        ] {
+            let mut before = Claude;
+            channel_ai(&pool, parent, parent, &Claude, None)
+                .await
+                .unwrap();
+            for ai in steps {
+                select(parent, &before, ai).await;
+                finish_switch(&pool, parent, &before, ai).await.unwrap();
                 before = ai.clone();
             }
-            let saved = channel_ai(&pool, *thread, PARENT, &Claude, None).await;
-            assert_eq!(saved.unwrap(), *ai);
+            let saved = channel_ai(&pool, parent + 1, parent, &Claude, None).await;
+            assert_eq!(saved.unwrap(), before);
+        }
+        select(LEAVING_CLAUDE, &Claude, &Antigravity).await;
+        for (parent, thread) in [
+            (ON_CLAUDE, ON_CLAUDE + 1),
+            (ON_CODEX, ON_CODEX + 1),
+            (ON_AGY, ON_AGY + 1),
+            (ON_AGY, ON_AGY + 2),
+            (NEVER_CHOSEN, NEVER_CHOSEN + 2),
+        ] {
+            remember_thread_parent_for_tests(ChannelId::new(thread), ChannelId::new(parent));
         }
 
-        let resolve = async |provider: &ProviderKind,
-                             channel: u64,
+        let answers = async |provider: &ProviderKind,
+                             (parent, channel): (u64, u64),
                              online: bool,
                              workers: &[(u64, Option<&str>)]| {
             let registry = Arc::new(new_registry());
@@ -535,56 +557,81 @@ mod direct_channel_candidate_tests {
                     .await;
                 built.push(worker);
             }
-            super::resolve_intake_worker_runtime(&built[0], ChannelId::new(channel))
-                .await
-                .map(|runtime| {
-                    built
-                        .iter()
-                        .position(|worker| Arc::ptr_eq(worker, &runtime.shared))
-                        .unwrap()
-                })
-        };
-        let refused = |provider: &ProviderKind, channel: u64| {
-            Err(super::runtime_error(format!(
-                "could not resolve a unique runtime for provider {} on channel {channel}",
-                provider.as_str()
-            )))
-        };
-        let restricted: &[(u64, Option<&str>)] = &[(ELSEWHERE, None)];
-        let mut results = Vec::new();
-        for provider in [Claude, Codex, Antigravity] {
-            for (ai, thread) in &threads {
-                let expected = if provider == *ai {
-                    Ok(0)
-                } else {
-                    refused(&provider, *thread)
-                };
-                let found = resolve(&provider, *thread, false, restricted).await;
-                results.push((format!("{provider:?} for {ai:?}"), found, expected));
+            let channel = ChannelId::new(channel);
+            let taken = super::resolve_intake_worker_runtime(&built[0], channel).await;
+            if let Err(reason) = &taken {
+                let provider = provider.as_str();
+                assert!(
+                    reason.contains(&format!("for provider {provider} on channel {channel}"))
+                        || reason.contains("multiple runtimes"),
+                    "{reason}"
+                );
             }
-            let (_, thread) = threads.iter().find(|(ai, _)| *ai == provider).unwrap();
-            let online = resolve(&provider, *thread, true, restricted).await;
-            results.push((format!("{provider:?} online"), online, Ok(0)));
-            let unrecorded = resolve(&provider, UNRECORDED, false, restricted).await;
-            let expected = refused(&provider, UNRECORDED);
-            results.push((format!("{provider:?} unrecorded"), unrecorded, expected));
-            let workers = [(ELSEWHERE, Some("other"))];
-            let other_agent = resolve(&provider, *thread, false, &workers).await;
-            let expected = refused(&provider, *thread);
-            results.push((format!("{provider:?} other agent"), other_agent, expected));
-            let workers = [(ELSEWHERE, None), (ELSEWHERE, None)];
-            let ambiguous = resolve(&provider, *thread, false, &workers).await;
-            let expected = refused(&provider, *thread);
-            results.push((format!("{provider:?} two bots"), ambiguous, expected));
-            let workers = [(ELSEWHERE, None), (PARENT, None)];
-            let listed = resolve(&provider, *thread, false, &workers).await;
-            results.push((format!("{provider:?} listed bot"), listed, Ok(1)));
+            let passed = built[0].channel_runtime(channel, provider).await;
+            let parent = ChannelId::new(parent);
+            let bound =
+                channel_runtime_for_binding(&registry, parent, None, false, Some(provider)).await;
+            [
+                taken.ok().map(|found| found.shared),
+                passed.ok().map(|found| found.shared),
+                bound.ok().map(|found| found.shared),
+            ]
+            .map(|found| {
+                let found = found?;
+                built.iter().position(|worker| Arc::ptr_eq(worker, &found))
+            })
+        };
+        let outside: &[(u64, Option<&str>)] = &[(ELSEWHERE, None)];
+        let mut wrong = Vec::new();
+        let mut check = |case: String, found: [Option<usize>; 3], expected: Option<usize>| {
+            if found != [expected; 3] {
+                wrong.push((case, found, expected));
+            }
+        };
+        for provider in [Claude, Codex, Antigravity] {
+            for (place, chosen) in [
+                ((ON_CLAUDE, ON_CLAUDE + 1), &[Claude][..]),
+                ((ON_CODEX, ON_CODEX + 1), &[Codex][..]),
+                ((ON_AGY, ON_AGY + 1), &[Antigravity][..]),
+                ((ON_AGY, ON_AGY + 2), &[Antigravity][..]),
+                ((LEAVING_CLAUDE, LEAVING_CLAUDE), &[Antigravity, Claude][..]),
+            ] {
+                let owner = chosen.contains(&provider).then_some(0);
+                let (parent, channel) = place;
+                for online in [false, true] {
+                    let case = format!("{provider:?} {channel} online={online}");
+                    let found = answers(&provider, place, online, outside).await;
+                    check(format!("{case} outside"), found, owner);
+                    let other = [(ELSEWHERE, Some("other"))];
+                    let found = answers(&provider, place, online, &other).await;
+                    check(format!("{case} other agent"), found, None);
+                }
+                let case = format!("{provider:?} {channel}");
+                let found = answers(&provider, place, false, &[(parent, None)]).await;
+                check(format!("{case} listed"), found, Some(0));
+                let two = [(ELSEWHERE, None), (parent, None)];
+                let found = answers(&provider, place, false, &two).await;
+                check(format!("{case} one of two listed"), found, Some(1));
+                let two = [(ELSEWHERE, None), (ELSEWHERE, None)];
+                let found = answers(&provider, place, false, &two).await;
+                check(format!("{case} two outside"), found, None);
+                let two = [(parent, None), (parent, None)];
+                let found = answers(&provider, place, false, &two).await;
+                check(format!("{case} two listed"), found, None);
+            }
+            for place in [
+                (NEVER_CHOSEN, NEVER_CHOSEN),
+                (NEVER_CHOSEN, NEVER_CHOSEN + 2),
+                (ELSEWHERE + 1, ELSEWHERE + 1),
+            ] {
+                let found = answers(&provider, place, false, outside).await;
+                check(format!("{provider:?} {} unchosen", place.1), found, None);
+            }
         }
         pool.close().await;
         db.drop().await;
         server.abort();
-        results.retain(|(_, found, expected)| found != expected);
-        assert!(results.is_empty(), "{results:#?}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[tokio::test]
