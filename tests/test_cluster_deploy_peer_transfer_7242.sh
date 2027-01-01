@@ -19,13 +19,13 @@ extract_function() {
         printing { print }
         printing && /^}$/ { exit }
     ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_lock.sh" "${DEPLOY_SH%/*}/lib/deploy_source.sh" \
-        "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh"
+        "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh" "${DEPLOY_SH%/*}/lib/deploy_assets.sh"
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for fn in _peer_binary_platform _peer_binary_platform_difference _peer_binary_signature _verify_peer_binary \
     _select_release_source _select_runner_binary _build_release_locally _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
     _deploy_peer_env_prelude _deploy_builder_host _deploy_to_one_peer _spawn_detached_helper \
-    _emit_terminal_deploy_marker _check_release_signing_identifier; do
+    _emit_terminal_deploy_marker _check_release_signing_identifier _ship_release_dsym; do
     body="$(extract_function "$fn")"
     [ -z "$body" ] || eval "$body"
     printf '%s\n' "$body" >>"$WORK/functions.sh"
@@ -117,6 +117,12 @@ elif args[:3] == ["run", "download", "7"] and arg("--name") == "deploy-aarch64-a
     subprocess.run([sys.executable, str(work / "repo/scripts/release_source.py"), "seal", image, source, target], check=True)
     (dst / "release-source.json").write_text(json.dumps(dict(repo_head=sha, repo_dirty="false",
         build_profile="release-fast" if mode == "wrong-profile" else "release")))
+    symbols = dst / "agentdesk.dSYM"
+    if mode != "no-symbols":
+        symbols.mkdir()
+        (symbols / "Info.plist").write_text("runner-symbols")
+    if mode == "linked-symbols":
+        (symbols / "outside").symlink_to(work)
     if mode == "tampered":
         with image.open("a") as f:
             print("exit 0", file=f)
@@ -434,7 +440,7 @@ if [ "$1" = leader-live ]; then
     . "$WORK/leader-promote-block"
 fi
 echo leader-ready >>"$TRACE"
-if [[ "$1" == runner-* ]]; then exit 0; fi
+if [[ "$1" == runner-* ]]; then REL_BINARY="$ADK_REL/bin/agentdesk"; _ship_release_dsym; exit 0; fi
 _deploy_to_one_peer peer
 DRIVER
 
@@ -850,6 +856,8 @@ run_runner_case() (
     export RUNNER_FIXTURE=${1#runner-}
     unset AGENTDESK_DEPLOY_BINARY AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR
     : >"$TRACE"
+    mkdir -p "$WORK/leader/bin/agentdesk.dSYM"
+    echo old-symbols >"$WORK/leader/bin/agentdesk.dSYM/Info.plist"
     bash "$WORK/leader-driver.sh" "$1" >"$WORK/$1.log" 2>&1 || { cat "$WORK/$1.log"; fail "$1"; }
     grep -qx leader-sign "$TRACE" || fail "$1 did not stage for signing"
     if [ "$RUNNER_FIXTURE" = valid ]; then
@@ -857,6 +865,7 @@ run_runner_case() (
         ! grep -qx leader-build "$TRACE" || fail "$1 built locally"
         grep -q runner-probe "$WORK/leader/bin/staged" || fail "$1 did not stage the verified runner image"
         [ "$(python3 "$ROOT/scripts/release_source.py" inspect "$WORK/leader/bin/staged.source.json" "$WORK/leader/bin/staged")" = "$EXPECTED_SHA aarch64-apple-darwin" ] || fail "$1 lost source proof"
+        grep -qx runner-symbols "$WORK/leader/bin/agentdesk.dSYM/Info.plist" || fail "$1 kept older debug symbols"
     else
         grep -qx leader-build "$TRACE" || fail "$1 did not fall back"
         case "$RUNNER_FIXTURE" in
@@ -882,7 +891,7 @@ if [ "$#" -gt 0 ]; then
     run_scenario "$1"
 else
     count=0
-    for scenario in runner-valid runner-wrong-commit runner-wrong-target runner-wrong-profile runner-tampered runner-linked runner-bad-info runner-pending runner-none runner-failed runner-pr runner-branch runner-head runner-ordinary runner-download-failed success dashboard-hash dashboard-missing codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target \
+    for scenario in runner-valid runner-wrong-commit runner-wrong-target runner-wrong-profile runner-tampered runner-linked runner-no-symbols runner-linked-symbols runner-bad-info runner-pending runner-none runner-failed runner-pr runner-branch runner-head runner-ordinary runner-download-failed success dashboard-hash dashboard-missing codesign-verbosity hash arch transfer stages size signature execute runtime toolchain os format source profile signature-meta optimized-hash concurrency detach leader-staged leader-live witness-mismatch unavailable launch-fail peer-platform head-target \
         cluster-default cluster-disabled cluster-no-file cluster-empty-file \
         builder-unconfigured builder-mismatch builder-override \
         external-with-peers external-explicit-cluster detached-root-mismatch detached-root-match detached-root-override \
