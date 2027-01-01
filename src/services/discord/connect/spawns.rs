@@ -2,7 +2,7 @@ use super::*;
 use crate::services::chat::catch_up::catch_up_missed_messages;
 use crate::services::chat::mailbox_ops::mailbox_restart_drain_all;
 
-use super::deferred_restart::{
+use crate::services::chat::recovery::boot::deferred_restart::{
     commit_deferred_restart_sentinel, finish_deferred_restart,
     identity_safe_dispose_restart_marker, prepare_deferred_restart,
     release_deferred_restart_ownership, restart_commit_is_proven, restart_request_is_superseded,
@@ -152,7 +152,9 @@ pub fn run_bot_spawn_deferred_restart_poller(
 
                     loop {
                         tokio::time::sleep(DEFERRED_RESTART_POLL_INTERVAL).await;
-                        if super::commit_latch::committed_nonce().as_deref() == Some(nonce.as_str())
+                        if crate::services::chat::recovery::boot::commit_latch::committed_nonce()
+                            .as_deref()
+                            == Some(nonce.as_str())
                         {
                             cancellation_guard.disarm();
                             break;

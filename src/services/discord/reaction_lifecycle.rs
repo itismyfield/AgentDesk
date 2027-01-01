@@ -293,8 +293,8 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn intake_start_retries_the_verified_discord_thread_parent() {
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests;
         use crate::services::chat::{
-            make_shared_data_for_tests,
             marks::{TurnViewIdentity, TurnViewOwner, TurnViewTarget},
             test_fixtures::discord_http::MockDiscord,
         };

@@ -1,4 +1,4 @@
-use super::super::*;
+use crate::services::chat::*;
 
 pub fn restored_model_overrides(bot_settings: &DiscordBotSettings) -> Vec<(ChannelId, String)> {
     bot_settings

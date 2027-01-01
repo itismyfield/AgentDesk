@@ -5,15 +5,11 @@ use poise::serenity_prelude as serenity;
 use super::{status, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
-#[path = "../chat/recovery/boot/sigterm.rs"]
-pub mod boot_sigterm;
-#[path = "../chat/recovery/boot/commit_latch.rs"]
-pub mod commit_latch;
-pub(super) use commit_latch::{committed_nonce, latch_commit};
 #[path = "answer_host.rs"]
 pub mod answer_host;
-#[path = "../chat/recovery/boot/deferred_restart.rs"]
-pub mod deferred_restart;
+#[cfg(all(test, unix))]
+#[path = "connect/boot_native_tests.rs"]
+mod boot_native_tests;
 #[path = "connect/gateway_handback_breaker.rs"]
 mod gateway_handback_breaker;
 #[cfg(test)]
@@ -28,46 +24,13 @@ mod gateway_lease_recovery;
 mod gateway_lease_recovery_tests;
 #[path = "connect/gateway_runtime.rs"]
 mod gateway_runtime;
-#[path = "../chat/recovery/boot/instance.rs"]
-pub mod instance;
-#[path = "../chat/input/boot.rs"]
-mod intake;
-#[path = "../chat/input/delivery_sweep.rs"]
-pub mod intake_delivery_sweep;
-#[path = "../chat/input/boot_native.rs"]
-pub mod native_input;
-#[path = "../chat/recovery/boot/orphans.rs"]
-pub mod orphan_recovery;
-#[path = "../chat/recovery/boot/owner_cleanup.rs"]
-pub mod owner_cleanup;
-#[path = "../chat/recovery/boot/owner_execution.rs"]
-pub mod owner_execution;
-#[path = "../chat/recovery/boot/queued.rs"]
-mod queued_recovery;
-#[path = "../chat/recovery/boot/queued_held.rs"]
-pub mod queued_recovery_held;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use queued_recovery::restore_queued_work;
-
-pub(in crate::services::chat) use queued_recovery::{
-    complete_active_reconcile, register_candidates,
-};
 
 #[path = "connect/recovery_flush.rs"]
 mod recovery_flush;
-#[path = "../chat/recovery/boot/restored_state.rs"]
-pub mod restored_state;
-#[path = "../chat/recovery/boot/session_gc.rs"]
-pub mod session_gc;
-#[path = "../chat/recovery/boot/shared_data.rs"]
-mod shared_data;
 #[path = "connect/shutdown.rs"]
 mod shutdown;
 #[path = "connect/spawns.rs"]
 pub mod spawns;
-#[path = "../chat/recovery/boot/startup_doctor.rs"]
-mod startup_doctor;
 
 use self::framework_setup::run_bot_framework_setup;
 pub use self::gateway_handback_breaker::GatewayHandbackBreaker;
@@ -76,14 +39,16 @@ use self::gateway_lease::{
 };
 use self::gateway_lease_recovery::spawn_standby_gateway_retry;
 use self::gateway_runtime::run_bot_start_gateway_runtime;
-use self::intake::run_bot_maybe_spawn_intake_worker;
-pub(in crate::services::chat) use self::restored_state::{
-    restore_model_overrides, restored_model_overrides,
-};
-use self::shared_data::{ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data};
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
+use super::input::{boot::run_bot_maybe_spawn_intake_worker, boot_native};
+use super::recovery::boot::shared_data::{
+    ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data,
+};
 #[allow(unused_imports)]
-use self::{orphan_recovery::*, restored_state::*, session_gc::*, startup_doctor::*};
+use super::recovery::boot::{
+    orphans::*, owner_execution, queued, restored_state::*, session_gc::*, sigterm,
+    startup_doctor::*,
+};
 
 #[path = "connect/framework_setup"]
 mod framework_setup {
@@ -137,7 +102,7 @@ mod framework_setup {
         super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);
 
         super::spawns::run_bot_spawn_stale_session_gc(shared.clone());
-        super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared.clone());
+        crate::services::chat::input::delivery_sweep::spawn_intake_delivery_sweep(shared.clone());
 
         Ok(Data {
             shared,
@@ -146,8 +111,6 @@ mod framework_setup {
         })
     }
 }
-
-pub use self::startup_doctor::ReconcileBarrier;
 
 pub struct GatewayLeaseTask {
     pub join: tokio::task::JoinHandle<()>,
@@ -353,7 +316,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     if !reconcile
         .native_boot(
             &shared,
-            native_input::prepare_native_boot(&shared, &provider),
+            boot_native::prepare_native_boot(&shared, &provider),
         )
         .await
     {
@@ -380,7 +343,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
         run_bot_spawn_sigterm_handler(&shared, provider.clone());
         answer_host::spawn_execution(&shared, &provider, Some(tui_o));
         spawns::run_bot_spawn_recorded_recovery(&shared).await;
-        queued_recovery::restore_worker_queues(&shared, &provider).await;
+        queued::restore_worker_queues(&shared, &provider).await;
         run_bot_maybe_spawn_intake_worker(&shared, &provider);
         reconcile.arrive(Some(&provider)).await;
         return;
@@ -479,7 +442,7 @@ pub(in crate::services::chat) async fn register_standby_and_settle_reconcile(
         .register_standby(provider.as_str().to_string(), shared.clone())
         .await;
     start_runtime();
-    queued_recovery::restore_standby_queues(shared, provider).await;
+    queued::restore_standby_queues(shared, provider).await;
     mark_reconcile_complete(shared);
 }
 
@@ -492,7 +455,7 @@ mod bootstrap_tests {
     pub(super) async fn standby_registration_settles_the_reconcile_obligation() {
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         shared
             .restart
             .reconcile_done

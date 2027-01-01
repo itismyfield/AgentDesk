@@ -243,7 +243,9 @@ fn codex_takeover_holds_the_gateway_fence_through_its_write_and_its_adoption_loc
 async fn gateway_takeover() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let local = crate::services::cluster::node_registry::SELF_INSTANCE_ID.get();
     let local = local.map_or("takeover-local", String::as_str);
     let log = Log::new(64_700_501);
@@ -450,7 +452,9 @@ async fn busy_takeover() {
     use crate::services::tui_o::writer::host;
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let channel = 64_700_511;
     let reply = "the new turn's answer";
     let rest = Rest::start(channel, reply).await;

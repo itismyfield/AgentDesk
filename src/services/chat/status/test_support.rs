@@ -323,7 +323,7 @@ pub mod observation {
             use crate::services::turn_orchestrator::test_support::queue_item;
             use crate::test_support::wait::{WAIT_CAP, await_within};
             let registry = chat::outbound::registry::new_registry();
-            let mut shared = chat::make_shared_data_for_tests();
+            let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
             let provider = ProviderKind::Antigravity;
             Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
             registry

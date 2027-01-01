@@ -1176,11 +1176,12 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
                 assert_eq!(saved["post"], "posted");
                 assert_eq!(saved["message_id"], 900001);
                 let registry = crate::services::chat::outbound::registry::new_registry();
-                let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(
-                    pool.clone(),
-                ));
+                let shared =
+                    crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                        Some(pool.clone()),
+                    );
                 registry.register("claude".into(), shared).await;
-                let _rest = crate::services::chat::outbound::test_rest::install(mock.http.clone());
+                let _rest = crate::services::chat::state::test_rest::install(mock.http.clone());
                 assert!(
                     !crate::services::chat::delegation_card::refresh_routine_cards(
                         &registry, &pool
@@ -1688,9 +1689,11 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
         assert!(notices.is_empty());
         let registry = crate::services::chat::outbound::registry::new_registry();
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         registry.register("claude".into(), shared).await;
-        let _rest = crate::services::chat::outbound::test_rest::install(mock.http.clone());
+        let _rest = crate::services::chat::state::test_rest::install(mock.http.clone());
         assert!(
             !crate::services::chat::delegation_card::refresh_routine_cards(&registry, &pool)
                 .await

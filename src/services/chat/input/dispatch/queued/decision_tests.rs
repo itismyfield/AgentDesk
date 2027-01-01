@@ -36,7 +36,9 @@ async fn held_input_wakes_when_its_blocked_route_changes_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut shared =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            pool.clone(),
+        ));
     static WOKEN: tokio::sync::Notify = tokio::sync::Notify::const_new();
     std::sync::Arc::get_mut(&mut shared).unwrap().owner_wake = |_, at| {
         if at.get() == 1_500_000_000_008_997 {

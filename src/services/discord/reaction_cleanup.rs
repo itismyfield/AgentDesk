@@ -37,7 +37,7 @@ mod tests {
     #[tokio::test]
     async fn recovered_catch_up_message_removes_stale_hourglass() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let mut shared = crate::services::chat::make_shared_data_for_tests();
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let mut msg = serenity::Message::default();
         msg.channel_id = serenity::ChannelId::new(1514980137932000000);
         msg.id = serenity::MessageId::new(1515631448300000008);

@@ -912,7 +912,7 @@ async fn s1_actual_tail_initial_resume_and_poll_have_bounded_hash_free_reads() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_read_now_unbound_invalidates_the_same_bound_watch_before_core_await() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(69_183_600);
     let probe = Probe::new(ShadowProvider::Claude, Vec::new());
     let ports: Arc<dyn Ports> = probe.fake.clone();

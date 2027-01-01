@@ -540,7 +540,11 @@ async fn first_turn_start_opens_after_input_restore_before_provider_reconcile_pg
     restart.reconcile_done.store(false, Release);
     held().await;
     let restore = BootRestore::begin(&host.shared);
-    crate::services::chat::connect::restore_queued_work(&host.shared, &ProviderKind::Claude).await;
+    crate::services::chat::recovery::boot::queued::restore_queued_work(
+        &host.shared,
+        &ProviderKind::Claude,
+    )
+    .await;
     held().await;
     drop(restore);
     for fence in [&restart.restart_pending, &restart.shutting_down] {

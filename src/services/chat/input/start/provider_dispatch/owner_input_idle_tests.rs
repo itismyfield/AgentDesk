@@ -89,10 +89,10 @@ async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() 
 
 #[tokio::test(start_paused = true)]
 async fn busy_front_reobserves_only_proven_transients_within_one_call() {
-    use crate::services::chat::outbound::test_rest::recording_mock;
     use crate::services::chat::queue::input_owner::admission::Admission;
     use crate::services::chat::queue::input_owner::drive::claim_turn;
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    use crate::services::chat::state::test_rest::recording_mock;
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     use crate::services::chat::queue::input_owner::refusal::{Cause, Failure, NoKey};
     for (offset, (refusal, retry, stop)) in [
         (
@@ -229,7 +229,7 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_boot_recovery_hands_the_kept_front_to_the_owner_drive() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(7_272_596);
     let persistence = crate::services::chat::queue_dispatch::persistence_context;
     let persisted = persistence(&shared, &shared.provider, channel);

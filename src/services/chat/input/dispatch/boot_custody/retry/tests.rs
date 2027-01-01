@@ -1,11 +1,12 @@
 use crate::config::TestRuntimeRootGuard;
 use crate::domain::human_input::native_source::Source as NativeSource;
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 use crate::services::chat::input::dispatch::boot_custody::test_support::*;
+use crate::services::chat::terminal::relay_e2e::discord_mock;
 use crate::services::chat::{
     ProviderKind, SharedData, mailbox_ops::mailbox_custody_pending as still_pending,
 };
-use crate::services::chat::{make_shared_data_for_tests, terminal::relay_e2e::discord_mock};
 use crate::services::cluster::intake_router_hook::TransientIntake;
 use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
 use crate::services::turn_orchestrator::{
@@ -31,7 +32,7 @@ struct Fixture {
     input: MessageId,
     item: PendingQueueItem,
     journal: PathBuf,
-    _rest: crate::services::chat::outbound::test_rest::Guard,
+    _rest: crate::services::chat::state::test_rest::Guard,
     state: discord_mock::DiscordMockState,
     _server: tokio::task::JoinHandle<()>,
     _runtime: TestRuntimeRootGuard,
@@ -91,7 +92,7 @@ impl Fixture {
             input,
             item,
             journal,
-            _rest: crate::services::chat::outbound::test_rest::install(Arc::new(http)),
+            _rest: crate::services::chat::state::test_rest::install(Arc::new(http)),
             state,
             _server: server,
         }

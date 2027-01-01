@@ -440,7 +440,7 @@ impl Failure {
             claude && crate::services::chat::watch::supervisor::observes(provider, channel);
         let project_start = match first {
             Probe::Unstarted(pool) if supervised => {
-                use crate::services::chat::session_choice::active_project_thread;
+                use crate::db::projects::runs::active_project_thread;
                 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
                 let active = tokio::runtime::Handle::current()
                     .block_on(active_project_thread(&pool, channel));

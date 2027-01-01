@@ -16,10 +16,9 @@ use crate::services::agy_acp::relay::{
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::chat::agy_delivery::producer::hosted_screen;
+use crate::services::chat::agy_delivery::projection::AgyProjection;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
 use crate::services::chat::runtime_store::channel_prefs::{change_surface, restore_direct_mode};
-use crate::services::chat::{
-    agy_delivery::projection::AgyProjection, make_shared_data_for_tests_with_storage,
-};
 use crate::services::claude_command::ClaudeBinary;
 use crate::services::hosted_launch::retire;
 use crate::services::provider::CancelToken;
@@ -838,10 +837,9 @@ fn login_refusal_waits_for_a_new_message_without_reposting_pg() {
 
 #[test]
 fn node_move_with_open_and_cancelled_thread_permissions_pg() {
-    use crate::services::chat::actions::{
-        control::IdleClear,
-        node::{choice::NodePickerPending, movement},
-    };
+    use crate::services::chat::actions::control::IdleClear;
+    use crate::services::chat::actions::move_node;
+    use crate::services::chat::actions::node_choice::NodePickerPending;
     use crate::services::chat::outbound::channel::turn_io;
     for stopped in [true, false] {
         let initial = if stopped { "one" } else { "asks-later" };
@@ -897,7 +895,7 @@ fn node_move_with_open_and_cancelled_thread_permissions_pg() {
                 };
                 let mut cleared = false;
                 DIRECT_FOR_TEST.lock().unwrap().insert(parent);
-                let result = Box::pin(movement::apply(
+                let result = Box::pin(move_node::apply(
                     IdleClear(&io, &shared),
                     &pick,
                     Some("other-node"),
@@ -1154,7 +1152,7 @@ fn an_answer_without_a_terminal_continues_once_after_a_server_restart_pg() {
 #[test]
 fn non_home_thread_resumes_one_reply_after_restart_pg() {
     use crate::domain::channel::ChannelInfo;
-    use crate::services::chat::connect::owner_execution;
+    use crate::services::chat::recovery::boot::owner_execution;
     use crate::services::tui_o::cutover;
 
     direct_turns(async |rig: &mut Rig, log: Log| {
@@ -2645,12 +2643,10 @@ fn typed_screen(case: TypedCase) {
         }
         if external {
             if matches!(case, TypedCase::Remote) {
-                use crate::services::chat::{
-                    outbound::test_rest,
-                    test_fixtures::{
-                        discord_http::{MockDiscord, message_json},
-                        discord_user_json,
-                    },
+                use crate::services::chat::state::test_rest;
+                use crate::services::chat::test_fixtures::{
+                    discord_http::{MockDiscord, message_json},
+                    discord_user_json,
                 };
                 let logs = path.parent().unwrap();
                 let hidden = logs.with_extension("offline");

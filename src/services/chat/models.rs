@@ -397,7 +397,8 @@ pub mod settings {
                 "오토는 모델 이름이 아니에요. /model에서 오토를 골라 주세요.".into(),
             ));
         }
-        let update = crate::services::chat::actions::config::provider_settings::update_channel_model_override;
+        let update =
+            crate::services::chat::actions::provider_settings::update_channel_model_override;
         let change = match update(shared, token, channel, provider, model.clone()).await {
             Ok(Some(change)) => change,
             Ok(None) => return Ok((Unchanged, unchanged(model.as_deref().unwrap_or("기본값")))),
@@ -422,7 +423,8 @@ pub mod settings {
         } else {
             NEXT
         };
-        let timing = crate::services::chat::actions::config::session_toggle_reset_line(reset, next);
+        let timing =
+            crate::services::chat::actions::config_channel::session_toggle_reset_line(reset, next);
         notice.push_str(&format!(" {timing}"));
         if change.effort_reset {
             notice.push_str(match saved {

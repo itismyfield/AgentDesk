@@ -118,7 +118,7 @@ async fn mailbox_try_start_turn_ordered(
             .iter()
             .map(|id| id.get())
             .collect();
-        crate::services::chat::outbound::completed_turn_ledger::record_merged_alias(
+        crate::services::chat::finish::done_ledger::record_merged_alias(
             &shared.provider,
             channel_id.get(),
             user_message_id.get(),

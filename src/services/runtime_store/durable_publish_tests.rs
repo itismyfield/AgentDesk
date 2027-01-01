@@ -335,7 +335,7 @@ fn blocked_sync_other_channel_keeps_progress() {
                 .is_ok()
         );
         let appended = tokio::task::spawn_blocking(move || {
-            crate::services::chat::outbound::completed_turn_ledger::settle_without_turn(
+            crate::services::chat::finish::done_ledger::settle_without_turn(
                 &ProviderKind::Claude,
                 b.get(),
                 std::iter::once(32),
@@ -394,7 +394,7 @@ fn existing_durable_writers_do_not_double_flush() {
     let env = RootEnv::new();
     let watch = Watch::new(env.root(), Plan::default());
     let append = |user_msg_id| {
-        crate::services::chat::outbound::completed_turn_ledger::settle_without_turn(
+        crate::services::chat::finish::done_ledger::settle_without_turn(
             &ProviderKind::Claude,
             7_190_007,
             std::iter::once(user_msg_id),

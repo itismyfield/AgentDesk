@@ -193,7 +193,7 @@ async fn reply_after_restart() {
     assert_eq!(committed.len(), 1);
     assert_eq!(committed[0].cause, events::BindingCause::Startup);
     for _ in 0..3 {
-        super::super::super::super::super::owner_cleanup::refresh_writers(
+        crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
             &shared,
             &ProviderKind::Claude,
             Some(&TuiOConfig::default()),

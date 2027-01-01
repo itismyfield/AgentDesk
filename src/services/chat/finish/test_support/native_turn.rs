@@ -39,7 +39,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 pub fn b2b_shared(pool: Option<sqlx::PgPool>) -> Arc<SharedData> {
-    let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(pool);
+    let mut shared =
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(pool);
     let data = Arc::get_mut(&mut shared).unwrap();
     data.restart.current_generation = 1;
     data.owner_wake = |_, channel| {

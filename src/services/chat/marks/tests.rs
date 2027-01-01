@@ -131,7 +131,7 @@ fn scoped_runtime_root() -> crate::config::TestRuntimeRootGuard {
 
 async fn note_sequence(states: &[TurnViewState]) -> TurnViewReconciler {
     let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target();
     clear_persisted(target);
     let owner = owner(1, "a");
@@ -156,7 +156,7 @@ async fn native_return_requires_queue_custody_and_replaces_joined_even_after_res
         root_test_support::human, v2_types::InputLocation,
     };
     let _root = scoped_runtime_root();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     for cold in [false, true] {
         let target = target_with(
             target().channel_id.get(),
@@ -232,7 +232,7 @@ async fn native_return_requires_queue_custody_and_replaces_joined_even_after_res
 async fn native_clear_removes_only_cancelled_intake_marks() {
     use crate::domain::provider::ProviderKind;
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        let mut shared = crate::services::chat::make_shared_data_for_tests();
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = provider;
         native_clear_marks(&shared).await;
     }
@@ -355,7 +355,7 @@ async fn queued_states_are_marker_only() {
         (2, TurnViewState::QueuedReconcile, '🔄'),
     ] {
         let reconciler = TurnViewReconciler::default();
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let target = target_with(100_000_000_000_121 + index, 100_000_000_000_125 + index);
         clear_persisted(target);
         let notifications = if state == TurnViewState::Queued { 2 } else { 1 };
@@ -476,7 +476,7 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
     );
     let reconciler = TurnViewReconciler::default();
     reconciler.use_test_reaction_http(test_outbound(http.clone()));
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_192, 100_000_000_000_193);
     let follower = 100_000_000_000_194;
     let owner = owner(99, "ack");
@@ -605,7 +605,7 @@ async fn seed_start_attempt(
 #[tokio::test]
 async fn regression_4049_attempt_scoped_clear_removes_matching_pending() {
     let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_147, 100_000_000_000_148);
     clear_persisted(target);
     let owner = owner(42, "matching-clear");
@@ -641,7 +641,7 @@ async fn assert_stale_attempt_clear_keeps_redispatch_pending(
     source: &'static str,
 ) {
     let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     clear_persisted(target);
     let owner = owner(43, owner_suffix);
 
@@ -701,7 +701,7 @@ async fn regression_4049_dispatch_already_running_stale_clear_keeps_redispatch_p
 
 #[tokio::test]
 async fn persisted_v1_queued_state_is_invalidated_for_reapplication() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_155, 100_000_000_000_156);
     clear_persisted(target);
     let provider = shared.provider.as_str().to_string();
@@ -733,7 +733,7 @@ async fn persisted_v1_queued_state_is_invalidated_for_reapplication() {
 
 #[tokio::test]
 async fn persisted_v2_queued_promotion_clears_legacy_set_before_pending() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_165, 100_000_000_000_166);
     clear_persisted(target);
     let provider = shared.provider.as_str().to_string();
@@ -776,7 +776,7 @@ async fn persisted_v2_queued_promotion_clears_legacy_set_before_pending() {
 
 #[tokio::test]
 async fn persisted_v1_queued_cancel_clears_legacy_marker_before_promotion() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     for (index, generic) in [(0_u64, false), (2, true)] {
         let target = target_with(100_000_000_000_167 + index, 100_000_000_000_168 + index);
         clear_persisted(target);
@@ -828,7 +828,7 @@ async fn persisted_v1_queued_cancel_clears_legacy_marker_before_promotion() {
 
 #[tokio::test]
 async fn regression_4049_attempt_scoped_clear_preserves_pending_without_start_attempt() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_157, 100_000_000_000_158);
     clear_persisted(target);
     let provider = shared.provider.as_str().to_string();
@@ -864,7 +864,7 @@ async fn regression_4049_attempt_scoped_clear_preserves_pending_without_start_at
 #[tokio::test]
 async fn regression_4049_late_queued_after_started_and_cancel_are_noops() {
     let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_151, 100_000_000_000_152);
     clear_persisted(target);
     let owner = owner(41, "late-queued");
@@ -945,7 +945,7 @@ async fn regression_4049_late_queued_after_started_and_cancel_are_noops() {
 #[tokio::test]
 async fn queued_cancel_ignores_nonmatching_generation() {
     let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_161, 100_000_000_000_162);
     clear_persisted(target);
     let queued_owner = owner(43, "queued");
@@ -993,7 +993,7 @@ async fn queued_cancel_ignores_nonmatching_generation() {
 #[tokio::test]
 async fn stale_completion_after_newer_turn_started_is_ignored() {
     let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target();
     clear_persisted(target);
     let older = owner(1, "old");
@@ -1046,7 +1046,7 @@ async fn stale_completion_after_newer_turn_started_is_ignored() {
 #[tokio::test]
 async fn regression_3164_adder_identity_equals_remover_identity_on_thread_target() {
     let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let thread = ChannelId::new(100_000_000_000_202);
     let target = TurnViewTarget::intake_user_message(thread, MessageId::new(100_000_000_000_203));
     clear_persisted(target);
@@ -1084,7 +1084,7 @@ async fn regression_3164_adder_identity_equals_remover_identity_on_thread_target
 #[tokio::test]
 async fn cold_terminal_uses_persisted_pending_adder_identity_after_identity_change() {
     let _root = scoped_runtime_root();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = TurnViewTarget::intake_user_message(
         ChannelId::new(100_000_000_000_401),
         MessageId::new(100_000_000_000_402),
@@ -1128,7 +1128,7 @@ async fn cold_terminal_uses_persisted_pending_adder_identity_after_identity_chan
 #[tokio::test]
 async fn regression_4049_late_queued_after_terminal_eviction_is_noop() {
     let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_471, 100_000_000_000_472);
     clear_persisted(target);
     let owner = owner(21, "terminal-late-queued");
@@ -1202,7 +1202,7 @@ async fn regression_3303_success_path_leaves_no_hourglass_residue() {
 #[tokio::test]
 async fn queued_terminal_notification_uses_existing_lock_while_prior_terminal_evicts() {
     let reconciler = std::sync::Arc::new(TurnViewReconciler::default());
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_551, 100_000_000_000_552);
     clear_persisted(target);
     let owner = owner(29, "lock-race");
@@ -1314,7 +1314,7 @@ async fn regression_4041_duplicate_transitions_are_coalesced() {
 
 #[tokio::test]
 async fn failed_queue_marker_apply_leaves_no_persisted_state() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_591, 100_000_000_000_592);
     clear_persisted(target);
     let reconciler = TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::Failed]);
@@ -1345,7 +1345,7 @@ async fn failed_queue_marker_apply_leaves_no_persisted_state() {
 #[tokio::test]
 async fn terminal_partial_failure_restores_removed_hourglass() {
     let _root = scoped_runtime_root();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_593, 100_000_000_000_594);
     clear_persisted(target);
     let starter = TurnViewReconciler::default();
@@ -1392,7 +1392,7 @@ async fn terminal_partial_failure_restores_removed_hourglass() {
 #[tokio::test]
 async fn permanent_failure_deletes_persisted_pending_and_stays_cold() {
     let _root = scoped_runtime_root();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_601, 100_000_000_000_602);
     clear_persisted(target);
     let owner = owner(31, "gone");
@@ -1451,7 +1451,7 @@ async fn permanent_failure_deletes_persisted_pending_and_stays_cold() {
 #[tokio::test]
 async fn thread_parent_retry_transient_keeps_persisted_pending_and_retries() {
     let _root = scoped_runtime_root();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_621, 100_000_000_000_622);
     clear_persisted(target);
     let owner = owner(33, "thread-parent-transient");
@@ -1523,7 +1523,7 @@ async fn thread_parent_retry_transient_keeps_persisted_pending_and_retries() {
 
 #[test]
 fn persisted_provider_mismatch_deletes_file_and_loads_cold() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     for (index, provider, applied) in [
         (0_u64, "codex", "pending"),
         (10, shared.provider.as_str(), "mystery"),
@@ -1583,7 +1583,7 @@ mod screen_injection {
         use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
         use crate::services::tui_o::cutover::test_override::force_channels;
 
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let view = &shared.turn_view_reconciler;
         let target = target();
         let (channel, message) = (target.channel_id, target.message_id);
@@ -1674,7 +1674,7 @@ mod screen_injection {
 
     #[tokio::test]
     async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let target = target_with(100_000_000_078_330, 100_000_000_078_331);
         let _screen = crate::config::session_hosts::screen_test_support::Screen::new([(
             target.channel_id.get(),
@@ -1742,7 +1742,7 @@ async fn finish_observed_injection(shared: &Arc<SharedData>, target: TurnViewTar
 async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
     use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_340, 100_000_000_078_341);
     shared
         .turn_view_reconciler
@@ -1758,7 +1758,7 @@ async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
         vec![expected('➕', target.kind.identity_label())]
     );
 
-    let mut restarted = crate::services::chat::make_shared_data_for_tests();
+    let mut restarted = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut restarted)
         .expect("new runtime has a unique owner")
         .turn_view_reconciler = TurnViewReconciler {
@@ -1801,7 +1801,7 @@ async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
 
 #[tokio::test]
 async fn reg_7832_cleanup_retry_restores_observed_receipt_and_idle_completion() {
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::Failed]);
     let target = target_with(100_000_000_078_380, 100_000_000_078_381);
@@ -1858,7 +1858,7 @@ async fn reg_7832_legacy_plus_cleanup_retries_before_receipt_and_dispatch_drain(
     use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
     let _root = scoped_runtime_root();
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::Failed]);
     let target = target_with(100_000_000_078_390, 100_000_000_078_391);
@@ -1928,7 +1928,7 @@ async fn reg_7832_legacy_plus_cleanup_retries_before_receipt_and_dispatch_drain(
 
 #[tokio::test]
 async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmation() {
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![
             TurnViewDelivery::Failed,
@@ -1992,7 +1992,7 @@ async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmat
 
 #[tokio::test]
 async fn reg_7832_permanent_cleanup_failure_is_not_retried_or_registered() {
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::FailedPermanent]);
     let target = target_with(100_000_000_078_410, 100_000_000_078_411);
@@ -2016,7 +2016,7 @@ async fn reg_7832_permanent_cleanup_failure_is_not_retried_or_registered() {
 
 #[tokio::test]
 async fn reg_7832_unknown_and_cold_terminal_cleanup_preserve_plus_and_clear_old_mailboxes() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     for (index, desired) in [TurnViewState::None, TurnViewState::Completed]
         .into_iter()
         .enumerate()
@@ -2046,7 +2046,7 @@ async fn reg_7832_unknown_and_cold_terminal_cleanup_preserve_plus_and_clear_old_
 
 #[tokio::test]
 async fn reg_7832_persisted_legacy_merged_versions_remove_old_plus() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     for version in [1, 2, 3] {
         let target = target_with(
             100_000_000_078_360,
@@ -2108,7 +2108,7 @@ async fn note_intake_queue_marker_added_current(
 
 #[tokio::test]
 async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_370, 100_000_000_078_371);
     assert!(
         note_intake_queue_marker_added_current(
@@ -2155,7 +2155,7 @@ async fn recovered_input_starts_while_stale_reaction_delete_is_in_flight() {
     use axum::http::{Method, StatusCode};
     use tokio::sync::Notify;
 
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
     let router = axum::Router::new().fallback({

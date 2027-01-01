@@ -1,7 +1,5 @@
-use super::super::*;
+use crate::services::chat::*;
 
-#[cfg(any(test, feature = "test-support"))]
-use super::*;
 use crate::services::chat::{
     input::start::execute_intake_turn_core, status::resolve_intake_worker_runtime,
 };
@@ -40,9 +38,12 @@ async fn worker_reconciled(restart: &RestartLifecycle) -> bool {
 pub fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let worker = shared.clone();
     let kind = provider.clone();
-    super::owner_cleanup::spawn(shared, provider, super::owner_cleanup::TICK, move || {
-        start_worker(&worker, &kind)
-    });
+    crate::services::chat::recovery::boot::owner_cleanup::spawn(
+        shared,
+        provider,
+        crate::services::chat::recovery::boot::owner_cleanup::TICK,
+        move || start_worker(&worker, &kind),
+    );
     #[cfg(windows)]
     if let Some(pool) = shared.pg_pool.clone() {
         let worker = shared.clone();
@@ -110,7 +111,7 @@ fn start_worker(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
                         std::time::Duration::from_secs(30),
                     )
                     .await;
-                super::owner_cleanup::publish_routing_owner(
+                crate::services::chat::recovery::boot::owner_cleanup::publish_routing_owner(
                     &intake_worker_shared,
                     &intake_worker_shared.provider,
                 )
@@ -183,8 +184,8 @@ mod tests {
 
     #[tokio::test]
     async fn windows_handback_gateway_keeps_overlapping_inputs_after_reconcile() {
-        use super::super::shared_data::tests::shared_data_without_policy_for_tests;
         use crate::services::chat::queue::input_owner::ingress::{Intake, IntakeSource, intake};
+        use crate::services::chat::recovery::boot::shared_data::tests::shared_data_without_policy_for_tests;
         use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
         use crate::services::turn_orchestrator::read_channel_queue;
         let _root = crate::config::TestRuntimeRootGuard::new();

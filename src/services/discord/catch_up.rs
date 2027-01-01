@@ -1472,7 +1472,7 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn periodic_sweep_consumes_pending_retry_checkpoints() {
-        let shared = super::super::make_shared_data_for_tests();
+        let shared = super::super::discord_fixture::make_shared_data_for_tests();
         let channel_id = ChannelId::new(990000000000000101);
         let older_armed_at = Instant::now()
             .checked_sub(Duration::from_secs(30))
@@ -1522,7 +1522,7 @@ mod catch_up_recovery_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn phase1_deferred_commit_arms_retry_and_stops_before_later_message() {
         let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
+        let shared = super::super::discord_fixture::make_shared_data_for_tests();
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(OTHER_OWNER_ID);
@@ -1618,7 +1618,7 @@ mod catch_up_recovery_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn phase1_recent_queue_cap_arms_retry_without_checkpoint() {
         let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
+        let shared = super::super::discord_fixture::make_shared_data_for_tests();
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(OTHER_OWNER_ID);
@@ -1701,7 +1701,7 @@ mod catch_up_recovery_tests {
             [(240, 60, "진행해줘", false), (35, 30, "repeat turn", true)]
         {
             let root = scoped_runtime_root();
-            let shared = super::super::make_shared_data_for_tests();
+            let shared = super::super::discord_fixture::make_shared_data_for_tests();
             {
                 let mut settings = shared.settings.write().await;
                 settings.owner_user_id = Some(OTHER_OWNER_ID);
@@ -1774,7 +1774,7 @@ mod catch_up_recovery_tests {
             (RuntimeChannelBindingStatus::Unknown, None),
         ] {
             let root = scoped_runtime_root();
-            let shared = super::super::make_shared_data_for_tests();
+            let shared = super::super::discord_fixture::make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
             let channel_id = ChannelId::new(990000000000000101);
             #[cfg(unix)]
@@ -1810,7 +1810,7 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn deferred_rearm_gives_up_after_bounded_attempts_and_preserves_arm_time() {
-        let shared = super::super::make_shared_data_for_tests();
+        let shared = super::super::discord_fixture::make_shared_data_for_tests();
         let channel_id = ChannelId::new(990000000000000101);
         let checkpoint = 1505861793104000000;
         let armed_at = Instant::now();
@@ -1874,7 +1874,7 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn exhausted_recovery_release_requires_durable_progress_past_remaining_cursor() {
-        let shared = super::super::make_shared_data_for_tests();
+        let shared = super::super::discord_fixture::make_shared_data_for_tests();
         let channel_id = ChannelId::new(6_813_294);
         let hold = CatchUpRetryState {
             checkpoint: 100,
