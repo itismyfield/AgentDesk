@@ -130,6 +130,45 @@ mod tests {
     }
 
     #[test]
+    fn channel_switch_scope_preview_obeys_account_fallback_at_quota() {
+        use crate::services::{
+            org_schema::preview_resume_launch_overlay, runtime_store::org_schema_path,
+        };
+        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().canonicalize().unwrap();
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &path);
+        let backup = path.join(".adk/profiles/codex/test-company");
+        std::fs::create_dir_all(&backup).unwrap();
+        let org = org_schema_path().unwrap();
+        std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+        let preview = |enabled: bool| {
+            let schema = json!({
+                "version": 1, "agents": {"test-owner": {"display_name":"Test","provider":"codex"}},
+                "channels":{"by_id":{"113":{"agent":"test-owner"}}},
+                "provider_auth_profiles":{"test-company":{"provider":"codex","home":backup}},
+                "provider_auth_fallbacks":{"codex":{"enabled":enabled,"fallback_profile":"test-company"}}
+            });
+            std::fs::write(&org, serde_yaml::to_string(&schema).unwrap()).unwrap();
+            preview_resume_launch_overlay(&ProviderKind::Codex, 113, Some("test-owner"), None)
+                .unwrap()
+                .profile_id
+        };
+        let now = chrono::Utc::now().timestamp();
+        let prior = with_pressure(Clone::clone);
+        set_provider_pressure_snapshot(pressure_snapshot_from_payloads(&[
+            json!({"provider":"codex","profile_id":"default","fetched_at":now,
+                "buckets":[{"limit":100,"used":100,"reset":now+3600}]}),
+            json!({"provider":"codex","profile_id":"test-company","fetched_at":now,
+                "buckets":[{"limit":100,"used":1,"reset":now+3600}]}),
+        ]));
+        let choices = [preview(true), preview(false)];
+        set_provider_pressure_snapshot(prior);
+        assert_eq!(choices, ["test-company", "default"]);
+    }
+
+    #[test]
     fn account_selection_follows_the_live_gate_and_never_blocks_a_launch() {
         use crate::services::provider_auth_profile::fallback::launch_account;
         let now = chrono::Utc::now().timestamp();

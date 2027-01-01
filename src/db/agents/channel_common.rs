@@ -9,6 +9,7 @@ use crate::domain::provider::ProviderKind;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentChannelBindings {
+    pub agent_id: String,
     pub selected: Option<ProviderKind>,
     pub previous: Option<ProviderKind>,
     pub provider: Option<String>,
@@ -274,6 +275,7 @@ impl AgentChannelBindings {
                 .filter(ProviderKind::is_supported)
         };
         Ok(Self {
+            agent_id: row.try_get("id")?,
             selected: choice("selected"),
             previous: choice("previous_provider"),
             provider_channels,
@@ -378,15 +380,12 @@ pub fn channel_switchable(
     config: Option<&crate::config::Config>,
 ) -> Option<bool> {
     let live = crate::config_live_reload::current();
-    if !config
+    let enabled = config
         .or(live.as_deref())
-        .is_some_and(|c| c.discord.channel_ai_switch)
-    {
-        return Some(false);
-    }
+        .map_or(&[][..], |c| c.discord.channel_ai_switch.as_slice());
     match owners {
-        [] => None,
-        [owner] => {
+        [] => enabled.is_empty().then_some(false),
+        [owner] if enabled.contains(&owner.agent_id) => {
             let mut channels = owner.channel_values();
             Some(
                 channels

@@ -373,7 +373,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     json!({(THREAD_ID.to_string()):"local"});
             }
             if name == "model8688" {
-                config["discord"]["channel_ai_switch"] = json!(true);
+                config["discord"]["channel_ai_switch"] = json!([config["agents"][0]["id"]]);
             }
             configure(&mut config);
             fs::write(

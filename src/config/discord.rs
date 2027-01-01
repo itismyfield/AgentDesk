@@ -21,12 +21,31 @@ pub struct DiscordConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub owner_id: Option<u64>,
-    #[serde(skip_serializing_if = "super::is_default")]
-    pub channel_ai_switch: bool,
+    #[serde(
+        deserialize_with = "switch_agents",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub channel_ai_switch: Vec<String>,
     #[serde(skip_serializing_if = "super::is_default")]
     pub decisions: decisions::DecisionsConfig,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub secretary_channels: Vec<String>,
+}
+
+fn switch_agents<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Switch {
+        Agents(Vec<String>),
+        Legacy(bool),
+    }
+    match Switch::deserialize(d)? {
+        Switch::Agents(ids) => Ok(ids),
+        Switch::Legacy(false) => Ok(Vec::new()),
+        Switch::Legacy(true) => Err(serde::de::Error::custom(
+            "discord.channel_ai_switch: list the agent IDs to enable instead of true",
+        )),
+    }
 }
 
 fn ignore_retired_dm_agent<'de, D: serde::Deserializer<'de>>(
