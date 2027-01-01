@@ -8,6 +8,7 @@ use tokio::time::Instant;
 
 use crate::db::session_agent_resolution::parse_channel_name_from_session_key;
 use crate::db::session_transcripts::TRANSCRIPT_RETENTION_DAYS;
+use crate::domain::human_input::is_discord_key;
 use crate::utils::api::clamp_api_limit;
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -564,6 +565,9 @@ fn discord_post_url(guild: Option<&str>, turn_id: &str) -> Option<String> {
     let [Some(guild), Some(channel), Some(post)] = ids else {
         return None;
     };
+    if !is_discord_key(post) {
+        return None;
+    }
     Some(format!(
         "https://discord.com/channels/{guild}/{channel}/{post}"
     ))
