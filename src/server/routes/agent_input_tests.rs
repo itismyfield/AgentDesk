@@ -623,6 +623,11 @@ from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
     log.write(json.dumps([tool, args]) + "\n")
+if tool == "set_window_frame" and args["window_id"] == 94:
+    if not Path(__file__).with_name("virtual").exists():
+        Path(__file__).with_name("neighbor").write_text(str(args["height"]))
+    print(json.dumps({"ok":True,"effect":"unverifiable"}))
+    sys.exit()
 if tool == "set_window_frame":
     Path(__file__).with_name("frame").write_text(json.dumps({k:v for k,v in args.items() if k != "session"}))
     print(json.dumps({"ok":True,"effect":"confirmed"}))
@@ -1384,6 +1389,9 @@ esac
                     assert!(bot.every_write().is_empty(), "{case}");
                 }
             }
+            if case == "mac" {
+                std::fs::write(root.path().join("neighbor"), "977").unwrap();
+            }
             let app = serve(root.path(), &creator);
             if case == "local" {
                 let mut empty = card_request(false);
@@ -1502,6 +1510,10 @@ esac
                 assert_eq!(
                     restored,
                     json!({"pid":41,"window_id":93,"x":4,"y":8,"width":500,"height":300})
+                );
+                assert_eq!(
+                    std::fs::read_to_string(root.path().join("neighbor")).unwrap(),
+                    "977"
                 );
             }
             let (status, _) = open_card(app.as_ref().or(restarted.as_ref()).unwrap(), id).await;

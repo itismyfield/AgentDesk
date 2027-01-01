@@ -627,6 +627,7 @@ impl Desktop {
         }
         if add {
             info["id"] = Value::Null;
+            info["first"] = before.clone();
             info["others"] = before;
         }
         self.record(&info)
@@ -761,6 +762,11 @@ impl Desktop {
             _ => {}
         }
         let now = self.settle(&info["screens"], window).await;
+        let target = window.to_string();
+        let first = &info["first"];
+        frames
+            .as_object_mut()?
+            .retain(|key, _| *key == target || now[key] != first[key]);
         self.put_back(&frames, &now, "").await;
         self.backend.remirror(&info["screens"]).then_some(())?;
         self.forget_arrangement()
