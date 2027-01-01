@@ -197,8 +197,10 @@ pub async fn prior_offer(
         Ok(Some((true, false))) => persist(provider, channel, message, record).await,
         Ok(Some((true, true))) => Joined,
         Ok(None) => Queue,
-        Ok(Some((false, _))) if provider == ProviderKind::Antigravity => {
-            let Some(seat) = active_for(channel, provider.as_str()) else {
+        Ok(Some((false, _))) => {
+            let Some(seat) =
+                active_for(channel, provider.as_str()).filter(|seat| !seat.dialect.streams())
+            else {
                 return Held;
             };
             let accepted = match &seat.target {
@@ -220,7 +222,7 @@ pub async fn prior_offer(
                 Held
             }
         }
-        Ok(Some((false, _))) | Err(_) => Held,
+        Err(_) => Held,
     }
 }
 
