@@ -2039,6 +2039,32 @@ enum Restart {
     Woken,
 }
 
+async fn admit_phone(
+    shared: &Arc<crate::services::chat::SharedData>,
+    channel: u64,
+    text: &str,
+) -> u64 {
+    use crate::services::chat::queue::input_owner::{
+        admission::{Admission, admit_with_context},
+        start::{HeadlessProvenance, original},
+    };
+    let mailbox = shared.mailbox(channel.into());
+    let mut context = HeadlessProvenance {
+        owner: (7, "phone:7"),
+        source: Some("phone"),
+        metadata: Some(json!({"human_input":{"source":"phone","origin_id":text}})),
+        channel_hint: None,
+        dm: None,
+    }
+    .json("");
+    let (item, ticket) = original(&mailbox, ("", channel, text), &mut context)
+        .await
+        .unwrap();
+    let admitted = admit_with_context(&mailbox, &item, ticket, context).await;
+    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+    item.message_id
+}
+
 fn restarted_turns(restart: Restart) {
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedState, ProcessStamp, test_support,
@@ -2286,9 +2312,14 @@ fn restarted_turns(restart: Restart) {
                     .await
                     .unwrap();
             }
-            let people: Vec<u64> = (first + 3..first + 10).collect();
-            for &id in &people {
+            let mut people: Vec<(u64, String)> = Vec::new();
+            for id in first + 3..first + 10 {
                 let text = format!("person {id}");
+                if id % 2 == 0 {
+                    people.push((admit_phone(&shared, channel, &text).await, text));
+                    continue;
+                }
+                people.push((id, text.clone()));
                 let input = soft_input(id.into(), 7.into(), text, None, Some("discord"), None);
                 let queued = enqueue(&shared, &provider, target, &input).await;
                 assert!(queued.unwrap().enqueued);
@@ -2329,8 +2360,8 @@ fn restarted_turns(restart: Restart) {
                     settled: None,
                     notice: Some(DelayNotice::Discord(shared.clone())),
                 }));
-                for expected in people.iter().chain(routines.iter().map(|(id, _)| id)) {
-                    assert_eq!(order.recv().await, Some(*expected), "{busy:?}");
+                for (expected, text) in people.iter().chain(&routines) {
+                    assert_eq!(order.recv().await, Some(*expected), "{busy:?} {text}");
                 }
                 gate.lost();
                 return;
@@ -2345,17 +2376,14 @@ fn restarted_turns(restart: Restart) {
                                   prompt: u64| {
                 let mut open = vec![prompt];
                 let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
-                for id in &people {
+                for (id, text) in &people {
                     let steer = tokio::select! {
                         biased;
                         frame = agent.frame() => frame,
                         early = &mut offer => panic!("{busy:?}: {id} was not steered: {early}"),
                     };
                     assert_eq!(steer["method"], steering);
-                    assert!(
-                        steer.to_string().contains(&format!("person {id}")),
-                        "{steer}"
-                    );
+                    assert!(steer.to_string().contains(text.as_str()), "{steer}");
                     if dialect == Dialect::Agy {
                         open.push(steer["id"].as_u64().unwrap());
                     } else {

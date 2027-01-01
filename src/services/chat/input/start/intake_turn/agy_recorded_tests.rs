@@ -1239,7 +1239,7 @@ async fn recorded_sealed_exit(
         text: "admitted person steering".into(),
         author_id: user.get(),
         source: "imessage".into(),
-        metadata: Some(json!({"human_input":{"origin_id":"steering-fixture"}})),
+        metadata: Some(json!({"human_input":{"source":"imessage","origin_id":"steering-fixture"}})),
         channel_name_hint: None,
     };
     let (person_message, _) =

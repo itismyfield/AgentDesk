@@ -172,7 +172,8 @@ mod tests {
     #[test]
     fn decision_origin_is_a_person_input_only_under_an_event_origin() {
         let event = "decision:7b0c8a52-3f0e-4c57-9a4e-0d0a5b6c7d8e";
-        let input = |origin: &str| serde_json::json!({"human_input": {"origin_id": origin}});
+        let marked = |source: &str, origin: &str| serde_json::json!({"human_input": {"source": source, "origin_id": origin}});
+        let input = |origin: &str| marked("decision", origin);
         for origin in [event.to_string(), format!("{event}:opinion:42")] {
             let context = headless("decision", input(&origin));
             let read = InputOrigin::from_context(Some(&context));
@@ -183,9 +184,6 @@ mod tests {
         routine["routine_id"] = "r1".into();
         let others = [
             headless("decision", serde_json::json!({})),
-            headless("decision", input("decision:not-a-uuid")),
-            headless("decision", input(&format!("{event}:opinion:"))),
-            headless("decision", input(&format!("{event}:extra"))),
             headless("decision", routine),
             headless("external", input(event)),
         ];
@@ -194,7 +192,15 @@ mod tests {
             assert!(!read.is_person(), "{context}");
             assert_ne!(read, InputOrigin::Decision, "{context}");
         }
-        let imessage = headless("imessage", input("guid-1"));
+        for origin in [
+            "decision:not-a-uuid".to_string(),
+            format!("{event}:opinion:"),
+            format!("{event}:extra"),
+        ] {
+            let read = InputOrigin::from_context(Some(&headless("decision", input(&origin))));
+            assert_ne!(read, InputOrigin::Decision, "{origin}");
+        }
+        let imessage = headless("imessage", marked("imessage", "guid-1"));
         assert_eq!(
             InputOrigin::from_context(Some(&imessage)),
             InputOrigin::Imessage

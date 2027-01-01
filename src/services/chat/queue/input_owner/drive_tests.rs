@@ -1628,7 +1628,7 @@ async fn imessage_idle_grant_runs_first_as_one_turn() {
     for n in [1, 2] {
         let input = original(channel, n);
         let context = json!({"origin":"headless","source":"imessage","metadata":{
-            "interrupt_policy":"next_turn","human_input":{"origin_id":format!("synthetic-{n}")},
+            "interrupt_policy":"next_turn","human_input":{"source":"imessage","origin_id":format!("synthetic-{n}")},
             "imessage_channel":{"channel":true}}});
         let result =
             admission::admit_with_context(&mailbox, &input, AdmissionTicket::new(), context).await;
@@ -1668,7 +1668,7 @@ async fn imessage_held_by_a_survived_turn_keeps_the_person_in_front() {
     let registry = ChannelMailboxRegistry::default();
     let mailbox = owner(&registry, channel, 0).await;
     let context = json!({"origin":"headless","source":"imessage","metadata":{
-        "interrupt_policy":"next_turn","human_input":{"origin_id":"synthetic-1"},
+        "interrupt_policy":"next_turn","human_input":{"source":"imessage","origin_id":"synthetic-1"},
         "imessage_channel":{"channel":true}}});
     let first = admission::admit_with_context(
         &mailbox,
