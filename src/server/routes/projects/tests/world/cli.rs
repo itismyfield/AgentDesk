@@ -320,6 +320,107 @@ async fn runs_and_agent_sessions_take_one_seat_in_the_order_they_came_pg() {
 }
 
 #[tokio::test]
+async fn a_session_command_waits_for_its_computer_to_recover_pg() {
+    use super::super::loops::{load_is, ready_input_worker};
+    use super::{SOON, thread};
+    use crate::services::project_engine::agent::THREADS;
+
+    for explicit in [true, false] {
+        let mut world = World::with(|source| {
+            source["projects"]["resources"]["land"] = json!(1);
+            if explicit {
+                source["workspaces"]["lab"]["nodes"] = json!(["here"]);
+            }
+        })
+        .await;
+        let node = if explicit { world.node } else { "thread-owner" };
+        ready_input_worker(&world.site.pool, world.node, "claude").await;
+        if !explicit {
+            ready_input_worker(&world.site.pool, node, "claude").await;
+        }
+        let server = world.serve(SOON);
+        world.project("code", thread()).await;
+        world.add("code", "one", "초안").await;
+        let turn = world.turn().await;
+        let run = world
+            .until(&turn.run(), "run", |run| run["state"] == "started")
+            .await;
+        assert_eq!(run["node_id"], if explicit { node } else { THREADS });
+        if !explicit {
+            sqlx::query(
+                "INSERT INTO sessions (session_key, agent_id, provider, thread_channel_id,
+                instance_id, status, active_turn_nonce, last_heartbeat)
+                VALUES ('project-seat-thread', 'lab-agent', $1, $2, $3, 'turn_active', 'active',
+                    (SELECT MAX(started_at) FROM stage_runs) - INTERVAL '1 second')",
+            )
+            .bind(&turn.provider)
+            .bind(turn.channel.to_string())
+            .bind(node)
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+            load_is(&world, world.node, 60, 20.0, 600_000).await;
+        }
+        load_is(&world, node, 5, 20.0, 600_000).await;
+        let token = turn.told("run submit").split_whitespace().nth(8).unwrap();
+        let path = format!("{}/resource", turn.run());
+        let acquire = json!({"token": token, "resource": "land", "action": "acquire"});
+        let waiting = world.site.done("POST", &path, acquire.clone()).await;
+        assert_eq!(waiting["held"], false);
+        assert_eq!(waiting["reason"], "node_strained");
+        let item = world.waits("code", "one", "node_strained").await;
+        assert_eq!(item["pending"]["reason"], "node_strained");
+        assert_eq!(
+            item["pending"]["text"],
+            "컴퓨터의 메모리에 여유가 나기를 기다려요"
+        );
+        sqlx::query("UPDATE sessions SET status = 'idle', active_turn_nonce = NULL WHERE session_key = 'project-seat-thread'")
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        let idle = world.site.done("POST", &path, acquire.clone()).await;
+        assert_eq!(idle["held"], false);
+        let chat = Chat::open(&world, "lab-agent", 940_000_000_000_000_005).await;
+        sqlx::query("UPDATE sessions SET instance_id = $2 WHERE channel_id = $1")
+            .bind(chat.channel.to_string())
+            .bind(node)
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        let (status, short) = chat.ask(&world, "lab-agent", "acquire", "land").await;
+        let given = (status, &short["held"], &short["reason"]);
+        assert_eq!(given, (200, &json!(false), &json!("node_strained")));
+        let roomy = Chat::open(&world, "loose", 940_000_000_000_000_006).await;
+        assert!(roomy.holds(&world).await);
+        roomy.leaves(&world).await;
+
+        load_is(&world, node, 60, 100.0, 600_000).await;
+        let command = turn.told("run submit").replace("run submit", "run acquire");
+        let command = command.replace("<JSON 파일>", "land");
+        let (status, taken) = world.cli(&command).await;
+        assert_eq!((status, &taken["held"]), (200, &json!(true)));
+        assert!(taken["reason"].is_null());
+        let (_, full) = chat.ask(&world, "lab-agent", "acquire", "land").await;
+        let given = (&full["held"], &full["reason"], &full["holders"]);
+        let holders = json!("일감 ‘초안’");
+        assert_eq!(given, (&json!(false), &json!("resource"), &holders));
+        load_is(&world, node, 5, 100.0, 600_000).await;
+        let again = world.site.done("POST", &path, acquire).await;
+        assert_eq!(again["held"], true);
+        assert!(again["reason"].is_null());
+        let release = json!({"token": token, "resource": "land", "action": "release"});
+        let released = world.site.done("POST", &path, release).await;
+        assert!(released["reason"].is_null());
+        assert!(!chat.holds(&world).await);
+        load_is(&world, node, 60, 100.0, 600_000).await;
+        assert!(chat.holds(&world).await);
+        load_is(&world, node, 5, 100.0, 600_000).await;
+        assert!(chat.holds(&world).await);
+        world.close(server).await;
+    }
+}
+
+#[tokio::test]
 async fn project_status_reads_one_board_with_waiting_links_and_elapsed_time_pg() {
     use super::thread;
     use crate::cli::project::format_status;

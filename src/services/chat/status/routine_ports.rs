@@ -13,7 +13,6 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::adk_session::registered_channel_fallback_name;
 use crate::services::chat::agentdesk_config::thread_inheritance_enabled;
 use crate::services::chat::input::HeadlessTurnStartError;
-use crate::services::cluster::node_registry::ClusterRuntime;
 impl RoutineOwner {
     fn owns(self, target: &RoutineInputTarget) -> bool {
         target.owns(self.owner)
@@ -57,7 +56,7 @@ pub async fn scheduled_routine_target(
     agent: Option<&str>,
     mode: Option<&str>,
     choice: &ProviderChoice,
-    claimant: &ClusterRuntime,
+    claimant: (&str, bool),
 ) -> anyhow::Result<RoutineTarget> {
     resolve_routine_target(pool, registry, agent, mode, choice, Some(claimant)).await
 }
@@ -68,7 +67,7 @@ async fn resolve_routine_target(
     agent: Option<&str>,
     mode: Option<&str>,
     choice: &ProviderChoice,
-    claimant: Option<&ClusterRuntime>,
+    claimant: Option<(&str, bool)>,
 ) -> anyhow::Result<RoutineTarget> {
     use crate::services::routines::provider_choice::{
         AgentProviderChannels, RunPick, channel_snowflake,
@@ -122,15 +121,15 @@ async fn provider_target(
     provider: &ProviderKind,
     channel: u64,
     mode: Option<&str>,
-    claimant: Option<&ClusterRuntime>,
+    claimant: Option<(&str, bool)>,
 ) -> anyhow::Result<RoutineTarget> {
     let placement = || placed_channel(pool, registry, provider, channel, mode);
-    let Some(claimant) = claimant else {
+    let Some((instance, clustered)) = claimant else {
         return placement().await;
     };
-    if claimant.is_clustered() {
+    if clustered {
         let target = placement().await?;
-        if !matches!(&target, RoutineTarget::Node(node) if node == claimant.instance_id()) {
+        if !matches!(&target, RoutineTarget::Node(node) if node == instance) {
             return Ok(target);
         }
     }
@@ -138,9 +137,7 @@ async fn provider_target(
     let owner =
         super::runtime_resolve::resolve_direct_channel_shared(registry, channel, provider).await;
     Ok(match owner {
-        Ok(owner) if owner.live_input_ready(channel) => {
-            RoutineTarget::Node(claimant.instance_id().to_owned())
-        }
+        Ok(owner) if owner.live_input_ready(channel) => RoutineTarget::Node(instance.to_owned()),
         Ok(_) => RoutineTarget::Unavailable("channel_owner_not_reconciled"),
         Err(_) => RoutineTarget::Unavailable("bot_unresolved"),
     })

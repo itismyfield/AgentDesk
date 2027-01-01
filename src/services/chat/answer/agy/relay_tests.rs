@@ -325,7 +325,7 @@ done"#,
     }
 }
 
-mod streams;
+pub(crate) mod streams;
 
 async fn cancel_prompt(key: TurnKey, token: Arc<CancelToken>, source: &str) {
     use crate::domain::ids::{ChannelId, MessageId, UserId};

@@ -8166,7 +8166,7 @@
     "method": "PUT",
     "params": {
       "definition": {
-        "description": "Whole pipeline definition. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question.",
+        "description": "Whole pipeline definition. An agent stage may list its own assignees in run.candidates, using the same shape as roles entries; the stage then uses that list instead of roles[run.agent], and the role needs no entry in roles. An empty list is refused. This list is separate from the numeric stage field candidates, which is the number of drafts. When an agent judges a stage whose agent produces a commit, at least one judge of another provider must remain whichever maker is picked; otherwise the save is refused with judge_without_other_subject. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question.",
         "location": "body",
         "required": true,
         "type": "object"
@@ -8922,7 +8922,7 @@
   },
   {
     "category": "queue",
-    "description": "Take or give back a resource registered under projects.resources for an agent session that has no run. Send X-Agent-Id; the session named by `execution` must be live and belong to that agent (409 `session_not_live`, 409 `session_mismatch`). The seat shares the limit and the line of `/api/project-runs/{run}/resource` and answers the same way. One session holds one resource at a time (409 `resource_occupied`). The seat is freed on `release`, when the session closes or is replaced, and after the session has had no turn or its node has been gone for 60 minutes while another asks; `acquire` by the holder restarts that time. 422 `resource_unknown` for an unregistered name. `agentdesk project run acquire <resource> --agent <id>` fills in `execution` and waits.",
+    "description": "Take or give back a resource registered under projects.resources for an agent session that has no run. Send X-Agent-Id; the session named by `execution` must be live and belong to that agent (409 `session_not_live`, 409 `session_mismatch`). The seat shares the limit and the line of `/api/project-runs/{run}/resource` and answers the same way, `reason` included; the computer is the one the session runs on. One session holds one resource at a time (409 `resource_occupied`). The seat is freed on `release`, when the session closes or is replaced, and after the session has had no turn or its node has been gone for 60 minutes while another asks; `acquire` by the holder restarts that time. 422 `resource_unknown` for an unregistered name. `agentdesk project run acquire <resource> --agent <id>` fills in `execution` and waits.",
     "method": "POST",
     "params": {
       "action": {
@@ -8949,7 +8949,7 @@
   },
   {
     "category": "queue",
-    "description": "Take or give back a resource registered under projects.resources for the session working on this run. Seats taken by stages, by runs and by agent sessions count together against the registered limit, and everyone waits in one line in the order they came. `acquire` answers `held: true` once taken; `held: false` keeps the session in line for 30 seconds and names the current `holders`, so repeat it until taken (`agentdesk project run acquire` does). A run holds one resource at a time (409 `resource_occupied`). `release` frees only what this session took and may be repeated. The seat is also freed when the run ends. 409 `token_mismatch` for anyone but the holder; 422 `resource_unknown` for an unregistered name.",
+    "description": "Take or give back a resource registered under projects.resources for the session working on this run. Seats taken by stages, by runs and by agent sessions count together against the registered limit, and everyone waits in one line in the order they came. `acquire` answers `held: true` once taken; `held: false` keeps the session in line for 30 seconds and names the current `holders`, so repeat it until taken (`agentdesk project run acquire` does). Until taken, `reason` is `resource` if the seats are full or its turn has not arrived, and `node_strained` if its computer has less than 15% memory available; a session waiting for memory keeps its place but lets others pass. `reason` is null once taken or on release, and a seat already held stays held when memory runs short. A run holds one resource at a time (409 `resource_occupied`). `release` frees only what this session took and may be repeated. The seat is also freed when the run ends. 409 `token_mismatch` for anyone but the holder; 422 `resource_unknown` for an unregistered name.",
     "method": "POST",
     "params": {
       "action": {

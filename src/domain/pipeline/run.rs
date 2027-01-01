@@ -12,6 +12,7 @@ use super::definition::{
 use crate::domain::decision_options::AskOption;
 
 pub const TOOL_INTENT: &str = "tool_intent";
+pub const NODE_STRAINED: &str = "node_strained";
 pub const TOOL_CALLED_AT: &str = "tool_called_at";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -362,6 +363,16 @@ impl Run {
             .as_str()
             .and_then(|at| at.parse::<DateTime<Utc>>().ok())
             .is_some_and(|until| until > now)
+    }
+
+    pub fn leave_session_line(&mut self) {
+        if let Some(fields) = self.evidence.as_object_mut()
+            && fields.remove("waiting_until").is_some()
+        {
+            for name in ["waiting_resource", "waiting_since", NODE_STRAINED] {
+                fields.remove(name);
+            }
+        }
     }
 
     pub fn occupies_item_seat(&self) -> bool {

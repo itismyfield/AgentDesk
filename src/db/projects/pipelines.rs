@@ -64,8 +64,11 @@ pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
 
 pub async fn candidates(pool: &PgPool, project: &str) -> Result<Vec<Value>> {
     let saved = sqlx::query_scalar(
-        "SELECT DISTINCT jsonb_path_query(definition, '$.roles.*[*]') - 'level' - 'rework'
-         FROM project_pipeline_revisions WHERE project_id = $1",
+        "SELECT DISTINCT listed.by - 'level' - 'rework'
+         FROM project_pipeline_revisions, LATERAL (
+             SELECT jsonb_path_query(definition, '$.roles.*[*]')
+             UNION ALL SELECT jsonb_path_query(definition, '$.stages[*].run.candidates[*]')
+         ) listed(by) WHERE project_id = $1",
     );
     Ok(saved.bind(project).fetch_all(pool).await?)
 }
