@@ -56,13 +56,18 @@ impl Environment {
         }
         let claude_login = ClaudeLogin::load(root, manifest)?;
         let codex_login = CodexLogin::load(root, manifest)?;
+        let claude_home = match &claude_login {
+            Some(login) => login.config_dir.clone(),
+            None => home_at(root, "claude")?,
+        };
+        let codex_home = home_at(root, "codex")?;
         let mut required = BTreeMap::new();
         for (key, path) in [
             ("HOME", root.join("home")),
             ("TMPDIR", root.join("tmp")),
             ("XDG_CONFIG_HOME", root.join("xdg")),
-            ("CLAUDE_CONFIG_DIR", home_at(root, "claude")?),
-            ("CODEX_HOME", home_at(root, "codex")?),
+            ("CLAUDE_CONFIG_DIR", claude_home.clone()),
+            ("CODEX_HOME", codex_home.clone()),
             ("AGENTDESK_ROOT_DIR", root.into()),
             (
                 "AGENTDESK_CONFIG",
@@ -111,10 +116,9 @@ impl Environment {
         {
             return Err(rejected("environment.org_profiles"));
         }
-        for provider in PROVIDERS {
+        for (provider, home) in PROVIDERS.into_iter().zip([&claude_home, &codex_home]) {
             let profile = format!("test-{provider}");
             let def = &org["provider_auth_profiles"][&profile];
-            let home = home_at(root, provider)?;
             if def["provider"] != provider
                 || def["home"] != home.to_string_lossy().as_ref()
                 || def["env"].as_object().is_none_or(|map| !map.is_empty())
@@ -299,11 +303,12 @@ pub fn provider_home(provider: &str) -> Result<Option<PathBuf>, String> {
     let Some(snapshot) = scope()? else {
         return Ok(None);
     };
-    home_at(
-        Path::new(&snapshot.required["AGENTDESK_ROOT_DIR"]),
-        provider,
-    )
-    .map(Some)
+    let key = match provider {
+        "claude" => "CLAUDE_CONFIG_DIR",
+        "codex" => "CODEX_HOME",
+        _ => return Err(rejected("home_at.provider")),
+    };
+    Ok(Some(PathBuf::from(&snapshot.required[key])))
 }
 
 pub(crate) fn managed_profiles_root() -> Result<Option<PathBuf>, String> {
@@ -488,7 +493,10 @@ pub(crate) fn validate_config(config: &crate::config::Config) -> Result<(), Stri
 pub fn validate_path(path: &Path) -> Result<(), String> {
     if let Some(instance) = current()? {
         instance.environment.verify()?;
-        if !path.starts_with(&instance.root) {
+        let login = instance.environment.claude_login.as_ref();
+        if !path.starts_with(&instance.root)
+            && !login.is_some_and(|login| path.starts_with(login.config_dir.join("projects")))
+        {
             return Err(rejected("validate_path.root"));
         }
         checked_path(path)?;
@@ -879,14 +887,14 @@ impl ClaudeLogin {
         let home = path("login_home")?;
         let config_dir = path("config_dir")?;
         let cli = path("cli")?;
+        let directory = slots::directory(&home, "claude", account_slot);
         if root.parent() != Some(home.join(".adk/dev/instances").as_path())
-            || config_dir != home_at(root, "claude")?
+            || config_dir != directory.join("profile")
             || !cli.starts_with(home.join(".local"))
         {
             return Err(rejected("claude_login.layout"));
         }
-        let slot =
-            (value["mode"] == slots::MODE).then(|| slots::directory(&home, "claude", account_slot));
+        let slot = (value["mode"] == slots::MODE).then_some(directory);
         for p in [&home, &config_dir, &cli].into_iter().chain(&slot) {
             checked_path(p)?;
         }

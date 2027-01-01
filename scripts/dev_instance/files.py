@@ -231,12 +231,20 @@ def claude_output_path(relative) -> bool:
     )
 
 
+def claude_home(root):
+    from .config import provider_home
+    from .manifest import read_json
+    try:
+        return Path(read_json(Path(root) / "manifest.json")["claude_login"]["config_dir"])
+    except (InstanceError, KeyError, TypeError):
+        return provider_home(Path(root), "claude")
+
+
 def claude_output_link(root, relative, descriptor, metadata) -> bool:
     if not stat.S_ISLNK(metadata.st_mode) or metadata.st_nlink != 1 or not claude_output_path(relative):
         return False
     project, session, _, name = relative[-4:]
-    transcript = Path(root, "home/.adk/profiles/claude/test-claude/projects", project, session,
-                      "subagents", f"agent-{name.removesuffix('.output')}.jsonl")
+    transcript = Path(claude_home(root), "projects", project, session, "subagents", f"agent-{name.removesuffix('.output')}.jsonl")
     return os.readlink(name, dir_fd=descriptor) == str(transcript)
 
 

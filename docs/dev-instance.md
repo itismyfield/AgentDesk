@@ -145,28 +145,44 @@ Discord token·agent-op 자격·Memento key 및 임의 ADK env를 상속하지 �
 HOME/provider 인증, hc socket, launchd label, 공유 Memento 접근 차단의
 실행 증거는 I2 범위다. 같은 UID의 임의 파일읽기를 막는 OS sandbox가 아니다.
 
-## Linux 시험 Claude 로그인 슬롯
+## 시험 Claude 로그인 슬롯
 
-macOS의 `prepare --claude-login`은 지금 활성 개인 로그인(슬롯 2·3)을 그대로 쓴다.
-Linux에는 Keychain이 없으므로 `--claude-login`이 인스턴스 밖 시험 전용 디렉터리
-`$HOME/.adk/dev/claude-login/slot-<N>`(`--claude-slot 2|3`, 기본 2)을 자격 저장소
-(`CLAUDE_SECURESTORAGE_CONFIG_DIR`)로만 연결한다. `CLAUDE_CONFIG_DIR`과 `test-claude` 인증 프로필
-home은 macOS와 같이 인스턴스의 `home/.adk/profiles/claude/test-claude`이고, prepare가 그곳에
-onboarding·작업 폴더 신뢰·권한 생략 확인을 미리 기록한다. 슬롯에는 아무것도 쓰지 않는다. 운영 `~/.claude`·`~/.claude-swap-backup`은
-읽거나 복사하지 않는다. prepare·up·Gateway admission은 슬롯 디렉터리(0700, 소유)와
-`.credentials.json`(0600 이하, 소유, 단일 링크, 비어 있지 않음)의 메타데이터만 확인하며
-파일 내용은 열지 않는다.
+`prepare --claude-login`은 로그인 자리 `$HOME/.adk/dev/claude-login/slot-<N>`마다 시험용 프로필
+`profile` 하나와 작업 폴더 `workspace` 하나를 계속 쓴다. 새 인스턴스도 이 둘을 다시 쓰며, 서버와 도구는
+작업 폴더 신뢰와 권한 생략 확인을 대신 적거나 누르지 않는다. 사람이 자리마다 한 번 직접 답한다.
 
-로그인이 없으면 prepare가 exit 4로 `{"status":"BLOCKED","login":[...]}`를 출력한다.
-아래처럼 슬롯마다 한 번 시험 계정으로 로그인한다.
+| | 자리 번호 | 로그인 저장소(`CLAUDE_SECURESTORAGE_CONFIG_DIR`) |
+|---|---|---|
+| macOS | 지금 활성 개인 로그인(2 또는 3) | 기존 Keychain(빈 값) |
+| Linux | `--claude-slot 2\|3`(기본 2) | `slot-<N>`의 `.credentials.json` |
+
+`CLAUDE_CONFIG_DIR`, `test-claude` 인증 프로필 home, 대화 기록은 모두 `slot-<N>/profile`을 쓴다. 다른 경로,
+심볼릭 링크, 운영 `~/.claude`는 거절한다. 운영 `~/.claude`·`~/.claude-swap-backup`은 읽거나 복사하지 않는다.
+Linux의 로그인은 슬롯 디렉터리(0700, 소유)와 `.credentials.json`(0600 이하, 소유, 단일 링크, 비어 있지 않음)의
+메타데이터만 확인하며 파일 내용은 열지 않는다. prepare는 `profile/.claude.json`이 없을 때만 처음 설정 화면을
+넘기는 값을 적는다. 답했는지는 `profile/.claude.json`의 `hasTrustDialogAccepted`와 `profile/settings.json`의
+`skipDangerousModePermissionPrompt`를 읽어서만 안다.
+
+로그인이나 답이 없으면 prepare와 up이 exit 4로 `{"status":"BLOCKED","login":[...]}`를 출력하고 멈춘다.
+`login`의 첫 줄이 사람이 실행할 명령이다. 슬롯 2라면 다음 순서다.
 
 ```sh
-install -d -m 700 "$HOME/.adk/dev/claude-login/slot-2"
-CLAUDE_CONFIG_DIR="$HOME/.adk/dev/claude-login/slot-2" "$HOME/.local/bin/claude" --dangerously-skip-permissions
-# Claude 프롬프트에서 확인 창을 수락하고 시험 계정으로 /login 한 뒤 /exit
+# 1. Linux의 명령. macOS는 출력된 명령을 그대로 쓴다(CLAUDE_SECURESTORAGE_CONFIG_DIR가 빈 값이다).
+SLOT="$HOME/.adk/dev/claude-login/slot-2"
+install -d -m 700 "$SLOT" "$SLOT/profile" "$SLOT/workspace" && cd "$SLOT/workspace" && \
+  CLAUDE_CONFIG_DIR="$SLOT/profile" CLAUDE_SECURESTORAGE_CONFIG_DIR="$SLOT" \
+  "$HOME/.local/bin/claude" --dangerously-skip-permissions
+# 2. 폴더 신뢰와 권한 생략 물음에 직접 답한다. 로그인이 없으면 시험 계정으로 /login 한다.
+# 3. /exit 한 뒤 저장소 폴더로 돌아가 다시 준비한다.
 scripts/dev-instance.sh prepare /absolute/clean/worktree --profile /absolute/profile.json \
   --claude-login --claude-slot 2
 ```
+
+`down`은 프로필, 작업 폴더, 답한 기록을 지우지 않는다. 같은 자리를 쓰는 인스턴스끼리는 작업 폴더의 파일도 함께
+본다. 모델, 생각 수준, 권한 물음 시험, 훅은 인스턴스가 실행 인자로 넘기고 `--setting-sources ""`로 프로필과
+작업 폴더의 설정을 읽지 않으므로 다음 인스턴스에 영향을 주지 않는다. 프로필에는 대화 기록과 Claude가 스스로
+적는 값(사용 횟수, 화면에서 바꾼 `/model`·`/effort` 등)이 쌓인다. 이 변경 전에 만든 인스턴스는 기동할 수 없고
+`down`으로 정리만 할 수 있다.
 
 같은 슬롯을 쓰는 인스턴스는 자격 저장소와 OAuth 갱신을 공유한다. WSL의 두 시험 자리는 슬롯 2를 함께 쓴다.
 
@@ -358,7 +374,7 @@ root 바로 아래와 `config`, `credential`, `runtime` 안에서는 이 짝도 
 다른 symlink 없는 디렉터리로 해석될 때 허용한다. 검증은 대상을 순회하지 않으며
 down은 링크 자체만 unlink한다.
 Claude가 하위 에이전트마다 만드는 `tmp/claude-<uid>/<프로젝트>/<세션>/tasks/<번호>.output` 링크도 허용한다.
-공식 방식에서는 `tmp/agentdesk-<채널 번호>` 아래의 같은 자리다. 대상이 이 시험 서버의 Claude 폴더에 있는
+공식 방식에서는 `tmp/agentdesk-<채널 번호>` 아래의 같은 자리다. 대상이 이 시험 서버가 쓰는 Claude 프로필에 있는
 `projects/<프로젝트>/<세션>/subagents/agent-<번호>.jsonl`과 정확히 같을 때만 허용하며, 대상이 이미 지워졌어도 링크만 지운다.
 종료/소유권이 불확실하면 `HOLD`(exit 6)로 파일을 보존한다. manifest와 receipt는 선언과 일치해야 한다.
 재기동과 경합하지 않도록 pool의 고정 close-only lease inode는
