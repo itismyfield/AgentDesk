@@ -187,12 +187,15 @@ impl HealthRegistry {
                 Some(thread) => {
                     let unavailable =
                         |detail: &str| HumanInputError::RuntimeUnavailable(detail.to_owned());
-                    let starts_cold = request.source == crate::db::decisions::SOURCE
-                        || request.source == "a2ui_card"
-                        || request
-                            .metadata
-                            .as_ref()
-                            .is_some_and(|m| m["imessage_channel"].is_object());
+                    let context = serde_json::json!({
+                        "origin": "headless",
+                        "source": request.source,
+                        "metadata": request.metadata,
+                    });
+                    let starts_cold =
+                        crate::services::turn_orchestrator::ChannelMailboxHandle::person_input(
+                            Some(&context),
+                        );
                     if starts_cold {
                         let claimed = thread.claim_input().await;
                         claimed.map_err(HumanInputError::RuntimeUnavailable)?;
