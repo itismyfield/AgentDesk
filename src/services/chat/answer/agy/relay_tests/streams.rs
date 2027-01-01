@@ -1815,6 +1815,107 @@ async fn command_finished_mid_sentence_preserves_the_answer_and_uses_the_bash_de
 }
 
 #[tokio::test]
+async fn long_codex_command_result_fits_one_message_during_the_next_answer() {
+    within(async {
+        let job = |kind: &str| {
+            json!({"sessionUpdate": kind, "toolCallId": "build", "asyncTaskId": "job",
+                "taskType": "shell", "name": "build", "state": "completed"})
+        };
+        let mut stream = Stream::start(Dialect::Codex).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "build",
+                        "kind": "execute", "status": "in_progress"}))
+                    .await;
+                agent.update(job("async_task_spawned")).await;
+                agent.say("first").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        stream.relay.reattach();
+        let request = stream.next();
+        let lease = TurnLease {
+            key: request.key,
+            revision: NonZeroU64::MIN,
+        };
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.followup().await;
+                agent.update(job("async_task_state_update")).await;
+                let data = format!("{}build-end", "abc 😀 ".repeat(500));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "build",
+                        "status": "completed",
+                        "_meta": {"terminal_output_delta": {"data": data}}}),
+                    )
+                    .await;
+                agent.say("second").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        let output = snapshot(&stream.relay, lease.key).output;
+        let source = (stream.execution(), &[][..], None);
+        let (root, gate) = (stream.root.path(), stream.gate.as_ref());
+        let mut live = crate::services::chat::agy_delivery::LiveReplay::reserve_recorded(
+            root,
+            gate,
+            stream.epoch,
+            lease,
+            source,
+            None,
+        )
+        .unwrap();
+        live.capture(root, &output, None).unwrap();
+        let wire = Wire::default();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+        let posted = contents(&wire);
+        let results: Vec<_> = posted.iter().filter(|p| p.contains("build-end")).collect();
+        assert_eq!(results.len(), 1, "{posted:?}");
+        assert!(results[0].encode_utf16().count() <= 2000);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agy_background_work_is_held_as_soon_as_its_answer_is_out() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Agy).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "one",
+                        "kind": "execute", "status": "in_progress"}))
+                    .await;
+                agent.say("started").await;
+                agent
+                    .update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 100}))
+                    .await;
+                let agy = Dialect::Agy.id();
+                until(|| autonomous::holds_background(CHANNEL, agy)).await;
+                assert!(!autonomous::answer_left_background(CHANNEL, agy));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+                        "status": "completed"}),
+                    )
+                    .await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn cards_saved_with_other_ordinals_stay_put_while_the_answer_continues() {
     use crate::services::chat::agy_delivery::{
         LiveReplay, live::visible_cards, record_custody_scan, recover_custody,
@@ -4832,6 +4933,170 @@ async fn prompt_required_keeps_the_input_at_the_front_pg() {
             assert_eq!(relay.accepted("session/prompt"), 1);
         })
         .await;
+    }
+}
+
+#[tokio::test]
+async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_threads() {
+    use crate::services::chat::agy_delivery::{LiveReplay, TranscriptSource};
+    use crate::services::chat::make_shared_data_for_tests;
+    use crate::services::chat::{shared_state::RegistryPorts, status::HealthRegistry};
+    use crate::test_support::wait::poll_within;
+
+    let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+    let cases = [
+        (Dialect::Claude, false),
+        (Dialect::Codex, false),
+        (Dialect::Agy, false),
+        (Dialect::Claude, true),
+    ];
+    for (index, (dialect, thread)) in cases.into_iter().enumerate() {
+        within(async {
+            let runtime = crate::config::TestRuntimeRootGuard::new();
+            let root = runtime.path();
+            let channel = 940_000_000_013_346 + 2 * index as u64;
+            let parent = if thread { channel - 1 } else { channel };
+            let (relay, peer) = Peer::start_at(root, dialect.id(), channel, parent).await;
+            let owner = &relay.launch.plan().owner;
+            let mut shared = make_shared_data_for_tests();
+            let settings = Arc::get_mut(&mut shared).unwrap();
+            settings.provider = dialect.provider();
+            settings.set_token_hash_for_test(&owner.discord_token_hash);
+            let registry = HealthRegistry::with_ports(RegistryPorts {
+                clients: Box::new(()),
+                api_timestamps: Default::default(),
+                runtime: crate::services::chat::state::test_fixture::RUNTIME_PORTS,
+                init: |_| {},
+                reply: |_, _| {},
+                identity: |_, _| unreachable!(),
+                messenger: |_| unreachable!(),
+            });
+            registry.register(dialect.id().into(), shared.clone()).await;
+            let read = async |id| {
+                let (turns, error) = registry.live_turns(&shared.provider, id, None).await;
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(turns),
+                }
+            };
+            let gate = shared.receiver_gate.clone();
+            let epoch = gate.acquired();
+            let started = chrono::Utc::now();
+            let session = format!(
+                "{}/{}/{}:{}",
+                owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
+            );
+            let source = TranscriptSource {
+                resumed: Vec::new(),
+                typing_bot: None,
+                session_key: session.clone(),
+                logical_channel: parent,
+                channel_name: None,
+                dispatch_id: None,
+                user_text: "original".into(),
+                started_at: started.to_rfc3339(),
+                channel_context: true,
+                prompt_context: None,
+                default_usage_profile: false,
+                usage_profile_id: None,
+            };
+            let lease = TurnLease {
+                key: relay.key,
+                revision: NonZeroU64::MIN,
+            };
+            let mut live = LiveReplay::reserve_recorded(
+                root,
+                &gate,
+                epoch,
+                lease,
+                (relay.launch.header().execution_nonce, &[], Some(&source)),
+                None,
+            )
+            .unwrap();
+            let mut seen = Seen(|prompt: &output::RecordedPrompt| {
+                live.capture(root, &prompt.output, prompt.terminal.as_ref())
+                    .unwrap();
+            });
+            let mut agent = Agent {
+                dialect,
+                peer,
+                notices: false,
+                forms: false,
+                leaves_subagents_running: false,
+            };
+            let request = relay.request(None);
+            let drive = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen);
+            let (done, ()) = tokio::join!(drive, async {
+                let id = agent.open().await;
+                agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"read",
+                    "kind":"read","title":"Read fixture.txt","rawInput":{"path":"fixture.txt","Path":"fixture.txt"},
+                    "status":"in_progress"})).await;
+                let current = async |name: &str| {
+                    poll_within(
+                        async || {
+                            let turns = read(channel).await?;
+                            let [turn] = turns.as_slice() else {
+                                return Err(format!("expected one live turn, got {}", turns.len()));
+                            };
+                            let has_running = turn.turn.events.as_array().is_some_and(|events| {
+                                events.iter().any(|event| {
+                                    event["kind"] == "tool_use"
+                                        && event["tool_name"] == name
+                                        && event["status"] == "in_progress"
+                                })
+                            });
+                            has_running.then_some(turns).ok_or_else(|| format!("{name} not running"))
+                        },
+                        WAIT_CAP / 2,
+                        "the actual relay appears in live transcripts",
+                    )
+                    .await
+                    .unwrap()
+                    .pop()
+                    .unwrap()
+                };
+                let first = current("Read").await;
+                assert_eq!(first.status, "running");
+                assert_eq!(first.turn.channel_id.as_deref(), Some(channel.to_string().as_str()));
+                assert_eq!(first.turn.session_key.as_deref(), Some(session.as_str()));
+                assert_eq!(first.turn.provider.as_deref(), Some(dialect.id()));
+                let at = chrono::DateTime::parse_from_rfc3339(&first.turn.created_at)
+                    .map(|at| at.to_utc())
+                    .or_else(|_| chrono::NaiveDateTime::parse_from_str(
+                        &first.turn.created_at, "%Y-%m-%d %H:%M:%S"
+                    ).map(|at| at.and_utc()))
+                    .unwrap();
+                assert!((at - started).num_seconds().abs() <= 1);
+                agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"read","status":"completed"})).await;
+                agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"run","kind":"execute",
+                    "title":"sleep 30","rawInput":{"command":"sleep 30","CommandLine":"sleep 30"},
+                    "status":"in_progress"})).await;
+                let next = current("Bash").await;
+                assert_eq!(first.turn.turn_id, next.turn.turn_id);
+                assert_eq!(first.turn.created_at, next.turn.created_at);
+                let events = next.turn.events.as_array().unwrap();
+                let reads = events.iter().filter(|event| {
+                    event["kind"] == "tool_use" && event["tool_name"] == "Read"
+                }).count();
+                assert_eq!(reads, 1);
+                assert!(events.iter().any(|event| {
+                    event["kind"] == "tool_result" && event["span_id"] == "read"
+                }));
+                let bash = events.iter().find(|event| {
+                    event["kind"] == "tool_use" && event["tool_name"] == "Bash"
+                }).unwrap();
+                assert!(bash["offset_ms"].as_i64().is_some_and(|ms| ms >= 0));
+                if thread {
+                    assert!(read(parent).await.unwrap().is_empty());
+                }
+                agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"run",
+                    "status":"completed","rawOutput":{"exitCode":0}})).await;
+                agent.say("answer").await;
+                agent.end(id).await;
+            });
+            done.unwrap();
+            assert!(read(channel).await.unwrap().is_empty());
+        }).await;
     }
 }
 

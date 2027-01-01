@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use axum::body::{Bytes, to_bytes};
-use axum::extract::{OriginalUri, Path, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::body::{Body, Bytes};
+use axum::extract::{FromRequest, MatchedPath, Path, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
@@ -11,9 +12,12 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use adk_mobile::services::mobile::device::{self, Refused, SignedRequest};
+use adk_mobile::services::mobile::device;
 
-use super::request_actor::{DashboardState, OriginRule, require_owner, same_origin};
+use super::request_actor::{
+    DashboardState, DeviceUser, OriginRule, Signature, connected, device_user, require_owner,
+    same_origin,
+};
 use super::respond::{database_unavailable, refusal};
 use super::user_session::configured_owner;
 use crate::config::MobileConfig;
@@ -28,7 +32,7 @@ pub(super) mod cards;
 
 const BODY_LIMIT: usize = 16 * 1024;
 const PRESS_BODY_LIMIT: usize = 12 * crate::services::chat::a2ui::CARD_BYTES + 4096;
-const FOREIGN_CREDENTIALS: [&str; 4] = ["authorization", "cookie", "x-agent-id", "x-channel-id"];
+pub(super) const SOCKET: &str = "/ws";
 
 #[derive(Clone)]
 pub(super) struct Mobile {
@@ -50,23 +54,14 @@ impl Mobile {
         }
     }
 
+    fn origin(&self) -> Option<&str> {
+        self.config.public_origin.as_deref()
+    }
+
     fn owned(&self) -> AppResult<(PgPool, u64)> {
         let owner = configured_owner(&self.dashboard)?;
         Ok((self.dashboard.pool()?.clone(), owner))
     }
-}
-
-struct Caller {
-    pool: PgPool,
-    owner: u64,
-    origin: String,
-    key: String,
-    body: Bytes,
-    now: i64,
-}
-
-fn unauthorized(reason: &str, message: &str) -> AppError {
-    refusal(StatusCode::UNAUTHORIZED, ErrorCode::Policy, reason, message)
 }
 
 fn invalid_request(message: &str) -> AppError {
@@ -78,107 +73,103 @@ fn conflict(reason: &str, message: &str) -> AppError {
     AppError::conflict(message).with_context("reason", reason)
 }
 
-async fn caller(mobile: &Mobile, request: Request) -> AppResult<Caller> {
-    caller_with_limit(mobile, request, BODY_LIMIT).await
+fn empty_body(body: &Bytes) -> AppResult<()> {
+    match body.is_empty() {
+        true => Ok(()),
+        false => Err(invalid_request("this request takes no body")),
+    }
 }
 
-async fn caller_with_limit(mobile: &Mobile, request: Request, limit: usize) -> AppResult<Caller> {
-    let origin = mobile.config.public_origin.clone().ok_or_else(|| {
-        refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "mobile_not_open",
-            "mobile.public_origin is not configured",
-        )
-    })?;
+struct NewPhone {
+    pool: PgPool,
+    owner: u64,
+    signed: Signature,
+}
+
+async fn new_phone(mobile: &Mobile, request: Request) -> AppResult<NewPhone> {
     let (parts, body) = request.into_parts();
-    if FOREIGN_CREDENTIALS
-        .iter()
-        .any(|name| parts.headers.contains_key(*name))
-    {
-        return Err(refusal(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "agent_request",
-            "a device request carries only its own signature",
-        ));
-    }
-    let body = to_bytes(body, limit).await.map_err(|_| {
-        invalid_request(&format!(
-            "the body is unreadable or larger than {} KB",
-            limit / 1024
-        ))
-    })?;
-    let uri = parts
-        .extensions
-        .get::<OriginalUri>()
-        .map_or(&parts.uri, |uri| &uri.0);
-    let mut proofs = parts.headers.get_all("dpop").iter();
-    let proof = match (proofs.next(), proofs.next(), uri.query()) {
-        (Some(proof), None, None) => proof.to_str().ok(),
-        _ => None,
-    };
-    let now = Utc::now().timestamp();
-    let request = SignedRequest {
-        method: parts.method.as_str(),
-        url: &format!("{origin}{}", uri.path()),
-        body: &body,
-    };
-    let verified = proof
-        .ok_or(Refused::Invalid)
-        .and_then(|proof| device::verify_request(proof, &request, now));
-    let proof = verified.map_err(|refused| match refused {
-        Refused::Invalid => unauthorized("invalid_proof", "the request signature is not valid"),
-        Refused::ClockSkew => unauthorized("clock_skew", "the signature time is too far from now")
-            .with_context("server_time", now),
-        Refused::BodyMismatch => {
-            unauthorized("body_mismatch", "the body differs from the signed one")
-        }
-    })?;
+    let signed = Signature::read(mobile.origin(), &parts, body, BODY_LIMIT).await?;
     let (pool, owner) = mobile.owned()?;
-    let first = mobile_devices::first_use(&pool, &proof.key_thumbprint, proof.proof_id).await;
-    if !first.map_err(database_unavailable)? {
-        return Err(unauthorized(
-            "proof_reused",
-            "this signature was already used",
-        ));
-    }
-    Ok(Caller {
+    signed.spend(&pool).await?;
+    Ok(NewPhone {
         pool,
         owner,
-        origin,
-        key: proof.key_thumbprint,
-        body,
-        now,
+        signed,
     })
 }
 
-impl Caller {
-    fn empty_body(&self) -> AppResult<()> {
-        match self.body.is_empty() {
-            true => Ok(()),
-            false => Err(invalid_request("this request takes no body")),
-        }
-    }
+pub(super) struct Phone<const LIMIT: usize = BODY_LIMIT> {
+    pool: PgPool,
+    owner: u64,
+    device: MobileDevice,
+    body: Bytes,
+}
 
-    async fn device(&self) -> AppResult<MobileDevice> {
-        let found = mobile_devices::device(&self.pool, self.owner, DeviceKey::Own(&self.key)).await;
-        let found = found.map_err(database_unavailable)?;
-        connected(found.ok_or_else(|| {
-            unauthorized("device_unknown", "this key does not belong to a device")
-        })?)
+impl<const LIMIT: usize> FromRequest<Mobile> for Phone<LIMIT> {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, mobile: &Mobile) -> Result<Self, Response> {
+        let (parts, body) = request.into_parts();
+        let signed = Signature::read(mobile.origin(), &parts, body, LIMIT).await;
+        let signed = signed.map_err(IntoResponse::into_response)?;
+        let (pool, owner) = mobile.owned().map_err(IntoResponse::into_response)?;
+        let device = signed.device(&pool, owner).await?;
+        Ok(Self {
+            pool,
+            owner,
+            device,
+            body: signed.body,
+        })
     }
 }
 
-fn connected(device: MobileDevice) -> AppResult<MobileDevice> {
-    match device.state {
-        DeviceState::Connected => Ok(device),
-        DeviceState::Revoked => Err(unauthorized("device_revoked", "this device was revoked")),
-        DeviceState::Expired => Err(unauthorized(
-            "device_expired",
-            "this device was not used for 90 days",
-        )),
+pub(super) fn route_not_allowed() -> AppError {
+    refusal(
+        StatusCode::FORBIDDEN,
+        ErrorCode::Policy,
+        "device_route_not_allowed",
+        "a connected device may not use this address",
+    )
+}
+
+pub(super) async fn device_gate(
+    State(mobile): State<Mobile>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let route = request.extensions().get::<MatchedPath>();
+    if request.method() == Method::GET && route.is_some_and(|route| route.as_str() == SOCKET) {
+        return next.run(request).await;
     }
+    match device_request(&mobile, request).await {
+        Ok(request) => next.run(request).await,
+        Err(refused) => refused,
+    }
+}
+
+async fn device_request(mobile: &Mobile, request: Request) -> Result<Request, Response> {
+    let (mut parts, body) = request.into_parts();
+    let signed = Signature::read(mobile.origin(), &parts, body, BODY_LIMIT).await;
+    let signed = signed.map_err(IntoResponse::into_response)?;
+    let (pool, owner) = mobile.owned().map_err(IntoResponse::into_response)?;
+    let device = signed.device(&pool, owner).await?;
+    let mut names = parts.headers.keys();
+    if parts.method == Method::HEAD || names.any(|name| name.as_str().starts_with("x-agentdesk-")) {
+        return Err(route_not_allowed().into_response());
+    }
+    let device = DeviceUser(device.device_id);
+    let user = device_user(&mobile.dashboard, device).await;
+    if user.map_err(IntoResponse::into_response)?.is_none() {
+        return Err(refusal(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Policy,
+            "owner_required",
+            "only the owner's device may use this address",
+        )
+        .into_response());
+    }
+    parts.extensions.insert(device);
+    Ok(Request::from_parts(parts, Body::from(signed.body)))
 }
 
 #[derive(Serialize)]
@@ -202,8 +193,9 @@ impl From<MobileDevice> for DeviceView {
     }
 }
 
-fn device_answer(device: MobileDevice, cards: bool) -> Response {
-    let body = json!({"device": DeviceView::from(device), "features": {"cards": cards}});
+fn device_answer(device: MobileDevice, config: &MobileConfig) -> Response {
+    let features = json!({"cards": config.cards, "signed_query": true, "access": config.access});
+    let body = json!({"device": DeviceView::from(device), "features": features});
     Json(body).into_response()
 }
 
@@ -222,8 +214,9 @@ pub(super) async fn open_pairing(
     State(mobile): State<Mobile>,
     request: Request,
 ) -> AppResult<Response> {
-    let caller = caller(&mobile, request).await?;
-    let asked: OpenPairing = serde_json::from_slice(&caller.body)
+    let caller = new_phone(&mobile, request).await?;
+    let signed = &caller.signed;
+    let asked: OpenPairing = serde_json::from_slice(&signed.body)
         .map_err(|_| invalid_request("the body does not match the pairing request"))?;
     if !device::is_device_name(&asked.device_name) {
         return Err(invalid_request(
@@ -231,7 +224,7 @@ pub(super) async fn open_pairing(
         ));
     }
     let linked = asked.link_proof.as_deref().map(|proof| {
-        device::verify_link(proof, &caller.origin, &caller.key, caller.now).ok_or_else(|| {
+        device::verify_link(proof, &signed.origin, &signed.key, signed.now).ok_or_else(|| {
             refusal(
                 StatusCode::BAD_REQUEST,
                 ErrorCode::Validation,
@@ -242,7 +235,7 @@ pub(super) async fn open_pairing(
     });
     let linked = linked.transpose()?;
     let asked = PairingRequest {
-        key_thumbprint: &caller.key,
+        key_thumbprint: &signed.key,
         linked_thumbprint: linked.as_deref(),
         device_name: &asked.device_name,
     };
@@ -294,8 +287,8 @@ pub(super) async fn claim_pairing(
     Path(pairing_id): Path<String>,
     request: Request,
 ) -> AppResult<Response> {
-    let caller = caller(&mobile, request).await?;
-    caller.empty_body()?;
+    let caller = new_phone(&mobile, request).await?;
+    empty_body(&caller.signed.body)?;
     let unknown = || {
         refusal(
             StatusCode::NOT_FOUND,
@@ -305,10 +298,11 @@ pub(super) async fn claim_pairing(
         )
     };
     let pairing_id = Uuid::try_parse(&pairing_id).map_err(|_| unknown())?;
-    let claimed = mobile_devices::claim(&caller.pool, caller.owner, pairing_id, &caller.key).await;
+    let claimed =
+        mobile_devices::claim(&caller.pool, caller.owner, pairing_id, &caller.signed.key).await;
     match claimed.map_err(database_unavailable)? {
         Claim::Device(device) => {
-            connected(device).map(|device| device_answer(device, mobile.config.cards))
+            connected(device).map(|device| device_answer(device, &mobile.config))
         }
         Claim::LinkInUse => Err(link_in_use()),
         Claim::Unknown => Err(unknown()),
@@ -328,28 +322,19 @@ pub(super) async fn claim_pairing(
     }
 }
 
-pub(super) async fn own_device(
-    State(mobile): State<Mobile>,
-    request: Request,
-) -> AppResult<Response> {
-    let caller = caller(&mobile, request).await?;
-    caller.empty_body()?;
-    let device = caller.device().await?;
-    Ok(device_answer(device, mobile.config.cards))
+pub(super) async fn own_device(State(mobile): State<Mobile>, phone: Phone) -> AppResult<Response> {
+    empty_body(&phone.body)?;
+    Ok(device_answer(phone.device, &mobile.config))
 }
 
 fn revoked(device_id: Option<Uuid>) -> Response {
     Json(json!({"revoked": device_id.is_some(), "device_id": device_id})).into_response()
 }
 
-pub(super) async fn revoke_own_device(
-    State(mobile): State<Mobile>,
-    request: Request,
-) -> AppResult<Response> {
-    let caller = caller(&mobile, request).await?;
-    caller.empty_body()?;
-    let device = caller.device().await?;
-    mobile_devices::revoke(&caller.pool, device.device_id)
+pub(super) async fn revoke_own_device(phone: Phone) -> AppResult<Response> {
+    empty_body(&phone.body)?;
+    let device = phone.device;
+    mobile_devices::revoke(&phone.pool, device.device_id)
         .await
         .map_err(database_unavailable)?;
     Ok(revoked(Some(device.device_id)))

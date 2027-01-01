@@ -67,7 +67,7 @@ mod peer_filter;
 mod prompt_manifest_retention;
 pub mod reload_classes;
 pub mod remote_agents;
-pub use mobile::MobileConfig;
+pub use mobile::{MobileAccess, MobileConfig};
 pub mod retired_providers;
 mod routines_config;
 mod server_surface;
