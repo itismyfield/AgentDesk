@@ -141,6 +141,24 @@ async fn find_direct_channel_shared(
                 matches.push(shared);
             }
         }
+        if matches.is_empty()
+            && let [shared] = shared_candidates
+            && current.first() == Some(owner_provider)
+        {
+            let mut settings = shared.settings.read().await.clone();
+            settings.allowed_channel_ids.clear();
+            if routing::validate_shared_channel_routing(
+                &settings,
+                owner_provider,
+                parent,
+                name.as_deref(),
+                &current,
+            )
+            .is_ok()
+            {
+                return Ok(Some((shared.clone(), true)));
+            }
+        }
     }
     if matches.len() > 1 {
         let action = if explicit {
@@ -436,6 +454,137 @@ mod direct_channel_candidate_tests {
         pool.close().await;
         db.drop().await;
         assert_eq!(resolved, [false, true], "claude refused, codex accepted");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worker_outside_its_own_list_answers_only_the_shared_ai_pg() {
+        use crate::db::agents::{channel_ai, finish_switch};
+        use crate::domain::provider::ProviderKind::{self, Antigravity, Claude, Codex};
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+        use crate::services::chat::outbound::{bot_http, registry::new_registry};
+        use crate::services::chat::terminal::relay_e2e::discord_mock;
+        use crate::services::chat::test_fixtures::serenity_context;
+        use std::sync::Arc;
+        const PARENT: u64 = 11_360_101;
+        const UNRECORDED: u64 = 11_360_109;
+        const ELSEWHERE: u64 = 11_360_900;
+        let mut config = crate::config::Config::default();
+        config.agents = serde_yaml::from_str(&format!(
+            "- {{id: moved, name: Moved, provider: claude, channels: {{claude: {{id: '{PARENT}'}}}}}}"
+        ))
+        .unwrap();
+        config.discord.channel_ai_switch = vec!["moved".into()];
+        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _live = crate::config_live_reload::test_live_guard(lock);
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root.path(),
+        );
+        crate::config_live_reload::install(config.clone());
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
+            .await
+            .unwrap();
+        let (proxy, gateway, server) =
+            discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let threads = [
+            (Claude, PARENT + 1),
+            (Codex, PARENT + 2),
+            (Antigravity, PARENT + 3),
+        ];
+        let mut before = Claude;
+        for (ai, thread) in &threads {
+            if *ai != before {
+                channel_ai(&pool, PARENT, PARENT, &before, Some(ai))
+                    .await
+                    .unwrap();
+                finish_switch(&pool, PARENT, &before, ai).await.unwrap();
+                before = ai.clone();
+            }
+            let saved = channel_ai(&pool, *thread, PARENT, &Claude, None).await;
+            assert_eq!(saved.unwrap(), *ai);
+        }
+
+        let resolve = async |provider: &ProviderKind,
+                             channel: u64,
+                             online: bool,
+                             workers: &[(u64, Option<&str>)]| {
+            let registry = Arc::new(new_registry());
+            let mut built = Vec::new();
+            for (allowed, agent) in workers {
+                let mut worker = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+                let data = Arc::get_mut(&mut worker).unwrap();
+                data.provider = provider.clone();
+                data.health_registry = Arc::downgrade(&registry);
+                {
+                    let mut settings = worker.settings.write().await;
+                    settings.allowed_channel_ids = vec![*allowed];
+                    settings.agent = agent.map(String::from);
+                }
+                let token = "worker-test-token".to_string();
+                worker.http.cached_bot_token.set(token).unwrap();
+                if online {
+                    let ctx = serenity_context(proxy.clone(), gateway.clone()).await;
+                    assert!(worker.http.gateway.set(bot_http::connection(ctx)).is_ok());
+                }
+                registry
+                    .register(provider.as_str().into(), worker.clone())
+                    .await;
+                built.push(worker);
+            }
+            super::resolve_intake_worker_runtime(&built[0], ChannelId::new(channel))
+                .await
+                .map(|runtime| {
+                    built
+                        .iter()
+                        .position(|worker| Arc::ptr_eq(worker, &runtime.shared))
+                        .unwrap()
+                })
+        };
+        let refused = |provider: &ProviderKind, channel: u64| {
+            Err(super::runtime_error(format!(
+                "could not resolve a unique runtime for provider {} on channel {channel}",
+                provider.as_str()
+            )))
+        };
+        let restricted: &[(u64, Option<&str>)] = &[(ELSEWHERE, None)];
+        let mut results = Vec::new();
+        for provider in [Claude, Codex, Antigravity] {
+            for (ai, thread) in &threads {
+                let expected = if provider == *ai {
+                    Ok(0)
+                } else {
+                    refused(&provider, *thread)
+                };
+                let found = resolve(&provider, *thread, false, restricted).await;
+                results.push((format!("{provider:?} for {ai:?}"), found, expected));
+            }
+            let (_, thread) = threads.iter().find(|(ai, _)| *ai == provider).unwrap();
+            let online = resolve(&provider, *thread, true, restricted).await;
+            results.push((format!("{provider:?} online"), online, Ok(0)));
+            let unrecorded = resolve(&provider, UNRECORDED, false, restricted).await;
+            let expected = refused(&provider, UNRECORDED);
+            results.push((format!("{provider:?} unrecorded"), unrecorded, expected));
+            let workers = [(ELSEWHERE, Some("other"))];
+            let other_agent = resolve(&provider, *thread, false, &workers).await;
+            let expected = refused(&provider, *thread);
+            results.push((format!("{provider:?} other agent"), other_agent, expected));
+            let workers = [(ELSEWHERE, None), (ELSEWHERE, None)];
+            let ambiguous = resolve(&provider, *thread, false, &workers).await;
+            let expected = refused(&provider, *thread);
+            results.push((format!("{provider:?} two bots"), ambiguous, expected));
+            let workers = [(ELSEWHERE, None), (PARENT, None)];
+            let listed = resolve(&provider, *thread, false, &workers).await;
+            results.push((format!("{provider:?} listed bot"), listed, Ok(1)));
+        }
+        pool.close().await;
+        db.drop().await;
+        server.abort();
+        results.retain(|(_, found, expected)| found != expected);
+        assert!(results.is_empty(), "{results:#?}");
     }
 
     #[tokio::test]
