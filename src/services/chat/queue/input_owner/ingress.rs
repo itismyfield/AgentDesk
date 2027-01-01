@@ -581,7 +581,22 @@ async fn admit_raw(
         .mailboxes
         .with_current_mailbox(channel, |handle| async move {
             if !adopt_on(shared.queue_persistence_context(provider), channel, &handle).await? {
-                return Ok(None);
+                let Some(pool) = shared
+                    .pg_pool
+                    .as_ref()
+                    .filter(|_| arrival == Arrival::Queued)
+                else {
+                    return Ok(None);
+                };
+                let selection = crate::db::agents::channel_selection(pool, channel.get())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if selection.and_then(|(_, previous)| previous).as_ref() != Some(provider) {
+                    return Ok(None);
+                }
+                handle
+                    .v2_ensure_channel(&shared.queue_persistence_context(provider), channel)
+                    .await?;
             }
             let mut original = original(provider, channel, None, raw)?;
             let (history, observed) = match arrival {
@@ -855,8 +870,8 @@ impl SharedData {
                 })
             };
             let refresh = || async {
-                use crate::services::chat::connect::owner_execution::read_mode;
-                read_mode(pool, &next, channel.get())
+                use crate::services::chat::connect::owner_execution::read_switch_mode;
+                read_switch_mode(pool, channel.get())
                     .await
                     .map_err(|e| e.reason)?;
                 Ok::<_, Error>(

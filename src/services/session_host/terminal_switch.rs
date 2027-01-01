@@ -469,6 +469,28 @@ impl Outcome {
         self.reply.get().map_or("answered", |reply| reply.0)
     }
 
+    pub fn cleanup_failed(&self) -> String {
+        let response = self
+            .reply
+            .get_or_init(|| match mode(&self.provider, self.channel) {
+                Ok(next) => (
+                    match next {
+                        Mode::Tui => "mode_cleanup_failed_next_tui",
+                        Mode::Stream => "mode_cleanup_failed_next_stream",
+                    },
+                    format!(
+                        "기존 세션은 끝났고 다음 글은 {}에서 이어 가요.",
+                        next.label()
+                    ),
+                ),
+                Err(_) => (
+                    "mode_cleanup_failed_unreadable",
+                    "기존 세션은 끝났지만 다음 글이 어느 방식으로 열릴지 확인하지 못했어요.".into(),
+                ),
+            });
+        response.1.clone()
+    }
+
     fn mode_response(&self, wanted: Mode, lost: Option<bool>) -> (&'static str, String) {
         if switching(self.channel).is_some() {
             return (UNOPENED.0, UNOPENED.1.into());
