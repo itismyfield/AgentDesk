@@ -71,6 +71,7 @@ fn is_member(tokens: &[Token], at: usize) -> bool {
     at > 0 && tokens[at - 1] == Token::Mark('.')
 }
 
+#[derive(Clone)]
 pub(crate) enum ShownUploads {
     Private,
     All,
@@ -81,18 +82,27 @@ pub(crate) fn shown_uploads(
     source: &str,
     is_upload: impl Fn(&str) -> bool,
     is_private: impl Fn(&str) -> bool,
+    private_folder: &str,
 ) -> Option<ShownUploads> {
     let mut chars = source.chars().peekable();
     let tokens: Vec<_> = std::iter::from_fn(|| next_token(&mut chars)).collect();
     let fully_read = chars.peek().is_none();
-    let mut uploads = 0;
+    let (mut views, mut uploads) = (0, 0);
     for call in calls(&tokens) {
         if let Some(path) = viewed_path(&call) {
             if is_private(path) {
                 return Some(ShownUploads::Private);
             }
+            views += 1;
             uploads += usize::from(is_upload(path));
         }
+    }
+    let mentions = |name: &str| {
+        let words = source.split(|ch| !word_char(&ch));
+        words.filter(|word| *word == name).count()
+    };
+    if mentions("view_image") > views && mentions(private_folder) > 0 {
+        return Some(ShownUploads::Private);
     }
     let image_sources = tokens
         .iter()

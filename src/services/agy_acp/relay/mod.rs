@@ -79,6 +79,7 @@ struct State {
     on_tool_result: ToolResultObserver,
     header: Header,
     runtime_root: PathBuf,
+    workspace: PathBuf,
     log: Journal,
     seat: watch::Sender<u64>,
     steering: bool,
@@ -94,6 +95,7 @@ struct State {
 
 fn capture_images(
     root: &Path,
+    workspace: &Path,
     channel: u64,
     update: &Value,
     upload_reads: &mut HashMap<String, bool>,
@@ -124,7 +126,7 @@ fn capture_images(
                 .map(Path::new)
                 .filter(|path| path.is_absolute() || call.kind == Some("read")),
         )
-        .any(|path| is_private_image(root, path));
+        .any(|path| is_private_image(root, &workspace.join(path)));
     if private || located().any(|path| is_user_upload(root, channel, path)) {
         *upload_reads.entry(call.id.to_owned()).or_default() |= private;
     }
@@ -266,6 +268,7 @@ impl State {
         {
             *tool_images = capture_images(
                 &self.runtime_root,
+                &self.workspace,
                 self.header.destination,
                 &frame["params"]["update"],
                 &mut self.upload_reads,
@@ -561,6 +564,7 @@ impl Relay {
             on_tool_result: |_, _| {},
             header: header.clone(),
             runtime_root: dir.ancestors().nth(3).unwrap_or(dir).to_path_buf(),
+            workspace: PathBuf::new(),
             log,
             seat: watch::channel(0).0,
             steering: false,
@@ -585,12 +589,19 @@ impl Relay {
         })
     }
 
-    pub(crate) fn observing(self, on_tool_result: ToolResultObserver) -> io::Result<Self> {
-        self.state
+    pub(crate) fn observing(
+        self,
+        on_tool_result: ToolResultObserver,
+        workspace: &Path,
+    ) -> io::Result<Self> {
+        let mut state = self
+            .state
             .0
             .lock()
-            .map_err(|_| invalid("relay state held"))?
-            .on_tool_result = on_tool_result;
+            .map_err(|_| invalid("relay state held"))?;
+        state.on_tool_result = on_tool_result;
+        state.workspace = workspace.to_path_buf();
+        drop(state);
         Ok(self)
     }
 

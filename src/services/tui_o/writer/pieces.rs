@@ -472,6 +472,11 @@ impl UnitDeriver {
         )
     }
 
+    fn cell_key(&self, cell: &str) -> String {
+        let source = self.source.as_ref().map(super::super::shadow::source_key);
+        format!("cell:{}:{cell}", source.unwrap_or_default())
+    }
+
     fn unit_key(&self, native_key: String, kind: UnitKind) -> UnitKey {
         UnitKey {
             channel_id: self.channel,
@@ -529,24 +534,33 @@ impl UnitDeriver {
                 }
             }
             let is_upload = |path: &str| is_channel_upload(self.channel, Path::new(path));
+            let cwd = Path::new(
+                self.cards
+                    .as_ref()
+                    .and_then(|c| c.cwd.as_deref())
+                    .unwrap_or(""),
+            );
             let is_private = |path: &str| {
                 crate::config::runtime_root().is_none_or(|root| {
-                    crate::services::image_format::is_private_image(&root, Path::new(path))
+                    crate::services::image_format::is_private_image(&root, &cwd.join(path))
                 })
             };
-            for (call, uploads) in
-                tool_images::opened_uploads(self.provider, &value, is_upload, is_private)
+            let mut opened =
+                tool_images::opened_uploads(self.provider, &value, is_upload, is_private);
+            if let Some((call, cell)) = tool_images::waited_cell(&value)
+                && let Some((_, uploads)) = self.upload_reads.remove(&self.cell_key(&cell))
             {
-                if !committed.contains(call) {
-                    if matches!(uploads, ShownUploads::Private) {
-                        out.push(Derived::Excluded {
-                            unit_key: self.unit_key(call.to_owned(), UnitKind::ToolResult),
-                            reason: TOOL_RESULT_INTERNAL.into(),
-                        });
-                    }
-                    self.upload_reads
-                        .insert(call.to_owned(), (self.source.clone(), uploads));
+                opened.push((call, uploads));
+            }
+            for (call, uploads) in opened {
+                if matches!(uploads, ShownUploads::Private) && !committed.contains(call) {
+                    out.push(Derived::Excluded {
+                        unit_key: self.unit_key(call.to_owned(), UnitKind::ToolResult),
+                        reason: TOOL_RESULT_INTERNAL.into(),
+                    });
                 }
+                self.upload_reads
+                    .insert(call.to_owned(), (self.source.clone(), uploads));
             }
         }
         out.extend(self.classifier_notice(&value, identity_version));
@@ -567,6 +581,11 @@ impl UnitDeriver {
                     let bodies = (kind == UnitKind::ToolResult)
                         .then(|| {
                             let uploads = self.upload_reads.remove(&unit_key.native_key);
+                            if let Some(cell) = tool_images::running_cell(&value)
+                                && let Some(reads) = &uploads
+                            {
+                                self.upload_reads.insert(self.cell_key(cell), reads.clone());
+                            }
                             let bodies = images.remove(&unit_key.native_key)?;
                             Some(without_uploads(bodies, uploads.map(|(_, reads)| reads)))
                         })

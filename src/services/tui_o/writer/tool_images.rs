@@ -3,6 +3,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::domain::tool_summary::code_mode::{ShownUploads, shown_uploads};
+use crate::runtime_layout::PRIVATE_IMAGES;
 use crate::services::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
@@ -101,13 +102,36 @@ pub(crate) fn opened_uploads(
             let uploads = match (str_at(call, "type"), str_at(call, "name")) {
                 (Some("function_call"), Some("view_image")) => str_at(call, "arguments")
                     .and_then(|input| opened(&serde_json::from_str(input).ok()?, "path")),
-                (Some("custom_tool_call"), Some("exec")) => str_at(call, "input")
-                    .and_then(|source| shown_uploads(source, &is_upload, &is_private)),
+                (Some("custom_tool_call"), Some("exec")) => {
+                    str_at(call, "input").and_then(|source| {
+                        shown_uploads(source, &is_upload, &is_private, PRIVATE_IMAGES)
+                    })
+                }
                 _ => None,
             };
             str_at(call, "call_id").zip(uploads).into_iter().collect()
         }
     }
+}
+
+pub(crate) fn waited_cell(record: &Value) -> Option<(&str, String)> {
+    let call = record.get("payload")?;
+    if str_at(call, "type") != Some("function_call") || str_at(call, "name") != Some("wait") {
+        return None;
+    }
+    let input: Value = serde_json::from_str(str_at(call, "arguments")?).ok()?;
+    Some((str_at(call, "call_id")?, str_at(&input, "cell_id")?.into()))
+}
+
+pub(crate) fn running_cell(record: &Value) -> Option<&str> {
+    let output = record.pointer("/payload/output")?;
+    let text = output
+        .as_str()
+        .or_else(|| output.pointer("/0/text")?.as_str())?;
+    text.lines()
+        .next()?
+        .strip_prefix("Script running with cell ID ")
+        .map(str::trim)
 }
 
 fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

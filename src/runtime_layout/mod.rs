@@ -73,8 +73,10 @@ pub fn shared_agent_knowledge_path(root: &Path) -> PathBuf {
     resolve_memory_path(root, &load_memory_backend(root).file.sak_path)
 }
 
+pub const PRIVATE_IMAGES: &str = "private_images";
+
 pub fn private_images_dir(root: &Path) -> PathBuf {
-    root.join("runtime/private_images")
+    root.join("runtime").join(PRIVATE_IMAGES)
 }
 
 pub fn checked_private_images_dir(root: &Path) -> Option<PathBuf> {

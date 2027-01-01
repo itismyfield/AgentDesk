@@ -289,6 +289,9 @@ fn private_image_reads_do_not_reappear_after_reopening_the_journal() {
     mixed_end["params"]["update"]["locations"] = json!([{"path":&shown}]);
     log.append(&[mixed, mixed_end]);
     log.append(&inline_read("public", &shown, png));
+    log.relay.state.0.lock().unwrap().workspace = public.clone();
+    let relative = std::path::Path::new("shot.png");
+    log.append(&inline_read("relative", relative, png));
     log.append(&[done(1)]);
     let mut journal = Prefix::open(&log.relay.dir, &log.relay.header).unwrap();
     let end = journal.durable_end().unwrap();
@@ -302,7 +305,7 @@ fn private_image_reads_do_not_reappear_after_reopening_the_journal() {
             );
         }
     }
-    assert_eq!(kept, ["public"]);
+    assert_eq!(kept, ["public", "relative"]);
 }
 
 #[test]
