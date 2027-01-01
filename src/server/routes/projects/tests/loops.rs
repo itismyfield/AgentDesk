@@ -284,6 +284,7 @@ elif sys.argv[-1] == "missing":
     print("codex")
 else:
     print("agy invented-model invented-effort")
+    print("ROUTE engine=agy why=codex_off(limit)")
 "#,
     );
     let mut config = (*world.site.config).clone();
@@ -335,12 +336,17 @@ else:
                 run["evidence"]["assignment_reason"],
                 "배정 규칙이 Antigravity를 골랐어요"
             );
+            assert_eq!(
+                run["evidence"]["pick_reason"],
+                "ROUTE engine=agy why=codex_off(limit)"
+            );
         } else if id == "missing" {
             assert_eq!(run["executor"]["provider"], "claude");
             assert_eq!(
                 run["evidence"]["assignment_reason"],
                 "배정 규칙의 Codex가 후보에 없어 목록 순서대로 Claude가 맡았어요"
             );
+            assert!(run["evidence"]["pick_reason"].is_null());
         } else if id == "single" {
             assert_eq!(run["executor"]["provider"], "claude");
             assert!(run["evidence"]["assignment_reason"].is_null());
@@ -3542,7 +3548,7 @@ async fn computers(nodes: &[&str]) -> (World, Config) {
     world
         .shaped("code", thread(), |body| {
             observes(body);
-            body["project"]["max_active_items"] = json!(4);
+            body["project"]["max_active_items"] = json!(8);
         })
         .await;
     (world, config)
@@ -3849,5 +3855,84 @@ async fn a_review_on_another_computer_receives_the_pushed_commit_pg() {
     assert_eq!(review.provider, "codex");
     let reviewed = review.session.as_ref().unwrap().cwd.clone().unwrap();
     assert_eq!(git(&reviewed, "rev-parse HEAD"), head);
+    world.site.close().await;
+}
+
+async fn load_is(world: &World, node: &str, free_memory: u64, used_cpu: f64, ttl_ms: i64) {
+    let now = Utc::now().timestamp_millis();
+    let sample = json!({"schema": 1, "observed_at_ms": now, "expires_at_ms": now + ttl_ms,
+        "cpu": {"usage_percent": used_cpu},
+        "memory": {"total_bytes": 100, "used_bytes": 100 - free_memory, "available_bytes": free_memory}});
+    sqlx::query(
+        "UPDATE worker_nodes SET capabilities = capabilities || jsonb_build_object('machine_resources', $2::jsonb)
+         WHERE instance_id = $1",
+    )
+    .bind(node)
+    .bind(sample)
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_computer_without_headroom_gets_no_new_run_until_it_recovers_pg() {
+    let both = ["mac", "wsl"];
+    let (mut world, mut config) = computers(&both).await;
+    config.projects.max_agent_runs = 8;
+    install(config.clone());
+    let fresh = 600_000;
+    for (id, mac, wsl, expected) in [
+        ("memory", Some((5, 20.0, fresh)), (60, 20.0, fresh), "wsl"),
+        ("cpu", Some((60, 97.0, fresh)), (60, 20.0, fresh), "wsl"),
+        ("stale", Some((5, 97.0, -1)), (60, 20.0, fresh), "mac"),
+        ("unknown", None, (60, 20.0, fresh), "mac"),
+    ] {
+        sqlx::query("UPDATE worker_nodes SET capabilities = capabilities - 'machine_resources'")
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        if let Some((free, used, ttl)) = mac {
+            load_is(&world, "mac", free, used, ttl).await;
+        }
+        load_is(&world, "wsl", wsl.0, wsl.1, wsl.2).await;
+        world.add("code", id, "초안").await;
+        plan_with(&world, &config, &both).await;
+        assert_eq!(placed(&world, &[id]).await, [at(expected)], "{id}");
+    }
+
+    load_is(&world, "mac", 5, 20.0, fresh).await;
+    load_is(&world, "wsl", 60, 97.0, fresh).await;
+    world.project("tools", headless()).await;
+    world.answers("write-build", &world::built());
+    world.add("code", "last", "초안").await;
+    world.add("tools", "build", "초안").await;
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["last"]).await, [None]);
+    for (project, id) in [("code", "last"), ("tools", "build")] {
+        let item = world.waits(project, id, "node_strained").await;
+        assert_eq!(item["pending"]["reason"], "node_strained", "{item}");
+        assert_eq!(
+            item["pending"]["text"],
+            "컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요"
+        );
+    }
+    let config = std::sync::Arc::new(config);
+    world.node = "mac";
+    let (_, calls) = world.runner().round(&config).await.unwrap();
+    assert!(calls.is_empty());
+
+    load_is(&world, "mac", 60, 20.0, fresh).await;
+    let (_, calls) = world.runner().round(&config).await.unwrap();
+    assert_eq!(calls.len(), 1);
+    for call in calls {
+        call.await.unwrap();
+    }
+    world.node = "here";
+    plan_with(&world, &config, &both).await;
+    assert_eq!(placed(&world, &["last"]).await, [at("mac")]);
+    let build = item_runs(&world, "tools", "build").await;
+    assert_eq!(build[0]["node_id"], "mac");
+    assert!(build[0]["evidence"]["node_strained"].is_null());
     world.site.close().await;
 }

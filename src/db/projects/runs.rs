@@ -20,8 +20,8 @@ use super::{
 use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::WorkspaceConfig;
 use crate::domain::pipeline::{
-    Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, Outcome, Plan, Run, Stage,
-    StageView, State, Tool, WaitReason as W,
+    Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, NODE_STRAINED, Outcome, Plan,
+    Run, Stage, StageView, State, Tool, WaitReason as W,
 };
 use crate::utils::github_links::pull_request;
 
@@ -1312,6 +1312,7 @@ pub async fn consume_expected(
             run.state = State::Consumed;
             if let Some(fields) = run.evidence.as_object_mut() {
                 fields.remove("waiting_resource");
+                fields.remove(NODE_STRAINED);
             }
             run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
             if run.node_id.is_none() || run.agent().is_none() {

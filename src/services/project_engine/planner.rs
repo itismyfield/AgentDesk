@@ -8,19 +8,20 @@ use futures::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::tool::{Runner, pause_restricted};
+use super::tool::{Runner, TOOL_MISSING, pause_restricted};
+use super::triage::Held;
 use super::{ACTOR, Engine, agent, cancel, decision, end};
-use crate::config::Config;
+use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::events::record;
 use crate::db::projects::runs::{self, Open, Seat};
 use crate::db::projects::{self, Control, Project, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{
-    Candidate, Executor, ItemStatus, Kind, Outcome, PickOrder, PickRequest, Priority, Run, Stage,
-    State, StopMode, WaitReason as W,
+    Candidate, Executor, ItemStatus, Kind, Outcome, PickOrder, PickRequest, Picked, Priority, Run,
+    Stage, State, StopMode, WaitReason as W,
 };
-use crate::services::cluster::node_registry::list_worker_nodes;
+use crate::services::cluster::{machine_resources::strained, node_registry::list_worker_nodes};
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::org_schema::{project_account, project_accounts_enabled};
 use crate::services::provider_usage::{policy, snapshots::refresh_provider_pressure_from_db};
@@ -41,13 +42,10 @@ pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
      ORDER BY e.seq DESC LIMIT 1";
 
 const PICK_TIMEOUT: Duration = Duration::from_secs(5);
-type Picks = BTreeMap<PickRequest, Option<crate::domain::provider::ProviderKind>>;
+const PICK_REASON_LIMIT: usize = 500;
+type Picks = BTreeMap<PickRequest, Option<Picked>>;
 
-async fn pick_provider(
-    argv: &[String],
-    item: &str,
-    ask: &PickRequest,
-) -> Option<crate::domain::provider::ProviderKind> {
+async fn pick_provider(argv: &[String], item: &str, ask: &PickRequest) -> Option<Picked> {
     use crate::domain::provider::ProviderKind;
     if item.starts_with('-') {
         return None;
@@ -57,8 +55,15 @@ async fn pick_provider(
         args.extend(["--writer", writer.as_str()]);
     }
     let out = pick_order_command(argv, &args, None, PICK_TIMEOUT).await?;
-    let line = out.split(|byte| *byte == b'\n').next()?;
-    ProviderKind::from_str(String::from_utf8_lossy(line).split_whitespace().next()?)
+    let out = String::from_utf8_lossy(&out);
+    let mut lines = out.lines();
+    let provider = ProviderKind::from_str(lines.next()?.split_whitespace().next()?)?;
+    let reason = lines.map(str::trim).find(|line| !line.is_empty());
+    let reason = reason.map(|line| {
+        let line = crate::utils::redact::redact_known_secrets(line);
+        line.chars().take(PICK_REASON_LIMIT).collect()
+    });
+    Some(Picked { provider, reason })
 }
 
 pub async fn pick_chat(
@@ -163,6 +168,7 @@ async fn pick_order_command(
 struct Slots {
     each: usize,
     left: BTreeMap<String, usize>,
+    strained: BTreeSet<String>,
 }
 
 impl Slots {
@@ -180,7 +186,9 @@ impl Slots {
     }
 
     fn roomiest<'a>(&self, nodes: &'a [String]) -> Option<&'a String> {
-        let free = nodes.iter().filter(|node| self.free(node) > 0);
+        let free = nodes
+            .iter()
+            .filter(|node| self.free(node) > 0 && !self.strained.contains(*node));
         free.min_by_key(|node| std::cmp::Reverse(self.free(node)))
     }
 }
@@ -203,6 +211,7 @@ struct Room {
     resting: BTreeSet<Uuid>,
     capped: BTreeSet<Uuid>,
     online: BTreeSet<String>,
+    strained: BTreeSet<String>,
 }
 
 pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send, most: Duration) {
@@ -320,11 +329,7 @@ impl Room {
         let all_paused = if config.cluster.enabled && !workspace.nodes.is_empty() {
             workspace.nodes.iter().all(|node| paused.contains(node))
         } else {
-            let mut eligible = self
-                .online
-                .iter()
-                .filter(|node| workspace.nodes.is_empty() || workspace.nodes.contains(*node))
-                .peekable();
+            let mut eligible = self.eligible(workspace).peekable();
             eligible.peek().is_some() && eligible.all(|node| paused.contains(node))
         };
         all_paused
@@ -336,6 +341,32 @@ impl Room {
             && run.check_after.is_none()
             && !run.resource_held
             && pause_restricted(run, Some(workspace))
+    }
+
+    fn eligible<'a>(&'a self, by: &'a WorkspaceConfig) -> impl Iterator<Item = &'a String> {
+        let listed = |node: &&String| by.nodes.is_empty() || by.nodes.contains(*node);
+        self.online.iter().filter(listed)
+    }
+
+    fn held_by_load(&self, config: &Config, open: &Open, run: &Run, homes: &[String]) -> bool {
+        if run.state != State::Reserved || run.node_id.is_some() {
+            return false;
+        }
+        let strained = |node: &String| self.strained.contains(node);
+        if run.agent().is_some() {
+            return self.slots.roomiest(homes).is_none() && homes.iter().any(strained);
+        }
+        let Some(workspace) = open.workspace() else {
+            return false;
+        };
+        let restricted = pause_restricted(run, Some(workspace));
+        let paused = &config.projects.paused_build_nodes;
+        let mut able = self
+            .eligible(workspace)
+            .filter(|node| !(restricted && paused.contains(*node)))
+            .filter(|node| !run.evidence[TOOL_MISSING][node.as_str()].is_string())
+            .peekable();
+        able.peek().is_some() && able.all(strained)
     }
 
     fn add(&mut self, config: &Config, open: &Open, reserved: impl IntoIterator<Item = Run>) {
@@ -388,6 +419,7 @@ impl Room {
     fn spare(&self, config: &Config, planned: bool) -> Slots {
         let mut slots = Slots {
             each: config.projects.max_agent_runs as usize,
+            strained: self.strained.clone(),
             ..Slots::default()
         };
         let busy = |run: &&Run| run.agent().is_some() && self.active(run);
@@ -471,7 +503,12 @@ impl Room {
         let (homes, _) = self.login(open, by, makes)?;
         self.provider(&by.provider, Some((code, makes)))?;
         if self.spare(config, true).roomiest(&homes).is_none() {
-            return Err(W::AgentRunsFull);
+            let strained = homes.iter().any(|node| self.strained.contains(node));
+            return Err(if strained {
+                W::NodeStrained
+            } else {
+                W::AgentRunsFull
+            });
         }
         let taken = self.open.iter().filter(|run| !self.parked(run));
         Ok(taken.filter(|run| run.agent() == Some(by)).count())
@@ -775,6 +812,13 @@ impl Engine {
         let rule = &config.projects.judge_eval;
         let mut room = Room {
             leader: self.node.clone(),
+            strained: nodes
+                .iter()
+                .filter(|node| strained(node))
+                .filter_map(|node| node["instance_id"].as_str())
+                .filter(|node| online.contains(*node))
+                .map(str::to_owned)
+                .collect(),
             online,
             danger: policy::effective_danger_pct_pg(&self.pool).await,
             paused: config.projects.paused_providers.clone(),
@@ -1047,9 +1091,12 @@ impl Engine {
         let full =
             room.slots.roomiest(&homes).is_none() && worker.is_none() && run.agent().is_some()
                 || room.capped.contains(&run.id);
-        let resting = room.resting.contains(&run.id);
-        let watched = self.watch(config, open, run, offline, full, resting);
-        if watched.await? {
+        let held = Held {
+            full,
+            resting: room.resting.contains(&run.id),
+            strained: !cancelling && room.held_by_load(config, open, run, &homes),
+        };
+        if self.watch(config, open, run, offline, &held).await? || held.strained {
             return Ok(());
         }
         let Some(by) = run.agent() else { return Ok(()) };
@@ -1201,7 +1248,8 @@ impl Engine {
         let requests = Mutex::new(BTreeSet::new());
         let spare = room.spare(config, true);
         let hosts = room.hosts(open);
-        let remaining = hosts.iter().map(|node| spare.free(node)).sum();
+        let open_hosts = hosts.iter().filter(|node| !room.strained.contains(*node));
+        let remaining = open_hosts.map(|node| spare.free(node)).sum();
         let pick = |request| {
             let mut asks = requests.lock().map_err(|_| W::Seat)?;
             if asks.len() < remaining {

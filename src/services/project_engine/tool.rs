@@ -19,12 +19,13 @@ use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::domain::pipeline::{Executor, Kind, Outcome, Run, Stage, State, TOOL_INTENT};
+use crate::services::cluster::{machine_resources::strained, node_registry::list_worker_nodes};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
 use crate::utils::format::safe_suffix;
 
 const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
-const TOOL_MISSING: &str = "tool_missing";
+pub(super) const TOOL_MISSING: &str = "tool_missing";
 
 pub struct Runner {
     pub pool: PgPool,
@@ -95,7 +96,10 @@ impl Runner {
         let mut called = BTreeSet::new();
         let mut cancelled = BTreeSet::new();
         let stopped = crate::db::global_stop::current(&self.pool).await?.is_some();
-        for (run, workspace) in runs::callable(&self.pool, &self.node).await? {
+        let callable = runs::callable(&self.pool, &self.node).await?;
+        let unclaimed = callable.iter().any(|(run, _)| run.node_id.is_none());
+        let strained = unclaimed && self.strained(config).await?;
+        for (run, workspace) in callable {
             if run.evidence["cancel"] == true {
                 cancelled.insert(run.id);
             }
@@ -117,7 +121,8 @@ impl Runner {
                     tracing::warn!(run = %run.id, %error, "missing project tool not noted");
                 }
             }
-            if stopped || !(ours || here) || halted(&run) || rests || !called.insert(lock) {
+            let held = rests || strained && !ours && run.evidence["cancel"] != true;
+            if stopped || !(ours || here) || halted(&run) || held || !called.insert(lock) {
                 continue;
             }
             let taken = match ours && run.check_after.is_none() {
@@ -140,6 +145,13 @@ impl Runner {
             "SELECT MIN(check_after) FROM stage_runs WHERE node_id = $1 AND state <> 'settled'",
         );
         Ok((next.bind(&self.node).fetch_one(&self.pool).await?, calls))
+    }
+
+    async fn strained(&self, config: &Config) -> Result<bool> {
+        let nodes = list_worker_nodes(&self.pool, config.cluster.lease_ttl_secs).await;
+        let nodes = nodes.map_err(anyhow::Error::msg)?;
+        let mine = |node: &&Value| node["instance_id"] == self.node && node["status"] == "online";
+        Ok(nodes.iter().find(mine).is_some_and(strained))
     }
 
     async fn note_missing(&self, config: &Config, run: &Run, file: Option<PathBuf>) -> Result<()> {
