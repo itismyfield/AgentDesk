@@ -422,7 +422,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (owed && work.end(owed) && valid()) void converse(u, { ...result, intent: 'chat' }, owed, 'neutral', owed.asked).catch(failed)
     }
   }
-  async function recipient(turn: Turn): Promise<Agent | 'retry' | 'question' | 'cancel' | 'pause' | 'other' | 'unavailable'> {
+  async function recipient(turn: Turn): Promise<Agent | ReturnType<typeof recipientReply> | 'cancel' | 'pause' | 'backchannel' | 'unavailable'> {
     if (!scope.accepts(turn)) return 'other'
     const text = turn.text.trim()
     if (/^(?:잠깐|조용)/.test(text)) return 'pause'
@@ -433,7 +433,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     const found = called(text, agents, true)
     if (found.length === 1) return found[0]
     if (found.length) return 'retry'
-    return nod.test(text) ? 'other' : recipientReply(text)
+    return nod.test(text) ? 'backchannel' : recipientReply(text)
   }
   function resolve(job: Job, turn: Turn, choice: Agent | 'cancel' | 'retry' | 'question') {
     work.take()
@@ -465,14 +465,14 @@ export function connectVoice(input: Binding, ports: Ports) {
     const { scene, key } = context()
     if (!valid() || signal.aborted) return { key: '' }
     const asking = work.find('asking')
-    if (asking) {
-      const choice = await recipient(turn)
-      if (choice !== 'other') return { key, choice, asking } as const
-    }
+    const choice = asking ? await recipient(turn) : 'other'
+    if (choice !== 'other' && choice !== 'classify') return { key, choice, asking } as const
     if (!scene.opening && murmur(turn.text) && !scene.assistant_asked && (scene.speaking || !scene.waiting_decision)) return { key }
     if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
     const seen = observed ?? { foreground: observeWork(turn.text), grave: consequential(scope, turn, io, signal) }
     const result = await classify(scope, turn, io, scene, signal, action => namedRequest(turn.text, agents, action))
+    if (choice === 'classify' && result?.intent === 'chat' && result.uncertain !== 'stop' && result.uncertain !== 'stop_speaking')
+      return { key, choice: 'retry', asking } as const
     const answerable = result?.route === 'conversation' && !result.uncertain
     if (answerable && !observed && !signal.aborted && !scene.speaking && !work.busy() && !seen.foreground.receipts.size) prepareAnswer(turn, seen.foreground)
     return { key, result, seen, ms: Date.now() - turn.endMs }
@@ -503,6 +503,10 @@ export function connectVoice(input: Binding, ports: Ports) {
       }
       const choice = guess.choice
       if (asking && choice) {
+        if (choice === 'backchannel') {
+          log.classify(turn, ms, 1)
+          return settle('backchannel')
+        }
         if (choice === 'pause') {
           log.classify(turn, ms, 5)
           return settle('stop')
