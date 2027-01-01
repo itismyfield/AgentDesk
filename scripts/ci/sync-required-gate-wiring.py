@@ -25,16 +25,14 @@ def synchronize(workflow, document, check=False):
         rows[name] = [needs] if isinstance(needs, str) else needs
         pending.extend(rows[name])
 
-    required = rows["required_contexts"]
-    shards = [name for name in required if name in SCRIPT_JOBS and name != "scripts"]
-    if shards:
-        start = required.index(shards[0])
-        if required[start:start + len(shards)] != shards or any(
-                rows[name] != rows["scripts"] or jobs[name]["if"] != jobs["scripts"]["if"] for name in shards):
-            raise ValueError("script shards must share the scripts job dependencies and condition in one needs block")
-        required[start:start + len(shards)] = ["scripts_*"]
-        for name in shards:
-            del rows[name]
+    def wiring(name):
+        return rows[name], jobs[name].get("if")
+
+    shared = {name for name in rows
+              if name in SCRIPT_JOBS and name != "scripts" and wiring(name) == wiring("scripts")}
+    if shared:
+        rows = {name: list(dict.fromkeys("scripts_*" if need in shared else need for need in needs))
+                for name, needs in rows.items() if name not in shared}
         rows["scripts_*"], jobs["scripts_*"] = rows["scripts"], jobs["scripts"]
 
     def cell(values):
