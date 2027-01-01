@@ -36,12 +36,13 @@ export class VoiceScope {
   leave() { this.consent.abort() }
 }
 
-export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'think' | 'approval' | 'not_for_me' | 'repeat' | 'stop_speaking'
+export type Intent = 'recall' | 'status' | 'research' | 'stop' | 'work' | 'chat' | 'think' | 'approval' | 'not_for_me' | 'repeat' | 'stop_speaking'
 type Choice = Intent | 'side_talk' | 'backchannel'
 export type Classified = { intent: Intent; route: 'direct' | 'conversation' | 'none'; uncertain?: Intent | 'unknown'; mixed?: true; silence?: 'backchannel' | 'notForMe' }
 export type Said = { role: 'user' | 'assistant'; text: string }
 export type Scene = { opening?: boolean; recent: Said[]; speaking: boolean; assistant_asked: boolean; waiting_decision: boolean; agents?: string[] }
 const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말'], ['research', '저장소·이슈·파일·서버를 새로 읽거나 조사하거나 초안을 쓰라는 요청. 에이전트 이름을 부르며 조사나 확인, 창작을 맡기거나 물어보라는 말도 포함한다. 다른 사람이 부탁했다는 이야기는 대화다'], ['stop', '방금 맡긴 일이나 도는 작업을 멈추거나 취소하라는 요청'],
+  ['recall', '이전에 저장한 기억에서 사실을 찾거나 확인하는 질문. 새로 기억하라는 부탁과 이번 대화에서 방금 한 말은 제외한다'],
   ['stop_speaking', '비서가 지금 하는 말만 그만하라는 요청. 작업은 그대로 둔다'],
   ['work', '저장소·이슈·파일·서버의 변경·착지·삭제·강제 정리, 외부 전송·결제 등 실행 요청. 무엇을 나중을 위해 남겨 달라, 적어 달라, 기억해 달라는 부탁도 포함한다'], ['approval', '기다리는 결정을 승인하거나 거절하는 말'],
   ['chat', '사실이나 짧은 질문, 일상 대화. 들리는지 묻기, 자기소개, 앞말이나 이미 맡긴 조사의 결과 묻기, 짧게 되묻기, 비서가 물은 말에 답하기, 방금 말한 내용을 정정하거나 알아들었는지 확인하기, 따라 말해 보기. "장소는 북문이야. 확인해 줘"도 여기에 속한다'], ['repeat', '비서가 방금 한 말을 되묻기'],
@@ -50,7 +51,7 @@ const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말
   ['backchannel', '응답을 기대하지 않는 단순 맞장구나 감탄, 기침. 비서의 질문에 대한 대답은 대화다'],
   ['not_for_me', '혼잣말 등 그 밖에 비서에게 한 말이 아닌 경우']]
 const routes: Partial<Record<Intent, Classified['route']>> = { chat: 'conversation', think: 'conversation', repeat: 'conversation', approval: 'none', not_for_me: 'none', stop_speaking: 'none' }
-const minimum: Record<Choice, number> = { status: 0.7, chat: 0, think: 0, repeat: 0, not_for_me: 0.9, side_talk: 0.7, backchannel: 0.7,
+const minimum: Record<Choice, number> = { recall: 0.7, status: 0.7, chat: 0, think: 0, repeat: 0, not_for_me: 0.9, side_talk: 0.7, backchannel: 0.7,
   stop_speaking: 0.5, research: 0.7, work: 0.7, approval: 0.9, stop: 0.9 }
 
 async function decide(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, request: object, stop: AbortSignal, outlivesCall = false) {
