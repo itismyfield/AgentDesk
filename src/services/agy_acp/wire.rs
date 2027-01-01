@@ -532,7 +532,11 @@ pub(super) fn approval(p: &Value) -> ChoiceRequest {
         "",
         raw["justification"]
             .as_str()
-            .or_else(|| p["permission_reason"].as_str()),
+            .or_else(|| p["permission_reason"].as_str())
+            .or_else(|| {
+                let told = &p["_meta"]["jetbrains"]["air"]["permission"]["description"];
+                told.as_str()?.strip_prefix("Reason: ")
+            }),
         allow,
         deny,
     );
