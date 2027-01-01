@@ -26,6 +26,8 @@ pub struct DiscordConfig {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub channel_ai_switch: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub auto_reads_owner_text: Vec<String>,
     #[serde(skip_serializing_if = "super::is_default")]
     pub decisions: decisions::DecisionsConfig,
     #[serde(skip_serializing_if = "Vec::is_empty")]
