@@ -2759,3 +2759,53 @@ test('voice_recipient_question_preserves_the_retry_for_an_unclear_name', async t
   await f.drain()
   assert.deepEqual(f.state.handoffs.map(h => h.to), ['archive'])
 })
+
+test('voice_vague_recipient_retries_once_and_only_sends_the_selected_request', async t => {
+  const f = await room(t)
+  const request = '먼구름한테 종이배 자료 찾아 줘'
+  async function ask() {
+    Object.assign(f.state, { answer: 'research', route: 'unlisted' })
+    await f.say(request)
+    await f.drain()
+    assert.match(f.played.at(-1)!, /누구한테/)
+    f.state.answer = 'chat'
+  }
+  await ask()
+  await f.say('잘하는 사람한테 맡겨 줘')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /다시/)
+  assert.equal(f.state.handoffs.length, 0)
+  await f.say('archive')
+  await f.drain()
+  assert.deepEqual(f.state.handoffs.map(h => h.to), ['archive'])
+  assert.ok(f.state.handoffs[0].prompt.endsWith(request))
+
+  await ask()
+  const next = 'helper한테 유리병 자료 찾아 줘'
+  f.state.answer = 'research'
+  await f.say(next)
+  await f.drain()
+  assert.deepEqual(f.state.handoffs.map(h => h.to), ['archive', 'helper'])
+  assert.ok(f.state.handoffs[1].prompt.endsWith(next))
+
+  await ask()
+  await f.say('응')
+  await f.say('글쎄, 누가 좋을까')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /다시/)
+  await f.say('음, 그거 잘하는 쪽으로')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /보내지 않았어/)
+  await f.say('archive')
+  await f.drain()
+  assert.equal(f.state.handoffs.length, 2)
+
+  await ask()
+  f.state.answer = 'status'
+  await f.say('진행 중인 일은 어디까지 됐어?')
+  await f.drain()
+  f.state.answer = 'chat'
+  await f.say('archive')
+  await f.drain()
+  assert.equal(f.state.handoffs.length, 2)
+})
