@@ -1,28 +1,30 @@
 import type { VoiceCall, VoiceEvent } from './events.ts'
 import { fillerCycle, type FillerGroup } from './fillers.ts'
 import { ttsSampleRate } from './model_config.ts'
-import type { SpokenClip } from './tts.ts'
+import type { ClipPart, SpokenClip } from './tts.ts'
 export const cutMark = ' (말하다가 끊김)'
 export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough' | 'aside' | 'echo'
 const reasons = { continued: 'speech', stop: 'speech', aside: 'speech', backchannel: 'backchannel', cough: 'sound', echo: 'echo' } as const
 export type Pause = { startMs: number; stopMs: number; reason: typeof reasons[SpeechDecision] | null; pausedMs: number; resumedMs: number | null }
 export type Purpose = 'answer' | 'receipt' | 'notice' | 'failure'
 type Source = { kind?: string; refs?: string[]; title?: string; purpose?: Purpose; answerRefs?: string[] }
-type Heard = (text: string, kind: string, refs?: string[], title?: string) => void
+type Heard = (text: string, kind: string, refs?: string[], title?: string, unfinished?: string) => void
 const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' })
-type Batch = { bytes: number; complete: boolean }
-interface Clip extends SpokenClip, Source { userId: string; offset: number; start?: number; batch?: Batch; filler?: boolean; onFirstFrame?(): void; reply?: number; done?: boolean }
+export type PlayedClip = { at_ms: number; kind: ClipPart; resumed: boolean }
+type Playback = { transmission?: 'playing' | 'paused' }
+type Batch = Playback & { bytes: number; complete: boolean }
+interface Clip extends SpokenClip, Source, Playback { userId: string; offset: number; start?: number; batch?: Batch; filler?: boolean; onFirstFrame?(): void; reply?: number; done?: boolean }
 
 function spokenPrefix({ text, pcm16, offset, start = 0, batch }: Clip) {
   text = text.trim()
   const bytes = batch?.bytes ?? pcm16.length
   const index = batch && !batch.complete ? 0 : Math.ceil((start + offset) * text.length / bytes) - 1
   const sentence = sentences.segment(text).containing(index)
-  return sentence && text.slice(0, sentence.index + sentence.segment.length).trimEnd()
+  return sentence && { text: text.slice(0, sentence.index + sentence.segment.length).trimEnd(), unfinished: text.slice(sentence.index) }
 }
 
 export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 4000, heard?: Heard,
-  first?: (kind: string, refs: string[], purpose: Purpose, answerRefs: string[]) => void, events: { paused?: Heard; used?: string[]; cancelled?(refs: string[]): void; settled?(pause: Pause): void } = {}) {
+  first?: (kind: string, refs: string[], purpose: Purpose, answerRefs: string[]) => void, events: { paused?: Heard; used?: string[]; cancelled?(refs: string[]): void; settled?(pause: Pause): void; clip?(entry: PlayedClip): void } = {}) {
   const pick = fillerCycle(cached, events.used)
   const pending = new Set<number>()
   const replies = new Map<number, { cut: AbortController; meta: Source; batch?: Batch }>()
@@ -57,13 +59,13 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     if (!partial) return
     const clip = partial
     const kind = clip.filler ? 'filler' : clip.kind ?? 'reply'
-    const text = state === 'finished' ? clip.text : spokenPrefix(clip)
+    const { text, unfinished } = state === 'finished' ? { text: clip.text } : spokenPrefix(clip) ?? {}
     if (state === 'paused') {
       if (text) events.paused?.(text, kind, clip.refs, clip.title)
       return
     }
     partial = undefined
-    if (text) heard?.(state === 'interrupted' ? text + cutMark : text, kind, clip.refs, clip.title)
+    if (text) heard?.(state === 'interrupted' ? text + cutMark : text, kind, clip.refs, clip.title, unfinished)
   }
 
   function silence() {
@@ -142,6 +144,8 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     } else if (event.type === 'speechStart') {
       const id = ++serial
       pending.add(id)
+      const playing = current(), batch = playing?.batch ?? playing
+      if (batch?.transmission === 'playing') batch.transmission = 'paused'
       if (active && active.offset === active.pcm16.length) finish(active)
       else paused = active ?? paused
       const cut = active === paused && active && position(active) ? active : undefined
@@ -153,6 +157,11 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     } else if (event.type === 'playbackProgress' && active?.userId === event.userId) {
       if (Number.isSafeInteger(event.acceptedBytes) && event.acceptedBytes % 2 === 0
         && event.acceptedBytes >= active.offset - base && event.acceptedBytes <= active.pcm16.length - base) {
+        const batch = active.batch ?? active
+        if (event.acceptedBytes > active.offset - base && batch.transmission !== 'playing') {
+          events.clip?.({ at_ms: Date.now(), kind: active.part ?? 'whole', resumed: batch.transmission === 'paused' })
+          batch.transmission = 'playing'
+        }
         if (!active.offset && event.acceptedBytes > 0) {
           active.onFirstFrame?.()
           if (!active.filler) first?.(active.kind ?? 'reply', active.refs ?? [], active.purpose ?? 'notice', active.answerRefs ?? active.refs ?? [])
@@ -202,7 +211,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
         const timer = setTimeout(() => {
           const clip = current() || queue.length ? undefined : pick(fill.group)
           if (!clip) return
-          queue.push({ ...clip, refs: meta.refs, userId, offset: 0, reply: id })
+          queue.push({ ...clip, part: 'phrase', refs: meta.refs, userId, offset: 0, reply: id })
           pump()
         }, Math.max(0, delayMs - (Date.now() - fill.endMs)))
         waiting = { id, timer }

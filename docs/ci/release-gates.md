@@ -10,7 +10,7 @@
 
 | Gate | ci-main.yml job | ci-pr.yml job | ci-nightly.yml 대응 | 실행 조건 |
 | --- | --- | --- | --- | --- |
-| **Full tests** | `rust_build` → 계획이 지정한 `rust_tests` 12 worker → `test_evidence` (+ 병렬 `lint` fmt/clippy/policy 및 `fake_e2e` non-lib tests/doctests) | `rust_build` → 병렬 `rust_scope`(선택)·`rust_tests` → `test_evidence`, main 대상과 `land/` PR은 12 worker 한 번으로 실행한다. `base_compare`와 `fake_e2e`는 병렬 실행. 판정은 `required_contexts`(`CI required`) (+ `lint` compile/fmt/clippy/policy) | Linux 6 worker + `full_macos` + `full_windows` | Linux의 모든 lib 시험을 nextest로 실행한다(N). Main과 PR은 [검증된 동일 tree의 스윕](main-sweep-reuse.md)을 재사용할 수 있다. 샤드 분배에는 원래 스윕의 모든 worker가 남긴 JUnit 시간을 사용한다. PR은 `rust_tests`가 true일 때 N을 실행한다. 각 worker는 자기 PostgreSQL 서비스를 시작한다. Windows는 `scripts/ci/nextest-native.sh`의 worker 하나에서 `pg_test_classifier.py`가 고른 non-PG lib 시험을 계획·실행·감사한다. macOS와 Windows 모두 non-PG 비-lib 대상을 실행하며, macOS lib 시험은 호스팅 러너의 메모리 부족으로 잠정 중단했다(#6082). |
+| **Full tests** | `rust_build` → 계획이 지정한 `rust_tests` 12 worker → `test_evidence` (+ 병렬 `lint` fmt/clippy/policy 및 `fake_e2e` non-lib tests/doctests) | `rust_build` → 병렬 `rust_scope`(선택)·`rust_tests` → `test_evidence`, main 대상과 `land/` PR은 12 worker 한 번으로 실행한다. `base_compare`와 `fake_e2e`는 병렬 실행. 판정은 `required_contexts`(`CI required`) (+ `lint` compile/fmt/clippy/policy) | Linux 6 worker + `full_macos` + 맥 크레이트별 작업 | Linux의 모든 lib 시험을 nextest로 실행한다(N). Main과 PR은 [검증된 동일 tree의 스윕](main-sweep-reuse.md)을 재사용할 수 있다. 샤드 분배에는 원래 스윕의 모든 worker가 남긴 JUnit 시간을 사용한다. PR은 `rust_tests`가 true일 때 N을 실행한다. 각 worker는 자기 PostgreSQL 서비스를 시작한다. 별도 CI Platform의 Windows는 `scripts/ci/nextest-native.sh`의 worker 하나에서 `pg_test_classifier.py`가 고른 non-PG lib 시험을 계획·실행·감사한다. macOS와 Windows 모두 non-PG 비-lib 대상을 실행하며, macOS lib 시험은 밤에 크레이트별로 둘씩 돌린다. |
 | **PostgreSQL tests** | 같은 N의 PG 시험 | 같은 N의 PG 시험 | 같은 N + `postgres_full`(e2e) | N에 PG 시험이 들어 있다. nightly `postgres_full`은 PostgreSQL이 필요한 e2e smoke만 경계 진단과 함께 돈다. PR은 이에 더해 `pg15_owner_proof`가 PostgreSQL 15를 따로 확인한다. |
 | **High-risk recovery** | 같은 N (조건 없음) | N (선택자는 `scripts/ci/targeted-test-selectors.txt`) | 같은 N | Main은 경로 필터 없이 전체 스윕을 실행하거나 검증된 스윕을 사용한다. Nightly는 전체 스윕을 실행한다. PR은 `rust_tests`와 `high_risk_recovery` 중 하나라도 켜지면 N을 요구한다. |
 
@@ -86,7 +86,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 
 브랜치 보호의 필수 check는 `ci-pr.yml`의 `required_contexts` job 하나, 이름 `CI required`다.
 모든 PR 이벤트(fork·Dependabot 포함)에서 같은 native job이고, Checks API로 게시하지 않는다.
-- `always()`로 돈다. `ci-retest`가 아닌 라벨 이벤트만 건너뛰고, 그때 이름은 `CI required (label ignored)`라 필수 check를 채우지 않는다.
+- `always()`로 돈다. 초안과 `ci-retest`가 아닌 라벨 이벤트는 건너뛰고, 그때 이름은 `CI required (not run)`라 필수 check를 채우지 않는다.
   `ci-retest` 라벨은 head를 바꾸지 않고 최신 main과의 병합 결과로 전체를 다시 돌린다. 이미 붙어 있으면 떼었다 다시 붙인다. needs 가운데 하나가 failure·cancelled면 `CI required`가 실패한다.
   `success()` 기본값이면 그 경우 job이 skip되고, 필수 check의 skip은 통과로 읽힌다.
 - 판정은 `nextest_required.py required-gate`가 `toJSON(needs)`로 한다. `Lint`·`Script checks` 등 9개 하위 판정을
@@ -236,3 +236,8 @@ A future trusted deployment-evidence capability must ship a coordinated migratio
 that explicitly replaces or removes this constraint in the same rollout that
 introduces the typed evidence authority. Configuration, policy payloads, or agent
 results alone cannot enable `deploy-gate`.
+
+
+CI Platform은 CI Main의 배포 후보와 나란히 돈다. 배포와 PR 필수 검사는
+Windows 결과를 기다리지 않는다. Windows 실패·복구는 야간 검사와 별개로 기록한다.
+[후보별 결과와 확인할 실행 기록](nightly-readiness.md#candidate-windows-result)을 참고한다.

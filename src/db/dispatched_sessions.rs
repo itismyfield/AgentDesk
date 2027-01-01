@@ -23,7 +23,7 @@ pub use listing::{DispatchedSessionSnapshot, list_dispatched_session_snapshots_p
 #[path = "dispatched_sessions/hosted_execution.rs"]
 pub mod hosted_execution;
 mod provider_session_claim;
-pub use provider_session_claim::normalized_provider_session;
+pub use provider_session_claim::{belongs_to_another_channel_pg, normalized_provider_session};
 mod provider_session_selector;
 pub use provider_session_selector::{
     ProviderSessionIds, conversation_folder_pg, load_provider_session_ids_pg,
@@ -583,7 +583,7 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
     .map_err(|error| format!("{error}"))
 }
 
-pub use provider_session_selector::SelectorClear;
+pub use provider_session_selector::{SelectorClear, session_moved_pg};
 
 pub async fn reset_provider_session_pg(
     pool: &PgPool,

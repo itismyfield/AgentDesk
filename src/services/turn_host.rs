@@ -213,7 +213,7 @@ pub async fn for_key(
         };
     }
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, mode, true).await;
-    if *provider == ProviderKind::Antigravity {
+    if provider.stream_only() {
         if matches!(host, TurnHost::NonTerminal) {
             return unsupported();
         }
@@ -360,7 +360,7 @@ async fn resolve(
     mode: ExecutionMode,
     execution: bool,
 ) -> (TurnHost, bool) {
-    if mode == ExecutionMode::NonTerminal && provider != &ProviderKind::Antigravity {
+    if mode == ExecutionMode::NonTerminal && !provider.stream_only() {
         let row = if session_key.is_some() {
             read_row(pool, session_key).await
         } else {
@@ -388,7 +388,7 @@ async fn resolve(
             if let Err(refusal) = check_placement(&row, &endpoint) {
                 return (TurnHost::Refused(refusal), false);
             }
-            if *provider == ProviderKind::Antigravity
+            if provider.stream_only()
                 && (!execution
                     || !crate::services::agy_acp::ENABLED
                         .load(std::sync::atomic::Ordering::Relaxed))
@@ -434,7 +434,7 @@ fn unconfigured_turn(provider: &ProviderKind, mode: ExecutionMode, row: RowRead)
     if let Some(state) = hosted_trace(&row) {
         return TurnHost::Refused(HostedRefusal::HostedUnconfigured { state });
     }
-    if mode == ExecutionMode::NonTerminal || *provider == ProviderKind::Antigravity {
+    if mode == ExecutionMode::NonTerminal || provider.stream_only() {
         return match row {
             Err(detail) => TurnHost::Refused(HostedRefusal::HostedRowUnreadable { detail }),
             Ok(_) => TurnHost::NonTerminal,
@@ -521,15 +521,13 @@ fn configured_plan(
     (endpoint, execution): (ChannelEndpoint, bool),
     observed: RowRead,
 ) -> Result<HostedTurnPlan, HostedRefusal> {
-    let kind = match provider {
-        ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
-        ProviderKind::Codex if !execution || registry::takes_turns(endpoint.host, provider) => {
-            RuntimeHandoffKind::CodexTui
-        }
-        _ => {
-            let provider = provider.as_str().to_owned();
-            return Err(HostedRefusal::ProviderUnsupported { provider });
-        }
+    let Some(kind) = provider.terminal_kind().filter(|kind| {
+        *kind != RuntimeHandoffKind::CodexTui
+            || !execution
+            || registry::takes_turns(endpoint.host, provider)
+    }) else {
+        let provider = provider.as_str().to_owned();
+        return Err(HostedRefusal::ProviderUnsupported { provider });
     };
     if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
         let node = endpoint.execution_node;

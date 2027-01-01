@@ -112,6 +112,9 @@ pub(super) trait CaptureBackend: Send + Sync {
         #[cfg(not(target_os = "macos"))]
         Err(HandoffError::Unavailable)
     }
+    fn display_bounds(&self, _id: &str) -> Option<Value> {
+        None
+    }
     async fn status(&self, url: &str) -> Option<reqwest::Response> {
         let http = reqwest::Client::builder()
             .no_proxy()
@@ -331,6 +334,7 @@ mod mac {
         fn adk_capture_start(pid: i32, window: u32, sender: *mut c_void) -> *mut c_void;
         fn adk_capture_tap(handle: *mut c_void);
         fn adk_capture_stop(handle: *mut c_void);
+        fn adk_display_bounds(display: *const c_char, bounds: *mut f64) -> bool;
         fn adk_app_name(pid: i32, name: *mut u8, cap: usize);
         fn adk_thumbnail(src: *const u8, len: usize, dst: *mut u8, cap: usize) -> usize;
         fn adk_guarded(
@@ -492,6 +496,15 @@ mod mac {
             })
             .await;
             Ok(name.ok().flatten().unwrap_or_else(|| "앱".into()))
+        }
+
+        fn display_bounds(&self, id: &str) -> Option<Value> {
+            let id = std::ffi::CString::new(id).ok()?;
+            let mut bounds = [0.0; 4];
+            // SAFETY: `id` is NUL-terminated and `bounds` holds the four values written.
+            let found = unsafe { adk_display_bounds(id.as_ptr(), bounds.as_mut_ptr()) };
+            let [x, y, width, height] = bounds;
+            found.then(|| serde_json::json!({"x":x,"y":y,"width":width,"height":height}))
         }
 
         fn screens(&self) -> Value {

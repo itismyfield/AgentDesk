@@ -199,7 +199,8 @@ pub(super) async fn settle_relay_before_clear(
         && !stop.refused()
         && !stop.token().is_completion_cleanup()
     {
-        stop.cancel_user().await;
+        stop.cancel_user(crate::services::provider::CLEAR_STOP)
+            .await;
     }
     let root = crate::config::runtime_root().ok_or("agy clear runtime unavailable")?;
     wait_for_channel_writers(root, provider.as_str(), channel.get(), deadline)
@@ -267,6 +268,27 @@ pub(super) enum HostedEnd {
     Ended,
     NoExecution,
     Unconfirmed,
+}
+
+pub(super) async fn recorded_background(
+    pool: &sqlx::PgPool,
+    key: Option<&str>,
+) -> anyhow::Result<bool> {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+    };
+    let Some(key) = key else {
+        return Ok(false);
+    };
+    match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
+        HostedLookup::Found(row) => match &row.record {
+            HostedRecord::Known(record) if record.is_recorded() => {
+                Ok(crate::services::agy_acp::holds_background(record).await?)
+            }
+            _ => Ok(false),
+        },
+        _ => Ok(false),
+    }
 }
 
 pub(super) async fn end_hosted(

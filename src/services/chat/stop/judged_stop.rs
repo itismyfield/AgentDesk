@@ -141,12 +141,12 @@ impl ChannelStop {
             .await
     }
 
-    pub async fn cancel_user(&self) -> StopCancel {
+    pub async fn cancel_user(&self, reason: &str) -> StopCancel {
         if !self.same_actor() {
             return StopCancel::NotCurrent;
         }
         let mailbox = &self.mailbox;
-        let reason = CancelSource::ExplicitStop.as_label().to_owned();
+        let reason = reason.to_owned();
         let expected = self.token.clone();
         mailbox
             .cancel_active_turn_if_current_unless_hosted(expected, reason)
@@ -298,15 +298,6 @@ impl ChannelStop {
     }
 }
 
-#[cfg(unix)]
-async fn holds_no_turn(mailbox: Option<ChannelMailboxHandle>) -> bool {
-    let Some(mailbox) = mailbox else {
-        return true;
-    };
-    let view = mailbox.try_snapshot().await;
-    view.is_ok_and(|view| view.active_user_message_id.is_none() && view.cancel_token.is_none())
-}
-
 async fn command_target(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -315,12 +306,16 @@ async fn command_target(
     until: Option<Instant>,
 ) -> Result<(ChannelStop, bool, Option<MessageId>), Option<CommandStop>> {
     #[cfg(unix)]
-    let restarted = if let Some(fenced) = fenced_execution()
-        && holds_no_turn(shared.mailbox_peek(channel)).await
-    {
-        use crate::services::chat::finish::live_turn::{RunningTurn, running};
-        let turns = running(shared, channel.get()).await;
-        turns.last().and_then(RunningTurn::message) == Some(fenced)
+    let restarted = if let Some(fenced) = fenced_execution() {
+        let view = match shared.mailbox_peek(channel) {
+            Some(mailbox) => mailbox.try_snapshot().await.ok(),
+            None => Some(Default::default()),
+        };
+        let turn = match &view {
+            Some(view) => shared.restarted_turn(channel.get(), view).await,
+            None => None,
+        };
+        turn.and_then(|turn| turn.message()) == Some(fenced)
     } else {
         false
     };
@@ -623,7 +618,10 @@ async fn stop_current(
             CommandStop::HostRefused
         }
     } else {
-        match stop.cancel_user().await {
+        match stop
+            .cancel_user(CancelSource::ExplicitStop.as_label())
+            .await
+        {
             StopCancel::NotCurrent => CommandStop::NoActiveTurn,
             StopCancel::AlreadyStopping(_) => CommandStop::AlreadyStopping,
             StopCancel::Published(_) => CommandStop::Stop(stop),

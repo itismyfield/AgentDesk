@@ -48,10 +48,18 @@ Give a routine a schedule, an agent, and a script that supplies the request. At
 the set time the request goes to the agent’s channel, and the agent replies
 there.
 
+<img src="docs/assets/routine-narrow.gif" width="320" alt="A person creates a Water break routine for 6:17 AM on the Routines page. At 6:17 the agent’s conversation shows a folded Scheduled line, then the agent’s reply to take a break and drink a glass of water.">
+
+*The web dashboard, opened in a phone-width browser window. Waiting time is shortened.*
+
 ### Check what ran
 
 The dashboard keeps each routine’s run history: when it ran, whether it
 succeeded, and what it returned.
+
+<img src="docs/assets/dashboard-history-narrow.gif" width="320" alt="A person opens the Sample checklist routine on the Routines page and scrolls to its run history, where five runs are marked Succeeded.">
+
+*The web dashboard, opened in a phone-width browser window.*
 
 ### Let a project carry tasks through
 
@@ -59,6 +67,10 @@ Add your tasks to a project, and it moves each one through the stages you
 choose, such as build, review, and merge. Add an approval stage to be asked
 before a task continues, or leave it out. Merging uses a tool you supply. See
 the [projects guide](docs/projects.md).
+
+<img src="docs/assets/project-wide.gif" width="800" alt="On a project board, a task to show a due date on each to-do moves from To start through Plan, Build, Review, and Merge to Done.">
+
+*The web dashboard, with idle moments shortened.*
 
 ### See more than text
 

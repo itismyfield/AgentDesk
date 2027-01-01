@@ -1,6 +1,8 @@
 use super::*;
 use crate::db::postgres::shared_config::insert_choice;
-use crate::services::chat::button_cards::fixtures::{choose, discord_press};
+use crate::services::chat::button_cards::fixtures::{
+    choose, discord_press, permission_prompt, queued_after_refusal,
+};
 
 const CARDS: &str = "/api/mobile/v2/cards";
 const PERSON: &str = "9";
@@ -37,12 +39,23 @@ impl Rig {
     }
 
     async fn asked(&self, message: u64, tool_question: bool, choices: Value) -> (String, String) {
+        let prompt =
+            json!({"title": "Claude 질문", "text": "어느 색이 좋아요?", "choices": choices});
+        self.stored(
+            message,
+            json!({"tool_question": tool_question, "prompt": prompt}),
+        )
+        .await
+    }
+
+    async fn stored(&self, message: u64, fields: Value) -> (String, String) {
         let (nonce, opened) = (Uuid::new_v4().simple().to_string(), Uuid::new_v4());
-        let card = json!({"boot": opened, "provider": "claude", "bot": self.shared.token_hash,
+        let mut card = json!({"boot": opened, "provider": "claude", "bot": self.shared.token_hash,
             "nonce": nonce, "opened": opened, "guild": GUILD, "channel": CHILD, "message": message,
-            "state": "open", "revision": 1, "shown": 1, "tool_question": tool_question,
-            "home": {"parent": CHANNEL, "agent": "relay", "created_at": chrono::Utc::now()},
-            "prompt": {"title": "Claude 질문", "text": "어느 색이 좋아요?", "choices": choices}});
+            "state": "open", "revision": 1, "shown": 1,
+            "home": {"parent": CHANNEL, "agent": "relay", "created_at": chrono::Utc::now()}});
+        let fields = fields.as_object().unwrap().clone();
+        card.as_object_mut().unwrap().extend(fields);
         insert_choice(&self.pool, &nonce, &card.to_string())
             .await
             .unwrap();
@@ -510,6 +523,117 @@ async fn mobile_lists_a_tool_question_and_takes_one_answer_across_app_and_discor
         let taken = (&card["revision"], &card["answered_by"], &card["answer"]);
         assert_eq!(taken, (&json!(2), &json!(by), &json!(answer)));
         assert_eq!(card["state"], "sending");
+    }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mobile_answers_a_permission_request_once_and_never_a_folder_trust_pg() {
+    let rig = Rig::new().await;
+    let open = rig.cards_server_on(true, Some(rig.registry.clone()));
+    rig.start_bot();
+    let phone = Phone::new();
+    phone.connect(&rig, &open).await;
+    let mut config = crate::config::Config::default();
+    let agent = json!({"id": "relay", "name": "Relay", "provider": "claude",
+        "channels": {"claude": {"id": CHANNEL.to_string()}}});
+    config.agents = vec![serde_json::from_value(agent).unwrap()];
+    crate::config_live_reload::install(config);
+
+    let command = format!("Claude Bash\ntouch {}", "가".repeat(3000));
+    let prompt = permission_prompt(&command);
+    let now = chrono::Utc::now();
+    let asks = |fields: Value| {
+        let deadline = now + chrono::TimeDelta::minutes(10);
+        let mut card = json!({"tool_permission": true, "deadline": deadline, "prompt": prompt});
+        card.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        card
+    };
+    let trust = |choices: Value, shown: bool| {
+        json!({"tool_permission": shown,
+            "prompt": {"title": "Claude 권한 요청", "text": "폴더 신뢰", "choices": choices}})
+    };
+    let (raced, discord_id) = rig.stored(31, asks(json!({}))).await;
+    let (late, _) = rig.stored(32, asks(json!({"deadline": now}))).await;
+    let over = json!({"state": "closed", "ended": "by_ai"});
+    let (over, _) = rig.stored(33, asks(over)).await;
+    let refused_late = json!({"state": "closed", "ended": "answered", "answered_by": "timeout"});
+    let (refused_late, _) = rig.stored(34, asks(refused_late)).await;
+    let hidden = [
+        rig.stored(35, trust(json!(["trust", "deny"]), true))
+            .await
+            .0,
+        rig.stored(36, trust(json!(["deny"]), false)).await.0,
+    ];
+    let press = async |card: &str| {
+        let body = json!({"channel_id": CHILD.to_string(), "revision": 1,
+            "component_id": "0", "kind": "button"});
+        phone.send(&open, &format!("{card}/press"), &body).await
+    };
+    let find = |listed: &Value, id: &str| {
+        let cards = listed["cards"].as_array().unwrap();
+        cards
+            .iter()
+            .find(|card| card["card_id"] == id)
+            .unwrap()
+            .clone()
+    };
+
+    let listed = phone.sync(&open, &json!({})).await;
+    assert_eq!(ids(&listed), [&refused_late, &over, &late, &raced]);
+    let asked = find(&listed, &raced);
+    assert_eq!(
+        (&asked["asks"], &asked["state"]),
+        (&json!("permission"), &json!("open"))
+    );
+    assert!(asked["ended_reason"].is_null() && asked["answerable_until"].is_string());
+    let parts = asked["surface"]["createSurface"]["components"]
+        .as_array()
+        .unwrap();
+    let body = parts.iter().find(|part| part["id"] == "text").unwrap();
+    assert!(body["text"].as_str().unwrap().contains(&command));
+    for (card, state, reason, refusal) in [
+        (&late, "expired", "timed_out", "card_expired"),
+        (&over, "withdrawn", "ended_by_ai", "card_closed"),
+        (&refused_late, "answered", "timed_out", "card_closed"),
+    ] {
+        let shown = find(&listed, card);
+        assert_eq!(
+            (&shown["state"], &shown["ended_reason"]),
+            (&json!(state), &json!(reason))
+        );
+        assert_eq!(refused(&press(card).await), (409, refusal));
+    }
+    for card in &hidden {
+        assert_eq!(refused(&press(card).await), (404, "card_not_found"));
+    }
+
+    let (app, discord) = tokio::join!(
+        press(&raced),
+        choose(&rig.shared, &discord_id, (GUILD, CHILD, 31, OWNER))
+    );
+    assert_ne!(app.status == 200, discord, "{}", app.body);
+    let (by, answer) = match discord {
+        true => ("discord", "거절"),
+        false => ("app", "이번 한 번 허용"),
+    };
+    let taken = find(&phone.sync(&open, &json!({})).await, &raced);
+    assert_eq!(taken["state"], "sending");
+    assert_eq!(
+        (&taken["revision"], &taken["answered_by"], &taken["answer"]),
+        (&json!(2), &json!(by), &json!(answer))
+    );
+    let person = json!({"state": "closed", "ended": "answered", "answered_by": "app"});
+    let (person, _) = rig.stored(37, asks(person)).await;
+    for (provider, card, resumed) in [
+        (ProviderKind::Claude, &refused_late, 0),
+        (ProviderKind::Antigravity, &person, 0),
+        (ProviderKind::Antigravity, &refused_late, 1),
+    ] {
+        let queued = queued_after_refusal(&rig.pool, provider, card).await;
+        assert_eq!(queued.len(), resumed, "{queued:?}");
     }
     rig.close().await;
 }

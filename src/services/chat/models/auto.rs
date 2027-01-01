@@ -116,12 +116,19 @@ fn work_channel(agent: &str) -> bool {
     work(agent) && !private(agent)
 }
 
-fn first_message(agent: &str, text: &str) -> Option<String> {
-    (work_channel(agent)
-        && !text.trim().is_empty()
-        && text.len() <= 32768
-        && !sensitive_message(text))
-    .then(|| text.chars().take(1200).collect())
+fn readable(agent: &str, opener: &Opener<'_>, allowed: &[String], owner: Option<u64>) -> bool {
+    match opener {
+        Opener::Routine => true,
+        Opener::Person { actor, .. } => {
+            work_channel(agent)
+                || owner == Some(actor.get()) && allowed.iter().any(|id| id == agent)
+        }
+    }
+}
+
+fn first_message(readable: bool, text: &str) -> Option<String> {
+    (readable && !text.trim().is_empty() && text.len() <= 32768 && !sensitive_message(text))
+        .then(|| text.chars().take(1200).collect())
 }
 
 type Candidate = [String; 3];
@@ -151,7 +158,7 @@ fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> 
 }
 
 fn model_for(provider: &ProviderKind, difficulty: &str, rows: &[Candidate]) -> Option<Candidate> {
-    let (.., tier, strength) = AUTO_DIFFICULTIES
+    let (_, _, tier, strength, _) = AUTO_DIFFICULTIES
         .iter()
         .find(|(name, ..)| *name == difficulty)?;
     let newest = |model: &str| {
@@ -185,17 +192,31 @@ fn model_for(provider: &ProviderKind, difficulty: &str, rows: &[Candidate]) -> O
         .cloned()
 }
 
-fn company(leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind) -> (usize, &'static str) {
+fn company(
+    leads: &[(ProviderKind, Option<f64>)],
+    usual: &ProviderKind,
+    difficulty: &str,
+) -> (usize, &'static str) {
+    let first = AUTO_DIFFICULTIES
+        .iter()
+        .find(|(name, ..)| *name == difficulty)
+        .and_then(|(.., first)| *first)
+        .and_then(|first| {
+            leads
+                .iter()
+                .position(|(provider, _)| provider.as_str() == first)
+        });
     let usual = leads.iter().position(|(provider, _)| provider == usual);
     let most = leads
         .iter()
         .enumerate()
         .filter_map(|(at, (_, lead))| Some((at, (*lead)?)))
         .max_by(|(_, a), (_, b)| a.total_cmp(b));
-    match most {
+    match (first, most) {
         _ if leads.len() == 1 => (0, "only"),
-        None => (usual.unwrap_or(0), "unknown"),
-        Some((most, top)) => match usual {
+        (Some(first), _) => (first, "hardest"),
+        (None, None) => (usual.unwrap_or(0), "unknown"),
+        (None, Some((most, top))) => match usual {
             Some(usual)
                 if usual != most
                     && leads[usual]
@@ -209,14 +230,18 @@ fn company(leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind) -> (usiz
     }
 }
 
-async fn judged_difficulty(gate: &DecisionGate, agent: &str, text: &str) -> Option<String> {
+async fn judged_difficulty(
+    gate: &DecisionGate,
+    (agent, readable): (&str, bool),
+    text: &str,
+) -> Option<String> {
     let channel = if work_channel(agent) {
         "개발·업무"
     } else {
         "개인·생활"
     };
     let mut context = json!({"채널":channel});
-    if let Some(text) = first_message(agent, text) {
+    if let Some(text) = first_message(readable, text) {
         context["첫 글"] = text.into();
     }
     let request = DecisionRequest {
@@ -239,11 +264,11 @@ async fn judged_difficulty(gate: &DecisionGate, agent: &str, text: &str) -> Opti
 
 async fn difficulty(
     gate: Option<&DecisionGate>,
-    agent: &str,
+    (agent, readable): (&str, bool),
     text: &str,
     deadline: Instant,
 ) -> String {
-    let judged = async { judged_difficulty(gate?, agent, text).await };
+    let judged = async { judged_difficulty(gate?, (agent, readable), text).await };
     timeout_at(deadline, judged)
         .await
         .ok()
@@ -257,10 +282,17 @@ pub(in crate::services::chat) struct ConversationInput<'a> {
     pub usual: &'a ProviderKind,
     pub agent: &'a str,
     pub text: &'a str,
-    pub actor: UserId,
-    pub message_id: u64,
     pub same_provider_only: bool,
-    pub receiver_epoch: (&'a crate::services::tui_o::ownership::OwnershipGate, u64),
+    pub opener: Opener<'a>,
+}
+
+pub(in crate::services::chat) enum Opener<'a> {
+    Person {
+        actor: UserId,
+        message_id: u64,
+        receiver_epoch: (&'a crate::services::tui_o::ownership::OwnershipGate, u64),
+    },
+    Routine,
 }
 
 async fn usual_assignment(
@@ -294,7 +326,13 @@ async fn usual_assignment(
 
 fn receiver_owned(input: &ConversationInput<'_>) -> bool {
     use crate::services::tui_o::ownership::GatewayOwnership;
-    let (gate, epoch) = input.receiver_epoch;
+    let Opener::Person {
+        receiver_epoch: (gate, epoch),
+        ..
+    } = input.opener
+    else {
+        return true;
+    };
     gate.current() == (GatewayOwnership::Owned { epoch })
 }
 
@@ -320,7 +358,9 @@ async fn candidate_profile(
         {
             return None;
         }
-        thread.author_allowed(input.actor.get()).await.ok()?;
+        if let Opener::Person { actor, .. } = input.opener {
+            thread.author_allowed(actor.get()).await.ok()?;
+        }
     }
     let shared = registry
         .shared_for_provider_on_channel(provider, input.parent)
@@ -331,9 +371,9 @@ async fn candidate_profile(
     {
         return None;
     }
-    {
+    if let Opener::Person { actor, .. } = input.opener {
         let settings = shared.settings.read().await;
-        if !crate::services::chat::settings::user_is_authorized(&settings, input.actor.get()) {
+        if !crate::services::chat::settings::user_is_authorized(&settings, actor.get()) {
             return None;
         }
         if provider != input.usual
@@ -344,6 +384,8 @@ async fn candidate_profile(
         {
             return None;
         }
+    } else if !shared.live_input_ready(input.channel) {
+        return None;
     }
     let kind = provider.clone();
     let channel = input.channel.get();
@@ -387,13 +429,8 @@ async fn candidate_ready(
         return None;
     }
     let kind = provider.clone();
-    let resolution = tokio::task::spawn_blocking(move || match kind {
-        ProviderKind::Claude => adk_runtime::services::claude_command::ClaudeBinary::resolve()
-            .ok()
-            .map(|(_, binary)| binary),
-        ProviderKind::Codex => Some(platform::resolve_provider_binary("codex")),
-        ProviderKind::Antigravity => Some(platform::resolve_agy_binary()),
-        ProviderKind::Unsupported(_) => None,
+    let resolution = tokio::task::spawn_blocking(move || {
+        adk_runtime::services::provider::registry::resolve_login_binary(&kind)
     })
     .await
     .ok()??;
@@ -424,11 +461,11 @@ async fn choose(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
     input: &ConversationInput<'_>,
-    pick: &agents::AutoPick,
+    (usual, current, fixed): (&ProviderKind, &ProviderKind, bool),
     deadline: Instant,
 ) -> Option<ChannelAssignment> {
     use adk_runtime::services::provider_usage::policy;
-    if pick.agent != input.agent || !receiver_owned(input) {
+    if !receiver_owned(input) {
         return None;
     }
     let started = Instant::now();
@@ -440,7 +477,7 @@ async fn choose(
     let permitted = crate::domain::provider::provider_catalog()
         .iter()
         .filter_map(|entry| entry.kind())
-        .filter(|p| !(pick.fixed || input.same_provider_only) || p == &pick.provider);
+        .filter(|p| !(fixed || input.same_provider_only) || p == current);
     let verified: Vec<_> = futures::future::join_all(permitted.map(|p| async move {
         let profile = timeout_at(probe, candidate_ready(registry, input, &p, danger))
             .await
@@ -459,6 +496,18 @@ async fn choose(
     let channel = input.channel;
     let catalog = tokio::task::spawn_blocking(move || candidates(channel, &providers));
     let gate = installed().map(|gate| gate.as_ref());
+    let owner = match registry
+        .shared_for_provider_on_channel(current, input.parent)
+        .await
+    {
+        Some(shared) => shared.settings.read().await.owner_user_id,
+        None => None,
+    };
+    let config = crate::config_live_reload::current();
+    let allowed = config
+        .as_deref()
+        .map_or(&[][..], |config| &config.discord.auto_reads_owner_text);
+    let readable = readable(input.agent, &input.opener, allowed, owner);
     let settle = deadline - SAVE_MARGIN;
     let recheck = futures::future::join_all(verified.into_iter().map(|(p, profile)| async move {
         let current = timeout_at(settle, candidate_profile(registry, input, &p, danger)).await;
@@ -466,8 +515,10 @@ async fn choose(
             .map_or(true, |current| current.as_ref() == Some(&profile))
             .then_some((p, profile))
     }));
-    let (level, verified) =
-        tokio::join!(difficulty(gate, input.agent, input.text, settle), recheck);
+    let (level, verified) = tokio::join!(
+        difficulty(gate, (input.agent, readable), input.text, settle),
+        recheck
+    );
     let judged_ms = started.elapsed().as_millis();
     let at_limit = |p: &ProviderKind, model: &str| {
         *p == ProviderKind::Antigravity
@@ -494,7 +545,7 @@ async fn choose(
         .iter()
         .map(|(provider, profile, model, _)| (provider.clone(), lead(provider, profile, model)))
         .collect();
-    let (at, basis) = company(&leads, &pick.provider);
+    let (at, basis) = company(&leads, usual, &level);
     let (provider, _, model, effort) = picks.swap_remove(at);
     tracing::info!(
         ai = provider.as_str(),
@@ -553,18 +604,16 @@ pub(in crate::services::chat) async fn resolve_conversation(
     let deadline = now + Duration::from_secs(5);
     let choice = now + CHOICE_BUDGET;
     let (channel, parent) = (input.channel.get(), input.parent.get());
+    let message = match input.opener {
+        Opener::Person { message_id, .. } => Some(message_id),
+        Opener::Routine => None,
+    };
     let resolve = async {
         if !receiver_owned(&input) {
             return Ok(Stale);
         }
-        let plan = agents::prepare_auto_channel(
-            pool,
-            channel,
-            parent,
-            input.usual,
-            Some(input.message_id),
-        )
-        .await?;
+        let plan =
+            agents::prepare_auto_channel(pool, channel, parent, input.usual, message).await?;
         if !receiver_owned(&input) {
             return Ok(Stale);
         }
@@ -573,8 +622,14 @@ pub(in crate::services::chat) async fn resolve_conversation(
             AutoPlan::Pick(pick) => pick,
         };
         let selected = select_or_usual(
-            usual_assignment(registry, &input, &pick.provider, choice),
-            choose(pool, registry, &input, &pick, choice),
+            usual_assignment(registry, &input, &pick.current, choice),
+            async {
+                if pick.agent != input.agent {
+                    return None;
+                }
+                let usual = (&pick.provider, &pick.current, pick.fixed);
+                choose(pool, registry, &input, usual, choice).await
+            },
             choice,
         )
         .await;
@@ -584,6 +639,21 @@ pub(in crate::services::chat) async fn resolve_conversation(
         pick.finish(pool, selected).await
     };
     live_route(deadline, resolve, || receiver_owned(&input)).await
+}
+
+pub(in crate::services::chat) async fn choose_for_run(
+    pool: &sqlx::PgPool,
+    registry: &HealthRegistry,
+    input: ConversationInput<'_>,
+) -> ChannelAssignment {
+    let deadline = Instant::now() + CHOICE_BUDGET;
+    let usual = (input.usual, input.usual, input.same_provider_only);
+    select_or_usual(
+        usual_assignment(registry, &input, input.usual, deadline),
+        choose(pool, registry, &input, usual, deadline),
+        deadline,
+    )
+    .await
 }
 
 #[cfg(test)]

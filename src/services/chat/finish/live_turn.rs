@@ -1,26 +1,24 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
 use tracing::Instrument;
 
+use super::SharedData;
 use super::execution_context::ExecutionContext;
 use super::terminal_handler::native_supply::{
-    native_completion::{RunFold, completion_scope, turn_role},
+    native_completion::{RunFold, completion_scope},
     native_terminal::{stamp, still_holds},
     source_binding::channel_attempt,
 };
-use super::{ChannelId, SharedData};
-use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
 use crate::domain::human_input::native_source::Source;
 use crate::logging::pg_census::path;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::writer::input_facts::native::Observation;
 use crate::services::turn_orchestrator::native_settlement::AttemptId;
-use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView};
+use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView, TurnOrigin};
 
 const NOTICE_INTERVAL: Duration = Duration::from_secs(1);
 const NOTIFY: &str = "SELECT adk_notify_dashboard('turn', $1::text, NULL, $2::text, NULL,
@@ -31,8 +29,6 @@ type SharedSlot = Arc<Mutex<Option<Slot>>>;
 type States = HashMap<(usize, u64), State>;
 
 static LIVE: LazyLock<Mutex<States>> = LazyLock::new(Mutex::default);
-static NEXT_REVISION: LazyLock<AtomicU64> =
-    LazyLock::new(|| AtomicU64::new(chrono::Utc::now().timestamp_micros().unsigned_abs()));
 
 #[derive(Default)]
 struct State {
@@ -82,6 +78,24 @@ impl RunningTurn {
     pub fn message(&self) -> Option<crate::domain::ids::MessageId> {
         let id = self.turn.user_msg_id;
         (id != 0).then(|| crate::domain::ids::MessageId::new(id))
+    }
+
+    pub fn requester(&self) -> Option<crate::domain::ids::UserId> {
+        let id = self.turn.request_owner_user_id;
+        (id != 0).then(|| crate::domain::ids::UserId::new(id))
+    }
+}
+
+impl SharedData {
+    pub async fn restarted_turn(
+        self: &Arc<Self>,
+        channel: u64,
+        mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
+    ) -> Option<RunningTurn> {
+        if mailbox.cancel_token.is_some() || mailbox.active_user_message_id.is_some() {
+            return None;
+        }
+        running(self, channel).await.pop()
     }
 }
 
@@ -140,31 +154,6 @@ pub(super) fn observed(shared: &Arc<SharedData>, channel: u64, observed: &Observ
     }
 }
 
-async fn agent(shared: &SharedData, turn: &ExecutionContext) -> Option<String> {
-    let channel = ChannelId::new(turn.channel_id);
-    let name = turn.channel_name.as_deref();
-    let role = turn_role(
-        shared.pg_pool.as_ref(),
-        channel,
-        name,
-        turn.session_key.as_deref(),
-    )
-    .instrument(path("live_turn.agent"))
-    .await
-    .agent_id;
-    let Some(pool) = &shared.pg_pool else {
-        return role;
-    };
-    let evidence = SessionAgentEvidence {
-        explicit_agent_id: role.as_deref(),
-        session_key: turn.session_key.as_deref(),
-        ..Default::default()
-    };
-    resolve_session_agent_pg(pool, evidence)
-        .instrument(path("live_turn.agent"))
-        .await
-}
-
 pub async fn running(shared: &Arc<SharedData>, channel: u64) -> Vec<RunningTurn> {
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Vec::new();
@@ -209,7 +198,13 @@ pub async fn running(shared: &Arc<SharedData>, channel: u64) -> Vec<RunningTurn>
             continue;
         }
         turns.push(RunningTurn {
-            agent_id: agent(shared, &turn).await,
+            agent_id: super::terminal_handler::writer_completion::live_agent(
+                shared.pg_pool.as_ref(),
+                channel,
+                turn.channel_name.as_deref(),
+                turn.session_key.as_deref(),
+            )
+            .await,
             turn,
             turn_id,
             live,
@@ -256,7 +251,7 @@ impl Run {
             Some(slot) => slot,
             None => {
                 let range = (self.start, self.end);
-                let revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+                let revision = LiveTranscriptView::next_revision();
                 Slot {
                     seen: seen.clone(),
                     run: Run {
@@ -276,7 +271,7 @@ impl Run {
             return Err("running turn source changed".into());
         }
         if slot.fold.size() != size {
-            slot.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+            slot.revision = LiveTranscriptView::next_revision();
             slot.marks.push((slot.revision, slot.fold.size().0));
         }
         slot.run.end = end;
@@ -323,6 +318,8 @@ impl RunningTurn {
             user_message: self.turn.user_text.clone(),
             assistant_message: answer,
             events,
+            input_origin_ids: self.turn.input_origin_ids.clone(),
+            origin: self.turn.person_wrote.then_some(TurnOrigin::Human),
             created_at: self.started_at().unwrap_or_default(),
             ..TranscriptView::default()
         };

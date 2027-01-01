@@ -126,8 +126,41 @@ fn check_output(
 }
 
 pub(super) fn capture(
+    command: Command,
+    input: Option<&Value>,
+) -> Result<GroupOutput, &'static str> {
+    capture_limited(command, input, CHECK_OUTPUT_LIMIT + 1)
+}
+
+pub(super) const CHECK_TIMEOUT_MESSAGE: &str = "검사 시간이 초과됐어요.";
+
+pub(super) fn capture_error(reason: &'static str) -> anyhow::Error {
+    match reason {
+        "timeout" => anyhow::anyhow!(WakeFailure(CHECK_TIMEOUT_MESSAGE.into(), true)),
+        _ => anyhow::anyhow!(reason),
+    }
+}
+
+pub(super) async fn checked_output(
+    command: Command,
+    limit: usize,
+    failure: &'static str,
+) -> AnyResult<Vec<u8>> {
+    let out = tokio::task::spawn_blocking(move || capture_limited(command, None, limit + 1))
+        .await?
+        .map_err(capture_error)?;
+    anyhow::ensure!(out.status.success(), failure);
+    anyhow::ensure!(
+        !out.capture_incomplete && out.stdout.total <= limit as u64,
+        "incomplete watch output"
+    );
+    Ok(out.stdout.bytes)
+}
+
+fn capture_limited(
     mut command: Command,
     input: Option<&Value>,
+    limit: usize,
 ) -> Result<GroupOutput, &'static str> {
     command
         .stdin(if input.is_some() {
@@ -143,7 +176,7 @@ pub(super) fn capture(
         use std::io::Write;
         let _ = stdin.write_all(input.to_string().as_bytes());
     }
-    match capture_group_output(child, CHECK_TIMEOUT, CHECK_OUTPUT_LIMIT + 1, || false) {
+    match capture_group_output(child, CHECK_TIMEOUT, limit, || false) {
         Ok(output) if output.stop == GroupStop::TimedOut => Err("timeout"),
         Ok(output) => Ok(output),
         Err(_) => Err("wait_failed"),
@@ -170,7 +203,7 @@ fn isolated_command(program: &Path, cwd: &Path) -> Command {
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::{isolated_command, run_check};
     use crate::config::{TestEnvVarGuard, test_env_lock};
@@ -230,10 +263,12 @@ mod tests {
         loader.load_script(dir.path(), &script).unwrap();
         let loaded = loader.get_script("check.js").unwrap().unwrap();
 
-        let started = Instant::now();
         let result = run_check(&loaded, None);
-        let elapsed = started.elapsed();
-        if let Ok(pid) = std::fs::read_to_string(dir.path().join("escaped")) {
+        let escaped = dir.path().join("escaped");
+        let held = std::fs::metadata(&escaped)
+            .and_then(|file| file.modified())
+            .map(|at| at.elapsed().unwrap_or_default());
+        if let Ok(pid) = std::fs::read_to_string(&escaped) {
             unsafe {
                 libc::kill(-pid.trim().parse::<i32>().unwrap(), libc::SIGKILL);
             }
@@ -241,6 +276,7 @@ mod tests {
 
         assert_eq!(result["status"], "exited", "{result}");
         assert_eq!(result["stdout"], "ready\n");
-        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+        let held = held.unwrap();
+        assert!(held < Duration::from_secs(5), "{held:?}");
     }
 }

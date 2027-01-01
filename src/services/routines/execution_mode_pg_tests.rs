@@ -12,17 +12,22 @@ use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
-use crate::services::routines::RoutineScriptLoader;
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineAiRequest, RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
     RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
 use crate::services::routines::execution_mode::{
     ExecutionDefinition, ProviderChoice, RoutineExecutionMode, RunnerSpec,
     is_definition_constraint_violation,
 };
-use crate::services::routines::store::{NewRoutine, RoutinePatch, RoutineStore};
+use crate::services::routines::provider_choice::{
+    AgentProviderChannels, RunAi, RunAiMode, RunPick,
+};
+use crate::services::routines::store::{
+    NewRoutine, RoutineLifecycle, RoutinePatch, RoutineStore, bind_run_turn, run_ai_for_turn,
+};
 use crate::services::routines::test_support::run_due_tick;
+use crate::services::routines::{RoutineDiscordLogger, RoutineScriptLoader};
 
 fn store(pool: &PgPool) -> RoutineStore {
     RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -671,6 +676,7 @@ struct InputBotHttp {
     accepted: tokio::sync::Notify,
     reject_start: AtomicBool,
     refuse_preflight: Option<(PgPool, String)>,
+    choices: Mutex<Vec<&'static str>>,
 }
 
 impl InputBotHttp {
@@ -683,6 +689,7 @@ impl InputBotHttp {
             accepted: tokio::sync::Notify::new(),
             reject_start: AtomicBool::default(),
             refuse_preflight: None,
+            choices: Mutex::default(),
         }
     }
 
@@ -707,6 +714,24 @@ impl InputBotHttp {
 }
 
 impl RoutineBotHttpPort for InputBotHttp {
+    fn choose_ai<'a>(
+        &'a self,
+        request: RoutineAiRequest<'a>,
+    ) -> BoxFuture<'a, anyhow::Result<RunAi>> {
+        Box::pin(async move {
+            assert_eq!(request.usual.as_str(), "claude");
+            assert_eq!(request.text, "brief\n매일 용어를 정리해요.");
+            let provider = self.choices.lock().unwrap().remove(0);
+            Ok(RunAi {
+                mode: RunAiMode::Auto,
+                provider: provider.into(),
+                model: Some(format!("{provider}-model")),
+                effort: Some("high".into()),
+                reason: Some("selected:상:most".into()),
+            })
+        })
+    }
+
     fn previous_input<'a>(
         &'a self,
         _: &'a PgPool,
@@ -1038,6 +1063,72 @@ async fn assert_success_post(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn scheduled_card_and_input_show_the_original_time_only_after_ten_minutes_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let prompt = "예정된 일을 시작해 줘.";
+    let (loader, script) = input_script(temp.path(), prompt);
+    for (minutes, manual) in [(0, false), (10, false), (11, false), (11, true)] {
+        let id = attach_input(&store, &script, Some(RoutineExecutionMode::Channel), None).await;
+        let due: chrono::DateTime<Utc> = sqlx::query_scalar("UPDATE routines SET next_due_at=date_trunc('second', NOW()) - $2 * interval '1 minute' WHERE id=$1 RETURNING next_due_at")
+            .bind(&id).bind(minutes as f64).fetch_one(&pool).await.unwrap();
+        let run = if manual {
+            store.claim_run_now(&id).await.unwrap().unwrap()
+        } else {
+            store.claim_due_runs(1).await.unwrap().pop().unwrap()
+        };
+        let run_id = run.run_id.clone();
+        let started: chrono::DateTime<Utc> = sqlx::query_scalar("UPDATE routine_runs SET started_at=$2::timestamptz + $3 * interval '1 minute' WHERE id=$1 RETURNING started_at")
+            .bind(&run_id).bind(due).bind(minutes as f64).fetch_one(&pool).await.unwrap();
+        let mock = input_discord(None).await;
+        let bot = InputBotHttp::new(mock.http.clone());
+        let output = crate::services::routines::execute_claimed_script_run(
+            &store,
+            &loader,
+            Some(&bot),
+            run,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(output.status, "succeeded");
+        let late = minutes > 10 && !manual;
+        let expected = if late {
+            format!(
+                "원래 예약 시각은 {}였어요. 늦게 시작했어요.\n{prompt}",
+                due.to_rfc3339()
+            )
+        } else {
+            prompt.into()
+        };
+        bot.assert_start(PARENT, &expected, &id, &run_id);
+        let payload = posted_messages(&mock, PARENT);
+        assert_eq!(payload.len(), 1);
+        let due_line = if late {
+            format!("\n원래 예약 시각: <t:{}:f>", due.timestamp())
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "### input\n**실행 중** · <t:{}:t>{due_line}\nStored routine description / second line",
+            started.timestamp()
+        );
+        let expected = crate::domain::outbound::alert_origin::mailbox_content(
+            &text,
+            payload[0]["nonce"].as_str().unwrap(),
+        );
+        assert_eq!(posted_bodies(&mock, PARENT), [expected]);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
     use crate::domain::outbound::alert_origin::encode_origin_marker;
     use crate::services::chat::delegation_card::post_routine_card;
@@ -1058,6 +1149,7 @@ async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
             description: None,
             detection: None,
             started,
+            scheduled_for: None,
         };
         let lost = input_discord(Some((1, 200))).await;
         assert!(
@@ -1274,6 +1366,98 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
             assert_eq!(posted_bodies(&mock, channel), posts);
             assert_no_outbox(&pool).await;
         }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn auto_routine_keeps_one_choice_across_a_restart_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script_ref) = input_script(temp.path(), "collected-mail");
+    let row = store
+        .attach_routine_with_choice(
+            NewRoutine {
+                name: "brief".into(),
+                description: Some("매일 용어를 정리해요.".into()),
+                ..routine(&script_ref, "fresh", None)
+            },
+            Some(&ExecutionDefinition {
+                mode: RoutineExecutionMode::Channel,
+                runner: RunnerSpec::quickjs(&script_ref),
+            }),
+            3,
+            &ProviderChoice {
+                provider: Some(ProviderChoice::AUTO.into()),
+                model: None,
+            },
+            None,
+            RoutineLifecycle {
+                one_shot: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mock = input_discord(None).await;
+    let mut bot = InputBotHttp::new(mock.http.clone());
+    bot.route = ("antigravity", PARENT);
+    bot.choices = Mutex::new(vec!["antigravity", "claude"]);
+    bot.interrupt_after_accept.store(true, Ordering::SeqCst);
+    tokio::select! {
+        _ = bot.accepted.notified() => {}
+        _ = run_due_tick(&store, &loader, Some(&bot), None, 1, false) => panic!("expected interrupted delivery"),
+    }
+    let origin = bot.starts.lock().unwrap().remove(0).origin_id;
+    sqlx::query("UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.recover_stale_running_runs().await.unwrap().len(), 1);
+    bot.interrupt_after_accept.store(true, Ordering::SeqCst);
+    tokio::select! {
+        _ = bot.accepted.notified() => {}
+        outcome = run_due_tick(&store, &loader, Some(&bot), None, 1, false) => panic!("{outcome:?}"),
+    }
+    assert_eq!(bot.starts.lock().unwrap()[0].provider, "antigravity");
+    assert_eq!(*bot.choices.lock().unwrap(), ["claude"]);
+    bind_run_turn(&pool, &origin, "discord:1:2").await.unwrap();
+    let ai = run_ai_for_turn(&pool, "discord:1:2")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ai.model.as_deref(), Some("antigravity-model"));
+    let run = &store.list_runs(&row.id, 1).await.unwrap()[0];
+    let spec = run.run_spec.as_ref().unwrap();
+    assert_eq!(spec["ai"], json!(ai));
+    sqlx::query("UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE status = 'running'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.recover_stale_running_runs().await.unwrap().len(), 1);
+    let (_, recovered) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(recovered[0].status, "succeeded");
+    assert_eq!(bot.starts.lock().unwrap().len(), 1);
+    let run = &store.list_runs(&row.id, 1).await.unwrap()[0];
+    assert_eq!(run.run_spec.as_ref().unwrap()["ai"], json!(ai));
+    crate::db::agents::set_auto_channel_mode(&pool, FIRST_THREAD, PARENT, true)
+        .await
+        .unwrap();
+    let channels = AgentProviderChannels::load(&pool, "boot-agent")
+        .await
+        .unwrap();
+    for (thread, auto) in [(None, false), (Some(FIRST_THREAD), true)] {
+        let choice = ProviderChoice::default();
+        let route = channels
+            .run_route(&pool, "boot-agent", &choice, thread)
+            .await;
+        assert_eq!(matches!(route.unwrap().pick, RunPick::Auto { .. }), auto);
     }
     pool.close().await;
     db.drop().await;
@@ -2350,6 +2534,373 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     let row = store.get_routine(&id).await.unwrap().unwrap();
     assert_eq!(row.pause_reason.as_deref(), Some("completed"));
     assert!(row.in_flight_run_id.is_none());
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn attach_web_watch(store: &RoutineStore, mode: RoutineExecutionMode) -> String {
+    use crate::services::routines::builtin_check::{WATCH_PAGE_FOR_TEST, prepare};
+    let script = "builtin/watch-web";
+    let mut new = routine(script, "fresh", None);
+    new.schedule = Some("@every 5m".into());
+    let input = json!({"url":"https://watch.example/?key=private-query","expect":{"changed":true}});
+    let check_state = WATCH_PAGE_FOR_TEST
+        .scope("A", prepare(script, Some(input), true, false))
+        .await
+        .unwrap();
+    store
+        .attach_routine_with_choice(
+            new,
+            Some(&ExecutionDefinition {
+                mode,
+                runner: RunnerSpec::quickjs(script),
+            }),
+            3,
+            &Default::default(),
+            None,
+            crate::services::routines::store::RoutineLifecycle {
+                wake_on_check: true,
+                check_state,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+async fn web_watch_tick(
+    store: &RoutineStore,
+    id: &str,
+    page: &'static str,
+    port: Option<&dyn RoutineBotHttpPort>,
+) -> crate::services::routines::runtime::RoutineRunOutcome {
+    let patch = RoutinePatch {
+        next_due_at: Some(Some(Utc::now() - Duration::seconds(1))),
+        ..Default::default()
+    };
+    store.patch_routine(id, patch).await.unwrap().unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let (count, outcomes) = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST
+        .scope(page, run_due_tick(store, &loader, port, None, 1, false))
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    outcomes.into_iter().next().unwrap()
+}
+
+struct FirstComputer {
+    receipt: Arc<Mutex<Option<bool>>>,
+    server: tokio::task::JoinHandle<()>,
+    _loopback: crate::services::session_forwarding::loopback_seam::LoopbackGuard,
+    _live: crate::config_live_reload::TestLiveGuard,
+}
+
+impl FirstComputer {
+    const NAME: &str = "first-computer";
+
+    async fn start(pool: &PgPool) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = format!("http://{address}");
+        let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut config = crate::config::Config::default();
+        config.cluster.nodes.insert(
+            Self::NAME.into(),
+            crate::config::ClusterNodeConfig {
+                trusted_forward_origin: Some(origin.clone()),
+                allow_private_forwarding: true,
+                allow_insecure_http_forwarding: true,
+            },
+        );
+        crate::config_live_reload::install(config);
+        sqlx::query("INSERT INTO worker_nodes(instance_id,status,capabilities,last_heartbeat_at) VALUES ($1,'online',$2,now())")
+            .bind(Self::NAME)
+            .bind(json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}))
+            .execute(pool).await.unwrap();
+        let receipt = Arc::new(Mutex::new(None));
+        let answer = receipt.clone();
+        let route = axum::routing::get(move || {
+            let answer: Option<bool> = *answer.lock().unwrap();
+            async move {
+                match answer {
+                    Some(answer) => axum::Json(answer),
+                    None => std::future::pending().await,
+                }
+            }
+        });
+        let app = axum::Router::new().route("/api/routines/runs/{run}/receipt", route);
+        Self {
+            receipt,
+            server: tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+            _loopback: crate::services::session_forwarding::loopback_seam::allow_loopback_for_test(
+                address,
+            ),
+            _live: live,
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recurring_web_changes_open_one_turn_each_across_restart_pg() {
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let original = store(&pool);
+    let id = attach_web_watch(&original, RoutineExecutionMode::Channel).await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    let tick = async |current: &RoutineStore,
+                      page: &'static str,
+                      port: Option<&dyn RoutineBotHttpPort>| {
+        web_watch_tick(current, &id, page, port).await
+    };
+    assert_eq!(tick(&original, "A", Some(&bot)).await.status, "skipped");
+    bot.interrupt_after_accept.store(true, Ordering::SeqCst);
+    tokio::select! {
+        _=bot.accepted.notified()=>{}
+        _=tick(&original,"B",Some(&bot))=>panic!("expected interrupted delivery"),
+    }
+    let origin = bot.starts.lock().unwrap()[0].origin_id.clone();
+    bind_run_turn(&pool, &origin, "discord:1:2").await.unwrap();
+    let ai = run_ai_for_turn(&pool, "discord:1:2").await.unwrap();
+    assert!(ai.is_some(), "watch turn lost its run AI");
+    let peer = db.connect_and_migrate().await;
+    let reopened = store(&peer);
+    sqlx::query("UPDATE routine_runs SET lease_expires_at=NOW()-interval '1 second' WHERE routine_id=$1 AND status='running'")
+        .bind(&id).execute(&peer).await.unwrap();
+    assert_eq!(
+        reopened.recover_stale_running_runs().await.unwrap().len(),
+        1
+    );
+    let uncertain = tick(&reopened, "A", None).await;
+    assert_eq!(
+        uncertain.result_json.unwrap()["reason"],
+        "delivery_unconfirmed"
+    );
+    let recovered = tick(&reopened, "A", Some(&bot)).await;
+    assert!(recovered.result_json.unwrap()["recovered_run"].is_string());
+    let run = &reopened.list_runs(&id, 1).await.unwrap()[0];
+    assert_eq!(run.run_spec.as_ref().unwrap()["ai"], json!(ai));
+    for (page, status) in [
+        ("A", "succeeded"),
+        ("A", "skipped"),
+        ("B", "succeeded"),
+        ("B", "skipped"),
+    ] {
+        assert_eq!(tick(&reopened, page, Some(&bot)).await.status, status);
+    }
+    let origins = bot
+        .starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.origin_id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        origins,
+        (1..=3)
+            .map(|seq| format!("routine:{id}:seq:{seq}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(posted_messages(&mock, PARENT).len(), 3);
+    assert!(
+        reopened
+            .get_routine(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .checkpoint
+            .is_some_and(|p| p["seq"] == 3)
+    );
+    let first = FirstComputer::start(&peer).await;
+    let on = |name| root.set_value("AGENTDESK_INSTANCE_ID", name);
+    for (receipt, page, next_page) in [
+        (Some(true), "C", "D"),
+        (Some(false), "E", "F"),
+        (None, "G", "H"),
+    ] {
+        {
+            let _node = on(FirstComputer::NAME);
+            bot.interrupt_after_accept.store(true, Ordering::SeqCst);
+            tokio::select! {
+                _=bot.accepted.notified()=>{}
+                _=tick(&original,page,Some(&bot))=>panic!("expected interrupted delivery"),
+            }
+        }
+        let _node = on("second-computer");
+        sqlx::query("UPDATE routine_runs SET lease_expires_at=NOW()-interval '1 second' WHERE routine_id=$1 AND status='running'")
+            .bind(&id).execute(&peer).await.unwrap();
+        assert_eq!(
+            reopened.recover_stale_running_runs().await.unwrap().len(),
+            1
+        );
+        if receipt == Some(false) {
+            bot.starts.lock().unwrap().pop();
+        }
+        *first.receipt.lock().unwrap() = receipt;
+        let before = bot.starts.lock().unwrap().len();
+        let taken = tick(&reopened, page, Some(&bot)).await;
+        let result = taken.result_json.unwrap();
+        let sent = bot.starts.lock().unwrap().len() - before;
+        match receipt {
+            Some(true) => assert!(result["recovered_run"].is_string() && sent == 0, "{result}"),
+            Some(false) => assert!(result["recovered_run"].is_null() && sent == 1, "{result}"),
+            None => {
+                assert_eq!(
+                    (&result["reason"], sent),
+                    (&json!("delivery_unconfirmed"), 0)
+                );
+                *first.receipt.lock().unwrap() = Some(true);
+                let back = tick(&reopened, page, Some(&bot)).await;
+                assert!(back.result_json.unwrap()["recovered_run"].is_string());
+            }
+        }
+        for (page, status) in [
+            (page, "skipped"),
+            (next_page, "succeeded"),
+            (next_page, "skipped"),
+        ] {
+            assert_eq!(tick(&reopened, page, Some(&bot)).await.status, status);
+        }
+    }
+    let origins = std::mem::take(&mut *bot.starts.lock().unwrap())
+        .into_iter()
+        .map(|input| input.origin_id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        origins,
+        (1..=9)
+            .map(|seq| format!("routine:{id}:seq:{seq}"))
+            .collect::<Vec<_>>()
+    );
+    first.server.abort();
+    peer.close().await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recurring_web_failure_after_accept_keeps_the_next_change_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let id = attach_web_watch(&store, RoutineExecutionMode::Channel).await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    bot.reject_start.store(true, Ordering::SeqCst);
+    let failed = web_watch_tick(&store, &id, "B", Some(&bot)).await;
+    assert_eq!(failed.status, "failed");
+    bot.reject_start.store(false, Ordering::SeqCst);
+    let recovered = web_watch_tick(&store, &id, "C", Some(&bot)).await;
+    assert_eq!(
+        recovered.result_json.unwrap()["recovered_run"],
+        failed.run_id
+    );
+    let next = web_watch_tick(&store, &id, "C", Some(&bot)).await;
+    assert_eq!(next.status, "succeeded");
+    let starts = std::mem::take(&mut *bot.starts.lock().unwrap());
+    assert_eq!(
+        starts.iter().map(|r| &r.origin_id).collect::<Vec<_>>(),
+        [
+            &format!("routine:{id}:seq:1"),
+            &format!("routine:{id}:seq:2")
+        ]
+    );
+
+    bot.reject_start.store(true, Ordering::SeqCst);
+    let lost = web_watch_tick(&store, &id, "D", Some(&bot)).await;
+    assert_eq!(lost.status, "failed");
+    bot.starts.lock().unwrap().clear();
+    bot.reject_start.store(false, Ordering::SeqCst);
+    let resent = web_watch_tick(&store, &id, "D", Some(&bot)).await;
+    assert_eq!(resent.status, "succeeded");
+    assert!(resent.result_json.unwrap()["recovered_run"].is_null());
+    assert_eq!(bot.starts.lock().unwrap().len(), 1);
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Mutex::new(file.reopen().unwrap()))
+        .finish();
+    let _logs = tracing::subscriber::set_default(subscriber);
+    let tick_log = || {
+        let logs = std::fs::read_to_string(file.path()).unwrap();
+        logs.lines()
+            .rfind(|line| line.contains("routine tick evaluation failed"))
+            .unwrap()
+            .to_owned()
+    };
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
+    let reason = "웹 페이지를 열 수 없어요. (HTTP 403)";
+    for sent in [1, 1, 2, 2] {
+        let blocked = crate::services::routines::builtin_check::WATCH_STATUS_FOR_TEST
+            .scope(403, web_watch_tick(&store, &id, "private-body", Some(&bot)))
+            .await;
+        let (status, error, result): (String, String, Value) =
+            sqlx::query_as("SELECT status, error, result_json FROM routine_runs WHERE id = $1")
+                .bind(&blocked.run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((status.as_str(), error.as_str()), ("failed", reason));
+        assert_eq!(result["reason"], reason);
+        assert!(!result.to_string().contains("private"), "{result}");
+        let log = tick_log();
+        assert!(log.contains(" WARN ") && log.contains(reason), "{log}");
+        assert!(!log.contains("private"), "{log}");
+
+        logger.log_run_outcome(&store, &blocked).await;
+        let notices: Vec<String> = sqlx::query_scalar(
+            "SELECT content FROM message_outbox WHERE source = 'routine-runtime' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(notices.len(), sent, "{notices:?}");
+        assert!(notices.iter().all(|notice| notice.contains(reason)));
+        if sent == 2 {
+            let third = format!("3번 연속 실패했어요.\n마지막 실패 이유: {reason}");
+            assert!(notices[1].contains(&third), "{}", notices[1]);
+        }
+    }
+
+    sqlx::query("UPDATE routines SET runner = runner #- '{$adk,check_input,expect}' WHERE id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let broken = web_watch_tick(&store, &id, "D", Some(&bot)).await;
+    assert_eq!(broken.error.as_deref(), Some("routine_tick_exception"));
+    assert!(tick_log().contains(" ERROR "));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recurring_web_thread_retry_keeps_its_thread_and_card_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let id = attach_web_watch(&store, RoutineExecutionMode::Thread).await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    bot.reject_start.store(true, Ordering::SeqCst);
+    let failed = web_watch_tick(&store, &id, "B", Some(&bot)).await;
+    assert_eq!(failed.status, "failed");
+    bot.starts.lock().unwrap().clear();
+    bot.reject_start.store(false, Ordering::SeqCst);
+    for (page, thread) in [("B", FIRST_THREAD), ("C", FIRST_THREAD + 1)] {
+        let sent = web_watch_tick(&store, &id, page, Some(&bot)).await;
+        let result = sent.result_json.unwrap();
+        assert_eq!(result["prompt_post"]["status"], "ok", "{result}");
+        assert_eq!(result["input_thread_id"], thread.to_string());
+        assert_eq!(bot.starts.lock().unwrap().pop().unwrap().channel_id, thread);
+        assert_eq!(posted_messages(&mock, thread).len(), 1);
+    }
     pool.close().await;
     db.drop().await;
 }

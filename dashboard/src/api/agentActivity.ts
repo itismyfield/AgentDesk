@@ -107,6 +107,8 @@ const transcriptSchema = z.object({
   cost_usd: z.number().nonnegative().nullish(),
   parent_turn_id: z.string().nullish(),
   child_turn_ids: z.array(z.string()).nullish(),
+  origin: z.enum(["human", "routine", "agent", "decision"]).nullish().catch(undefined),
+  routine_name: z.string().nullish(),
   input_tokens: measurement,
   output_tokens: measurement,
   cache_create_tokens: measurement,
@@ -172,6 +174,18 @@ export function getAgentConversation(
   return request(
     `/api/agents/${encodeURIComponent(agentId)}/transcripts?${query}`, { signal, suppressErrorToast: true, maxRetries: 0 }, conversationResponse,
   );
+}
+
+export type { TranscriptHit as ConversationHit, TranscriptSearchPage as ConversationSearchPage } from "./generated/dashboardResponses";
+
+export function searchConversations(
+  search: { word: string; agentId: string | null; limit: number; before: string | null },
+  signal?: AbortSignal,
+): Promise<Wire.TranscriptSearchPage> {
+  const query = new URLSearchParams({ q: search.word, limit: String(search.limit) });
+  if (search.agentId) query.set("agent_id", search.agentId);
+  if (search.before) query.set("before", search.before);
+  return request(`/api/transcripts?${query}`, { signal, suppressErrorToast: true, maxRetries: 0 }, "TranscriptSearchPage");
 }
 
 export function getAgentTurnRecord(agentId: string, turnId: string, signal?: AbortSignal): Promise<SessionTranscript> {

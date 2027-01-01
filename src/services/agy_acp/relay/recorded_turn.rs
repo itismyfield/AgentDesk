@@ -79,6 +79,10 @@ pub trait RecordedObserver: Send {
         std::future::ready(Ok(()))
     }
 
+    fn moved(&mut self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
     fn background_ready(&mut self) -> impl Future<Output = ()> + Send {
         pending()
     }
@@ -264,6 +268,9 @@ impl TurnProgress {
     }
 }
 
+const BACKGROUND_SETTLE: Duration = Duration::from_secs(5);
+pub static BACKGROUND_CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::channel(()).0);
+
 type Answers = serde_json::Map<String, Value>;
 const SHOW_WITHIN: Duration = Duration::from_secs(8);
 const QUESTION_SHOW_WITHIN: Duration = Duration::from_secs(30);
@@ -276,6 +283,8 @@ pub struct TurnDisplay {
     gateway: watch::Receiver<GatewayObservation>,
     epoch: u64,
     log: std::path::PathBuf,
+    live_reader: Option<Arc<Mutex<TranscriptCursor>>>,
+    log_id: uuid::Uuid,
     pub terminal: Option<output::RecordedTerminal>,
     pub failed: bool,
     pub since: Option<chrono::DateTime<chrono::Utc>>,
@@ -290,8 +299,15 @@ pub struct TurnDisplay {
     lane_shown: Option<bool>,
     controller: Option<uuid::Uuid>,
     progress: TurnProgress,
+    background: Option<(u64, Instant)>,
     typing_bot: Option<String>,
     typing: crate::services::tui_o::turn_mode::TurnTyping,
+}
+
+#[derive(Default)]
+struct TranscriptCursor {
+    reader: Option<output::PromptReader>,
+    revision: u64,
 }
 
 type ChannelDisplays = BTreeMap<&'static str, TurnDisplay>;
@@ -333,6 +349,7 @@ impl Drop for TypingOwner {
         update_display(self.0, self.1, |shown| {
             if shown.controller == Some(self.2) {
                 shown.controller = None;
+                shown.live_reader = (!shown.log.as_os_str().is_empty()).then(Default::default);
                 shown.typing.close();
             }
         });
@@ -412,6 +429,8 @@ fn begin_display(
         execution: header.execution_nonce,
         gateway,
         epoch,
+        live_reader: (!dir.as_os_str().is_empty()).then(Default::default),
+        log_id: header.log_id,
         log: if dir.as_os_str().is_empty() {
             dir.into()
         } else {
@@ -437,6 +456,7 @@ fn begin_display(
         lane_shown: header.lane_review.map(|_| false),
         controller: None,
         progress: TurnProgress::default(),
+        background: None,
         typing_bot: None,
         typing: Default::default(),
     };
@@ -461,12 +481,128 @@ impl TurnDisplay {
             )
     }
 
+    pub fn read_transcript<T>(
+        &self,
+        root: &Path,
+        token_hash: &str,
+        gate: &OwnershipGate,
+        view: impl FnOnce(
+            crate::services::tui_o::store::agy_delivery::TranscriptSource,
+            &output::RecordedPrompt,
+            u64,
+        ) -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
+        use crate::domain::session_identity::SessionIdentity;
+        use crate::services::tui_o::store::agy_delivery::open_transcript;
+
+        let (Some(dir), Some(slot)) = (self.log.parent(), self.live_reader.as_ref()) else {
+            return Ok(None);
+        };
+        if !self.gateway.same_channel(&gate.subscribe())
+            || self.terminal.is_some()
+            || self.failed
+            || !self.valid()
+            || self.owner.as_ref().is_some_and(|owner| {
+                owner.discord_token_hash != token_hash || Path::new(&owner.runtime_root) != root
+            })
+        {
+            return Ok(None);
+        }
+        let provider = self.dialect.id();
+        let Some(source) = open_transcript(root, provider, self.key, self.execution)
+            .map_err(|e| format!("recorded turn source unreadable: {e:?}"))?
+        else {
+            return Ok(None);
+        };
+        let identity = SessionIdentity::parse(&source.session_key);
+        if !identity.is_some_and(|identity| {
+            if !identity.namespaced {
+                return self.owner.is_some();
+            }
+            identity.provider_from_key.as_deref() == Some(provider)
+                && identity.token_hash.as_deref() == Some(token_hash)
+        }) {
+            return Ok(None);
+        }
+        let header = Prefix::header(dir, self.log_id).map_err(error)?;
+        if (header.execution_nonce, header.destination)
+            != (self.execution, self.key.destination.get())
+        {
+            return Ok(None);
+        }
+        let mut cursor = slot.lock().unwrap_or_else(|err| err.into_inner());
+        if exited(dir).map_err(error)? {
+            *cursor = TranscriptCursor::default();
+            return Ok(None);
+        }
+        let unchanged = match cursor.reader.as_mut() {
+            Some(reader) => reader.caught_up(dir).map_err(error)?,
+            None => false,
+        };
+        if !unchanged {
+            let reader =
+                output::PromptReader::read(cursor.reader.take(), dir, &header, self.key, false)
+                    .map_err(error)?;
+            cursor.reader = Some(reader);
+            cursor.revision = crate::services::transcript_view::LiveTranscriptView::next_revision();
+        }
+        let Some(prompt) = cursor
+            .reader
+            .as_ref()
+            .and_then(output::PromptReader::prompt)
+            .filter(|p| {
+                p.ownership() == (self.key, self.execution)
+                    && p.terminal.is_none()
+                    && p.failure.is_none()
+            })
+        else {
+            return Ok(None);
+        };
+        let current = recorded_state_for(self.key.destination.get(), provider);
+        if !current.is_some_and(|t| {
+            t.execution == self.execution
+                && t.key == self.key
+                && t.epoch == self.epoch
+                && t.live_reader.as_ref().is_some_and(|r| Arc::ptr_eq(r, slot))
+                && !t.failed
+                && t.terminal.is_none()
+        }) {
+            return Ok(None);
+        }
+        view(source, prompt, cursor.revision)
+    }
+
     pub fn progressing(&self) -> bool {
         self.controller.is_some()
             && self.terminal.is_none()
             && !self.failed
             && !self.permission_pending
             && self.progress.recent(self.log.parent())
+    }
+
+    fn observe_background(&mut self, prompt: &output::RecordedPrompt) {
+        let left = prompt.terminal.is_none() && prompt.output.left_background();
+        let at = left.then_some(prompt.output.progress);
+        if self.background.map(|(at, _)| at) == at {
+            return;
+        }
+        self.background = at.map(|at| (at, Instant::now()));
+        if left {
+            tokio::spawn(async {
+                tokio::time::sleep(BACKGROUND_SETTLE).await;
+                BACKGROUND_CHANGED.send_replace(());
+            });
+        }
+    }
+
+    pub fn background_since(&self) -> Option<Instant> {
+        let waiting = self.terminal.is_none() && !self.failed && !self.permission_pending;
+        self.background.filter(|_| waiting).map(|(_, at)| at)
+    }
+
+    pub fn left_background(&self) -> bool {
+        self.background_since()
+            .is_some_and(|at| at.elapsed() >= BACKGROUND_SETTLE)
     }
 
     pub fn relay_running(&self) -> bool {
@@ -677,6 +813,7 @@ impl output::RecordedPrompt {
         update_display(self.ownership(), epoch, |current| {
             if !current.log.as_os_str().is_empty() {
                 current.progress.observe_output(Some(self));
+                current.observe_background(self);
             }
             if current.since.is_none() || self.terminal.is_some() {
                 current.since = Some(chrono::Utc::now());
@@ -687,6 +824,7 @@ impl output::RecordedPrompt {
             }
             if let Some((_, end)) = &self.terminal {
                 current.typing.close();
+                current.live_reader = None;
                 (current.terminal, current.state_since) = (Some(end.clone()), self.terminal_at);
                 let keep = if current.card_deadline.is_some() {
                     self.output.dialect.streams()
@@ -1347,6 +1485,7 @@ impl Screen {
         let mut rested = None::<Instant>;
         let mut unsure = 0u32;
         let mut beat = Instant::now();
+        let (mut caught_up, mut moved) = (!resumed, false);
         loop {
             let mut open = seat.closing().await;
             let seen = self.status().await?;
@@ -1364,6 +1503,8 @@ impl Screen {
             if let Ok((next, steps)) = read {
                 log = next;
                 changed = !steps.is_empty();
+                moved |= caught_up && changed;
+                caught_up = true;
                 turn.restore_notices(&mut prompt.output);
                 for step in steps {
                     turn.apply(step, &mut prompt.output, &mut prompt.steered);
@@ -1507,7 +1648,9 @@ impl Screen {
             if ended {
                 return Ok(Some(prompt));
             }
-            heartbeat_if_due(observer, &mut beat).await?;
+            if heartbeat_if_due(observer, &mut beat).await? && std::mem::take(&mut moved) {
+                observer.moved().await;
+            }
             while_observing(observer, tokio::time::sleep(POLL)).await?;
         }
     }
@@ -1561,10 +1704,10 @@ async fn send_stop(
     dir: &Path,
     control: &PromptControl,
     force: bool,
-    explicit: bool,
+    cause: (bool, bool),
     authority: Authority<'_>,
 ) -> Result<bool, String> {
-    let mut stop = std::pin::pin!(control.stop(dir, force, explicit));
+    let mut stop = std::pin::pin!(control.stop(dir, force, cause));
     admitting(authority, "cancellation", |cx| {
         stop.as_mut().poll(cx).map_err(error)
     })
@@ -1879,8 +2022,11 @@ async fn drive(
                                 prompt.output.has_open_tool(),
                             )),
                             _ = tick.tick() => {
-                                if (open_tool || advanced) && heartbeat_if_due(observer, &mut last_heartbeat).await? {
-                                    advanced = false;
+                                if (open_tool || advanced)
+                                    && heartbeat_if_due(observer, &mut last_heartbeat).await?
+                                    && std::mem::take(&mut advanced)
+                                {
+                                    observer.moved().await;
                                 }
                             },
                             _ = observer.background_ready() => observer.flush_background().await?,
@@ -1905,6 +2051,7 @@ async fn drive(
                 open_tool = has_open_tool;
                 if !terminal && advanced && heartbeat_if_due(observer, &mut last_heartbeat).await? {
                     advanced = false;
+                    observer.moved().await;
                 }
                 if !recover
                     && !context_lost
@@ -1966,7 +2113,14 @@ async fn watch_cancel(
         poll.tick().await;
         if let Some(force) = cancel_kind(token)
             && sent < Some(force)
-            && send_stop(dir, control, force, explicit(), authority).await?
+            && send_stop(
+                dir,
+                control,
+                force,
+                (explicit(), token.stopped_by_clear()),
+                authority,
+            )
+            .await?
         {
             update_display((key, header.execution_nonce), authority.1, |turn| {
                 turn.take_question();
@@ -1999,7 +2153,7 @@ async fn drive_with_cancel<T>(
     if result.is_ok()
         && !forced
         && cancel.is_some_and(|token| cancel_kind(token) == Some(true))
-        && let Err(error) = send_stop(dir, control, true, false, authority).await
+        && let Err(error) = send_stop(dir, control, true, (false, false), authority).await
     {
         tracing::warn!(channel = key.destination.get(), %error, "agy recorded force stop held");
     }
@@ -2163,6 +2317,7 @@ async fn observe_recovered(
     }
     let mut previous = None;
     let mut driven = true;
+    let (mut seen, mut beat) = (None, Instant::now());
     loop {
         let reader = read_prompt(previous.take(), relay).await?;
         if !driven {
@@ -2174,6 +2329,13 @@ async fn observe_recovered(
         }
         if let Some(open) = reader.prompt().filter(|prompt| prompt.terminal.is_none()) {
             observer.observed(open).await?;
+            let progress = open.output.progress;
+            if *seen.get_or_insert(progress) < progress
+                && heartbeat_if_due(observer, &mut beat).await?
+            {
+                seen = Some(progress);
+                observer.moved().await;
+            }
         }
         previous = Some(reader);
         driven = while_observing(observer, progress.changed()).await?.is_ok();
@@ -2522,7 +2684,7 @@ impl Controller {
             .await
             .map_err(error)?;
         let control = self.prompt_control(header, id, key);
-        send_stop(dir, &control, true, false, authority).await
+        send_stop(dir, &control, true, (false, false), authority).await
     }
 }
 
@@ -2803,7 +2965,7 @@ impl Driver<'_> {
         {
             let action = output::prompt_action(relay.2);
             let control = (self.controller).prompt_control(relay.1, prompt.rpc_id, action);
-            send_stop(relay.0, &control, false, false, self.authority).await?;
+            send_stop(relay.0, &control, false, (false, false), self.authority).await?;
         }
         Ok(self.prompt())
     }
@@ -3963,6 +4125,155 @@ done
                 append.then_some("initial")
             );
         }
+    }
+
+    const STREAM: &str = r#"
+exec python3 -u -c '
+import json, sys, time
+session = "11111111-1111-4111-8111-111111111111"
+def send(**fields):
+    print(json.dumps(dict(jsonrpc="2.0", **fields)))
+for line in sys.stdin:
+    frame = json.loads(line)
+    method = frame["method"]
+    if method == "initialize":
+        send(id=frame["id"], result=dict(protocolVersion=1, agentCapabilities={}))
+    elif method == "session/new":
+        send(id=frame["id"], result=dict(sessionId=session))
+    elif method == "session/prompt":
+        start = time.monotonic()
+        for piece in range(200):
+            time.sleep(max(0, start + piece / 20 - time.monotonic()))
+            send(method="session/update", params=dict(sessionId=session, update=dict(
+                sessionUpdate="agent_message_chunk", content=dict(type="text", text=f"{piece};"))))
+        send(id=frame["id"], result=dict(stopReason="end_turn"))
+'
+"#;
+
+    fn pieces(count: usize) -> String {
+        (0..count).map(|piece| format!("{piece};")).collect()
+    }
+
+    #[tokio::test]
+    async fn streaming_answer_forces_fewer_than_ten_saves_per_second() {
+        use crate::services::tui_o::store::fault;
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let relay = TestRelay::scripted(root.path(), STREAM, []);
+        let saves = fault::watch(relay.launch.dir());
+        let gate = OwnershipGate::default();
+        let mut shown: Vec<(Instant, String)> = Vec::new();
+        let mut observer = Seen(|prompt: &output::RecordedPrompt| {
+            let body = &prompt.output.body;
+            if !body.is_empty() && shown.last().is_none_or(|(_, last)| last != body) {
+                shown.push((Instant::now(), body.clone()));
+            }
+        });
+        let authority = (&gate, gate.acquired());
+        await_within(
+            prompt_recorded(&relay.launch, relay.request(None), authority, &mut observer),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        let (first, last) = (shown[0].0, shown[shown.len() - 1].0);
+        let seconds = (last - first).as_secs_f64();
+        let forced = saves
+            .syncs()
+            .into_iter()
+            .filter(|at| (first..=last).contains(at))
+            .count();
+        println!("forced={forced} seconds={seconds:.2} shown={}", shown.len());
+        assert!(seconds > 9.0);
+        assert_eq!(shown[shown.len() - 1].1, pieces(200));
+        assert!(
+            forced * 2 < shown.len(),
+            "{forced} saves for {} updates",
+            shown.len()
+        );
+        assert!((forced as f64) < 10.0 * seconds, "{forced} in {seconds}s");
+    }
+
+    #[test]
+    fn killed_relay_leaves_every_shown_piece_once() {
+        use crate::services::agy_acp::relay::lifecycle_tests::eventually;
+        const CHILD: &str = "ADK_STREAM_KILL_CHILD";
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        if let Some(root) = std::env::var_os(CHILD) {
+            runtime.block_on(async {
+                let root = Path::new(&root);
+                let relay = TestRelay::scripted(root, STREAM, []);
+                let source = serde_json::to_vec(&(relay.launch.header(), relay.key)).unwrap();
+                std::fs::write(root.join("source.tmp"), source).unwrap();
+                std::fs::rename(root.join("source.tmp"), root.join("source")).unwrap();
+                let gate = OwnershipGate::default();
+                let authority = (&gate, gate.acquired());
+                let mut observer = Observation::default();
+                let _ =
+                    prompt_recorded(&relay.launch, relay.request(None), authority, &mut observer)
+                        .await;
+            });
+            return;
+        }
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = root.path().join("relay");
+        let name = concat!(
+            module_path!(),
+            "::killed_relay_leaves_every_shown_piece_once"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, root.path())
+            .spawn()
+            .unwrap();
+        assert!(eventually(WAIT_CAP, || root.path().join("source").exists()));
+        let (header, key): (Header, TurnKey) =
+            serde_json::from_slice(&std::fs::read(root.path().join("source")).unwrap()).unwrap();
+        let saved_end = || {
+            let saved = std::fs::read(dir.join("durable-end")).unwrap();
+            serde_json::from_slice::<Value>(&saved).unwrap()["end"]
+                .as_u64()
+                .unwrap()
+        };
+        let mut shown = String::new();
+        assert!(eventually(WAIT_CAP, || {
+            if let Ok(Some(prompt)) = output::recorded_prompt(&dir, &header, key) {
+                shown = prompt.output.body;
+            }
+            shown.len() > pieces(30).len()
+        }));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let recover = || {
+            let (prompt, _) =
+                output::RecordedPrompt::read_for_recovery(&dir, &header, key, true).unwrap();
+            let prompt = prompt.unwrap();
+            assert!(matches!(
+                prompt.terminal,
+                Some((_, output::RecordedTerminal::Exited))
+            ));
+            let body = prompt.output.body;
+            assert_eq!(body, pieces(body.matches(';').count()));
+            body
+        };
+        let kept = recover();
+        assert!(kept.starts_with(&shown), "{kept} lost shown text {shown}");
+        let log = std::fs::File::options()
+            .write(true)
+            .open(dir.join(LOG))
+            .unwrap();
+        let (saved, written) = (saved_end(), log.metadata().unwrap().len());
+        assert!(saved < written);
+        log.set_len((saved + written) / 2).unwrap();
+        log.set_len(written).unwrap();
+        let after_power_loss = recover();
+        assert!(after_power_loss.len() < kept.len());
+        assert!(kept.starts_with(&after_power_loss));
     }
 
     #[tokio::test]

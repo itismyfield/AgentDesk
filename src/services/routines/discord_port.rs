@@ -3,10 +3,12 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
 
+use super::provider_choice::RunAi;
 use super::store::RoutineStore;
 use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::decision_options::Recipient;
+use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::recorded_steering::{Active, SteeringOffer};
 
 pub type RoutineBotHttpResult = Result<RoutineInputTarget, (&'static str, String)>;
@@ -167,12 +169,23 @@ pub struct RoutineCardNotice {
     pub description: Option<String>,
     pub detection: Option<String>,
     pub started: i64,
+    pub scheduled_for: Option<i64>,
 }
 
 pub enum RoutineNotice {
     Text(String),
     Detection(String),
     Card(RoutineCardNotice),
+}
+
+pub struct RoutineAiRequest<'a> {
+    pub pool: &'a sqlx::PgPool,
+    pub usual: &'a ProviderKind,
+    pub channel: u64,
+    pub parent: u64,
+    pub agent: &'a str,
+    pub text: &'a str,
+    pub same_provider_only: bool,
 }
 
 pub async fn forward_receipt<T: serde::de::DeserializeOwned>(
@@ -204,6 +217,10 @@ pub trait RoutineBotHttpPort: Send + Sync {
         _recipient: &'a Recipient,
     ) -> BoxFuture<'a, Result<Recipient>> {
         Box::pin(async { anyhow::bail!("decision_bot_unavailable") })
+    }
+
+    fn choose_ai<'a>(&'a self, _request: RoutineAiRequest<'a>) -> BoxFuture<'a, Result<RunAi>> {
+        Box::pin(async { anyhow::bail!("routine AI choice unavailable") })
     }
 
     fn official_ready(

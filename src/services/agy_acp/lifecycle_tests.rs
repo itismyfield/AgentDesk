@@ -156,7 +156,7 @@ mod recorded_relay {
     }
 
     fn run_with_fake_agy(name: &str, child: &str, ambient: &[&str]) {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
         let root = temp.path().canonicalize().unwrap();
         for directory in ["home", "tmp"] {
             std::fs::create_dir(root.join(directory)).unwrap();
@@ -400,8 +400,8 @@ mod recorded_relay {
         std::fs::create_dir_all(&bin).unwrap();
         let node = root.join("node22");
         std::fs::create_dir(&node).unwrap();
-        std::os::unix::fs::symlink("/bin/false", root.join("node")).unwrap();
-        std::os::unix::fs::symlink("/bin/true", node.join("node")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/false", root.join("node")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/true", node.join("node")).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -753,6 +753,60 @@ os._exit(0)"#;
             let mut prefix = Prefix::open(&dir, &id).unwrap();
             assert_eq!(prefix.durable_end().unwrap(), before);
             assert!(prefix.next_until(physical_end).is_err());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn streamed_text_waits_for_a_shared_save_but_questions_and_ends_do_not() {
+        const SCRIPT: &str = r#"
+chunk() { printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a"}}}}'; }
+step() { while [ ! -f "$1" ]; do sleep 0.01; done; }
+step first; chunk
+step more; chunk; chunk
+step ask; chunk
+printf '%s\n' '{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s"}}'
+step end; chunk; chunk
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}'
+step quit"#;
+        tokio::time::timeout(WAIT_CAP, async {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tmp.path().join("episode");
+            let id = header();
+            let server = start(&dir, &id, SCRIPT);
+            let mut client = Controller::attach(&dir, &id).await.unwrap();
+            let mut prefix = Prefix::open(&dir, &id).unwrap();
+            let mut end = prefix.durable_end().unwrap();
+            let mut count = 0;
+            let mut step = async |name: &str, records: usize| {
+                let saves = fault::watch(&dir.join(LOG));
+                std::fs::write(dir.join(name), []).unwrap();
+                count += records;
+                while rows(&dir, &id, end)
+                    .iter()
+                    .filter(|row| matches!(row.record, Record::Inbound { .. }))
+                    .count()
+                    < count
+                {
+                    end = client.after(end).await.unwrap();
+                }
+                let saved = std::fs::read(dir.join("durable-end")).unwrap();
+                let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+                assert_eq!(prefix.durable_end().unwrap(), end);
+                (saved["end"] == end, saves)
+            };
+            assert!(step("first", 1).await.0);
+            let (saved, saves) = step("more", 2).await;
+            assert!(!saved);
+            while saves.syncs().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(saves.syncs().len(), 1);
+            assert!(step("ask", 2).await.0);
+            assert!(step("end", 3).await.0);
+            std::fs::write(dir.join("quit"), []).unwrap();
+            server.await.unwrap().unwrap();
         })
         .await
         .unwrap();

@@ -3,9 +3,15 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use axum::{Router, http::header, response::Html, routing::get};
+use axum::{
+    Router,
+    http::header,
+    response::Html,
+    routing::{get, post},
+};
 
 use super::{dashboard_auth::DashboardAccess, dashboard_provision, routes, ws};
+use routes::request_actor::DashboardState;
 
 pub(super) mod browser_guard;
 pub(super) mod cluster_setup;
@@ -16,11 +22,22 @@ pub(super) fn router(
     state: routes::AppState,
     dashboard_dir: &Path,
     include_hook_receiver: bool,
-) -> Router {
+) -> (Router, Option<Router>) {
     let dashboard_enabled = state.config.cluster.runtime_profile.modules().dashboard;
     let peer_filter = peer_filter::PeerFilter::new(state.config.server.peer_filter);
     let browser_guard = browser_guard::BrowserGuard::new(&state.config);
-    let access = DashboardAccess::new(&state.config).with_browser_guard(browser_guard.clone());
+    let access = DashboardAccess::new(&state.config)
+        .with_browser_guard(browser_guard.clone())
+        .with_devices(DashboardState::new(
+            state.pg_pool.clone(),
+            state.config.discord.owner_id,
+        ));
+    let devices = (dashboard_enabled && state.config.mobile.listen_port.is_some()).then(|| {
+        let access = access.clone().devices_only();
+        let socket = get(ws::ws_handler).with_state((state.broadcast_tx.clone(), access.clone()));
+        let ticket = post(routes::auth::issue_ws_ticket);
+        routes::device_router(state.clone(), access, ticket, socket)
+    });
     let mut app = Router::new();
     if dashboard_enabled {
         app = app.route(
@@ -53,7 +70,8 @@ pub(super) fn router(
         app.route("/", get(runner_entry))
             .route("/settings", get(runner_entry))
     };
-    session_cache_policy(peer_filter.wrap(browser_guard.wrap(app)), "/api/")
+    let app = session_cache_policy(peer_filter.wrap(browser_guard.wrap(app)), "/api/");
+    (app, devices)
 }
 
 fn api_domain<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {

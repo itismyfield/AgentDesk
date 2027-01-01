@@ -67,7 +67,7 @@ mod peer_filter;
 mod prompt_manifest_retention;
 pub mod reload_classes;
 pub mod remote_agents;
-pub use mobile::MobileConfig;
+pub use mobile::{MobileAccess, MobileConfig};
 pub mod retired_providers;
 mod routines_config;
 mod server_surface;
@@ -87,7 +87,7 @@ pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifes
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub mod workspaces;
-pub use workspaces::{JudgeEval, ProjectsConfig, WorkspaceConfig};
+pub use workspaces::{CloudConfig, JudgeEval, ProjectsConfig, WorkspaceConfig};
 
 pub fn default_workspace(role_id: &str) -> Option<String> {
     let root = runtime_root()?;
@@ -720,6 +720,19 @@ pub fn validate_config(config: &Config) -> Result<()> {
     runtime_validation::validate(config)?;
     config.cluster.runtime_profile.validate(&config.cluster)?;
     session_hosts::validate(config)?;
+    anyhow::ensure!(
+        config
+            .cluster
+            .instance_id
+            .iter()
+            .chain(config.cluster.gateway_preferred_instance_id.iter())
+            .chain(config.cluster.nodes.keys())
+            .all(|id| !id.trim().starts_with("cloud:"))
+            && (config.cluster.node_name().is_some()
+                || !std::env::var("AGENTDESK_INSTANCE_ID")
+                    .is_ok_and(|id| id.trim().starts_with("cloud:"))),
+        "cluster node names: cloud: is reserved for cloud locations"
+    );
     workspaces::validate(&config.projects, &config.workspaces)?;
     config.onboarding.warn_invalid_rules();
     transcript_homes::warn_unusable_transcript_homes(config);
@@ -816,6 +829,14 @@ impl Config {
                     .or_else(onboarding::catalog_default_provider)
             })
             .collect()
+    }
+
+    pub fn effective_default_provider(&self) -> Option<crate::domain::provider::ProviderKind> {
+        let mut registered = self.registered_providers();
+        registered.extend(self.discord.bots.values().filter_map(|bot| {
+            crate::domain::provider::ProviderKind::from_str(bot.provider.as_deref()?)
+        }));
+        self.onboarding.effective_default_provider(registered)
     }
 }
 

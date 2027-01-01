@@ -3,6 +3,7 @@ mod card;
 mod driver;
 #[cfg(target_os = "macos")]
 pub(crate) use capture::window_list;
+pub(crate) use driver::release_terminal;
 mod error;
 mod store;
 #[cfg(test)]
@@ -265,7 +266,7 @@ const HUMAN_ONLY: [(&str, &str); 4] = [
     ("payment", "직접 결제 승인이 필요해요."),
     ("verification", "본인 인증이 필요해요."),
     ("captcha", "사람인지 확인해 주세요."),
-    ("trust", "폴더 신뢰 여부를 직접 결정해 주세요."),
+    ("trust", "허용할지 직접 결정해 주세요."),
 ];
 
 static REASON_HELP: LazyLock<String> = LazyLock::new(|| {
@@ -313,6 +314,7 @@ struct Create {
     #[serde(default)]
     no_thumbnail: bool,
     space: Option<driver::Space>,
+    terminal: Option<PathBuf>,
     pid: i32,
     window_id: u64,
     #[serde(default, deserialize_with = "present")]
@@ -390,6 +392,7 @@ async fn create(
                     task: task.to_owned(),
                     reason: reason.to_owned(),
                     no_thumbnail: body.no_thumbnail,
+                    terminal: body.terminal.clone(),
                 });
             }
             let payload = json!({
@@ -427,6 +430,7 @@ async fn create(
             driver: driver::new_session(),
             pid,
             window_id,
+            terminal: body.terminal,
             device: None,
             expires: None,
             capture: None,
@@ -452,6 +456,7 @@ async fn create(
                     pid,
                     window_id,
                     space: space.take(),
+                    terminal: session.terminal.clone(),
                 });
                 (
                     format!("{base}/handoff/{id}"),
@@ -685,8 +690,12 @@ async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
     let limit = asked + forwarding::SCREEN_OPEN_TIMEOUT - std::time::Duration::from_secs(3);
     let opening = async move {
         let waited = tokio::time::timeout_at(limit, sessions.desktop.cards.lock()).await;
-        let mut last = waited.map_err(|_| driver::still_preparing())?;
-        if let Some(same) = last.as_ref().filter(|o| o.hash == hash && o.at >= asked) {
+        let mut cards = waited.map_err(|_| driver::still_preparing())?;
+        if let Some(same) = cards
+            .last
+            .as_ref()
+            .filter(|o| o.hash == hash && o.at >= asked)
+        {
             return same.result.clone();
         }
         if asked.elapsed().as_secs() >= 10 {
@@ -700,12 +709,15 @@ async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
         if card.map_err(|_| Unavailable.reply())?.is_none() {
             return Err(Closed.reply());
         }
-        let connecting = last.as_ref().filter(|o| o.hash != hash && o.result.is_ok());
+        let connecting = cards
+            .last
+            .as_ref()
+            .filter(|o| o.hash != hash && o.result.is_ok());
         if let Some(at) = connecting.map(|o| o.at) {
             tokio::time::sleep_until(at + std::time::Duration::from_secs(5)).await;
         }
-        let result = sessions.desktop.open(&hash, limit).await;
-        *last = Some(driver::Opened {
+        let result = sessions.desktop.open(&hash, limit, &mut cards).await;
+        cards.last = Some(driver::Opened {
             hash,
             at: Instant::now(),
             result: result.clone(),

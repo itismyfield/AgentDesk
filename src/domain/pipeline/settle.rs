@@ -6,7 +6,9 @@ use uuid::Uuid;
 use super::board::Case;
 use super::definition::{ChoiceResult, Work, option, refused, stop};
 use super::plan::Step;
-use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, TOOL_INTENT, Verdict};
+use super::run::{
+    Ask, Executor, Failure, Input, Kind, Outcome, Run, State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
+};
 use super::verdict::{Refusal, Report, Status};
 use crate::domain::decision_options::AskOption;
 
@@ -73,6 +75,8 @@ impl Case {
         }
         if let Some(fields) = run.evidence.as_object_mut() {
             fields.remove("recheck_block");
+            fields.remove("cloud_lease");
+            fields.remove(TOOL_CALLED_AT);
             if let Some(at) = run.check_after
                 && fields.contains_key("recheck_at")
             {
@@ -123,11 +127,17 @@ impl Case {
 
     fn defer(&self, run: &mut Run, report: &Report) -> Option<Outcome> {
         let stopping = run.evidence["cancel"] == true;
+        let cloud = run.cloud().is_some();
         let wait = report.check_after_s.filter(|by| !stopping || *by < CHECK_S);
+        let wait = if cloud && !stopping {
+            wait.map(|by| by.max(CHECK_S))
+        } else {
+            wait
+        };
         let wait = Duration::seconds(wait.unwrap_or(CHECK_S).into());
         let before = run.check_after.replace(self.now + wait);
         let more = wait - (before.unwrap_or(self.now) - self.now).max(Duration::zero());
-        if !stopping && (run.agent().is_some() || run.started_at.is_none()) {
+        if !cloud && !stopping && (run.agent().is_some() || run.started_at.is_none()) {
             run.deadline_at = run.deadline_at.map(|at| at + more.max(Duration::zero()));
         }
         if report.started == Some(false) {
@@ -322,7 +332,7 @@ impl Case {
             Some((stage.id.clone(), key.clone()))
         });
         let (stage, key) = waiting.ok_or_else(|| Refusal::new("stage_not_waiting", &*question))?;
-        let go = option("go", "계속 진행", "막힌 것이 풀렸어요. 이 단계를 시작해요.");
+        let go = option("go", "계속 진행", "이 기다림만 풀고 차례가 되면 시작해요.");
         let ask = Ask::new(question, vec![go, stop()]);
         Ok(self.question((&stage, &key), ask))
     }
@@ -332,11 +342,17 @@ impl Case {
         let i = self.index(id)?;
         let run = &mut self.runs[i];
         if review.is_object()
-            && review["failed"] != true
+            && review["needs"].is_null()
             && let Some(ask) = &mut run.input.ask
         {
             ask.options
-                .push(option("wait", "기다리기", "필요한 결과나 시각을 기다려요."));
+                .push(option("wait", "기다리기", "정한 시각을 기다려요."));
+        }
+        if review["split"].is_string()
+            && let Some(ask) = &mut run.input.ask
+        {
+            let detail = "실패한 일감은 취소하고 남은 완료 기준을 새 일감으로 나눠요.";
+            ask.options = vec![option("go", "다시 나누기", detail), stop()];
         }
         run.evidence = json!({"waiting_condition":true,"hold_review":review});
         Ok(())
@@ -369,7 +385,11 @@ impl Case {
         for index in 0..self.runs.len() {
             let run = &mut self.runs[index];
             let waits = run.state == State::Consumed && run.check_after.is_some();
-            if !run.open() || run.executor == Executor::Decision || keep(run) {
+            if !run.open()
+                || run.executor == Executor::Decision
+                || run.cloud().is_some() && run.external_action()
+                || keep(run)
+            {
                 continue;
             } else if run.state == State::Reserved || waits && run.started_at.is_none() {
                 self.close(index, Outcome::NotStarted);
@@ -392,8 +412,14 @@ impl Case {
             } else if run.state == State::Reserved {
                 self.close(index, Outcome::NotStarted);
             } else if immediate {
+                if run.cloud().is_some() {
+                    run.evidence["cancel"] = json!(true);
+                }
                 cancel.push(run.id);
-            } else if run.agent().is_some() && run.check_after.take().is_some() {
+            } else if run.cloud().is_none()
+                && run.agent().is_some()
+                && run.check_after.take().is_some()
+            {
                 run.evidence["cancel"] = json!(true);
                 cancel.push(run.id);
             }

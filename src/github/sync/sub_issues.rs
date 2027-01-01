@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
 use crate::db::projects::control;
 use crate::db::projects::items::{self, Item};
-use crate::db::projects::{Cause, Project, ProjectError, Workspaces, pipelines, runs};
+use crate::db::projects::{Cause, Project, ProjectError, Workspaces, pipelines, runs, split};
 use crate::domain::pipeline::{Action, Criterion, ItemInput, ItemStatus, Priority, Stage};
 use crate::github::{GitHubAdapter, issue_format};
 use crate::utils::github_links::pull_request;
@@ -77,18 +77,29 @@ const OBSERVE: &str = "WITH child AS (
            CASE WHEN c.number IS NULL OR i.pr_from_stage THEN i.pr_url ELSE c.pr_url END AS pr_url,
            CASE WHEN c.number IS NULL OR i.pr_from_stage THEN i.pr_number ELSE c.pr_number END AS pr_number,
            CASE WHEN c.number IS NOT NULL AND NOT i.pr_from_stage THEN c.pr_state
-                WHEN $4::jsonb ? i.pr_url THEN $4 ->> i.pr_url ELSE i.pr_state END AS pr_state
+                WHEN $4::jsonb ? i.pr_url THEN $4 ->> i.pr_url ELSE i.pr_state END AS pr_state,
+           i.pr_state AS was, i.pipeline_revision_id IS NOT NULL AS begun
     FROM project_items i LEFT JOIN child c ON c.repo = i.repo AND c.number = i.issue_number
     LEFT JOIN kv_meta k ON k.setting_name = $3 AND k.scope_key = i.repo
     LEFT JOIN github_open_issues o ON k.scope_key IS NOT NULL AND o.repo_id = i.repo AND o.issue_number = i.issue_number
-    WHERE i.project_id = $1 AND i.eval IS NULL)
+    WHERE i.project_id = $1 AND i.eval IS NULL),
+  observed AS (
   UPDATE project_items i
   SET (issue_title, issue_state, labels, assignees, pr_url, pr_number, pr_state, revision) =
       (s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_number, s.pr_state, i.revision + 1)
   FROM seen s WHERE i.uid = s.uid AND
       (i.issue_title, i.issue_state, i.labels, i.assignees, i.pr_url, i.pr_state)
       IS DISTINCT FROM
-      (s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_state)";
+      (s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_state)
+  RETURNING i.uid, i.pr_url, i.pr_state, s.was, s.begun)
+  INSERT INTO project_events (project_id, item_uid, kind, actor, payload)
+  SELECT $1, uid, 'item_merged', $5, jsonb_build_object('url', pr_url) FROM observed
+  WHERE pr_state = 'merged' AND was IS DISTINCT FROM 'merged' AND (was IS NOT NULL OR begun)";
+const LISTED: &str = "SELECT COALESCE((
+    SELECT actor = $2 OR NOT COALESCE(payload #> '{changes,input}', payload -> 'input', '{}') ? 'target_files'
+    FROM project_events WHERE item_uid = $1
+        AND (kind = 'item_created' OR kind = 'item_changed' AND actor <> $2 AND payload -> 'changes' ? 'input')
+    ORDER BY seq DESC LIMIT 1), false)";
 const PARENT: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { id parent { id number } } } }";
 const ADOPT: &str = "mutation($parent: ID!, $child: ID!) {
@@ -445,6 +456,7 @@ pub(super) async fn save_project(
         .bind(Json(&observed))
         .bind(OPEN_ISSUES_REFRESHED_AT_KEY)
         .bind(pulls)
+        .bind(ACTOR)
         .execute(&mut *tx)
         .await?;
     runs::refresh_board_stages(&mut tx, workspaces, &project, ACTOR).await?;
@@ -477,10 +489,13 @@ async fn follow(
             issue_number: Some(child.number),
             closes_issue: true,
             priority: child.priority(),
-            input: child
-                .landing_metrics()
-                .map(|metrics| Map::from_iter([("landing_metrics".to_owned(), metrics)]))
-                .unwrap_or_default(),
+            input: [
+                ("landing_metrics", child.landing_metrics()),
+                ("target_files", issue_format::target_files(&child.body)),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+            .collect(),
             ..ItemInput::default()
         };
         return match items::add(conn, project, input, ACTOR, true).await {
@@ -553,13 +568,21 @@ async fn follow(
     Ok(ours)
 }
 
-fn changes(item: &Item, child: &Child) -> Map<String, Value> {
+fn changes(item: &Item, child: &Child, follows: bool) -> Map<String, Value> {
     let mut changes = Map::new();
-    if item.spec.input["landing_metrics"].is_null()
+    let mut input = item.spec.input.clone();
+    if input["landing_metrics"].is_null()
         && let Some(metrics) = child.landing_metrics()
     {
-        let mut input = item.spec.input.clone();
         input["landing_metrics"] = metrics;
+    }
+    if follows && let Some(fields) = input.as_object_mut() {
+        match issue_format::target_files(&child.body) {
+            Some(files) => fields.insert("target_files".to_owned(), files),
+            None => fields.remove("target_files"),
+        };
+    }
+    if input != item.spec.input {
         changes.insert("input".to_owned(), input);
     }
     if item.title != child.title {
@@ -587,7 +610,16 @@ async fn adopt(
     item: &Item,
     child: &Child,
 ) -> Result<()> {
-    let changes = changes(item, child);
+    let files = item.spec.input.get("target_files");
+    let follows = item.pipeline_revision_id.is_none()
+        && files != issue_format::target_files(&child.body).as_ref()
+        && (files.is_none()
+            || sqlx::query_scalar(LISTED)
+                .bind(item.uid)
+                .bind(ACTOR)
+                .fetch_one(&mut *conn)
+                .await?);
+    let changes = changes(item, child, follows);
     if !changes.is_empty() {
         let at = (&*item.project_id, &*item.id);
         control::patch(&mut *conn, workspaces, at, item.revision, changes, ACTOR).await?;
@@ -614,9 +646,11 @@ async fn returned(conn: &mut PgConnection, item: &Item, child: &Child) -> Result
     let Some(reopened) = child.changed("ReopenedEvent") else {
         return Ok(None);
     };
-    let (definition, again): (Value, bool) = sqlx::query_as(
+    let (definition, again, split): (Value, bool, bool) = sqlx::query_as(
         "SELECT definition,
-             COALESCE($2 > (SELECT MAX(reserved_at) FROM stage_runs WHERE item_uid = $3), false)
+             COALESCE($2 > (SELECT MAX(reserved_at) FROM stage_runs WHERE item_uid = $3), false),
+             EXISTS (SELECT 1 FROM stage_runs WHERE item_uid = $3 AND evidence ? 'split'
+                 AND (outcome = 'passed' OR accepted_by IS NOT NULL AND revoked_at IS NULL))
          FROM project_pipeline_revisions WHERE id = $1",
     )
     .bind(item.pipeline_revision_id)
@@ -630,7 +664,10 @@ async fn returned(conn: &mut PgConnection, item: &Item, child: &Child) -> Result
         .iter()
         .rev()
         .find(|stage| stage.judges().is_some());
-    let Some(stage) = judge.and_then(Stage::sends_back).filter(|_| again) else {
+    let splitter = definition.splitter().filter(|_| split);
+    let back = splitter.map(|stage| &*stage.id);
+    let back = back.or_else(|| judge.and_then(Stage::sends_back));
+    let Some(stage) = back.filter(|_| again) else {
         return Ok(None);
     };
     let said = child.trusted_since(reopened.created_at - WITH_REOPENING);
@@ -665,12 +702,12 @@ async fn restart(
     }
     let at = (&*item.project_id, &*item.id);
     if !unlisted(item, child, own) {
-        control::repin(conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
+        control::repin(&mut *conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
     } else if project.live() {
         control::act(&mut *conn, workspaces, at, &redo, ACTOR).await?;
         runs::ask_person(conn, workspaces, item.uid, UNLISTED.to_owned(), ACTOR).await?;
     }
-    Ok(())
+    Ok(split::unlink(conn, item, ACTOR).await?)
 }
 
 type Moved = (Uuid, String, Value, Option<String>, Option<i64>);

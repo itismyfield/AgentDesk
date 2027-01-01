@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::chat_cards::app::{self, AppCard, Cursor, LIST_LIMIT, Listed};
-use crate::services::chat::questions::{Input, Press, Refused};
+use crate::services::chat::questions::{Press, Refused};
 use std::collections::HashMap;
 
 const PAGE: usize = 20;
@@ -124,71 +124,43 @@ pub async fn press(
             .await?;
         return settled(pool, taken, won).await;
     }
-    let mut surface = Surface::publication(&row.snapshot)?;
+    let surface = Surface::publication(&row.snapshot)?;
     let index = surface.index_of(press.component).ok_or(Refused::Invalid)?;
+    let size = match &press.input {
+        Input::Button => Ok(0),
+        Input::Choice { values } => serde_json::to_vec(values).map(|bytes| bytes.len()),
+        Input::Form { values } => serde_json::to_vec(values).map(|bytes| bytes.len()),
+    };
+    if size.map_err(|_| Refused::Invalid)? > crate::services::chat::a2ui::CARD_BYTES {
+        return Err(Refused::Invalid);
+    }
     let token = row.card_token.as_str();
-    let modal = format!("a2m:{token}:{}:{index}", row.revision);
-    let (origin, action) = match press.input {
-        Input::Button => ("a2ui", surface.activate(index, None).ok()),
-        Input::Choice { values } => {
-            if serde_json::to_vec(&values)
-                .map_err(|_| Refused::Invalid)?
-                .len()
-                > crate::services::chat::a2ui::CARD_BYTES
-            {
-                return Err(Refused::Invalid);
-            }
-            ("a2ui", surface.activate(index, Some(&values)).ok())
-        }
-        Input::Form { values } => {
-            if serde_json::to_vec(&values)
-                .map_err(|_| Refused::Invalid)?
-                .len()
-                > crate::services::chat::a2ui::CARD_BYTES
-            {
-                return Err(Refused::Invalid);
-            }
-            let form = form(&surface, token, row.revision, &modal)?;
-            ("a2ui-modal", form.and_then(|form| fill(form, values)))
-        }
-    };
-    let action = action.ok_or(Refused::Invalid)?;
-    let channel = ChannelId::new(press.channel);
-    let trigger = Trigger {
-        id: "",
-        channel,
-        message: MessageId::new(row.card_message_id as u64),
-        user: owner,
-        interaction: None,
-        automatic: None,
-    };
-    let card = Active {
+    let at = At {
         token,
         revision: row.revision,
         index,
-        parent: row.parent as u64,
-        late: late(
-            row.created_at,
-            auto::quoted(token, &surface, row.question.as_deref()),
-        ),
-        surface,
-        request: Some(press.request),
+        channel: ChannelId::new(press.channel),
+        message: MessageId::new(row.card_message_id as u64),
     };
-    let won = commit(pool, trigger, &row.provider, card, origin, action).await?;
-    if won.is_some()
-        && let Some(shared) = runtime(registry, row.parent).await
-    {
+    let Some(card) = open(pool, at, &row.provider, bound).await? else {
+        return settled(pool, (token, press.request), false).await;
+    };
+    let by = By::App {
+        owner,
+        request: press.request,
+    };
+    let won = match accept(pool, by, card, press.input).await? {
+        Receipt::Recorded(_) => true,
+        Receipt::Lost => false,
+        Receipt::Invalid => return Err(Refused::Invalid),
+    };
+    if won && let Some(shared) = runtime(registry, row.parent).await {
         let (pool, token) = (pool.clone(), token.to_owned());
-        let http = bot_http::bot(&shared.http);
         tokio::spawn(async move {
-            if let Err(error) = resume(&pool, http.as_deref(), &token, &shared.http, |channel| {
-                shared.delivery_ready(channel)
-            })
-            .await
-            {
+            if let Err(error) = shared.deliver_card_answer(&pool, &token).await {
                 tracing::warn!(%error, "app answer delivery deferred");
             }
         });
     }
-    settled(pool, (token, press.request), won.is_some()).await
+    settled(pool, (token, press.request), won).await
 }

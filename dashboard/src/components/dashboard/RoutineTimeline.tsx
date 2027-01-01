@@ -101,7 +101,7 @@ export function RoutineTimeline({ board, scale, onScaleChange, selectedId, onOpe
   t: TFunction;
 }) {
   const day = scale === "day";
-  const rows = day ? board.rows.filter((row) => row.days[0].length > 0) : board.rows;
+  const rows = day ? board.rows.filter((row) => row.overdue || row.days[0].length > 0) : board.rows;
   const nowRatio = board.nowMin / DAY_MINUTES;
   const nowLeft = percent(day ? nowRatio : nowRatio / BOARD_DAYS);
   const lines = day ? HOUR_TICKS.map((hour) => hour / 24) : board.days.map((_, index) => index / BOARD_DAYS);
@@ -180,7 +180,7 @@ export function RoutineTimeline({ board, scale, onScaleChange, selectedId, onOpe
                       type="button"
                       data-timeline-row={row.id}
                       aria-current={selected ? "true" : undefined}
-                      aria-label={[row.title, row.description, row.agent, day ? today : row.schedule].filter(Boolean).join(", ")}
+                      aria-label={[row.title, row.description, row.overdue, row.agent, day ? today : row.schedule].filter(Boolean).join(", ")}
                       onClick={(event) => onOpen(row.id, event.currentTarget)}
                       style={selected ? SELECTED_ROW_STYLE : undefined}
                       className={cn("flex w-full min-w-0 flex-col border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] @[44rem]/timeline:min-h-14 @[44rem]/timeline:flex-row @[44rem]/timeline:items-center", ROW_HOVER_CLASS)}
@@ -189,6 +189,7 @@ export function RoutineTimeline({ board, scale, onScaleChange, selectedId, onOpe
                         {row.mark ? <img src={row.mark} alt="" className="size-4 shrink-0" /> : <span className="size-4 shrink-0" />}
                         <span className="flex min-w-0 flex-col [overflow-wrap:anywhere]">
                           <span>{row.title}</span>
+                          {row.overdue && <span className="text-xs text-[var(--fg)]">{row.overdue}</span>}
                           {row.description && <span className="text-xs text-[var(--fg-muted)]">{row.description}</span>}
                           <span className="text-xs text-[var(--fg-muted)]">{[row.schedule, row.agent].filter(Boolean).join(" · ")}</span>
                         </span>

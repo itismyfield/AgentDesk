@@ -14,6 +14,12 @@ use crate::services::platform::private_file::windows;
 use crate::services::tui_input::input_key::{SYNTHETIC_KEY_BASE, is_discord_key};
 use uuid::Uuid;
 
+mod archive;
+pub(super) use archive::has_archive;
+pub use archive::{
+    archived_clear, archived_for_execution, finish_clear, known_inputs, migrate_completed,
+    purge_done, with_history,
+};
 mod cards;
 pub mod plan;
 
@@ -180,6 +186,8 @@ pub struct TranscriptSource {
     pub default_usage_profile: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_wrote: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -423,10 +431,24 @@ impl Drop for JournalLock {
     }
 }
 
+#[derive(Default)]
+struct Unsaved(Option<(PathBuf, Vec<u8>)>);
+
+impl Drop for Unsaved {
+    fn drop(&mut self) {
+        if let Some((path, payload)) = self.0.take()
+            && let Err(error) = durable::replace_private(&path, &payload)
+        {
+            tracing::warn!(%error, "agy card result was not saved on close");
+        }
+    }
+}
+
 pub struct Journal<'a> {
     backing: Backing<'a>,
     path: PathBuf,
     state: State,
+    unsaved: Unsaved,
     _lock: JournalLock,
 }
 
@@ -499,6 +521,7 @@ impl<'a> Journal<'a> {
             backing,
             path,
             state,
+            unsaved: Unsaved::default(),
             _lock: lock,
         })
     }
@@ -542,7 +565,13 @@ impl<'a> Journal<'a> {
         origin: Option<&Origin>,
         only_new: bool,
     ) -> Result<Self, StoreError> {
-        let (path, lock, saved) = Self::locked(dir, lease.key)?;
+        let (mut path, lock, saved) = Self::locked(dir, lease.key)?;
+        let replace_archive = only_new
+            && saved.as_ref().is_some_and(State::unsent_failure)
+            && path.parent() != Some(dir);
+        if replace_archive {
+            path = dir.join(format!("{}.json", lease.key.id));
+        }
         let saved = saved.filter(|state| !(only_new && state.unsent_failure()));
         let fresh = saved.is_none();
         if only_new && !fresh {
@@ -595,10 +624,14 @@ impl<'a> Journal<'a> {
             backing,
             path,
             state,
+            unsaved: Unsaved::default(),
             _lock: lock,
         };
         if fresh {
             journal.commit(|_| {})?;
+            if replace_archive {
+                archive::forget_unsent(dir, lease.key.id)?;
+            }
         }
         #[cfg(unix)]
         if !fresh {
@@ -636,6 +669,7 @@ impl<'a> Journal<'a> {
             backing: Backing::Recorded { failed: false },
             path,
             state,
+            unsaved: Unsaved::default(),
             _lock: lock,
         };
         journal.commit(|state| {
@@ -718,15 +752,19 @@ impl<'a> Journal<'a> {
         dir: &Path,
         key: TurnKey,
     ) -> Result<(PathBuf, JournalLock, Option<State>), StoreError> {
-        let path = dir.join(format!("{}.json", key.id));
         let lock = JournalLock(Some(Self::lock(dir, key)?));
-        let state = read_state(&path)?;
+        let (path, state) = archive::lookup(dir, key.id)?;
         Ok((path, lock, state))
     }
 
     fn lock(dir: &Path, key: TurnKey) -> Result<durable::LockedFile, StoreError> {
         let path = dir.join(format!("{}.lock", key.id));
-        Ok(durable::LockedFile::try_lock(Self::lock_file(path)?)?)
+        let file = durable::LockedFile::try_lock(Self::lock_file(path)?)?;
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&file.metadata()?) == 0 {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+        }
+        Ok(file)
     }
 
     fn lock_file(path: PathBuf) -> Result<fs::File, StoreError> {
@@ -778,7 +816,12 @@ impl<'a> Journal<'a> {
         self.state.lease()
     }
 
-    pub fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
+    fn updated(&self, f: impl FnOnce(&mut State)) -> Result<State, StoreError> {
+        if matches!(&self.backing, Backing::Recorded { failed: true }) {
+            return Err(StoreError::Rejected(
+                "reopen the recorded agy journal after an I/O error".into(),
+            ));
+        }
         let mut next = self.state.clone();
         f(&mut next);
         if let Some(live) = &next.live {
@@ -797,17 +840,28 @@ impl<'a> Journal<'a> {
         if !next.valid_live() {
             return Err(damage("invalid agy live receipt state"));
         }
+        Ok(next)
+    }
+
+    pub fn stage(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
+        if matches!(self.backing, Backing::Pane(_)) {
+            return self.commit(f);
+        }
+        let next = self.updated(f)?;
+        self.unsaved.0 = Some((self.path.clone(), serde_json::to_vec(&next)?));
+        self.state = next;
+        Ok(())
+    }
+
+    pub fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
+        let next = self.updated(f)?;
         let payload = serde_json::to_vec(&next)?;
+        self.unsaved.0 = None;
         match &mut self.backing {
             Backing::Pane(store) => {
                 store.mutate(|_| Ok(durable::replace(&self.path, &payload)?))?
             }
             Backing::Recorded { failed } => {
-                if *failed {
-                    return Err(StoreError::Rejected(
-                        "reopen the recorded agy journal after an I/O error".into(),
-                    ));
-                }
                 if let Err(error) = durable::replace_private(&self.path, &payload) {
                     *failed = true;
                     return Err(error.into());
@@ -815,6 +869,12 @@ impl<'a> Journal<'a> {
             }
         }
         self.state = next;
+        if matches!(self.backing, Backing::Recorded { .. })
+            && !self.state.cleared()
+            && self.state.is_terminal()
+        {
+            archive::publish(&mut self.path, &self.state)?;
+        }
         Ok(())
     }
 }
@@ -826,8 +886,7 @@ fn read_state(path: &Path) -> Result<Option<State>, StoreError> {
     if let Some(recorded) = &mut state.recorded
         && let Terminal::Done { body, posted, .. } = &recorded.terminal
         && body.get(*posted..).is_some_and(|s| s.contains(['|', '[']))
-        && let Some((key, checksum, display)) =
-            read_record::<(Hash, Hash, String)>(&path.with_extension("display"))?
+        && let Some((key, checksum, display)) = archive::read_display(path)?
         && key == state.fingerprint
     {
         if hash(&display) != checksum {
@@ -840,18 +899,16 @@ fn read_state(path: &Path) -> Result<Option<State>, StoreError> {
 
 fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, StoreError> {
     #[cfg(unix)]
-    {
-        match fs::symlink_metadata(path) {
-            Ok(metadata) if !metadata.is_file() => {
-                return Err(damage("agy delivery journal is not a file"));
-            }
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
-        }
-        durable::read_json(path)
-    }
+    let opened = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+    };
     #[cfg(windows)]
-    match windows::open(path) {
+    let opened = windows::open(path);
+    match opened {
         Ok(file) if file.metadata()?.is_file() => serde_json::from_reader(io::BufReader::new(file))
             .map(Some)
             .map_err(|error| damage(error.to_string())),
@@ -877,7 +934,9 @@ fn existing(root: &Path, key: TurnKey) -> Result<Option<PathBuf>, StoreError> {
     let mut found = None;
     for p in PROVIDERS {
         if let Some(dir) = scoped(root, key.destination.get(), p, false)?
-            && read_state(&dir.join(format!("{}.json", key.id)))?.is_some_and(|s| s.key == key)
+            && archive::lookup(&dir, key.id)?
+                .1
+                .is_some_and(|s| s.key == key)
             && found.replace(dir).is_some()
         {
             return Err(damage("ambiguous recorded input"));
@@ -953,7 +1012,7 @@ pub fn holds_recorded(
     let Some(dir) = existing(root, key)? else {
         return Ok(false);
     };
-    let Some(state) = read_state(&dir.join(format!("{}.json", key.id)))? else {
+    let Some(state) = archive::lookup(&dir, key.id)?.1 else {
         return Ok(false);
     };
     if state.key.destination != key.destination || state.key.id != key.id || !state.valid_live() {
@@ -967,6 +1026,14 @@ pub fn holds_recorded(
 }
 
 pub fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
+    channels(root, true)
+}
+
+pub fn listed_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
+    channels(root, false)
+}
+
+fn channels(root: &Path, migrate: bool) -> Result<Vec<u64>, StoreError> {
     let base = root.join(super::STORE_DIR_NAME);
     let mut channels = Vec::new();
     if directory_exists(root, false)? && directory_exists(&base, false)? {
@@ -980,6 +1047,10 @@ pub fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
                 && directory_exists(&entry.path(), false)?
                 && directory_exists(&entry.path().join(DIR), true)?
             {
+                if !migrate {
+                    channels.push(channel.get());
+                    continue;
+                }
                 let old = entry.path().join(DIR);
                 let _migration =
                     durable::LockedFile::lock(Journal::lock_file(old.join("migration.lock"))?)?;
@@ -1012,14 +1083,36 @@ pub fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
     Ok(channels)
 }
 
-pub fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
+pub fn active(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
     let mut all = Vec::new();
     for p in PROVIDERS {
-        all.extend(survey_for(root, channel, p)?)
+        all.extend(active_for(root, channel, p)?)
     }
     Ok(all)
 }
-pub fn survey_for(root: &Path, channel: u64, provider: &str) -> Result<Vec<State>, StoreError> {
+pub fn open_transcript(
+    root: &Path,
+    provider: &str,
+    key: TurnKey,
+    execution: Uuid,
+) -> Result<Option<TranscriptSource>, StoreError> {
+    let Some(dir) = scoped(root, key.destination.get(), provider, false)? else {
+        return Ok(None);
+    };
+    Ok(read_state(&dir.join(format!("{}.json", key.id)))?
+        .filter(|state| {
+            state.key == key
+                && !state.sealed()
+                && state.ended.is_none()
+                && READABLE_VERSIONS.contains(&state.version)
+                && state.valid_live()
+        })
+        .and_then(|state| state.live)
+        .filter(|live| live.execution_nonce == execution)
+        .and_then(|live| live.transcript))
+}
+
+pub fn active_for(root: &Path, channel: u64, provider: &str) -> Result<Vec<State>, StoreError> {
     let Some(dir) = scoped(root, channel, provider, false)? else {
         return Ok(Vec::new());
     };
@@ -1027,17 +1120,29 @@ pub fn survey_for(root: &Path, channel: u64, provider: &str) -> Result<Vec<State
 }
 
 fn read_dir_states(dir: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
+    read_matching(dir, channel, |_| true)
+}
+
+fn read_matching(
+    dir: &Path,
+    channel: u64,
+    mut include: impl FnMut(&Path) -> bool,
+) -> Result<Vec<State>, StoreError> {
     let mut states = Vec::new();
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().and_then(std::ffi::OsStr::to_str) != Some("json") {
+        if path.extension().and_then(std::ffi::OsStr::to_str) != Some("json") || !include(&path) {
             continue;
         }
         if !entry.file_type()?.is_file() {
             return Err(damage("invalid agy delivery journal kind"));
         }
-        let state: State = read_state(&path)?.ok_or_else(|| damage("agy journal disappeared"))?;
+        #[cfg(any(test, feature = "test-support"))]
+        READS.with(|count| count.set(count.get().saturating_add(1)));
+        let Some(state) = read_state(&path)? else {
+            continue;
+        };
         if path.file_stem().and_then(std::ffi::OsStr::to_str)
             != Some(state.key.id.to_string().as_str())
             || state.key.destination.get() != channel
@@ -1049,6 +1154,25 @@ fn read_dir_states(dir: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
         }
         states.push(state);
     }
+    Ok(states)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn survey_read_count<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    READS.with(|count| {
+        let before = count.get();
+        (f(), count.get() - before)
+    })
+}
+
+pub fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
+    let open = active(root, channel)?;
+    let mut states = with_history(open, root, channel, &mut Default::default())?;
+    states.sort_by_key(|s| s.lease().key.id);
+    states.dedup_by_key(|s| s.lease().key);
     Ok(states)
 }
 
@@ -1065,7 +1189,7 @@ pub fn running_input(
 
 pub fn running_origins(root: &Path, channel: u64) -> Result<Vec<(NonZeroU64, String)>, StoreError> {
     let mut found = Vec::new();
-    for state in survey(root, channel)?.iter().filter(|s| !s.is_terminal()) {
+    for state in active(root, channel)?.iter().filter(|s| !s.is_terminal()) {
         let inputs = state.live.iter().flat_map(|live| &live.inputs);
         found.extend(inputs.map(|input| (state.lease().key.id, input.clone())));
     }

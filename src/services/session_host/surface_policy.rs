@@ -8,11 +8,7 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 pub use super::terminal_choice::note_provider_live;
 
 pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
-        "codex" => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
-    }
+    ProviderKind::from_str(provider)?.terminal_kind()
 }
 
 pub(crate) fn writer_kind(channel: u64) -> Option<RuntimeHandoffKind> {
@@ -69,8 +65,8 @@ fn resolve_modes<const N: usize>(
     };
     let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
     let local = match provider {
-        Some(ProviderKind::Antigravity) => false,
-        Some(ProviderKind::Unsupported(_)) => true,
+        Some(p) if p.stream_only() => false,
+        Some(p) if !p.is_supported() => true,
         _ => hosting_request(provider.map(ProviderKind::as_str), Some(policy))
             .is_some_and(|r| r.screen || !r.enabled),
     };
@@ -110,10 +106,10 @@ fn resolve_modes<const N: usize>(
         {
             return Ok((*mode, "running"));
         }
-        if provider != "antigravity"
-            && pending
-                .and_then(|m| m.resume.as_ref())
-                .is_some_and(|r| r.original.is_some())
+        if pending
+            .and_then(|m| m.resume.as_ref())
+            .is_some_and(|r| r.original.is_some())
+            && !ProviderKind::stream_only_canonical_id(provider)
         {
             return Ok((Mode::Tui, "kept_screen"));
         }
@@ -164,20 +160,13 @@ pub fn relayed(channel: u64) -> bool {
     let agy = AGY.get().is_some_and(|registered| registered(channel));
     agy || resolve_mode(
         channel,
-        match writer_kind(channel) {
-            Some(RuntimeHandoffKind::CodexTui) => Some(&ProviderKind::Codex),
-            Some(RuntimeHandoffKind::ClaudeTui) => Some(&ProviderKind::Claude),
-            _ => None,
-        },
+        writer_kind(channel).and_then(RuntimeHandoffKind::provider),
     ) == Ok(Mode::Stream)
 }
 
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {
-    match provider {
-        ProviderKind::Antigravity => true,
-        ProviderKind::Claude | ProviderKind::Codex => mode(provider, channel) == Ok(Mode::Stream),
-        _ => false,
-    }
+    provider.is_supported()
+        && (provider.stream_only() || mode(provider, channel) == Ok(Mode::Stream))
 }
 
 pub(crate) fn policy_channel(channel: u64) -> u64 {

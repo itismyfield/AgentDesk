@@ -30,7 +30,7 @@ fn app_with_peer_filter(dashboard_enabled: bool, root: &Path, mode: PeerFilterMo
         health_registry: None,
         cluster_instance_id: None,
     };
-    router(state, &root.join("dashboard"), true)
+    router(state, &root.join("dashboard"), true).0
 }
 
 fn request(method: Method, path: &str, peer: &str) -> Request<Body> {
@@ -52,6 +52,11 @@ async fn runner_entry_keeps_execution_routes_protected_and_absent_routes_not_fou
     let app = app(false, root.path());
     for (method, path, status) in [
         (Method::GET, "/api/health/detail", StatusCode::UNAUTHORIZED),
+        (
+            Method::GET,
+            "/api/transcripts?q=a",
+            StatusCode::UNAUTHORIZED,
+        ),
         (
             Method::POST,
             "/api/sessions/example/force-kill",

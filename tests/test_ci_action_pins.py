@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import tomllib
 import unittest
@@ -35,6 +36,105 @@ class CiWorkflowTests(unittest.TestCase):
                     if condition:
                         outputs["rust_compile"] = condition
                     self.assertEqual(nextest_ci.main(["required-gate", "--needs-json", json.dumps(needs)]), expected)
+
+    def wiring_tool(self, root, workflow, document, shards=None):
+        """Run the real command line in a tree of its own and return it with the document it writes."""
+        checks = root / "scripts/ci/checks.d"
+        if shards is None:
+            shutil.copytree("scripts/ci/checks.d", checks)
+        else:
+            checks.mkdir(parents=True)
+            for shard in shards:
+                (checks / f"{shard}.sh").write_text(f'if run_check {shard} "{shard}"; then\n:\nfi\n')
+        for name in ("sync-required-gate-wiring.py", "nextest_required.py"):
+            shutil.copy(Path("scripts/ci") / name, root / "scripts/ci")
+        target = root / "docs/agent-maintenance/change-surfaces.md"
+        for path, text in [(root / ".github/workflows/ci-pr.yml", workflow), (target, document)]:
+            path.parent.mkdir(parents=True)
+            path.write_text(text)
+
+        def run(*args):
+            return subprocess.run([sys.executable, str(root / "scripts/ci/sync-required-gate-wiring.py"), *args],
+                                  capture_output=True, text=True)
+        return run, target
+
+    def test_required_gate_wiring_reads_the_current_workflow_and_reports_a_stale_table(self):
+        workflow = Path(".github/workflows/ci-pr.yml").read_text()
+        document = Path("docs/agent-maintenance/change-surfaces.md").read_text()
+        with TemporaryDirectory() as temporary:
+            run, target = self.wiring_tool(Path(temporary), workflow, document)
+            written = run()
+            self.assertEqual(written.returncode, 0, written.stderr)
+            self.assertEqual(run("--check").returncode, 0)
+            stale = target.read_text().replace("| `required_contexts` | ", "| `required_contexts` | `gone`, ")
+            self.assertNotEqual(stale, target.read_text())
+            target.write_text(stale)
+            checked = run("--check")
+            self.assertEqual((checked.returncode, checked.stderr), (1, ""))
+            self.assertEqual(target.read_text(), stale)
+
+    def test_required_gate_wiring_merges_only_script_shards_wired_like_scripts(self):
+        shards = {
+            "scripts": {"needs": "changes", "if": "ready"},
+            "scripts_guards": {"needs": ["changes"], "if": "ready"},
+            "scripts_windows": {"needs": "changes", "if": "ready && rust"},
+            "scripts_build": {"needs": ["changes", "build"], "if": "ready"},
+            "scripts_always": {"needs": "changes"},
+            "scripts_contracts": {"needs": "changes", "if": "ready"},
+        }
+        workflow = yaml.safe_dump({"jobs": {
+            "changes": {}, "build": {"needs": "changes"}, **shards,
+            "required_contexts": {"needs": list(shards), "if": "always()"},
+        }})
+        document = "  <!-- required-gate-wiring -->\n  <!-- /required-gate-wiring -->\n"
+        with TemporaryDirectory() as temporary:
+            run, target = self.wiring_tool(Path(temporary), workflow, document,
+                                           ["cargo", "guards", "windows", "build", "always", "contracts"])
+            written = run()
+            self.assertEqual(written.returncode, 0, written.stderr)
+            self.assertEqual(target.read_text().splitlines()[3:-1], [
+                "  | `build` | `changes` | none |",
+                "  | `changes` | none | none |",
+                "  | `required_contexts` | `scripts`, `scripts_*`, `scripts_windows`, `scripts_build`,"
+                " `scripts_always` | `always()` |",
+                "  | `scripts` | `changes` | `ready` |",
+                "  | `scripts_*` | `changes` | `ready` |",
+                "  | `scripts_always` | `changes` | none |",
+                "  | `scripts_build` | `changes`, `build` | `ready` |",
+                "  | `scripts_windows` | `changes` | `ready && rust` |",
+            ])
+            self.assertEqual(run("--check").returncode, 0)
+
+    def test_macos_library_leaves_out_exactly_the_classified_postgres_tests(self):
+        needs_pg = "db::tests::restart_blocks_prior_pairs"
+        without_pg = ["config::tests::pg_url_is_parsed", f"{needs_pg}_offline", "plain::tests::adds"]
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            inventory = {"pg_by_binary": {"adk-engine": {needs_pg: "src/db.rs"}, "adk-base": {}}}
+            (root / "classified.json").write_text(json.dumps(inventory))
+            for name, body in {
+                "python3": '[[ "$2" == classify ]] || exec "$REAL_PYTHON" "$@"\ncp "$FIXTURE/classified.json" "${@: -1}"',
+                "gtimeout": 'shift 2; exec "$@"',
+                "time": 'shift; "$@"; echo "  4096  maximum resident set size"',
+                "cargo": 'printf "%s\\n" "$@" > "$FIXTURE/args"',
+            }.items():
+                (root / name).write_text(f"#!/usr/bin/env bash\nset -e\n{body}\n")
+                (root / name).chmod(0o755)
+            script = Path("scripts/ci/macos-library.sh").read_text().replace("/usr/bin/time", str(root / "time"))
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FIXTURE": str(root),
+                   "REAL_PYTHON": sys.executable, "RUNNER_TEMP": str(root), "GITHUB_STEP_SUMMARY": str(root / "summary")}
+            for crate, expected in [("adk-engine", without_pg), ("adk-base", [needs_pg, *without_pg])]:
+                with self.subTest(crate=crate):
+                    subprocess.run(["bash", "-c", script, "macos-library.sh", crate], env=env, check=True,
+                                   capture_output=True)
+                    args = (root / "args").read_text().splitlines()
+                    self.assertEqual(args[:2], ["nextest", "run"])
+                    self.assertIn("-E", args)
+                    left_out = re.fullmatch(r"not \((.+)\)", args[args.index("-E") + 1])[1]
+                    self.assertEqual([name for name in [needs_pg, *without_pg]
+                                      if name not in re.findall(r"test\(=([^)]+)\)", left_out)], expected)
+            self.assertNotEqual(subprocess.run(["bash", "-c", script, "macos-library.sh", "absent"], env=env,
+                                               capture_output=True).returncode, 0)
 
 
 class MainBuildReuseTests(unittest.TestCase):
@@ -393,6 +493,6 @@ jobs:
         self.assertEqual(writing_jobs, {
             ("ci-pr-infra-retry.yml", "retry"): {"actions"},
             ("main-ci-triage.yml", "triage"): {"issues"},
-            ("main-ci-triage.yml", "nightly"): {"issues"},
+            ("main-ci-triage.yml", "record"): {"issues"},
             ("release.yml", "publish"): {"contents"},
         })

@@ -199,7 +199,8 @@ async fn check_lane(provider: &str, output: &str) {
     assert!(archived().await.is_empty());
     finish(&turn, outcome).await;
     let done = world.until(&path, "run", |r| r["state"] == "settled").await;
-    if output == "NO_REPLY" || timeout || denied {
+    let failed = output == "NO_REPLY" || timeout || denied;
+    if failed {
         let item = world.status("code", "audit", "failed").await;
         assert_eq!(item["status_reason"]["error"], done["evidence"]["error"]);
         assert_eq!(
@@ -221,8 +222,14 @@ async fn check_lane(provider: &str, output: &str) {
     poll_within(once, WAIT_CAP, "deleted lane thread")
         .await
         .unwrap();
+    drop(server);
+    if failed {
+        let lines = super::item_lines(&world).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("실패해 멈췄어요"), "{lines:?}");
+    }
     assert!(world.quiet());
-    world.close(server).await;
+    world.site.close().await;
 }
 
 #[tokio::test]
@@ -452,6 +459,180 @@ async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg()
     world.write(&turn).await;
     assert_eq!(world.steps("codex", "logged-out").await, PASSED);
     world.close(server).await;
+}
+
+#[tokio::test]
+async fn stages_offer_keep_and_run_their_own_agents_to_the_end_pg() {
+    let mut world = World::with(|source| {
+        source["agents"] = json!([
+            {"id":"desk","name":"Desk","kind":"secretary"},
+            {"id":"family","name":"Family"}
+        ]);
+        source["secretary_channels"] = json!(["4646"]);
+    })
+    .await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('judge', 'Judge', 'codex', '4545'), ('desk', 'Desk', 'claude', '4747'),
+                ('family', 'Family', 'claude', '4646'), ('words', 'Words', 'claude', 'planning')",
+    )
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    world
+        .shaped("code", thread(), |body| {
+            world::commits(body);
+            let pipeline = &mut body["pipeline"];
+            pipeline["roles"]["reviewer"] = json!([{"agent": "judge", "provider": "codex"}]);
+            let stages = pipeline["stages"].as_array_mut().unwrap();
+            stages.truncate(3);
+            stages[1] = json!({
+                "id": "check", "name": "검증", "judges": "make", "criteria": "acceptance",
+                "run": {"agent": "reviewer", "brief": "검사한다"}});
+            stages[2]["run"] = json!({"agent": "writer", "brief": "정리한다"});
+        })
+        .await;
+
+    let path = "/projects/code/pipeline";
+    let shown = world.site.get(path).await;
+    let mut definition = shown["pipeline"]["definition"].clone();
+    let asked = json!({"workspace_id": "lab", "definition": definition});
+    let drafted = world.site.done("POST", "/projects/pipeline/options", asked);
+    for options in [&shown["options"], &drafted.await] {
+        for role in options["roles"].as_array().unwrap() {
+            let models = role["models"].as_array().unwrap().iter();
+            let plain = models.filter(|by| by["by"]["model"].is_null());
+            let plain: Vec<_> = plain.map(|by| by["value"].as_str().unwrap()).collect();
+            assert_eq!(
+                plain,
+                ["judge/codex//", "lab-agent/claude//", "loose/claude//"],
+                "{}",
+                role["value"]
+            );
+        }
+    }
+    let pick = |role: &str, agent: &str| {
+        let mut roles = shown["options"]["roles"].as_array().unwrap().iter();
+        let role = roles.find(|by| by["value"] == role).unwrap();
+        let mut models = role["models"].as_array().unwrap().iter();
+        models.find(|by| by["by"]["agent"] == agent).unwrap()["by"].clone()
+    };
+    definition["roles"] = json!({"writer": [pick("writer", "lab-agent")]});
+    for (index, role, agent) in [(1, "reviewer", "judge"), (2, "writer", "loose")] {
+        definition["stages"][index]["run"]["candidates"] = json!([pick(role, agent)]);
+    }
+    let save = json!({"definition": definition, "expected_revision": 1, "reason": "담당 교체"});
+    world.site.done("PUT", path, save).await;
+    let mut shown = world.site.get(path).await;
+    assert_eq!(shown["pipeline"]["definition"].take(), definition);
+    let roles = shown["options"]["roles"].as_array().unwrap().iter();
+    let roles: Vec<_> = roles.map(|by| by["value"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["writer", "reviewer"]);
+
+    let repo = world.repository();
+    let server = world.serve(SOON);
+    world.add("code", "fix", "초안").await;
+    let marks = |pass: bool| {
+        let mark = json!({"id": "done", "pass": pass, "reason": "제목이 빠졌습니다"});
+        json!({"status": "ok", "criteria": [mark]})
+    };
+    for (stage, parent, told, report) in [
+        ("make", 4242, "", json!({"text": "첫 초안"})),
+        ("check", 4545, "첫 초안", marks(false)),
+        (
+            "make",
+            4242,
+            "제목이 빠졌습니다",
+            json!({"text": "고친 초안"}),
+        ),
+        ("check", 4545, "고친 초안", marks(true)),
+        ("land", 4343, "고친 초안", json!({"text": "정리"})),
+    ] {
+        let turn = world.turn().await;
+        let work = world.work(&turn).await;
+        assert_eq!((&work["stage"]["id"], turn.parent), (&json!(stage), parent));
+        let given = match stage {
+            "make" => reasons(&work).join(" "),
+            _ => work["inputs"].to_string(),
+        };
+        assert!(given.contains(told), "{stage}: {work}");
+        let report = match stage {
+            "make" => {
+                let tree = turn.session.as_ref().unwrap().cwd.as_ref().unwrap();
+                let commit = world::git(tree, "rev-parse HEAD");
+                json!({"status": "ok", "outputs": {"doc": report, "commit": commit}})
+            }
+            "land" => json!({"status": "ok", "outputs": {"main": report}}),
+            _ => report,
+        };
+        world.report(&turn, report).await;
+    }
+    assert_eq!(
+        world.steps("code", "fix").await,
+        [
+            "make rejected",
+            "check failed",
+            "make passed",
+            "check passed",
+            "land passed"
+        ]
+    );
+    drop(repo);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn saving_names_the_stage_and_agent_that_cannot_take_work_pg() {
+    let world = World::open().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('words', 'Words', 'claude', 'planning')",
+    )
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    world.project("code", thread()).await;
+    let path = "/projects/code/pipeline";
+    let definition = world.site.get(path).await["pipeline"]["definition"].take();
+    for (agent, provider, why) in [
+        ("mute", "claude", "이 AI의 채널이 없어요"),
+        ("loose", "codex", "이 AI의 채널이 없어요"),
+        ("words", "claude", "담당 채널이 없어요"),
+        ("loose", "nothing", "쓸 수 없는 AI예요"),
+        ("absent", "claude", "등록한 에이전트가 아니에요"),
+    ] {
+        let picked = json!([{"agent": agent, "provider": provider}]);
+        let mut shared = definition.clone();
+        shared["roles"]["writer"] = picked.clone();
+        let mut own = definition.clone();
+        own["stages"][0]["run"]["candidates"] = picked;
+        let mut made = super::world::draft("other", thread());
+        made["pipeline"] = shared.clone();
+        let save = |by: Value| json!({"definition": by, "expected_revision": 1, "reason": "교체"});
+        for (method, path, body, at) in [
+            ("PUT", path, save(shared), "roles.writer[0]"),
+            ("POST", "/projects", made, "roles.writer[0]"),
+            ("PUT", path, save(own), "stages.make.run.candidates[0]"),
+        ] {
+            let refused = world.site.send(method, path, body).await;
+            let refused = refused.refused(422, "pipeline_invalid");
+            let [problem] = &refused["context"]["problems"].as_array().unwrap()[..] else {
+                panic!("{refused}")
+            };
+            assert_eq!(problem["at"], at);
+            assert_eq!(problem["code"], "unknown_name");
+            let detail = problem["detail"].as_str().unwrap();
+            for part in ["구현 단계", &format!("{agent}/{provider}"), why] {
+                assert!(detail.contains(part), "{detail}");
+            }
+        }
+    }
+    let kept = world.site.get(path).await["pipeline"].take();
+    assert_eq!(
+        (&kept["revision"], &kept["definition"]),
+        (&json!(1), &definition)
+    );
+    world.site.close().await;
 }
 
 #[tokio::test]
@@ -776,10 +957,165 @@ async fn a_restart_never_starts_the_same_run_twice_pg() {
     world.called("land-fix", 1).await;
     world.lift("land-fix.hold");
     assert_eq!(world.steps("code", "fix").await, PASSED);
-    let calls = world.called("land-fix", 2).await;
-    let resumed: Vec<_> = calls.iter().map(|by| &by["runs"][0]["resume"]).collect();
-    assert_eq!(resumed, [false, true]);
+    world.called("land-fix", 1).await;
     world.close(server).await;
+}
+
+async fn tool_ended(log: &std::path::Path) {
+    let freed = async || {
+        let log = std::fs::File::open(log).unwrap();
+        log.try_lock().map_err(|error| error.to_string())
+    };
+    poll_within(freed, WAIT_CAP, "the end of the tool")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_tool_that_outlives_its_server_answers_once_pg() {
+    let world = World::open().await;
+    let runs = world.runner().dir.clone();
+    world.project("code", headless()).await;
+    for (case, times, outcome, recalled) in [
+        ("running", 1, "passed", None),
+        ("finished", 1, "passed", None),
+        ("cut", 2, "passed", Some("못 읽음")),
+        ("silent", 2, "passed", Some("results가 없습니다")),
+        ("huge", 2, "errored", Some("못 읽음")),
+        ("late", 1, "errored", None),
+        ("polled", 2, "passed", None),
+        ("cancelled", 1, "cancelled", None),
+    ] {
+        let (land, hold) = (format!("land-{case}"), format!("land-{case}.hold"));
+        let landing = async || {
+            let path = format!("/projects/code/items/{case}");
+            let mut runs = world.runs(&world.site.get(&path).await["item"]).await;
+            runs.retain(|run| run["stage_id"] == "land");
+            assert_eq!(runs.len(), 1, "{case}");
+            runs.remove(0)
+        };
+        let mut server = world.serve(SOON);
+        if case == "polled" {
+            let later = json!({"status": "pending", "check_after_s": 3600, "handle": "merging"});
+            world.answers(&land, &later);
+        } else {
+            world.flag(&hold);
+        }
+        if case == "huge" {
+            let main = "a".repeat(5 * 1024 * 1024);
+            world.answers(&land, &json!({"status": "ok", "outputs": {"main": main}}));
+        }
+        world.add("code", case, "초안").await;
+        world.called(&land, 1).await;
+        let id = landing().await["id"].as_str().unwrap().to_owned();
+        let path = format!("/project-runs/{id}");
+        if case == "polled" {
+            let waits = |run: &Value| !run["check_after"].is_null();
+            let run = world.until(&path, "run", waits).await;
+            drop(server);
+            world.flag(&hold);
+            world.lift(&format!("{land}.answer"));
+            let due = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
+            world.sql(due, &run).await;
+            server = world.serve(SOON);
+            world.called(&land, 2).await;
+        }
+        drop(server);
+        if case == "running" {
+            server = world.serve(SOON);
+            world.add("code", "probe", "초안").await;
+            assert_eq!(world.steps("code", "probe").await, PASSED);
+            world.called(&land, 1).await;
+            world.lift(&hold);
+        } else if case == "cancelled" {
+            server = world.serve(SOON);
+            let cancel = json!({"action": "cancel", "reason": "취소"});
+            let actions = format!("/projects/code/items/{case}/actions");
+            world.site.done("POST", &actions, cancel).await;
+            let marked = |run: &Value| run["evidence"]["cancel"] == true;
+            world.until(&path, "run", marked).await;
+            world.lift(&hold);
+        } else {
+            world.lift(&hold);
+            tool_ended(&runs.join(format!("{id}.log"))).await;
+            let answer = runs.join(format!("{id}.out"));
+            match case {
+                "cut" => {
+                    let answer = std::fs::File::options().write(true).open(answer).unwrap();
+                    let size = answer.metadata().unwrap().len();
+                    answer.set_len(size - 1).unwrap();
+                }
+                "silent" => std::fs::write(answer, "[]").unwrap(),
+                "late" => {
+                    let early = "UPDATE stage_runs SET evidence = jsonb_set(evidence,
+                         '{tool_called_at}', to_jsonb(NOW() - INTERVAL '11 minutes')) WHERE id = $1";
+                    world.sql(early, &landing().await).await;
+                }
+                _ => {}
+            }
+            server = world.serve(SOON);
+        }
+        let run = world
+            .until(&path, "run", |run| run["outcome"].is_string())
+            .await;
+        assert_eq!(run["outcome"], outcome, "{case}: {run}");
+        let why = run["evidence"]["error"].as_str().unwrap_or_default();
+        assert_eq!(why.contains("10분 안에"), case == "late", "{case}: {why}");
+        if outcome == "passed" {
+            assert_eq!(world.steps("code", case).await, PASSED);
+        }
+        let calls = world.called(&land, times).await;
+        let resumed: Vec<_> = calls.iter().map(|by| &by["runs"][0]["resume"]).collect();
+        assert_eq!(resumed, [&json!(false), &json!(true)][..times], "{case}");
+        let noted = run["evidence"]["recalled"].as_str();
+        assert_eq!(noted.is_some(), recalled.is_some(), "{case}: {run}");
+        let noted = noted.unwrap_or_default();
+        assert!(
+            noted.contains(recalled.unwrap_or_default()),
+            "{case}: {noted}"
+        );
+        drop(server);
+    }
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn a_batch_that_outlives_its_server_answers_each_item_once_pg() {
+    let world = World::open().await;
+    let together = |body: &mut Value| body["pipeline"]["stages"][2]["run"]["tool"] = json!("ship");
+    for (case, received) in [("whole", false), ("partly", true)] {
+        let server = world.serve(SOON);
+        world.shaped(case, headless(), together).await;
+        let ids = ["first", "second"].map(|id| format!("{case}-{id}"));
+        let hold = format!("ship-{}.hold", ids[0]);
+        world.flag(&hold);
+        for id in &ids {
+            world.add(case, id, "초안").await;
+        }
+        world.called(&format!("ship-{}", ids[0]), 1).await;
+        drop(server);
+        let path = format!("/projects/{case}/items/{}", ids[1]);
+        let run = world
+            .runs(&world.site.get(&path).await["item"])
+            .await
+            .pop()
+            .unwrap();
+        world.lift(&hold);
+        let batch = run["batch_id"].as_str().unwrap();
+        tool_ended(&world.runner().dir.join(format!("{batch}.log"))).await;
+        if received {
+            let taken =
+                "UPDATE stage_runs SET evidence = evidence - 'tool_called_at' WHERE id = $1";
+            world.sql(taken, &run).await;
+        }
+        let server = world.serve(SOON);
+        for (id, times) in ids.iter().zip([1, 1 + usize::from(received)]) {
+            assert_eq!(world.steps(case, id).await, PASSED);
+            world.called(&format!("ship-{id}"), times).await;
+        }
+        drop(server);
+    }
+    world.site.close().await;
 }
 
 fn claude() -> Value {
@@ -1996,14 +2332,32 @@ async fn a_branch_conflicting_with_main_resumes_in_its_writer_session_pg() {
 async fn a_commit_cannot_be_reviewed_by_another_agent_of_its_provider_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
+    world.channels(json!({"codex":"4343"})).await;
     let judged = |body: &mut Value| {
         world::commits(body);
-        body["pipeline"]["roles"]["reviewer"] = json!([{"agent":"loose","provider":"claude"}]);
+        body["pipeline"]["roles"]["reviewer"] = json!([codex()]);
         body["pipeline"]["stages"][1] = json!({
             "id":"check","name":"심사","judges":"make","criteria":"acceptance",
             "run":{"agent":"reviewer","brief":"검사한다"}});
     };
     world.shaped("code", thread(), judged).await;
+    let same = json!([{"agent":"loose","provider":"claude"}]);
+    let path = "/projects/code/pipeline";
+    let mut changed = world.site.get(path).await["pipeline"]["definition"].take();
+    changed["roles"]["reviewer"] = same.clone();
+    let save = json!({"definition":changed,"expected_revision":1,"reason":"교체"});
+    let refused = world.site.send("PUT", path, save).await;
+    let refused = refused.refused(422, "pipeline_invalid");
+    let problem = &refused["context"]["problems"][0];
+    assert_eq!(problem["code"], "judge_without_other_subject");
+    sqlx::query(
+        "UPDATE project_pipeline_revisions
+         SET definition = jsonb_set(definition, '{roles,reviewer}', $1)",
+    )
+    .bind(&same)
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
     let server = world.serve(SOON);
     world.add("code", "fix", "초안").await;
     let turn = world.turn().await;
@@ -3059,6 +3413,10 @@ async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg()
     let mut world = World::open().await;
     let limits = world.site.get("/rate-limits").await;
     assert_eq!(limits["work_line"], json!({"pct":95, "free_sec":10800}));
+    assert_eq!(
+        limits["auto_first_company"],
+        json!({"하":null, "중":null, "상":null, "극상":"claude"})
+    );
     let repo = world.repository();
     world.channels(json!({"codex": "4343"})).await;
     let tomorrow = Utc::now().timestamp() + 86_400;
@@ -3200,7 +3558,7 @@ async fn a_run_on_a_lost_node_waits_for_it_while_others_go_on_pg() {
     world.node = "there";
     let back = world.serve(SOON);
     assert_eq!(world.steps("code", "fix").await, PASSED);
-    world.called("land-fix", 2).await;
+    world.called("land-fix", 1).await;
     world.close(back).await;
 }
 
@@ -3869,6 +4227,7 @@ async fn plan_with(world: &World, config: &Config, online: &[&str]) {
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn wake_at(world: &mut World, node: &'static str) -> Option<world::Turn> {
     let home = std::mem::replace(&mut world.node, node);
     wake_worker(world).await;
@@ -4195,13 +4554,13 @@ async fn a_computer_without_headroom_gets_no_new_run_until_it_recovers_pg() {
     for (id, left, right, expected) in [
         ("memory", Some((5, 20.0, fresh)), (60, 20.0, fresh), "right"),
         (
-            "review-build",
+            "busy-cpu",
             Some((60, 100.0, fresh)),
-            (60, 20.0, fresh),
-            "right",
+            (60, 100.0, fresh),
+            "left",
         ),
         ("stale", Some((5, 97.0, -1)), (60, 20.0, fresh), "left"),
-        ("unknown", None, (60, 20.0, fresh), "left"),
+        ("unknown", None, (5, 20.0, fresh), "left"),
     ] {
         sqlx::query("UPDATE worker_nodes SET capabilities = capabilities - 'machine_resources'")
             .execute(&world.site.pool)
@@ -4217,32 +4576,27 @@ async fn a_computer_without_headroom_gets_no_new_run_until_it_recovers_pg() {
     }
 
     load_is(&world, "left", 5, 20.0, fresh).await;
-    load_is(&world, "right", 60, 97.0, fresh).await;
+    load_is(&world, "right", 5, 20.0, fresh).await;
     world.project("tools", headless()).await;
     world.answers("write-build", &world::built());
     world.add("code", "last", "초안").await;
     world.add("tools", "build", "초안").await;
     plan_with(&world, &config, &both).await;
     assert_eq!(placed(&world, &["last"]).await, [None]);
-    for (project, id) in [("code", "last"), ("tools", "build")] {
-        let item = world.waits(project, id, "node_strained").await;
-        assert_eq!(item["pending"]["reason"], "node_strained", "{item}");
-        assert_eq!(
-            item["pending"]["text"],
-            "컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요"
-        );
-    }
+    let item = world.waits("code", "last", "node_strained").await;
+    assert_eq!(item["pending"]["reason"], "node_strained", "{item}");
+    assert_eq!(
+        item["pending"]["text"],
+        "컴퓨터의 메모리에 여유가 나기를 기다려요"
+    );
     let config = std::sync::Arc::new(config);
     world.node = "left";
-    let (_, calls) = world.runner().round(&config).await.unwrap();
-    assert!(calls.is_empty());
-
-    load_is(&world, "left", 60, 20.0, fresh).await;
     let (_, calls) = world.runner().round(&config).await.unwrap();
     assert_eq!(calls.len(), 1);
     for call in calls {
         call.await.unwrap();
     }
+    load_is(&world, "left", 60, 20.0, fresh).await;
     world.node = "here";
     plan_with(&world, &config, &both).await;
     assert_eq!(placed(&world, &["last"]).await, [at("left")]);
@@ -4270,17 +4624,17 @@ async fn a_resting_session_resumes_only_when_its_computer_has_headroom_pg() {
             &run,
         )
         .await;
-    load_is(&world, "left", 60, 100.0, 600_000).await;
+    load_is(&world, "left", 5, 20.0, 600_000).await;
     plan_with(&world, &config, &both).await;
     assert!(wake_at(&mut world, "left").await.is_none());
     let item = world.site.get("/projects/code/items/one").await["item"].take();
     let text = item["pending"]["text"].as_str().unwrap();
     assert!(
-        text.contains("컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요"),
+        text.contains("컴퓨터의 메모리에 여유가 나기를 기다려요"),
         "{item}"
     );
 
-    load_is(&world, "left", 60, 20.0, 600_000).await;
+    load_is(&world, "left", 60, 100.0, 600_000).await;
     plan_with(&world, &config, &both).await;
     let resumed = wake_at(&mut world, "left").await.unwrap();
     assert_eq!(resumed.channel, first.channel);
@@ -4310,4 +4664,385 @@ async fn an_assigned_run_waits_when_load_rises_before_its_start_pg() {
     assert!(wake_at(&mut world, "right").await.is_some());
     assert_eq!(item_runs(&world, "code", "one").await.len(), 1);
     world.site.close().await;
+}
+
+#[tokio::test]
+async fn cloud_result_and_deadline_survive_runner_restart_pg() {
+    for (provider, branch_result, scenario) in [
+        ("claude", true, "widened"),
+        ("codex", false, "revoked"),
+        ("claude", true, "ok"),
+        ("codex", false, "ok"),
+        ("claude", true, "lost_start"),
+        ("codex", true, "published"),
+        ("claude", true, "wrong_branch"),
+        ("claude", true, "wrong_base"),
+        ("codex", false, "registered_marker"),
+        ("claude", false, "failed"),
+        ("codex", false, "timeout"),
+        ("codex", false, "cancel"),
+        ("claude", false, "unapproved"),
+    ] {
+        let mut world = World::with(|source| {
+            source["workspaces"]["lab"]["nodes"] = json!(["left", "right"]);
+            source["workspaces"]["lab"]["tools"]["cloud_adapter"] = json!({"argv":["cloud.py"]});
+            source["workspaces"]["lab"]["clouds"]["sim"] = json!({
+                "provider":provider,"tool":"cloud_adapter","seats":1,
+                "repos":[if scenario=="unapproved" {"Owner/Other"} else {"Owner/Repo"}],"stages":["implement"]
+            });
+            source["projects"]["max_agent_runs"] = json!(1);
+        }).await;
+        world.channels(json!({"codex":"4343"})).await;
+        let _repo = world.repository();
+        let local = world.tools.path().join("repo");
+        let remote = world.tools.path().join("cloud-origin.git");
+        world::git(world.tools.path(), "init --bare -b main cloud-origin.git");
+        let remote = remote.canonicalize().unwrap();
+        world::git(
+            &local,
+            &format!(
+                "config url.{}.insteadOf https://github.com/Owner/Repo.git",
+                remote.display()
+            ),
+        );
+        world::git(&local, "push origin HEAD:refs/heads/main");
+        let baseline = world::git(&local, "worktree list --porcelain");
+        let base = world::git(&local, "rev-parse HEAD");
+        let script = world.file(
+            "cloud.py",
+            r#"#!/usr/bin/env python3
+import json, pathlib, sys
+here = pathlib.Path(__file__).resolve().parent
+job = json.load(sys.stdin)
+results = {}
+for run in job["runs"]:
+    key = f'cloud-{run["run_id"]}-{job["action"]}'
+    with (here / (key + ".calls")).open("a", encoding="utf-8") as calls:
+        calls.write(json.dumps(job) + "\n")
+    accepted = here / ("cloud-" + run["run_id"] + ".accepted")
+    if job["action"] == "start":
+        accepted.touch()
+    else:
+        assert accepted.exists()
+    answer = json.loads((here / (key + ".answer")).read_text())
+    if answer.get("lose_response"):
+        sys.exit(1)
+    results[run["run_id"]] = answer
+json.dump({"results":results}, sys.stdout)
+"#,
+        );
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut config = (*world.site.config).clone();
+        config.cluster.enabled = true;
+        install(config.clone());
+        let config = Arc::new(config);
+        for node in ["left", "right"] {
+            ready_input_worker(&world.site.pool, node, provider).await;
+            load_is(&world, node, 1, 100.0, 600_000).await;
+        }
+        world.shaped("code",json!({"agent":"lab-agent","provider":provider}),|body|{
+            body["project"]["max_active_items"]=json!(8);
+            body["project"]["private"]=json!(false);
+            body["pipeline"]["stages"]=json!([{
+                "id":"implement","name":"Implementation","run":{"agent":"writer","brief":"Create a file"},
+                "timeout_min":30,"outputs":{"commit":"commit"}
+            }]);
+        }).await;
+        let add = async |id: &str, issue: i64| {
+            world.site.done("POST","/projects/code/items",json!({
+                "id":id,"title":"Add file","body":"Add a plain text file.","repo":"Owner/Repo",
+                "issue_number":issue,"priority":"1","acceptance":[{"id":"made","text":"File exists."}]
+            })).await;
+        };
+        add("one", 100).await;
+        plan_with(&world, &config, &["left", "right"]).await;
+        if scenario == "unapproved" {
+            assert!(placed(&world, &["one"]).await[0].is_none());
+            for node in ["left", "right"] {
+                load_is(&world, node, 60, 20.0, 600_000).await;
+            }
+            plan_with(&world, &config, &["left", "right"]).await;
+            let run = item_runs(&world, "code", "one").await.remove(0);
+            assert!(
+                ["left", "right"].contains(&run["node_id"].as_str().unwrap()),
+                "{run}"
+            );
+            assert!(
+                world
+                    .calls(&format!("cloud-{}-start", run["id"].as_str().unwrap()))
+                    .is_empty()
+            );
+            world.site.close().await;
+            continue;
+        }
+        let run = item_runs(&world, "code", "one").await.remove(0);
+        assert_eq!(run["node_id"], "cloud:sim");
+        assert_eq!(run["state"], "reserved");
+        add("queued", 101).await;
+        plan_with(&world, &config, &["left", "right"]).await;
+        assert!(placed(&world, &["queued"]).await[0].is_none());
+        let id = run["id"].as_str().unwrap();
+        let names = |action: &str| format!("cloud-{id}-{action}");
+        let start = names("start");
+        let check = names("check");
+        let stop = names("stop");
+        let handle = json!({"session":"fake-session","url":"https://cloud.example.org/run"});
+        world.answers(
+            &start,
+            &if scenario == "lost_start" {
+                json!({"lose_response":true})
+            } else {
+                json!({"handle":handle})
+            },
+        );
+        world.node = "left";
+        let left = world.runner();
+        world.node = "right";
+        let right = world.runner();
+        let (a, b) = tokio::join!(left.round(&config), right.round(&config));
+        for call in a.unwrap().1.into_iter().chain(b.unwrap().1) {
+            call.await.unwrap();
+        }
+        drop((left, right));
+        let calls = world.called(&start, 1).await;
+        assert_eq!(calls[0]["runs"][0]["base"], base);
+        assert_eq!(calls[0]["runs"][0]["repo"], "owner/repo");
+        let branch = format!("claude/adk-{id}");
+        assert_eq!(calls[0]["runs"][0]["branch"], branch);
+        let given = calls[0].to_string();
+        assert!(!given.contains(TOKEN) && !given.contains("127.0.0.1") && !given.contains("token"));
+        let path = format!("/project-runs/{id}");
+        let running = world.site.get(&path).await["run"].take();
+        assert!(
+            world
+                .tools
+                .path()
+                .join(format!("cloud-{id}.accepted"))
+                .is_file()
+        );
+        if scenario == "lost_start" {
+            assert_eq!(running["state"], "consumed", "{running}");
+            assert!(running["evidence"]["tool_intent"] == true && running["handle"].is_null());
+        } else {
+            assert_eq!(running["state"], "started", "{running}");
+            assert_eq!(running["handle"]["session"], "fake-session");
+        }
+        assert!(running["deadline_at"].is_string());
+        let worktrees = world.tools.path().join("worktrees");
+        assert!(!worktrees.exists() && world.quiet());
+        let due = "UPDATE stage_runs SET check_after=NOW()-INTERVAL '1 second' WHERE id=$1";
+        world.answers(&check, &json!({"status":"pending","handle":handle}));
+        world.sql(due, &run).await;
+        let first_process = world.serve_node(SOON, false);
+        let checked = world.reached(&check, 1).await;
+        assert_eq!(checked[0]["runs"][0]["run_id"], id);
+        if scenario == "lost_start" {
+            assert!(checked[0]["runs"][0]["handle"].is_null());
+        }
+        let recovered = world
+            .until(&path, "run", |r| {
+                r["state"] == "started"
+                    && r["check_after"].as_str().is_some_and(|at| {
+                        at.parse::<DateTime<Utc>>().is_ok_and(|at| {
+                            at > Utc::now() && at < Utc::now() + chrono::TimeDelta::minutes(3)
+                        })
+                    })
+            })
+            .await;
+        drop(first_process);
+        assert_eq!(recovered["handle"]["session"], "fake-session");
+        assert_eq!(recovered["deadline_at"], running["deadline_at"]);
+        let expected = if scenario == "failed" {
+            world.answers(
+                &check,
+                &json!({"status":"failed","reason":"모의 실행 실패"}),
+            );
+            None
+        } else if scenario == "timeout" {
+            world
+                .sql(
+                    "UPDATE stage_runs SET deadline_at=NOW()-INTERVAL '1 second' WHERE id=$1",
+                    &run,
+                )
+                .await;
+            world.answers(&stop, &json!({"stopped":true}));
+            None
+        } else if scenario == "cancel" {
+            world
+                .site
+                .done(
+                    "POST",
+                    "/projects/code/items/one/actions",
+                    json!({"action":"cancel","reason":"Stop the run."}),
+                )
+                .await;
+            world.answers(&stop, &json!({"stopped":false}));
+            None
+        } else if scenario == "wrong_branch" {
+            world.answers(&check, &json!({"branch":"unrelated"}));
+            None
+        } else if branch_result {
+            world::git(&local, &format!("switch -c fixture-result {base}"));
+            if scenario == "wrong_base" {
+                world::git(&local, "commit --allow-empty -m earlier");
+            }
+            std::fs::write(local.join("result.txt"), "result\n").unwrap();
+            world::git(&local, "add result.txt");
+            let marker = format!("ADK_CLOUD_RESULT {id} {{\"status\":\"ok\"}}");
+            crate::services::git::GitCommand::new()
+                .repo(&local)
+                .args(["commit", "-m", &marker])
+                .run_output()
+                .unwrap();
+            let commit = world::git(&local, "rev-parse HEAD");
+            world::git(&local, &format!("push origin HEAD:refs/heads/{branch}"));
+            world::git(&local, "switch main");
+            world.answers(&check, &json!({"branch":branch}));
+            Some(commit)
+        } else {
+            let diff = "diff --git a/result.txt b/result.txt\nnew file mode 100644\n--- /dev/null\n+++ b/result.txt\n@@ -0,0 +1 @@\n+let passed = token.len();\n";
+            let diff = if scenario == "registered_marker" {
+                let marker = format!("fixture-marker-{}", uuid::Uuid::new_v4());
+                crate::utils::redact::register_known_secret(&marker);
+                diff.replace("+let passed = token.len();", &format!("+{marker}"))
+            } else {
+                diff.to_owned()
+            };
+            world.answers(&check, &json!({"diff":diff,"report":{"status":"ok"}}));
+            None
+        };
+        if scenario == "published" {
+            let commit = expected.as_ref().unwrap();
+            let uid = run["item_uid"]
+                .as_str()
+                .unwrap()
+                .parse::<uuid::Uuid>()
+                .unwrap();
+            let item_branch = format!("refs/heads/project/one-{}", &uid.simple().to_string()[..8]);
+            world::git(&local, &format!("push origin {commit}:{item_branch}"));
+            let receipt =
+                json!({"commit":commit,"report":{"status":"ok","outputs":{"commit":commit}}});
+            sqlx::query("UPDATE stage_runs SET evidence=jsonb_set(evidence,'{cloud_result}',$2) WHERE id=$1 AND state='started'")
+                .bind(id.parse::<uuid::Uuid>().unwrap()).bind(receipt).execute(&world.site.pool).await.unwrap();
+        }
+        if ["widened", "revoked"].contains(&scenario) {
+            let mut changed = (*config).clone();
+            let space = changed.workspaces.get_mut("lab").unwrap();
+            let cloud = space.clouds.get_mut("sim").unwrap();
+            cloud.seats = 2;
+            cloud.repos.insert("Owner/Second".into());
+            if scenario == "revoked" {
+                cloud.repos.remove("Owner/Repo");
+                world.answers(&stop, &json!({"stopped":true}));
+            }
+            install(changed);
+        }
+        world.sql(due, &run).await;
+        let restarted = world.serve_node(SOON, false);
+        let done = world.until(&path, "run", |r| r["state"] == "settled").await;
+        drop(restarted);
+        if !["ok", "published", "lost_start", "widened"].contains(&scenario) {
+            assert_eq!(
+                done["outcome"],
+                if ["cancel", "revoked"].contains(&scenario) {
+                    "cancelled"
+                } else {
+                    "errored"
+                },
+                "{done}"
+            );
+            assert!(done["evidence"]["error"].is_string(), "{done}");
+            assert_eq!(
+                world.calls(&stop).len(),
+                if ["timeout", "cancel", "revoked"].contains(&scenario) {
+                    1
+                } else {
+                    0
+                }
+            );
+            assert_eq!(
+                world.calls(&check).len(),
+                if ["cancel", "revoked"].contains(&scenario) {
+                    1
+                } else {
+                    2
+                }
+            );
+            assert!(world::git(&remote, "for-each-ref refs/heads/project/").is_empty());
+            assert_eq!(world.calls(&start).len(), 1);
+            assert!(!worktrees.exists() && world.quiet());
+            if scenario == "failed" {
+                world
+                    .site
+                    .done(
+                        "POST",
+                        "/projects/code/items/queued/actions",
+                        json!({"action":"cancel","reason":"No second item."}),
+                    )
+                    .await;
+                world
+                    .sql(
+                        "UPDATE stage_runs SET settled_at=NOW()-INTERVAL '16 minutes' WHERE id=$1",
+                        &run,
+                    )
+                    .await;
+                world.node = "here";
+                plan_with(&world, &config, &["left", "right"]).await;
+                let runs = item_runs(&world, "code", "one").await;
+                assert!(
+                    runs.iter()
+                        .all(|r| r["state"] == "settled" || r["node_id"] != "cloud:sim"),
+                    "{runs:?}"
+                );
+                for node in ["left", "right"] {
+                    load_is(&world, node, 60, 20.0, 600_000).await;
+                }
+                plan_with(&world, &config, &["left", "right"]).await;
+                let retry = item_runs(&world, "code", "one").await.pop().unwrap();
+                assert_ne!(retry["id"], run["id"]);
+                assert_eq!(retry["input_digest"], run["input_digest"]);
+                assert!(["left", "right"].contains(&retry["node_id"].as_str().unwrap()));
+            }
+            world.site.close().await;
+            continue;
+        }
+        assert_eq!(done["outcome"], "passed", "{done}");
+        let commit = done["outputs"][0]["outputs"]["commit"]["hash"]
+            .as_str()
+            .unwrap();
+        assert_eq!(world::git(&local, &format!("rev-parse {commit}^")), base);
+        if let Some(expected) = expected {
+            assert_eq!(commit, expected);
+        }
+        let item = world.site.get("/projects/code/items/one").await["item"].take();
+        let uid = item["uid"].as_str().unwrap().parse::<uuid::Uuid>().unwrap();
+        assert_eq!(
+            world::git(
+                &remote,
+                &format!(
+                    "rev-parse refs/heads/project/one-{}",
+                    &uid.simple().to_string()[..8]
+                )
+            ),
+            commit
+        );
+        for call in world.runner().round(&config).await.unwrap().1 {
+            call.await.unwrap();
+        }
+        assert_eq!(world.calls(&start).len(), 1);
+        assert_eq!(
+            world.calls(&check).len(),
+            if scenario == "published" { 1 } else { 2 }
+        );
+        assert_eq!(
+            world::git(&local, &format!("rev-list --count {base}..{commit}")),
+            "1"
+        );
+        assert_eq!(item_runs(&world, "code", "one").await.len(), 1);
+        assert!(!worktrees.exists());
+        assert_eq!(world::git(&local, "worktree list --porcelain"), baseline);
+        assert!(world.quiet());
+        world.site.close().await;
+    }
 }

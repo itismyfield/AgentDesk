@@ -3,8 +3,8 @@ use serde_json::{Map, Value, json};
 use crate::db::projects::items::Item;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{
-    Artifact, BUDGET_STAGE, Case, Criteria, Criterion, Executor, Kind, Outcome, OutputKind, Part,
-    Run, Stage, Work,
+    Artifact, BUDGET_STAGE, Candidate, Case, CloudConfig, Criteria, Criterion, Executor, ITEMS,
+    Kind, Outcome, OutputKind, Part, Run, Stage, Work,
 };
 
 const TITLE_CHARS: usize = 100;
@@ -25,12 +25,15 @@ pub(super) fn short_title(title: &str) -> String {
     title.chars().take(TITLE_CHARS).collect()
 }
 
-pub(crate) fn shown_title(title: &str) -> String {
-    let masked = crate::utils::redact::redact_known_secrets(title);
+pub(super) fn shown(text: &str) -> Option<String> {
+    let masked = crate::utils::redact::redact_known_secrets(text);
     crate::domain::tool_summary::safe_section(&masked)
-        .map(|title| short_title(&title.split_whitespace().collect::<Vec<_>>().join(" ")))
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| "제목 표시 생략".into())
+        .map(|text| short_title(&text.split_whitespace().collect::<Vec<_>>().join(" ")))
+        .filter(|text| !text.is_empty())
+}
+
+pub(crate) fn shown_title(title: &str) -> String {
+    shown(title).unwrap_or_else(|| "제목 표시 생략".into())
 }
 
 fn named(open: &Open, run: &Run, item: &str) -> String {
@@ -226,6 +229,18 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
     })
 }
 
+fn split_example() -> Value {
+    json!([
+        {"id": "store", "title": "목록을 저장한다", "body": "할 일과 시험",
+         "acceptance": [{"id": "dod-1", "text": "이슈의 기준을 번호와 글 그대로"}],
+         "input": {"target_files": ["src/a.rs", "src/b.rs"], "new_files": ["src/b.rs"]}},
+        {"id": "show", "title": "목록을 보여 준다", "body": "할 일과 시험",
+         "acceptance": [{"id": "dod-2", "text": "이슈의 기준을 번호와 글 그대로"}],
+         "input": {"target_files": ["src/c.rs"]},
+         "depends_on": ["store"], "required_results": {"store": "먼저 받아야 하는 결과"}}
+    ])
+}
+
 fn form(case: &Case, stage: &Stage, run: &Run, criteria: &[Criterion]) -> Value {
     if run.kind == Kind::Triage {
         return json!({"status": "ok", "pick": "retry_stage", "reason": "다시 시도할 이유"});
@@ -239,6 +254,7 @@ fn form(case: &Case, stage: &Stage, run: &Run, criteria: &[Criterion]) -> Value 
                     let value = match kind {
                         OutputKind::Commit => json!("0".repeat(40)),
                         OutputKind::File => json!(format!("sha256:{}", "0".repeat(64))),
+                        OutputKind::Data if name == ITEMS && stage.splits() => split_example(),
                         OutputKind::Data => json!([{"key": "example"}]),
                     };
                     (name.clone(), value)
@@ -364,6 +380,232 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
     brief
 }
 
+pub fn safe_cloud_text(text: &str) -> bool {
+    use crate::utils::redact::{contains_registered_secret, redact_known_secrets};
+    !crate::domain::tool_summary::contains_credentials(text)
+        && !contains_registered_secret(text)
+        && redact_known_secrets(text) == text
+}
+
+pub fn holds_secret_value(text: &str) -> bool {
+    use crate::utils::redact::contains_registered_secret;
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static KEY_OR_LOGIN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@'"<>]*:[^\s/@'"<>{$][^\s/@'"<>]*@"#)
+            .expect("secret value pattern")
+    });
+    static GAP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\[nrt]|[^A-Za-z0-9_.-]+").expect("word gap pattern"));
+    contains_registered_secret(text)
+        || KEY_OR_LOGIN.is_match(text)
+        || GAP.split(text).any(|word| {
+            word.len() >= 20
+                && word.bytes().any(|byte| byte.is_ascii_digit())
+                && crate::domain::tool_summary::redact_token_prefixes(word).starts_with("***")
+        })
+}
+
+pub(super) fn public_cloud_text(text: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\blocalhost\b|\b[\w-]+\.(?:local|lan|internal|corp|intranet|home\.arpa)\b|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\]|\b[0-9a-f]{1,4}::[0-9a-f:]*|\b[a-z][a-z0-9_-]*:\d{2,5}\b|(?:^|[\s\x22\x27\x60])(?:~/|/home/|/Users/|/tmp/|/var/|/etc/|[A-Za-z]:\\)").expect("cloud address pattern")
+    });
+    static URL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s<>"'`]+"#).expect("cloud URL pattern")
+    });
+    safe_cloud_text(text)
+        && !ADDRESS.is_match(text)
+        && URL.find_iter(text).all(|found| {
+            url::Url::parse(found.as_str()).ok().is_some_and(|parsed| {
+                parsed.scheme() == "https"
+                    && parsed.host_str() == Some("github.com")
+                    && parsed.username().is_empty()
+                    && parsed.password().is_none()
+                    && parsed.port().is_none()
+            })
+        })
+}
+
+fn cloud_value(value: &Value) -> bool {
+    match value {
+        Value::String(s) => public_cloud_text(s),
+        Value::Array(v) => v.iter().all(cloud_value),
+        Value::Object(m) => m
+            .iter()
+            .all(|(k, v)| public_cloud_text(k) && cloud_value(v)),
+        _ => true,
+    }
+}
+
+fn no_extra_input(value: &Value) -> bool {
+    value.is_null() || value.as_object().is_some_and(Map::is_empty)
+}
+
+fn reviewed_cloud_failure(case: &Case, stage: &Stage, written: &Value) -> Option<Vec<String>> {
+    use crate::domain::pipeline::{Failure, State};
+    let failure: Failure = serde_json::from_value(written.clone()).ok()?;
+    let source = case.runs.iter().find(|old| Some(old.id) == failure.from)?;
+    let review = case.definition.stage(&source.stage_id)?;
+    let report = &source.verdict.as_ref()?.report;
+    let targets = source.input.refs.iter().any(|reference| {
+        reference.stage == stage.id
+            && case.runs.iter().any(|held| {
+                held.id == reference.run_id
+                    && held.stage_id == stage.id
+                    && held.failures.iter().flatten().any(|f| f == &failure)
+            })
+    });
+    if source.kind != Kind::Work
+        || source.agent().is_none()
+        || !matches!(review.run, Work::Agent { .. })
+        || review.judges() != Some(stage.id.as_str())
+        || review.on_fail.get(&failure.class) != Some(&stage.id)
+        || source.pipeline_revision_id != case.revision_id
+        || source.state != State::Settled
+        || !source.ended(Outcome::Failed)
+        || source.started_at.is_none()
+        || !matches!(report["status"].as_str(), Some("ok" | "failed"))
+        || source.input.ask.is_some()
+        || !source.evidence["say"].is_null()
+        || !source.evidence["brief_trial"].is_null()
+        || !source.evidence["lane_role"].is_null()
+        || !source.evidence["asked"].is_null() && source.evidence["asked"] != false
+        || !source.failures.iter().flatten().any(|f| f == &failure)
+        || !targets
+    {
+        return None;
+    }
+    Some(failure.reasons)
+}
+
+pub fn cloud_request(
+    open: &Open,
+    stage: &Stage,
+    by: &Candidate,
+    cloud: &CloudConfig,
+    run: Option<&Run>,
+) -> Option<Value> {
+    let (case, item) = (&open.case, &open.item);
+    let repo = item.repo.as_ref()?;
+    let issue = item.issue_number.filter(|n| *n > 0)?;
+    let Work::Agent { brief, .. } = &stage.run else {
+        return None;
+    };
+    let Part::Maker(maker) = &stage.part else {
+        return None;
+    };
+    let (output, kind) = maker.outputs.first_key_value()?;
+    if open.project.private
+        || item.eval.is_some()
+        || by.provider != cloud.provider
+        || !cloud.allows_repo(repo)
+        || !cloud.stages.contains(&stage.id)
+        || !stage.implements()
+        || !stage.timeout_min.is_some_and(|n| n > 0)
+        || stage.resource.is_some()
+        || maker.outputs.len() != 1
+        || *kind != OutputKind::Commit
+        || maker.each.is_some()
+        || maker.candidates.unwrap_or(1) != 1
+        || !no_extra_input(&item.spec.input)
+        || !no_extra_input(&case.spec.input)
+    {
+        return None;
+    }
+    if case.runs.iter().any(|old| {
+        old.executor == Executor::Decision && (old.started_at.is_some() || old.verdict.is_some())
+            || old.verdict.as_ref().is_some_and(|v| v.comment.is_some())
+            || old.revoked_at.is_some()
+            || !old.evidence["say"].is_null()
+            || old.ended(Outcome::Rejected)
+                && old.failures.iter().flatten().any(|f| f.from.is_none())
+    }) {
+        return None;
+    }
+    let valid_commit = |ref_: &crate::domain::pipeline::Ref| {
+        ref_.hash.len() == 40
+            && ref_.hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && case
+                .runs
+                .iter()
+                .find(|old| old.id == ref_.run_id)
+                .is_some_and(|old| {
+                    old.outputs.iter().flatten().any(|draft| {
+                        draft
+                            .outputs
+                            .get(&ref_.output)
+                            .is_some_and(|a| a.kind == OutputKind::Commit && a.hash == ref_.hash)
+                    })
+                })
+    };
+    if let Some(run) = run {
+        if run.kind != Kind::Work || run.stage_id != stage.id || run.agent() != Some(by)
+            || !run.instance_key.is_empty() || run.input.element.is_some() || run.input.ask.is_some()
+            || !run.input.candidates.is_empty() || run.input.refs.len() > 1
+            || !run.input.refs.iter().all(valid_commit) || !run.evidence["say"].is_null()
+            || !run.evidence["brief_trial"].is_null()
+        {
+            return None;
+        }
+    } else if stage.needs.len() > 1 || !stage.needs.iter().all(|id| {
+        case.definition.stage(id).is_some_and(|stage| {
+            matches!(&stage.part, Part::Maker(maker)
+                if maker.outputs.len() == 1 && maker.outputs.values().all(|k| *k == OutputKind::Commit))
+        })
+    }) {
+        return None;
+    }
+    for old in case.runs.iter().filter(|old| {
+        old.stage_id == stage.id && old.kind == Kind::Work && !old.ended(Outcome::Errored)
+    }) {
+        for failure in old.failures.iter().flatten() {
+            reviewed_cloud_failure(case, stage, &json!(failure))?;
+        }
+    }
+    let previous = match run {
+        Some(run) => feedback(case, run),
+        None => case
+            .runs
+            .iter()
+            .filter(|old| old.stage_id == stage.id && old.worked() && !old.ended(Outcome::Errored))
+            .flat_map(|old| old.failures.iter().flatten())
+            .map(|f| json!(f))
+            .collect(),
+    };
+    let mut reasons = Vec::new();
+    for failure in &previous {
+        reasons.extend(reviewed_cloud_failure(case, stage, failure)?);
+    }
+    let request = json!({
+        "repo": repo,
+        "issue": issue,
+        "title": item.title,
+        "body": case.spec.body,
+        "acceptance": case.spec.acceptance,
+        "stage": stage.id,
+        "brief": brief,
+        "feedback": reasons,
+        "provider": by.provider,
+        "model": by.model,
+        "effort": by.effort,
+        "output": output,
+        "report": {"status":"ok", "outputs": {(output):"0".repeat(40)}},
+    });
+    let serialized = request.to_string();
+    let has_token = run
+        .into_iter()
+        .chain(case.runs.iter())
+        .filter_map(|r| r.evidence["token"].as_str())
+        .any(|token| !token.is_empty() && serialized.contains(token));
+    (!has_token
+        && serialized.len() <= 128 * 1024
+        && safe_cloud_text(&serialized)
+        && cloud_value(&request))
+    .then_some(request)
+}
+
 pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
     let say = run.evidence["say"].as_str();
     if let Some(role) = open.case.spec.input["lane"]["role"].as_str() {
@@ -385,7 +627,9 @@ pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
     let (id, token) = (run.id, run.evidence["token"].as_str().unwrap_or_default());
     let round = open.case.round(run);
     let head = say.unwrap_or("프로젝트 엔진이 맡긴 일입니다.");
-    let setup = if stage.is_some_and(|stage| verifies(stage, run)) {
+    let setup = if run.kind == Kind::Work && stage.is_some_and(Stage::splits) {
+        "\n한 사람이 한 번에 끝내기 어려운 일감이면 items에 작은 일감 2~10개의 목록을 내세요. 이슈의 완료 기준은 번호와 글을 그대로 옮겨 일감 하나에만 넣으세요. 나눌 필요가 없으면 items에 []를 내세요. 이미 배포한 기준을 다시 맡기면 그 일감의 input.repeat_reason에 앞 고침이 모자랐던 이유를 적으세요.\n"
+    } else if stage.is_some_and(|stage| verifies(stage, run)) {
         "\nverification.setup에 따라 확인할 상황을 직접 만드세요. 만들 수 없으면 실패나 구현 반송으로 처리하지 말고 verification.blocked의 question에 실제 이유를 넣어 제출하세요.\n"
     } else {
         ""

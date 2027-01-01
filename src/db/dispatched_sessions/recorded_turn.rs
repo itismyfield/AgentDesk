@@ -48,6 +48,29 @@ impl BootTurn {
     }
 }
 
+pub async fn announce_tool_pg(
+    pool: &PgPool,
+    (channel_id, turn_nonce): (&str, &str),
+    turn_id: &str,
+    (name, started_at): (Option<&str>, Option<String>),
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT adk_notify_dashboard('turn', $1::text, NULL, 'updated', NULL,
+                jsonb_build_object('agent_id', agent_id, 'channel_id', channel_id, 'running', TRUE,
+                    'session_key', session_key, 'tool', jsonb_build_object('name', $4::text, 'started_at', $5::text)))
+           FROM sessions
+          WHERE channel_id=$2 AND active_turn_nonce=$3 AND agent_id IS NOT NULL",
+    )
+    .bind(turn_id)
+    .bind(channel_id)
+    .bind(turn_nonce)
+    .bind(name)
+    .bind(started_at)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
 pub struct RecordedTurn<'a> {
     pub channel_id: &'a str,
     pub discord_token_hash: &'a str,

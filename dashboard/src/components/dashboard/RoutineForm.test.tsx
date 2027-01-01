@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routineDefaults } from "../../../tests/routineDefaults";
-import type { RoutineRecord } from "../../api/routines";
+import type { RoutineRecord, RoutineRunRecord } from "../../api/routines";
 import type { TFunction } from "./model";
 
 const api = vi.hoisted(() => ({
@@ -28,6 +28,8 @@ vi.mock("../../contexts/WorkspaceContext", () => ({
 }));
 
 import { RoutineForm } from "./RoutineForm";
+import { RoutineRunAi } from "./RoutineRunAi";
+import { formatDateTime } from "./routineModel";
 
 const koT: TFunction = (translations) => translations.ko;
 const enT: TFunction = (translations) => translations.en;
@@ -65,6 +67,14 @@ function setNativeInputValue(input: HTMLInputElement, value: string) {
 describe("RoutineForm labels and helper text accessibility", () => {
   let container: HTMLDivElement;
   let root: Root;
+  const choose = async (name: string, value: string) => act(async () => {
+    const select = container.querySelector<HTMLSelectElement>(`select[name="${name}"]`)!;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const submit = async () => act(async () => {
+    container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+  });
 
   beforeEach(() => {
     api.createRoutine.mockReset();
@@ -86,6 +96,7 @@ describe("RoutineForm labels and helper text accessibility", () => {
         <RoutineForm language="en" t={enT} onCancel={vi.fn()} onSaved={vi.fn()} />,
       );
     });
+    await choose("kind", "script");
 
     const nameInput = container.querySelector<HTMLInputElement>('input[name="name"]')!;
     const descTextarea = container.querySelector<HTMLTextAreaElement>('textarea[name="description"]')!;
@@ -212,6 +223,7 @@ describe("RoutineForm labels and helper text accessibility", () => {
         <RoutineForm language="ko" t={koT} onCancel={vi.fn()} onSaved={onSaved} />,
       );
     });
+    await choose("kind", "script");
 
     container.querySelector<HTMLInputElement>('input[name="name"]')!.value = "새 루틴";
     container.querySelector<HTMLTextAreaElement>('textarea[name="description"]')!.value = "매일 아침 확인해요.";
@@ -236,12 +248,150 @@ describe("RoutineForm labels and helper text accessibility", () => {
     expect(onSaved).toHaveBeenCalledWith(savedRecord);
   });
 
+  it("offers the answering AI outside script mode and sends the chosen value", async () => {
+    api.editRoutine.mockResolvedValue({ routine: makeRoutine() });
+    await act(async () => {
+      root.render(<RoutineForm routine={makeRoutine({ effective_execution_mode: "script" })} language="ko" t={koT} onCancel={vi.fn()} onSaved={vi.fn()} />);
+    });
+    expect(container.querySelector('select[name="provider"]')).toBeNull();
+    await choose("execution_mode", "channel");
+    await choose("provider", "auto");
+    expect(container.querySelector('input[name="model"]')).toBeNull();
+    await submit();
+    expect(api.editRoutine).toHaveBeenLastCalledWith("rt-1", { execution_mode: "channel", provider: "auto", model: null });
+    await choose("provider", "claude");
+    container.querySelector<HTMLInputElement>('input[name="model"]')!.value = "sonnet";
+    await submit();
+    expect(api.editRoutine).toHaveBeenLastCalledWith("rt-1", { execution_mode: "channel", provider: "claude", model: "sonnet" });
+  });
+
+  it("shows when a one-time prompt runs instead of calling it manual on the English edit screen", async () => {
+    const due = "2027-01-15T00:00:00Z";
+    await act(async () => {
+      root.render(<RoutineForm routine={makeRoutine({ script_ref: "builtin/prompt", schedule: null, next_due_at: due, one_shot: true })} language="en" t={enT} onCancel={vi.fn()} onSaved={vi.fn()} />);
+    });
+    expect(container.textContent).not.toContain("Manual run");
+    expect(container.textContent).toContain(formatDateTime(due, "en-US"));
+  });
+
+  it("edits the time and agent and creates prompts and watches without a script", async () => {
+    api.createRoutine.mockResolvedValue(makeRoutine());
+    api.editRoutine.mockResolvedValue(makeRoutine());
+    const show = async (routine?: RoutineRecord) => act(async () => {
+      root.render(<RoutineForm key={routine?.id ?? "new"} routine={routine} language="ko" t={koT} onCancel={vi.fn()} onSaved={vi.fn()} />);
+    });
+    const type = async (name: string, value: string) => act(async () => {
+      const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)!;
+      if (input instanceof HTMLInputElement) setNativeInputValue(input, value);
+      else input.value = value;
+    });
+    const agentOptions = () => Array.from(container.querySelectorAll<HTMLOptionElement>('select[name="agent_id"] option'), option => option.value);
+    const alert = () => container.querySelector('[role="alert"]')?.textContent;
+
+    await show(makeRoutine({ agent_id: "gone-agent", script_ref: "builtin/prompt" }));
+    expect(container.querySelector<HTMLInputElement>('input[name="schedule"]')!.value).toBe("0 9 * * *");
+    expect(container.querySelector<HTMLSelectElement>('select[name="agent_id"]')!.value).toBe("gone-agent");
+    expect(agentOptions()).toEqual(["gone-agent", "agent-1"]);
+    await type("schedule", "");
+    await submit();
+    expect(alert()).toBe("예약식을 비우면 다시 실행되지 않아요. 예약식을 입력해 주세요.");
+    expect(api.editRoutine).not.toHaveBeenCalled();
+    await choose("agent_id", "agent-1");
+    await type("schedule", "@every 1m");
+    await submit();
+    expect(api.editRoutine.mock.calls).toEqual([["rt-1", { agent_id: "agent-1", schedule: "@every 1m" }]]);
+    await show(makeRoutine({ id: "once", agent_id: "agent-1", script_ref: "builtin/prompt", schedule: null, one_shot: true }));
+    await type("name", "저녁 기록");
+    await submit();
+    expect(api.editRoutine).toHaveBeenLastCalledWith("once", { name: "저녁 기록" });
+    await show(makeRoutine({ id: "script" }));
+    await type("schedule", "");
+    await submit();
+    expect(api.editRoutine).toHaveBeenLastCalledWith("script", { schedule: null });
+
+    await show();
+    expect(Array.from(container.querySelectorAll<HTMLOptionElement>('select[name="execution_mode"] option'), option => option.value)).toEqual(["thread", "channel"]);
+    await choose("agent_id", "agent-1");
+    await type("prompt", "가".repeat(2731));
+    await type("schedule", "0 9 * * *");
+    await submit();
+    expect(alert()).toContain("8 KiB");
+    expect(api.createRoutine).not.toHaveBeenCalled();
+    await type("prompt", "오늘 할 일을 정리해 줘");
+    await submit();
+    const base = { is_test: false, execution_mode: "channel", agent_id: "agent-1" };
+    expect(api.createRoutine).toHaveBeenLastCalledWith({ ...base, prompt: "오늘 할 일을 정리해 줘", schedule: "0 9 * * *" });
+    await choose("frequency", "once");
+    await type("next_due_at", "2027-01-15T09:00");
+    await submit();
+    expect(api.createRoutine).toHaveBeenLastCalledWith({
+      ...base, prompt: "오늘 할 일을 정리해 줘", next_due_at: new Date(2027, 0, 15, 9).toISOString(),
+    });
+
+    await choose("kind", "watch");
+    await type("name", "바뀐 공지 알려 줘");
+    await type("description", "공지가 바뀌면 알려요.");
+    const watch = { ...base, name: "바뀐 공지 알려 줘", description: "공지가 바뀌면 알려요.", schedule: "@every 5m", wake_on_check: true };
+    await type("url", "http://example.com");
+    await submit();
+    expect(alert()).toBe("https://로 시작하는 주소를 입력해 주세요.");
+    await type("url", "https://example.com/notice");
+    await submit();
+    const web = { ...watch, script_ref: "builtin/watch-web", check_input: { url: "https://example.com/notice", expect: { changed: true } } };
+    expect(api.createRoutine).toHaveBeenLastCalledWith({ ...web, one_shot: false });
+    await choose("frequency", "once");
+    await submit();
+    expect(api.createRoutine).toHaveBeenLastCalledWith({ ...web, one_shot: true });
+    await choose("expect", "contains");
+    await type("contains", "  ");
+    api.createRoutine.mockClear();
+    await submit();
+    expect(api.createRoutine).not.toHaveBeenCalled();
+    await type("contains", " 1석");
+    await submit();
+    expect(api.createRoutine.mock.lastCall![0].check_input.expect).toEqual({ contains: " 1석" });
+    await choose("expect", "status");
+    await type("status", "200");
+    await submit();
+    expect(api.createRoutine.mock.lastCall![0].check_input.expect).toEqual({ status: 200 });
+    await choose("target", "build");
+    await type("repo", "example/project");
+    await type("run_id", "123");
+    await submit();
+    const build = { ...watch, script_ref: "builtin/watch-build" };
+    expect(api.createRoutine).toHaveBeenLastCalledWith({ ...build, one_shot: true, check_input: { repo: "example/project", run_id: 123 } });
+    await choose("frequency", "repeat");
+    await type("workflow", "ci.yml");
+    await submit();
+    expect(api.createRoutine).toHaveBeenLastCalledWith({ ...build, one_shot: false, check_input: { repo: "example/project", workflow: "ci.yml" } });
+    await choose("target", "mail");
+    await type("from_contains", " example.org");
+    await type("subject_contains", "release ");
+    await submit();
+    expect(api.createRoutine).toHaveBeenLastCalledWith({
+      ...watch, script_ref: "builtin/watch-mail", one_shot: false, check_input: { from_contains: " example.org", subject_contains: "release " },
+    });
+  });
+
+  it.each([
+    [{ mode: "auto", provider: "codex", model: "m1", reason: "selected:상:most" }, "오토 · Codex · m1 · 난이도 상 · 남은 사용량이 가장 많음"],
+    [{ mode: "auto", provider: "claude", model: "m2", reason: "selected:극상:hardest" }, "오토 · Claude · m2 · 난이도 극상 · 가장 어려운 일에 먼저 쓰는 AI"],
+    [{ mode: "auto", provider: "claude", model: null, reason: "no_candidates" }, "오토 · Claude · 쓸 수 있는 AI가 없어 평소 AI로 실행"],
+    [{ mode: "fixed", provider: "claude", model: "sonnet" }, "고정 · Claude · sonnet"],
+  ])("shows the AI and reason of a run %#", async (ai, shown) => {
+    await act(async () => {
+      root.render(<RoutineRunAi run={{ run_spec: { ai } } as unknown as RoutineRunRecord} t={koT} />);
+    });
+    expect(container.textContent).toBe(shown);
+  });
+
   async function submitNew(language: "en" | "ko", name: string, description: string) {
     await act(async () => {
       root.render(
         <RoutineForm language={language} t={language === "ko" ? koT : enT} onCancel={vi.fn()} onSaved={vi.fn()} />,
       );
     });
+    await choose("kind", "script");
     container.querySelector<HTMLInputElement>('input[name="name"]')!.value = name;
     container.querySelector<HTMLTextAreaElement>('textarea[name="description"]')!.value = description;
     container.querySelector<HTMLInputElement>('input[name="script_ref"]')!.value = "water.js";

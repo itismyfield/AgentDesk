@@ -4,14 +4,20 @@ use axum::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
-use futures::{SinkExt, StreamExt};
+use futures::{SinkExt, StreamExt, stream::SplitSink};
 use serde_json::json;
+use std::time::Duration;
 use tokio::sync::broadcast;
+use tokio::time::{Instant, interval_at, timeout};
 
-use crate::eventbus::{BroadcastTx, DASHBOARD_RESYNC, ResyncReason};
+use crate::eventbus::{BroadcastEvent, BroadcastTx, DASHBOARD_RESYNC, ResyncReason};
+
+const PING_EVERY: Duration = Duration::from_secs(5);
+const DEVICE_SEND_WAIT: Duration = Duration::from_secs(10);
+const DEVICE_SILENT: Duration = Duration::from_secs(30);
 
 fn resync(reason: ResyncReason) -> Message {
     let frame = json!({"type": DASHBOARD_RESYNC, "id": null, "data": {"reason": reason}});
@@ -24,13 +30,16 @@ pub(crate) async fn ws_handler(
     query: axum::extract::Query<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if !access.authorize_ws(&headers, query.get("ticket").map(String::as_str)) {
-        return axum::response::Response::builder()
-            .status(401)
-            .body(axum::body::Body::from("unauthorized"))
-            .unwrap()
-            .into_response();
-    }
+    let ticket = query.get("ticket").map(String::as_str);
+    let refused = |status| (status, "unauthorized").into_response();
+    let device = match ticket.and_then(|ticket| access.device_of(ticket)) {
+        Some(device) => match access.device_socket(device).await {
+            Ok(socket) => Some(socket),
+            Err(status) => return refused(status),
+        },
+        None if access.authorize_ws(&headers, ticket) => None,
+        None => return refused(StatusCode::UNAUTHORIZED),
+    };
 
     let last_event_id = query
         .get("since")
@@ -43,76 +52,113 @@ pub(crate) async fn ws_handler(
                 .map(str::to_owned)
         });
 
-    ws.on_upgrade(move |socket| handle_socket(socket, tx, last_event_id))
-        .into_response()
+    ws.on_upgrade(move |socket| async move {
+        let relay = relay(socket, tx, last_event_id, device.is_some());
+        match device {
+            Some(device) => tokio::select! {
+                () = relay => {}
+                () = device.ended() => {}
+            },
+            None => relay.await,
+        }
+    })
+    .into_response()
 }
 
-async fn handle_socket(socket: WebSocket, tx: BroadcastTx, last_event_id: Option<String>) {
-    let (mut sender, mut receiver) = socket.split();
+struct Outlet {
+    sender: SplitSink<WebSocket, Message>,
+    to_device: bool,
+}
+
+impl Outlet {
+    async fn send(&mut self, frame: Message) -> bool {
+        let sent = self.sender.send(frame);
+        if !self.to_device {
+            return sent.await.is_ok();
+        }
+        let sent = timeout(DEVICE_SEND_WAIT, sent).await;
+        sent.is_ok_and(|sent| sent.is_ok())
+    }
+
+    fn shows(&self, event: &BroadcastEvent) -> bool {
+        !self.to_device
+            || match event.event.as_str() {
+                DASHBOARD_RESYNC => true,
+                "dashboard_changed" => {
+                    matches!(event.data["topic"].as_str(), Some("turn" | "agent"))
+                }
+                _ => false,
+            }
+    }
+}
+
+async fn relay(socket: WebSocket, tx: BroadcastTx, last_event_id: Option<String>, to_device: bool) {
+    let (sender, mut receiver) = socket.split();
+    let mut outlet = Outlet { sender, to_device };
     let mut rx = tx.subscribe();
 
     let connected = json!({"type": "connected"}).to_string();
-    if sender.send(Message::Text(connected.into())).await.is_err() {
+    if !outlet.send(Message::Text(connected.into())).await {
         return;
     }
 
     if let Some(since) = last_event_id.as_deref().filter(|s| !s.is_empty()) {
         let replayed = tx.replay_since(since);
         if let Some(reason) = replayed.missed
-            && sender.send(resync(reason)).await.is_err()
+            && !outlet.send(resync(reason)).await
         {
             return;
         }
         for replay in replayed.events {
-            if sender
-                .send(Message::Text(replay.as_ws_message().into()))
-                .await
-                .is_err()
+            if outlet.shows(&replay)
+                && !outlet
+                    .send(Message::Text(replay.as_ws_message().into()))
+                    .await
             {
                 return;
             }
         }
     }
 
-    let mut send_task = tokio::spawn(async move {
+    let send = async {
+        let mut ping = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
         loop {
-            tokio::select! {
-                result = rx.recv() => {
-                    match result {
-                        Ok(msg) => {
-                            if sender.send(Message::Text(msg.as_ws_message().into())).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(broadcast::error::RecvError::Lagged(n)) => {
-                            tracing::debug!("[ws] Client lagged, skipped {n} messages");
-                            if sender.send(resync(ResyncReason::ClientLagged)).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(_) => break,
+            let frame = tokio::select! {
+                result = rx.recv() => match result {
+                    Ok(event) if outlet.shows(&event) => Message::Text(event.as_ws_message().into()),
+                    Ok(_) => continue,
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::debug!("[ws] Client lagged, skipped {n} messages");
+                        resync(ResyncReason::ClientLagged)
                     }
-                }
-                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
-                    if sender.send(Message::Ping(vec![].into())).await.is_err() {
-                        break;
-                    }
-                }
+                    Err(_) => break,
+                },
+                _ = ping.tick() => Message::Ping(vec![].into()),
+            };
+            if !outlet.send(frame).await {
+                break;
             }
         }
-    });
-
-    let mut recv_task = tokio::spawn(async move {
-        while let Some(Ok(msg)) = receiver.next().await {
+    };
+    let receive = async {
+        loop {
+            let heard = receiver.next();
+            let heard = match to_device {
+                true => timeout(DEVICE_SILENT, heard).await.ok().flatten(),
+                false => heard.await,
+            };
+            let Some(Ok(msg)) = heard else {
+                break;
+            };
             if matches!(msg, Message::Close(_)) {
                 break;
             }
         }
-    });
+    };
 
     tokio::select! {
-        _ = &mut send_task => { recv_task.abort(); }
-        _ = &mut recv_task => { send_task.abort(); }
+        () = send => {}
+        () = receive => {}
     }
 }
 
@@ -126,7 +172,8 @@ mod dashboard_relay_tests {
     use super::{BroadcastTx, DashboardAccess, StreamExt, ws_handler};
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::eventbus::{emit_event, new_broadcast};
-    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use crate::server::routes::request_actor::{DashboardState, DeviceUser};
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
     type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -183,6 +230,90 @@ mod dashboard_relay_tests {
         .await;
         let mut resumed = connect(&bus, kept["id"].as_str().unwrap()).await;
         assert_eq!(next(&mut resumed).await["data"], 3);
+    }
+
+    async fn device(pool: &sqlx::PgPool) -> DeviceUser {
+        let id = Uuid::new_v4();
+        for statement in [
+            "UPDATE dashboard_users SET discord_user_id = '7' WHERE id = 'u_owner' AND $1 <> ''",
+            "INSERT INTO mobile_devices
+                 (device_id, key_thumbprint, name, user_id, discord_user_id, expires_at)
+             VALUES ($1::uuid, $1, 'phone', 'u_owner', '7', NOW() + INTERVAL '1 day')",
+        ] {
+            sqlx::query(statement)
+                .bind(id.to_string())
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        DeviceUser(id)
+    }
+
+    #[tokio::test]
+    async fn revoked_device_socket_closes_within_a_minute_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let bus = new_broadcast();
+        let access = DashboardAccess::new(&crate::config::Config::default())
+            .with_devices(DashboardState::new(Some(pool.clone()), Some(7)));
+        let app = Router::new()
+            .route("/ws", get(ws_handler))
+            .with_state((bus.clone(), access.clone()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let open = async |device, since: &str| {
+            let (ticket, _) = access.issue_to_device(device).unwrap();
+            let url = format!("{url}?ticket={ticket}&since={since}");
+            match await_within(connect_async(url), WAIT_CAP).await {
+                Ok((socket, _)) => Ok(socket),
+                Err(tungstenite::Error::Http(refused)) => Err(refused.status().as_u16()),
+                Err(error) => panic!("{error}"),
+            }
+        };
+        let phone = device(&pool).await;
+        let changed = |topic: &str| json!({"topic": topic, "id": topic});
+
+        let mut live = open(phone, "").await.unwrap();
+        assert_eq!(next(&mut live).await["type"], "connected");
+        emit_event(&bus, "dashboard_changed", changed("agent"));
+        let first = next(&mut live).await;
+        assert_eq!(first["data"], changed("agent"));
+        for (event, data) in [
+            ("dispatched_session_update", json!({"cwd": "private"})),
+            ("agent_created", json!({})),
+            ("dashboard_changed", changed("decision")),
+            ("dashboard_changed", changed("project_item")),
+            ("dashboard_changed", json!({})),
+            ("dashboard_changed", changed("turn")),
+        ] {
+            emit_event(&bus, event, data);
+        }
+        assert_eq!(next(&mut live).await["data"], changed("turn"));
+        let mut replayed = open(phone, first["id"].as_str().unwrap()).await.unwrap();
+        assert_eq!(next(&mut replayed).await["type"], "connected");
+        assert_eq!(next(&mut replayed).await["data"], changed("turn"));
+
+        let third = open(phone, "").await.unwrap();
+        let _fourth = open(phone, "").await.unwrap();
+        assert_eq!(open(phone, "").await.err(), Some(429));
+        drop(third);
+        let reopened = async || open(phone, "").await.map_err(|status| status.to_string());
+        poll_within(reopened, WAIT_CAP, "a closed socket frees its place")
+            .await
+            .unwrap();
+
+        sqlx::query("UPDATE mobile_devices SET revoked_at = NOW()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let revoked = std::time::Instant::now();
+        assert_eq!(open(phone, "").await.err(), Some(401));
+        let closed = async { while let Some(Ok(_)) = live.next().await {} };
+        await_within(closed, std::time::Duration::from_secs(60)).await;
+        assert!(revoked.elapsed().as_secs() < 60);
+        pool.close().await;
+        db.drop().await;
     }
 
     async fn ask(tx: &mut sqlx::PgConnection) -> Uuid {
@@ -246,6 +377,39 @@ mod dashboard_relay_tests {
             .await
             .unwrap();
         assert_eq!(next(&mut socket).await["data"], item);
+
+        for statement in [
+            "INSERT INTO agents (id, name) VALUES ('agent', 'agent')",
+            "INSERT INTO sessions (session_key, provider, status, agent_id, channel_id, active_turn_nonce)
+             VALUES ('key', 'claude', 'idle', 'agent', '42', 'nonce')",
+        ] {
+            sqlx::query(statement).execute(&writer).await.unwrap();
+        }
+        let since = "2027-01-02T00:00:00+00:00".to_owned();
+        crate::db::dispatched_sessions::recorded_turn::announce_tool_pg(
+            &writer,
+            ("42", "nonce"),
+            "discord:42:43",
+            (Some("Bash"), Some(since.clone())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            next(&mut socket).await["data"]["hint"],
+            json!({"agent_id": "agent", "channel_id": "42", "running": true, "session_key": "key",
+                   "tool": {"name": "Bash", "started_at": since}})
+        );
+        for (status, active) in [("turn_active", true), ("idle", false)] {
+            sqlx::query("UPDATE sessions SET status = $1, last_heartbeat = NOW()")
+                .bind(status)
+                .execute(&writer)
+                .await
+                .unwrap();
+            assert_eq!(
+                next(&mut socket).await["data"]["hint"],
+                json!({"working": active, "session": {"key": "key", "active": active}})
+            );
+        }
 
         sqlx::query(
             "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, user_message, assistant_message)

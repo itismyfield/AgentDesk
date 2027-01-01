@@ -249,7 +249,7 @@ impl RoutineDiscordLogger {
         let (channel_id, provider) =
             if thread.is_some() || subject.attention == AttentionTarget::Channel {
                 let (_, route, _) =
-                    routine_thread_route(&self.pool, subject.routine.id.as_str(), agent)
+                    routine_thread_route(&self.pool, subject.routine.id.as_str(), agent, None)
                         .await
                         .map_err(|e| e.to_string())?;
                 let id = match thread {
@@ -289,7 +289,7 @@ impl RoutineDiscordLogger {
     ) -> Result<RoutineLogTarget> {
         let routine_id = subject.routine.id.as_str();
         let (choice, route, channels) =
-            routine_thread_route(&self.pool, routine_id, agent_id).await?;
+            routine_thread_route(&self.pool, routine_id, agent_id, None).await?;
         let provider = &route.provider;
         let saved_thread_id = store
             .get_routine(routine_id)
@@ -543,6 +543,11 @@ fn routine_log_bot_candidates(provider_bot: Option<&str>, agent_id: Option<&str>
 fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEvent) -> String {
     let name = compact(presentation::public_name(routine), 80);
     let summary = match event {
+        RoutineLifecycleEvent::Attached
+            if routine.last_result.as_deref() == Some(super::builtin_check::WEB_UNREACHABLE) =>
+        {
+            "만들었어요. 지금은 접속되지 않아요."
+        }
         RoutineLifecycleEvent::Attached => "만들었어요.",
         RoutineLifecycleEvent::Resumed => "다시 시작했어요.",
         RoutineLifecycleEvent::Detached => "지웠어요.",

@@ -356,7 +356,7 @@ function WorkingAgents({ items, tr, isKo, onOpen, onStopTurn }: {
   onOpen: (entry: HomeAgent) => void;
   onStopTurn?: (agent: Agent) => void;
 }) {
-  const now = useNow(30_000);
+  const now = useNow(1_000);
   return (
     <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
       {items.map(({ entry, view }) => {

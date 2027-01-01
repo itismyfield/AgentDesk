@@ -35,9 +35,10 @@ fn judge_boot_ownership(
 ) -> BootOwnership {
     let kind = snapshot.kind(channel);
     let hosted = snapshot.hosts_output(channel);
-    let blocked = snapshot
-        .execution(channel)
-        .is_some_and(|view| view.permit.is_err());
+    let blocked = match snapshot.execution(channel) {
+        Some(view) => view.permit.is_err(),
+        None => snapshot.child(channel).is_some() && snapshot.site(channel) != &Site::Home,
+    };
     let candidate = snapshot.output_candidate(channel).filter(|candidate| {
         let adoption = candidate.peek();
         hosted
@@ -354,11 +355,7 @@ pub(crate) fn install_relation() {
             let tui = boot
                 .selected()
                 .iter()
-                .filter_map(|&id| match boot.kind(id)? {
-                    RuntimeHandoffKind::ClaudeTui => Some((id, "claude")),
-                    RuntimeHandoffKind::CodexTui => Some((id, "codex")),
-                    _ => None,
-                });
+                .filter_map(|&id| Some((id, boot.kind(id)?.provider()?.as_str())));
             Some(tui.chain(agy).collect())
         })
     });
@@ -480,11 +477,10 @@ pub mod test_override {
         let agents: Vec<_> = channels
             .iter()
             .map(|(id, kind)| {
-                let provider = match kind {
-                    RuntimeHandoffKind::ClaudeTui => "claude",
-                    RuntimeHandoffKind::CodexTui => "codex",
-                    _ => panic!("test writer channel must be TUI"),
-                };
+                let provider = kind
+                    .provider()
+                    .expect("test writer channel must be TUI")
+                    .as_str();
                 serde_json::json!({"id": format!("writer-{id}"), "name": "Writer", "channels": {
                     provider: {"id": id.to_string(), "runtime": "tui"}
                 }})

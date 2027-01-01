@@ -1105,6 +1105,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     !still_bound,
                     "the cleared channel must have no live session"
                 );
+                let saved = t.agy_journal_path(&old);
+                if saved != journal {
+                    fs::rename(saved, &journal).unwrap();
+                }
                 fs::write(journal, open_journal).unwrap();
                 assert!(matches!(unfinished().as_slice(), [turn] if !turn.sealed
                     && turn.lease.key.id.to_string() == old["d"]["id"].as_str().unwrap()));
@@ -1752,8 +1756,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         fn completed_agy_turns(&self) -> usize {
-            fs::read_dir(self.agy_delivery_dir())
+            let dir = self.agy_delivery_dir();
+            [dir.clone(), dir.join("done")]
                 .into_iter()
+                .filter_map(|dir| fs::read_dir(dir).ok())
                 .flatten()
                 .filter_map(|entry| fs::read(entry.unwrap().path()).ok())
                 .filter_map(|raw| serde_json::from_slice::<Value>(&raw).ok())
@@ -2054,7 +2060,14 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         fn agy_journal_path(&self, event: &Value) -> PathBuf {
             let name = format!("{}.json", event["d"]["id"].as_str().unwrap());
-            self.agy_delivery_dir().join(name)
+            let dir = self.agy_delivery_dir();
+            let active = dir.join(&name);
+            let done = dir.join("done").join(&name);
+            if active.is_file() || !done.is_file() {
+                active
+            } else {
+                done
+            }
         }
 
         pub(crate) fn agy_journal(&self, event: &Value) -> Option<Value> {

@@ -72,7 +72,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
 | [`agentdesk decision result`](#agentdesk-decision-result) | Record one or more selected decisions in order without mentions. Repeat REQUEST BODY for each result |  |
 | [`agentdesk project`](#agentdesk-project) |  |  |
-| [`agentdesk project status`](#agentdesk-project-status) | Show each item's current stage, elapsed time, reason and decision link |  |
+| [`agentdesk project status`](#agentdesk-project-status) | Show each item's current stage, elapsed time, last move, reason, next check and decision link |  |
 | [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
 | [`agentdesk project run show`](#agentdesk-project-run-show) | Show the work, criteria, inputs, earlier failures and report form |  |
 | [`agentdesk project run submit`](#agentdesk-project-run-submit) | Submit the report |  |
@@ -504,6 +504,8 @@ Usage: `agentdesk routine add [OPTIONS]`
 | `--agent-id <AGENT_ID>` | `String` |  |  |
 | `--requester-channel-id <REQUESTER_CHANNEL_ID>` | `String` |  | 부탁받은 채널이나 스레드 ID |
 | `--execution-mode <EXECUTION_MODE>` | `String` | `script` |  |
+| `--provider <PROVIDER>` | `String` |  | claude, codex, antigravity 중 하나로 고정하거나 auto로 실행할 때마다 고릅니다. 생략하면 채널 설정을 따릅니다 |
+| `--model <MODEL>` | `String` |  | 고정한 AI의 모델 |
 | `--name <NAME>` | `String` |  | 이름 |
 | `--description <DESCRIPTION>` | `String` |  | 언제 무엇을 해 주는지 한 줄로 입력하세요 |
 | `--test` | flag |  | 시험용 루틴으로 등록합니다 |
@@ -648,7 +650,7 @@ Usage: `agentdesk project <COMMAND>`
 
 Subcommands:
 
-- `status` — Show each item's current stage, elapsed time, reason and decision link
+- `status` — Show each item's current stage, elapsed time, last move, reason, next check and decision link
 - `run` — Read or submit one run
 - `artifact` — Store a file a run made
 - `item` — Change one item
@@ -656,7 +658,7 @@ Subcommands:
 
 ### `agentdesk project status`
 
-Show each item's current stage, elapsed time, reason and decision link
+Show each item's current stage, elapsed time, last move, reason, next check and decision link
 
 Usage: `agentdesk project status [OPTIONS] <PROJECT>`
 
@@ -705,27 +707,27 @@ Usage: `agentdesk project run submit [OPTIONS] <ID> <FILE>`
 
 Take a registered resource for this session, waiting until it is free
 
-Usage: `agentdesk project run acquire [OPTIONS] <ID> <RESOURCE>`
+Usage: `agentdesk project run acquire [OPTIONS] <RUN_OR_RESOURCE> [RESOURCE]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `<ID>` | `Uuid` |  |  |
-| `<RESOURCE>` | `String` |  | Name registered under projects.resources |
+| `<RUN_OR_RESOURCE>` | `String` |  | Run the assignment gave, or only the resource to take it as this agent session |
+| `[RESOURCE]` | `String` |  | Name registered under projects.resources |
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |
-| `--token <TOKEN>` (required) | `String` |  | Token the assignment gave |
+| `--token <TOKEN>` | `String` |  | Token the assignment gave |
 
 #### `agentdesk project run release`
 
 Give back a resource this session took
 
-Usage: `agentdesk project run release [OPTIONS] <ID> <RESOURCE>`
+Usage: `agentdesk project run release [OPTIONS] <RUN_OR_RESOURCE> [RESOURCE]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `<ID>` | `Uuid` |  |  |
-| `<RESOURCE>` | `String` |  | Name registered under projects.resources |
+| `<RUN_OR_RESOURCE>` | `String` |  | Run the assignment gave, or only the resource to take it as this agent session |
+| `[RESOURCE]` | `String` |  | Name registered under projects.resources |
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |
-| `--token <TOKEN>` (required) | `String` |  | Token the assignment gave |
+| `--token <TOKEN>` | `String` |  | Token the assignment gave |
 
 ### `agentdesk project artifact`
 

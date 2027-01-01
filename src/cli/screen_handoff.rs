@@ -1,9 +1,12 @@
+use super::client::LocalPostError;
 use crate::services::process::{configure_child_process_group, output_within};
 use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+const WAITING: &str = "handoff.command.done";
 
 #[derive(clap::Args)]
 #[command(group(clap::ArgGroup::new("window").required(true).args(["title", "window_id", "dir", "close"])))]
@@ -68,6 +71,7 @@ pub(crate) struct Args {
     #[arg(
         long,
         value_name = "LINK_OR_CLOSE_ID",
+        allow_hyphen_values = true,
         help = "Close the handoff this agent opened when it is no longer needed. Does not resume the agent"
     )]
     close: Option<String>,
@@ -207,8 +211,22 @@ cd -- {} || exit 1
 printf '\033]0;{}\007'
 while [[ -f "$0" && ! -f "$0.go" ]]; do sleep 0.1; done
 [[ -f "$0.go" ]] || exit 1
+window=$(<"$0.go")
+/usr/bin/mkfifo -m 600 "$0.done" || exit 1
 /bin/mv "$0.go" "$0.started" || exit 1
+trap : INT
+(
 {}
+)
+answer=
+[[ -p "$0.done" ]] && exec 3<>"$0.done" && read -r -u 3 answer
+/bin/rm -f -- "$0" "$0.started" "$0.done"
+/bin/rmdir -- "${{0:h}}" 2>/dev/null
+[[ "$answer" == close && "$window" == <-> ]] || exit 0
+/usr/bin/nohup /bin/zsh -fc 'sleep 2; exec /usr/bin/osascript -e "tell application \"Terminal\"
+set mine to window id $1
+if (count of tabs of mine) is 1 and not (busy of tab 1 of mine) then close mine saving no
+end tell"' close "$window" </dev/null >/dev/null 2>&1 &!
 "#,
             shell_escape(dir),
             tag,
@@ -289,8 +307,8 @@ fn select(
     args: &Args,
     driver: Option<&Path>,
     start: impl FnOnce() -> Result<(), DriverError>,
-) -> Result<(i32, u64), String> {
-    let launched = args
+) -> Result<(i32, u64, Option<tempfile::TempDir>), String> {
+    let mut launched = args
         .dir
         .as_deref()
         .zip(args.command.as_deref())
@@ -330,9 +348,12 @@ fn select(
             .ok_or(error)
         });
         let rows = reply.map_err(|e| e.to_string())?;
-        if let Some(window) = choose(&rows, args, title)? {
-            if let Some((temp, _)) = &launched {
-                std::fs::write(temp.path().join("handoff.command.go"), [])
+        if let Some((pid, window)) = choose(&rows, args, title)? {
+            let mut terminal = None;
+            if let Some((temp, _)) = launched.take() {
+                let ready = temp.path().join("handoff.command.ready");
+                std::fs::write(&ready, window.to_string()).map_err(|e| e.to_string())?;
+                std::fs::rename(ready, temp.path().join("handoff.command.go"))
                     .map_err(|e| e.to_string())?;
                 while !temp.path().join("handoff.command.started").exists() {
                     if Instant::now() >= until {
@@ -340,8 +361,9 @@ fn select(
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
+                terminal = Some(temp);
             }
-            return Ok(window);
+            return Ok((pid, window, terminal));
         }
         if launched.is_none() || Instant::now() >= until {
             return Err("창을 찾지 못했으니 열린 창의 제목(--title)이나 번호(--window-id)를 다시 입력해 주세요.".into());
@@ -350,9 +372,30 @@ fn select(
     }
 }
 
-fn post(path: &str, body: &Value) -> Result<(), String> {
-    let (status, reply) = super::client::post_json_local_at(&super::client::api_base(), path, body)
-        .map_err(|_| "로컬 서버의 응답을 받지 못했어요. 채널을 확인해 주세요.")?;
+type Sent = Result<(u16, Value), LocalPostError>;
+
+fn send(path: &str, body: &Value) -> Sent {
+    super::client::post_json_local_at(&super::client::api_base(), path, body)
+}
+
+fn hand_over_terminal(terminal: tempfile::TempDir, sent: &Sent) {
+    let refused = match sent {
+        Ok((200..300, _)) => {
+            let _ = terminal.keep();
+            return;
+        }
+        Ok(_) | Err(LocalPostError::NotLoopback | LocalPostError::Redirect(_)) => true,
+        Err(LocalPostError::Transport(_) | LocalPostError::Body(_)) => false,
+    };
+    crate::server::routes::desktop_handoff::release_terminal(
+        &terminal.path().join(WAITING),
+        refused,
+    );
+}
+
+fn report(sent: Sent) -> Result<(), String> {
+    let (status, reply) =
+        sent.map_err(|_| "로컬 서버의 응답을 받지 못했어요. 채널을 확인해 주세요.")?;
     if !(200..300).contains(&status) {
         return Err(reply["message"]
             .as_str()
@@ -366,10 +409,10 @@ fn post(path: &str, body: &Value) -> Result<(), String> {
 pub(super) fn run(args: Args) -> Result<(), String> {
     if let Some(link) = &args.close {
         let id = link.rsplit('/').next();
-        return post(
+        return report(send(
             "/api/handoffs/close",
             &json!({"agent_id":args.agent,"id":id}),
-        );
+        ));
     }
     if args.channel.is_some() && args.task.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err("--channel requires --task".into());
@@ -381,17 +424,21 @@ pub(super) fn run(args: Args) -> Result<(), String> {
     )
     .map_err(|why| format!("--tried, --blocked / --human-only: {why}"))?;
     let driver = crate::services::platform::binary_resolver::desktop_driver_path();
-    let (pid, window) = select(&args, driver.as_deref(), start_driver)?;
+    let (pid, window, terminal) = select(&args, driver.as_deref(), start_driver)?;
     let mut body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
         "tried":args.tried,"blocked":args.blocked,"human_only":args.human_only,
-        "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
+        "pid":pid,"window_id":window,"terminal":terminal.as_ref().map(|dir| dir.path().join(WAITING)),"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
     if let Some(text) = args.expect_text {
         body["expect_text"] = Value::String(text);
     }
     if let Some(name) = args.ego_space {
         body["space"] = json!({"name":name,"tab":args.ego_tab});
     }
-    post("/api/handoffs", &body)
+    let sent = send("/api/handoffs", &body);
+    if let Some(terminal) = terminal {
+        hand_over_terminal(terminal, &sent);
+    }
+    report(sent)
 }
 
 #[cfg(all(test, unix))]
@@ -417,6 +464,7 @@ mod tests {
                 .then_some(())
                 .ok_or(DriverError::Stopped)
         })
+        .map(|(pid, window, _)| (pid, window))
     }
 
     fn fake_driver(dir: &Path, script: &str) -> PathBuf {
@@ -466,6 +514,36 @@ exit 1
         let error = select_window(&driver, "--title", "새 탭").unwrap_err();
         assert!(error.contains("권한") && !error.contains("private"));
         assert!(!denied.path().join("cua-driver.running").exists());
+    }
+
+    #[test]
+    fn failed_request_never_leaves_the_terminal_waiting() {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let lost = || Err(LocalPostError::Transport("timed out".into()));
+        for (sent, answer) in [
+            (Ok((503, json!({}))), Some("close\n")),
+            (lost(), Some("stay\n")),
+            (Ok((201, json!({}))), None),
+        ] {
+            let terminal = tempfile::tempdir().unwrap();
+            let dir = terminal.path().to_path_buf();
+            let made = Command::new("mkfifo").arg(dir.join(WAITING)).status();
+            assert!(made.unwrap().success());
+            let mut options = std::fs::OpenOptions::new();
+            options
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK);
+            let mut shell = options.open(dir.join(WAITING)).unwrap();
+            hand_over_terminal(terminal, &sent);
+            let mut word = [0; 16];
+            let read = shell.read(&mut word).ok();
+            let read = read.map(|size| std::str::from_utf8(&word[..size]).unwrap());
+            assert_eq!(read, answer);
+            assert_eq!(dir.exists(), answer.is_none());
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

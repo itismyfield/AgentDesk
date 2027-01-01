@@ -1,8 +1,10 @@
 pub mod agent;
+mod cloud;
 pub mod decision;
 pub mod planner;
 pub mod retention;
 pub mod rules;
+mod tell;
 pub mod tool;
 mod triage;
 pub mod work;
@@ -52,6 +54,7 @@ pub struct AgentPorts {
     pub close_session:
         for<'a> fn(&'a str, &'a str) -> futures::future::BoxFuture<'a, Result<Value, String>>,
     pub channel_profiles: ChannelProfiles,
+    pub latest_record: fn(&str, &str) -> Option<i64>,
 }
 
 #[derive(Clone)]
@@ -105,7 +108,9 @@ async fn cancel(pool: &PgPool, config: &Config, run: &Run) -> Result<()> {
     mark(pool, config, run, |run, _| {
         run.evidence["cancel"] = json!(true);
         run.evidence["say"] = json!("중단합니다. 하던 일을 멈추세요.");
-        run.check_after = None;
+        if run.cloud().is_none() {
+            run.check_after = None;
+        }
     })
     .await
 }
@@ -117,9 +122,11 @@ async fn submit(
     report: &Value,
 ) -> Result<Option<String>> {
     let source = runs::Submission::Engine(run);
-    use crate::services::git::worktree_resolver::clean_review;
+    use crate::services::git::worktree_resolver::{clean_review, missing_files};
+    let missing = |repo, paths| missing_files(config, repo, paths);
+    let checks = (clean_review, missing);
     let ws = &config.workspaces;
-    match runs::submit(pool, ws, run.id, source, report, ACTOR, clean_review).await {
+    match runs::submit(pool, ws, run.id, source, report, ACTOR, checks).await {
         Ok(_) => Ok(None),
         Err(error) if error.cause == Cause::Database || error.context["reason"] == "lane_turn" => {
             Err(error.into())

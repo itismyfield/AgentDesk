@@ -12,7 +12,8 @@ fn refusals(source: &Value, workspace: &str) -> Vec<Problem> {
         ("personal-obiseo", "claude"),
         ("wtfw", "codex"),
     ];
-    let threads = threads.map(|(agent, provider)| (agent.to_owned(), provider.to_owned()));
+    let threads =
+        threads.map(|(agent, provider)| ((agent.to_owned(), provider.to_owned()), Ok(())));
     let (tools, threads) = (tools(workspace), threads.into());
     let catalog = Catalog {
         tools: &tools,
@@ -165,7 +166,7 @@ fn a_judge_needs_a_subject_left_after_every_maker_took_one() {
     let (at, code) = ("stages.review.run.agent", "judge_without_other_subject");
     assert_eq!(found.len(), 1);
     assert_eq!((&*found[0].at, found[0].code), (at, code));
-    for said in ["검사 담당이 만든 담당", "과 같으니", "다른 담당을 골라"] {
+    for said in ["검사 담당(", "구현과 다른 회사의 AI", "후보를 하나 더"] {
         assert!(found[0].detail.contains(said), "{}", found[0].detail);
     }
     source["roles"]["reviewer"] = json!([{"agent": "ch-ad", "provider": "codex", "level": "top"}]);
@@ -175,4 +176,129 @@ fn a_judge_needs_a_subject_left_after_every_maker_took_one() {
         assert_eq!(by.code, code);
         assert!(by.detail.contains("검사 담당이 없으니"), "{}", by.detail);
     }
+}
+
+#[test]
+fn a_stage_takes_its_own_candidates_over_the_role() {
+    let original = yaml(FLOWS[0].2);
+    let stage = |id: &str| {
+        let mut stages = original["stages"].as_array().unwrap().iter();
+        stages.position(|by| by["id"] == id).unwrap()
+    };
+    let by = |agent: &str, provider: &str| json!([{"agent": agent, "provider": provider}]);
+    let own = |picked: &[(&str, Value)]| {
+        let mut source = original.clone();
+        for (id, candidates) in picked {
+            source["stages"][stage(id)]["run"]["candidates"] = candidates.clone();
+        }
+        source
+    };
+    let mut alone = own(&[("design", by("ch-ad", "claude"))]);
+    alone["roles"].as_object_mut().unwrap().remove("designer");
+    let apart = own(&[
+        ("implement", by("ch-ad", "claude")),
+        ("review", by("project-agentdesk", "codex")),
+    ]);
+    let file = own(&[
+        ("design", by("project-agentdesk", "claude")),
+        ("design_review", by("ch-ad", "claude")),
+    ]);
+    for source in [&alone, &apart, &file] {
+        assert_eq!(problems(source, "agentdesk"), []);
+    }
+    let found = problems(&own(&[("implement", Value::Null)]), "agentdesk");
+    let place = "stages.implement.run.candidates".to_owned();
+    assert_eq!(found, [(place, "malformed".to_owned())]);
+    let digest_of = |source: &Value| {
+        let definition = Definition::parse(source).unwrap();
+        definition.stage("implement").unwrap().digest.clone()
+    };
+    assert_eq!(digest_of(&apart), digest_of(&original));
+    let same = own(&[
+        ("implement", by("project-agentdesk", "claude")),
+        ("review", by("ch-ad", "claude")),
+    ]);
+    let found = refusals(&same, "agentdesk");
+    assert!(!found.is_empty());
+    let (at, code) = (
+        "stages.review.run.candidates",
+        "judge_without_other_subject",
+    );
+    for by in found {
+        assert_eq!((&*by.at, by.code), (at, code));
+        for said in ["ch-ad/claude", "구현과 다른 회사의 AI", "후보를 하나 더"] {
+            assert!(by.detail.contains(said), "{}", by.detail);
+        }
+    }
+}
+
+#[test]
+fn a_splitting_definition_lets_the_split_item_pass_over_every_later_stage() {
+    let found = |change: &dyn Fn(&mut Value)| {
+        let mut source = yaml(FLOWS[0].2);
+        change(&mut source);
+        let found = refusals(&source, "agentdesk").into_iter();
+        found.map(|by| (by.at, by.detail)).collect::<Vec<_>>()
+    };
+    assert_eq!(found(&|_| ()), []);
+    let once =
+        "items는 일감을 나누는 단계 하나에서만 데이터로 내고, 그 단계에 optional을 켜 주세요.";
+    let design = || ("stages.design.outputs".to_owned(), once.to_owned());
+    let required = |by: &mut Value| {
+        for stage in &mut by["stages"].as_array_mut().unwrap()[..2] {
+            stage.as_object_mut().unwrap().remove("level");
+        }
+        by["stages"][0]["optional"] = json!(false);
+    };
+    assert_eq!(found(&required), [design()]);
+    let as_file = |by: &mut Value| by["stages"][0]["outputs"]["items"] = json!("file");
+    assert_eq!(found(&as_file), [design()]);
+    let twice = |by: &mut Value| by["stages"][2]["outputs"]["items"] = json!("data");
+    assert_eq!(found(&twice).len(), 2);
+    for (index, id, name) in [
+        (2, "implement", "구현·수리"),
+        (6, "land", "착지 PR"),
+        (9, "merge", "머지"),
+        (10, "deploy", "배포"),
+    ] {
+        let required = |by: &mut Value| {
+            assert_eq!(by["stages"][index]["id"], id);
+            by["stages"][index]["optional"] = json!(false);
+        };
+        let rule = format!("나눈 일감은 {name} 단계를 건너뛰어야 하니 optional을 켜 주세요.");
+        assert_eq!(found(&required), [(format!("stages.{id}.optional"), rule)]);
+    }
+}
+
+#[test]
+fn a_definition_without_items_runs_exactly_as_before() {
+    let plain = |by: &mut Value| {
+        let stages = by["stages"].as_array_mut().unwrap();
+        stages[0]["outputs"]
+            .as_object_mut()
+            .unwrap()
+            .remove("items");
+        for stage in &mut stages[1..] {
+            stage.as_object_mut().unwrap().remove("optional");
+        }
+    };
+    let mut source = yaml(FLOWS[0].2);
+    plain(&mut source);
+    assert_eq!(problems(&source, "agentdesk"), []);
+    let definition = Definition::parse(&source).unwrap();
+    assert!(definition.splitter().is_none() && definition.before_split.is_empty());
+    let mut flow = Flow::new("code", 0);
+    flow.case.definition = definition;
+    let split = json!({"split": ["child"]});
+    flow.case.runs.push(Run {
+        stage_id: "design".into(),
+        outcome: Some(Outcome::Passed),
+        state: State::Settled,
+        evidence: split,
+        ..Run::default()
+    });
+    assert!(flow.case.split().is_none() && flow.case.to_split().is_none());
+    let stages = flow.case.definition.stages.iter();
+    let skipped = stages.filter(|stage| flow.case.skipped(stage));
+    assert!(skipped.map(|stage| &*stage.id).eq([""; 0]));
 }

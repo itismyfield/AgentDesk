@@ -658,6 +658,14 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     host.shared.settings.write().await.allowed_channel_ids = vec![other];
     let denied = post(&app, &uri, &request.to_string()).await;
     assert_eq!(denied.0, StatusCode::FORBIDDEN, "{}", denied.1);
+    crate::db::agents::channel_ai(&host.pool, thread.get(), parent.get(), &provider, None)
+        .await
+        .unwrap();
+    for listed in [other, thread.get()] {
+        host.shared.settings.write().await.allowed_channel_ids = vec![listed];
+        let saved = post(&app, &uri, &request.to_string()).await;
+        assert_eq!(saved.0, StatusCode::FORBIDDEN, "{listed}: {}", saved.1);
+    }
     host.shared.settings.write().await.allowed_channel_ids = vec![parent.get()];
     host.shared
         .restart
@@ -743,10 +751,8 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_deliver_is_admitted_pg() {
-    use crate::services::chat::button_cards::{
-        fixtures::{continuation_edit, pending_continuation},
-        settle,
-    };
+    use crate::services::chat::button_cards::fixtures::{continuation_edit, pending_continuation};
+    use crate::services::chat::cards::receipt::settle;
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     use crate::services::chat::status::{queue_texts, register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -2170,7 +2176,11 @@ mod rotation {
             return;
         }
         let mut f = Rotating::new(9_747_501, ProviderKind::Antigravity).await;
-        crate::server::routes::agents_input_result::tests::hold_recorded(f.channel, 77, "running");
+        crate::server::routes::agents_input_result::tests::hold_recorded(
+            f.channel,
+            77,
+            &["running".into()],
+        );
         let answer = f.ask("rotate-agy").await;
         assert_eq!(answer["status"], "queued", "{answer}");
         assert!(f.advance().await);

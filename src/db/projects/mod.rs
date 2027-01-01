@@ -6,11 +6,14 @@ pub mod evals;
 pub mod events;
 pub mod items;
 pub mod moving;
+pub mod notices;
+mod opened;
 pub(crate) mod phases;
 pub mod pipelines;
 mod repeats;
 pub mod runs;
 pub mod session_seat;
+pub mod split;
 #[cfg(test)]
 mod tests;
 pub mod waiting;
@@ -57,6 +60,7 @@ pub struct Project {
     pub control_epoch: i64,
     pub max_active_items: i32,
     pub decision_agent: Option<String>,
+    pub wake_owner: bool,
     pub paid_cap_usd: Option<f64>,
     pub pipeline_revision: i64,
     pub revision: i64,
@@ -171,7 +175,7 @@ impl Project {
             let call = stage.and_then(|s| s.tool()).ok_or_else(|| bad("stage"))?;
             let tool = workspaces
                 .get(&self.workspace_id)
-                .and_then(|ws| ws.tools.get(&call.tool))
+                .and_then(|ws| ws.regular_tool(&call.tool))
                 .filter(|t| t.paid.is_none())
                 .ok_or_else(|| bad("stage"))?;
             let measure = text("measure")?;
@@ -255,7 +259,7 @@ impl Project {
         if epoch.is_some_and(|epoch| self.control_epoch != epoch) {
             return Err(conflict(
                 "control_epoch_conflict",
-                "제어 세대가 바뀌었습니다.",
+                "그 사이 프로젝트 상태가 바뀌었어요. 새로고침한 뒤 다시 시도해 주세요.",
             ));
         }
         if let Some(expected) = definition {
@@ -302,10 +306,11 @@ impl Activity {
             "SELECT $2::bigint AS sessions, count(*) AS unsettled,
                 count(*) FILTER (WHERE r.state = 'unknown') AS unknown,
                 count(*) FILTER (WHERE r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL
-                                 AND r.handle IS NOT NULL) AS external,
+                                 AND r.handle IS NOT NULL
+                                 OR r.executor->>'type' = 'agent' AND r.node_id LIKE 'cloud:%' AND r.state <> 'reserved') AS external,
                 COALESCE(bool_or(r.kind = 'work' AND r.executor->>'type' = 'agent'
                  AND (r.state IN ('started', 'unknown') OR r.state = 'consumed' AND r.node_id IS NOT NULL
-                    AND r.check_after IS NULL AND r.evidence->>'error' IS NULL)), false) AS working
+                    AND (r.node_id LIKE 'cloud:%' OR r.check_after IS NULL AND r.evidence->>'error' IS NULL))), false) AS working
              FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
              WHERE i.project_id = $1 AND r.state <> 'settled'",
         ).bind(id).bind(sessions).fetch_one(conn).await?)
@@ -385,7 +390,7 @@ pub async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
 macro_rules! columns {
     () => {
         "id, workspace_id, name, repo, umbrella_issue, status, control, stop_mode, control_epoch,
-         max_active_items, decision_agent, paid_cap_usd, pipeline_revision, revision,
+         max_active_items, decision_agent, wake_owner, paid_cap_usd, pipeline_revision, revision,
          description, private, owner_user_id, goals"
     };
 }
@@ -552,6 +557,7 @@ pub async fn create(
         control_epoch: 1,
         max_active_items: input.max_active_items,
         decision_agent: input.decision_agent.clone(),
+        wake_owner: input.wake_owner,
         paid_cap_usd: None,
         pipeline_revision: 1,
         revision: 1,

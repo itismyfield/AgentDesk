@@ -14,13 +14,13 @@ use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
-use crate::db::dispatched_sessions::conversation_folder_pg;
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::HostedLocation;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg,
 };
+use crate::db::dispatched_sessions::{conversation_folder_pg, session_moved_pg};
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::ProviderTurnRequest;
@@ -143,7 +143,11 @@ pub(in crate::services::chat) fn resident_ready(
         && !crate::services::session_host::execution_closing(&record.execution_nonce)
         && writer_active(record) == Ok(true)
         && Uuid::parse_str(&record.execution_nonce).is_ok_and(|id| {
-            super::recovery::idle_clear(Path::new(&record.owner.runtime_root), channel, id)
+            let (root, at) = (
+                Path::new(&record.owner.runtime_root),
+                (channel, provider.as_str()),
+            );
+            super::recovery::execution_complete(root, at, id, false, || false)
         })
 }
 
@@ -154,7 +158,8 @@ pub fn can_reattach(
     setup_only: bool,
     record: &HostedExecution,
 ) -> bool {
-    super::recovery::execution_complete(root, channel, execution, setup_only, || {
+    let at = (channel, record.owner.provider.as_str());
+    super::recovery::execution_complete(root, at, execution, setup_only, || {
         !record.is_recorded()
             || relay_spec(record).is_some_and(|spec| spec.unadmitted_before_prompt())
     })
@@ -1031,7 +1036,6 @@ pub async fn produce_recorded<'a>(
             "agy recorded execution was not approved".into(),
         ));
     }
-    let streams = Dialect::named(&plan.owner.provider).is_some_and(Dialect::streams);
     let project = crate::services::project_engine::agent::project_input(turn.inputs).is_some();
     let source = (plan.execution_nonce, turn.inputs, Some(turn.transcript));
     let reserve = || {
@@ -1050,13 +1054,12 @@ pub async fn produce_recorded<'a>(
         reserve,
     )
     .map_err(problem)?;
-    let mode = (streams, project);
     let cancel = turn.cancel.clone();
     let failure = match launch_and_prompt(turn, (port, delivery, projection), &mut live).await {
         Ok(plan) => return Ok((plan, live)),
         Err(failure) => failure,
     };
-    failed_recorded(failure, live, projection, cancel, mode).await
+    failed_recorded(failure, live, projection, cancel, project).await
 }
 
 pub(super) async fn failed_recorded<'a>(
@@ -1064,7 +1067,7 @@ pub(super) async fn failed_recorded<'a>(
     mut live: LiveReplay<'a>,
     projection: &(impl Projection + Sync),
     cancel: Option<Arc<crate::services::provider::CancelToken>>,
-    (streams, project): (bool, bool),
+    project: bool,
 ) -> Result<(Plan, LiveReplay<'a>), ProduceFailure> {
     let login =
         matches!(&failure, ProduceFailure::Unsent(reason) if agy_acp::login_required(reason));
@@ -1077,21 +1080,7 @@ pub(super) async fn failed_recorded<'a>(
     let retry = match &failure {
         ProduceFailure::TimerWoken => true,
         ProduceFailure::Refused(_) | ProduceFailure::SettingRefused(_) => false,
-        ProduceFailure::Unsent(_) if project => true,
-        ProduceFailure::Unsent(_) if login => false,
-        ProduceFailure::Unsent(_) if streams => true,
-        ProduceFailure::Unsent(reason) => matches!(
-            reason.as_str(),
-            "relay_ended"
-                | "socket_unavailable"
-                | "pending_rpc"
-                | "activity_not_quiet"
-                | "session_mismatch"
-                | "setup_incomplete"
-                | "prompt_unsent"
-                | "cli_launch_failed"
-                | "agy recorded turn awaits custody recovery"
-        ),
+        ProduceFailure::Unsent(_) => project || !login,
         ProduceFailure::Held(_) | ProduceFailure::Disconnected(_) => return Err(failure),
     };
     if login && waiting == Some(true)
@@ -1467,6 +1456,7 @@ async fn launch_and_prompt(
         cancel: turn.cancel.clone(),
         plan: None,
         channel,
+        tool: Default::default(),
     };
     let recorded = RecordedRequest {
         cancel: turn.cancel.as_deref(),
@@ -1588,6 +1578,7 @@ struct Writer<'a, 'b, P, L, J> {
     cancel: Option<Arc<crate::services::provider::CancelToken>>,
     plan: Option<Plan>,
     channel: u64,
+    tool: super::live::ToolNotice,
 }
 
 impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
@@ -1662,6 +1653,14 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
         }
     }
 
+    async fn moved(&mut self) {
+        let (pool, owner) = (self.selected.pool, &self.selected.record.owner);
+        let moved = session_moved_pg(pool, &owner.channel_id, chrono::Utc::now());
+        if let Err(error) = moved.await {
+            tracing::warn!(channel = self.channel, %error, "agy recorded progress unavailable");
+        }
+    }
+
     async fn background_ready(&mut self) {
         self.translations.ready().await;
     }
@@ -1693,6 +1692,7 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
     }
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
         super::live::delegation_progress(self.selected.pool, self.inputs, prompt).await;
+        self.tool.announce(self.selected.pool, prompt).await;
         if self.plan.is_some() {
             return Ok(());
         }

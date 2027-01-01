@@ -208,11 +208,11 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
               {project.controls?.waiting_reason && <Cap role="status">{project.controls.waiting_reason}</Cap>}
               {view !== "timeline" && project.goals?.map(goal => (
                 <Cap key={goal.id} className="max-w-[72ch]">
-                  {goal.text} {goal.op} {goal.value} · {goal.measured == null ? "아직 잰 값 없음" : `잰 값 ${goal.measured}`} · {goal.status}
+                  {goal.text} {goal.op} {goal.value} · {goal.measured == null ? tr("아직 잰 값 없음", "Not measured yet") : tr(`잰 값 ${goal.measured}`, `Measured ${goal.measured}`)} · {goal.status}
                 </Cap>
               ))}
               {view !== "timeline" && project.description ? <Cap className="max-w-[72ch] whitespace-pre-wrap">{project.description}</Cap> : null}
-              {project.sources.github.status !== "ok" ? (
+              {!["ok", "disabled"].includes(project.sources.github.status) ? (
                 <Cap className="whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {project.sources.github.error?.message ?? tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}
                 </Cap>

@@ -45,6 +45,8 @@ import build_token as bt  # noqa: E402
 # Outside the wrapper by design, as build_token.py says (install.sh matches its
 # source install plus the two help texts that print the command for an operator).
 UNWIRED_BY_DESIGN = ("scripts/install.sh",)
+BUILD_LOCALLY = "_build_release_locally() {" + (SCRIPTS / "lib/deploy_source.sh").read_text().split(
+    "\n_build_release_locally() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
 
 _SEAL = f"""
 import functools, os, resource, signal, sys, time
@@ -367,7 +369,7 @@ class DeployPreflightTokenTests(unittest.TestCase):
     def test_source_build_queues_and_refuses_host_pressure(self) -> None:
         # Execute the actual preflight/build branches, never the full deployment.
         deploy = (SCRIPTS / "deploy-release.sh").read_text()
-        build_start = 'if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then'
+        build_start = "if _build_release_locally; then"
         self.assertEqual(deploy.count(build_start), 1)
         build_end = "# The binary itself reports its O ledger reader;"
         self.assertEqual(deploy.count(build_end), 1)
@@ -401,13 +403,18 @@ setup_sccache_env() { return 1; }
 _resolve_default_release_binary() { echo "$MARKER"; }
 _binary_would_revert_o_ledger() { return 1; }
 _preflight_builder_pids() { case "$1" in cargo|rustc) echo 55555;; esac; }
-export STUB_IDLE="${TEST_IDLE:-45}" STUB_FREE=46
+export STUB_IDLE="${TEST_IDLE:-45}" STUB_FREE="${TEST_FREE:-46}"
 _preflight_mem_pressure_level() { echo "${TEST_PRESSURE:-1}"; }
 _preflight_high_cpu_processes() { :; }
 _preflight_deploy_target_pids() { :; }
 DRIVER="$2"; TOKEN="$3"; MARKER="$4"
-python3() { command "$TEST_PYTHON" "$DRIVER" "$TOKEN" "$@" "$MARKER"; }
-""" + build)
+python3() {
+ case "$1" in
+  */build_token.py) command "$TEST_PYTHON" "$DRIVER" "$TOKEN" "$@" "$MARKER";;
+  *) command "$TEST_PYTHON" "$@";;
+ esac
+}
+""" + BUILD_LOCALLY + build)
             # Real default guard and real high-CPU classifier, only OS data mocked.
             defaults = root / "_defaults.sh"
             defaults.write_text((SCRIPTS / "_defaults.sh").read_text() + """
@@ -454,9 +461,12 @@ ps() {
             def wait_notice(child):
                 ready, _, _ = select.select([child.stderr], [], [], watchdog)
                 self.assertTrue(ready, "build token never reported a wait")
-                notice = child.stderr.readline()
-                self.assertIn("build token: waiting for", notice)
-                return notice
+                seen = []
+                for line in child.stderr:
+                    if "build token: waiting for" in line:
+                        return line
+                    seen.append(line)
+                self.fail("build token never reported a wait: " + "".join(seen))
 
             for profile in ("release", "dev"):
                 with self.subTest(profile=profile), token.open("a+") as holder:
@@ -472,12 +482,12 @@ ps() {
                         self.assertEqual(child.returncode, 0, out + err)
                         self.assertNotIn("command not found", err)
                         self.assertTrue(marker.exists())
-            for extra, reason in (({"TEST_IDLE": "29"}, "cpu-idle"),
+            for extra, reason in (({"TEST_FREE": "14", bt.WAIT_TIMEOUT_ENV: "1"}, "mem-free"),
                                   ({"TEST_PRESSURE": "4"}, "memory pressure"),
                                   ({"AFTER_BUILDER": "cargo"}, "concurrent build tool"),
                                   ({"AFTER_BUILDER": "rustc"}, "concurrent build tool"),
                                   ({"AFTER_BUILDER": "UnrealEditor"}, "concurrent build tool"),
-                                  ({"AFTER_FREE": "24"}, "mem-free"),
+                                  ({"AFTER_FREE": "14"}, "mem-free"),
                                   ({"AFTER_PRESSURE": "4"}, "memory pressure")):
                 with self.subTest(extra=extra), scenario("release", dict(env, **extra)) as (child, marker):
                     out, err = child.communicate(timeout=watchdog)
@@ -1039,7 +1049,7 @@ class DeployCleanupTokenTests(TokenTestCase):
         fcntl.flock(self.open_token(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # held by a running build
         env = {k: v for k, v in os.environ.items() if k not in (
             bt.HOLDER_ENV, "AGENTDESK_DEPLOY_BINARY", "AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP")}
-        proc = subprocess.run(["bash", "-c", f"set -euo pipefail\n{name}() {{{body}\n}}\n{name}"],
+        proc = subprocess.run(["bash", "-c", f"set -euo pipefail\n{BUILD_LOCALLY}{name}() {{{body}\n}}\n{name}"],
                               capture_output=True, text=True, timeout=30,
                               env={**env, "PATH": f"{cargo.parent}:{env['PATH']}", "REPO": str(self.tmp),
                                    "DEPLOY_BUILD_PROFILE": "release", bt.DIAG_FD_ENV: ""})

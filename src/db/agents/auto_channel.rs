@@ -50,11 +50,7 @@ pub(super) fn manual_channel_mode(state: &mut Value) {
     clear_auto_assignment(state);
 }
 
-async fn locked(
-    db: &mut PgConnection,
-    id: u64,
-    parent: u64,
-) -> Result<(Value, Value, Option<ProviderKind>)> {
+async fn locked(db: &mut PgConnection, id: u64, parent: u64) -> Result<(Value, Value, Value)> {
     async fn read(db: &mut PgConnection, id: u64) -> Result<Value> {
         let raw = Setting("channel_ai", &id.to_string())
             .lock_preference(db)
@@ -72,7 +68,7 @@ async fn locked(
     } else {
         state["auto_mode"].clone()
     };
-    Ok((state, mode, channel_provider(&inherited, "provider")))
+    Ok((state, mode, inherited))
 }
 
 async fn store(db: &mut PgConnection, id: u64, state: Value) -> Result<()> {
@@ -160,10 +156,27 @@ async fn external(db: &mut PgConnection, id: u64) -> Result<bool> {
     )
 }
 
+async fn only_routines_spoke(db: &mut PgConnection, id: u64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(bool_and(EXISTS(SELECT 1 FROM routine_runs r WHERE r.turn_id=t.turn_id)),FALSE)
+                AND NOT EXISTS(SELECT 1 FROM sessions
+                    WHERE COALESCE(NULLIF(thread_channel_id,''),channel_id)=$1 AND closed_at IS NULL
+                      AND status IN ('working','turn_active','awaiting_bg'))
+           FROM (SELECT turn_id,channel_id,COALESCE(started_at,created_at) AS at FROM turns
+                 UNION ALL
+                 SELECT turn_id,channel_id,COALESCE(started_at,created_at) FROM turns_archive) t
+           LEFT JOIN channel_session_clear_boundaries b ON b.channel_id=t.channel_id
+          WHERE t.channel_id=$1 AND t.at > COALESCE(b.cleared_at,TIMESTAMPTZ 'epoch')",
+    )
+    .bind(id.to_string())
+    .fetch_one(db)
+    .await?)
+}
+
 async fn auto_channel_started(db: &mut PgConnection, id: u64, state: &Value) -> Result<bool> {
     if !state["previous"].is_null()
         || external(db, id).await?
-        || open_channel_session(&mut *db, id, None).await?
+        || open_channel_session(&mut *db, id, None).await? && !only_routines_spoke(db, id).await?
     {
         return Ok(true);
     }
@@ -203,6 +216,7 @@ pub struct AutoPick {
     parent: u64,
     mode: Value,
     generation: i64,
+    pub current: ProviderKind,
     pub provider: ProviderKind,
     pub agent: String,
     pub fixed: bool,
@@ -238,17 +252,27 @@ pub async fn prepare_auto_channel(
     let Some((agent, owner)) = owner(&mut tx, parent).await? else {
         return Ok(Ready(Current));
     };
+    let configured = owner
+        .configured_provider_for_channel(|channel| channel == parent.to_string())
+        .filter(ProviderKind::is_supported);
     let fixed = fixed_channel_provider(&[owner], parent, initial);
-    let provider = fixed
+    let parent_provider = channel_provider(&inherited, "provider");
+    let current = fixed
         .clone()
         .or_else(|| channel_provider(&state, "provider"))
-        .or(inherited)
+        .or_else(|| parent_provider.clone())
         .unwrap_or_else(|| initial.clone());
+    let provider = fixed
+        .clone()
+        .or(parent_provider.filter(|_| !inherited["auto_mode"].is_string()))
+        .or(configured)
+        .unwrap_or_else(|| current.clone());
     Ok(Pick(AutoPick {
         id,
         parent,
         mode,
         generation: auto_clear_generation(&mut tx, id).await?,
+        current,
         provider,
         agent,
         fixed: fixed.is_some(),
@@ -292,7 +316,7 @@ impl AutoPick {
         if self.parent != self.id {
             state["parent"] = self.parent.into();
         }
-        choose_channel_ai(&mut state, &self.provider, &choice.provider);
+        choose_channel_ai(&mut state, &self.current, &choice.provider);
         state["model"] = choice.model.clone().into();
         state["effort"] = choice.effort.clone().into();
         state["auto_reason"] = choice.reason.clone().into();

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationPage, ConversationTurn } from "../../api/agentActivity";
@@ -9,12 +9,14 @@ import type { Agent, DispatchedSession } from "../../types";
 const mocks = vi.hoisted(() => ({
   page: vi.fn(),
   live: vi.fn(),
+  search: vi.fn(),
   sessions: { current: undefined as { live: DispatchedSession[] } | undefined },
 }));
 vi.mock("../../api/agentActivity", async (original) => ({
   ...(await original<object>()),
   getAgentConversation: mocks.page,
   getLiveConversation: mocks.live,
+  searchConversations: mocks.search,
 }));
 vi.mock("./useAgentDetailData", async (original) => ({
   ...(await original<object>()),
@@ -22,7 +24,7 @@ vi.mock("./useAgentDetailData", async (original) => ({
 }));
 
 import AgentConversation from "./AgentConversation";
-import { withNewest, workingSessions } from "./agentConversationModel";
+import { withNewest, workingSessions, type ConversationSpot } from "./agentConversationModel";
 
 const ko = (text: string) => text;
 const agent = { id: "ada", name: "Ada", name_ko: "아다" } as Agent;
@@ -46,8 +48,12 @@ let client: QueryClient;
 let container: HTMLDivElement;
 let intersect: Array<() => void>;
 
-const render = () => act(async () => {
-  root.render(<QueryClientProvider client={client}><AgentConversation agent={agent} sessions={mocks.sessions.current?.live ?? null} locale="ko" isKo tr={ko} /></QueryClientProvider>);
+function Conversation({ isKo }: { isKo: boolean }) {
+  const [spot, setSpot] = useState<ConversationSpot | null>(null);
+  return <AgentConversation agent={agent} sessions={mocks.sessions.current?.live ?? null} spot={spot} onSpot={setSpot} locale={isKo ? "ko" : "en"} isKo={isKo} tr={isKo ? ko : (_, en) => en} />;
+}
+const render = (isKo = true) => act(async () => {
+  root.render(<QueryClientProvider client={client}><Conversation isKo={isKo} /></QueryClientProvider>);
 });
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const requests = () => container.querySelectorAll("[data-turn]").length;
@@ -92,6 +98,69 @@ const reachTop = () => act(async () => { intersect.forEach((run) => run()); awai
 const asked = () => mocks.page.mock.calls.map(([, query]) => query);
 
 describe("AgentConversation", () => {
+  it("drops late results, tells unfinished from empty, and opens the found turn in place", async () => {
+    const hit = (word: string) => ({
+      agent_id: "ada", agent_name: "Ada", channel_id: null, turn_id: "t3", created_at: new Date(NOON).toISOString(),
+      sentence: `내일 ${word}했어요`, match_start: 3, match_length: 2, open_before: "at-3", discord_url: "https://discord.com/channels/1/2/3",
+    });
+    let recover: (page: unknown) => void = () => {};
+    mocks.search.mockRejectedValueOnce(new Error("offline")).mockImplementationOnce(() => new Promise((resolve) => { recover = resolve; }));
+    let answerLate: (page: unknown) => void = () => {};
+    mocks.search.mockImplementation(({ word, before }: { word: string; before: string | null }) => {
+      if (word === "약속") return new Promise((resolve) => { answerLate = resolve; });
+      const searched_to = "2026-12-01T00:00:00Z";
+      return Promise.resolve(before ? { results: [hit("예약")], next_before: null, searched_to } : { results: [], next_before: "next", searched_to });
+    });
+    mocks.page.mockImplementation((_agent: string, { before }: { before: string | null }) =>
+      Promise.resolve(before === "at-3" ? page(span(3, 1)) : page(span(9, 5))));
+    await render();
+    await settle();
+    const field = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type("예");
+    await settle(300);
+    expect(mocks.search).not.toHaveBeenCalled();
+    await type("실패");
+    await settle(300);
+    await settle();
+    expect(container.textContent).toContain("대화를 찾지 못했어요");
+    await act(async () => button(/다시 시도/)!.click());
+    await settle();
+    expect(container.textContent).not.toContain("대화를 찾지 못했어요");
+    expect(container.querySelector('[aria-label="대화를 찾는 중이에요."]')).not.toBeNull();
+    await act(async () => recover({ results: [], next_before: null, searched_to: "2026-12-01T00:00:00Z" }));
+    await type("약속");
+    await settle(300);
+    await type("예약");
+    await settle(300);
+    await act(async () => answerLate({ results: [hit("약속")], next_before: null, searched_to: "2026-12-01T00:00:00Z" }));
+    await settle();
+    expect(container.textContent).not.toContain("약속했어요");
+    expect(container.textContent).not.toContain("맞는 낱말이 없어요");
+    await act(async () => button(/더 찾기/)!.click());
+    await settle();
+    expect(container.querySelector('a[href="https://discord.com/channels/1/2/3"]')).not.toBeNull();
+    await act(async () => button(/예약했어요/)!.click());
+    await settle();
+    expect(order()).toEqual([1, 2, 3]);
+    await act(async () => button(/최신으로/)!.click());
+    await settle();
+    expect(order().at(-1)).toBe(9);
+
+    mocks.search.mockRejectedValueOnce(new Error("offline"));
+    await type("실패");
+    await settle(300);
+    await settle();
+    expect(container.textContent).toContain("대화를 찾지 못했어요");
+    const tries = mocks.search.mock.calls.length;
+    await act(async () => button(/다시 시도/)!.click());
+    await settle();
+    expect(mocks.search.mock.calls.slice(tries).map(([asked]) => [asked.word, asked.before])).toEqual([["실패", null]]);
+  });
+
   it("opens with ten turns, then adds five older turns at a time until the start", async () => {
     mocks.page.mockResolvedValueOnce(page(span(23, 14), "c1")).mockResolvedValueOnce(page(span(13, 9), "c2")).mockResolvedValueOnce(page(span(8, 7)));
     await render();
@@ -108,6 +177,60 @@ describe("AgentConversation", () => {
     expect(order()).toEqual(Array.from({ length: 17 }, (_, index) => index + 7));
     expect(container.textContent).toContain("여기가 처음이에요");
     expect(intersect).toHaveLength(0);
+  });
+
+  it.each(["claude", "codex", "antigravity"])("keeps a person's %s turn and an unmarked one as bubbles, and folds the rest into a line that opens", async (provider) => {
+    const asked = (id: number, over: Partial<ConversationTurn> = {}) => turn(id, { provider, user_message: `지시문 ${id}`, ...over });
+    const turns = [
+      asked(1, { origin: "human" }),
+      asked(2),
+      asked(3, { origin: "routine", routine_name: "아침 점검" }),
+      asked(4, { origin: "routine" }),
+      asked(5, { origin: "agent", channel_id: THREAD.channel_id }),
+      asked(6, { origin: "decision" }),
+    ];
+    mocks.page.mockResolvedValue(page([...turns].reverse()));
+    await render();
+    await settle();
+    const row = (id: number) => container.querySelector<HTMLElement>(`[data-turn="t${id}"]`)!;
+    for (const id of [1, 2]) {
+      expect(row(id).textContent).toContain(`지시문 ${id}`);
+      expect(row(id).querySelector("button")).toBeNull();
+    }
+    const labels = { 3: "예약 · 아침 점검", 4: "예약", 5: "다른 에이전트", 6: "결정 답" };
+    for (const [key, label] of Object.entries(labels)) {
+      const id = Number(key);
+      const line = row(id).querySelector("button")!;
+      expect(line.querySelector("span")!.textContent).toBe(label);
+      expect(line.type).toBe("button");
+      expect(line.tabIndex).toBe(0);
+      expect(line.getAttribute("aria-expanded")).toBe("false");
+      expect(row(id).textContent).not.toContain(`지시문 ${id}`);
+      await act(async () => { line.click(); });
+      expect(line.getAttribute("aria-expanded")).toBe("true");
+      expect(container.querySelector(`[id="${line.getAttribute("aria-controls")}"]`)!.textContent).toContain(`지시문 ${id}`);
+      await act(async () => { line.click(); });
+      expect(row(id).textContent).not.toContain(`지시문 ${id}`);
+    }
+  });
+
+  it("names where a turn started in English and keeps an opened line open once the turn is saved", async () => {
+    const routine = turn(13, { user_message: "check the disks", origin: "routine", routine_name: "Morning check" });
+    mocks.page.mockResolvedValueOnce(page([])).mockResolvedValue(page([routine, turn(12, { origin: "agent" }), turn(11, { origin: "decision" })]));
+    mocks.live.mockResolvedValueOnce({
+      sources: { session_node: { status: "ok" } },
+      turns: [{ ...routine, id: 0, status: "running", revision: 3, partial: false }],
+    });
+    await render(false);
+    await settle();
+    await act(async () => { button(/^Scheduled · Morning check/)!.click(); });
+    expect(log().textContent).toContain("check the disks");
+    await notifyTurn();
+    await settle();
+    expect(order()).toEqual([11, 12, 13]);
+    expect(log().textContent).toContain("check the disks");
+    expect(button(/^Another agent/)).toBeTruthy();
+    expect(button(/^Decision answer/)).toBeTruthy();
   });
 
   it("keeps the turn being read in place when older turns arrive above it", async () => {
@@ -229,6 +352,15 @@ describe("following the agent's sessions", () => {
     await notifyTurn();
     await settle(1);
     expect(order().at(-1)).toBe(13);
+  });
+
+  it("counts one tool without a plural in English (#13079)", async () => {
+    const used = (id: number, tools: number) => turn(id, { event_summary: { tools, errors: 0, thinking: 0 } });
+    mocks.page.mockResolvedValue(page([used(2, 2), used(1, 1)]));
+    await render(false);
+    await settle();
+    expect(button(/^1 tool ·/)).toBeTruthy();
+    expect(button(/^2 tools ·/)).toBeTruthy();
   });
 
   it("appends tool deltas, replaces snapshots and swaps in the saved answer by turn id", async () => {

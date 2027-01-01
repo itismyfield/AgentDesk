@@ -15,6 +15,7 @@ pub struct ExecutionContext {
     pub user_msg_id: u64,
     pub source_message_ids: Vec<u64>,
     pub input_origin_ids: Vec<String>,
+    pub person_wrote: bool,
     pub agy_imessage_source_sha256: Option<String>,
     pub intake_outbox_id: Option<i64>,
     pub user_text: String,
@@ -49,6 +50,7 @@ impl ExecutionContext {
             user_msg_id,
             source_message_ids: Vec::new(),
             input_origin_ids: Vec::new(),
+            person_wrote: false,
             agy_imessage_source_sha256: None,
             intake_outbox_id: None,
             user_text,
@@ -64,6 +66,11 @@ impl ExecutionContext {
         }
     }
 
+    pub fn receive(&mut self, origins: impl IntoIterator<Item = String>, person_wrote: bool) {
+        self.input_origin_ids = origins.into_iter().collect();
+        self.person_wrote = person_wrote;
+    }
+
     pub fn stored(&self) -> serde_json::Value {
         serde_json::json!({
             "session_key": self.session_key,
@@ -77,6 +84,7 @@ impl ExecutionContext {
             "started_at": self.started_at,
             "user_text": self.user_text,
             "input_origin_ids": self.input_origin_ids,
+            "person_wrote": self.person_wrote,
             "tmux_session_name": self.tmux_session_name,
             "request_owner_user_id": self.request_owner_user_id
         })
@@ -131,6 +139,7 @@ impl ExecutionContext {
         turn.followup_reply_context = field(stored, "followup_reply_context")?;
         turn.started_at = field(stored, "started_at")?;
         turn.input_origin_ids = field(stored, "input_origin_ids")?;
+        turn.person_wrote = stored["person_wrote"] == true;
         turn.tmux_session_name = field(stored, "tmux_session_name")?;
         Ok(turn)
     }

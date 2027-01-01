@@ -177,6 +177,9 @@ pub async fn rate_limits(
 
     let mut body = response_value(analytics_service::rate_limits_pg(pool, now).await);
     body["work_line"] = response_value(crate::services::provider_usage::policy::work_line());
+    body["auto_first_company"] = response_value(
+        crate::services::chat::models::auto_first_companies().collect::<HashMap<_, _>>(),
+    );
     if let Some(channel) = params.get("channel_id").and_then(|id| id.parse().ok())
         && let Some((provider, profiles)) =
             crate::services::chat::org_schema::channel_launch_profiles(channel)

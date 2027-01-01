@@ -225,6 +225,7 @@ fn install_runner_config(path: &Path, cfg: &mut Config, hub: &JoinSettings) -> R
         "projects": {"resources": cfg.projects.resources},
         "agy_acp": cfg.agy_acp,
         "cluster": cfg.cluster,
+        "session_hosts": cfg.session_hosts,
     });
     let text = serde_yaml::to_string(&document)
         .map_err(|_| "could not render the runner configuration")?;

@@ -8,6 +8,7 @@ import { useIsMobile } from "../common/overlay/useBreakpoint";
 import type { HomeAgentState, HomeTurn } from "../home/homeModel";
 import type { Translator } from "./types";
 import type { AttentionReason } from "./agentsAttention";
+import type { ConversationSpot } from "./agentConversationModel";
 import { AgentOverlay, AgentOverlayClose } from "./AgentOverlay";
 import { AgentInfoCardContent } from "./AgentInfoCardContent";
 import { SectionLoading } from "./AgentInfoCardSections";
@@ -30,10 +31,13 @@ interface AgentInfoCardProps {
   shared?: AgentDetailShared;
   reasons?: AttentionReason[];
   turns?: Map<string, HomeTurn>;
+  spot?: ConversationSpot | null;
+  onSpotLeft?: () => void;
 }
 
-export function AgentDetailBody({ view = "info", shared: pageShared, ...props }: Omit<AgentInfoCardProps, "onClose" | "backLabel"> & {
+export function AgentDetailBody({ view = "info", shared: pageShared, onSpot = () => {}, ...props }: Omit<AgentInfoCardProps, "onClose" | "backLabel" | "onSpotLeft"> & {
   view?: DetailView;
+  onSpot?: (spot: ConversationSpot | null) => void;
   titleId?: string;
 }) {
   const { agent, locale, isKo, tr } = props;
@@ -42,20 +46,33 @@ export function AgentDetailBody({ view = "info", shared: pageShared, ...props }:
   const { sessions, retrySessions } = useAgentSessions(agent.id, shared.bindings);
   return view === "chat" ? (
     <Suspense fallback={<div className="px-4 py-5 sm:px-5"><SectionLoading label={tr("대화를 불러오는 중이에요.", "Loading the conversation…")} /></div>}>
-      <AgentConversation agent={agent} sessions={sessions?.live ?? null} locale={locale} isKo={isKo} tr={tr} />
+      <AgentConversation agent={agent} sessions={sessions?.live ?? null} spot={props.spot ?? null} onSpot={onSpot} locale={locale} isKo={isKo} tr={tr} />
     </Suspense>
   ) : (
     <AgentInfoCardContent {...props} shared={shared} sessions={sessions} retrySessions={retrySessions} />
   );
 }
 
-export default function AgentInfoCard({ onClose, backLabel, ...props }: AgentInfoCardProps) {
+export default function AgentInfoCard({ onClose, backLabel, spot: arriving = null, onSpotLeft, ...props }: AgentInfoCardProps) {
   const { agent, locale, tr } = props;
   const isMobile = useIsMobile();
   const titleId = useId();
   const primaryName = localeName(locale, agent);
   const detailLabel = tr("에이전트 상세", "Agent details");
-  const [view, setView] = useState<DetailView>("info");
+  const [view, setView] = useState<DetailView>(arriving ? "chat" : "info");
+  const [opened, setOpened] = useState({ agentId: agent.id, spot: arriving });
+  const [seenVisit, setSeenVisit] = useState(arriving?.visit);
+  if (arriving?.visit !== seenVisit) {
+    setSeenVisit(arriving?.visit);
+    if (arriving) {
+      setView("chat");
+      setOpened({ agentId: agent.id, spot: arriving });
+    }
+  }
+  const changeSpot = (spot: ConversationSpot | null) => {
+    setOpened({ agentId: agent.id, spot });
+    onSpotLeft?.();
+  };
   const views = (
     <SegmentedControl<DetailView>
       variant="tray"
@@ -93,7 +110,7 @@ export default function AgentInfoCard({ onClose, backLabel, ...props }: AgentInf
         )
       }
     >
-      <AgentDetailBody key={agent.id} {...props} view={view} titleId={titleId} />
+      <AgentDetailBody key={agent.id} {...props} spot={opened.agentId === agent.id ? opened.spot : null} onSpot={changeSpot} view={view} titleId={titleId} />
     </AgentOverlay>
   );
 }

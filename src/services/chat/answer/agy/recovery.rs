@@ -23,7 +23,10 @@ use crate::services::provider::CancelToken;
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::StoreError;
-use crate::services::tui_o::store::agy_delivery::{Card, Journal, TurnKey, survey, survey_for};
+use crate::services::tui_o::store::agy_delivery::{
+    Card, Journal, TurnKey, active, active_for, archived_for_execution, known_inputs,
+    migrate_completed,
+};
 use crate::services::tui_o::writer::DeliveryLease;
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -52,15 +55,18 @@ pub fn record_custody_scan(root: &Path, channels: impl IntoIterator<Item = u64>)
 }
 
 fn scan_channels(root: &Path, channels: impl IntoIterator<Item = u64>) -> Result<(), StoreError> {
+    let migrated = channels
+        .into_iter()
+        .try_for_each(|channel| migrate_completed(root, channel));
     let mut scanned = CUSTODY_SCANNED
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    scanned.remove(root);
-    for channel in channels {
-        survey(root, channel)?;
+    if migrated.is_ok() {
+        scanned.insert(root.to_owned());
+    } else {
+        scanned.remove(root);
     }
-    scanned.insert(root.to_owned());
-    Ok(())
+    migrated
 }
 
 pub fn idle_scan_complete(root: &Path) -> bool {
@@ -71,12 +77,13 @@ pub fn idle_scan_complete(root: &Path) -> bool {
 }
 
 pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
-    execution_complete(root, channel, execution, false, || false)
+    let agy = crate::services::agy_acp::dialect::Dialect::Agy.id();
+    execution_complete(root, (channel, agy), execution, false, || false)
 }
 
 pub(super) fn execution_complete(
     root: &Path,
-    channel: u64,
+    (channel, provider): (u64, &str),
     execution: Uuid,
     setup_only: bool,
     unadmitted: impl FnOnce() -> bool,
@@ -84,7 +91,7 @@ pub(super) fn execution_complete(
     if !idle_scan_complete(root) || execution.is_nil() {
         return false;
     }
-    let Ok(states) = survey(root, channel) else {
+    let Ok(states) = active_for(root, channel, provider) else {
         return false;
     };
     let mut found = false;
@@ -103,7 +110,11 @@ pub(super) fn execution_complete(
             found = true;
         }
     }
-    found || unadmitted()
+    match archived_for_execution(root, channel, execution) {
+        Ok(Some(worked)) => !setup_only || !worked,
+        Ok(None) => found || unadmitted(),
+        Err(_) => false,
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -167,8 +178,8 @@ pub(super) async fn recover(
     };
     let mut settled = true;
     let states = match port.channel_store() {
-        Some((_, provider)) => survey_for(root, channel, provider)?,
-        None => survey(root, channel)?
+        Some((_, provider)) => active_for(root, channel, provider)?,
+        None => active(root, channel)?
             .into_iter()
             .filter(|state| {
                 state
@@ -250,6 +261,7 @@ pub(super) async fn recover(
                     changes: activity.changes(),
                     translations: &mut translations,
                     steps,
+                    tool: Default::default(),
                 };
                 let authority = (gate, epoch);
                 let notices = screen.map(|screen| (screen, activity.screen_notices()));
@@ -527,6 +539,7 @@ struct ResumedTurn<'a> {
     changes: CardChanges,
     translations: &'a mut Translations,
     steps: tokio::sync::mpsc::UnboundedSender<ResumedStep>,
+    tool: super::live::ToolNotice,
 }
 
 impl ResumedTurn<'_> {
@@ -562,6 +575,18 @@ impl RecordedObserver for ResumedTurn<'_> {
         Ok(())
     }
 
+    async fn moved(&mut self) {
+        let Some(pool) = self.pool else {
+            return;
+        };
+        let channel = self.channel.to_string();
+        let moved =
+            crate::db::dispatched_sessions::session_moved_pg(pool, &channel, chrono::Utc::now());
+        if let Err(error) = moved.await {
+            tracing::warn!(channel = self.channel, %error, "agy recorded progress unavailable");
+        }
+    }
+
     async fn discard(&mut self, _: &str) -> Result<(), String> {
         Err("agy resumed turn keeps its recorded selector".into())
     }
@@ -594,6 +619,7 @@ impl RecordedObserver for ResumedTurn<'_> {
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
         if let Some(pool) = self.pool {
             super::live::delegation_progress(pool, self.inputs, prompt).await;
+            self.tool.announce(pool, prompt).await;
         }
         if let Some((_, cards)) = &mut self.screen {
             self.changes
@@ -686,7 +712,7 @@ pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreErr
 }
 
 pub fn unfinished_all(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreError> {
-    unfinished_from(survey(root, channel)?)
+    unfinished_from(active(root, channel)?)
 }
 pub fn pending_for(
     root: &Path,
@@ -694,7 +720,7 @@ pub fn pending_for(
     provider: &str,
     all: bool,
 ) -> Result<Vec<Unfinished>, StoreError> {
-    let mut turns = unfinished_from(survey_for(root, channel, provider)?)?;
+    let mut turns = unfinished_from(active_for(root, channel, provider)?)?;
     if !all {
         turns.retain(|t| !t.lease.key.is_autonomous(t.execution))
     }
@@ -728,7 +754,7 @@ pub fn settled_input(
     channel: u64,
     id: std::num::NonZeroU64,
 ) -> Result<Option<SettledInput>, StoreError> {
-    Ok(survey(root, channel)?
+    Ok(known_inputs(root, channel, id)?
         .iter()
         .find(|state| state.lease().key.id == id && state.is_terminal() && !state.unsent_failure())
         .map(|state| {
@@ -741,7 +767,7 @@ pub fn settled_input(
 }
 
 pub fn has_clear_work(root: &Path, channel: u64, provider: &str) -> Result<bool, StoreError> {
-    Ok(survey_for(root, channel, provider)?
+    Ok(active_for(root, channel, provider)?
         .iter()
         .any(|state| state.live.is_some() && (!state.is_terminal() || state.cleared())))
 }
@@ -751,7 +777,7 @@ pub(super) fn cleared_turns(
     channel: u64,
     provider: &str,
 ) -> Result<Vec<(TurnLease, Uuid)>, StoreError> {
-    Ok(survey_for(root, channel, provider)?
+    Ok(active_for(root, channel, provider)?
         .into_iter()
         .filter(|state| state.cleared())
         .filter_map(|state| Some((state.lease(), state.live.as_ref()?.execution_nonce)))
@@ -813,7 +839,7 @@ pub async fn wait_for_channel_writers(
         let root = root.clone();
         let provider = provider.to_string();
         let busy = tokio::task::spawn_blocking(move || {
-            for state in survey_for(&root, channel, &provider)? {
+            for state in active_for(&root, channel, &provider)? {
                 if state.live.is_some()
                     && crate::services::tui_o::store::agy_delivery::writer_busy(
                         &root,
@@ -869,7 +895,7 @@ pub(super) fn seal_unbound(
     (lease, execution): (TurnLease, Uuid),
     waiting: bool,
 ) -> Result<(), StoreError> {
-    let states = survey(root, lease.key.destination.get())?;
+    let states = active(root, lease.key.destination.get())?;
     let Some(live) = states
         .iter()
         .find(|state| state.lease() == lease)
@@ -893,7 +919,7 @@ pub(super) fn seal_interrupted(
     epoch: u64,
     turn: &Unfinished,
 ) -> Result<bool, StoreError> {
-    let states = survey(root, turn.lease.key.destination.get())?;
+    let states = active(root, turn.lease.key.destination.get())?;
     let state = states.iter().find(|state| state.lease() == turn.lease);
     let live = state.and_then(|state| state.live.as_ref());
     let origin = live.and_then(|live| live.origin.as_ref());
@@ -908,7 +934,7 @@ pub(super) fn sealed_plans(
     channel: u64,
     provider: &str,
 ) -> Result<Vec<Plan>, StoreError> {
-    survey_for(root, channel, provider)?
+    active_for(root, channel, provider)?
         .into_iter()
         .filter(|state| state.live.is_some() && state.sealed() && (!state.is_terminal()))
         .map(|state| Plan::restore(&state))

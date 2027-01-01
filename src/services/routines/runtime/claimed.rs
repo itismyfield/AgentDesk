@@ -12,8 +12,17 @@ pub async fn execute_claimed_script_run(
 ) -> Result<Option<RoutineRunOutcome>> {
     let spec = store.run_spec(&claimed.run_id).await?;
     let (has_runner, wake, has_deadline) = RoutineStore::run_script_flags(&spec, &claimed);
-    if spec["one_shot"] == true
-        && let Some(outcome) = store.recover_once(&claimed, bot_http).await?
+    let once = spec["one_shot"] == true;
+    let seq = match crate::services::routines::execution_mode::next_sequence(
+        &claimed.script_ref,
+        once,
+        claimed.checkpoint.as_ref(),
+    ) {
+        Ok(seq) => seq,
+        Err(error) => return fail_tick(store, claimed, error, pause_on_terminal_failure).await,
+    };
+    if (once || seq.is_some())
+        && let Some(outcome) = store.recover_input(&claimed, bot_http, seq).await?
     {
         return Ok(Some(outcome));
     }
@@ -50,6 +59,8 @@ pub async fn execute_claimed_script_run(
             &claimed.script_ref,
             &claimed.name,
             state,
+            claimed.checkpoint.as_ref(),
+            seq,
         )
         .await;
         return finish_tick(claimed, action, None).await;
@@ -312,22 +323,45 @@ impl RoutineStore {
         crate::services::routines::discord_port::forward_receipt(self.pool(), owner, &path).await
     }
 
-    pub(in crate::services::routines) async fn recover_once(
+    pub(in crate::services::routines) async fn recover_input(
         &self,
         claimed: &ClaimedRoutineRun,
         bot: Option<&dyn RoutineBotHttpPort>,
+        seq: Option<u64>,
     ) -> Result<Option<RoutineRunOutcome>> {
-        let prior = self.interrupted_input(claimed).await?;
-        let Some((run, owner)) = prior else {
+        let origin = super::super::store::routine_input_origin(
+            &claimed.routine_id,
+            &claimed.run_id,
+            seq.is_none(),
+            seq,
+        );
+        let Some((run, mut location)) = self.interrupted_input(claimed, &origin).await? else {
             return Ok(None);
         };
-        let receipt = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            self.previous_receipt(&run, &owner, bot),
-        )
+        let receipt = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let owner = location["node"]
+                .as_str()
+                .ok_or_else(|| anyhow!("missing watch node"))?;
+            if seq.is_some() {
+                crate::db::postgres::PooledAdvisoryLock::acquire(
+                    self.pool(),
+                    super::super::store::INPUT_LOCK,
+                    &origin,
+                )
+                .await?
+                .unlock()
+                .await?;
+            }
+            self.previous_receipt(&run, owner, bot).await
+        })
         .await;
         let (action, status, result) = match receipt {
-            Ok(Ok(false)) => return Ok(None),
+            Ok(Ok(false)) => {
+                if seq.is_some() {
+                    self.confirmed_input_absent(&run).await?;
+                }
+                return Ok(None);
+            }
             Ok(Ok(true)) => {
                 let result = json!({"reason":"input_enqueued","recovered_run":run});
                 if !self.claim_agent_input(&claimed.run_id).await? {
@@ -335,8 +369,23 @@ impl RoutineStore {
                     anyhow::ensure!(rejected.is_some(), "lost recovery claim");
                     return Ok(rejected);
                 }
+                let ai = location
+                    .as_object_mut()
+                    .and_then(|location| location.remove("ai"));
+                if let Some(ai) = ai {
+                    self.pin_run_ai(&claimed.run_id, &serde_json::from_value(ai)?)
+                        .await?;
+                }
+                let next = location.get("watch_checkpoint").cloned();
+                if let Some(seq) = seq {
+                    anyhow::ensure!(
+                        next.as_ref().and_then(|v| v["seq"].as_u64()) == Some(seq),
+                        "invalid interrupted watch checkpoint"
+                    );
+                    self.pin_input(claimed, location).await?;
+                }
                 let closed = self
-                    .complete_agent_input(&claimed.run_id, result.clone(), None, None)
+                    .complete_agent_input(&claimed.run_id, result.clone(), next, None)
                     .await?;
                 anyhow::ensure!(closed == CloseOutcome::Closed, "lost recovery claim");
                 ("agent", "succeeded", result)

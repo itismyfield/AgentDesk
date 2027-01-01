@@ -152,6 +152,7 @@ pub trait Transport {
         std::future::ready(None)
     }
     fn recorded_answer(&self, _channel: u64, _start_ms: i64, _posted: Option<PostedAnswer>) {}
+    fn recorded_turn_posted(&self, _channel: u64, _refusal: Option<&str>) {}
 
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
         None
@@ -184,8 +185,21 @@ pub struct TranscriptMetadata<'a> {
 
 impl<'a> TranscriptMetadata<'a> {
     pub(super) fn recorded(recorded: &'a Recorded) -> Self {
+        Self {
+            model: recorded.model.as_deref(),
+            final_start: recorded.final_start,
+            permission_timeout: recorded.permission_timeout,
+            answer: None,
+            events: Self::tool_events(&recorded.tool_spans, &recorded.thoughts),
+        }
+    }
+
+    pub(super) fn tool_events(
+        spans: &[crate::services::agy_acp::protocol::RecordedToolSpan],
+        thoughts: &[usize],
+    ) -> Vec<SessionTranscriptEvent> {
         let mut events = Vec::new();
-        for (i, span) in recorded.tool_spans.iter().enumerate() {
+        for (i, span) in spans.iter().enumerate() {
             let ordinal = span.ordinal.unwrap_or(i);
             let event = SessionTranscriptEvent {
                 tool_name: Some(span.tool_name.clone()),
@@ -221,20 +235,14 @@ impl<'a> TranscriptMetadata<'a> {
             events.push(((ordinal, u64::MAX), call));
             events.extend(result);
         }
-        events.extend(recorded.thoughts.iter().map(|&ordinal| {
+        events.extend(thoughts.iter().map(|&ordinal| {
             (
                 (ordinal, u64::MAX),
                 SessionTranscriptEvent::redacted_thinking(),
             )
         }));
         events.sort_by_key(|(position, _)| *position);
-        Self {
-            model: recorded.model.as_deref(),
-            final_start: recorded.final_start,
-            permission_timeout: recorded.permission_timeout,
-            answer: None,
-            events: events.into_iter().map(|(_, event)| event).collect(),
-        }
+        events.into_iter().map(|(_, event)| event).collect()
     }
 
     pub fn events(
@@ -611,7 +619,52 @@ impl<'a> Replay<'a> {
             }
         })?;
         clear_post_alarm(port, self.lease.key, Some(serial));
+        if footer {
+            self.note_turn_posted(port);
+        }
         Ok(result)
+    }
+
+    fn note_turn_posted(&self, port: &impl Transport) {
+        use crate::db::turns::TerminalOutcome;
+        use crate::domain::provider_error::FailureCause;
+        use crate::services::agy_acp::dialect::Dialect;
+        use crate::services::turn_summary_line::{FAILED_MARK, failure_notice};
+
+        let state = self.journal.state();
+        let plan = self.plan;
+        let Some(live) = state.live.as_ref() else {
+            return;
+        };
+        if plan.last_seq == 0 {
+            return;
+        }
+        let channel = plan.key.destination.get();
+        if plan.outcome() == TerminalOutcome::Completed {
+            port.recorded_turn_posted(channel, None);
+            return;
+        }
+        let provider = crate::services::tui_o::store::agy_delivery::recorded_provider(
+            plan.stamp()
+                .recorded
+                .output_origin
+                .as_ref()
+                .or(live.origin.as_ref()),
+            live.transcript.as_ref(),
+        );
+        let refusal = failure_notice(FailureCause::Safety, None);
+        let mut footer = plan.footer.payload.lines();
+        if plan.outcome() == TerminalOutcome::Failed
+            && Dialect::named(provider).is_some_and(Dialect::reports_classifier_refusal)
+            && !state.autonomous()
+            && plan.key.discord_message().is_some()
+            && footer.next() == Some(FAILED_MARK)
+            && footer.find(|line| !line.starts_with("-# ")) == Some(refusal.as_str())
+        {
+            let key = plan.key;
+            let refusal_key = format!("recorded:{}:{}:{}", key.destination, key.id, key.nonce);
+            port.recorded_turn_posted(channel, Some(&refusal_key));
+        }
     }
 
     async fn project(
@@ -632,11 +685,18 @@ impl<'a> Replay<'a> {
 }
 
 pub(super) fn commit(
-    (gate, epoch): (&OwnershipGate, u64),
+    authority: (&OwnershipGate, u64),
     journal: &mut Journal<'_>,
     update: impl FnOnce(&mut State),
 ) -> Result<Progress, Error> {
-    gate.admit(|current| (current == epoch).then(|| journal.commit(update)))
+    admitted(authority, || journal.commit(update))
+}
+
+pub(super) fn admitted(
+    (gate, epoch): (&OwnershipGate, u64),
+    write: impl FnOnce() -> Result<(), StoreError>,
+) -> Result<Progress, Error> {
+    gate.admit(|current| (current == epoch).then(write))
         .flatten()
         .ok_or(Error::Authority)??;
     Ok(Progress::More)

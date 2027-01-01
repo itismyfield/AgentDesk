@@ -1,7 +1,7 @@
 import { ExternalLink } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { isMissing, type Project, type ProjectItem } from "../../api/projects";
+import { isMissing, type Project, type ProjectItem, type TaskState } from "../../api/projects";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { formatDurationMs } from "../../lib/formatDuration";
@@ -14,7 +14,7 @@ import { decisionPath } from "../decisions/decisionModel";
 import { ItemProgress } from "./ProjectBoard";
 import { ProjectRunEvidence, stageThread, Thread } from "./ProjectRunEvidence";
 import { useProjectItem } from "./projectQueries";
-import { itemNumber, itemState, nextStep, leadLine, personWait, projectPath, readableBody, stageState, type Tr } from "./projectView";
+import { itemNumber, itemState, nextStep, leadLine, pendingText, personWait, projectPath, readableBody, stageName, stageState, type Tr } from "./projectView";
 
 const FACTS = "m-0 grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 text-[13px] leading-5";
 const LINK = "text-[var(--accent-fg)] hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center";
@@ -53,13 +53,28 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
   const lead = detail && leadLine(detail.body, detail.title);
   const over = item.status === "done" || item.status === "cancelled";
   const stages = detail?.stages.filter((stage) => !over || stage.started) ?? [];
-  const stageName = (id: string) => project.board?.find((known) => known.id === id)?.name ?? id;
+  const nameOf = (id: string) => stageName(project.board, id, tr);
   const threads = over ? [] : stages.flatMap((stage) => {
     const thread = stageThread(stage);
     return thread && (stage.state === "started" || stage.state === "consumed") ? [{ stage, thread }] : [];
   });
   const passed = stages.filter(({ state }) => state === "passed" || state === "skipped").length;
-  const needs = project.controls?.tasks.filter((task) => detail?.depends_on.includes(task.id) && task.status !== "done") ?? [];
+  const tasks = project.controls?.tasks ?? [];
+  const children = detail?.children.map((child) => {
+    const { status, phases } = tasks.find((task) => task.id === child.id) ?? {
+      status: child.status,
+      phases: [{ stage: nameOf(child.board_stage), kind: child.status === "needs_decision" ? "asking" : child.status, round: 1 }],
+    };
+    return { ...child, status, phases };
+  }) ?? [];
+  const counted = children.filter((child) => child.status !== "cancelled");
+  const finished = counted.filter((child) => child.status === "done").length;
+  const needs = tasks.filter((task) => detail?.depends_on.includes(task.id) && task.status !== "done" && !children.some((child) => child.id === task.id));
+  const taskLink = (task: Pick<TaskState, "id" | "title" | "status" | "phases">, number?: number | null) => (
+    <Link key={task.id} to={projectPath(project.id, task.id)} className={LINK}>
+      {[[number && `#${number}`, plainLine(task.title)].filter(Boolean).join(" "), itemState(task, tr).text].join(" · ")}
+    </Link>
+  );
   const body = detail && readableBody(detail.body);
   const fold = (key: string) => ({ foldable: true, open: Boolean(open[key]), onToggle: () => setOpen((shown) => ({ ...shown, [key]: !shown[key] })) });
   return (
@@ -74,7 +89,7 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
           <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1">
             <ItemProgress item={item} today={today} tr={tr} isKo={language === "ko"} />
             {threads.map(({ stage, thread }) => (
-              <Thread key={thread} id={thread} tr={tr} name={threads.length > 1 ? [stageName(stage.id), stage.key].filter(Boolean).join(" · ") : undefined} />
+              <Thread key={thread} id={thread} tr={tr} name={threads.length > 1 ? [nameOf(stage.id), stage.key].filter(Boolean).join(" · ") : undefined} />
             ))}
           </div>
         </Fact>
@@ -82,19 +97,21 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
           {next}{decision ? <> · <Link to={decisionPath(decision)} className={LINK}>{tr("결정 열기", "Open the decision")}</Link></> : null}
         </Fact>
         {waiting || item.pending ? (
-          <Fact label={decision ? tr("물음", "Question") : tr("이유", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(waiting?.text ?? item.pending!.text)}</Fact>
+          <Fact label={decision ? tr("물음", "Question") : tr("이유", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(waiting?.text ?? pendingText(item.pending!, tr))}</Fact>
         ) : null}
       </dl>
       <dl className={FACTS}>
         {agent ? <Fact label={tr("담당", "Assignee")}><span className="inline-flex min-w-0 items-center gap-2"><AgentPersona agent={agent} size={20} />{localeName(language, agent)}</span></Fact> : null}
         {needs.length ? (
           <Fact label={tr("앞선 일감", "Waits for")}>
+            <span className="grid gap-1">{needs.map((task) => taskLink(task, task.number))}</span>
+          </Fact>
+        ) : null}
+        {children.length ? (
+          <Fact label={tr("나눈 일감", "Split into")} testId="item-children">
             <span className="grid gap-1">
-              {needs.map((task) => (
-                <Link key={task.id} to={projectPath(project.id, task.id)} className={LINK}>
-                  {[[task.number && `#${task.number}`, plainLine(task.title)].filter(Boolean).join(" "), itemState(task, tr).text].join(" · ")}
-                </Link>
-              ))}
+              <span>{tr(`${counted.length}개 중 ${finished}개 끝남`, `${finished} of ${counted.length} done`)}</span>
+              {children.map((child) => taskLink(child))}
             </span>
           </Fact>
         ) : null}
@@ -113,7 +130,7 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
                 return (
                   <ProjectRunEvidence key={JSON.stringify([detail!.uid, stage.id, stage.key, stage.run_id])} item={detail!} stage={stage} tr={tr}>
                     <StatusDot tone={tone} />
-                    <span className="min-w-0 flex-1">{[stageName(stage.id), stage.key].filter(Boolean).join(" · ")}</span>
+                    <span className="min-w-0 flex-1">{[nameOf(stage.id), stage.key].filter(Boolean).join(" · ")}</span>
                     <Cap className="shrink-0">{[text, stage.duration_ms != null && formatDurationMs(stage.duration_ms, language === "ko")].filter(Boolean).join(" · ")}</Cap>
                   </ProjectRunEvidence>
                 );

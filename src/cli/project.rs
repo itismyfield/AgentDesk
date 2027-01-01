@@ -2,9 +2,12 @@ use std::fs::File;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use adk_runtime::services::tui_prompt_dedupe::binding_context::inherited_execution_nonce;
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+use crate::domain::pipeline::{NODE_STRAINED, WaitReason};
 
 use super::client::transport::{
     LOCAL_POST_READ, LocalPostError, Sent, get_local_with, local_request, post_local_with,
@@ -25,7 +28,9 @@ pub(crate) struct ProjectArgs {
 
 #[derive(Subcommand)]
 enum ProjectCommand {
-    #[command(about = "Show each item's current stage, elapsed time, reason and decision link")]
+    #[command(
+        about = "Show each item's current stage, elapsed time, last move, reason, next check and decision link"
+    )]
     Status {
         project: String,
         #[arg(long)]
@@ -74,13 +79,17 @@ enum RunCommand {
 
 #[derive(Args)]
 struct Seat {
-    id: Uuid,
-    #[arg(help = "Name registered under projects.resources")]
-    resource: String,
+    #[arg(
+        value_name = "RUN_OR_RESOURCE",
+        help = "Run the assignment gave, or only the resource to take it as this agent session"
+    )]
+    first: String,
+    #[arg(requires = "token", help = "Name registered under projects.resources")]
+    resource: Option<String>,
     #[arg(long, help = "Your agent ID")]
     agent: String,
-    #[arg(long, help = "Token the assignment gave")]
-    token: String,
+    #[arg(long, requires = "resource", help = "Token the assignment gave")]
+    token: Option<String>,
 }
 
 impl Seat {
@@ -90,13 +99,31 @@ impl Seat {
         action: &str,
         read: Duration,
     ) -> Result<(u16, Value), LocalPostError> {
-        let path = format!("/api/project-runs/{}/resource", self.id);
-        let body = json!({"token": self.token, "resource": self.resource, "action": action});
+        let (run, body) = match &self.resource {
+            Some(name) => (
+                self.first.as_str(),
+                json!({"token": self.token, "resource": name, "action": action}),
+            ),
+            None => {
+                let execution = inherited_execution_nonce().unwrap_or_default();
+                let body =
+                    json!({"execution": execution, "resource": self.first, "action": action});
+                ("session", body)
+            }
+        };
+        let path = format!("/api/project-runs/{run}/resource");
         post_local_with(base, &path, &body, read, Some((AGENT, &self.agent)))
     }
 
+    fn checked(self) -> Result<Self, String> {
+        if self.resource.is_some() {
+            Uuid::parse_str(&self.first).map_err(|error| format!("{}: {error}", self.first))?;
+        }
+        Ok(self)
+    }
+
     fn acquire(&self, base: &str) -> Result<(u16, Value), LocalPostError> {
-        let mut heard = None;
+        let (mut heard, mut told) = (None, None);
         loop {
             let answer = self.send(base, "acquire", SEAT_READ);
             let down = !matches!(answer, Ok((0..500, _)));
@@ -104,13 +131,23 @@ impl Seat {
                 if heard.is_none_or(|at: Instant| at.elapsed() >= SERVER_RETURN) {
                     return answer;
                 }
-            } else if !matches!(&answer, Ok((200, reply)) if reply["held"] == false) {
-                return answer;
-            } else {
-                if heard.is_none() {
-                    eprintln!("{} 자원이 비기를 기다립니다.", self.resource);
+            } else if let Ok((200, reply)) = &answer
+                && reply["held"] == false
+            {
+                let wait = if reply["reason"] == NODE_STRAINED {
+                    WaitReason::NodeStrained.label().to_owned()
+                } else {
+                    let name = self.resource.as_ref().unwrap_or(&self.first);
+                    let holders = reply["holders"].as_str().unwrap_or("먼저 온 순서");
+                    format!("{name} 자원이 비기를 기다립니다. 지금 쓰는 쪽: {holders}")
+                };
+                if told.as_ref() != Some(&wait) {
+                    eprintln!("{wait}");
+                    told = Some(wait);
                 }
                 heard = Some(Instant::now());
+            } else {
+                return answer;
             }
             std::thread::sleep(SEAT_POLL);
         }
@@ -199,6 +236,18 @@ pub(crate) fn format_status(reply: &Value) -> Result<String, String> {
         }
         text
     };
+    let at = |value: &Value| {
+        let at = value
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+        at.map_or_else(
+            || "-".to_owned(),
+            |at| {
+                let at = at.with_timezone(&chrono_tz::Asia::Seoul);
+                at.format("%m-%d %H:%M").to_string()
+            },
+        )
+    };
     let items = reply["items"]
         .as_array()
         .ok_or("project status: invalid response")?;
@@ -234,6 +283,16 @@ pub(crate) fn format_status(reply: &Value) -> Result<String, String> {
             brief(&item["blocked_reason"]),
             clean(&item["decision_url"])
         ));
+        let progress = &item["progress"];
+        if progress.is_object() {
+            lines.push(format!(
+                "  단계 시작 {} | 마지막 움직임 {} | 진행 중 이유 {} | 다음 확인 {} (KST)",
+                at(&progress["started_at"]),
+                at(&progress["last_moved_at"]),
+                brief(&progress["reason"]),
+                at(&progress["next_check_at"])
+            ));
+        }
     }
     Ok(lines.join("\n") + "\n")
 }
@@ -278,8 +337,10 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
                 post(&body)
             }
         }
-        ProjectCommand::Run(RunCommand::Acquire(seat)) => seat.acquire(base),
-        ProjectCommand::Run(RunCommand::Release(seat)) => seat.send(base, "release", read),
+        ProjectCommand::Run(RunCommand::Acquire(seat)) => seat.checked()?.acquire(base),
+        ProjectCommand::Run(RunCommand::Release(seat)) => {
+            seat.checked()?.send(base, "release", read)
+        }
         ProjectCommand::Artifact(ArtifactCommand::Put { agent, media, file }) => {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
             let path = format!(

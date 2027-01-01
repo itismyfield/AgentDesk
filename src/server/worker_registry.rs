@@ -55,10 +55,21 @@ pub(crate) fn project_agent_ports() -> crate::services::project_engine::AgentPor
         end_turn: |channel| Box::pin(local_api::end_channel_turn(channel)),
         close_session: |key, reason| Box::pin(local_api::close_session(key, reason)),
         channel_profiles: channel_launch_profiles,
+        latest_record: |provider, session| {
+            use adk_runtime::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
+            use adk_runtime::services::tui_turn_state::latest_provider_record_unix_nanos;
+            let provider = crate::domain::provider::ProviderKind::from_str(provider)?;
+            let binding = runtime_binding_for_tmux_session(session)?;
+            [&*binding.output_path, binding.relay_output_path()]
+                .into_iter()
+                .filter_map(|path| {
+                    latest_provider_record_unix_nanos(&provider, std::path::Path::new(path))
+                })
+                .max()
+        },
     }
 }
 
-#[cfg(unix)]
 type TranscriptContext = fn() -> Option<(std::path::PathBuf, std::path::PathBuf, Option<String>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,7 +362,6 @@ pub(crate) struct SupervisedWorkerRegistry {
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<Arc<PgPool>>,
     cluster_runtime: ClusterRuntime,
-    #[cfg(unix)]
     pub(super) transcript_context: TranscriptContext,
     shutdown: Arc<AtomicBool>,
     running: Vec<RunningWorker>,

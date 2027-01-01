@@ -17,11 +17,12 @@ use super::{
 };
 use crate::services::agy_acp::{
     ProviderTurnRequest, ToolPolicy,
+    dialect::Dialect,
     recorded_steering::{SteeringOffer, prior_offer},
 };
 pub use crate::services::chat::agy_delivery::projection::AgyProjection;
 use crate::services::chat::agy_delivery::{
-    LatePort, projection::execution_of, recovery_ports::ChannelLeases,
+    LatePort, autonomous, projection::execution_of, recovery_ports::ChannelLeases,
 };
 #[cfg(unix)]
 use crate::services::chat::official_range;
@@ -482,6 +483,7 @@ impl Candidate {
                     default_usage_profile,
                     usage_profile_id,
                     channel_context: true,
+                    person_wrote: state.person_wrote,
                     prompt_context: state.followup_reply_context.clone(),
                 },
             },
@@ -714,6 +716,11 @@ impl<P: LatePort> Handoff<P> {
             return Err(Internal(
                 "agy terminal delivery awaits custody recovery".into(),
             ));
+        }
+        if Dialect::named(shared.provider.as_str()).is_some_and(Dialect::streams)
+            && !autonomous::watched(channel, execution)
+        {
+            (self.replay.wake)(&shared, channel);
         }
         Ok(IntakeExecution::Executed)
     }

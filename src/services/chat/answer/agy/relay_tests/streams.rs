@@ -1109,6 +1109,7 @@ async fn autonomous_reply_survives_the_first_history_failure() {
                 .count(),
             1
         );
+        assert_eq!(*wire.turn_posts.lock().unwrap(), [(CHANNEL, None)]);
         stream.restart().await;
     })
     .await;
@@ -1755,60 +1756,214 @@ async fn claude_answers_end_while_subagents_run_and_each_result_is_posted_once()
 }
 
 #[tokio::test]
-async fn command_finished_mid_sentence_preserves_the_answer_and_uses_the_bash_description() {
+async fn background_task_finished_mid_sentence_keeps_the_answer_and_posts_one_line() {
+    const COMMAND: &str = "cargo build /fixtures/work";
+    for (kind, tool, name, states, line) in [
+        (
+            "shell",
+            "Bash",
+            COMMAND,
+            &["stopped", "completed"][..],
+            "-# ✅ 완료 · 빌드",
+        ),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["completed"][..],
+            r#"-# ✅ Monitor "빌드" stream ended"#,
+        ),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["failed"][..],
+            r#"-# ❌ Monitor "빌드" script failed"#,
+        ),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["stopped"][..],
+            r#"-# 🛑 Monitor "빌드" stopped"#,
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["completed"][..],
+            "-# ✅ 워크플로 완료 · 빌드",
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["failed"][..],
+            "-# ❌ 워크플로 실패 · 빌드",
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["stopped"][..],
+            "-# 🛑 워크플로 멈춤 · 빌드",
+        ),
+    ] {
+        within(async {
+            let mut stream = Stream::start(Dialect::Claude).await;
+            let request = stream.relay.request(None);
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.open().await;
+                    agent
+                        .update(json!({"sessionUpdate":"tool_call","toolCallId":"bash",
+                "_meta":{"claudeCode":{"toolName":tool}}, "kind":"execute","status":"in_progress",
+                "rawInput":{"command":"cargo build /fixtures/work","description":"빌드"}}))
+                        .await;
+                    agent
+                        .update(
+                            json!({"sessionUpdate":"async_task_spawned","toolCallId":"bash",
+                "asyncTaskId":"job","taskType":kind,"name":name,"description":"빌드"}),
+                        )
+                        .await;
+                    agent
+                        .update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"bash",
+                "status":"completed"}),
+                        )
+                        .await;
+                    agent.say("first").await;
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            stream.relay.reattach();
+            stream.agent.say("백그라운드 작업이 끝났").await;
+            for status in states {
+                stream
+                    .agent
+                    .update(json!({"sessionUpdate":"async_task_state_update",
+                "asyncTaskId":"job","state":status}))
+                    .await;
+            }
+            stream.agent.say("습니다.").await;
+            stream.agent.over().await;
+            stream.logged("USD").await;
+            let wire = Wire::default();
+            stream.watch(&wire);
+            until(|| stream.sealed().is_some()).await;
+            autonomous::flush(CHANNEL, WAIT_CAP).await;
+            let (body, footer, _) = stream.sealed().unwrap();
+            assert_eq!(body, "백그라운드 작업이 끝났습니다.");
+            let posted = contents(&wire);
+            assert_eq!(
+                crate::domain::outbound::alert_origin::strip_operational_alert_origin(&posted[0]).0,
+                line
+            );
+            assert_eq!(posted[1..], [body, footer]);
+            stream.restart().await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn long_codex_command_result_fits_one_message_during_the_next_answer() {
     within(async {
-        let mut stream = Stream::start(Dialect::Claude).await;
+        let job = |kind: &str| {
+            json!({"sessionUpdate": kind, "toolCallId": "build", "asyncTaskId": "job",
+                "taskType": "shell", "name": "build", "state": "completed"})
+        };
+        let mut stream = Stream::start(Dialect::Codex).await;
         let request = stream.relay.request(None);
         let (done, _) = stream
             .turn(request, async |agent: &mut Agent| {
                 let id = agent.open().await;
                 agent
-                    .update(json!({"sessionUpdate":"tool_call","toolCallId":"bash",
-                "_meta":{"claudeCode":{"toolName":"Bash"}}, "kind":"execute","status":"in_progress",
-                "rawInput":{"command":"cargo build /fixtures/work","description":"빌드"}}))
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "build",
+                        "kind": "execute", "status": "in_progress"}))
                     .await;
-                agent
-                    .update(
-                        json!({"sessionUpdate":"async_task_spawned","toolCallId":"bash",
-                "asyncTaskId":"job","taskType":"shell","name":"cargo build /fixtures/work"}),
-                    )
-                    .await;
-                agent
-                    .update(
-                        json!({"sessionUpdate":"tool_call_update","toolCallId":"bash",
-                "status":"completed"}),
-                    )
-                    .await;
+                agent.update(job("async_task_spawned")).await;
                 agent.say("first").await;
                 agent.end(id).await;
             })
             .await;
         done.unwrap();
         stream.relay.reattach();
-        stream.agent.say("백그라운드 작업이 끝났").await;
-        for status in ["stopped", "completed"] {
-            stream
-                .agent
-                .update(json!({"sessionUpdate":"async_task_state_update",
-                "asyncTaskId":"job","state":status}))
-                .await;
-        }
-        stream.agent.say("습니다.").await;
-        stream.agent.over().await;
-        stream.logged("USD").await;
+        let request = stream.next();
+        let lease = TurnLease {
+            key: request.key,
+            revision: NonZeroU64::MIN,
+        };
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.followup().await;
+                agent.update(job("async_task_state_update")).await;
+                let data = format!("{}build-end", "abc 😀 ".repeat(500));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "build",
+                        "status": "completed",
+                        "_meta": {"terminal_output_delta": {"data": data}}}),
+                    )
+                    .await;
+                agent.say("second").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        let output = snapshot(&stream.relay, lease.key).output;
+        let source = (stream.execution(), &[][..], None);
+        let (root, gate) = (stream.root.path(), stream.gate.as_ref());
+        let mut live = crate::services::chat::agy_delivery::LiveReplay::reserve_recorded(
+            root,
+            gate,
+            stream.epoch,
+            lease,
+            source,
+            None,
+        )
+        .unwrap();
+        live.capture(root, &output, None).unwrap();
         let wire = Wire::default();
-        stream.watch(&wire);
-        until(|| stream.sealed().is_some()).await;
-        autonomous::flush(CHANNEL, WAIT_CAP).await;
-        let (body, footer, _) = stream.sealed().unwrap();
-        assert_eq!(body, "백그라운드 작업이 끝났습니다.");
+        live.drain_all(&wire, &Delivery).await.unwrap();
         let posted = contents(&wire);
-        assert_eq!(
-            crate::domain::outbound::alert_origin::strip_operational_alert_origin(&posted[0]).0,
-            "-# ✅ 완료 · 빌드"
-        );
-        assert_eq!(posted[1..], [body, footer]);
-        stream.restart().await;
+        let results: Vec<_> = posted.iter().filter(|p| p.contains("build-end")).collect();
+        assert_eq!(results.len(), 1, "{posted:?}");
+        assert!(results[0].encode_utf16().count() <= 2000);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agy_background_work_is_held_as_soon_as_its_answer_is_out() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Agy).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "one",
+                        "kind": "execute", "status": "in_progress"}))
+                    .await;
+                agent.say("started").await;
+                agent
+                    .update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 100}))
+                    .await;
+                let agy = Dialect::Agy.id();
+                until(|| autonomous::holds_background(CHANNEL, agy)).await;
+                assert!(!autonomous::answer_left_background(CHANNEL, agy));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+                        "status": "completed"}),
+                    )
+                    .await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
     })
     .await;
 }
@@ -1968,10 +2123,25 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
     restarted_turns(Restart::Sweep);
     for generation in [Generation::Quiet, Generation::Tool, Generation::Partial] {
         for replace in [true, false] {
-            restarted_turns(Restart::Stop(generation, replace, false));
+            restarted_turns(Restart::Stop(Dialect::Claude, generation, replace, false));
         }
     }
-    restarted_turns(Restart::Stop(Generation::Quiet, false, true));
+    restarted_turns(Restart::Stop(
+        Dialect::Claude,
+        Generation::Quiet,
+        false,
+        true,
+    ));
+    for dialect in [Dialect::Codex, Dialect::Agy] {
+        for generation in [Generation::Quiet, Generation::Partial] {
+            for replace in [true, false] {
+                restarted_turns(Restart::Stop(dialect, generation, replace, false));
+            }
+        }
+    }
+    for generation in [Generation::Quiet, Generation::Partial] {
+        restarted_turns(Restart::CancelledFirst(generation));
+    }
 }
 
 #[test]
@@ -1989,10 +2159,11 @@ fn agy_answer_after_restart_reaches_discord_once_pg() {
     restarted_turns(Restart::AgyQuestion);
 }
 
-use joined_turn::{Busy, screen_turn_takes_people, switch_ai, wait_behind};
+use joined_turn::screen_turn_takes_people;
+pub(crate) use joined_turn::{Busy, send_people, switch_ai, wait_behind};
 
 mod joined_turn {
-    use super::{Arc, Path, TestPostgresDb, Value, json};
+    use super::{Arc, Path, TestPostgresDb, Value, admit_phone, json};
     use crate::config::session_hosts::force_config_for_test;
     use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
     use crate::domain::human_input::native_source::Source;
@@ -2030,14 +2201,14 @@ mod joined_turn {
     use std::{fs::File, io::Write, sync::atomic::Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum Busy {
+    pub(crate) enum Busy {
         RoutineFirst,
         Subagents,
         Restarted,
         Switched,
     }
 
-    pub(super) async fn switch_ai(
+    pub(crate) async fn switch_ai(
         pool: &sqlx::PgPool,
         channel: u64,
         provider: &ProviderKind,
@@ -2076,15 +2247,14 @@ mod joined_turn {
         assert!(!state["read"][new]["from"].is_null(), "{state}");
     }
 
-    pub(super) async fn wait_behind(
+    pub(crate) async fn wait_behind(
         shared: &Arc<SharedData>,
         channel: u64,
         first: u64,
         busy: Busy,
-    ) -> (Vec<(u64, String)>, Vec<u64>) {
+    ) -> (Vec<(u64, String)>, Vec<(u64, String)>) {
         let target = ChannelId::new(channel);
-        let provider = &shared.provider;
-        let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
+        let persistence = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
         hydrate(&shared.mailbox(target), persistence, target).await;
         let mut waits = Vec::new();
         if matches!(busy, Busy::RoutineFirst | Busy::Restarted) {
@@ -2104,9 +2274,36 @@ mod joined_turn {
                 .await
                 .unwrap();
         }
-        let people: Vec<u64> = (first + 4..first + 11).collect();
-        let texts = people.iter().map(|id| (*id, format!("person {id}")));
-        for (id, text) in waits.iter().skip(2).cloned().chain(texts) {
+        send(shared, channel, waits.iter().skip(2).cloned()).await;
+        let people = send_people(shared, channel, first + 4..first + 11).await;
+        (waits, people)
+    }
+
+    pub(crate) async fn send_people(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        ids: std::ops::Range<u64>,
+    ) -> Vec<(u64, String)> {
+        let mut people = Vec::new();
+        for id in ids {
+            let text = format!("person {id}");
+            let sent = if id % 2 == 0 {
+                admit_phone(shared, channel, &text).await
+            } else {
+                send(shared, channel, std::iter::once((id, text.clone()))).await;
+                id
+            };
+            people.push((sent, text));
+        }
+        people
+    }
+
+    async fn send(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        texts: impl Iterator<Item = (u64, String)>,
+    ) {
+        for (id, text) in texts {
             let input = chat::mailbox_ops::soft_input(
                 id.into(),
                 7.into(),
@@ -2115,10 +2312,9 @@ mod joined_turn {
                 Some("discord"),
                 None,
             );
-            let queued = enqueue(shared, provider, target, &input).await;
+            let queued = enqueue(shared, &shared.provider, ChannelId::new(channel), &input).await;
             assert!(queued.unwrap().enqueued);
         }
-        (waits, people)
     }
 
     pub(super) fn screen_turn_takes_people(provider: ProviderKind, busy: Busy) {
@@ -2333,12 +2529,13 @@ mod joined_turn {
                     "arguments":"{}"}})
             });
         }
-        let (mut waits, people) = wait_behind(&shared, channel, first, busy).await;
+        let (mut waits, mut people) = wait_behind(&shared, channel, first, busy).await;
         if busy == Busy::Restarted {
             waits.rotate_right(1);
             shared = open(shared).await;
             let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
             hydrate(&shared.mailbox(target), persistence, target).await;
+            people.extend(send_people(&shared, channel, first + 11..first + 14).await);
             assert!(!shared.mailbox(target).has_active_turn().await.unwrap());
         } else {
             b2b_active(&turn, &shared).await;
@@ -2362,10 +2559,9 @@ mod joined_turn {
                 let left = queue(&shared.mailbox(target)).await;
                 let places: Vec<_> = people
                     .iter()
-                    .map(|id| {
-                        let name = format!("person {id}");
-                        let at = typed.find(&name)?;
-                        (typed.rfind(&name) == Some(at)).then_some(at)
+                    .map(|(_, text)| {
+                        let at = typed.find(text)?;
+                        (typed.rfind(text) == Some(at)).then_some(at)
                     })
                     .collect();
                 (left == waits
@@ -2392,19 +2588,12 @@ mod joined_turn {
 
 #[test]
 fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
+    use crate::services::chat::agy_delivery::recovery_tests::agy_screen_takes_people;
     let mut waited = Vec::new();
     for (dialect, screen) in Dialect::ALL
         .into_iter()
         .flat_map(|dialect| [(dialect, false), (dialect, true)])
     {
-        if dialect == Dialect::Agy && screen {
-            use crate::services::session_host::surface_policy::uses_relay;
-            assert!(
-                uses_relay(&dialect.provider(), CHANNEL),
-                "Antigravity has no screen mode in a channel"
-            );
-            continue;
-        }
         for busy in [
             Busy::RoutineFirst,
             Busy::Subagents,
@@ -2412,6 +2601,7 @@ fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
             Busy::Switched,
         ] {
             let row = || match screen {
+                true if dialect == Dialect::Agy => agy_screen_takes_people(busy),
                 true => screen_turn_takes_people(dialect.provider(), busy),
                 false => restarted_turns(Restart::Join(dialect, busy)),
             };
@@ -2432,12 +2622,64 @@ enum Generation {
 
 #[derive(Clone, Copy)]
 enum Restart {
-    Stop(Generation, bool, bool),
+    Stop(Dialect, Generation, bool, bool),
+    CancelledFirst(Generation),
     Join(Dialect, Busy),
     Sweep,
     Adopt,
     AgyQuestion,
     Woken,
+}
+
+async fn admit_phone(
+    shared: &Arc<crate::services::chat::SharedData>,
+    channel: u64,
+    text: &str,
+) -> u64 {
+    use crate::services::chat::queue::input_owner::{
+        admission::{Admission, admit_with_context},
+        start::{HeadlessProvenance, original},
+    };
+    let mailbox = shared.mailbox(channel.into());
+    let mut context = HeadlessProvenance {
+        owner: (7, "phone:7"),
+        source: Some("phone"),
+        metadata: Some(json!({"human_input":{"source":"phone","origin_id":text}})),
+        channel_hint: None,
+        dm: None,
+    }
+    .json("");
+    let (item, ticket) = original(&mailbox, ("", channel, text), &mut context)
+        .await
+        .unwrap();
+    let admitted = admit_with_context(&mailbox, &item, ticket, context).await;
+    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+    item.message_id
+}
+
+fn write_stopped_rollout(root: &Path, relay: &TestRelay, steer: &Value, generation: Generation) {
+    let opening = relay.params("session/prompt").remove(0);
+    let event = |payload: Value| json!({"type":"event_msg","timestamp":chrono::Utc::now().to_rfc3339(),"payload":payload});
+    let item =
+        |item: Value| event(json!({"type":"item_completed","turn_id":"stopped","item":item}));
+    let input = |params: &Value| item(json!({"type":"UserMessage","content":params["prompt"]}));
+    let mut rows = vec![
+        json!({"type":"session_meta","payload":{"id":THREAD,"cwd":"/tmp"}}),
+        event(json!({"type":"task_started","turn_id":"stopped","root_turn_id":"stopped"})),
+        input(&opening),
+        json!({"type":"response_item","payload":{"type":"function_call","call_id":"t"}}),
+        input(&steer["params"]),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"t"}}),
+    ];
+    if generation != Generation::Quiet {
+        rows.push(item(json!({"type":"AgentMessage"})));
+    }
+    rows.push(event(json!({"type":"turn_aborted","turn_id":"stopped"})));
+    let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    let folder = root.join("codex/sessions/2026/10/02");
+    std::fs::create_dir_all(&folder).unwrap();
+    let name = format!("rollout-2026-10-02T00-00-00-{THREAD}.jsonl");
+    std::fs::write(folder.join(name), rows).unwrap();
 }
 
 fn restarted_turns(restart: Restart) {
@@ -2478,9 +2720,11 @@ fn restarted_turns(restart: Restart) {
         );
         let woken = matches!(restart, Restart::Woken);
         let stop = match restart {
-            Restart::Stop(generation, replace, leaving) => Some((generation, replace, leaving)),
+            Restart::Stop(_, generation, replace, leaving) => Some((generation, replace, leaving)),
+            Restart::CancelledFirst(generation) => Some((generation, true, false)),
             _ => None,
         };
+        let cancelled_first = matches!(restart, Restart::CancelledFirst(_));
         let mut stream = Stream::start_on(dialect, channel, root).await;
         let join = match restart {
             Restart::Join(_, busy) => Some(busy),
@@ -2491,7 +2735,10 @@ fn restarted_turns(restart: Restart) {
         owner.runtime_root = root.display().to_string();
         owner.logical_key = format!("AgentDesk-{}-hosted", dialect.id());
         if let Some((generation, replace, leaving)) = stop {
-            let offset = 4 * generation as u64 + 2 * u64::from(replace) + 16 * u64::from(leaving);
+            let offset = 4 * generation as u64
+                + 2 * u64::from(replace)
+                + 16 * u64::from(leaving || cancelled_first)
+                + 32 * dialect as u64;
             stream.relay.key.id = NonZeroU64::new(940_000_008_834_000 + offset).unwrap();
         } else if join.is_some() {
             stream.relay.key.id = NonZeroU64::new(940_000_008_835_000).unwrap();
@@ -2561,6 +2808,7 @@ fn restarted_turns(restart: Restart) {
             quota::publish("codex", &profile, &data.to_string(), now);
         }
         let source = TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key,
@@ -2627,7 +2875,7 @@ fn restarted_turns(restart: Restart) {
             assert!(dialect == Dialect::Agy || mode(&provider, channel) == Ok(wanted));
             let persistence =
                 || QueuePersistenceContext::new(&provider, &owner.discord_token_hash, None);
-            let (waits, people) = wait_behind(&shared, channel, first, busy).await;
+            let (waits, mut people) = wait_behind(&shared, channel, first, busy).await;
             assert!(can_join_turn(pool, channel, provider.as_str()).await);
             let steering = if dialect == Dialect::Agy {
                 "session/prompt"
@@ -2636,20 +2884,18 @@ fn restarted_turns(restart: Restart) {
             };
             let join_all = async |agent: &mut Agent,
                                   shared: &Arc<crate::services::chat::SharedData>,
-                                  prompt: u64| {
+                                  prompt: u64,
+                                  people: &[(u64, String)]| {
                 let mut open = vec![prompt];
                 let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
-                for id in &people {
+                for (id, text) in people {
                     let steer = tokio::select! {
                         biased;
                         frame = agent.frame() => frame,
                         early = &mut offer => panic!("{busy:?}: {id} was not steered: {early}"),
                     };
                     assert_eq!(steer["method"], steering);
-                    assert!(
-                        steer.to_string().contains(&format!("person {id}")),
-                        "{steer}"
-                    );
+                    assert!(steer.to_string().contains(text.as_str()), "{steer}");
                     if dialect == Dialect::Agy {
                         open.push(steer["id"].as_u64().unwrap());
                     } else {
@@ -2698,7 +2944,7 @@ fn restarted_turns(restart: Restart) {
                 if busy == Busy::Restarted {
                     gate.lost();
                 } else {
-                    join_all(agent, &shared, prompt).await;
+                    join_all(agent, &shared, prompt, &people).await;
                 }
                 prompt
             });
@@ -2709,6 +2955,7 @@ fn restarted_turns(restart: Restart) {
                 drop(shared);
                 shared = open();
                 hydrate(&shared.mailbox(target), persistence(), target).await;
+                people.extend(send_people(&shared, channel, first + 11..first + 14).await);
                 let wire = Wire::default();
                 let projection = AgyProjection(shared.clone());
                 let recovery = async {
@@ -2733,7 +2980,7 @@ fn restarted_turns(restart: Restart) {
                 };
                 tokio::join!(Box::pin(recovery), async {
                     until(|| active_for(channel, dialect.id()).is_some()).await;
-                    join_all(&mut stream.agent, &shared, prompt).await;
+                    join_all(&mut stream.agent, &shared, prompt, &people).await;
                 });
             } else {
                 done.unwrap();
@@ -2784,9 +3031,11 @@ fn restarted_turns(restart: Restart) {
             let discord = MockDiscord::channel_with_first_post_error(channel, false).await;
             let _http = test_rest::install(discord.http.clone());
             let mut config = crate::config::Config::default();
-            config.agents = serde_yaml::from_str(
-                "[{id: relay, name: Relay, provider: claude, channels: {claude: '88341'}}]",
-            )
+            let ai = dialect.provider();
+            let ai = ai.as_str();
+            config.agents = serde_yaml::from_str(&format!(
+                "[{{id: relay, name: Relay, provider: {ai}, channels: {{{ai}: '{channel}'}}}}]"
+            ))
             .unwrap();
             crate::config_live_reload::install(config);
             let persistence = || {
@@ -2825,7 +3074,12 @@ fn restarted_turns(restart: Restart) {
                     target,
                     routine.into(),
                 );
-                assert!(cancelled.await.removed.is_some());
+                let cancelled = cancelled.await;
+                assert!(
+                    cancelled.removed.is_some(),
+                    "{:?}",
+                    cancelled.persistence_error
+                );
             };
             let (queue_file, _) = v2_queue(&persistence(), target).unwrap();
             let before_join = std::fs::read(&queue_file).unwrap();
@@ -2877,11 +3131,15 @@ fn restarted_turns(restart: Restart) {
                     (early, _) = &mut offer => panic!("a person behind a routine was not steered: {early}"),
                     frame = agent.frame() => frame,
                 };
-                assert_eq!(steer["method"], "_session/steering");
                 assert!(steer.to_string().contains(body), "{steer}");
-                agent
-                    .reply(steer["id"].clone(), json!({"outcome":"injected"}))
-                    .await;
+                if dialect == Dialect::Agy {
+                    assert_eq!(steer["method"], "session/prompt");
+                } else {
+                    assert_eq!(steer["method"], "_session/steering");
+                    agent
+                        .reply(steer["id"].clone(), json!({"outcome":"injected"}))
+                        .await;
+                }
                 let (joined, held) = offer.await;
                 assert!(joined);
                 let mut waiting = vec![(routine, "routine".to_owned())];
@@ -2899,14 +3157,36 @@ fn restarted_turns(restart: Restart) {
                     }
                     Generation::Partial => agent.say("partial answer").await,
                 }
+                let cancelled = json!({"stopReason":"cancelled"});
+                if cancelled_first {
+                    agent.reply(steer["id"].clone(), cancelled.clone()).await;
+                    let source = (stream.relay.launch.dir(), stream.relay.launch.header(), key);
+                    let recorded = steering_outcome(source, message, Duration::from_secs(10)).await;
+                    assert!(!matches!(
+                        recorded.unwrap(),
+                        Steered::Silent | Steered::Absent
+                    ));
+                }
                 token.publish_cancel("explicit_stop");
                 assert_eq!(agent.frame().await["method"], "session/cancel");
-                agent.reply(prompt, json!({"stopReason":"cancelled"})).await;
+                if dialect == Dialect::Codex {
+                    write_stopped_rollout(root, &stream.relay, &steer, generation);
+                }
+                if dialect != Dialect::Agy || cancelled_first {
+                    agent.reply(prompt, cancelled).await;
+                } else if replace {
+                    agent.reply(prompt, cancelled.clone()).await;
+                    agent.reply(steer["id"].clone(), cancelled).await;
+                } else {
+                    agent.reply(steer["id"].clone(), cancelled).await;
+                    agent.end(prompt).await;
+                }
                 held
             });
             done.unwrap();
             let recorded = snapshot(&stream.relay, key);
-            assert!(recorded.user_stopped() && recorded.steered.contains(&message));
+            assert!(recorded.user_stopped());
+            assert!(dialect != Dialect::Claude || recorded.steered.contains(&message));
             assert_eq!(
                 queue(&shared.mailbox(target)).await.len(),
                 usize::from(leaving)
@@ -2918,7 +3198,9 @@ fn restarted_turns(restart: Restart) {
             for pass in 0..2 {
                 if replace || pass == 1 {
                     stream.restart().await;
+                    let previous = Arc::downgrade(&shared);
                     drop(shared);
+                    until(|| previous.strong_count() == 0).await;
                     shared = open();
                 }
                 let mailbox = shared.mailbox(target);
@@ -3021,14 +3303,19 @@ fn restarted_turns(restart: Restart) {
                     "{generation:?} {replace} {pass}"
                 );
                 let prompts = stream.relay.params("session/prompt");
-                assert_eq!(prompts.len(), 1 + usize::from(returned), "{prompts:?}");
+                let steered = stream.relay.accepted("_session/steering");
+                assert_eq!(steered, usize::from(dialect != Dialect::Agy));
+                assert_eq!(
+                    prompts.len() + steered,
+                    2 + usize::from(returned),
+                    "{prompts:?}"
+                );
                 if returned {
                     assert!(
-                        prompts[1]["prompt"].to_string().contains(body),
+                        prompts.last().unwrap()["prompt"].to_string().contains(body),
                         "{prompts:?}"
                     );
                 }
-                assert_eq!(stream.relay.accepted("_session/steering"), 1);
                 let answers = contents(&wire);
                 for (text, expected) in [
                     ("followup answer", returned),
@@ -3243,12 +3530,13 @@ fn restarted_turns(restart: Restart) {
     let short = tempfile::tempdir_in("/tmp").unwrap();
     let base = short.path().canonicalize().unwrap();
     let _base = runtime.set_value("AGENTDESK_ROOT_DIR", base.to_str().unwrap());
+    let _codex = runtime.set_value("CODEX_HOME", base.join("codex").to_str().unwrap());
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let owners = |d: Dialect| {
         let ns = format!("{}/{}", d.id(), test_support::TOKEN);
         ActivationRoot::activate(&authority, &base, &ns).unwrap()
     };
-    let channels = if matches!(restart, Restart::Adopt) {
+    let channels = if matches!(restart, Restart::Adopt | Restart::Stop(Dialect::Codex, ..)) {
         [(88341, CodexTui), (88342, ClaudeTui)]
     } else {
         [(88341, ClaudeTui), (88342, CodexTui)]
@@ -3256,7 +3544,10 @@ fn restarted_turns(restart: Restart) {
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let agy = matches!(
         restart,
-        Restart::AgyQuestion | Restart::Join(Dialect::Agy, ..)
+        Restart::AgyQuestion
+            | Restart::CancelledFirst(_)
+            | Restart::Join(Dialect::Agy, ..)
+            | Restart::Stop(Dialect::Agy, ..)
     );
     let adopt = matches!(
         restart,
@@ -3300,9 +3591,9 @@ fn restarted_turns(restart: Restart) {
             let both = Barrier::new(if alone { 1 } else { 2 });
             let turn = |d, c| Box::pin(run(d, c, &both, &base, &pool, owners(d), restart));
             within(async {
-                if matches!(restart, Restart::Stop(..) | Restart::Woken) {
+                if matches!(restart, Restart::Woken) {
                     turn(Dialect::Claude, 88341).await;
-                } else if let Restart::Join(dialect, ..) = restart {
+                } else if let Restart::Join(dialect, ..) | Restart::Stop(dialect, ..) = restart {
                     turn(dialect, 88341).await;
                 } else if agy {
                     turn(Dialect::Agy, 88341).await;
@@ -3783,6 +4074,8 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
         (7, None, json!({}), unknown, None),
     ] {
         let call = format!("call-{at}");
+        let why = (at == 2).then_some("3 consecutive actions were blocked.");
+        let told = why.map(|why| format!("Reason: {why}"));
         if let Some((name, kind)) = tool {
             agent
                 .update(
@@ -3794,6 +4087,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
         let sid = agent.session();
         agent.peer.send(json!({"jsonrpc":"2.0","id":at,"method":"session/request_permission",
             "params":{"sessionId":sid,
+                "_meta":{"jetbrains":{"air":{"permission":{"title":"title","description":told}}}},
                 "options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}],
                 "toolCall":{"toolCallId":call,"title":"title","rawInput":input}}})).await;
         until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
@@ -3803,6 +4097,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
             ChoiceRequest::Approval {
                 detail,
                 description,
+                reason,
                 ..
             },
         )) = &current.question
@@ -3810,6 +4105,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
             panic!("missing permission")
         };
         assert_eq!((detail.as_str(), description.as_deref()), (expected, about));
+        assert_eq!(reason.as_deref(), why);
         assert!(current.pick("deny".into(), || {}).is_some());
         let frame = agent.frame().await;
         assert_eq!(frame["id"], at);
@@ -4145,6 +4441,26 @@ async fn unprompted_compaction_ends_silently_and_the_next_input_runs_once() {
 }
 
 #[tokio::test]
+async fn stopped_unprompted_compaction_still_ends_silently() {
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let wire = Wire::default();
+        stream.watch(&wire);
+        stream.agent.update(compaction_started()).await;
+        until(|| !stream.journals().is_empty()).await;
+        while autonomous::stop_for(CHANNEL, "claude").await.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (&mut stream.relay.running).await.unwrap().unwrap();
+        until(|| !autonomous::watched(CHANNEL, stream.execution())).await;
+        let (body, footer, _) = stream.sealed().expect("sealed silently");
+        assert_eq!((body.as_str(), footer.as_str()), ("", ""));
+        assert!(contents(&wire).is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn compaction_reports_done_cancelled_or_failed() {
     let mut failed = compaction_started();
     failed["status"] = json!("failed");
@@ -4218,6 +4534,198 @@ async fn agy_does_not_complete_empty_or_refused_tool_turns() {
         assert_eq!(shown(&journal), (None, footer));
         assert!(to_post.is_empty());
     }
+}
+
+#[tokio::test]
+async fn provider_refusal_notices_and_posted_turn_effects_survive_recovery() {
+    use crate::services::chat::agy_delivery::{
+        LiveReplay, TranscriptSource, finish_recorded, record_custody_scan, recover_custody,
+    };
+
+    const SAFETY: &str = "안전 검토로 답변이 멈췄어요.";
+    let gate = Arc::new(OwnershipGate::default());
+    let wire = Wire::default();
+    let channel = CHANNEL + 10_000_001;
+    let mut refusal_keys = Vec::new();
+    for (index, (dialect, target, reason, lose_receipt)) in [
+        (Dialect::Claude, channel, "refusal", true),
+        (Dialect::Claude, channel, "refusal", false),
+        (Dialect::Claude, channel, "end_turn", false),
+        (Dialect::Claude, channel, "refusal", false),
+        (Dialect::Claude, channel, "no_reply", false),
+        (Dialect::Claude, channel, "refusal", false),
+        (Dialect::Claude, channel, "empty", false),
+        (Dialect::Claude, channel + 1, "refusal", false),
+        (Dialect::Claude, channel, "error", false),
+        (Dialect::Claude, channel, "auth_required", false),
+        (Dialect::Claude, channel, "quota_exceeded", false),
+        (Dialect::Claude, channel, "session_not_found", false),
+        (Dialect::Claude, channel, "other_session_not_found", false),
+        (Dialect::Claude, channel, "invalid_request", false),
+        (Dialect::Claude, channel, "model_not_found", false),
+        (Dialect::Claude, channel, "rate_limit", false),
+        (Dialect::Claude, channel, "cancelled", false),
+        (Dialect::Agy, channel, "refusal", false),
+        (Dialect::Codex, channel, "modelNotFound", false),
+        (Dialect::Codex, channel, "contextWindowExceeded", false),
+        (Dialect::Codex, channel, "cyberPolicy", false),
+        (Dialect::Codex, channel, "responseStreamDisconnected", false),
+        (Dialect::Codex, channel, "rateLimitExceeded", false),
+        (
+            Dialect::Codex,
+            channel,
+            "responseTooManyFailedAttempts",
+            false,
+        ),
+        (Dialect::Codex, channel, "other", false),
+        (Dialect::Codex, channel, "refusal", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        within(async {
+            let mut stream = Stream::with_gate(dialect, target, Path::new("/tmp"), gate.clone()).await;
+            stream.relay.key.id = NonZeroU64::new(19 + index as u64).unwrap();
+            let key = stream.relay.key;
+            let lease = TurnLease {
+                key,
+                revision: NonZeroU64::MIN,
+            };
+            let (dir, header) = stream.source();
+            let root = stream.root.path();
+            let transcript = TranscriptSource {
+                person_wrote: false,
+                resumed: Vec::new(),
+                typing_bot: None,
+                session_key: format!("{}/fixture", dialect.id()),
+                logical_channel: target,
+                channel_name: None,
+                dispatch_id: None,
+                user_text: "original".into(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                channel_context: true,
+                prompt_context: None,
+                default_usage_profile: false,
+                usage_profile_id: None,
+            };
+            let mut live = LiveReplay::reserve_recorded(
+                root, &gate, stream.epoch, lease, (header.execution_nonce, &[], Some(&transcript)), None,
+            ).unwrap();
+            let cancel = Arc::new(CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string())));
+            let request = stream.relay.request(Some(&cancel));
+            let mut seen = Observation::default();
+            let drive = prompt_recorded(&stream.relay.launch, request, (&gate, stream.epoch), &mut seen);
+            let agent = &mut stream.agent;
+            let (done, ()) = tokio::join!(drive, async {
+                let id = agent.open().await;
+                if reason == "end_turn" {
+                    agent.say("normal answer").await;
+                } else if reason == "no_reply" {
+                    agent.say("NO_REPLY").await;
+                } else if reason == "refusal" && dialect == Dialect::Claude && !lose_receipt {
+                    agent.say("refusal explanation").await;
+                } else if reason == "cancelled" {
+                    cancel_prompt(key, cancel.clone(), "explicit_stop").await;
+                    assert_eq!(agent.frame().await["method"], "session/cancel");
+                }
+                if dialect == Dialect::Codex && reason != "refusal" {
+                    let info = if reason == "responseStreamDisconnected" {
+                        json!({"responseStreamDisconnected":{"httpStatusCode":null}})
+                    } else if reason == "responseTooManyFailedAttempts" {
+                        json!({"responseTooManyFailedAttempts":{"httpStatusCode":429}})
+                    } else {
+                        json!(reason)
+                    };
+                    agent.refuse(id, json!({"code":-32603, "message":"Internal error", "data":{"message":"Codex turn failed.","codexErrorInfo":info}})).await;
+                } else if matches!(reason, "session_not_found" | "other_session_not_found") {
+                    let session = if reason == "session_not_found" { agent.session() } else { THREAD };
+                    agent.refuse(id, json!({"code":-32002, "message":"Resource not found", "data":{"sessionId":session}})).await;
+                } else if matches!(reason, "invalid_request" | "model_not_found" | "rate_limit") {
+                    agent.refuse(id, json!({"code":-32603, "message":"Internal error", "data":{"errorKind":reason}})).await;
+                } else if let Some(code) = match reason {
+                    "error" => Some(-32603),
+                    "auth_required" => Some(-32000),
+                    "quota_exceeded" => Some(-32003),
+                    _ => None,
+                } {
+                    agent.refuse(id, json!({"code":code, "message":reason})).await;
+                } else {
+                    let stop = if matches!(reason, "no_reply" | "empty") { "end_turn" } else { reason };
+                    agent.reply(id, json!({"stopReason":stop})).await;
+                }
+            });
+            done.unwrap();
+            let prompt = snapshot(&stream.relay, key);
+            assert_eq!(prompt.ownership(), (key, header.execution_nonce));
+            live.capture(root, &prompt.output, prompt.terminal.as_ref()).unwrap();
+            let plan = live.seal(&prompt, None, Default::default(), None).unwrap();
+            drop(live);
+            let claude_refusal = reason == "refusal" && dialect == Dialect::Claude;
+            let safety = claude_refusal || reason == "cyberPolicy";
+            let footer = &plan.footer.payload;
+            assert_eq!(footer.matches(SAFETY).count(), usize::from(safety), "{dialect:?} {reason}: {footer}");
+            match (dialect, reason) {
+                (_, "end_turn" | "no_reply" | "empty") => assert_eq!(plan.outcome(), TerminalOutcome::Completed),
+                (_, "cancelled") => assert_eq!(plan.outcome(), TerminalOutcome::Cancelled),
+                _ => assert_eq!(plan.outcome(), TerminalOutcome::Failed),
+            }
+            if matches!(reason, "no_reply" | "empty") {
+                assert_eq!(plan.done_body(), Some("NO_REPLY"));
+                assert!(plan.body.is_empty());
+            }
+            if dialect == Dialect::Agy {
+                assert!(footer.contains("계정 사용량 한도에 도달했어요."), "{footer}");
+            }
+            let detail = match (dialect, reason) {
+                (Dialect::Codex, "modelNotFound") => Some("잠시 모델을 부르지 못했어요."),
+                (Dialect::Codex, "contextWindowExceeded") => Some("이어 온 대화를 모델에 더 보낼 수 없어요."),
+                (Dialect::Codex, "responseStreamDisconnected") => Some("모델 서버에 연결하지 못했어요."),
+                (Dialect::Codex, "other" | "refusal" | "rateLimitExceeded" | "responseTooManyFailedAttempts") | (_, "error") => Some("답을 끝까지 받지 못했어요."),
+                (_, "auth_required") => Some("계정 인증에 실패했어요."),
+                (_, "quota_exceeded" | "rate_limit") => Some("계정 사용량 한도에 도달했어요."),
+                (_, "session_not_found") => Some("이어 온 대화를 모델에 더 보낼 수 없어요."),
+                (_, "other_session_not_found" | "invalid_request") => Some("답을 끝까지 받지 못했어요."),
+                (_, "model_not_found") => Some(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE),
+                _ => None,
+            };
+            if let Some(detail) = detail {
+                assert!(footer.contains(detail), "{dialect:?} {reason}: {footer}");
+            }
+            let before = wire.turn_posts.lock().unwrap().len();
+            let sent = wire.messages.lock().unwrap().len();
+            if lose_receipt {
+                *wire.lose_ack_for.lock().unwrap() = Some(footer.clone());
+                assert!(!finish_recorded(root, &gate, stream.epoch, &plan, &wire, &Delivery, &Settled).await.unwrap());
+                assert_eq!(wire.turn_posts.lock().unwrap().len(), before);
+                gate.lost();
+                gate.acquired();
+            }
+            record_custody_scan(root, [target]);
+            for _ in 0..2 {
+                assert!(recover_custody(root, target, (&dir, &header, None, None), &gate, &wire, &Delivery, &Settled).await.unwrap());
+            }
+            let messages = wire.messages.lock().unwrap();
+            assert!(messages[sent..].iter().all(|post| post.channel == target));
+            assert_eq!(messages[sent..].iter().filter(|post| post.content == *footer).count(), 1);
+            assert_eq!(messages[sent..].iter().map(|post| post.content.matches(SAFETY).count()).sum::<usize>(), usize::from(safety));
+            drop(messages);
+            let reported = wire.turn_posts.lock().unwrap();
+            if claude_refusal {
+                let [(destination, Some(refusal))] = &reported[before..] else {
+                    panic!("one confirmed refusal expected: {:?}", &reported[before..]);
+                };
+                assert_eq!(*destination, target);
+                assert_eq!(refusal, &format!("recorded:{}:{}:{}", key.destination, key.id, key.nonce));
+                assert!(!refusal_keys.contains(refusal));
+                refusal_keys.push(refusal.clone());
+            } else if matches!(reason, "end_turn" | "no_reply" | "empty") {
+                assert_eq!(reported[before..], [(target, None)]);
+            } else {
+                assert_eq!(reported.len(), before);
+            }
+        }).await;
+    }
+    assert_eq!(refusal_keys.len(), 5);
 }
 
 #[tokio::test]
@@ -4563,6 +5071,171 @@ async fn prompt_required_keeps_the_input_at_the_front_pg() {
             assert_eq!(relay.accepted("session/prompt"), 1);
         })
         .await;
+    }
+}
+
+#[tokio::test]
+async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_threads() {
+    use crate::services::chat::agy_delivery::{LiveReplay, TranscriptSource};
+    use crate::services::chat::make_shared_data_for_tests;
+    use crate::services::chat::{shared_state::RegistryPorts, status::HealthRegistry};
+    use crate::test_support::wait::poll_within;
+
+    let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+    let cases = [
+        (Dialect::Claude, false),
+        (Dialect::Codex, false),
+        (Dialect::Agy, false),
+        (Dialect::Claude, true),
+    ];
+    for (index, (dialect, thread)) in cases.into_iter().enumerate() {
+        within(async {
+            let runtime = crate::config::TestRuntimeRootGuard::new();
+            let root = runtime.path();
+            let channel = 940_000_000_013_346 + 2 * index as u64;
+            let parent = if thread { channel - 1 } else { channel };
+            let (relay, peer) = Peer::start_at(root, dialect.id(), channel, parent).await;
+            let owner = &relay.launch.plan().owner;
+            let mut shared = make_shared_data_for_tests();
+            let settings = Arc::get_mut(&mut shared).unwrap();
+            settings.provider = dialect.provider();
+            settings.set_token_hash_for_test(&owner.discord_token_hash);
+            let registry = HealthRegistry::with_ports(RegistryPorts {
+                clients: Box::new(()),
+                api_timestamps: Default::default(),
+                runtime: crate::services::chat::state::test_fixture::RUNTIME_PORTS,
+                init: |_| {},
+                reply: |_, _| {},
+                identity: |_, _| unreachable!(),
+                messenger: |_| unreachable!(),
+            });
+            registry.register(dialect.id().into(), shared.clone()).await;
+            let read = async |id| {
+                let (turns, error) = registry.live_turns(&shared.provider, id, None).await;
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(turns),
+                }
+            };
+            let gate = shared.receiver_gate.clone();
+            let epoch = gate.acquired();
+            let started = chrono::Utc::now();
+            let session = format!(
+                "{}/{}/{}:{}",
+                owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
+            );
+            let source = TranscriptSource {
+                person_wrote: false,
+                resumed: Vec::new(),
+                typing_bot: None,
+                session_key: session.clone(),
+                logical_channel: parent,
+                channel_name: None,
+                dispatch_id: None,
+                user_text: "original".into(),
+                started_at: started.to_rfc3339(),
+                channel_context: true,
+                prompt_context: None,
+                default_usage_profile: false,
+                usage_profile_id: None,
+            };
+            let lease = TurnLease {
+                key: relay.key,
+                revision: NonZeroU64::MIN,
+            };
+            let mut live = LiveReplay::reserve_recorded(
+                root,
+                &gate,
+                epoch,
+                lease,
+                (relay.launch.header().execution_nonce, &[], Some(&source)),
+                None,
+            )
+            .unwrap();
+            let mut seen = Seen(|prompt: &output::RecordedPrompt| {
+                live.capture(root, &prompt.output, prompt.terminal.as_ref())
+                    .unwrap();
+            });
+            let mut agent = Agent {
+                dialect,
+                peer,
+                notices: false,
+                forms: false,
+                leaves_subagents_running: false,
+            };
+            let request = relay.request(None);
+            let drive = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen);
+            let (done, ()) = tokio::join!(drive, async {
+                let id = agent.open().await;
+                agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"read",
+                    "kind":"read","title":"Read fixture.txt","rawInput":{"path":"fixture.txt","Path":"fixture.txt"},
+                    "status":"in_progress"})).await;
+                let current = async |name: &str| {
+                    poll_within(
+                        async || {
+                            let turns = read(channel).await?;
+                            let [turn] = turns.as_slice() else {
+                                return Err(format!("expected one live turn, got {}", turns.len()));
+                            };
+                            let has_running = turn.turn.events.as_array().is_some_and(|events| {
+                                events.iter().any(|event| {
+                                    event["kind"] == "tool_use"
+                                        && event["tool_name"] == name
+                                        && event["status"] == "in_progress"
+                                })
+                            });
+                            has_running.then_some(turns).ok_or_else(|| format!("{name} not running"))
+                        },
+                        WAIT_CAP / 2,
+                        "the actual relay appears in live transcripts",
+                    )
+                    .await
+                    .unwrap()
+                    .pop()
+                    .unwrap()
+                };
+                let first = current("Read").await;
+                assert_eq!(first.status, "running");
+                assert_eq!(first.turn.channel_id.as_deref(), Some(channel.to_string().as_str()));
+                assert_eq!(first.turn.session_key.as_deref(), Some(session.as_str()));
+                assert_eq!(first.turn.provider.as_deref(), Some(dialect.id()));
+                let at = chrono::DateTime::parse_from_rfc3339(&first.turn.created_at)
+                    .map(|at| at.to_utc())
+                    .or_else(|_| chrono::NaiveDateTime::parse_from_str(
+                        &first.turn.created_at, "%Y-%m-%d %H:%M:%S"
+                    ).map(|at| at.and_utc()))
+                    .unwrap();
+                assert!((at - started).num_seconds().abs() <= 1);
+                agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"read","status":"completed"})).await;
+                agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"run","kind":"execute",
+                    "title":"sleep 30","rawInput":{"command":"sleep 30","CommandLine":"sleep 30"},
+                    "status":"in_progress"})).await;
+                let next = current("Bash").await;
+                assert_eq!(first.turn.turn_id, next.turn.turn_id);
+                assert_eq!(first.turn.created_at, next.turn.created_at);
+                let events = next.turn.events.as_array().unwrap();
+                let reads = events.iter().filter(|event| {
+                    event["kind"] == "tool_use" && event["tool_name"] == "Read"
+                }).count();
+                assert_eq!(reads, 1);
+                assert!(events.iter().any(|event| {
+                    event["kind"] == "tool_result" && event["span_id"] == "read"
+                }));
+                let bash = events.iter().find(|event| {
+                    event["kind"] == "tool_use" && event["tool_name"] == "Bash"
+                }).unwrap();
+                assert!(bash["offset_ms"].as_i64().is_some_and(|ms| ms >= 0));
+                if thread {
+                    assert!(read(parent).await.unwrap().is_empty());
+                }
+                agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"run",
+                    "status":"completed","rawOutput":{"exitCode":0}})).await;
+                agent.say("answer").await;
+                agent.end(id).await;
+            });
+            done.unwrap();
+            assert!(read(channel).await.unwrap().is_empty());
+        }).await;
     }
 }
 

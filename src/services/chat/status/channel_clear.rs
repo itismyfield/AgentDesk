@@ -1,4 +1,4 @@
-use super::runtime_resolve::resolve_direct_channel_runtime;
+use super::runtime_resolve::resolve_existing_channel_runtime;
 use super::{ChannelId, HealthRegistry, ProviderKind};
 use crate::domain::outbound::intent::direct_intent;
 use crate::services::chat::actions::{
@@ -61,9 +61,9 @@ impl HealthRegistry {
         if let Some(token) = row.token.as_deref().filter(|token| !token.is_empty()) {
             candidates.retain(|shared| shared.token_hash == token);
         }
-        let (shared, _) =
-            super::runtime_resolve::select_direct_channel_shared(&candidates, channel, &provider)
-                .await?;
+        let bots =
+            super::runtime_resolve::find_channel_bots(&candidates, channel, None, &provider).await;
+        let (shared, _) = bots?.for_existing()?;
         let mut core = shared.core.lock().await;
         let session = core.sessions.get_mut(&channel);
         let current = session
@@ -138,7 +138,7 @@ impl HealthRegistry {
             kind = binding();
         }
         let provider = kind.ok_or(ChannelClearError::ProviderUnknown)?;
-        resolve_direct_channel_runtime(self, channel_id, &provider)
+        resolve_existing_channel_runtime(self, channel_id, &provider)
             .await
             .map_err(ChannelClearError::Runtime)
     }

@@ -126,6 +126,25 @@ pub async fn keep_fragments(
     Ok(retry.rows_affected() == 1)
 }
 
+#[derive(sqlx::FromRow)]
+pub struct Card {
+    pub automatic: bool,
+    pub restored_notice: Option<String>,
+    pub agent_id: String,
+    pub channel_id: i64,
+    pub card_message_id: i64,
+    pub revision: i64,
+    pub displayed_revision: i64,
+    pub snapshot: Value,
+    pub closed: bool,
+    pub pending: Option<Value>,
+    pub delivery_state: String,
+    pub pressed: i32,
+    pub refused: Option<String>,
+    pub app: bool,
+    pub discord_view: String,
+}
+
 pub async fn press(
     pool: &PgPool,
     token: &str,
@@ -161,6 +180,26 @@ pub async fn press(
     .execute(pool)
     .await?;
     Ok(won.rows_affected() == 1)
+}
+
+pub async fn resent(
+    pool: &PgPool,
+    channel: u64,
+    message: u64,
+    token: &str,
+) -> Result<Vec<(String, Option<String>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT c.delivery_state,o.admitted_turn_id FROM discord_chat_cards c
+         LEFT JOIN imsg_reply_obligations o ON o.origin_id=c.pending_origin
+         WHERE c.channel_id=$1 AND (c.card_token=$3 OR c.snapshot#>>'{createSurface,dataModel,source}'=$2)
+         AND c.pending_origin IS NOT NULL
+         AND (c.expires_at>clock_timestamp() OR c.delivery_state='confirmed')",
+    )
+    .bind(channel as i64)
+    .bind(message.to_string())
+    .bind(token)
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn claim_pending(db: impl PgExecutor<'_>, local: &str, body: &Value) -> bool {

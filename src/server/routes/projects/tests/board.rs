@@ -133,7 +133,7 @@ impl Site {
         assert!(matches!(recorded, Admission::Recorded(_)));
     }
 
-    async fn project(&self, id: &str, name: &str) {
+    pub(super) async fn project(&self, id: &str, name: &str) {
         let project = json!({"id": id, "workspace_id": "lab", "name": id, "status": "active"});
         let body = json!({"project": project, "pipeline": pipeline(name)});
         self.done("POST", "/projects", body).await;
@@ -166,7 +166,7 @@ impl Site {
         self.done("POST", "/projects/code/items", item).await;
     }
 
-    async fn item(&self, id: &str) -> Value {
+    pub(super) async fn item(&self, id: &str) -> Value {
         let path = format!("/projects/code/items/{id}");
         self.get(&path).await["item"].take()
     }
@@ -188,11 +188,14 @@ impl Site {
         }
     }
 
-    async fn finish(&self, id: &str, stage: &str, report: Value) {
+    pub(super) async fn finish(&self, id: &str, stage: &str, report: Value) {
         let run = self
             .start(&format!("/projects/code/items/{id}"), stage)
             .await;
-        self.settle(&run.unwrap()["id"], report).await;
+        let Some(run) = run else {
+            panic!("{id} {stage}: {}", self.item(id).await);
+        };
+        self.settle(&run["id"], report).await;
     }
 
     async fn listen(&self) -> PgListener {
@@ -575,6 +578,96 @@ async fn repository_file_scopes_exclude_only_overlapping_reservations_pg() {
     let report = json!({"status":"ok","outputs":{"doc":1}});
     site.settle(&first.unwrap()["id"], report).await;
     assert!(site.start(waiting, "make").await.is_some());
+    site.close().await;
+}
+
+#[tokio::test]
+async fn issue_file_lists_scope_reservations_until_work_starts_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    let listed = |number: i64, files: &str| {
+        let mut issue = child(number);
+        issue["body"] = json!(format!("{files}\n\n## DoD\n- [ ] 된다"));
+        issue
+    };
+    let path = |number: i64| format!("/projects/code/items/issue-{number}");
+    let files = async |number: i64| {
+        let mut item = site.item(&format!("issue-{number}")).await;
+        item["input"]["target_files"].take()
+    };
+    site.sql("UPDATE projects SET max_active_items = 99").await;
+    let mut issues = vec![
+        listed(
+            11,
+            "## 대상 파일\n- `src/c.rs`\n- ../밖.rs\n- 화면을 고친다",
+        ),
+        listed(12, "## 대상 파일\n- src/C.rs"),
+        listed(13, "## 대상 파일\n- src/d.rs"),
+        listed(14, "## 대상 파일\n- src/c.rs"),
+        listed(15, "src/c.rs를 고친다"),
+        listed(16, "## 대상 파일\n- /etc/hosts"),
+        listed(17, "## 대상 파일\n- src/e.rs"),
+    ];
+    site.synced(&issues).await;
+    for (number, expected) in [
+        (11, json!(["src/c.rs"])),
+        (12, json!(["src/C.rs"])),
+        (13, json!(["src/d.rs"])),
+        (15, Value::Null),
+        (16, Value::Null),
+    ] {
+        assert_eq!(files(number).await, expected, "issue-{number}");
+    }
+    let written = json!({
+        "expected_revision": site.item("issue-14").await["revision"],
+        "input": {"target_files": ["src/f.rs"]}
+    });
+    site.done("PATCH", &path(14), written).await;
+    issues[3] = listed(14, "## 대상 파일\n- src/f.rs");
+    site.synced(&issues).await;
+    assert!(site.start(&path(15), "make").await.is_some());
+    let first = site.start(&path(11), "make").await.unwrap();
+    assert_eq!(site.start(&path(12), "make").await, None);
+    let waiting = site.item("issue-12").await["status_reason"]["waiting"].take();
+    assert_eq!(waiting[0]["reason"], "file_conflict", "{waiting}");
+    assert!(site.start(&path(13), "make").await.is_some());
+    assert!(site.start(&path(16), "make").await.is_some());
+
+    issues[0] = listed(11, "## 대상 파일\n- src/g.rs");
+    issues[2] = listed(13, "목록을 지웠다");
+    issues[3] = listed(14, "## 대상 파일\n- src/h.rs");
+    issues[6] = listed(17, "목록을 지웠다");
+    site.synced(&issues).await;
+    for (number, expected) in [
+        (11, json!(["src/c.rs"])),
+        (13, json!(["src/d.rs"])),
+        (14, json!(["src/f.rs"])),
+        (17, Value::Null),
+    ] {
+        assert_eq!(files(number).await, expected, "issue-{number}");
+    }
+    assert!(site.start(&path(14), "make").await.is_some());
+    assert_eq!(site.start(&path(12), "make").await, None);
+    issues[1] = listed(12, "## 대상 파일\n- src/i.rs");
+    site.synced(&issues).await;
+    assert_eq!(files(12).await, json!(["src/i.rs"]));
+    assert!(site.start(&path(12), "make").await.is_some());
+    issues.push(listed(18, "## 대상 파일\n- src/c.rs"));
+    site.synced(&issues).await;
+    assert_eq!(site.start(&path(18), "make").await, None);
+    site.settle(&first["id"], json!({"status":"ok","outputs":{"doc":1}}))
+        .await;
+    assert!(site.start(&path(18), "make").await.is_some());
+    issues.push(listed(19, "## 대상 파일\n- src/j.rs\n- `Makefile` 빌드"));
+    issues.push(listed(20, "## 대상 파일\n- src/k.rs\n- `Makefile` 시험"));
+    site.synced(&issues).await;
+    assert!(site.start(&path(19), "make").await.is_some());
+    assert_eq!(site.start(&path(20), "make").await, None);
+    issues.push(listed(21, "## 대상 파일\n- src/l.rs\n- `design notes.md`"));
+    issues.push(listed(22, "## 대상 파일\n- src/m.rs\n- `design notes.md`"));
+    site.synced(&issues).await;
+    assert!(site.start(&path(21), "make").await.is_some());
+    assert_eq!(site.start(&path(22), "make").await, None);
     site.close().await;
 }
 
@@ -1009,7 +1102,7 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
                 .unwrap();
             assert!(started.is_empty());
             let shown = site.item(id).await;
-            assert!(shown["waiting"].is_null());
+            assert_eq!(shown["waiting"].is_null(), id == "second");
             let listed = site.get("/project-runs").await;
             let ours: Vec<_> = listed["runs"]
                 .as_array()
@@ -1071,8 +1164,11 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
         .is_empty()
     );
     let delayed = site.item("delayed").await;
-    assert!(delayed["waiting"].is_null());
-    assert_eq!(delayed["status"], "needs_decision");
+    assert_eq!(delayed["waiting"]["condition"]["kind"], "item_released");
+    let listed = site.get("/project-runs").await["runs"].take();
+    let asks = listed.as_array().unwrap().iter();
+    let asks = asks.filter(|run| run["item_uid"] == delayed["uid"] && run["kind"] == "ask");
+    assert_eq!(asks.count(), 1);
     site.close().await;
 }
 
@@ -1996,7 +2092,9 @@ async fn an_item_merged_elsewhere_resumes_at_merge_and_is_rebuilt_only_after_ver
     let world = landing().await;
     let server = world.serve(world::SOON);
     stop_during(&world, "write-fix", 2).await;
-    sync_merged(&world.site).await;
+    for _ in 0..2 {
+        sync_merged(&world.site).await;
+    }
     world.flag("merge-fix.hold");
     let resume = json!({"reason": "계속"});
     let path = "/projects/code/resume";
@@ -2005,6 +2103,9 @@ async fn an_item_merged_elsewhere_resumes_at_merge_and_is_rebuilt_only_after_ver
     assert_eq!(world.calls("write-fix").len(), 2);
     world.lift("merge-fix.hold");
     let steps = world.steps("code", "fix").await;
+    let lines = item_lines(&world).await;
+    let merged = lines.iter().filter(|line| line.contains("합쳐졌어요"));
+    assert_eq!(merged.count(), 1, "{lines:?}");
     let begun = [
         "make rejected",
         "review passed",
@@ -2064,7 +2165,10 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    let mut world = World::open().await;
+    let mut world = World::with(|source| {
+        source["agents"] = json!([{"id":"loose","name":"Loose","kind":"secretary"}]);
+    })
+    .await;
     let next = Arc::new(AtomicU64::new(51000));
     world.discord = MockDiscord::start_with_request(move |method, uri, body| {
         let result = if method == Method::POST && uri.path() == "/api/v10/channels/4242/threads" {
@@ -2201,6 +2305,7 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
     assert!(turn.origin.starts_with("project-draft:"));
     assert_eq!(turn.task()["goal"], goal["goal"]);
     assert!(turn.task()["definition"].is_null());
+    assert_eq!(turn.task()["agents"], json!([thread()]));
     let echoed = json!({"definition":definition,"goal":goal["goal"]});
     respond(&world, &turn, echoed).await;
     let first = await_within(running, WAIT_CAP).await.unwrap();
@@ -2301,4 +2406,76 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
         "a stale revision must not start another turn"
     );
     world.site.close().await;
+}
+
+#[tokio::test]
+async fn a_parent_waiting_for_its_split_items_asks_nothing_and_holds_no_seat_pg() {
+    let site = split_site().await;
+    site.split(two_items()).await;
+    for _ in 0..3 {
+        site.plan("big").await;
+    }
+    let parent = site.item("big").await;
+    let runs = site.get("/project-runs").await["runs"].take();
+    let mine = runs.as_array().unwrap().iter();
+    let mine: Vec<_> = mine
+        .filter(|run| run["item_uid"] == parent["uid"])
+        .collect();
+    assert!(mine.iter().all(|run| run["state"] == "settled"), "{mine:?}");
+    assert!(mine.iter().all(|run| run["kind"] != "ask"), "{mine:?}");
+    assert_eq!(parent["status"], "running");
+    assert_eq!(
+        parent["status_reason"]["blocked_by"],
+        json!(["big-show", "big-store"])
+    );
+    let waiting = parent["status_reason"]["waiting"].as_array().unwrap();
+    assert!(waiting.iter().all(|by| by["reason"] == "needs"));
+    assert_eq!(parent["waiting"], Value::Null);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_reopened_split_issue_is_designed_again_before_it_closes_pg() {
+    let site = split_site().await;
+    site.sql("UPDATE projects SET repo = 'owner/repo', umbrella_issue = 1")
+        .await;
+    site.sql("UPDATE project_items SET sub_issue = true").await;
+    site.split(two_items()).await;
+    for id in ["big-store", "big-show"] {
+        site.build(id).await;
+    }
+    site.finish("big", "close", ok(json!({"done": 1}))).await;
+    assert_eq!(site.item("big").await["status"], "done");
+    let mut issue = child(7);
+    issue["body"] = json!("## DoD\n- [x] 재시작해도 목록이 남는다\n- [ ] 화면에 목록이 보인다");
+    issue["timelineItems"]["nodes"] =
+        json!([{"__typename": "ReopenedEvent", "createdAt": chrono::Utc::now()}]);
+    site.synced(&[issue.clone()]).await;
+    let sources = site.get("/projects/code/items").await["sources"].take();
+    assert_eq!(sources["github"]["error"], Value::Null);
+    let parent = site.item("big").await;
+    assert_eq!(parent["status"], "running");
+    assert_eq!(parent["board_stage"], "design");
+    assert_eq!(parent["depends_on"], json!([]));
+    assert_eq!(site.item("big-store").await["status"], "done");
+    assert_eq!(site.start("/projects/code/items/big", "close").await, None);
+    let refused = site.offer(json!([])).await;
+    refused.refused(422, "items_invalid");
+    let fresh = json!([{"id": "again", "title": "다시 보여 준다", "body": "고친다",
+        "acceptance": [{"id": "dod-2", "text": "화면에 목록이 보인다"}],
+        "input": {"target_files": ["src/c.rs"], "repeat_reason": "첫 화면을 빠뜨렸다"}}]);
+    site.split(fresh).await;
+    assert_eq!(site.item("big").await["depends_on"], json!(["big-again"]));
+    let after = json!({"id": "after", "title": "재검증 다음 일", "priority": "1",
+        "depends_on": ["big"], "required_results": {"big": "다시 검증한 결과"},
+        "acceptance": [{"id": "done", "text": "확인한다"}]});
+    site.done("POST", "/projects/code/items", after).await;
+    assert_eq!(site.item("big").await["released_at"], Value::Null);
+    assert_eq!(site.item("after").await["status"], "waiting");
+    assert_eq!(site.start("/projects/code/items/big", "close").await, None);
+    site.build("big-again").await;
+    site.finish("big", "close", ok(json!({"done": 2}))).await;
+    assert_eq!(site.item("big").await["status"], "done");
+    assert_eq!(site.item("after").await["status"], "ready");
+    site.close().await;
 }

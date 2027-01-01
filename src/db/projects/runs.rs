@@ -1,291 +1,61 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::error::{ProjectError, Result};
-use super::events::{Place, record};
+use super::events::record;
 use super::items::{self, Item};
+pub use super::opened::{ItemView, Load, NO_SEAT, Open, Seat, TOOL_HASH, open, tag};
+use super::opened::{load, runs, store};
 use super::phases::PhaseClock;
 use super::repeats;
+use super::split;
 use super::waiting;
 use super::{
     Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
-    share, write,
+    write,
 };
 use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::WorkspaceConfig;
 use crate::domain::pipeline::{
-    Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, NODE_STRAINED, Outcome, Plan,
-    Run, Stage, StageView, State, Tool, WaitReason as W,
+    Executor, Failure, ItemStatus, Kind, NODE_STRAINED, Outcome, Plan, Run, Stage, State, Tool,
+    WaitReason as W,
 };
-use crate::utils::github_links::pull_request;
-
-use crate::domain::pipeline::Condition;
 
 mod active_seats;
 pub use active_seats::admits;
 use active_seats::{Mate, limit_new_items};
 
 const TOKEN: &str = "token";
-pub const TOOL_HASH: &str = "tool_hash";
+const REST_MINUTES: i32 = 60;
 
 pub type Seats = BTreeMap<String, u32>;
-pub type Load<'a> = dyn Fn(&Stage, &str, &Candidate) -> Result<usize, W> + Sync + 'a;
-
-#[derive(Clone, Copy)]
-pub struct Seat<'a> {
-    pub only: Option<(&'a str, &'a str)>,
-    pub seat: bool,
-    pub load: &'a Load<'a>,
-    pub pick: Option<&'a crate::domain::pipeline::PickOrder<'a>>,
-}
-
-pub const NO_SEAT: Seat<'static> = Seat {
-    only: None,
-    seat: false,
-    load: &|_, _, _| Err(W::Seat),
-    pick: None,
-};
-
-pub struct Open {
-    pub project: Project,
-    pub item: Item,
-    pub case: Case,
-    pub needs: Vec<String>,
-    pub notes: Vec<(&'static str, Value)>,
-    workspace: Option<WorkspaceConfig>,
-    pub(super) blocked: bool,
-    before: Item,
-    stored: Vec<Run>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItem"))]
-pub struct ItemView {
-    #[serde(flatten)]
-    pub item: Item,
-    pub depends_on: Vec<String>,
-    pub stages: Vec<StageView>,
-    pub spent_usd: f64,
-    pub paid_cap_usd: Option<f64>,
-}
-
-macro_rules! runs {
-    ($rest:expr) => {
-        sqlx::query_scalar(concat!(
-            "SELECT to_jsonb(r) || jsonb_build_object('input_digest', encode(r.input_digest, 'hex'))
-             FROM stage_runs r ",
-            $rest
-        ))
-    };
-}
 
 macro_rules! due {
     () => {
-        "(r.state = 'reserved' OR r.state <> 'settled' AND r.check_after <= clock_timestamp())
+        "(r.state = 'reserved' OR r.state <> 'settled' AND (r.check_after <= clock_timestamp()
+             OR r.node_id LIKE 'cloud:%' AND r.executor->>'type' = 'agent' AND r.check_after IS NULL))
          AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch
               OR p.control = 'stopping' AND r.node_id IS NOT NULL AND r.state <> 'reserved'
-                 AND r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL AND r.handle IS NOT NULL)"
+                 AND r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL AND r.handle IS NOT NULL
+              OR r.state <> 'reserved' AND r.node_id LIKE 'cloud:%' AND r.executor->>'type' = 'agent')"
     };
-}
-
-pub(super) async fn load(
-    conn: &mut PgConnection,
-    project: &Project,
-    items: Vec<Item>,
-    workspaces: &Workspaces,
-) -> Result<Vec<Open>> {
-    let uids: Vec<_> = items.iter().map(|item| item.uid).collect();
-    let pins: Vec<_> = items
-        .iter()
-        .filter_map(|item| item.pipeline_revision_id)
-        .collect();
-    let revisions: Vec<(Uuid, String, i64, Value, String)> = sqlx::query_as(
-        "SELECT r.id, r.project_id, r.revision, r.definition, p.workspace_id
-         FROM project_pipeline_revisions r JOIN projects p ON p.id = r.project_id
-         WHERE r.id = ANY($1) OR (r.project_id = $2 AND r.revision = $3)",
-    )
-    .bind(pins)
-    .bind(&project.id)
-    .bind(project.pipeline_revision)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut current = Uuid::nil();
-    let mut known: HashMap<Uuid, (Definition, Option<&WorkspaceConfig>)> = HashMap::new();
-    for (id, owner, revision, definition, workspace) in revisions {
-        if (&owner, revision) == (&project.id, project.pipeline_revision) {
-            current = id;
-        }
-        let definition = pipelines::parse(&definition)?;
-        known.insert(id, (definition, workspaces.get(&workspace)));
-    }
-    let needs: Vec<(Uuid, String, bool)> = sqlx::query_as(
-        "SELECT e.item_uid, d.id, d.released_at IS NULL
-         FROM project_item_deps e JOIN project_items d ON d.uid = e.depends_on_uid
-         WHERE e.item_uid = ANY($1) ORDER BY d.id",
-    )
-    .bind(&uids)
-    .fetch_all(&mut *conn)
-    .await?;
-    let runs: Vec<Json<Run>> = runs!("WHERE item_uid = ANY($1) ORDER BY reserved_at, attempt")
-        .bind(&uids)
-        .fetch_all(&mut *conn)
-        .await?;
-    let mut runs_of: HashMap<Uuid, Vec<Run>> = HashMap::new();
-    for Json(run) in runs {
-        runs_of.entry(run.item_uid).or_default().push(run);
-    }
-    let now = sqlx::query_scalar("SELECT clock_timestamp()")
-        .fetch_one(conn)
-        .await?;
-    let opened = items.into_iter().map(|item| {
-        let revision_id = item.pipeline_revision_id.unwrap_or(current);
-        let (definition, workspace) = known
-            .get(&revision_id)
-            .ok_or_else(|| missing("revision", revision_id))?;
-        let mut definition = definition.clone();
-        let runs = runs_of.remove(&item.uid).unwrap_or_default();
-        let pinned = || brief_trial(&runs, revision_id);
-        if let Some(eval) = item.eval.as_ref().or_else(pinned)
-            && let Some(text) = eval["brief"].as_str()
-            && let Some(stage) = definition.stages.iter_mut().find(|s| eval["stage"] == s.id)
-            && let crate::domain::pipeline::Work::Agent { brief, .. } = &mut stage.run
-        {
-            text.clone_into(brief);
-        }
-        let mine = needs.iter().filter(|(uid, ..)| *uid == item.uid);
-        let merged = item.pr_from_stage && item.pr_state.as_deref() == Some("merged");
-        let merged = runs.iter().filter(|run| {
-            let made = landed(run, item.repo.as_deref()).map(|(url, _)| url);
-            merged && made.is_some() && made == item.pr_url
-        });
-        let merged = merged.map(|run| run.id).collect();
-        Ok(Open {
-            case: Case {
-                definition,
-                tools: workspace.map(|by| by.tools.clone()).unwrap_or_default(),
-                item_uid: item.uid,
-                revision_id,
-                control_epoch: project.control_epoch,
-                level: item.level.clone(),
-                spec: item
-                    .pinned_spec
-                    .clone()
-                    .unwrap_or_else(|| item.spec.clone()),
-                cap_usd: item.cap_usd,
-                paid_cap_usd: project.paid_cap_usd,
-                runs: runs.clone(),
-                merged,
-                now,
-            },
-            project: project.clone(),
-            needs: mine.clone().map(|(_, id, _)| id.clone()).collect(),
-            notes: Vec::new(),
-            workspace: workspace.cloned(),
-            blocked: mine.into_iter().any(|(_, _, unmet)| *unmet),
-            before: item.clone(),
-            item,
-            stored: runs,
-        })
-    });
-    opened.collect()
-}
-
-fn brief_trial(runs: &[Run], revision: Uuid) -> Option<&Value> {
-    runs.iter()
-        .filter(|r| r.pipeline_revision_id == revision)
-        .find_map(|r| r.evidence.get("brief_trial"))
-}
-
-pub async fn open(
-    conn: &mut PgConnection,
-    uid: Uuid,
-    whole: bool,
-    workspaces: &Workspaces,
-) -> Result<Open> {
-    let project = sqlx::query_scalar("SELECT project_id FROM project_items WHERE uid = $1");
-    let project: Option<String> = project.bind(uid).fetch_optional(&mut *conn).await?;
-    let project = project.ok_or_else(|| missing("item", uid))?;
-    let project = match whole {
-        true => lock(conn, &project).await?,
-        false => share(conn, &project).await?,
-    };
-    let items = items::locked(conn, &project.id, &[uid]).await?;
-    Ok(load(conn, &project, items, workspaces).await?.remove(0))
 }
 
 impl Open {
-    pub fn workspace(&self) -> Option<&WorkspaceConfig> {
-        self.workspace.as_ref()
-    }
-
-    pub fn view(mut self) -> ItemView {
-        self.item.eval = None;
-        ItemView {
-            stages: self.case.stages(&self.case.board()),
-            spent_usd: self.case.spent_usd(),
-            paid_cap_usd: self.project.paid_cap_usd,
-            depends_on: self.needs,
-            item: self.item,
-        }
-    }
-
-    pub fn admits(&self, run: &Run) -> bool {
-        self.project.control == Control::Running
-            && self.project.control_epoch == run.control_epoch
-            && !self.item.over()
-    }
-
-    pub(super) fn startable(&self) -> bool {
-        self.item.hold_condition.is_none() && self.startable_without_hold()
-    }
-
-    fn startable_without_hold(&self) -> bool {
-        use ItemStatus::{Draft, Waiting};
-        self.project.live() && !self.item.over() && !matches!(self.item.status, Draft | Waiting)
-    }
-
-    fn pin(&mut self) {
-        self.item.pipeline_revision_id = Some(self.case.revision_id);
-        self.item.pinned_spec = Some(self.case.spec.clone());
-    }
-
-    pub(super) async fn repinned(
-        &self,
-        conn: &mut PgConnection,
-        workspaces: &Workspaces,
-        reason: &str,
-    ) -> Result<Self> {
-        let mut item = self.item.clone();
-        item.pipeline_revision_id = None;
-        item.pinned_spec = None;
-        let mut fresh = load(conn, &self.project, vec![item], workspaces)
-            .await?
-            .remove(0);
-        fresh.before.clone_from(&self.item);
-        fresh.pin();
-        let mut pinned = json!({"revision": self.project.pipeline_revision, "reason": reason});
-        let old = self.item.pinned_spec.as_ref().map(|spec| &spec.acceptance);
-        if let Some(old) = old.filter(|old| **old != fresh.case.spec.acceptance) {
-            pinned["acceptance"] = json!(old);
-        }
-        fresh.notes.push(("item_repinned", pinned));
-        Ok(fresh)
-    }
-
     async fn reserve(
         &mut self,
         conn: &mut PgConnection,
         workspaces: &Workspaces,
         seat: Seat<'_>,
     ) -> Result<Plan> {
-        let startable = self.startable() && !self.blocked;
+        let split = self.case.split().is_some();
+        let startable = self.startable() && !self.blocked && !split;
         let refresh = startable
             && self.item.eval.is_none()
             && self.item.status == ItemStatus::Running
@@ -312,305 +82,6 @@ impl Open {
         }
         Ok(plan)
     }
-
-    pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
-        self.replan_with((true, None), seat, true)
-    }
-
-    fn replan_with(
-        &mut self,
-        (files_available, repeat): (bool, Option<W>),
-        seat: Seat<'_>,
-        partial: bool,
-    ) -> Plan {
-        if let Some(condition) = &self.item.hold_condition {
-            let until = match condition {
-                Condition::After {
-                    at, pending: None, ..
-                } => Some(*at),
-                Condition::Decision { after, .. } => (*after).filter(|at| *at > self.case.now),
-                _ => None,
-            };
-            return self.wait_on_item(W::HoldCondition, until, partial);
-        }
-        if self
-            .case
-            .runs
-            .iter()
-            .any(|r| r.open() && r.evidence["hold_review"].is_object())
-        {
-            return Plan::default();
-        }
-        if !self.startable() || self.item.eval.is_some() && seat.only.is_none() {
-            return Plan::default();
-        }
-        if self.workspace.is_none() {
-            return self.wait_on_item(W::WorkspaceMissing, None, false);
-        }
-        if let Some(W::RepeatReason) = repeat {
-            return self.wait_on_item(W::RepeatReason, None, partial);
-        }
-        let plan = self.case.plan(&Desk {
-            only: seat.only,
-            seat: seat.seat && !self.blocked,
-            tools_allowed: !partial && !self.blocked,
-            files_available,
-            repeat,
-            released: self.item.released_at.is_some(),
-            load: seat.load,
-            pick: seat.pick,
-        });
-        let stages = &self.case.definition.stages;
-        let empty = plan.status == ItemStatus::Done && stages.iter().any(|s| s.level.is_some());
-        if self.item.pipeline_revision_id.is_none() && (empty || !self.case.runs.is_empty()) {
-            self.pin();
-        }
-        if self.item.pipeline_revision_id.is_some() {
-            self.item.status = plan.status;
-        }
-        if plan.released {
-            self.item.released_at.get_or_insert(self.case.now);
-        }
-        self.remember(&plan, partial);
-        plan
-    }
-
-    fn wait_on_item(&mut self, reason: W, until: Option<DateTime<Utc>>, partial: bool) -> Plan {
-        let mut plan = Plan {
-            status: self.item.status,
-            ..Plan::default()
-        };
-        plan.wait(("", ""), reason, until);
-        if !partial {
-            self.remember(&plan, false);
-        }
-        plan
-    }
-
-    fn remember(&mut self, plan: &Plan, partial: bool) {
-        let old = self.before.status_reason.as_ref();
-        let old = old.and_then(|v| v["waiting"].as_array());
-        let mut reason = Map::new();
-        if plan.status == ItemStatus::Failed
-            && self.case.spec.input.get("lane").is_some()
-            && let Some(run) = self
-                .case
-                .runs
-                .iter()
-                .rev()
-                .find(|r| r.ended(Outcome::Stopped) && r.revoked_at.is_none())
-            && let Some(error) = run.evidence["error"].as_str()
-        {
-            reason.insert("error".to_owned(), json!(error));
-        }
-        if !plan.waiting.is_empty() {
-            let mut waits = Vec::new();
-            for w in &plan.waiting {
-                let mut entry = json!(w);
-                let same = |v: &&Value| v["stage"] == w.stage && v["key"] == w.key;
-                let mut past = old.into_iter().flatten().filter(same);
-                if partial
-                    && w.reason == W::Seat
-                    && let Some(previous) = past.next()
-                {
-                    waits.push(previous.clone());
-                    continue;
-                }
-                let before = past.find(|v| v["reason"] == entry["reason"]);
-                let since = before.and_then(|v| v["since"].as_i64());
-                entry["since"] = json!(since.unwrap_or_else(|| self.case.now.timestamp_micros()));
-                if w.reason.action().is_some() {
-                    entry["alerted"] =
-                        json!(since.is_some() && before.is_some_and(|v| v["alerted"] == true));
-                }
-                waits.push(entry);
-            }
-            reason.insert("waiting".to_owned(), Value::Array(waits));
-        }
-        if self.blocked {
-            reason.insert("blocked_by".to_owned(), json!(self.needs));
-        }
-        self.item.status_reason = (!reason.is_empty()).then_some(Value::Object(reason));
-    }
-
-    fn explain_stop(&mut self) {
-        let runs = self.case.runs.iter();
-        let stops = runs.filter(|run| run.ended(Outcome::Stopped) && run.revoked_at.is_none());
-        let last = stops.max_by_key(|run| run.settled_at);
-        let last = last.filter(|_| self.item.status == ItemStatus::Failed);
-        let why = last.and_then(Run::stop_reason);
-        let old = self.item.status_reason.as_ref().and_then(Value::as_object);
-        let mut reason = old.cloned().unwrap_or_default();
-        reason.remove("stopped");
-        reason.extend(why.map(|why| ("stopped".to_owned(), json!(why))));
-        self.item.status_reason = (!reason.is_empty()).then_some(Value::Object(reason));
-    }
-
-    fn place(&mut self) {
-        if matches!(
-            self.item.status,
-            ItemStatus::Running | ItemStatus::NeedsDecision
-        ) && let Some(stage) = self.case.board_stage(&self.case.board())
-        {
-            self.item.board_stage.clone_from(&stage.id);
-        }
-    }
-
-    pub(super) async fn save(&mut self, conn: &mut PgConnection, actor: &str) -> Result<()> {
-        self.item.cap_usd = self.case.cap_usd;
-        self.place();
-        self.explain_stop();
-        if self.project.paid_cap_usd != self.case.paid_cap_usd {
-            self.project.paid_cap_usd = self.case.paid_cap_usd;
-            write(conn, &self.project).await?;
-            let cap = json!({"paid_cap_usd": self.project.paid_cap_usd});
-            record(conn, self.item.at(), "cap_confirmed", actor, cap).await?;
-        }
-        let known: HashMap<Uuid, &Run> = self.stored.iter().map(|run| (run.id, run)).collect();
-        let starting = self.item.eval.is_none()
-            && self.before.pipeline_revision_id.is_none()
-            && self.item.pipeline_revision_id.is_some()
-            && !self.case.runs.is_empty();
-        let trial = if starting {
-            let p = &self.project;
-            pipelines::trial(conn, &p.id, p.pipeline_revision)
-                .await?
-                .and_then(|(trial, _, failed)| (!failed).then_some(trial))
-        } else {
-            brief_trial(&self.stored, self.case.revision_id).cloned()
-        };
-        for run in &mut self.case.runs {
-            if let Some(by) = &trial
-                && (starting || by["stage"] == run.stage_id)
-                && !known.contains_key(&run.id)
-            {
-                run.evidence["brief_trial"] = by.clone();
-            }
-            if run.state == State::Settled && known.get(&run.id).is_some_and(|old| old.open()) {
-                record_thread_host(conn, run).await?;
-            }
-            if !known.contains_key(&run.id)
-                && let Some(by) = &self.workspace
-                && let Some(hash) = tag(by, run)
-            {
-                run.evidence[TOOL_HASH] = json!(hash);
-                if self.case.spec.input["landing_metrics"].is_null()
-                    && run.executor.landing_rules(by).is_some()
-                {
-                    run.evidence["landing_metrics"] = json!("unknown");
-                }
-            }
-        }
-        let runs = self.case.runs.iter();
-        let (old, new): (Vec<_>, Vec<_>) = runs
-            .filter(|run| known.get(&run.id) != Some(run))
-            .partition(|run| known.contains_key(&run.id));
-        let clock = if self.item.board_stage == self.before.board_stage
-            && (!old.is_empty()
-                || !new.is_empty()
-                || self.item.status_reason != self.before.status_reason
-                || self.item.status != self.before.status)
-        {
-            Some(PhaseClock::read(conn, vec![self.item.uid]).await?)
-        } else {
-            None
-        };
-        store(conn, &old, &new).await?;
-        let thread = |run: &Run| run.evidence["thread_id"].clone();
-        if old.iter().any(|run| thread(run) != thread(known[&run.id])) {
-            sqlx::query(
-                "SELECT adk_notify_dashboard('project_item', id, project_id, 'updated', revision,
-                     jsonb_build_object('board_stage', board_stage))
-                 FROM project_items WHERE uid = $1 AND eval IS NULL",
-            )
-            .bind(self.item.uid)
-            .execute(&mut *conn)
-            .await?;
-        }
-        for run in old.into_iter().chain(new) {
-            let at = Place {
-                run: Some(run.id),
-                ..self.item.at()
-            };
-            let was = known.get(&run.id).map(|run| (run.state, run.outcome));
-            let changed = json!({
-                "stage": run.stage_id, "key": run.instance_key, "attempt": run.attempt,
-                "kind": run.kind, "was": was, "state": run.state, "outcome": run.outcome,
-            });
-            record(conn, at, "run_changed", actor, changed).await?;
-            if was.is_none_or(|(state, _)| state != State::Settled)
-                && run.ended(Outcome::Passed)
-                && let Some((url, number)) = landed(run, self.item.repo.as_deref())
-            {
-                items::land(conn, self.item.uid, (&url, number)).await?;
-            }
-        }
-        for (kind, note) in self.notes.drain(..) {
-            record(conn, self.item.at(), kind, actor, note).await?;
-        }
-        if self.item != self.before {
-            items::write(conn, &self.item).await?;
-        }
-        if let Some(clock) = clock {
-            clock.sync(conn).await?;
-        }
-        if self.item == self.before {
-            return Ok(());
-        }
-        if self.item.status != self.before.status {
-            let status = json!({"status": self.item.status, "reason": self.item.status_reason});
-            record(conn, self.item.at(), "item_status", actor, status).await?;
-        }
-        if self.item.status == ItemStatus::Draft {
-            items::refresh(conn, &[self.item.uid], actor).await?;
-        }
-        if self.item.released_at != self.before.released_at {
-            let followers = items::followers(conn, self.item.uid).await?;
-            items::refresh(conn, &followers, actor).await?;
-        }
-        Ok(())
-    }
-}
-
-fn landed(run: &Run, repo: Option<&str>) -> Option<(String, i64)> {
-    let mut drafts = run.outputs.iter().flatten();
-    let url = drafts.find_map(|draft| draft.outputs.get("pr")?.value.as_ref()?["url"].as_str())?;
-    pull_request(url, repo?)
-}
-
-fn row(run: &&Run) -> Value {
-    let mut row = json!(run);
-    row["owner"] = json!("server");
-    row["input_digest"] = json!(format!("\\x{}", run.input_digest));
-    row
-}
-
-async fn store(conn: &mut PgConnection, old: &[&Run], new: &[&Run]) -> Result<()> {
-    if !old.is_empty() {
-        sqlx::query(
-            "UPDATE stage_runs r
-             SET (input, executor, control_epoch, state, node_id, evidence, handle, resource,
-                  resource_held, batch_id, cost_usd, outcome, outputs, picked, accepted_by, revoked_at, verdict,
-                  failures, check_after, deadline_at, started_at, settled_at) =
-                 (n.input, n.executor, n.control_epoch, n.state, n.node_id, n.evidence, n.handle,
-                  n.resource, n.resource_held, n.batch_id, n.cost_usd, n.outcome, n.outputs, n.picked,
-                  n.accepted_by, n.revoked_at, n.verdict, n.failures, n.check_after, n.deadline_at,
-                  n.started_at, n.settled_at)
-             FROM jsonb_populate_recordset(NULL::stage_runs, $1) n WHERE r.id = n.id",
-        )
-        .bind(Json(old.iter().map(row).collect::<Vec<_>>()))
-        .execute(&mut *conn)
-        .await?;
-    }
-    if !new.is_empty() {
-        sqlx::query(
-            "INSERT INTO stage_runs SELECT * FROM jsonb_populate_recordset(NULL::stage_runs, $1)",
-        )
-        .bind(Json(new.iter().map(row).collect::<Vec<_>>()))
-        .execute(conn)
-        .await?;
-    }
-    Ok(())
 }
 
 pub async fn views(
@@ -685,9 +156,9 @@ pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
          JOIN projects p ON p.id = i.project_id
          JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
          JOIN projects w ON w.id = v.project_id
-         WHERE (r.node_id IS NULL OR r.node_id = $1)
-           AND r.executor->>'type' = 'tool'
-           AND (r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
+         WHERE ((r.node_id IS NULL OR r.node_id = $1) AND r.executor->>'type' = 'tool'
+                OR r.node_id LIKE 'cloud:%' AND r.executor->>'type' = 'agent')
+           AND (r.executor->>'type' = 'tool' AND r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
         due!(),
         ") ORDER BY i.priority NULLS LAST, r.reserved_at"
     ))
@@ -701,11 +172,13 @@ async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
     let Some(repo) = &open.item.repo else {
         return Ok(true);
     };
+    let Some(files) = items::target_files(&open.case.spec.input)? else {
+        return Ok(true);
+    };
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7438))")
         .bind(repo)
         .execute(&mut *conn)
         .await?;
-    let files = items::target_files(&open.case.spec.input)?;
     let occupied: Vec<Json<Value>> = sqlx::query_scalar(
         "SELECT COALESCE(i.pinned_spec->'input', i.input) FROM project_items i
          WHERE i.repo = $1 AND i.uid <> $2 AND EXISTS (
@@ -727,10 +200,9 @@ async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
     .fetch_all(conn)
     .await?;
     for Json(input) in occupied {
-        match (&files, items::target_files(&input)?) {
-            (None, None) => continue,
-            (Some(a), Some(b)) if a.iter().all(|file| !b.contains(file)) => continue,
-            _ => return Ok(false),
+        let taken = items::target_files(&input)?.unwrap_or_default();
+        if files.iter().any(|file| taken.contains(file)) {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -752,8 +224,9 @@ pub async fn plan(
         .hold_condition
         .clone_from(&open.item.hold_condition);
     open.before.revision = open.item.revision;
+    split::make(&mut tx, workspaces, &mut open, actor).await?;
     if seat.only.is_none() && open.project.live() && open.item.eval.is_none() {
-        waiting::reconsider(&mut tx, &open.item, &mut open.case, open.blocked, seat.seat).await?;
+        waiting::reconsider(&mut tx, &open.item, &mut open.case, open.blocked).await?;
     }
     let plan = if impossible {
         open.wait_on_item(W::HoldImpossible, None, false)
@@ -793,6 +266,7 @@ pub async fn change_open<T>(
     actor: &str,
     act: impl FnOnce(&mut Open) -> Result<T>,
 ) -> Result<(T, Plan)> {
+    waiting::current_review(conn, &open.item, &mut open.case, open.blocked).await?;
     let done = act(open)?;
     let stopping = open.project.control == Control::Stopping;
     let reviewing = |r: &&Run| r.open() && r.evidence["hold_review"].is_object();
@@ -802,9 +276,13 @@ pub async fn change_open<T>(
         if run.ended(Outcome::Stopped) {
             open.item.status = ItemStatus::Failed;
         } else if run.ended(Outcome::Granted) {
-            let edges = (&mut open.needs, &mut open.blocked);
             open.project.editable()?;
-            waiting::apply(conn, &mut open.item, edges, run, actor).await?;
+            if run.evidence["hold_review"]["split"].is_string() {
+                split::again(conn, open, &run, actor).await?;
+            } else {
+                let edges = (&mut open.needs, &mut open.blocked);
+                waiting::apply(conn, &mut open.item, edges, run, actor).await?;
+            }
         }
     }
     if stopping || open.item.over() {
@@ -913,33 +391,6 @@ pub async fn thread_session<'e>(
     Ok(rows.pop())
 }
 
-async fn record_thread_host(conn: &mut PgConnection, run: &mut Run) -> Result<()> {
-    let (Some(thread), Some(agent), Some(start)) = (
-        run.evidence["thread_id"].as_str(),
-        run.agent(),
-        run.started_at,
-    ) else {
-        return Ok(());
-    };
-    let host = sqlx::query_scalar::<_, String>(
-        "SELECT instance_id FROM sessions
-         WHERE thread_channel_id = $1 AND agent_id = $2 AND provider = $3
-           AND last_heartbeat >= $4 AND created_at <= $5 AND instance_id IS NOT NULL
-         ORDER BY last_heartbeat DESC, id DESC LIMIT 1",
-    )
-    .bind(thread)
-    .bind(&agent.agent)
-    .bind(&agent.provider)
-    .bind(start)
-    .bind(run.settled_at)
-    .fetch_optional(conn)
-    .await?;
-    if let Some(host) = host {
-        run.evidence["session"] = json!({"host": host});
-    }
-    Ok(())
-}
-
 pub async fn active_project_thread(pool: &PgPool, channel: u64) -> sqlx::Result<bool> {
     sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
@@ -1011,26 +462,48 @@ pub enum Submission<'a> {
     Engine(&'a Run),
 }
 
-pub async fn submit(
+pub async fn submit<Missing>(
     pool: &PgPool,
     workspaces: &Workspaces,
     id: Uuid,
     source: Submission<'_>,
     report: &Value,
     actor: &str,
-    clean_review: fn(&str, &str) -> bool,
-) -> Result<(bool, Plan)> {
+    (clean_review, missing_files): (
+        impl FnOnce(&str, &str) -> bool + Send + 'static,
+        impl FnOnce(String, Vec<String>) -> Missing,
+    ),
+) -> Result<(bool, Plan)>
+where
+    Missing: Future<Output = Option<Vec<String>>>,
+{
     let uid = item_of(pool, id).await?;
     let mut tx = pool.begin().await?;
-    let mut open = open(&mut tx, uid, false, workspaces).await?;
+    let final_cloud = report["status"] != "pending"
+        && matches!(&source, Submission::Engine(run) if run.cloud().is_some());
+    let stopped = final_cloud && cloud_stopped(&mut tx).await?;
+    let whole = split::lists(report);
+    let mut open = open(&mut tx, uid, whole, workspaces).await?;
     let run = open.case.runs.iter().find(|run| run.id == id);
     let run = run.ok_or_else(|| missing("run", id))?;
     let lane = open.case.spec.input.get("lane").is_some();
     let token = match source {
+        Submission::Engine(previous) if run.cloud().is_some() => {
+            if !run.holds_cloud_lease(previous, open.case.now)
+                || report["status"] != "pending"
+                    && (stopped || !cloud_result_allowed(&open, workspaces, run))
+            {
+                return Err(conflict(
+                    "cloud_lease_lost",
+                    "클라우드 실행의 임대가 끝났거나 취소되었습니다.",
+                ));
+            }
+            previous.evidence[TOKEN].as_str()
+        }
         Submission::Engine(previous) if !lane || previous == run => {
             previous.evidence[TOKEN].as_str()
         }
-        Submission::Token(token) if !lane => token,
+        Submission::Token(token) if !lane && run.cloud().is_none() => token,
         _ => return Err(conflict("lane_turn", "레인은 해당 턴이 끝나야 종결합니다.")),
     };
     holds_token(run, token)?;
@@ -1067,6 +540,15 @@ pub async fn submit(
             return Err(conflict("target_changed", "리뷰 대상이 바뀌었습니다."));
         }
     }
+    split::check(
+        &mut tx,
+        workspaces,
+        &open,
+        (run, report),
+        actor,
+        missing_files,
+    )
+    .await?;
     let checked = ci_evidence(&mut tx, &open, run, report).await?;
     let report = open.item.goal_report(checked.as_ref().unwrap_or(report))?;
     let settle = |open: &mut Open| Ok(open.case.settle(id, report)?);
@@ -1146,10 +628,6 @@ pub async fn choose(
     change(pool, workspaces, uid, true, actor, choose).await
 }
 
-pub fn tag(by: &WorkspaceConfig, run: &Run) -> Option<String> {
-    by.tool_hash(run.executor.tool()?)
-}
-
 pub fn registered<'a>(by: &'a WorkspaceConfig, run: &Run) -> Option<&'a Tool> {
     let same = run.evidence[TOOL_HASH] == json!(tag(by, run)?);
     by.tools.get(run.executor.tool()?).filter(|_| same)
@@ -1195,19 +673,64 @@ pub(super) async fn hold_resource_line(conn: &mut PgConnection, resource: &str) 
     Ok(())
 }
 
-pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run, ahead: i64) -> Result<bool> {
-    let Some(resource) = &run.resource else {
+pub struct InLine<'a> {
+    pub resource: Option<&'a str>,
+    pub since: DateTime<Utc>,
+    pub who: String,
+}
+
+impl<'a> From<&'a Run> for InLine<'a> {
+    fn from(run: &'a Run) -> Self {
+        Self {
+            resource: run.resource.as_deref(),
+            since: run.reserved_at,
+            who: run.id.to_string(),
+        }
+    }
+}
+
+pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, place: InLine<'_>) -> Result<bool> {
+    let Some(resource) = place.resource else {
         return Ok(true);
     };
-    let held: i64 = sqlx::query_scalar(
-        "SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
-         WHERE resource = $1 AND resource_held",
+    let taken: i64 = sqlx::query_scalar(
+        "WITH lapsed AS (
+             UPDATE sessions s SET resource_seat = NULL
+             WHERE s.resource_seat->>'resource' = $1 AND s.resource_seat->'held' = 'true'
+               AND ((s.resource_seat->>'rested_at')::TIMESTAMPTZ
+                        < clock_timestamp() - make_interval(mins => $4)
+                    OR EXISTS (SELECT FROM worker_nodes n WHERE n.instance_id = s.instance_id
+                        AND n.last_heartbeat_at < clock_timestamp() - make_interval(mins => $4)))
+             RETURNING s.id),
+         line AS (
+             SELECT id::TEXT AS who, CASE WHEN state = 'reserved' THEN reserved_at
+                 ELSE (evidence->>'waiting_since')::TIMESTAMPTZ END AS since
+             FROM stage_runs
+             WHERE state <> 'settled' AND NOT resource_held
+               AND CASE WHEN state = 'reserved' THEN resource
+                   ELSE evidence->>'waiting_resource' END = $1
+               AND (evidence->>'waiting_until')::TIMESTAMPTZ > clock_timestamp()
+               AND evidence->'cancel' IS DISTINCT FROM 'true'::JSONB
+               AND evidence->'node_strained' IS DISTINCT FROM 'true'::JSONB
+             UNION ALL
+             SELECT id::TEXT, (resource_seat->>'since')::TIMESTAMPTZ FROM sessions
+             WHERE resource_seat->>'resource' = $1 AND resource_seat->'held' = 'false'
+               AND (resource_seat->>'until')::TIMESTAMPTZ > clock_timestamp()
+               AND resource_seat->'node_strained' IS DISTINCT FROM 'true'::JSONB)
+         SELECT (SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
+                 WHERE resource = $1 AND resource_held)
+              + (SELECT COUNT(*) FROM sessions WHERE resource_seat->>'resource' = $1
+                 AND resource_seat->'held' = 'true' AND id NOT IN (SELECT id FROM lapsed))
+              + (SELECT COUNT(*) FROM line WHERE (since, who) < ($2, $3))",
     )
     .bind(resource)
+    .bind(place.since)
+    .bind(place.who)
+    .bind(REST_MINUTES)
     .fetch_one(by)
     .await?;
     let limit = seats.get(resource);
-    Ok(limit.is_none_or(|limit| held + ahead < i64::from(*limit)))
+    Ok(limit.is_none_or(|limit| taken < i64::from(*limit)))
 }
 
 pub async fn consume(
@@ -1228,8 +751,34 @@ pub async fn consume_expected(
     node: &str,
     expected: Option<&Option<String>>,
 ) -> Result<Vec<Run>> {
+    consume_for(pool, workspaces, seats, id, node, expected, false).await
+}
+
+pub async fn consume_cloud(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    seats: &Seats,
+    id: Uuid,
+    node: &str,
+) -> Result<Vec<Run>> {
+    let assigned = Some(node.to_owned());
+    consume_for(pool, workspaces, seats, id, node, Some(&assigned), true).await
+}
+
+async fn consume_for(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    seats: &Seats,
+    id: Uuid,
+    node: &str,
+    expected: Option<&Option<String>>,
+    cloud: bool,
+) -> Result<Vec<Run>> {
     let mut tx = pool.begin().await?;
     let lead = one(&mut tx, id).await?;
+    if cloud != node.starts_with("cloud:") || cloud != lead.cloud().is_some() {
+        return Ok(Vec::new());
+    }
     if lead.executor == Executor::Decision {
         return Err(invalid("decision_needs_choice", lead.stage_id));
     }
@@ -1286,9 +835,37 @@ pub async fn consume_expected(
         return Err(conflict("run_not_ready", "이미 맡았거나 멈춘 실행입니다."));
     };
     if expected.is_some_and(|node| *node != lead.node_id)
+        || cloud != lead.cloud().is_some()
         || lead.agent().is_some() && lead.waiting_resource().is_some()
     {
         return Ok(Vec::new());
+    }
+    if cloud && lead.state == State::Reserved {
+        if !definition
+            .stage(&lead.stage_id)
+            .and_then(|stage| stage.timeout_min)
+            .is_some_and(|minutes| minutes > 0)
+        {
+            return Ok(Vec::new());
+        }
+        let capacity = lead
+            .cloud()
+            .and_then(|name| by?.clouds.get(name))
+            .map(|cloud| cloud.seats);
+        let Some(capacity) = capacity else {
+            return Ok(Vec::new());
+        };
+        let occupied: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FILTER (WHERE state <> 'reserved') FROM
+               (SELECT state FROM stage_runs WHERE node_id = $1 AND state <> 'settled'
+                ORDER BY id FOR UPDATE) AS cloud_seats",
+        )
+        .bind(node)
+        .fetch_one(&mut *tx)
+        .await?;
+        if occupied >= i64::from(capacity) {
+            return Ok(Vec::new());
+        }
     }
     limit_new_items(&mut tx, &caps, &mates, &mut runs).await?;
     if !runs.iter().any(|run| run.id == id) {
@@ -1306,7 +883,7 @@ pub async fn consume_expected(
             return Ok(Vec::new());
         }
         let limited = lead.resource.iter().all(|name| seats.contains_key(name));
-        if !limited || !free(&mut *tx, seats, &lead, 0).await? {
+        if !limited || !free(&mut *tx, seats, (&lead).into()).await? {
             return Ok(Vec::new());
         }
         let batch = (most > 1).then(Uuid::new_v4);
@@ -1322,15 +899,24 @@ pub async fn consume_expected(
             run.state = State::Consumed;
             if let Some(fields) = run.evidence.as_object_mut() {
                 fields.remove("waiting_resource");
+                fields.remove("waiting_until");
                 fields.remove(NODE_STRAINED);
             }
-            run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
-            if run.node_id.is_none() || run.agent().is_none() {
+            if !cloud {
+                run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
+            }
+            if cloud || run.node_id.is_none() || run.agent().is_none() {
                 run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
             }
         }
         run.node_id = Some(node.to_owned());
-        run.check_after = None;
+        if cloud {
+            run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
+            run.evidence["cloud_lease"] = json!(true);
+            run.check_after = Some(now + Duration::minutes(15));
+        } else {
+            run.check_after = None;
+        }
     }
     let clock = PhaseClock::read(&mut tx, runs.iter().map(|run| run.item_uid).collect()).await?;
     store(&mut tx, &runs.iter().collect::<Vec<_>>(), &[]).await?;
@@ -1339,7 +925,136 @@ pub async fn consume_expected(
     Ok(runs)
 }
 
-async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {
+async fn cloud_stopped(conn: &mut PgConnection) -> Result<bool> {
+    sqlx::query("LOCK TABLE global_stop IN SHARE MODE")
+        .execute(&mut *conn)
+        .await?;
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM global_stop)")
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+pub fn cloud_allowed(open: &Open, workspaces: &Workspaces, run: &Run) -> bool {
+    let Some(name) = run.cloud() else {
+        return false;
+    };
+    let Some(workspace) = open.workspace() else {
+        return false;
+    };
+    let Some(cloud) = workspace.clouds.get(name) else {
+        return false;
+    };
+    let Some(driver) = workspace.cloud_tool_hash(name) else {
+        return false;
+    };
+    let current = workspaces
+        .get(&open.project.workspace_id)
+        .and_then(|by| by.cloud_tool_hash(name));
+    if current.as_deref() != Some(driver.as_str()) {
+        return false;
+    }
+    let stage = open.case.definition.stage(&run.stage_id);
+    !open.project.private
+        && !open.item.over()
+        && open.item.eval.is_none()
+        && open.item.issue_number.is_some_and(|issue| issue > 0)
+        && open
+            .item
+            .repo
+            .as_ref()
+            .is_some_and(|repo| cloud.allows_repo(repo))
+        && cloud.stages.contains(&run.stage_id)
+        && run.agent().is_some_and(|by| by.provider == cloud.provider)
+        && run.kind == Kind::Work
+        && stage.is_some_and(|stage| stage.implements() && stage.timeout_min.is_some_and(|n| n > 0))
+        && (run.evidence[crate::domain::pipeline::TOOL_INTENT] != true
+            || run.evidence["cloud_driver"].as_str() == Some(driver.as_str())
+                && run.evidence["cloud_repo"] == json!(open.item.repo)
+                && run.evidence["cloud_issue"] == json!(open.item.issue_number)
+                && run.evidence["cloud_item_id"] == json!(open.item.id)
+                && run.evidence["cloud_project"] == json!(open.project.id))
+}
+
+fn cloud_result_allowed(open: &Open, workspaces: &Workspaces, run: &Run) -> bool {
+    let finishing = open.project.control == Control::Stopping
+        && open.project.stop_mode == Some(crate::domain::pipeline::StopMode::Finish)
+        && run.evidence[crate::domain::pipeline::TOOL_INTENT] == true;
+    cloud_allowed(open, workspaces, run)
+        && (open.admits(run) || finishing)
+        && run.evidence["cancel"] != true
+}
+
+pub async fn cloud_writable(pool: &PgPool, workspaces: &Workspaces, claim: &Run) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    if cloud_stopped(&mut tx).await? {
+        return Ok(false);
+    }
+    let open = open(&mut tx, claim.item_uid, false, workspaces).await?;
+    let Some(run) = open.case.runs.iter().find(|run| run.id == claim.id) else {
+        return Ok(false);
+    };
+    Ok(run.holds_cloud_lease(claim, open.case.now) && cloud_result_allowed(&open, workspaces, run))
+}
+
+pub async fn begin_cloud(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    claim: &Run,
+    base: &str,
+    driver: &str,
+    allowed: impl FnOnce(&Open, &Run) -> bool,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    if cloud_stopped(&mut tx).await? {
+        return Ok(false);
+    }
+    let mut open = open(&mut tx, claim.item_uid, false, workspaces).await?;
+    let Some(run) = open.case.runs.iter().find(|run| run.id == claim.id) else {
+        return Ok(false);
+    };
+    let now = open.case.now;
+    let current_driver = run
+        .cloud()
+        .and_then(|name| open.workspace()?.cloud_tool_hash(name));
+    if !run.holds_cloud_lease(claim, now)
+        || !open.admits(run)
+        || !cloud_allowed(&open, workspaces, run)
+        || run.evidence["cancel"] == true
+        || run.evidence[crate::domain::pipeline::TOOL_INTENT] == true
+        || run.handle.is_some()
+        || run.started_at.is_some()
+        || run.deadline_at.is_none_or(|at| at <= now)
+        || run.evidence["cloud_base"].as_str() != Some(base)
+        || run.evidence["cloud_repo"] != json!(open.item.repo)
+        || current_driver.as_deref() != Some(driver)
+        || !allowed(&open, run)
+    {
+        return Ok(false);
+    }
+    let start = |open: &mut Open| {
+        let run = open
+            .case
+            .runs
+            .iter_mut()
+            .find(|run| run.id == claim.id)
+            .ok_or_else(|| missing("run", claim.id))?;
+        run.evidence["cloud_issue"] = json!(open.item.issue_number);
+        run.evidence["cloud_item_id"] = json!(open.item.id);
+        run.evidence["cloud_project"] = json!(open.project.id);
+        run.evidence["cloud_base"] = json!(base);
+        run.evidence["cloud_driver"] = json!(driver);
+        run.evidence["cloud_sent_at"] = json!(now);
+        run.evidence[crate::domain::pipeline::TOOL_INTENT] = json!(true);
+        Ok(())
+    };
+    change_open(&mut tx, &mut open, "server", start).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+pub(super) async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {
     let run: Option<Json<Run>> = runs!("WHERE id = $1").bind(id).fetch_optional(conn).await?;
     run.map(|run| run.0).ok_or_else(|| missing("run", id))
 }

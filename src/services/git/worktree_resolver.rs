@@ -3,6 +3,7 @@ use super::{
     BaseRefUse, ProjectRepo, git_command, git_stdout_trimmed, restored_worktree_belongs_to_parent,
     upstream_base_ref,
 };
+use crate::config::Config;
 use crate::services::runtime_store::worktrees_root;
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,11 @@ pub enum KeptUntil {
 }
 
 pub fn usable_place(place: &Path) -> Result<(), &'static str> {
+    real_place(place)?;
+    writable_place(place)
+}
+
+pub fn real_place(place: &Path) -> Result<(), &'static str> {
     if !place.is_absolute() {
         return Err("절대 경로로 적어 주세요");
     }
@@ -37,6 +43,10 @@ pub fn usable_place(place: &Path) -> Result<(), &'static str> {
     if !found.is_dir() {
         return Err("폴더가 아니에요");
     }
+    Ok(())
+}
+
+pub fn writable_place(place: &Path) -> Result<(), &'static str> {
     tempfile::tempfile_in(place)
         .map(drop)
         .map_err(|_| "폴더에 쓸 수 없어요. 권한과 디스크 상태를 확인해 주세요")
@@ -292,6 +302,23 @@ pub fn project_tree(
         git(path, &["clean", "-fd"])?;
     }
     Ok((path.to_owned(), conflict))
+}
+
+pub async fn missing_files(
+    config: &Config,
+    repo: String,
+    paths: Vec<String>,
+) -> Option<Vec<String>> {
+    let repo = super::project_repo(config, repo).await.ok()?;
+    let check = move || {
+        let base = upstream_base_ref(repo.path(), BaseRefUse::Project).ok()?;
+        let missing = |path: &String| {
+            let spec = format!("{base}:{path}");
+            git_stdout_trimmed(repo.path(), &["cat-file", "-e", &spec]).is_none()
+        };
+        Some(paths.into_iter().filter(missing).collect())
+    };
+    tokio::task::spawn_blocking(check).await.ok()?
 }
 
 pub fn clean_review(path: &str, commit: &str) -> bool {

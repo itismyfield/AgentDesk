@@ -12,6 +12,7 @@ use crate::utils::dag::{self, DagError};
 pub const BUDGET_STAGE: &str = "$budget";
 pub(super) const DEFAULT_CLASS: &str = "default";
 const MAX_ELEMENTS: usize = 100;
+pub const ITEMS: &str = "items";
 const UNKNOWN: &str = "unknown_name";
 const NOT_HERE: &str = "not_allowed_here";
 pub(super) static RETRY_OR_STOP: [LimitChoice; 2] = [LimitChoice::Retry, LimitChoice::Stop];
@@ -28,6 +29,8 @@ pub struct Definition {
     pub stages: Vec<Stage>,
     #[serde(skip)]
     pub(super) order: Vec<usize>,
+    #[serde(skip)]
+    pub(super) before_split: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -100,12 +103,19 @@ pub struct Judge {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "run에는 {agent, brief}, {tool, with}, {decision: {ask, options, images?}} 가운데 하나만 적어 주세요."
+    expecting = "run에는 {agent, brief, candidates?}, {tool, with}, {decision: {ask, options, images?}} 가운데 하나만 적어 주세요."
 )]
 pub enum Work {
-    Agent { agent: String, brief: String },
+    Agent {
+        agent: String,
+        brief: String,
+        #[serde(default, deserialize_with = "listed")]
+        candidates: Option<Vec<Candidate>>,
+    },
     Tool(ToolCall),
-    Decision { decision: Question },
+    Decision {
+        decision: Question,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -123,11 +133,13 @@ pub struct ToolCall {
 pub struct Question {
     pub ask: String,
     pub options: Vec<Choice>,
-    #[serde(default, deserialize_with = "listed_images")]
+    #[serde(default, deserialize_with = "listed")]
     pub images: Option<Vec<String>>,
 }
 
-fn listed_images<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Vec<String>>, D::Error> {
+fn listed<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    source: D,
+) -> Result<Option<Vec<T>>, D::Error> {
     Vec::deserialize(source).map(Some)
 }
 
@@ -241,11 +253,31 @@ pub struct WorkspaceConfig {
     pub worktree_dirs: BTreeMap<String, String>,
     #[serde(default)]
     pub tools: BTreeMap<String, Tool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clouds: BTreeMap<String, CloudConfig>,
     #[serde(default)]
     pub pause_safe_tools: BTreeSet<String>,
     pub landing_rules: Option<LandingRules>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ops_alerts: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudConfig {
+    pub provider: String,
+    pub tool: String,
+    pub seats: u32,
+    pub repos: BTreeSet<String>,
+    pub stages: BTreeSet<String>,
+}
+
+impl CloudConfig {
+    pub fn allows_repo(&self, repo: &str) -> bool {
+        self.repos
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(repo))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -257,8 +289,40 @@ pub struct LandingRules {
 }
 
 impl WorkspaceConfig {
+    pub fn cloud_tool(&self, name: &str) -> bool {
+        let program = |name: &str| self.tools.get(name).and_then(|tool| tool.argv.first());
+        self.clouds.values().any(|cloud| {
+            cloud.tool == name
+                || program(name).is_some_and(|p| {
+                    program(&cloud.tool)
+                        .is_some_and(|q| std::path::Path::new(p) == std::path::Path::new(q))
+                })
+        })
+    }
+
+    pub fn regular_tool(&self, name: &str) -> Option<&Tool> {
+        self.tools.get(name).filter(|_| !self.cloud_tool(name))
+    }
+
+    pub fn regular_tools(&self) -> BTreeMap<String, Tool> {
+        self.tools
+            .iter()
+            .filter(|(name, _)| !self.cloud_tool(name))
+            .map(|(name, tool)| (name.clone(), tool.clone()))
+            .collect()
+    }
+
+    pub fn cloud_tool_hash(&self, name: &str) -> Option<String> {
+        let cloud = self.clouds.get(name)?;
+        Some(digest(&(
+            &self.tools_dir,
+            &cloud.provider,
+            self.tools.get(&cloud.tool)?,
+        )))
+    }
+
     pub fn tool_hash(&self, name: &str) -> Option<String> {
-        let mut tool = serde_json::to_value(self.tools.get(name)?).ok()?;
+        let mut tool = serde_json::to_value(self.regular_tool(name)?).ok()?;
         tool.as_object_mut()?.remove("params");
         Some(digest(&(&self.tools_dir, tool)))
     }
@@ -276,7 +340,7 @@ pub struct Price {
 pub struct Catalog<'a> {
     pub tools: &'a BTreeMap<String, Tool>,
     pub resources: &'a BTreeMap<String, u32>,
-    pub threads: &'a BTreeSet<(String, String)>,
+    pub threads: &'a BTreeMap<(String, String), Result<(), String>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -309,6 +373,41 @@ where
         written = json!({ DEFAULT_CLASS: written });
     }
     serde_json::from_value(written).map_err(D::Error::custom)
+}
+
+fn misplaced_candidates(at: &str, stage: &Value) -> Vec<Problem> {
+    let refused = |at: String, detail: &str| {
+        let (code, detail) = ("malformed", detail.to_owned());
+        vec![Problem { at, code, detail }]
+    };
+    if stage["candidates"].is_array() {
+        return refused(
+            format!("{at}.candidates"),
+            "단계의 candidates에는 시안 수를 적어요. 담당 후보 목록은 run 안의 \
+            candidates에 적어 주세요.",
+        );
+    }
+    let Some(listed) = stage.pointer("/run/candidates") else {
+        return Vec::new();
+    };
+    let at = format!("{at}.run.candidates");
+    if listed.is_array() {
+        return unreadable_candidates(&at, listed);
+    }
+    refused(
+        at,
+        "run의 candidates에는 담당 후보 목록을 적어 주세요. 시안 수는 단계의 \
+        candidates에 적어 주세요.",
+    )
+}
+
+fn unreadable_candidates(at: &str, listed: &Value) -> Vec<Problem> {
+    let listed = listed.as_array().into_iter().flatten().enumerate();
+    let problems = listed.filter_map(|(index, by)| {
+        let error = Candidate::deserialize(by).err()?;
+        Some(malformed(format!("{at}[{index}]"), error))
+    });
+    problems.collect()
 }
 
 fn malformed(at: String, error: serde_json::Error) -> Problem {
@@ -527,7 +626,11 @@ impl Stage {
         let own = stage.judges().unwrap_or(&stage.id).to_owned();
         stage.on_fail.entry(DEFAULT_CLASS.to_owned()).or_insert(own);
         stage.limit.entry(DEFAULT_CLASS.to_owned()).or_insert(3);
-        stage.digest = digest(written);
+        let mut work = written.clone();
+        if let Some(run) = work["run"].as_object_mut() {
+            run.remove("candidates");
+        }
+        stage.digest = digest(&work);
         Ok(stage)
     }
 
@@ -545,6 +648,13 @@ impl Stage {
         }
     }
 
+    pub fn candidates(&self) -> Option<&[Candidate]> {
+        match &self.run {
+            Work::Agent { candidates, .. } => candidates.as_deref(),
+            _ => None,
+        }
+    }
+
     pub(super) fn maker(&self) -> Option<&Maker> {
         match &self.part {
             Part::Maker(maker) => Some(maker),
@@ -556,6 +666,15 @@ impl Stage {
         let outputs = &self.maker()?.outputs;
         let (name, kind) = outputs.first_key_value()?;
         (self.drafts() == 1 && outputs.len() == 1 && *kind == OutputKind::Data).then_some(name)
+    }
+
+    pub fn splits(&self) -> bool {
+        self.maker().is_some_and(|maker| {
+            maker.outputs.get(ITEMS) == Some(&OutputKind::Data)
+                && maker.optional
+                && maker.each.is_none()
+                && maker.candidates.is_none()
+        })
     }
 
     pub fn commits(&self) -> bool {
@@ -595,7 +714,7 @@ impl Stage {
     pub fn gate(&self, role: &str, by: &Candidate) -> Option<String> {
         let who = json!([by.agent, by.provider]);
         match &self.run {
-            Work::Agent { agent, brief } if agent == role => {
+            Work::Agent { agent, brief, .. } if agent == role => {
                 let judge = self.judge();
                 judge.map(|judge| digest(&(brief, &judge.criteria, who)))
             }
@@ -647,6 +766,11 @@ impl Definition {
         for stage in source["stages"].as_array().into_iter().flatten() {
             let at = format!("stages.{}", stage["id"].as_str().unwrap_or("?"));
             if let Err(error) = Stage::read(stage) {
+                let misplaced = misplaced_candidates(&at, stage);
+                if !misplaced.is_empty() {
+                    problems.extend(misplaced);
+                    continue;
+                }
                 let images_error = stage
                     .pointer("/run/decision/images")
                     .and_then(|images| Vec::<String>::deserialize(images).err());
@@ -657,11 +781,7 @@ impl Definition {
             }
         }
         for (role, listed) in source["roles"].as_object().into_iter().flatten() {
-            for (index, by) in listed.as_array().into_iter().flatten().enumerate() {
-                let at = format!("roles.{role}[{index}]");
-                let error = Candidate::deserialize(by).err();
-                problems.extend(error.map(|error| malformed(at, error)));
-            }
+            problems.extend(unreadable_candidates(&format!("roles.{role}"), listed));
         }
         if problems.is_empty() {
             problems.push(whole);
@@ -671,6 +791,10 @@ impl Definition {
 
     pub fn stage(&self, id: &str) -> Option<&Stage> {
         self.stages.iter().find(|stage| stage.id == id)
+    }
+
+    pub fn splitter(&self) -> Option<&Stage> {
+        self.stages.iter().find(|stage| stage.splits())
     }
 
     pub(super) fn made_by<'a>(&'a self, stage: &'a Stage) -> Option<&'a Stage> {
@@ -733,9 +857,33 @@ impl Definition {
         each.is_some() && each != self.each(stage)
     }
 
-    pub(super) fn pool(&self, role: &str, level: Option<&str>) -> Vec<&Candidate> {
-        let role = self.roles.get(role).map_or(&[][..], |role| role);
-        let threads = role.iter().filter(|by| by.lane.is_none());
+    pub fn candidates(&self) -> impl Iterator<Item = &Candidate> {
+        let own = self.stages.iter().filter_map(Stage::candidates).flatten();
+        self.roles.values().flatten().chain(own)
+    }
+
+    pub fn assigned<'a>(&'a self, stage: &'a Stage, role: &str) -> &'a [Candidate] {
+        let own = stage.candidates().filter(|_| stage.role() == Some(role));
+        own.unwrap_or_else(|| self.roles.get(role).map_or(&[], Vec::as_slice))
+    }
+
+    fn subjects<'a>(
+        &'a self,
+        stage: &'a Stage,
+        level: Option<&str>,
+    ) -> BTreeSet<(&'a str, &'a str)> {
+        let pool = stage.role().map(|role| self.pool(stage, role, level));
+        pool.into_iter().flatten().map(Candidate::subject).collect()
+    }
+
+    pub(super) fn pool<'a>(
+        &'a self,
+        stage: &'a Stage,
+        role: &str,
+        level: Option<&str>,
+    ) -> Vec<&'a Candidate> {
+        let listed = self.assigned(stage, role);
+        let threads = listed.iter().filter(|by| by.lane.is_none());
         let at = |level| {
             let threads = threads.clone();
             threads.filter(move |by| by.level.as_deref() == level)
@@ -790,6 +938,20 @@ impl Definition {
                 .filter(|(node, _)| later.contains(node.as_str()));
             stage.successors = next.map(|(_, id)| id.clone()).collect();
         }
+        let split = self
+            .splitter()
+            .map(|stage| (stage.id.clone(), stage.start()));
+        self.before_split = split.map_or_else(BTreeSet::new, |(id, start)| {
+            let needs = nodes
+                .iter()
+                .map(|(id, needs)| (&**id, needs.iter().map(|by| &**by)));
+            let needs = needs.map(|(id, needs)| (id, needs.collect())).collect();
+            let ahead = dag::reachable(&start, &needs);
+            let made = starts
+                .iter()
+                .filter(|(node, _)| ahead.contains(node.as_str()));
+            made.map(|(_, id)| id.clone()).chain([id]).collect()
+        });
         let mut order: Vec<&str> = Vec::new();
         loop {
             let listed = nodes.iter().map(|(id, needs)| (&**id, &**needs));
@@ -814,11 +976,16 @@ impl Definition {
         for stage in &self.stages {
             check.at = format!("stages.{}", stage.id);
             check.stage(stage);
+            let role = stage.role().unwrap_or_default();
+            for (index, by) in stage.candidates().into_iter().flatten().enumerate() {
+                check.at = format!("stages.{}.run.candidates[{index}]", stage.id);
+                check.candidate(role, by, Some(stage));
+            }
         }
         for (role, listed) in &self.roles {
             for (index, by) in listed.iter().enumerate() {
                 check.at = format!("roles.{role}[{index}]");
-                check.candidate(role, by);
+                check.candidate(role, by, None);
             }
         }
         if check.problems.is_empty() {
@@ -866,7 +1033,7 @@ impl Check<'_> {
         );
     }
 
-    fn candidate(&mut self, role: &str, by: &Candidate) {
+    fn candidate(&mut self, role: &str, by: &Candidate, only: Option<&Stage>) {
         let provider = &by.provider;
         let Some(agent) = by.agent.as_ref().filter(|_| by.lane.is_none()) else {
             return self.flag(
@@ -900,13 +1067,28 @@ impl Check<'_> {
             );
         }
         let thread = (agent.clone(), provider.clone());
-        let missing = !self.catalog.threads.contains(&thread);
+        let why = match self.catalog.threads.get(&thread) {
+            Some(Ok(())) => return,
+            Some(Err(why)) => why,
+            None => "등록되지 않았어요",
+        };
+        let stages = self.definition.stages.iter();
+        let stages = stages.filter(|stage| match only {
+            Some(only) => only.id == stage.id,
+            None => stage.role() == Some(role) && stage.candidates().is_none(),
+        });
+        let stages: Vec<_> = stages.map(|stage| &*stage.name).collect();
+        let place = if stages.is_empty() {
+            format!("{role} 역할")
+        } else {
+            format!("{} 단계", stages.join(", "))
+        };
         self.flag(
-            missing,
+            true,
             "",
             UNKNOWN,
             format_args!(
-                "{agent}/{provider} 담당은 등록되지 않았으니 등록된 담당으로 바꿔 주세요."
+                "{place}의 {agent}/{provider} 담당은 맡을 수 없으니({why}) 다른 담당으로 바꿔 주세요."
             ),
         );
     }
@@ -960,12 +1142,22 @@ impl Check<'_> {
         );
         match &stage.run {
             Work::Agent { agent, .. } => {
-                let empty = definition.roles.get(agent).is_none_or(Vec::is_empty);
+                let empty = definition.assigned(stage, agent).is_empty();
+                let own = stage.candidates().is_some();
                 self.flag(
-                    empty,
+                    empty && !own,
                     ".run.agent",
                     UNKNOWN,
                     format_args!("{agent} 역할을 맡을 담당이 없으니 담당을 골라 주세요."),
+                );
+                self.flag(
+                    empty && own,
+                    ".run.candidates",
+                    UNKNOWN,
+                    format_args!(
+                        "{} 단계의 담당 후보가 비었으니 하나 이상 골라 주세요.",
+                        stage.name
+                    ),
                 );
                 if let Some(name) = &stage.resource {
                     self.flag(
@@ -1287,6 +1479,7 @@ impl Check<'_> {
         for (id, needs) in &nodes {
             edges.insert(id, needs.iter().map(String::as_str).collect());
         }
+        self.split(&edges);
         for stage in &definition.stages {
             self.at = format!("stages.{}", stage.id);
             let start = stage.start();
@@ -1307,31 +1500,87 @@ impl Check<'_> {
         }
     }
 
+    fn split(&mut self, edges: &HashMap<&str, Vec<&str>>) {
+        let definition = self.definition;
+        let makers = || {
+            definition
+                .stages
+                .iter()
+                .filter(|stage| stage.maker().is_some())
+        };
+        let lists = |stage: &&Stage| {
+            let outputs = stage.maker().map(|maker| &maker.outputs);
+            outputs.is_some_and(|outputs| outputs.contains_key(ITEMS))
+        };
+        let listing: Vec<_> = makers().filter(lists).collect();
+        for stage in &listing {
+            self.at = format!("stages.{}", stage.id);
+            self.flag(
+                listing.len() > 1 || !stage.splits(),
+                ".outputs",
+                NOT_HERE,
+                "items는 일감을 나누는 단계 하나에서만 데이터로 내고, 그 단계에 optional을 켜 주세요.",
+            );
+        }
+        let Some(splitter) = definition.splitter().filter(|_| listing.len() == 1) else {
+            return;
+        };
+        let split = splitter.start();
+        let ahead = dag::reachable(&split, edges);
+        for stage in makers().filter(|stage| stage.id != splitter.id && !stage.optional()) {
+            let start = stage.start();
+            let followed = makers().any(|next| {
+                next.id != stage.id && dag::reachable(&next.start(), edges).contains(&*start)
+            });
+            self.at = format!("stages.{}", stage.id);
+            self.flag(
+                followed && !ahead.contains(&*start),
+                ".optional",
+                NOT_HERE,
+                format_args!(
+                    "나눈 일감은 {} 단계를 건너뛰어야 하니 optional을 켜 주세요.",
+                    stage.name
+                ),
+            );
+        }
+    }
+
     fn subjects(&mut self, stage: &Stage) {
         let definition = self.definition;
         let blamed = stage.blames();
-        let Some(role) = stage.role().filter(|_| !blamed.is_empty()) else {
+        if stage.role().is_none() || blamed.is_empty() {
             return;
-        };
-        let candidates = definition.roles.values().flatten();
+        }
         let levels: BTreeSet<_> = match &stage.level {
             Some(only) => only.iter().map(|s| Some(s.as_str())).collect(),
-            None => candidates
+            None => definition
+                .candidates()
                 .map(|by| by.level.as_deref())
                 .chain([None])
                 .collect(),
         };
+        let field = match stage.candidates() {
+            Some(_) => ".run.candidates",
+            None => ".run.agent",
+        };
+        let builds = definition.code_stage(stage);
         let leveled = levels.len() > 1;
         for level in levels {
-            let pool = |role| definition.pool(role, level).into_iter();
-            let subjects = |role| pool(role).map(Candidate::subject);
-            let mut judges: BTreeSet<_> = subjects(role).collect();
-            let mut makers: Vec<BTreeSet<_>> = Vec::new();
+            let mut judges = definition.subjects(stage, level);
+            let named = judges.iter();
+            let named = named.map(|(agent, provider)| format!("{agent}/{provider}"));
+            let named = named.collect::<Vec<_>>().join(", ");
+            let mut judged = BTreeSet::new();
+            let mut makers = Vec::new();
             for maker in blamed.iter().filter_map(|id| definition.stage(id)) {
-                let role = maker.role().filter(|_| maker.maker().is_some());
-                let made = role.into_iter().flat_map(subjects).collect();
+                let made = match maker.maker() {
+                    Some(_) => definition.subjects(maker, level),
+                    None => BTreeSet::new(),
+                };
                 if definition.listed(stage, &maker.id) {
                     judges = &judges - &made;
+                } else if stage.judges() == Some(&maker.id) {
+                    judged = made;
                 } else {
                     makers.push(made);
                 }
@@ -1341,17 +1590,32 @@ impl Check<'_> {
                 None if leveled => "난이도가 없는 일감은 ".to_owned(),
                 None => String::new(),
             };
-            let named = subjects(role).map(|(agent, provider)| format!("{agent}/{provider}"));
-            let named = Vec::from_iter(named.collect::<BTreeSet<_>>()).join(", ");
             let why = if named.is_empty() {
                 format!("{when}맡을 검사 담당이 없으니 난이도를 정하지 않은 담당을 넣어 주세요.")
+            } else if builds {
+                format!(
+                    "{when}검사 담당({named})이 만든 담당과 같거나 같은 회사의 AI라 맡을 수 \
+                    없으니 구현과 다른 회사의 AI를 고르거나 후보를 하나 더 넣어 주세요."
+                )
             } else {
                 format!("{when}검사 담당이 만든 담당({named})과 같으니 다른 담당을 골라 주세요.")
             };
-            let every = makers.iter().flatten().copied().collect();
-            let able = makers.iter().filter(|made| !made.is_disjoint(&judges));
-            let covered = judges.is_subset(&every) && judges.len() <= able.count();
-            self.flag(covered, ".run.agent", "judge_without_other_subject", why);
+            let every: BTreeSet<_> = makers.iter().flatten().copied().collect();
+            let blocked = |made: Option<&(&str, &str)>| {
+                let taken = |by: &(&str, &str)| {
+                    made.is_some_and(|made| by == made || builds && by.1 == made.1)
+                };
+                let left = judges.iter().copied().filter(|by| !taken(by));
+                let left: BTreeSet<_> = left.collect();
+                let able = makers.iter().filter(|made| !made.is_disjoint(&left));
+                left.is_subset(&every) && left.len() <= able.count()
+            };
+            let covered = if judged.is_empty() {
+                blocked(None)
+            } else {
+                judged.iter().any(|made| blocked(Some(made)))
+            };
+            self.flag(covered, field, "judge_without_other_subject", why);
         }
     }
 }

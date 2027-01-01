@@ -37,13 +37,13 @@ async fn a_merged_item_deploys_while_another_edits_the_same_file_pg() {
 async fn deployment_frees_files_until_implementation_restarts_pg() {
     let mut lab = Lab::new().await;
     let files = json!({"target_files":["src/a.rs"]});
-    let inputs = [json!({}), files.clone(), files.clone(), files];
-    let [issue, a, b, c] = same_file_items(&mut lab, inputs).await;
-    let run = lab.start(issue, "make", "").await;
-    assert!(lab.plan(issue).await.1.is_empty());
-    assert!(lab.plan(a).await.1.is_empty());
-    assert!(lab.report(&run, made(json!({"doc":0}))).await.0);
-    lab.finish(a, "make", "", made(json!({"doc":1}))).await;
+    let inputs = [json!({}), files.clone(), files.clone(), files, json!({})];
+    let [unlisted, a, b, c, later] = same_file_items(&mut lab, inputs).await;
+    lab.start(unlisted, "make", "").await;
+    let run = lab.start(a, "make", "").await;
+    lab.start(later, "make", "").await;
+    assert!(lab.plan(b).await.1.is_empty());
+    assert!(lab.report(&run, made(json!({"doc":1}))).await.0);
     lab.finish(a, "merge", "", made(json!({"main":1}))).await;
     let ship = lab.start(a, "ship", "").await;
     assert_eq!(lab.plan(b).await.1.len(), 1);
@@ -304,11 +304,16 @@ async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
 }
 
 async fn seat(lab: &Lab, run: &Run, action: SeatAction) -> Result<bool> {
+    seat_on(lab, run, action, false).await
+}
+
+async fn seat_on(lab: &Lab, run: &Run, action: SeatAction, node_strained: bool) -> Result<bool> {
     let request = SeatRequest {
         run: run.id,
         token: run.evidence["token"].as_str().unwrap(),
         resource: "land",
         action,
+        node_strained,
     };
     session_seat(&lab.pool, &lab.workspaces, &lab.seats, request, ME).await
 }
@@ -389,6 +394,19 @@ async fn sessions_take_a_resource_in_turn_and_only_their_own_pg() {
     assert!(resource_wait(&lab, "s2").await.is_none());
     assert!(seat(&lab, &b, Acquire).await.unwrap());
     assert!(resource_wait(&lab, "s1").await.is_none());
+
+    assert!(seat_on(&lab, &b, Acquire, true).await.unwrap());
+    assert!(!seat(&lab, &b, Release).await.unwrap());
+    assert!(!seat_on(&lab, &a, Acquire, true).await.unwrap());
+    assert!(seat(&lab, &c, Acquire).await.unwrap());
+    assert!(!seat(&lab, &b, Acquire).await.unwrap());
+    assert!(!seat(&lab, &a, Acquire).await.unwrap());
+    assert!(resource_wait(&lab, "s0").await.unwrap().contains("land"));
+    assert!(!seat(&lab, &c, Release).await.unwrap());
+    assert!(!seat(&lab, &b, Acquire).await.unwrap());
+    assert!(seat(&lab, &a, Acquire).await.unwrap());
+    assert!(!seat(&lab, &a, Release).await.unwrap());
+    assert!(seat(&lab, &b, Acquire).await.unwrap());
     lab.close().await;
 }
 
@@ -513,7 +531,7 @@ async fn an_unstarted_tool_wait_moves_its_deadline_but_a_begun_tool_keeps_it_pg(
         runs::Submission::Token(None),
         &wait,
         ME,
-        clean_review,
+        (clean_review, async |_, _| None),
     )
     .await
     .unwrap_err();
@@ -642,7 +660,7 @@ async fn only_the_holder_of_a_run_settles_it_once_pg() {
                 runs::Submission::Token(token),
                 &report,
                 ME,
-                clean_review,
+                (clean_review, async |_, _| None),
             )
             .await
         }

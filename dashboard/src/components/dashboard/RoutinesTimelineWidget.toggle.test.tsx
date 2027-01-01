@@ -2,6 +2,7 @@ import { routineDefaults } from "../../../tests/routineDefaults";
 // @vitest-environment happy-dom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,7 +100,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
   }
 
   async function mountPage() {
-    await act(async () => root.render(<QueryClientProvider client={new QueryClient()}><ToastProvider><RoutinesPageView /></ToastProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><ToastProvider><RoutinesPageView /></ToastProvider></MemoryRouter></QueryClientProvider>));
     await flush();
   }
 
@@ -240,6 +241,8 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await click("새 루틴");
     await click("취소");
     await click("새 루틴");
+    const kind = document.querySelector<HTMLSelectElement>("select[name=kind]")!;
+    await act(async () => { kind.value = "script"; kind.dispatchEvent(new Event("change", { bubbles: true })); });
     const name = document.querySelector<HTMLInputElement>("input[name=name]")!;
     name.value = "internal";
     document.querySelector<HTMLTextAreaElement>("textarea[name=description]")!.value = created.description;

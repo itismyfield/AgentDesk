@@ -325,7 +325,7 @@ done"#,
     }
 }
 
-mod streams;
+pub(crate) mod streams;
 
 async fn cancel_prompt(key: TurnKey, token: Arc<CancelToken>, source: &str) {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
@@ -434,9 +434,18 @@ impl Peer {
     }
 
     async fn start_as(root: &Path, provider: &str, channel: u64) -> (TestRelay, Self) {
+        Self::start_at(root, provider, channel, channel).await
+    }
+
+    async fn start_at(
+        root: &Path,
+        provider: &str,
+        channel: u64,
+        logical_channel: u64,
+    ) -> (TestRelay, Self) {
         let listener = UnixListener::bind(root.join("fake-acp")).unwrap();
         let mut plan = TestRelay::plan();
-        plan.logical_channel = channel;
+        plan.logical_channel = logical_channel;
         plan.owner.channel_id = channel.to_string();
         plan.owner.provider = provider.into();
         plan.owner.runtime_root = root.display().to_string();

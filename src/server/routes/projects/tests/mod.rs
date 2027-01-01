@@ -67,6 +67,264 @@ fn lane_commands_are_bound_to_one_run_turn_and_sequence() {
     ));
 }
 
+fn cloud_configuration() -> Value {
+    let mut source: Value = serde_yaml::from_str(FIXTURE).unwrap();
+    let lab = &mut source["workspaces"]["lab"];
+    lab["nodes"] = json!(["runner"]);
+    lab["tools"]["cloud-adapter"] = json!({"argv":["cloud.sh"]});
+    lab["tools"]["cloud-alias"] = json!({"argv":["cloud.sh","normal"]});
+    lab["clouds"] = json!({
+        "sim": {"provider":"claude","tool":"cloud-adapter","seats":1,
+            "repos":["Owner/Repo"],"stages":["implement"]}
+    });
+    source
+}
+
+#[test]
+fn cloud_results_refuse_secret_values_but_keep_ordinary_code() {
+    use crate::services::project_engine::work::holds_secret_value;
+    for code in [
+        "fn holds(run: &Run, token: &str) { let passed = report.ok(); }",
+        "author = \"Team\" # A basic example for msg.content_type_2_header",
+        "let url = format!(\"postgres://{user}:{password}@{host}\");",
+    ] {
+        assert!(!holds_secret_value(code), "{code}");
+    }
+    let tail = "0123456789abcdefghij";
+    for secret in [
+        format!("value = \"{}{tail}\"", "ghp_"),
+        format!("\\n{}{tail}", "ghp_"),
+        format!("{}{}", "AKIA", &tail[..16].to_uppercase()),
+        format!("postgres://app:{tail}@db.example/app"),
+        format!("-----BEGIN {} KEY-----", "PRIVATE"),
+    ] {
+        assert!(holds_secret_value(&secret), "{secret}");
+    }
+}
+
+#[test]
+fn cloud_configuration_is_opt_in_and_the_adapter_is_dedicated() {
+    let source = cloud_configuration();
+    let mut config = Config::default();
+    config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
+    config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
+    crate::config::validate_config(&config).unwrap();
+    let space = &config.workspaces["lab"];
+    let mut local_only = space.clone();
+    local_only.clouds.clear();
+    assert!(
+        serde_json::to_value(&local_only)
+            .unwrap()
+            .get("clouds")
+            .is_none()
+    );
+    assert_eq!(local_only.tool_hash("write"), space.tool_hash("write"));
+    assert_eq!(space.tool_hash("cloud-adapter"), None);
+    assert!(space.cloud_tool_hash("sim").is_some());
+    assert!(!space.regular_tools().contains_key("cloud-adapter"));
+    assert!(!space.regular_tools().contains_key("cloud-alias"));
+    let joined: crate::config::WorkspaceConfig =
+        serde_json::from_value(serde_json::to_value(space).unwrap()).unwrap();
+    assert_eq!(&joined, space);
+
+    for (field, value) in [
+        ("repos", json!([])),
+        ("repos", json!(["*"])),
+        ("repos", json!(["Owner/*"])),
+        ("provider", json!("unknown")),
+        ("tool", json!("absent")),
+        ("seats", json!(0)),
+        ("stages", json!([])),
+    ] {
+        let mut bad = source.clone();
+        bad["workspaces"]["lab"]["clouds"]["sim"][field] = value;
+        let mut test = config.clone();
+        test.workspaces = serde_json::from_value(bad["workspaces"].clone()).unwrap();
+        assert!(crate::config::validate_config(&test).is_err(), "{field}");
+    }
+    let mut test = config.clone();
+    test.workspaces.get_mut("lab").unwrap().nodes = vec!["cloud:sim".into()];
+    assert!(crate::config::validate_config(&test).is_err());
+    let mut test = config.clone();
+    test.cluster.instance_id = Some("cloud:sim".into());
+    assert!(crate::config::validate_config(&test).is_err());
+    let mut test = config.clone();
+    test.workspaces.insert("other".into(), space.clone());
+    assert!(crate::config::validate_config(&test).is_err());
+}
+
+#[tokio::test]
+async fn cloud_prompt_only_collects_permitted_issue_fields_pg() {
+    use crate::db::projects::runs;
+    use crate::domain::pipeline::{Definition, Executor, Kind, Run, Verdict};
+    use crate::services::project_engine::work::cloud_request;
+
+    let site = Site::of(&cloud_configuration()).await;
+    let project = json!({"id":"doc","workspace_id":"lab","name":"doc","status":"active"});
+    let mut broken = pipeline("checked");
+    broken["stages"][0]["run"]["tool"] = json!("cloud-adapter");
+    site.send(
+        "POST",
+        "/projects",
+        json!({"project":project,"pipeline":broken}),
+    )
+    .await
+    .refused(422, "pipeline_invalid");
+    site.done(
+        "POST",
+        "/projects",
+        json!({"project":project,"pipeline":pipeline("checked")}),
+    )
+    .await;
+    let item = json!({"id":"fix","title":"small fix","body":"Implement the fix","priority":"1",
+        "acceptance":[{"id":"done","text":"works"}]});
+    site.done("POST", "/projects/doc/items", item).await;
+    let uid: uuid::Uuid = site.get("/projects/doc/items/fix").await["item"]["uid"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut conn = site.pool.acquire().await.unwrap();
+    let mut open = runs::open(&mut conn, uid, false, &site.config.workspaces)
+        .await
+        .unwrap();
+    drop(conn);
+    open.item.repo = Some("Owner/Repo".into());
+    open.item.issue_number = Some(21);
+    open.case.definition = serde_json::from_value::<Definition>(json!({
+        "pipeline":"cloud",
+        "roles":{"maker":[{"agent":"lab-agent","provider":"claude"}]},
+        "stages":[{"id":"implement","name":"Implement","timeout_min":15,
+            "run":{"agent":"maker","brief":"Make the fix"},"outputs":{"commit":"commit"}}]
+    }))
+    .unwrap();
+    let stage = open.case.definition.stage("implement").unwrap().clone();
+    let candidate = open.case.definition.roles["maker"][0].clone();
+    let cloud = open.workspace().unwrap().clouds["sim"].clone();
+    let run = Run {
+        stage_id: stage.id.clone(),
+        kind: Kind::Work,
+        executor: Executor::Agent(candidate.clone()),
+        evidence: json!({"token":"sensitive-submit"}),
+        ..Default::default()
+    };
+    let ask = |open: &runs::Open| cloud_request(open, &stage, &candidate, &cloud, Some(&run));
+    let plain = ask(&open).unwrap();
+    assert_eq!(plain["repo"], "Owner/Repo");
+    assert_eq!(plain["body"], "Implement the fix");
+    assert!(plain.get("input").is_none());
+    assert!(!plain.to_string().contains("sensitive-submit"));
+    assert!(cloud_request(&open, &stage, &candidate, &cloud, None).is_some());
+
+    open.case.spec.body = "sensitive-submit".into();
+    assert!(ask(&open).is_none());
+    open.case.spec.body = "Implement the fix".into();
+    open.item.repo = Some("Other/Repo".into());
+    assert!(ask(&open).is_none());
+    open.item.repo = Some("Owner/Repo".into());
+    open.project.private = true;
+    assert!(ask(&open).is_none());
+    open.project.private = false;
+    open.case.spec.input = json!({"note":"human note"});
+    assert!(ask(&open).is_none());
+    open.case.spec.input = Value::Null;
+    for unsafe_text in [
+        "http://127.0.0.1:4300",
+        concat!("https://runner", ".local"),
+        concat!("/home", "/worker/log"),
+        "Authorization: Bearer test-secret-value",
+    ] {
+        open.case.spec.body = unsafe_text.into();
+        assert!(ask(&open).is_none(), "{unsafe_text}");
+    }
+    open.case.spec.body = "Implement the fix".into();
+    open.case.runs.push(Run {
+        verdict: Some(Verdict {
+            comment: Some("private decision".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    assert!(ask(&open).is_none());
+    open.case.runs.pop();
+    assert!(ask(&open).is_some());
+
+    use crate::domain::pipeline::{Failure, Outcome, Ref, State};
+    let source = uuid::Uuid::new_v4();
+    let held = uuid::Uuid::new_v4();
+    let failure = Failure {
+        class: "default".into(),
+        from: Some(source),
+        reasons: vec!["Review found a failed check".into()],
+        ..Default::default()
+    };
+    open.case.definition = serde_json::from_value(json!({
+        "pipeline":"cloud","roles":{"maker":[{"agent":"lab-agent","provider":"claude"}]},
+        "stages":[{"id":"implement","name":"Implement","timeout_min":15,
+            "run":{"agent":"maker","brief":"Make the fix"},"outputs":{"commit":"commit"}},
+            {"id":"review","name":"Review","judges":"implement",
+            "run":{"agent":"maker","brief":"Verify"},"on_fail":"implement","criteria":"acceptance"}]
+    }))
+    .unwrap();
+    let mut review = Run {
+        id: source,
+        stage_id: "review".into(),
+        pipeline_revision_id: open.case.revision_id,
+        executor: Executor::Agent(candidate.clone()),
+        state: State::Settled,
+        outcome: Some(Outcome::Failed),
+        started_at: Some(open.case.now),
+        failures: Some(vec![failure.clone()]),
+        verdict: Some(Verdict {
+            report: json!({"status":"failed"}),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    review.input.refs.push(Ref {
+        stage: "implement".into(),
+        key: "".into(),
+        output: "commit".into(),
+        hash: "0".repeat(40),
+        run_id: held,
+    });
+    open.case.runs.push(Run {
+        id: held,
+        stage_id: "implement".into(),
+        executor: Executor::Agent(candidate.clone()),
+        state: State::Settled,
+        outcome: Some(Outcome::Rejected),
+        failures: Some(vec![failure.clone()]),
+        ..Default::default()
+    });
+    open.case.runs.push(review.clone());
+    let request = cloud_request(&open, &stage, &candidate, &cloud, None).unwrap();
+    assert_eq!(request["feedback"], json!(["Review found a failed check"]));
+    for replacement in [
+        Run {
+            kind: Kind::Triage,
+            ..review.clone()
+        },
+        Run {
+            executor: Executor::Decision,
+            ..review.clone()
+        },
+        Run {
+            failures: None,
+            ..review.clone()
+        },
+        Run {
+            id: uuid::Uuid::new_v4(),
+            ..review.clone()
+        },
+    ] {
+        open.case.runs[1] = replacement;
+        assert!(cloud_request(&open, &stage, &candidate, &cloud, None).is_none());
+        assert!(ask(&open).is_none());
+    }
+    site.close().await;
+}
+
 const TOKEN: &str = "projects-test-token";
 const FIXTURE: &str = include_str!("../../../../../tests/fixtures/pipeline/store.yaml");
 
@@ -128,6 +386,12 @@ impl Site {
         }
         config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
         config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
+        if let Some(agents) = source.get("agents") {
+            config.agents = serde_json::from_value(agents.clone()).unwrap();
+        }
+        if let Some(channels) = source.get("secretary_channels") {
+            config.discord.secretary_channels = serde_json::from_value(channels.clone()).unwrap();
+        }
         let config = Arc::new(config);
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
@@ -427,7 +691,10 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
         runs::Submission::Token(token),
         &json!({"status":"ok","outputs":{"doc":{"text":"초안"}}}),
         "fixture",
-        crate::services::git::worktree_resolver::clean_review,
+        (
+            crate::services::git::worktree_resolver::clean_review,
+            async |_, _| None,
+        ),
     )
     .await
     .unwrap();
@@ -539,6 +806,27 @@ fn tick_engine(
         node: world.node.to_owned(),
         bots,
     }
+}
+
+#[cfg(unix)]
+async fn item_lines(world: &world::World) -> Vec<String> {
+    for _ in 0..3 {
+        tick_engine(world, Some(world.bots()))
+            .tick(&world.site.config)
+            .await
+            .unwrap();
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target, content FROM message_outbox WHERE reason_code = 'project_item' ORDER BY id",
+    )
+    .fetch_all(&world.site.pool)
+    .await
+    .unwrap();
+    assert!(
+        rows.iter().all(|(target, _)| target == "channel:4242"),
+        "{rows:?}"
+    );
+    rows.into_iter().map(|(_, content)| content).collect()
 }
 
 #[cfg(unix)]
@@ -1069,5 +1357,484 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
     assert_eq!(known, ["fresh", "given", "made", "pinned"]);
     let left: Vec<_> = files.chain(&logs).map(|file| file.exists()).collect();
     assert_eq!(left, [true, true, true, false, true, false, true]);
+    site.close().await;
+}
+
+fn ok(outputs: Value) -> Value {
+    json!({"status": "ok", "outputs": outputs})
+}
+
+fn split_pipeline() -> Value {
+    json!({"pipeline": "split", "release_after": "land", "stages": [
+        {"id": "design", "name": "설계", "optional": true, "run": {"tool": "write"},
+         "outputs": {"doc": "file", "items": "data"}},
+        {"id": "design_review", "name": "설계 리뷰", "judges": "design", "run": {"tool": "check"},
+         "pass": [{"measure": "score", "op": ">=", "value": 5}]},
+        {"id": "implement", "name": "구현", "optional": true, "needs": ["design"],
+         "run": {"tool": "write"}, "outputs": {"commit": "data"}},
+        {"id": "land", "name": "머지", "optional": true, "needs": ["implement"],
+         "run": {"tool": "merge"}, "outputs": {"main": "data"}},
+        {"id": "deploy", "name": "배포", "optional": true, "needs": ["land"],
+         "run": {"tool": "write"}, "outputs": {"rollout": "data"}},
+        {"id": "close", "name": "이슈 닫기", "needs": ["deploy"],
+         "run": {"tool": "join"}, "outputs": {"done": "data"}}]})
+}
+
+fn two_items() -> Value {
+    json!([
+        {"id": "store", "title": "목록을 저장한다", "body": "할 일과 시험", "level": "중",
+         "acceptance": [{"id": "dod-1", "text": "재시작해도 목록이 남는다"}],
+         "input": {"target_files": ["src/a.rs", "src/b.rs"], "new_files": ["src/b.rs"]}},
+        {"id": "show", "title": "목록을 보여 준다", "body": "할 일과 시험",
+         "acceptance": [{"id": "dod-2", "text": "화면에 목록이 보인다"}],
+         "input": {"target_files": ["src/c.rs"]},
+         "depends_on": ["store"], "required_results": {"store": "목록을 읽는 함수"}}])
+}
+
+fn design(items: Value) -> Value {
+    ok(json!({"doc": format!("sha256:{}", "a".repeat(64)), "items": items}))
+}
+
+async fn split_site() -> Site {
+    let site = Site::open().await;
+    let project = json!({"id": "code", "workspace_id": "lab", "name": "code", "status": "active"});
+    let body = json!({"project": project, "pipeline": split_pipeline()});
+    site.done("POST", "/projects", body).await;
+    let item = json!({"id": "big", "title": "큰 이슈", "body": "큰 일", "priority": "1",
+        "repo": "owner/repo", "issue_number": 7, "closes_issue": true,
+        "acceptance": [{"id": "dod-1", "text": "재시작해도 목록이 남는다"},
+                       {"id": "dod-2", "text": "화면에 목록이 보인다"}]});
+    site.done("POST", "/projects/code/items", item).await;
+    site
+}
+
+impl Site {
+    async fn plan(&self, id: &str) {
+        use crate::db::projects::runs;
+        let uid = self.item(id).await["uid"].take();
+        let uid = uid.as_str().unwrap().parse().unwrap();
+        let seat = runs::Seat {
+            seat: true,
+            load: &|_, _, _| Ok(0),
+            ..runs::NO_SEAT
+        };
+        runs::plan(&self.pool, &self.config.workspaces, uid, seat, "server")
+            .await
+            .unwrap();
+    }
+
+    async fn offer(&self, items: Value) -> Reply {
+        let run = self.start("/projects/code/items/big", "design").await;
+        let path = format!(
+            "/project-runs/{}/result",
+            run.unwrap()["id"].as_str().unwrap()
+        );
+        let body = json!({"token": "held", "report": design(items)});
+        self.send("POST", &path, body).await
+    }
+
+    async fn split(&self, items: Value) {
+        let taken = self.offer(items).await;
+        assert!(taken.status.is_success(), "{}", taken.json());
+        let good = json!({"status": "ok", "measures": {"score": 9}});
+        self.finish("big", "design_review", good).await;
+        self.plan("big").await;
+    }
+
+    async fn build(&self, id: &str) {
+        self.finish(id, "implement", ok(json!({"commit": 1}))).await;
+        self.finish(id, "land", ok(json!({"main": 1}))).await;
+        self.finish(id, "deploy", ok(json!({"rollout": 1}))).await;
+        self.finish(id, "close", ok(json!({"done": 1}))).await;
+    }
+
+    async fn ids(&self) -> Vec<String> {
+        let items = self.get("/projects/code/items").await["items"].take();
+        let ids = items.as_array().unwrap().iter();
+        let mut ids: Vec<_> = ids
+            .map(|by| by["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    }
+}
+
+#[tokio::test]
+async fn a_design_list_becomes_ordered_items_and_the_parent_closes_last_pg() {
+    let site = split_site().await;
+    let after = json!({"id": "after", "title": "다음 일", "priority": "1", "depends_on": ["big"],
+        "required_results": {"big": "목록"},
+        "acceptance": [{"id": "done", "text": "된다"}]});
+    site.done("POST", "/projects/code/items", after).await;
+    let taken = site.offer(two_items()).await;
+    assert!(taken.status.is_success(), "{}", taken.json());
+    site.plan("big").await;
+    assert_eq!(site.ids().await, ["after", "big"]);
+    let good = json!({"status": "ok", "measures": {"score": 9}});
+    site.finish("big", "design_review", good).await;
+    assert_eq!(site.ids().await, ["after", "big"]);
+    site.plan("big").await;
+    assert_eq!(site.ids().await, ["after", "big", "big-show", "big-store"]);
+
+    let written = two_items();
+    for (id, written, needs) in [
+        ("big-store", &written[0], json!([])),
+        ("big-show", &written[1], json!(["big-store"])),
+    ] {
+        let item = site.item(id).await;
+        for field in ["title", "acceptance", "input", "level"] {
+            assert_eq!(item[field], written[field], "{id} {field}");
+        }
+        assert_eq!(item["depends_on"], needs);
+        assert_eq!(item["repo"], "owner/repo");
+        assert_eq!(item["issue_number"], 7);
+        assert_eq!(item["closes_issue"], false);
+        assert_eq!(item["priority"], "1");
+        assert_eq!(item["skip"], json!(["design"]));
+        let body = item["body"].as_str().unwrap();
+        let last = body.lines().last().unwrap();
+        assert!(body.starts_with("할 일과 시험"), "{body}");
+        assert!(
+            last.contains("big") && last.contains(&"a".repeat(64)),
+            "{last}"
+        );
+    }
+    let parent = site.item("big").await;
+    assert_eq!(parent["depends_on"], json!(["big-show", "big-store"]));
+    let children = parent["children"].as_array().unwrap();
+    let seen: Vec<_> = children
+        .iter()
+        .map(|by| (by["id"].as_str().unwrap(), by["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(seen, [("big-store", "ready"), ("big-show", "waiting")]);
+
+    let store = "big-store";
+    site.finish(store, "implement", ok(json!({"commit": 1})))
+        .await;
+    site.finish(store, "land", ok(json!({"main": 1}))).await;
+    assert_eq!(site.item("big-show").await["status"], "ready");
+    assert_eq!(site.start("/projects/code/items/big", "close").await, None);
+    let parent = site.item("big").await;
+    assert_eq!(parent["status"], "running");
+    assert_eq!(parent["released_at"], Value::Null);
+    assert_eq!(site.item("after").await["status"], "waiting");
+    site.finish(store, "deploy", ok(json!({"rollout": 1})))
+        .await;
+    site.finish(store, "close", ok(json!({"done": 1}))).await;
+    site.build("big-show").await;
+
+    site.finish("big", "close", ok(json!({"done": 1}))).await;
+    site.plan("big").await;
+    let parent = site.item("big").await;
+    assert_eq!(parent["status"], "done");
+    assert!(parent["released_at"].is_string());
+    assert_eq!(site.item("after").await["status"], "ready");
+    let runs = site.get("/project-runs").await["runs"].take();
+    let runs = runs.as_array().unwrap().iter();
+    let mine = runs.filter(|run| run["item_uid"] == parent["uid"]);
+    let mut mine: Vec<_> = mine.map(|run| run["stage_id"].as_str().unwrap()).collect();
+    mine.sort();
+    assert_eq!(mine, ["close", "design", "design_review"]);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_person_approves_the_split_before_any_item_exists_pg() {
+    use crate::db::projects::runs;
+    let site = split_site().await;
+    let mut definition = split_pipeline();
+    definition["stages"].as_array_mut().unwrap().insert(2, json!(
+        {"id": "approve_split", "name": "나누기 승인", "judges": "design", "needs": ["design_review"],
+         "run": {"decision": {"ask": "이렇게 나눠 시작할까요?", "options": [
+             {"key": "yes", "label": "시작", "result": "pass"},
+             {"key": "no", "label": "다시 나누기", "result": "fail"}]}}}));
+    let save = json!({"definition": definition, "expected_revision": 1, "reason": "승인"});
+    site.done("PUT", "/projects/code/pipeline", save).await;
+    for (choice, kept) in [
+        ("no", &["big"][..]),
+        ("yes", &["big", "big-show", "big-store"]),
+    ] {
+        let mut items = two_items();
+        items[0]["title"] = json!(choice);
+        site.split(items).await;
+        assert_eq!(site.ids().await, ["big"]);
+        site.start("/projects/code/items/big", "approve_split")
+            .await;
+        let runs = site.get("/project-runs").await["runs"].take();
+        let mut runs = runs.as_array().unwrap().iter();
+        let asked = runs
+            .find(|run| run["stage_id"] == "approve_split" && run["state"] != "settled")
+            .unwrap();
+        let id = asked["id"].as_str().unwrap().parse().unwrap();
+        let workspaces = &site.config.workspaces;
+        runs::choose(&site.pool, workspaces, id, choice, None, "시험")
+            .await
+            .unwrap();
+        site.plan("big").await;
+        assert_eq!(site.ids().await, kept);
+    }
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_wrong_split_list_is_refused_with_every_reason_and_costs_no_round_pg() {
+    let site = split_site().await;
+    let other = json!({"id": "big-store", "title": "먼저 있던 일", "priority": "1",
+        "acceptance": [{"id": "done", "text": "된다"}]});
+    let alone = |id: &str, rule: Value| {
+        json!({"id": id, "title": id, "body": "", "acceptance": [rule],
+               "input": {"target_files": [format!("src/{id}.rs")]}})
+    };
+    let rule = |id: &str, text: &str| json!({"id": id, "text": text});
+    let changed = |change: fn(&mut Value)| {
+        let mut items = two_items();
+        change(&mut items);
+        items
+    };
+    let many: Vec<_> = (0..11)
+        .map(|n| alone(&format!("n{n}"), rule(&format!("own-{n}"), &format!("{n}"))))
+        .collect();
+    let cases: Vec<(Value, &[&str])> = vec![
+        (
+            json!({"id": "store"}),
+            &["items에는 일감 목록을 배열로 내세요."],
+        ),
+        (
+            changed(|by| {
+                by[0]["depends_on"] = json!(["show"]);
+                by[0]["required_results"] = json!({"show": "화면"});
+            }),
+            &["앞선 일감이 서로를 기다려요.", " → "],
+        ),
+        (
+            changed(|by| {
+                by[1]["depends_on"] = json!(["nobody"]);
+                by[1]["required_results"] = json!({"nobody": "결과"});
+            }),
+            &["앞선 일감으로 적은 일감이 없어요. (nobody)"],
+        ),
+        (
+            changed(|by| by[0]["id"] = json!("show")),
+            &["show 일감이 이미 있어요. 다른 id를 쓰세요."],
+        ),
+        (
+            changed(|by| by[0]["id"] = json!("Not Good")),
+            &["ID는 영문 소문자, 숫자, -, _ 1~64자입니다."],
+        ),
+        (
+            changed(|by| by[0]["input"]["target_files"] = json!(["../a.rs"])),
+            &["target_files에는 저장소 상대 파일 경로를 적으세요."],
+        ),
+        (
+            changed(|by| by[1]["required_results"] = json!({})),
+            &["먼저 받아야 하는 결과를 required_results.store에 적으세요."],
+        ),
+        (
+            json!([two_items()[0]]),
+            &[
+                "일감은 2~10개로 나누세요. 나눌 필요가 없으면 []를 내세요. 지금은 1개예요.",
+                "이슈의 완료 기준 dod-2를 맡은 일감이 없어요.",
+            ],
+        ),
+        (
+            json!(many),
+            &[
+                "지금은 11개예요.",
+                "이슈의 완료 기준 dod-1, dod-2를 맡은 일감이 없어요.",
+            ],
+        ),
+        (
+            changed(|by| by[1]["acceptance"] = json!([])),
+            &["show 일감에 완료 기준이 없어요."],
+        ),
+        (
+            changed(|by| by[1]["input"] = json!({})),
+            &["show 일감에 고칠 파일(target_files)이 없어요."],
+        ),
+        (
+            changed(|by| {
+                let first = by[0]["acceptance"][0].clone();
+                by[1]["acceptance"].as_array_mut().unwrap().push(first);
+            }),
+            &["완료 기준 dod-1를 store, show가 같이 맡았어요. 하나에만 넣으세요."],
+        ),
+        (
+            changed(|by| {
+                for index in 0..2 {
+                    let own = json!({"id": format!("own-{index}"), "text": "같은 글"});
+                    by[index]["acceptance"].as_array_mut().unwrap().push(own);
+                }
+            }),
+            &["가 같이 맡았어요. 하나에만 넣으세요."],
+        ),
+        (
+            changed(|by| by[0]["acceptance"][0]["text"] = json!("더 쉬운 기준")),
+            &["완료 기준 dod-1의 글이 이슈와 달라요. 그대로 옮기세요."],
+        ),
+        (
+            changed(|by| {
+                by[0]["repo"] = json!("owner/repo");
+                by[1]["skip"] = json!([]);
+            }),
+            &[
+                "store 일감의 repo은 서버가 채워요. 빼 주세요.",
+                "show 일감의 skip은 서버가 채워요. 빼 주세요.",
+            ],
+        ),
+    ];
+    for (items, reasons) in cases {
+        let refused = site.offer(items).await.refused(422, "items_invalid");
+        let text = refused["error"].as_str().unwrap();
+        for reason in reasons {
+            assert!(text.contains(reason), "{reason}: {text}");
+        }
+        assert_eq!(site.ids().await, ["big"]);
+    }
+    site.done("POST", "/projects/code/items", other).await;
+    let taken = site.offer(two_items()).await.refused(422, "items_invalid");
+    let text = taken["error"].as_str().unwrap();
+    assert!(text.contains("store 일감이 이미 있어요. 다른 id를 쓰세요."));
+    let runs = site.get("/project-runs").await["runs"].take();
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    assert_eq!(runs[0]["attempt"], 1);
+    assert_ne!(runs[0]["state"], "settled");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_split_item_asks_once_while_the_others_go_on_pg() {
+    use crate::db::projects::runs;
+    let site = split_site().await;
+    let mut items = two_items();
+    items.as_array_mut().unwrap().push(json!({"id": "solo", "title": "따로 하는 일",
+        "acceptance": [{"id": "own", "text": "따로 된다"}], "input": {"target_files": ["src/d.rs"]}}));
+    site.split(items).await;
+    let solo = "/projects/code/items/big-solo";
+    let ask = json!({"stage": "implement", "question": "이어서 할까요?", "options": [
+        {"key": "go", "label": "진행"}, {"key": "stop", "label": "중단"}]});
+    site.done("POST", &format!("{solo}/ask"), ask).await;
+    let big = site.item("big").await["uid"].take();
+    let asks = async |uid: &Value| {
+        let runs = site.get("/project-runs").await["runs"].take();
+        let Value::Array(mut runs) = runs else {
+            unreachable!()
+        };
+        runs.retain(|run| {
+            run["item_uid"] == *uid && run["kind"] == "ask" && run["state"] != "settled"
+        });
+        runs
+    };
+    let choose = async |run: &Value, key: &str| {
+        let id = run["id"].as_str().unwrap().parse().unwrap();
+        let chosen = runs::choose(&site.pool, &site.config.workspaces, id, key, None, "시험");
+        assert!(chosen.await.unwrap().0);
+    };
+    let uid = site.item("big-solo").await["uid"].take();
+    choose(&asks(&uid).await[0], "stop").await;
+    assert_eq!(site.item("big-solo").await["status"], "failed");
+    for _ in 0..3 {
+        site.plan("big").await;
+    }
+    site.build("big-store").await;
+    site.build("big-show").await;
+    site.plan("big").await;
+    assert_eq!(site.item("big-show").await["status"], "done");
+    let asked = asks(&big).await;
+    assert_eq!(asked.len(), 1);
+    let question = &asked[0]["input"]["ask"];
+    assert_eq!(
+        question["question"],
+        "‘큰 이슈’에서 나눈 일감이 멈췄어요: ‘따로 하는 일’ 실패. 그 일감을 다시 열면 이어 가요. 다시 나누기를 고르면 남은 완료 기준을 새 일감으로 나눠요."
+    );
+    let labels: Vec<_> = question["options"].as_array().unwrap().iter().collect();
+    let labels: Vec<_> = labels
+        .iter()
+        .map(|by| by["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["다시 나누기", "중단"]);
+    assert_eq!(site.start("/projects/code/items/big", "close").await, None);
+
+    let again = json!({"action": "reopen", "reason": "다시"});
+    site.done("POST", &format!("{solo}/actions"), again).await;
+    site.plan("big").await;
+    assert!(asks(&big).await.is_empty());
+    choose(&asks(&uid).await[0], "go").await;
+    site.build("big-solo").await;
+    site.finish("big", "close", ok(json!({"done": 1}))).await;
+    assert_eq!(site.item("big").await["status"], "done");
+    site.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_split_file_must_be_in_main_or_made_by_an_earlier_item_pg() {
+    let site = split_site().await;
+    let listed = |change: &dyn Fn(&mut Value)| {
+        let mut items = two_items();
+        change(&mut items);
+        items
+    };
+    let taken = site.offer(listed(&|_| ())).await;
+    assert!(taken.status.is_success(), "{}", taken.json());
+    let site = {
+        site.close().await;
+        split_site().await
+    };
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &str| world::git(repo.path(), args);
+    git("init");
+    git("config user.name tester");
+    git("config user.email test@example.org");
+    git("remote add origin https://github.com/owner/repo.git");
+    std::fs::create_dir(repo.path().join("src")).unwrap();
+    for name in ["a", "c"] {
+        std::fs::write(repo.path().join(format!("src/{name}.rs")), "").unwrap();
+    }
+    git("add .");
+    git("commit -m first");
+    git("update-ref refs/remotes/origin/main HEAD");
+    std::fs::write(repo.path().join("src/local.rs"), "").unwrap();
+    git("add .");
+    git("commit -m second");
+    let path = repo.path().join("agentdesk.yaml");
+    let yaml = "server: {}\ngithub:\n  repo_dirs: {'owner/repo': '.'}";
+    std::fs::write(&path, yaml).unwrap();
+    let mut config = crate::config::load_from_path(&path).unwrap();
+    config.workspaces = site.config.workspaces.clone();
+    config.projects = site.config.projects.clone();
+    crate::config_live_reload::install(config);
+    let gone = |id: &str, path: &str| {
+        format!("{id} 일감의 {path}가 main에 없어요. 새로 만들 파일이면 new_files에도 적으세요.")
+    };
+    let refused = site
+        .offer(listed(&|by| {
+            by[0]["input"]["target_files"] = json!(["src/a.rs", "src/local.rs"]);
+            by[0]["input"]["new_files"] = json!([]);
+            by[1]["input"]["target_files"] = json!(["src/A.rs"]);
+            by[1]["acceptance"] = json!([]);
+        }))
+        .await
+        .refused(422, "items_invalid");
+    let text = refused["error"].as_str().unwrap();
+    for reason in [
+        gone("store", "src/local.rs"),
+        gone("show", "src/A.rs"),
+        "show 일감에 완료 기준이 없어요.".to_owned(),
+    ] {
+        assert!(text.contains(&reason), "{text}");
+    }
+    let apart = |by: &mut Value| {
+        by[1]["input"]["target_files"] = json!(["src/b.rs"]);
+        by[1]["depends_on"] = json!([]);
+        by[1]["required_results"] = json!({});
+    };
+    let refused = site
+        .offer(listed(&apart))
+        .await
+        .refused(422, "items_invalid");
+    assert_eq!(refused["error"], gone("show", "src/b.rs"));
+    let after = |by: &mut Value| by[1]["input"]["target_files"] = json!(["src/b.rs"]);
+    let taken = site.offer(listed(&after)).await;
+    assert!(taken.status.is_success(), "{}", taken.json());
     site.close().await;
 }

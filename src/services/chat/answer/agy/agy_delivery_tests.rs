@@ -132,6 +132,121 @@ impl Projection for Effects {
 }
 
 #[tokio::test]
+async fn restarting_with_five_thousand_settled_replies_only_reads_open_turns() {
+    use crate::services::tui_o::store::agy_delivery as journal;
+    let f = Fixture::new();
+    let root = f.root.path();
+    let epoch = f.gate.current().epoch().unwrap();
+    let wire = Wire::default();
+    let body = "previously delivered reply";
+    let plan = Plan::sealed_answer_for_test(root, f.lease, Uuid::new_v4(), body);
+    assert!(
+        finish_recorded(root, &f.gate, epoch, &plan, &wire, &Delivery, &Settled)
+            .await
+            .unwrap()
+    );
+    let before = contents(&wire);
+    assert_eq!(before.iter().filter(|text| text.contains(body)).count(), 1);
+    let dir = root.join("o_store/7/agy-delivery/antigravity");
+    let done = dir.join("done");
+    let open = turn_lease(7, 9000);
+    let execution = Uuid::new_v4();
+    let mut cleared = serde_json::to_value(
+        Journal::live_for(
+            root,
+            open,
+            (execution, &[], None),
+            None,
+            Some("antigravity"),
+        )
+        .unwrap()
+        .state(),
+    )
+    .unwrap();
+    cleared["ended"] = serde_json::to_value(Stage::Cleared).unwrap();
+    for id in 101..5100 {
+        cleared["key"]["id"] = id.into();
+        cleared["key"]["nonce"] = Uuid::new_v4().to_string().into();
+        std::fs::write(
+            done.join(format!("{id}.json")),
+            serde_json::to_vec(&cleared).unwrap(),
+        )
+        .unwrap();
+    }
+    std::fs::rename(done.join("100.json"), dir.join("100.json")).unwrap();
+    record_custody_scan(root, [7]);
+    record_custody_scan(root, [7]);
+    assert!(done.join("100.json").is_file());
+    assert!(!dir.join("100.json").exists());
+    let (pending, opened) = journal::survey_read_count(|| unfinished(root, 7).unwrap());
+    assert_eq!(opened, 1);
+    assert!(matches!(pending.as_slice(), [one] if one.lease == open));
+    assert!(matches!(
+        settled_input(root, 7, id(100)).unwrap(),
+        Some(SettledInput::Reported)
+    ));
+    assert!(
+        finish_recorded(root, &f.gate, epoch, &plan, &wire, &Delivery, &Settled)
+            .await
+            .unwrap()
+    );
+    assert_eq!(contents(&wire), before);
+}
+
+#[tokio::test]
+async fn a_reply_archived_during_a_screen_scan_is_still_seen() {
+    use crate::services::tui_o::store::agy_delivery as journal;
+    let f = Fixture::new();
+    let root = f.root.path();
+    let epoch = f.gate.current().epoch().unwrap();
+    let wire = Wire::default();
+    let plan = Plan::sealed_answer_for_test(root, f.lease, Uuid::new_v4(), "reply");
+    let open = journal::active(root, 7).unwrap();
+    assert!(
+        finish_recorded(root, &f.gate, epoch, &plan, &wire, &Delivery, &Settled)
+            .await
+            .unwrap()
+    );
+    let states = journal::with_history(open, root, 7, &mut Default::default()).unwrap();
+    assert!(states.iter().any(|state| state.lease() == f.lease));
+}
+
+#[tokio::test]
+async fn a_rollback_duplicate_does_not_stop_the_remaining_archive_scan() {
+    let f = Fixture::new();
+    let root = f.root.path();
+    let epoch = f.gate.current().epoch().unwrap();
+    let wire = Wire::default();
+    let dir = root.join("o_store/7/agy-delivery/antigravity");
+    for message in [100, 101, 102] {
+        let lease = turn_lease(7, message);
+        let plan = Plan::sealed_answer_for_test(root, lease, Uuid::new_v4(), "reply");
+        let done = finish_recorded(root, &f.gate, epoch, &plan, &wire, &Delivery, &Settled);
+        assert!(done.await.unwrap());
+    }
+    let name = |message: u64| format!("{message}.json");
+    std::fs::copy(dir.join("done").join(name(100)), dir.join(name(100))).unwrap();
+    for message in [101, 102] {
+        std::fs::rename(
+            dir.join("done").join(name(message)),
+            dir.join(name(message)),
+        )
+        .unwrap();
+    }
+    record_custody_scan(root, [7]);
+    assert!(recovery::idle_scan_complete(root));
+    assert!(dir.join(name(100)).is_file());
+    for message in [100, 101, 102] {
+        assert!(dir.join("done").join(name(message)).is_file());
+        assert_eq!(
+            settled_input(root, 7, id(message)).unwrap(),
+            Some(SettledInput::Reported)
+        );
+    }
+    assert!(!dir.join(name(101)).exists() && !dir.join(name(102)).exists());
+}
+
+#[tokio::test]
 async fn empty_recorded_reply_runs_owner_settlement_once_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::services::chat::{
@@ -1028,6 +1143,8 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
         json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"다음 글"}});
     let updates = [tool("one", "git status"), speech, tool("two", "pwd")].map(|u| (u, None));
     for (case, status) in [
+        ("killed before edit", '✓'),
+        ("killed after edit", '✓'),
         ("interrupted", '✓'),
         ("refused", '?'),
         ("unreadable", '?'),
@@ -1052,7 +1169,7 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
             body_offset: 0,
             payload: "-# ▸ Bash  git status  ?".into(),
         };
-        live.queue(running, true, None).unwrap();
+        live.queue(running.clone(), true, None).unwrap();
         live.drain_all(&wire, &Delivery).await.unwrap();
         let original = wire.messages.lock().unwrap()[0].id;
         recorded_fixture_log(
@@ -1066,16 +1183,31 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
         let prompt = output::recorded_prompt(&dir, &header, f.key)
             .unwrap()
             .unwrap();
-        live.capture(root, &prompt.output, prompt.terminal.as_ref())
-            .unwrap();
-        if case == "interrupted" {
-            let (_send, block) = tokio::sync::oneshot::channel();
-            *wire.blocked.lock().unwrap() = Some(block);
-            assert!(futures::poll!(Box::pin(live.advance(0, &wire, &Delivery))).is_pending());
+        if case.starts_with("killed") {
+            let done = output::RenderedActivity {
+                payload: "-# ▸ Bash  git status  ✓".into(),
+                ..running
+            };
+            live.queue(done, true, None).unwrap();
+            if case == "killed after edit" {
+                live.drain_all(&wire, &Delivery).await.unwrap();
+            }
+            let path = f.recorded_dir().join("100.json");
+            let on_disk = std::fs::read(&path).unwrap();
+            drop(live);
+            std::fs::write(&path, on_disk).unwrap();
         } else {
-            live.seal(&prompt, None, Default::default(), None).unwrap();
+            live.capture(root, &prompt.output, prompt.terminal.as_ref())
+                .unwrap();
+            if case == "interrupted" {
+                let (_send, block) = tokio::sync::oneshot::channel();
+                *wire.blocked.lock().unwrap() = Some(block);
+                assert!(futures::poll!(Box::pin(live.advance(0, &wire, &Delivery))).is_pending());
+            } else {
+                live.seal(&prompt, None, Default::default(), None).unwrap();
+            }
+            drop(live);
         }
-        drop(live);
         let gate = OwnershipGate::default();
         gate.acquired();
         record_custody_scan(root, [7]);
@@ -1265,13 +1397,29 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     live.advance(0, &port, &Delivery).await.unwrap();
     assert_eq!(contents(&port), ["final card\n"]);
+    let saves = fault::watch(root);
+    for edit in 0..10 {
+        let text = format!("card {edit}");
+        live.queue(revision(&text), true, None).unwrap();
+        assert_eq!(
+            live.drain_all(&port, &Delivery).await.unwrap(),
+            Progress::Complete
+        );
+        assert_eq!(contents(&port), [text]);
+        if edit == 4 {
+            drop(live);
+            live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
+        }
+    }
+    assert_eq!(saves.syncs().len(), 2 * (10 + 1));
+    drop(saves);
     assert_eq!(
         live.queue(revision("latest card"), true, None).unwrap(),
         Progress::More
     );
     drop(live);
     assert_eq!(port.calls.load(Ordering::Relaxed), 1);
-    assert_eq!(port.edits.load(Ordering::Relaxed), 1);
+    assert_eq!(port.edits.load(Ordering::Relaxed), 11);
     assert!(!idle_clear(root, 7, execution));
 
     let plan = Plan::record(
@@ -1344,7 +1492,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     assert_eq!(messages[0].content, "latest card");
     assert_eq!(messages[1].content, "final reply");
     assert_eq!(messages[2].content, "-# 완료");
-    assert_eq!(port.edits.load(Ordering::Relaxed), 2);
+    assert_eq!(port.edits.load(Ordering::Relaxed), 12);
 }
 
 #[tokio::test]
@@ -1417,6 +1565,51 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     assert!(saved.cards[0].pending.is_none() && saved.cards[0].desired.is_none());
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
     assert_eq!(wire.edits.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn acknowledged_edit_survives_reopen_read_failure_and_clear() {
+    use crate::services::agy_acp::relay::output::RenderedActivity;
+    use crate::services::tui_o::store::agy_delivery::survey;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let wire = Wire::default();
+    let lease = turn_lease(7, 101);
+    let execution = Uuid::new_v4();
+    let card = |ordinal, text: &str| RenderedActivity {
+        notice: false,
+        tool_end: None,
+        ordinal,
+        piece: 0,
+        body_offset: 0,
+        payload: text.into(),
+    };
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[], None), None)
+            .unwrap();
+    for text in ["A", "B"] {
+        live.queue(card(0, text), true, None).unwrap();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+    }
+    drop(live);
+    let id = wire.messages.lock().unwrap()[0].id;
+    let mut live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
+    *wire.unavailable.lock().unwrap() = Some((id, false));
+    live.queue(card(1, "other"), true, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    *wire.unavailable.lock().unwrap() = None;
+    live.queue(card(0, "C"), true, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    assert_eq!(contents(&wire), ["C", "other"]);
+    drop(live);
+    close_for_clear(root, &gate, epoch, 7, execution)
+        .await
+        .unwrap();
+    let state = survey(root, 7).unwrap().remove(0);
+    assert!(state.cleared());
+    assert_eq!(state.live.unwrap().cards[0].payload, "C");
 }
 
 #[tokio::test(start_paused = true)]
@@ -2257,6 +2450,7 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
 
     let sent = Utc::now() - Duration::minutes(8);
     let source = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
@@ -2336,6 +2530,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             .unwrap();
         let started = now - Duration::minutes(8);
         let source = TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "fixture".into(),
@@ -2433,6 +2628,7 @@ async fn imessage_agy_screen_opener_preserves_the_settled_answer_pg() {
     let root = temp.path();
     let start = chrono::Utc::now();
     let source = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
@@ -2544,6 +2740,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
     let header = Header::new(7, Uuid::new_v4(), "fixture".into());
     let lease = turn_lease(7, 100);
     let source = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
@@ -2842,6 +3039,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
         ToolCardSwitch::Tool.set(root, 7, visible, 456).unwrap();
         let header = Header::new(7, Uuid::new_v4(), "fixture".into());
         let source = TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "fixture".into(),
@@ -3004,6 +3202,7 @@ fn answer_time_starts_at_its_own_first_request_after_failed_setup_and_media_retr
     let second = chrono::Utc::now().timestamp() - 600;
     let at = |offset: i64| chrono::DateTime::from_timestamp(second + offset, 0).unwrap();
     let transcript = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: None,
         session_key: "fixture".into(),
@@ -3203,6 +3402,7 @@ async fn recorded_start_in_the_same_second_keeps_buttons() {
     let snowflake = |ms: i64| ((second + ms - 1_420_070_400_000) as u64) << 22;
     let started = chrono::DateTime::from_timestamp_millis(second + 700).unwrap();
     let transcript = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
@@ -3370,6 +3570,7 @@ async fn recover_recorded_turn(
         (terminal_at, serde_json::json!({"stopReason":"end_turn"})),
     );
     let transcript = TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
@@ -4851,6 +5052,8 @@ fn o_writer_chunks_keep_utf8_ranges_and_every_original_byte() {
     .unwrap_or_else(|error| panic!("seed=8803 {error}"));
 }
 
+pub(crate) use pending::agy_screen_takes_people;
+
 mod pending {
     use super::super::producer::{available, launch_bound, lookup};
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
@@ -5158,6 +5361,7 @@ IFS= read -r stop
             )
             .unwrap();
             let transcript = TranscriptSource {
+                person_wrote: false,
                 resumed: Vec::new(),
                 typing_bot: Some("fixture".into()),
                 session_key: format!(
@@ -5810,6 +6014,7 @@ IFS= read -r stop
     }
 
     mod prepared_tests;
+    pub(crate) use prepared_tests::agy_screen_takes_people;
 }
 
 mod thinking_translation;

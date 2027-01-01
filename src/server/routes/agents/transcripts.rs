@@ -2,8 +2,9 @@ use crate::domain::ids::ChannelId;
 use adk_chat::services::chat::session_runtime::known_thread_parent;
 use adk_runtime::services::transcript_view::{
     LiveTranscriptView, TranscriptChannelSummary, TranscriptCursor, TranscriptEventsMode,
-    TranscriptListOptions, get_transcript_pg, list_transcript_channels_pg,
-    list_transcripts_page_pg,
+    TranscriptListOptions, TranscriptSearch, fill_live_origins, get_transcript_pg,
+    list_transcript_channels_pg, list_transcripts_page_pg, search_transcripts_pg,
+    transcript_search_deadline,
 };
 use axum::{
     Json,
@@ -11,6 +12,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono_tz::Asia::Seoul;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
@@ -43,6 +46,16 @@ async fn agent_pool<'a, R>(state: &'a AppState<R>, id: &str) -> AppResult<&'a sq
         }
         Err(e) => Err(AppError::database(format!("query: {e}"))),
     }
+}
+
+fn cursor(encoded: Option<&str>) -> AppResult<Option<TranscriptCursor>> {
+    encoded
+        .map(|value| {
+            TranscriptCursor::decode(value).ok_or_else(|| {
+                AppError::bad_request("invalid cursor").with_context("reason", "invalid_cursor")
+            })
+        })
+        .transpose()
 }
 
 fn revalidated_json(headers: &HeaderMap, value: &impl Serialize) -> AppResult<Response> {
@@ -98,15 +111,7 @@ pub async fn agent_transcripts(
             );
         }
     };
-    let before = params
-        .before
-        .as_deref()
-        .map(|value| {
-            TranscriptCursor::decode(value).ok_or_else(|| {
-                AppError::bad_request("invalid cursor").with_context("reason", "invalid_cursor")
-            })
-        })
-        .transpose()?;
+    let before = cursor(params.before.as_deref())?;
     let include_channels = matches!(events, TranscriptEventsMode::Summary) && before.is_none();
     let pool = agent_pool(&state, &id).await?;
     let page = list_transcripts_page_pg(
@@ -142,6 +147,63 @@ pub async fn agent_transcripts(
     )
 }
 
+#[derive(Debug, Deserialize)]
+pub struct TranscriptSearchQuery {
+    #[serde(default)]
+    q: String,
+    agent_id: Option<String>,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    before: Option<String>,
+    limit: Option<usize>,
+}
+
+fn seoul_midnight(day: NaiveDate) -> Option<DateTime<Utc>> {
+    let midnight = day.and_time(NaiveTime::MIN);
+    Some(midnight.and_local_timezone(Seoul).single()?.to_utc())
+}
+
+pub async fn search_transcripts(
+    State(state): State<AppState<impl Send + Sync + 'static>>,
+    Query(params): Query<TranscriptSearchQuery>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    if params.q.trim().is_empty() {
+        return Err(AppError::bad_request("q is required").with_context("reason", "empty_query"));
+    }
+    let before = cursor(params.before.as_deref())?;
+    let deadline = transcript_search_deadline();
+    let pool = match params.agent_id.as_deref() {
+        Some(id) => match tokio::time::timeout_at(deadline, agent_pool(&state, id)).await {
+            Ok(pool) => pool?,
+            Err(_) => require_db_pool(state.pg_pool_ref())?,
+        },
+        None => require_db_pool(state.pg_pool_ref())?,
+    };
+    let page = search_transcripts_pg(
+        pool,
+        TranscriptSearch {
+            q: &params.q,
+            agent_id: params.agent_id.as_deref(),
+            from: params.from.and_then(seoul_midnight),
+            until: params
+                .to
+                .and_then(|day| day.succ_opt())
+                .and_then(seoul_midnight),
+            before,
+            limit: params.limit.unwrap_or(20),
+            deadline,
+        },
+        state
+            .config
+            .onboarding
+            .effective_guild_id(&state.config.discord),
+    )
+    .await
+    .map_err(|e| AppError::database(format!("transcript search: {e}")))?;
+    revalidated_json(&headers, &page)
+}
+
 pub async fn agent_transcript_detail(
     State(state): State<AppState<impl Send + Sync + 'static>>,
     Path((id, turn_id)): Path<(String, String)>,
@@ -168,8 +230,8 @@ const LIVE_SESSIONS: &str = "SELECT DISTINCT channel, provider, owner, active FR
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct LiveTranscriptQuery {
-    channel_id: Option<String>,
-    after: Option<u64>,
+    pub(super) channel_id: Option<String>,
+    pub(super) after: Option<u64>,
 }
 
 pub trait LiveTurns: Send + Sync + 'static {
@@ -236,8 +298,46 @@ pub async fn agent_live_transcripts(
     if let Err(refused) = session_forwarding::enforce_receiver_fence(&headers, local, local) {
         return Ok(refused.into_response());
     }
+    let (turns, error) = read_live_turns(&state, pool, &id, &params, &headers).await?;
+    let status = if error.is_some() { "unavailable" } else { "ok" };
+    revalidated_json(
+        &headers,
+        &json!({
+            "agent_id": id,
+            "turns": turns,
+            "sources": { "session_node": { "status": status, "as_of": null, "error": error } },
+        }),
+    )
+}
+
+pub(super) async fn show_current(
+    state: &AppState<impl LiveTurns>,
+    pool: &sqlx::PgPool,
+    id: &str,
+    headers: &HeaderMap,
+    status: &mut super::AgentTurnStatus,
+) {
+    if let Some(channel) = status.live_channel() {
+        let params = LiveTranscriptQuery {
+            channel_id: Some(channel.into()),
+            after: None,
+        };
+        if let Ok((turns, None)) = read_live_turns(state, pool, id, &params, headers).await {
+            status.show_live_tools(&turns);
+        }
+    }
+}
+
+pub(super) async fn read_live_turns(
+    state: &AppState<impl LiveTurns>,
+    pool: &sqlx::PgPool,
+    id: &str,
+    params: &LiveTranscriptQuery,
+    headers: &HeaderMap,
+) -> AppResult<(Vec<Value>, Option<String>)> {
+    let local = state.cluster_instance_id.as_deref();
     let sessions: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(LIVE_SESSIONS)
-        .bind(&id)
+        .bind(id)
         .bind(&params.channel_id)
         .fetch_all(pool)
         .await
@@ -248,13 +348,13 @@ pub async fn agent_live_transcripts(
             None => {
                 here.insert((channel, provider));
             }
-            Some(owner) if active && !is_forwarded_request(&headers) => {
+            Some(owner) if active && !is_forwarded_request(headers) => {
                 elsewhere.insert(owner);
             }
             Some(_) => {}
         }
     }
-    let (mut turns, mut error) = (Vec::new(), None);
+    let (mut local_turns, mut error) = (Vec::new(), None);
     if let Some(registry) = state.health_registry.as_ref() {
         for (channel, provider) in here {
             let (Ok(number), Some(provider)) =
@@ -263,17 +363,21 @@ pub async fn agent_live_transcripts(
                 continue;
             };
             let (live, unreadable) = registry.live_turns(&provider, number, params.after).await;
-            let owned = |live: &&LiveTranscriptView| live.turn.agent_id.as_ref() == Some(&id);
-            turns.extend(live.iter().filter(owned).map(|live| json!(live)));
+            let owned = |live: &LiveTranscriptView| live.turn.agent_id.as_deref() == Some(id);
+            local_turns.extend(live.into_iter().filter(owned));
             if let Some(detail) = unreadable {
                 tracing::warn!(channel_id = number, %detail, "running turn not readable");
                 error = Some("session_transcript_unreadable".to_owned());
             }
         }
     }
-    let context = ForwardCallerContext::from(&state);
+    fill_live_origins(pool, &mut local_turns)
+        .await
+        .map_err(|e| AppError::database(format!("live origins: {e}")))?;
+    let mut turns: Vec<Value> = local_turns.iter().map(|live| json!(live)).collect();
+    let context = ForwardCallerContext::from(state);
     let remote = futures::future::join_all(elsewhere.iter().map(|owner| {
-        let read = session_node_turns(&context, pool, owner, &id, &params);
+        let read = session_node_turns(&context, pool, owner, id, params);
         tokio::time::timeout(SESSION_NODE_TIMEOUT, read)
     }));
     for answer in remote.await {
@@ -285,13 +389,5 @@ pub async fn agent_live_transcripts(
             Err(code) => error = Some(code),
         }
     }
-    let status = if error.is_some() { "unavailable" } else { "ok" };
-    revalidated_json(
-        &headers,
-        &json!({
-            "agent_id": id,
-            "turns": turns,
-            "sources": { "session_node": { "status": status, "as_of": null, "error": error } },
-        }),
-    )
+    Ok((turns, error))
 }

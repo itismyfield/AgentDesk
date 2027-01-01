@@ -1,5 +1,24 @@
 use super::*;
+#[cfg(unix)]
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::a2ui::OPENUI;
+
+pub(super) async fn resume(
+    pool: &PgPool,
+    http: Option<&Arc<Http>>,
+    token: &str,
+    cache: &RuntimeHttpCache,
+    ready: impl Fn(ChannelId) -> bool,
+) -> Result<bool, Error> {
+    use crate::services::chat::{messenger::DISCORD_MESSENGER, state::test_rest};
+    let delivery = receipt::deliver(pool, cache, |_| DISCORD_MESSENGER, token, ready);
+    let mut delivery = std::pin::pin!(delivery);
+    std::future::poll_fn(|cx| {
+        let _rest = http.map(|http| test_rest::install(http.clone()));
+        delivery.as_mut().poll(cx)
+    })
+    .await
+}
 
 pub(super) fn sample() -> Surface {
     Surface::publication(&json!({"version":"1.0","createSurface":{
@@ -42,16 +61,16 @@ pub async fn pending_continuation(pool: &PgPool, channel: u64, message: u64) -> 
 
     let token = continuation_token(message);
     let notice = render(Outcome::ModelUnavailable, Footer::default());
-    let trigger = Trigger {
-        id: "a2c:continue",
-        channel: ChannelId::new(channel),
-        message: message.into(),
+    let by = By::Auto {
         user: 200,
-        interaction: None,
-        automatic: Some((message - 1, token.clone(), notice.clone())),
+        input: message - 1,
+        session: token.clone(),
+        notice: notice.clone(),
     };
-    let accepted = accept(pool, trigger, "claude", None, bound).await.unwrap();
-    assert_eq!(accepted.as_deref(), Some(token.as_str()));
+    let accepted = receipt::accept_continuation(pool, channel.into(), message.into(), by)
+        .await
+        .unwrap();
+    assert!(matches!(accepted, Receipt::Recorded(own) if own == token));
     let card = pending_payload(pool, &token).await;
     assert_eq!(card["notice"], notice);
     assert_eq!(card["text"], "이어서 진행해 주세요.");
@@ -152,7 +171,7 @@ pub async fn press_button(http: &Arc<Http>, i: &ComponentInteraction, data: &Dat
 }
 
 pub fn answer_token(message: u64) -> String {
-    auto::token(message)
+    receipt::answer_token(message)
 }
 
 pub async fn discord_press(
@@ -167,6 +186,18 @@ pub async fn discord_press(
     button.user.id = user.parse().unwrap();
     let pressed = accept(pool, &button, provider, None, |_, _| true).await;
     pressed.unwrap().is_some()
+}
+
+#[cfg(unix)]
+pub fn permission_prompt(command: &str) -> Value {
+    use crate::services::chat::questions::prompt::{Answer, Prompt};
+    let mut prompt = Prompt {
+        title: "Claude 권한 요청".into(),
+        choices: vec![Answer::AllowOnce, Answer::Deny],
+        ..Default::default()
+    };
+    prompt.show_permission("작업 폴더 · /work\n".into(), command.into());
+    json!(prompt)
 }
 
 #[cfg(unix)]
@@ -190,6 +221,37 @@ pub async fn choose(
     let taken =
         crate::services::chat::session_choice::click(pool, access, &press, &shared.provider);
     taken.await.unwrap().is_some()
+}
+
+#[cfg(unix)]
+pub async fn queued_after_refusal(
+    pool: &PgPool,
+    provider: ProviderKind,
+    card: &str,
+) -> Vec<String> {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::questions::record::Row;
+    use crate::services::chat::queue::input_owner::ingress::adopt;
+    use crate::services::provider::CancelToken;
+
+    let (nonce, _) = card.rsplit_once('-').unwrap();
+    let card = Row::load(pool, nonce).await.unwrap().unwrap().card;
+    let channel = ChannelId::new(card.channel);
+    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    shared.settings.write().await.owner_user_id = Some(77);
+    adopt(&shared, &provider, channel).await.unwrap();
+    let mailbox = shared.mailbox(channel);
+    let (running, message) = (Arc::new(CancelToken::new()), MessageId::new(401));
+    let started = mailbox.try_start_turn(running, UserId::new(77), message);
+    assert!(started.await);
+    shared.resume_unanswered(pool, &card).await.unwrap();
+    let queued = mailbox.v2_request(|slot| {
+        let items = slot.iter().flat_map(|owner| &owner.snapshot.items);
+        Ok(items.map(|item| item.text.clone()).collect())
+    });
+    queued.await.unwrap()
 }
 
 pub fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {

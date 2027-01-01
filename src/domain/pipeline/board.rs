@@ -7,6 +7,8 @@ use uuid::Uuid;
 use super::definition::{Definition, Stage, Tool, digest, elements};
 use super::run::{Draft, Executor, Input, Outcome, Ref, Run, Spec, State};
 
+pub const SPLIT: &str = "split";
+
 #[derive(Clone, Debug)]
 pub struct Case {
     pub definition: Definition,
@@ -44,6 +46,13 @@ pub(super) struct Merged<'a> {
 pub struct Board(BTreeMap<String, Option<BTreeMap<String, Slot>>>);
 
 impl Board {
+    pub fn single_input(&self, stage: &str) -> Option<(&str, &Input)> {
+        let slots = self.slots(stage)?;
+        let slot = (slots.len() == 1).then(|| slots.get(""))??;
+        let input = slot.input.as_ref()?;
+        (!slot.digest.is_empty()).then_some((slot.digest.as_str(), input))
+    }
+
     pub(super) fn slots(&self, stage: &str) -> Option<&BTreeMap<String, Slot>> {
         self.0.get(stage)?.as_ref()
     }
@@ -86,8 +95,61 @@ impl Case {
     pub fn skipped(&self, stage: &Stage) -> bool {
         let maker = self.definition.made_by(stage);
         let optional = maker.filter(|maker| maker.optional());
-        optional.is_some_and(|maker| self.spec.skip.contains(&maker.id))
-            || self.outside_level(stage)
+        optional.is_some_and(|maker| {
+            let handed = || !self.definition.before_split.contains(&maker.id);
+            self.spec.skip.contains(&maker.id) || handed() && self.split().is_some()
+        }) || self.outside_level(stage)
+    }
+
+    pub fn split(&self) -> Option<&Run> {
+        let stage = self.definition.splitter()?;
+        let kept = |run: &&Run| run.ended(Outcome::Passed) || run.accepted();
+        let mut runs = self.runs.iter().rev().filter(|run| run.at(&stage.id, ""));
+        runs.find(kept).filter(|run| run.evidence[SPLIT].is_array())
+    }
+
+    pub fn to_split(&self) -> Option<(&Run, &Draft)> {
+        let stage = self.definition.splitter()?;
+        let board = self.board();
+        let (run, draft) = self.chosen(&board, stage, "")?;
+        let ready = run.evidence[SPLIT].is_null() && self.passed(&board, stage, "");
+        ready.then_some((run, draft))
+    }
+
+    pub fn children(&self) -> BTreeSet<&str> {
+        let split = self.runs.iter().map(|run| &run.evidence[SPLIT]);
+        let listed = split.filter_map(Value::as_array).flatten();
+        listed.filter_map(Value::as_str).collect()
+    }
+
+    pub fn resplit(&mut self) {
+        let Some(id) = self.split().map(|run| run.id) else {
+            return;
+        };
+        let stage = self.definition.splitter().map(|stage| stage.id.clone());
+        let made = stage.and_then(|stage| self.board().made(&stage, ""));
+        if made.is_none_or(|made| self.runs[made].id != id) {
+            self.supersede(|run| run.id == id);
+        }
+    }
+
+    pub fn split_into(&mut self, id: Uuid, children: &[String]) {
+        let before = &self.definition.before_split;
+        let stages = self.definition.stages.iter();
+        let later = stages.filter(|stage| !before.contains(stage.judges().unwrap_or(&stage.id)));
+        let later: BTreeSet<_> = later.map(|stage| stage.id.clone()).collect();
+        self.supersede(|run| later.contains(&run.stage_id));
+        for run in self.runs.iter_mut().filter(|run| run.id == id) {
+            run.evidence[SPLIT] = serde_json::json!(children);
+        }
+    }
+
+    fn supersede(&mut self, left: impl Fn(&Run) -> bool) {
+        let kept = |run: &&mut Run| run.ended(Outcome::Passed) || run.accepted();
+        for run in self.runs.iter_mut().filter(|run| left(run)).filter(kept) {
+            run.revoked_at = run.accepted_by.map(|_| self.now);
+            run.outcome = Some(Outcome::Superseded);
+        }
     }
 
     pub fn board(&self) -> Board {
@@ -296,6 +358,7 @@ impl Case {
         run.outcome = Some(outcome);
         run.settled_at = Some(self.now);
         run.resource_held = false;
+        run.leave_session_line();
         let id = run.id;
         let watches = |run: &Run| run.open() && run.target_run_id == Some(id);
         if let Some(watcher) = self.runs.iter().position(watches) {

@@ -126,11 +126,17 @@ async fn select(
     let effective_provider = (execution.provider.as_deref())
         .filter(|stored| !stored.trim().is_empty())
         .or(key_provider.as_ref().map(|provider| provider.as_str()));
-    let runtime_channel_id =
-        if let Some(channel_id) = normalize_thread_channel_id(execution.channel.as_deref()) {
-            Some(channel_id)
-        } else if let Some(agent_id) = execution.agent.as_deref() {
-            resolve_agent_channel_for_provider_pg(pool, agent_id, effective_provider)
+    let recorded_channel = row
+        .channel_id
+        .as_deref()
+        .filter(|_| row.identity_kind.as_deref() == Some("discord_channel"));
+    let runtime_channel_id = if let Some(channel_id) =
+        normalize_thread_channel_id(execution.channel.as_deref())
+            .or_else(|| normalize_thread_channel_id(recorded_channel))
+    {
+        Some(channel_id)
+    } else if let Some(agent_id) = execution.agent.as_deref() {
+        resolve_agent_channel_for_provider_pg(pool, agent_id, effective_provider)
             .await
             .map_err(|error| {
                 format!(
@@ -138,9 +144,9 @@ async fn select(
                 )
             })?
             .and_then(|channel| normalize_thread_channel_id(Some(channel.as_str())))
-        } else {
-            None
-        };
+    } else {
+        None
+    };
 
     let session = (
         execution.agent.clone(),

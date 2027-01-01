@@ -56,6 +56,8 @@ enum Request {
     Retire {
         header: Header,
         end: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idle_seconds: Option<u64>,
     },
     Close(Header),
     Intent(Value),
@@ -217,9 +219,19 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
             .await?;
         return write(&mut socket, &Reply::Retiring(admitted)).await;
     }
-    if let Request::Retire { header, end } = first {
+    if let Request::Retire {
+        header,
+        end,
+        idle_seconds,
+    } = first
+    {
+        let limit = idle_seconds
+            .map(Duration::from_secs)
+            .unwrap_or_else(|| crate::config::SessionIdleConfig::default().close_after());
         let admitted = shared
-            .with(move |state| Ok(state.retire_idle(&header, end, std::time::Instant::now())))
+            .with(move |state| {
+                Ok(state.retire_idle(&header, end, std::time::Instant::now(), limit))
+            })
             .await?;
         return write(&mut socket, &Reply::Retiring(admitted)).await;
     }
@@ -386,7 +398,12 @@ async fn stop_prompt(shared: &Shared, stop: PromptStop) -> io::Result<bool> {
 pub(super) struct PromptControl(PromptStop);
 
 impl PromptControl {
-    pub(super) async fn stop(&self, dir: &Path, force: bool, explicit: bool) -> io::Result<bool> {
+    pub(super) async fn stop(
+        &self,
+        dir: &Path,
+        force: bool,
+        (explicit, clear): (bool, bool),
+    ) -> io::Result<bool> {
         tokio::time::timeout(Duration::from_secs(2), async {
             let mut socket = connect(dir).await?;
             write(
@@ -394,6 +411,7 @@ impl PromptControl {
                 &Request::StopPrompt(PromptStop {
                     force,
                     explicit,
+                    clear,
                     ..self.0.clone()
                 }),
             )
@@ -461,7 +479,16 @@ pub(crate) async fn fence_steering(
 }
 
 pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
-    retire(dir, Request::Retire { header, end }).await
+    let idle_seconds = Some(crate::config::session_idle().close_after().as_secs());
+    retire(
+        dir,
+        Request::Retire {
+            header,
+            end,
+            idle_seconds,
+        },
+    )
+    .await
 }
 
 pub(crate) async fn check_quiet(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
@@ -574,6 +601,7 @@ impl Controller {
             key,
             force: false,
             explicit: false,
+            clear: false,
         })
     }
 

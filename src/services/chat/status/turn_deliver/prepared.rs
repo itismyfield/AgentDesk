@@ -144,11 +144,12 @@ impl HealthRegistry {
         writer: Option<&crate::services::imsg_reply::agy_input::WriterSelection>,
     ) -> Result<LivePorts, HumanInputError> {
         let shared = match thread {
-            Some(thread) => thread.shared.clone(),
-            None => resolve_direct_channel_shared(self, request.channel_id, &request.provider)
-                .await
-                .map_err(HumanInputError::RuntimeUnavailable)?,
-        };
+            Some(thread) => thread.input_runtime(),
+            None => {
+                resolve_direct_channel_shared(self, request.channel_id, &request.provider).await
+            }
+        }
+        .map_err(HumanInputError::RuntimeUnavailable)?;
         authorize_on_shared(&shared, request.author_id).await?;
         let channel = request.channel_id.get();
         let logical_channel = thread.map_or(channel, ThreadTurnRuntime::parent_id);
@@ -187,15 +188,10 @@ impl HealthRegistry {
                 Some(thread) => {
                     let unavailable =
                         |detail: &str| HumanInputError::RuntimeUnavailable(detail.to_owned());
-                    let context = serde_json::json!({
-                        "origin": "headless",
-                        "source": request.source,
-                        "metadata": request.metadata,
-                    });
-                    let starts_cold =
-                        crate::services::turn_orchestrator::ChannelMailboxHandle::person_input(
-                            Some(&context),
-                        );
+                    let starts_cold = crate::domain::agent_handoff::is_person_input(
+                        Some(&request.source),
+                        request.metadata.as_ref(),
+                    );
                     if starts_cold {
                         let claimed = thread.claim_input().await;
                         claimed.map_err(HumanInputError::RuntimeUnavailable)?;
@@ -246,7 +242,7 @@ impl HealthRegistry {
         let channel = request.channel_id.get();
         let seat = active_for(channel, request.provider.as_str())?;
         let pool = shared.pg_pool.as_ref()?;
-        let (message, _) = InputOrigin::imessage_identity(
+        let (message, _) = InputOrigin::person_identity(
             channel,
             Some(&request.source),
             request.metadata.as_ref(),

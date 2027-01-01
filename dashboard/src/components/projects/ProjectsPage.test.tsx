@@ -5,8 +5,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Project, ProjectItem, TaskState } from "../../api/projects";
+import type { Candidate, Project, ProjectItem, TaskState } from "../../api/projects";
 import { useOfflineRecheck } from "../../lib/liveChanges";
+import { changeAgent } from "./pipelineDefinition";
 import { ItemProgress } from "./ProjectBoard";
 import ProjectsPage from "./ProjectsPage";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
@@ -31,7 +32,7 @@ const roles = { writer: [
   { agent: "build", provider: "agy", model: "c", level: "small" },
 ] };
 const choice = (value: string, label: string) => ({ value, label, description: label + " 설명" });
-const models = [...roles.writer, { agent: "spare", provider: "codex", model: "d", effort: "low" }].map(({ agent, provider, model, effort }) => {
+const models = [...roles.writer, { agent: "build", provider: "codex", model: "e", effort: "low" }, { agent: "spare", provider: "codex", model: "d" }].map(({ agent, provider, model, effort }: Candidate) => {
   const name = { claude: "Claude", codex: "Codex" }[provider] ?? provider;
   return { ...choice([agent, provider, model, effort].join("/"), `${name} · ${model}`), provider: name, by: { agent, provider, model, effort } };
 });
@@ -90,7 +91,7 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
   if (url.startsWith("/api/projects/p1/items/")) {
     await server.hold;
     const item = server.items.find((known) => url.endsWith(`/${known.id}`));
-    return item ? [200, { item: { ...item, body: "", acceptance: [], stages: [], depends_on: [], ...server.detail } }] : [404, { error: "none" }];
+    return item ? [200, { item: { ...item, body: "", acceptance: [], stages: [], depends_on: [], children: [], ...server.detail } }] : [404, { error: "none" }];
   }
   if (url === "/api/projects/pipeline/draft") {
     await server.aiHold;
@@ -126,14 +127,14 @@ const change = (topic: string, id: string, revision: number, hint: unknown = nul
   detail: { type: "dashboard_changed", payload: { topic, id, project_id: "p1", op: "updated", revision, hint } },
 })) as unknown as void);
 
-function Shell({ connected, language = "ko" }: { connected: boolean; language?: string }) {
+function Shell({ connected, language }: { connected: boolean; language: "ko" | "en" }) {
   useProjectLive();
   useOfflineRecheck(connected);
   return <><ProjectsPage language={language} wsConnected={connected} /><output>{useLocation().search}</output></>;
 }
 
 let client: QueryClient;
-const show = (connected = true, entry = "/projects?id=p1", language = "ko") => act(async () => root.render(
+const show = (connected = true, entry = "/projects?id=p1", language: "ko" | "en" = "ko") => act(async () => root.render(
   <QueryClientProvider client={client}><MemoryRouter key={entry} initialEntries={[entry]}><Shell connected={connected} language={language} /></MemoryRouter></QueryClientProvider>,
 ));
 
@@ -290,9 +291,11 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   expect(combo("맡을 역할").textContent).toContain("제작");
   expect(combo("하는 일").textContent).toContain("에이전트에게 맡기기");
   expect([...container.querySelectorAll('[role="combobox"][aria-label^="모델"]')].map(el => [el.getAttribute("aria-label"), el.textContent]))
-    .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b"], ["모델 · small", "agy · c"]]);
-  expect(await pick("모델 · 기본", "Codex · d")).toEqual(models.map(({ label, description }) => label + description));
-  expect(combo("모델 · 기본").textContent).toBe("Codex · d");
+    .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b · high"], ["모델 · small", "agy · c"]]);
+  expect(combo("에이전트").textContent).toContain("build");
+  expect(await pick("모델 · 기본", "Codex · d")).toEqual(["Claude · abuild", "Codex · b · highbuild", "agy · cbuild", "Codex · e · lowbuild", "Codex · dspare"]);
+  expect(combo("모델 · 기본 · spare").textContent).toBe("Codex · d");
+  expect(combo("에이전트").textContent).toContain("여러 에이전트");
   expect(card("implement").textContent).toContain("buildspare");
   await fill("표시 이름", "만들기");
   await fill("지시문", "바꾸고 확인해요");
@@ -310,7 +313,7 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   const [make, check] = stages();
   const [top, , small] = roles.writer;
   expect(calls.find(c => c.method === "PUT")?.body.expected_revision).toBe(3);
-  expect(savedDefinition()).toEqual({ release_after: "implement", roles: { writer: [top, models[3].by, small] }, stages: [
+  expect(savedDefinition()).toEqual({ release_after: "implement", roles: { writer: [top, models.at(-1)!.by, small] }, stages: [
     { ...make, name: "만들기", resource: "tablet", run: { agent: "writer", brief: "바꾸고 확인해요" } },
     { ...check, pass: [{ measure: "errors", op: "<=", value: 2 }] },
   ] });
@@ -320,6 +323,66 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   expect(Object.keys(columns())).toEqual(["만들기"]);
   await click(button("빈 단계 3개 보기"));
   expect(Object.keys(columns())).toEqual(["시작 전", "만들기", "리뷰", "끝남"]);
+});
+
+it("gives one stage its own agent without moving the others that share its role", async () => {
+  const [make, check] = stages();
+  server.stages = [make, { ...check, run: { agent: "writer", brief: "살펴봐요" }, pass: undefined }];
+  await openGraph();
+  await click(card("review"));
+  expect(container.textContent).toContain("에이전트를 바꾸면 이 단계만 바뀌어요. 모델을 바꾸면 그 에이전트까지 같은 역할의 다른 단계 1개에도 적용돼요.");
+  expect(await pick("에이전트", "spare")).toEqual(["build", "spare"]);
+  expect(card("review").textContent).toContain("spare");
+  expect(card("implement").textContent).not.toContain("spare");
+  expect(container.textContent).not.toContain("에이전트를 바꾸면");
+  expect(combo("맡을 역할").textContent).toContain("제작");
+  expect(combo("모델 · 기본").textContent).toBe("Codex · b · high");
+  await click(button("역할 기본값으로"));
+  expect(card("review").textContent).not.toContain("spare");
+  expect(button("저장").disabled).toBe(true);
+  await pick("에이전트", "spare");
+  expect((await pick("모델 · small", "b · high"))[0]).toBe("Codex · dspare");
+  await click(button("저장"));
+  await settle();
+  const spare = { agent: "spare", provider: "codex", model: "d" };
+  const high = { ...spare, model: "b", effort: "high" };
+  expect(savedDefinition()).toEqual({ release_after: "implement", roles, stages: [make, { ...check, pass: undefined,
+    run: { agent: "writer", brief: "살펴봐요", candidates: [{ ...spare, level: "top" }, high, { ...high, level: "small" }] } }] });
+});
+
+it("puts refused assignees on the stage that uses them and drops the list when going back to the role", async () => {
+  const [make, check] = stages();
+  const brief = "살펴봐요";
+  server.stages = [
+    { ...make, run: { agent: "writer", brief, candidates: [{ agent: "build", provider: "codex", model: "d", rework: false }, roles.writer[0]] } },
+    { ...check, run: { agent: "writer", brief }, pass: undefined },
+  ];
+  await openGraph();
+  await click(card("implement"));
+  await pick("에이전트", "spare");
+  server.put = [422, { error: "validation", context: { reason: "pipeline_invalid", problems: [
+    { at: "stages.implement.run.candidates[0]", code: "unknown_name", detail: "구현 단계의 담당을 바꿔 주세요." },
+    { at: "roles.writer[0]", code: "unknown_name", detail: "리뷰 단계의 담당을 바꿔 주세요." },
+  ] } }];
+  await click(button("저장"));
+  await settle();
+  const spare = { agent: "spare", provider: "codex", model: "d" };
+  expect(savedDefinition().stages[0].run.candidates).toEqual([{ ...spare, rework: false }, { ...spare, level: "top" }]);
+  expect(card("implement").querySelector('[role="alert"]')?.textContent).toBe("구현 단계의 담당을 바꿔 주세요.");
+  expect(card("review").querySelector('[role="alert"]')?.textContent).toBe("리뷰 단계의 담당을 바꿔 주세요.");
+  await click(button("역할 기본값으로"));
+  await click(button("저장"));
+  await settle();
+  expect(calls.filter(c => c.method === "PUT").at(-1)?.body.definition.stages[0].run).toStrictEqual({ agent: "writer", brief });
+});
+
+it("keeps the candidate that skips rework apart when two land on the same agent", () => {
+  const stage = { id: "make", name: "구현", run: { agent: "writer", candidates: [
+    { agent: "build", provider: "codex", model: "d", rework: false }, { agent: "build", provider: "claude" },
+  ] } };
+  const spare = { agent: "spare", provider: "codex", model: "d" };
+  const moved = changeAgent({ stages: [stage] }, stage, models, "spare");
+  expect(moved.stages[0].run.candidates).toEqual([{ ...spare, rework: false }, spare]);
 });
 
 it("closes the stage settings with Escape right after picking a stage", async () => {
@@ -470,6 +533,45 @@ it("opens an earlier definition from the history without touching the current on
   expect(calls.every((call) => call.method === "GET")).toBe(true);
 });
 
+it.each([
+  ["en", ["To start", "구현", "Done"], "Starts when you turn on the project", "Waiting for free memory on a computer"],
+  ["ko", ["시작 전", "구현", "끝남"], "프로젝트를 켜면 시작해요", "컴퓨터의 메모리에 여유가 나기를 기다려요"],
+] as const)("shows fixed board text in %s and leaves mixed or unknown text as sent (#13079)", async (language, names, planned, memory) => {
+  const todo = (id: string, reason: string, text: string) => projectItemFixture({ id, status: "ready", board_stage: "$todo", pending: { reason, stage: null, text } });
+  const sent = [["needs", "앞선 일감을 기다려요 · #1"], ["result", "시험 결과를 기다려요"], ["new_reason", "새 이유예요"]];
+  server.items = [todo("planned", "planned", "프로젝트를 켜면 시작해요"),
+    todo("memory", "node_strained", "컴퓨터의 메모리에 여유가 나기를 기다려요"), ...sent.map(([reason, text]) => todo(reason, reason, text)),
+    projectItemFixture({ id: "b" }), projectItemFixture({ id: "c", status: "done", board_stage: "$done" })];
+  await show(true, "/projects?id=p1", language);
+  await act(async () => client.invalidateQueries());
+  await settle();
+  expect(Object.keys(columns())).toEqual(names);
+  const why = (id: string) => container.querySelector(`[data-board-card="${id}"] span[title]`)?.textContent;
+  expect(["planned", "memory", ...sent.map(([reason]) => reason)].map(why)).toEqual([planned, memory, ...sent.map(([, text]) => text)]);
+  await act(async () => container.querySelector<HTMLElement>('[data-board-card="planned"]')!.click());
+  await settle();
+  expect(document.querySelector('[data-testid="item-why"]')?.textContent).toBe(planned);
+});
+
+it.each([
+  ["en", "Not measured yet", "Measured 3", "GitHub details may be out of date."],
+  ["ko", "아직 잰 값 없음", "잰 값 3", "GitHub 정보가 최신이 아닐 수 있어요."],
+] as const)("shows goal measurements in %s and the GitHub notice only when linked (#13079)", async (language, missing, measured, notice) => {
+  const goal = { id: "g1", text: "goal", op: ">=", value: 5, measured: null, status: "pending", run: null };
+  const open = (status: string) => act(async () => client.setQueryData(projectKey("p1"), {
+    ...project(), goals: [goal, { ...goal, id: "g2", measured: 3 }], sources: { github: { status, as_of: null, error: null } },
+  }));
+  await show(true, "/projects?id=p1", language);
+  await open("disabled");
+  await settle();
+  expect(container.textContent).toContain(missing);
+  expect(container.textContent).toContain(measured);
+  expect(container.textContent).not.toContain(notice);
+  await open("stale");
+  await settle();
+  expect(container.textContent).toContain(notice);
+});
+
 it("keeps the board usable when one task cannot be read", async () => {
   server.fails = "/items/a";
   await act(async () => container.querySelector<HTMLElement>('[data-board-card="a"]')!.click());
@@ -606,7 +708,7 @@ it("keeps the details folded and opens each with one press as headings and lists
 
 const mountTimeline = async (search: string) => {
   await act(async () => root.render(
-    <QueryClientProvider client={client}><MemoryRouter key={search} initialEntries={["/projects" + search]}><Shell connected /></MemoryRouter></QueryClientProvider>,
+    <QueryClientProvider client={client}><MemoryRouter key={search} initialEntries={["/projects" + search]}><Shell connected language="ko" /></MemoryRouter></QueryClientProvider>,
   ));
   await settle();
 };
@@ -869,7 +971,7 @@ const press = async (node: string, name: string) => {
   await act(async () => [...folder(node).querySelectorAll("button")].find((item) => item.textContent === name)!.click());
   await settle();
 };
-const openFolders = async (language = "ko") => {
+const openFolders = async (language: "ko" | "en" = "ko") => {
   await show(true, "/projects?view=folders", language);
   await settle();
 };

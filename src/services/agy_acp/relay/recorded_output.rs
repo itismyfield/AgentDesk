@@ -22,7 +22,9 @@ use crate::services::agy_acp::{
     wire::{self, SessionUpdate},
 };
 use crate::services::tui_o::store::StoreError;
-use crate::services::tui_o::store::agy_delivery::{TranscriptSource, TurnKey, TurnLease, survey};
+use crate::services::tui_o::store::agy_delivery::{
+    TranscriptSource, TurnKey, TurnLease, active, archived_clear, known_inputs, survey,
+};
 
 const REFUSAL: &str = "\n권한을 확인할 수 없어 요청을 거절했어요.\n";
 
@@ -207,6 +209,7 @@ pub struct RecordedPrompt {
     pub parent_action: Option<String>,
     pub unconfirmed: bool,
     explicit_stop: Option<bool>,
+    cleared: bool,
     permission_denied: bool,
     pub(in crate::services::agy_acp::relay) permission_timeout: bool,
     pub context_lost: bool,
@@ -316,6 +319,7 @@ impl RecordedPrompt {
             parent_action: None,
             unconfirmed: false,
             explicit_stop: None,
+            cleared: false,
             permission_denied: false,
             permission_timeout: false,
             context_lost: false,
@@ -336,13 +340,17 @@ impl RecordedPrompt {
 
     fn classify(&mut self) {
         let result = match (&self.terminal, &self.rpc_error) {
-            (Some((_, RecordedTerminal::Stop(stop))), _) if !self.output.dialect.streams() => {
-                Ok(stop)
-            }
+            (Some((_, RecordedTerminal::Stop(stop))), _) => Ok(stop),
             (Some((_, RecordedTerminal::Refused)), Some(error)) => Err(error),
             _ => return,
         };
-        self.failure = prompt_failure(self.baseline.as_ref(), result, self.terminal_at);
+        self.failure = prompt_failure(
+            self.output.dialect,
+            &self.session,
+            self.baseline.as_ref(),
+            result,
+            self.terminal_at,
+        );
     }
 
     fn recovery_intent(&self) -> Option<Value> {
@@ -479,7 +487,7 @@ impl PromptReader {
                         && let Some((_, fold)) = &mut reader.active
                     {
                         fold.media = matches!(
-                            fold.foreground,
+                            fold.stopped(),
                             Some((_,RecordedTerminal::Stop(ref stop))) if stop.completed()
                         );
                     }
@@ -659,12 +667,20 @@ impl PromptReader {
             let ended = fold
                 .ended
                 .or((relay_ended && fold.listening()).then_some(end));
-            prompt.terminal = match (fold.foreground.clone(), ended) {
+            prompt.terminal = match (fold.stopped(), ended) {
                 (Some((seq, stop)), Some(ended)) => Some((seq.max(ended), stop)),
                 (terminal, None) if !fold.members.values().any(Steering::open) => terminal,
                 (None, Some(ended)) => Some((ended, RecordedTerminal::Exited)),
                 _ => None,
             };
+            if prompt.user_stopped() {
+                let early = !prompt.cleared;
+                let cancelled = |m: &&mut Steering| m.cancelled.is_some_and(|late| late || early);
+                for member in fold.members.values_mut().filter(cancelled) {
+                    member.result = Some(Steered::Joined);
+                    member.confirm(prompt, fold.session.turn.dialect);
+                }
+            }
             reader.ready = prompt.key == key
                 && match (&prompt.terminal, fold.written) {
                     _ if fold.unsent && !relay_ended => return Err(invalid(UNSENT)),
@@ -771,7 +787,7 @@ struct Fold {
     effects: bool,
     frozen: bool,
     cancelling: bool,
-    cancel: Option<(u64, u64, bool)>,
+    cancel: Option<(u64, u64, bool, bool)>,
     replies: Replies,
     pending: PermissionFrames,
 }
@@ -781,6 +797,19 @@ impl Fold {
         self.foreground = Some((end, RecordedTerminal::Stop(super::StopReason::EndTurn)));
         self.members.clear();
         self.frozen = true;
+    }
+
+    fn stopped(&self) -> Option<(u64, RecordedTerminal)> {
+        let (seq, stop) = self.foreground.clone()?;
+        let cancelled = matches!(stop, RecordedTerminal::Stop(_))
+            && self
+                .members
+                .values()
+                .any(|member| member.cancelled == Some(true));
+        Some(match cancelled {
+            true => (seq, RecordedTerminal::Stop(StopReason::Cancelled)),
+            false => (seq, stop),
+        })
     }
 
     fn listening(&self) -> bool {
@@ -812,11 +841,12 @@ impl Fold {
             self.effects = true;
             self.cancelling = true;
             if let Record::Accepted { epoch, action } = &entry.record
-                && let Some((at, owner, explicit)) = self.cancel.take()
+                && let Some((at, owner, explicit, clear)) = self.cancel.take()
                 && (*epoch, action.cause) == (owner, at)
                 && action.key == format!("cancel:{}", prompt_action(key))
             {
                 prompt.explicit_stop = Some(explicit);
+                prompt.cleared = clear;
             }
         }
         let open = self.written.is_none() || self.listening();
@@ -840,7 +870,7 @@ impl Fold {
                 self.cancel = body
                     .get("explicit")
                     .map_or(Some(true), Value::as_bool)
-                    .map(|v| (entry.span.start, *epoch, v));
+                    .map(|v| (entry.span.start, *epoch, v, body["clear"] == true));
             }
             Record::Intent { epoch, body } if body["kind"] == "steering_prompt" => {
                 if let Some(message) = body["message"].as_u64()
@@ -971,6 +1001,7 @@ impl Fold {
                                 start: entry.span.start,
                                 written: None,
                                 result: None,
+                                cancelled: None,
                                 text: prompt_text(&params),
                             },
                         );
@@ -1055,13 +1086,12 @@ impl Fold {
                             return Err(invalid("duplicate agy prompt response"));
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
-                        if !dialect.streams()
-                            && let Ok(reply) = &outcome
-                            && wire::parse_stop_reason(reply) == StopReason::Cancelled
-                            && let Some((_, RecordedTerminal::Stop(stop))) = &mut self.foreground
-                        {
-                            *stop = StopReason::Cancelled;
-                        }
+                        let cancelled = !dialect.streams()
+                            && outcome.as_ref().is_ok_and(|reply| {
+                                wire::parse_stop_reason(reply) == StopReason::Cancelled
+                            });
+                        member.cancelled =
+                            cancelled.then_some(self.cancelling || self.foreground.is_some());
                         let answer = match &outcome {
                             _ if dialect.streams() => steered(&outcome),
                             Ok(reply) if wire::parse_stop_reason(reply).completed() => {
@@ -1099,6 +1129,7 @@ struct Steering {
     start: u64,
     written: Option<bool>,
     result: Option<Steered>,
+    cancelled: Option<bool>,
     text: String,
 }
 
@@ -1136,7 +1167,7 @@ pub struct Segments {
     session: SessionOutput<'static>,
     pub requests: BTreeSet<u64>,
     turn_task: bool,
-    compaction: Option<String>,
+    ends_with: Option<String>,
     stopping: bool,
     pub unanswered: PermissionFrames,
     replies: Replies,
@@ -1157,7 +1188,7 @@ impl Segments {
             session: SessionOutput::default(),
             requests: BTreeSet::new(),
             turn_task: false,
-            compaction: None,
+            ends_with: None,
             stopping: false,
             unanswered: PermissionFrames::new(),
             replies: Replies::new(),
@@ -1246,11 +1277,16 @@ impl Segments {
         self.current = Some(segment);
     }
 
+    fn resting(&self) -> bool {
+        self.current.is_none() && self.foreground.is_some() && self.requests.is_empty()
+    }
+
     fn opens(&self, params: &Value) -> bool {
-        if self.current.is_some() || self.foreground.is_none() || !self.requests.is_empty() {
-            return false;
-        }
-        self.session.opens_reply(params)
+        self.resting() && self.session.opens_reply(params)
+    }
+
+    pub fn holds_background(&self) -> bool {
+        !self.ended && !self.session.open_tasks.is_empty()
     }
 
     fn fold(&mut self, entry: &Entry, observed_ms: Option<i64>) -> std::io::Result<()> {
@@ -1338,13 +1374,22 @@ impl Segments {
                 {
                     let (dialect, update) = (self.session.turn.dialect, &params["update"]);
                     let call = update["toolCallId"].as_str();
+                    let reported = self.resting()
+                        && !dialect.speaks_after_task()
+                        && self.session.ends_command(update);
+                    if reported {
+                        self.start(entry);
+                        self.ends_with = call
+                            .filter(|_| update["state"] != "stopped")
+                            .map(str::to_owned);
+                    }
                     if self.opens(&params) {
                         self.start(entry);
-                        self.compaction = call
+                        self.ends_with = call
                             .filter(|_| wire::starts_compaction(update))
                             .map(str::to_owned);
                         if let Some(segment) = &mut self.current {
-                            segment.followup = self.compaction.is_some();
+                            segment.followup = self.ends_with.is_some();
                         }
                     }
                     over = match dialect.turn_task(update) {
@@ -1354,8 +1399,9 @@ impl Segments {
                         }
                         None => !self.turn_task && dialect.turn_over(update),
                     };
-                    over |= self.compaction.is_some()
-                        && self.compaction.as_deref() == call
+                    over |= reported && self.ends_with.is_none();
+                    over |= self.ends_with.is_some()
+                        && self.ends_with.as_deref() == call
                         && wire::tool_open(false, update["status"].as_str()) == Some(false);
                 }
                 _ => {}
@@ -1451,18 +1497,39 @@ pub fn pending_timer(
     if keys.is_empty() {
         return Ok(None);
     }
-    let states = survey(root, header.destination).map_err(|e| format!("{e:?}"))?;
-    Ok(keys
-        .into_iter()
-        .find(|key| {
-            !states.iter().any(|state| {
-                state.is_terminal()
-                    && (state.lease().key == *key
-                        || state.cleared() && state.lease().key.nonce == key.nonce)
-            })
-        })
-        .map(|key| TurnLease {
+    let states = active(root, header.destination).map_err(|e| format!("{e:?}"))?;
+    let mut settled = std::collections::HashSet::new();
+    let mut pending = None;
+    for key in keys {
+        let cleared = states
+            .iter()
+            .any(|s| s.cleared() && s.lease().key.nonce == key.nonce)
+            || archived_clear(root, key).map_err(|e| format!("{e:?}"))?;
+        if cleared {
+            settled.insert(key);
+            continue;
+        }
+        let exact = known_inputs(root, header.destination, key.id).map_err(|e| format!("{e:?}"))?;
+        if let Some(state) = exact
+            .iter()
+            .find(|s| s.is_terminal() && s.lease().key == key)
+        {
+            if !state.unsent_failure() {
+                settled.insert(key);
+            }
+            continue;
+        }
+        pending = Some(TurnLease {
             key,
             revision: NonZeroU64::MIN,
-        }))
+        });
+        break;
+    }
+    if !settled.is_empty()
+        && let Some((log, size, keys)) = cache().get_mut(&header.destination)
+        && (*log, *size) == (header.log_id, end)
+    {
+        keys.retain(|key| !settled.contains(key));
+    }
+    Ok(pending)
 }
