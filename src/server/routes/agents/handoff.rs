@@ -90,6 +90,39 @@ pub(super) struct Requester {
     pub reused: Option<ThreadWorker>,
 }
 
+static RELATIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^\s*(?:보[낸낼]|받[은을]|드[린릴]|[온올준줄]|보내는|받는|주는|오는)\s+")
+        .unwrap()
+});
+static CLAUSE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"한테|에게|께|더러|보고\s|이라고|라고|[,.!?？"'“”‘’\n]"#).unwrap()
+});
+
+fn nested_recipients(text: &str) -> bool {
+    let mut previous = "";
+    for hit in CLAUSE.find_iter(text) {
+        let rest = &text[hit.end()..];
+        let marker = hit.as_str().trim();
+        match marker {
+            "보고" => {
+                if !previous.is_empty() && CLAUSE.find(rest).is_some_and(|m| m.as_str() == "라고")
+                {
+                    return true;
+                }
+                previous = marker;
+            }
+            "한테" | "에게" | "께" | "더러" if !RELATIVE.is_match(rest) => {
+                if previous == marker {
+                    return true;
+                }
+                previous = marker;
+            }
+            _ => previous = "",
+        }
+    }
+    false
+}
+
 fn addressed(text: &str, name: &str, alias: bool) -> Option<String> {
     let key: String = name
         .chars()
@@ -104,13 +137,6 @@ fn addressed(text: &str, name: &str, alias: bool) -> Option<String> {
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(r"[\s_-]*");
-    static RELATIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^\s*(?:보[낸낼]|받[은을]|드[린릴]|[온올준줄]|보내는|받는|주는|오는)\s+")
-            .unwrap()
-    });
-    static CLAUSE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"한테|에게|께|더러|보고\s|이라고|라고|[,.!?？"'“”‘’\n]"#).unwrap()
-    });
     let pattern = regex::Regex::new(&format!(
         r"(?i)(?:^\s*{spoken}(?:님|씨|야|아)?\s*[.,!?]|(?:^|[^\pL\pN]){spoken}\s*(?:님|씨)?(?:(한테|에게|께|더러|보고)|\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)))"
     )).ok()?;
@@ -190,8 +216,14 @@ pub(super) async fn pick_agent(
     if masked_text(&input_text) != input_text {
         return Err(undecided("masked", None));
     }
+    let nested = nested_recipients(&input_text);
+    let direct = if nested {
+        &[][..]
+    } else {
+        candidates.as_slice()
+    };
     let mut hits = Vec::new();
-    for (id, fields, row) in &candidates {
+    for (id, fields, row) in direct {
         let names = std::iter::once(*id)
             .chain(row.try_get::<&str, _>("name_ko").ok())
             .chain(row.try_get::<&str, _>("name").ok())
@@ -227,7 +259,11 @@ pub(super) async fn pick_agent(
         ),
     ];
     for (index, (_, fields, _)) in candidates.iter().enumerate() {
-        let keywords = domains(fields).collect::<Vec<_>>().join(", ");
+        let keywords = if nested {
+            fields.join(", ")
+        } else {
+            domains(fields).collect::<Vec<_>>().join(", ")
+        };
         let description = if keywords.is_empty() {
             "분야 미지정".into()
         } else {
@@ -240,7 +276,7 @@ pub(super) async fn pick_agent(
         template_version: "handoff-v1".into(),
         input_text,
         question: Question::Choice {
-            instructions: "다른 이름을 불러 일을 맡기면 분야와 관계없이 unlisted. 이름을 부르지 않으면 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
+            instructions: "호칭: 뒤는 담당 이름이다. 편지 수신자나 보는 대상은 제외하고 일을 맡긴 호칭이면 분야와 관계없이 그 담당을 고른다. 부른 이름이 목록에 없거나 여러 담당의 호칭이면 unlisted. 이름을 부르지 않으면 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
             options,
         },
     };
