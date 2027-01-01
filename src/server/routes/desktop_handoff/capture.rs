@@ -324,7 +324,7 @@ pub(super) extern "C" fn adk_capture_pixels(points: f64, factor: f64, scale: f64
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
-    use std::ffi::c_void;
+    use std::ffi::{CStr, c_char, c_void};
 
     type Sender = watch::Sender<Latest>;
     unsafe extern "C" {
@@ -333,10 +333,51 @@ mod mac {
         fn adk_capture_stop(handle: *mut c_void);
         fn adk_app_name(pid: i32, name: *mut u8, cap: usize);
         fn adk_thumbnail(src: *const u8, len: usize, dst: *mut u8, cap: usize) -> usize;
+        fn adk_guarded(
+            place: *const c_char,
+            body: unsafe extern "C-unwind" fn(*mut c_void),
+            context: *mut c_void,
+        ) -> bool;
+    }
+
+    fn guarded<T>(place: &CStr, body: impl FnOnce() -> T) -> Option<T> {
+        unsafe extern "C-unwind" fn run<T, F: FnOnce() -> T>(context: *mut c_void) {
+            // SAFETY: `guarded` passes its live, exclusively borrowed (body, result) pair.
+            let (body, result) = unsafe { &mut *context.cast::<(Option<F>, Option<T>)>() };
+            *result = body.take().map(|body| body());
+        }
+        fn runner<T, F: FnOnce() -> T>(
+            _: &(Option<F>, Option<T>),
+        ) -> unsafe extern "C-unwind" fn(*mut c_void) {
+            run::<T, F>
+        }
+        let mut call = (Some(body), None);
+        let run = runner(&call);
+        // SAFETY: `call` outlives this synchronous call and `run` matches its type.
+        unsafe { adk_guarded(place.as_ptr(), run, (&raw mut call).cast()) };
+        call.1
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn adk_native_fault(
+        place: *const c_char,
+        name: *const c_char,
+        reason: *const c_char,
+    ) {
+        let text = |raw: *const c_char| {
+            // SAFETY: the native guard passes null or a NUL-terminated string.
+            (!raw.is_null()).then(|| unsafe { CStr::from_ptr(raw) }.to_string_lossy())
+        };
+        tracing::error!(
+            place = text(place).as_deref().unwrap_or_default(),
+            name = text(name).as_deref().unwrap_or("unknown"),
+            reason = text(reason).as_deref().unwrap_or_default(),
+            "macOS screen call raised an exception"
+        );
     }
 
     #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
+    unsafe extern "C-unwind" {
         fn CGGetOnlineDisplayList(max: u32, ids: *mut u32, count: *mut u32) -> i32;
         fn CGMainDisplayID() -> u32;
         fn CGDisplayPixelsWide(id: u32) -> usize;
@@ -454,11 +495,11 @@ mod mac {
         }
 
         fn screens(&self) -> Value {
-            screens()
+            guarded(c"screens", screens).unwrap_or_default()
         }
 
         fn remirror(&self, saved: &Value) -> bool {
-            remirror(saved)
+            guarded(c"remirror", || remirror(saved)).unwrap_or(false)
         }
 
         fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
