@@ -149,6 +149,13 @@ pub enum Executor {
     Decision,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Returned {
+    pub round: usize,
+    pub after: i32,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
