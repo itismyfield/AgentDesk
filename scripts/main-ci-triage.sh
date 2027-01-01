@@ -621,7 +621,7 @@ run_triage() {
       (.workflow_run.event == "push" or .workflow_run.event == "workflow_dispatch")) or
      (.workflow_run.name == "CI Nightly" and
       (.workflow_run.event == "schedule" or .workflow_run.event == "workflow_dispatch")) or
-     (.workflow_run.name == "CI Platform" and
+     (.workflow_run.path == ".github/workflows/ci-platform.yml" and
       (.workflow_run.event == "workflow_run" or .workflow_run.event == "workflow_dispatch")))
   ' "$event_path" >/dev/null; then
     echo 'skip: untrusted or ineligible workflow_run' >&2
@@ -631,7 +631,7 @@ run_triage() {
     case "$(jq -r '.workflow_run.conclusion' "$event_path")" in
       failure | success) series_triage "$repo" "$event_path" ;;
       startup_failure | timed_out)
-        if [[ "$(jq -r '.workflow_run.name' "$event_path")" == "CI Platform" ]]; then series_triage "$repo" "$event_path"; fi ;;
+        if [[ "$(jq -r '.workflow_run.path' "$event_path")" == .github/workflows/ci-platform.yml ]]; then series_triage "$repo" "$event_path"; fi ;;
     esac
     return 0
   fi
@@ -1761,7 +1761,7 @@ scenario_platform_range_and_late_pass() {
   mkdir -p "$dir/platform"
   install_mock_gh "$dir"; install_mock_curl "$dir"
   write_event_payload "$dir/input.json"
-  jq --arg head "$head" '.workflow_run += {name:"CI Platform",event:"workflow_run",display_title:("CI Platform "+$head)}' "$dir/input.json" >"$dir/event.json"
+  jq --arg head "$head" '.workflow_run += {path:".github/workflows/ci-platform.yml",name:("CI Platform "+$head),event:"workflow_run",display_title:("CI Platform "+$head)}' "$dir/input.json" >"$dir/event.json"
   echo '[]' >"$dir/open-issues.json"
   jobs='{"total_count":1,"jobs":[{"name":"Full tests (windows-latest)","conclusion":"failure","steps":[{"name":"Record Windows command failure","conclusion":"success"}]}]}'
   echo "$jobs" >"$dir/jobs-200.json"
@@ -1779,24 +1779,24 @@ scenario_platform_range_and_late_pass() {
   assert_contains "$base...$head" "$dir/body-create.md"
   grep -Fxq -- '- 합쳐진 PR: #17, #18, #19' "$dir/body-create.md"
   jq -n --rawfile body "$dir/body-create.md" '[{number:7,state:"open",title:"배포 후보의 Windows 검사 실패를 해결한다",body:$body}]' >"$dir/open-issues.json"
-  jq --arg title "CI Platform $base" '.workflow_run += {id:199,conclusion:"success",display_title:$title}' "$dir/event.json" >"$dir/older.json"
+  jq --arg title "CI Platform $base" '.workflow_run += {id:199,conclusion:"success",name:$title,display_title:$title}' "$dir/event.json" >"$dir/older.json"
   cp "$dir/older.json" "$dir/event.json"
   run_triage_fixture "$dir"
   [[ ! -e "$dir/issue-close.txt" ]]
-  jq --arg title "CI Platform $head" '.workflow_run += {id:201,conclusion:"failure",display_title:$title}' "$dir/older.json" >"$dir/event.json"
+  jq --arg title "CI Platform $head" '.workflow_run += {id:201,conclusion:"failure",name:$title,display_title:$title}' "$dir/older.json" >"$dir/event.json"
   cp "$dir/jobs-200.json" "$dir/jobs-201.json"
   run_triage_fixture "$dir"
   [[ ! -e "$dir/issue-comment.txt" ]]
   assert_contains ':latest:test/repo:201:1' "$dir/body-edit.md"
-  jq --arg title "CI Platform $(printf 'f%.0s' {1..40})" '.workflow_run += {id:202,conclusion:"failure",display_title:$title}' "$dir/older.json" >"$dir/event.json"
+  jq --arg title "CI Platform $(printf 'f%.0s' {1..40})" '.workflow_run += {id:202,conclusion:"failure",name:$title,display_title:$title}' "$dir/older.json" >"$dir/event.json"
   jq '.jobs[0] += {conclusion:"skipped",steps:[]}' <<<"$jobs" >"$dir/jobs-202.json"
   run_triage_fixture "$dir"
   assert_contains 'Windows 시험을 시작하지 못했습니다' "$dir/body-comment.md"
-  jq --arg head "$(printf '9%.0s' {1..40})" '.workflow_run += {id:203,conclusion:"startup_failure",display_title:"CI Platform",head_sha:$head}' "$dir/older.json" >"$dir/event.json"
+  jq --arg head "$(printf '9%.0s' {1..40})" '.workflow_run += {id:203,conclusion:"startup_failure",name:("CI Platform "+$head),display_title:("CI Platform "+$head),head_sha:$head}' "$dir/older.json" >"$dir/event.json"
   echo '{"total_count":0,"jobs":[]}' >"$dir/jobs-203.json"
   run_triage_fixture "$dir"
   assert_contains ':test/repo:203:1 -->' "$dir/body-comment.md"
-  jq --arg title "CI Platform $head" '.workflow_run += {id:202,conclusion:"success",display_title:$title}' "$dir/older.json" >"$dir/event.json"
+  jq --arg title "CI Platform $head" '.workflow_run += {id:202,conclusion:"success",name:$title,display_title:$title}' "$dir/older.json" >"$dir/event.json"
   run_triage_fixture "$dir"
   [[ ! -e "$dir/issue-close.txt" ]]
   jq '.workflow_run.conclusion="cancelled"' "$dir/older.json" >"$dir/event.json"
