@@ -215,6 +215,32 @@ pub async fn change_choice(
     }
 }
 
+pub async fn app_choices(pool: &PgPool) -> sqlx::Result<Vec<String>> {
+    let query = sqlx::query_scalar(
+        "SELECT value FROM kv_meta WHERE setting_name='session_choice'
+         OR (setting_name='session_choice_ended' AND expires_at>now())",
+    );
+    query.fetch_all(pool).await
+}
+
+pub async fn end_choice(
+    pool: &PgPool,
+    nonce: &str,
+    expected: &str,
+    card: &str,
+) -> sqlx::Result<bool> {
+    let query = sqlx::query(
+        "WITH expired AS (
+            DELETE FROM kv_meta WHERE setting_name='session_choice_ended' AND expires_at<=now()
+         ), ended AS (
+            DELETE FROM kv_meta WHERE setting_name='session_choice' AND scope_key=$1 AND value=$2
+            RETURNING value
+         ) INSERT INTO kv_meta(setting_name,scope_key,value,expires_at)
+         SELECT 'session_choice_ended',$3,value,now()+interval '24 hours' FROM ended",
+    );
+    changed(pool, query.bind(nonce).bind(expected).bind(card)).await
+}
+
 pub fn routine_observations() -> Statement<'static> {
     sqlx::query(
         r#"

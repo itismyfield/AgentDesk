@@ -172,17 +172,41 @@ pub async fn close_session(session_key: &str, reason: &str) -> Result<Value, Str
     .await
 }
 
-pub async fn artifact(hash: &str, limit: usize) -> Result<Vec<u8>, String> {
+#[derive(Debug, thiserror::Error)]
+pub enum ArtifactReadError {
+    #[error("artifact not found")]
+    Missing,
+    #[error("artifact exceeds the read limit")]
+    TooLarge,
+    #[error("{0}")]
+    Unavailable(String),
+}
+
+pub async fn artifact(hash: &str, limit: usize) -> Result<Vec<u8>, ArtifactReadError> {
+    use ArtifactReadError::{Missing, TooLarge, Unavailable};
     let path = format!("/api/project-artifacts/{hash}");
-    let failed = |error: reqwest::Error| format!("direct runtime API {path}: {error}");
-    let response = send(Method::GET, &path, |request| request).await?;
+    let failed = |error: reqwest::Error| Unavailable(error.to_string());
+    let response = send(Method::GET, &path, |request| request)
+        .await
+        .map_err(Unavailable)?;
+    match response.status() {
+        reqwest::StatusCode::NOT_FOUND => return Err(Missing),
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE => return Err(TooLarge),
+        _ => (),
+    }
     let mut response = response.error_for_status().map_err(failed)?;
+    if response
+        .content_length()
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Err(TooLarge);
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(failed)? {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() > limit {
-            return Err(format!("{hash} is larger than {limit} bytes"));
+        if chunk.len() > limit - bytes.len() {
+            return Err(TooLarge);
         }
+        bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
 }

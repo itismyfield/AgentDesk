@@ -2593,97 +2593,192 @@ mod fake_discord {
         use crate::discord_mock::{CHANNEL_ID, DecisionFixture};
         use adk_runtime::db::agents::auto_channel_status;
 
-        await_within(async {
-            let marker = "Compare the synthetic sample.";
-            let answer = "synthetic comparison complete";
-            let mut baseline = None;
-            for (name, enabled, fixture, expected_reason, expected_model, expected_effort) in [
-                ("auto-disabled", false, DecisionFixture::Answer, None, "gpt-5-codex", "medium"),
-                ("auto-selected", true, DecisionFixture::Answer, Some("selected:중:only"), "gpt-6.2-sol", "high"),
-                ("auto-error", true, DecisionFixture::Error, Some("selected:중:only"), "gpt-6.2-sol", "high"),
-                ("auto-timeout", true, DecisionFixture::Timeout, Some("selected:중:only"), "gpt-6.2-sol", "high"),
-            ] {
-                let mut test = Scenario::auto_gate_fixture(name, enabled,
-                    json!({(marker):{"answer":answer}})).await;
-                test.restart().await;
-                test.auto_gate_capacity().await;
-                let pool = sqlx::PgPool::connect(&test.database.url).await.unwrap();
-                let id = test.slash("model", "auto-picker").await;
-                let card = test.mock.history.lock().unwrap().iter().find(|m| m["id"] == id).unwrap().clone();
-                let options = |card: &Value| card["components"].as_array().unwrap().iter()
-                    .flat_map(|row| row["components"].as_array().unwrap())
-                    .flat_map(|menu| menu["options"].as_array().into_iter().flatten())
-                    .filter(|option| option["value"] == "__agentdesk_auto__").count();
-                assert_eq!(options(&card), usize::from(enabled), "{name} auto option");
-                if enabled {
-                    let menu = card["components"].as_array().unwrap().iter()
-                        .flat_map(|row| row["components"].as_array().unwrap())
-                        .find(|menu| menu["options"].as_array().is_some_and(|values| values.iter()
-                            .any(|option| option["value"] == "__agentdesk_auto__"))).unwrap();
-                    let picked = test.model_component("auto-pick", &card, json!({
-                        "component_type":3,"custom_id":menu["custom_id"],"values":["__agentdesk_auto__"]
-                    })).await;
-                    let save = picked["components"].as_array().unwrap().iter()
-                        .flat_map(|row| row["components"].as_array().unwrap())
-                        .find(|button| button["label"] == "저장").unwrap();
-                    assert_eq!(save["disabled"], false);
-                    let saved = test.model_component("auto-save", &picked,
-                        json!({"component_type":2,"custom_id":save["custom_id"]})).await;
-                    assert!(saved["content"].as_str().unwrap().contains("오토를 저장했어요"));
-                    assert_eq!(auto_channel_status(&pool, CHANNEL_ID, CHANNEL_ID).await.unwrap(), (true, None));
-                    if fixture == DecisionFixture::Answer {
-                        test.drain().await;
-                        test.restart().await;
-                        test.auto_gate_capacity().await;
+        await_within(
+            async {
+                let marker = "Compare the synthetic sample.";
+                let answer = "synthetic comparison complete";
+                let mut baseline = None;
+                for (name, enabled, fixture, expected_reason, expected_model, expected_effort) in [
+                    (
+                        "auto-disabled",
+                        false,
+                        DecisionFixture::Answer,
+                        None,
+                        "gpt-5-codex",
+                        "medium",
+                    ),
+                    (
+                        "auto-selected",
+                        true,
+                        DecisionFixture::Answer,
+                        Some("selected:중:only"),
+                        "gpt-6.2-sol",
+                        "high",
+                    ),
+                    (
+                        "auto-error",
+                        true,
+                        DecisionFixture::Error,
+                        Some("selected:중:only"),
+                        "gpt-6.2-sol",
+                        "high",
+                    ),
+                    (
+                        "auto-timeout",
+                        true,
+                        DecisionFixture::Timeout,
+                        Some("selected:중:only"),
+                        "gpt-6.2-sol",
+                        "high",
+                    ),
+                ] {
+                    let mut test = Scenario::auto_gate_fixture(
+                        name,
+                        enabled,
+                        json!({(marker):{"answer":answer}}),
+                    )
+                    .await;
+                    test.restart().await;
+                    test.auto_gate_capacity().await;
+                    let pool = sqlx::PgPool::connect(&test.database.url).await.unwrap();
+                    let id = test.slash("model", "auto-picker").await;
+                    let card = test
+                        .mock
+                        .history
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|m| m["id"] == id)
+                        .unwrap()
+                        .clone();
+                    let auto = |card: &Value| {
+                        card["components"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .flat_map(|row| row["components"].as_array().unwrap())
+                            .find(|part| {
+                                part["custom_id"] == format!("agentdesk:model-auto:{CHANNEL_ID}")
+                            })
+                            .cloned()
+                    };
+                    assert_eq!(auto(&card).is_some(), enabled, "{name} auto button");
+                    if enabled {
+                        let button = auto(&card).unwrap();
+                        assert_eq!(button["label"], "오토로 바꾸기");
+                        if fixture == DecisionFixture::Answer {
+                            let saved = test
+                                .model_component(
+                                    "auto-save",
+                                    &card,
+                                    json!({"component_type":2,"custom_id":button["custom_id"]}),
+                                )
+                                .await;
+                            assert!(
+                                saved["content"]
+                                    .as_str()
+                                    .unwrap()
+                                    .contains("오토를 저장했어요")
+                            );
+                        } else {
+                            test.send("/model auto");
+                            test.visible("오토를 저장했어요").await;
+                        }
+                        assert_eq!(
+                            auto_channel_status(&pool, CHANNEL_ID, CHANNEL_ID)
+                                .await
+                                .unwrap(),
+                            (true, None)
+                        );
+                        if fixture == DecisionFixture::Answer {
+                            test.drain().await;
+                            test.restart().await;
+                            test.auto_gate_capacity().await;
+                        }
+                        let id = test.slash("model", "auto-reopened-picker").await;
+                        let card = test
+                            .mock
+                            .history
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|m| m["id"] == id)
+                            .unwrap()
+                            .clone();
+                        assert_eq!(auto(&card).unwrap()["disabled"], true);
+                        assert!(
+                            card["embeds"][0]["description"]
+                                .as_str()
+                                .unwrap()
+                                .starts_with("모델 선택 방식 · 오토\n")
+                        );
+                    } else {
+                        assert_eq!(
+                            auto_channel_status(&pool, CHANNEL_ID, CHANNEL_ID)
+                                .await
+                                .unwrap(),
+                            (false, None)
+                        );
                     }
-                    let id = test.slash("model", "auto-reopened-picker").await;
-                    let card = test.mock.history.lock().unwrap().iter().find(|m| m["id"] == id).unwrap().clone();
-                    assert_eq!(options(&card), 1);
-                    assert!(card["embeds"][0]["description"].as_str().unwrap().contains("모델 선택 방식 · 오토"));
-                } else {
-                    assert_eq!(auto_channel_status(&pool, CHANNEL_ID, CHANNEL_ID).await.unwrap(), (false, None));
-                }
-                *test.mock.decision_fixture.lock().unwrap() = Some(fixture);
-                let sent = Instant::now();
-                let event = test.send(marker);
-                test.visible(answer).await;
-                let first_reply = sent.elapsed();
-                test.upgrade_completed(&event).await;
-                test.assert_inputs(&[marker]);
-                assert_eq!(test.count(answer), 1);
-                let inputs = test.receipts("inputs");
-                let starts = test.receipts("starts");
-                assert_eq!(inputs.len(), 1, "{name}");
-                assert_eq!(starts.len(), 1, "{name}");
-                assert_eq!(inputs[0]["pid"], starts[0]["pid"], "{name}");
-                assert_eq!(starts[0]["model"], expected_model, "{name}");
-                assert_eq!(starts[0]["effort"], expected_effort, "{name}");
+                    *test.mock.decision_fixture.lock().unwrap() = Some(fixture);
+                    let sent = Instant::now();
+                    let event = test.send(marker);
+                    test.visible(answer).await;
+                    let first_reply = sent.elapsed();
+                    test.upgrade_completed(&event).await;
+                    test.assert_inputs(&[marker]);
+                    assert_eq!(test.count(answer), 1);
+                    let inputs = test.receipts("inputs");
+                    let starts = test.receipts("starts");
+                    assert_eq!(inputs.len(), 1, "{name}");
+                    assert_eq!(starts.len(), 1, "{name}");
+                    assert_eq!(inputs[0]["pid"], starts[0]["pid"], "{name}");
+                    assert_eq!(starts[0]["model"], expected_model, "{name}");
+                    assert_eq!(starts[0]["effort"], expected_effort, "{name}");
 
-                let (mode, assignment) = auto_channel_status(&pool, CHANNEL_ID, CHANNEL_ID).await.unwrap();
-                assert_eq!(mode, enabled);
-                if let Some(reason) = expected_reason {
-                    let assignment = assignment.expect("auto assignment persisted");
-                    assert_eq!(assignment.provider.as_str(), "codex");
-                    assert_eq!(assignment.model, expected_model);
-                    assert_eq!(assignment.effort, expected_effort);
-                    assert_eq!(assignment.reason, reason, "{name}");
-                } else {
-                    assert!(assignment.is_none());
+                    let (mode, assignment) = auto_channel_status(&pool, CHANNEL_ID, CHANNEL_ID)
+                        .await
+                        .unwrap();
+                    assert_eq!(mode, enabled);
+                    if let Some(reason) = expected_reason {
+                        let assignment = assignment.expect("auto assignment persisted");
+                        assert_eq!(assignment.provider.as_str(), "codex");
+                        assert_eq!(assignment.model, expected_model);
+                        assert_eq!(assignment.effort, expected_effort);
+                        assert_eq!(assignment.reason, reason, "{name}");
+                    } else {
+                        assert!(assignment.is_none());
+                    }
+                    assert_eq!(
+                        test.mock.decision_calls.load(Ordering::SeqCst),
+                        usize::from(enabled),
+                        "{name}"
+                    );
+                    eprintln!(
+                        "fake auto case={name} first_reply_ms={} decision_calls={} first_answers=1",
+                        first_reply.as_millis(),
+                        test.mock.decision_calls.load(Ordering::SeqCst)
+                    );
+                    if !enabled {
+                        baseline = Some(first_reply);
+                    } else if fixture != DecisionFixture::Answer {
+                        let overhead = first_reply.saturating_sub(baseline.unwrap());
+                        eprintln!(
+                            "fake auto case={name} extra_delay_ms={}",
+                            overhead.as_millis()
+                        );
+                        assert!(
+                            overhead <= Duration::from_secs(5),
+                            "{name} extra delay {overhead:?}"
+                        );
+                    }
+                    pool.close().await;
+                    test.assert_handled();
                 }
-                assert_eq!(test.mock.decision_calls.load(Ordering::SeqCst), usize::from(enabled), "{name}");
-                eprintln!("fake auto case={name} first_reply_ms={} decision_calls={} first_answers=1",
-                    first_reply.as_millis(), test.mock.decision_calls.load(Ordering::SeqCst));
-                if !enabled {
-                    baseline = Some(first_reply);
-                } else if fixture != DecisionFixture::Answer {
-                    let overhead = first_reply.saturating_sub(baseline.unwrap());
-                    eprintln!("fake auto case={name} extra_delay_ms={}", overhead.as_millis());
-                    assert!(overhead <= Duration::from_secs(5), "{name} extra delay {overhead:?}");
-                }
-                pool.close().await;
-                test.assert_handled();
-            }
-        }, WAIT_CAP).await;
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

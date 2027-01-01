@@ -489,7 +489,7 @@ async fn choose(
     let (at, basis) = company(&leads, &pick.provider);
     let (provider, _, model, effort) = picks.swap_remove(at);
     tracing::info!(
-        provider = provider.as_str(),
+        ai = provider.as_str(),
         model,
         effort,
         level,

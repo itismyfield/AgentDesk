@@ -1,5 +1,6 @@
 use super::*;
-use crate::services::chat::button_cards::fixtures::discord_press;
+use crate::db::postgres::shared_config::insert_choice;
+use crate::services::chat::button_cards::fixtures::{choose, discord_press};
 
 const CARDS: &str = "/api/mobile/v2/cards";
 const PERSON: &str = "9";
@@ -25,9 +26,30 @@ impl Phone {
 
 impl Rig {
     fn cards_server(&self, cards: bool) -> Router {
+        self.cards_server_on(cards, None)
+    }
+
+    fn cards_server_on(&self, cards: bool, registry: Option<Arc<HealthRegistry>>) -> Router {
         let mobile = json!({"public_origin": ORIGIN, "link_required": true, "cards": cards});
-        let server = self.api_with(Some(OWNER), serde_json::from_value(mobile).unwrap());
+        let mobile = serde_json::from_value(mobile).unwrap();
+        let server = self.api_on(Some(OWNER), mobile, registry);
         Router::new().nest("/api", server)
+    }
+
+    async fn asked(&self, message: u64, tool_question: bool, choices: Value) -> (String, String) {
+        let (nonce, opened) = (Uuid::new_v4().simple().to_string(), Uuid::new_v4());
+        let card = json!({"boot": opened, "provider": "claude", "bot": self.shared.token_hash,
+            "nonce": nonce, "opened": opened, "guild": GUILD, "channel": CHILD, "message": message,
+            "state": "open", "revision": 1, "shown": 1, "tool_question": tool_question,
+            "home": {"parent": CHANNEL, "agent": "relay", "created_at": chrono::Utc::now()},
+            "prompt": {"title": "Claude 질문", "text": "어느 색이 좋아요?", "choices": choices}});
+        insert_choice(&self.pool, &nonce, &card.to_string())
+            .await
+            .unwrap();
+        (
+            format!("{nonce}-{message}"),
+            format!("sc:{nonce}:{opened}:1:1"),
+        )
     }
 
     async fn card(
@@ -427,6 +449,67 @@ async fn mobile_card_answer_is_taken_once_and_only_while_cards_are_open_pg() {
     ];
     for reply in &after {
         assert_eq!(refused(reply), (401, "device_revoked"));
+    }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mobile_lists_a_tool_question_and_takes_one_answer_across_app_and_discord_pg() {
+    let rig = Rig::new().await;
+    let open = rig.cards_server_on(true, Some(rig.registry.clone()));
+    rig.start_bot();
+    let phone = Phone::new();
+    phone.connect(&rig, &open).await;
+    let mut config = crate::config::Config::default();
+    let agent = json!({"id": "relay", "name": "Relay", "provider": "claude",
+        "channels": {"claude": {"id": CHANNEL.to_string()}}});
+    config.agents = vec![serde_json::from_value(agent).unwrap()];
+    crate::config_live_reload::install(config);
+    let colors = || json!([{"option": [1, "파랑"]}, {"option": [2, "초록"]}, "write"]);
+    let (raced, discord_id) = rig.asked(21, true, colors()).await;
+    let (written, _) = rig.asked(22, true, colors()).await;
+    let (permission, _) = rig.asked(23, false, json!(["allow_once", "deny"])).await;
+    let (numbered, _) = rig.asked(24, false, colors()).await;
+    let press = async |card: &str, channel: u64, revision: i64, input: Value| {
+        let mut body = json!({"channel_id": channel.to_string(), "revision": revision});
+        body.as_object_mut()
+            .unwrap()
+            .extend(input.as_object().unwrap().clone());
+        phone.send(&open, &format!("{card}/press"), &body).await
+    };
+    let first = || json!({"component_id": "0", "kind": "button"});
+
+    let listed = phone.sync(&open, &json!({})).await;
+    assert_eq!(ids(&listed), [&written, &raced]);
+    for hidden in [&permission, &numbered] {
+        let reply = press(hidden, CHILD, 1, first()).await;
+        assert_eq!(refused(&reply), (404, "card_not_found"));
+    }
+    let elsewhere = press(&raced, CHANNEL, 1, first()).await;
+    assert_eq!(refused(&elsewhere), (404, "card_not_found"));
+    let stale = press(&raced, CHILD, 0, first()).await;
+    assert_eq!(refused(&stale), (409, "card_changed"));
+
+    let (app, discord) = tokio::join!(
+        press(&raced, CHILD, 1, first()),
+        choose(&rig.shared, &discord_id, (GUILD, CHILD, 21, OWNER))
+    );
+    assert_ne!(app.status == 200, discord, "{}", app.body);
+    let (by, answer) = match discord {
+        true => ("discord", "초록"),
+        false => ("app", "파랑"),
+    };
+    let text = json!({"component_id": "w2", "kind": "form", "values": {"answer": "보라"}});
+    let sent = press(&written, CHILD, 1, text.clone()).await;
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    let again = press(&written, CHILD, 1, text).await;
+    assert_eq!((again.status, &again.body), (StatusCode::OK, &sent.body));
+    let listed = phone.sync(&open, &json!({})).await;
+    let cards = listed["cards"].as_array().unwrap();
+    for (card, by, answer) in [(&cards[0], "app", "보라"), (&cards[1], by, answer)] {
+        let taken = (&card["revision"], &card["answered_by"], &card["answer"]);
+        assert_eq!(taken, (&json!(2), &json!(by), &json!(answer)));
+        assert_eq!(card["state"], "sending");
     }
     rig.close().await;
 }
