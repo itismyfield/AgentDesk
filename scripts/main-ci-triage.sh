@@ -1076,8 +1076,7 @@ if [[ "$cmd" == "api" ]]; then
       '/repos/test/repo/issues/7/comments?per_page=100') echo '[]' ;;
       /repos/test/repo/actions/workflows/ci-platform.yml/runs\?*) cat "$scenario_dir/history.json" ;;
       /repos/test/repo/actions/runs/*/attempts/*/jobs\?*) id="${endpoint#*/runs/}"; cat "$scenario_dir/jobs-${id%%/*}.json" ;;
-      /repos/test/repo/compare/*) printf '{"commits":[{"sha":"%s"}],"total_commits":1}' "$(printf 'b%.0s' {1..40})" ;;
-      /repos/test/repo/commits/*/pulls\?*) echo '[{"number":17,"merged_at":"2027-01-01T00:00:00Z","base":{"ref":"main","repo":{"full_name":"test/repo"}}}]' ;;
+      /repos/test/repo/compare/*) cat "$scenario_dir/compare.json" ;;
       *) echo "unexpected platform fixture: $endpoint" >&2; exit 1 ;;
     esac
     exit 0
@@ -2041,9 +2040,10 @@ scenario_platform_range_and_late_pass() {
   echo "$jobs" >"$dir/jobs-200.json"
   for run in 199 198; do jq '.jobs[0].conclusion="success"' <<<"$jobs" >"$dir/jobs-$run.json"; done
   jq -n --arg title "CI Platform $base" '{total_count:1,workflow_runs:[{id:198,run_attempt:1,display_title:$title,head_branch:"main",event:"workflow_run",conclusion:"success",head_repository:{full_name:"test/repo"}}]}' >"$dir/history.json"
+  jq -n --arg base "$base" --arg head "$head" --arg squash "${base//a/c}" --arg inner "${base//a/d}" '{total_commits:3,commits:[{sha:$squash,parents:[{sha:$base}],commit:{message:"Squashed change (#18)\n\nbody (#98)"}},{sha:$inner,parents:[{sha:$base}],commit:{message:"Inner change (#99)"}},{sha:$head,parents:[{sha:$squash},{sha:$inner}],commit:{message:"Merge pull request #17 from test/topic\n\nTitle (#97)"}}]}' >"$dir/compare.json"
   run_triage_fixture "$dir"
   assert_contains "$base...$head" "$dir/body-create.md"
-  assert_contains '#17' "$dir/body-create.md"
+  grep -Fxq -- '- 합쳐진 PR: #17, #18' "$dir/body-create.md" || { echo 'assertion failed: merged PRs must come from the first-parent line' >&2; exit 1; }
   jq -n --rawfile body "$dir/body-create.md" '[{number:7,state:"open",title:"배포 후보의 Windows 검사 실패를 해결한다",body:$body}]' >"$dir/open-issues.json"
   jq --arg title "CI Platform $base" '.workflow_run += {id:199,conclusion:"success",display_title:$title}' "$dir/event.json" >"$dir/older.json"
   cp "$dir/older.json" "$dir/event.json"
