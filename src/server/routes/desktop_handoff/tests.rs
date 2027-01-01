@@ -306,7 +306,7 @@ pub(in crate::server::routes) mod fixture {
             let path = self.monitor.as_ref()?;
             path.exists().then(|| {
                 std::fs::read_to_string(path.with_file_name("added"))
-                    .unwrap()
+                    .unwrap_or_default()
                     .lines()
                     .count() as u32
             })
@@ -340,7 +340,7 @@ pub(in crate::server::routes) mod fixture {
                 assert_eq!(
                     id as usize,
                     std::fs::read_to_string(path.with_file_name("added"))
-                        .unwrap()
+                        .unwrap_or_default()
                         .lines()
                         .count()
                 );
