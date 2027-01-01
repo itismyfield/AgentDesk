@@ -303,6 +303,7 @@ async fn session_with_heartbeat_after_close_reappears_after_upgrade_pg() {
     for session in expected.as_array_mut().unwrap() {
         session["last_closed_turn_nonce"] = serde_json::Value::Null;
         session["last_progress_at"] = serde_json::Value::Null;
+        session["resource_seat"] = serde_json::Value::Null;
     }
     migrator.run(&pool).await.unwrap();
     assert_eq!(listed().await, ["reused", "already-open"]);

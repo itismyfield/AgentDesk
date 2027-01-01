@@ -234,7 +234,7 @@ impl Engine {
                 return Ok(());
             }
         }
-        if hold.is_object() && (known["origin"].is_string() || hold["escalate"] == true) {
+        if hold.is_object() && known["origin"].is_string() {
             let mut tx = pool.begin().await?;
             let mut fresh = runs::open(&mut tx, run.item_uid, true, spaces).await?;
             if !fresh.admits(run) || asker(config, &fresh.project) != who {
@@ -268,8 +268,10 @@ impl Engine {
             return Ok(());
         };
         let claim = (&open.project, Some(pending));
-        let retry = if hold.is_object() {
-            r#"앞 작업의 결과가 꼭 필요하거나, 이벤트로 대신할 수 없는 한도 초기화·그 시각에만 가능한 일·사용자 지정 시각이면 {"hold_choice":"wait","reason":"근거"}로 허락하세요. 그 외에는 {"hold_choice":"go","reason":"근거"}로 풀고, 사용자만 정할 일이면 decision을 내세요."#
+        let retry = if hold["needs"].is_object() {
+            r#"앞 작업이 실패했거나 취소됐습니다. 그 결과 없이 할 수 있으면 {"hold_choice":"go","reason":"근거"}로 이 순서만 풀고, 아니면 decision을 내세요."#
+        } else if hold.is_object() {
+            r#"이벤트로 대신할 수 없는 한도 초기화·그 시각에만 가능한 일·사용자 지정 시각이면 {"hold_choice":"wait","reason":"근거"}로 허락하세요. 그 외에는 {"hold_choice":"go","reason":"근거"}로 풀고, 사용자만 정할 일이면 decision을 내세요."#
         } else if can_retry {
             r#"같은 단계에서 바로 고칠 수 있으면 일감당 한 번만 {"choice":"retry","reason":"이유"}을 내고 묻지 마세요."#
         } else if escalate {
