@@ -19,7 +19,8 @@ pub use channel_common::{
 };
 pub(crate) use channel_common::{agent_ai_join, discord_floor_at};
 use channel_common::{
-    channel_provider, choose_channel_ai, fixed_channel_provider, open_channel_session,
+    bound_provider, channel_provider, choose_channel_ai, fixed_channel_provider,
+    open_channel_session,
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -997,6 +998,25 @@ pub async fn channel_selection(
     channel: u64,
 ) -> Result<Option<(ProviderKind, Option<ProviderKind>)>> {
     selection_from(&channel_snapshot(pool, channel).await?)
+}
+
+pub async fn shared_channel_providers(
+    pool: &PgPool,
+    channel: u64,
+    known_parent: u64,
+) -> Result<(u64, Vec<ProviderKind>)> {
+    let state = channel_snapshot(pool, channel).await?;
+    let parent = state["parent"]
+        .as_u64()
+        .filter(|id| *id != 0)
+        .unwrap_or(known_parent);
+    let owners = channel_owners_on(pool, parent).await?;
+    let (current, previous) = selection_from(&state)?.unzip();
+    let providers = [current, previous.flatten(), bound_provider(&owners, parent)]
+        .into_iter()
+        .flatten()
+        .collect();
+    Ok((parent, providers))
 }
 
 pub fn allows_channel_input(state: &Value, provider: &str) -> bool {

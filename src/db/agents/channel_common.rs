@@ -402,14 +402,16 @@ pub(super) fn fixed_channel_provider(
     parent: u64,
     initial: &ProviderKind,
 ) -> Option<ProviderKind> {
-    (channel_switchable(owners, None) == Some(false)).then(|| {
-        let key = parent.to_string();
-        match owners {
-            [owner] => owner.provider_for_binding(|id| id == key, || None),
-            _ => None,
-        }
-        .unwrap_or_else(|| initial.clone())
-    })
+    (channel_switchable(owners, None) == Some(false))
+        .then(|| bound_provider(owners, parent).unwrap_or_else(|| initial.clone()))
+}
+
+pub(super) fn bound_provider(owners: &[AgentChannelBindings], parent: u64) -> Option<ProviderKind> {
+    let key = parent.to_string();
+    match owners {
+        [owner] => owner.provider_for_binding(|id| id == key, || None),
+        _ => None,
+    }
 }
 
 pub async fn channel_owners_on<'e>(
