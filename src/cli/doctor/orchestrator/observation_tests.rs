@@ -625,7 +625,7 @@ async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
         assert_eq!(execution_ended(&record).await.unwrap(), Some(true));
         let body = health_detail(registry.clone(), &rig.pool).await;
         let row = &body["mailboxes"][0];
-        assert_eq!(row["channel_id"], channel, "{body}");
+        assert_eq!(row["channel_id"], channel.to_string(), "{body}");
         assert_eq!(row["has_cancel_token"], parent.is_none(), "{row}");
         assert_eq!(row["queue_depth"], 0);
         if parent.is_some() {
@@ -745,8 +745,14 @@ async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
     assert_eq!(
         reports,
         [
-            ("mailbox_busy_without_active_turn", json!(token_channel)),
-            ("tmux_missing_with_session_record", json!(thread)),
+            (
+                "mailbox_busy_without_active_turn",
+                json!(token_channel.to_string())
+            ),
+            (
+                "tmux_missing_with_session_record",
+                json!(thread.to_string())
+            ),
         ]
     );
     assert_eq!(
